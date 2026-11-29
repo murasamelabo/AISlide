@@ -1659,21 +1659,29 @@ test('retest preview contention explains sequential recovery for reads and edits
     await started.promise;
     const before = calls.length;
     try {
-      for (const [name, input] of [
-        ['preview_presentation', { deck_id: created.deck_id }],
-        ['apply_operations', { deck_id: created.deck_id, expected_revision: created.revision, expected_hash: created.hash, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] }],
-      ]) {
-        const response = await invoke(name, input);
-        assert.equal(response.isError, true);
-        assert.match(response.content[0].text, /busy.*sequentially.*revision\/hash/i);
-      }
+      const readBusy = await invoke('preview_presentation', { deck_id: created.deck_id });
+      assert.equal(readBusy.isError, true);
+      const readPayload = JSON.parse(readBusy.content[0].text);
+      assert.equal(readPayload.code, 'busy');
+      assert.equal(readPayload.retryable, true);
+      assert.equal(readPayload.active_tool, 'preview_presentation');
+      assert.equal(readPayload.revision, created.revision);
+      assert.doesNotMatch(readPayload.message, /planned edit/i);
+
+      const editBusy = await invoke('apply_operations', { deck_id: created.deck_id, expected_revision: created.revision, expected_hash: created.hash, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] });
+      assert.equal(editBusy.isError, true);
+      const editPayload = JSON.parse(editBusy.content[0].text);
+      assert.equal(editPayload.code, 'busy');
+      assert.equal(editPayload.retryable, true);
+      assert.equal(editPayload.active_tool, 'preview_presentation');
+      assert.match(editPayload.message, /busy.*revision\/hash.*planned edit/i);
       assert.equal(calls.length, before);
     } finally {
       pending.reject(new Error('Synthetic preview stopped'));
       await preview;
     }
     assert.equal((await call('get_deck_summary', { deck_id: created.deck_id })).revision, created.revision);
-  }, []);
+  }, ['--busy-timeout-ms', '0']);
 });
 
 test('roundtrip feedback skill and initialization expose the short safe authoring path', async () => {
@@ -2156,7 +2164,9 @@ test('scoped asset batch MCP cancellation leaves no partial usage and releases t
         const single = registrations.get('register_asset');
         const blocked = await single.callback(single.config.inputSchema.parse({ path: 'first.txt' }), { signal: new AbortController().signal });
         assert.equal(blocked.isError, true);
-        assert.match(blocked.content[0].text, /Another mutation/);
+        const payload = JSON.parse(blocked.content[0].text);
+        assert.equal(payload.code, 'busy');
+        assert.equal(payload.active_tool, 'register_assets');
       } finally {
         controller.abort();
         pending.resolve({ width: 1, height: 1, mime_type: 'image/png', byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
@@ -2170,7 +2180,7 @@ test('scoped asset batch MCP cancellation leaves no partial usage and releases t
       const accepted = await call('register_assets', input);
       assert.equal(accepted.usage.asset_count, 2);
       assert.equal(accepted.usage.raw_byte_length, 21);
-    }, ['--asset-dir', directory]);
+    }, ['--asset-dir', directory, '--busy-timeout-ms', '0']);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -3177,7 +3187,7 @@ test('managed batch MCP stub failures cancellation busy and no-op retain state w
     try {
       await entered;
       const count = calls.length;
-      await assert.rejects(() => call('apply_operations', input), /in progress.*sequentially/i);
+      await assert.rejects(() => call('apply_operations', input), /busy.*in progress/i);
       assert.equal(calls.length, count);
       assert.deepEqual(await call('get_session_recovery', { deck_id }), before);
     } finally { release(); await pending; }
@@ -3186,7 +3196,7 @@ test('managed batch MCP stub failures cancellation busy and no-op retain state w
     const noop = await call('apply_operations', { ...input, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] });
     assert.equal(noop.can_undo, false);
     assert.deepEqual(await call('get_session_recovery', { deck_id }), before);
-  });
+  }, ['--busy-timeout-ms', '0']);
 });
 
 test('managed batch MCP stub matrix corner labels share Unicode bounds and defaults across tools', async () => {
@@ -5162,4 +5172,146 @@ test('issue85 MCP part_catalog finds the relationship diagram by architecture an
     assert.equal(listing.presets.some(preset => preset.id === 'diagram/custom'), false, 'the paged listing stays the 143 presets of the catalog');
     assert.equal(listing.next_offset, 12);
   } finally { await client.close(); }
+});
+
+test('issue113 MCP queues same-deck calls in FIFO order, allows independent decks concurrently, and returns structured busy on timeout', async () => {
+  await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
+    const deckA = await call('create_presentation', { title: 'Deck A' });
+    const deckB = await call('create_presentation', { title: 'Deck B' });
+    const invoke = (name, input, signal = new AbortController().signal) => {
+      const tool = registrations.get(name);
+      return tool.callback(tool.config.inputSchema.parse(input), { signal });
+    };
+    const order = [];
+    const firstGate = Promise.withResolvers();
+    const firstStarted = Promise.withResolvers();
+    let deckACalls = 0;
+    fixture.onRequest = async request => {
+      if (request.op === 'preview_presentation' && request.document.id === deckA.deck_id) {
+        deckACalls += 1;
+        const n = deckACalls;
+        order.push(`preview-${n}-start`);
+        if (n === 1) {
+          firstStarted.resolve();
+          await firstGate.promise;
+        }
+        order.push(`preview-${n}-end`);
+        return { revision: request.document.revision, hash: request.document.hash, images: [], pages: [{ page_index: 0, image_index: 0, width: 10, height: 10 }], warnings: [], office_visual_parity: false };
+      }
+      if (request.op === 'apply_operations' && request.document.id === deckB.deck_id) {
+        order.push('deckB-edit');
+        return { document: { ...request.document, revision: request.document.revision + 1, hash: 'b'.repeat(64) }, receipt: { document_id: deckB.deck_id, after_hash: 'b'.repeat(64), inverse: [] } };
+      }
+      if (request.op === 'apply_operations' && request.document.id === deckA.deck_id) {
+        order.push(`deckA-edit-rev${request.expected_revision}`);
+        return { document: { ...request.document, revision: request.document.revision + 1, hash: 'c'.repeat(64) }, receipt: { document_id: deckA.deck_id, after_hash: 'c'.repeat(64), inverse: [] } };
+      }
+      return undefined;
+    };
+
+    // 1. Start preview 1 on deckA, queue preview 2 on deckA, and run a mutation on deckB concurrently!
+    const p1 = invoke('preview_presentation', { deck_id: deckA.deck_id, include_images: false });
+    await firstStarted.promise;
+    const p2 = invoke('preview_presentation', { deck_id: deckA.deck_id, include_images: false });
+    // Deck B mutation completes immediately while Deck A is busy!
+    const bRes = await invoke('apply_operations', { deck_id: deckB.deck_id, expected_revision: 0, expected_hash: deckB.hash, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] });
+    assert.equal(bRes.isError, undefined, JSON.stringify(bRes));
+    // list_decks reports deckA busy with 1 queued call!
+    const decksStatus = await call('list_decks');
+    const aStatus = decksStatus.decks.find(d => d.deck_id === deckA.deck_id);
+    assert.equal(aStatus.busy, true);
+    assert.equal(aStatus.active_tool, 'preview_presentation');
+    assert.equal(aStatus.queued_calls, 1);
+
+    // Release preview 1; preview 2 runs strictly after preview 1 finishes and both succeed!
+    firstGate.resolve();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.isError, undefined, JSON.stringify(r1));
+    assert.equal(r2.isError, undefined, JSON.stringify(r2));
+    assert.deepEqual(order, ['preview-1-start', 'deckB-edit', 'preview-1-end', 'preview-2-start', 'preview-2-end']);
+
+    // 2. Two concurrent mutations on deckA with the same expected_revision=0: first succeeds (rev 0->1), second waits and then fails with Revision conflict!
+    const editGate = Promise.withResolvers();
+    const editStarted = Promise.withResolvers();
+    let editCount = 0;
+    fixture.onRequest = async request => {
+      if (request.op === 'apply_operations' && request.document.id === deckA.deck_id) {
+        editCount += 1;
+        if (editCount === 1) { editStarted.resolve(); await editGate.promise; }
+        return { document: { ...request.document, revision: request.document.revision + 1, hash: 'd'.repeat(64) }, receipt: { document_id: deckA.deck_id, after_hash: 'd'.repeat(64), inverse: [] } };
+      }
+      return undefined;
+    };
+    const editArgs = { deck_id: deckA.deck_id, expected_revision: 0, expected_hash: deckA.hash, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] };
+    const m1 = invoke('apply_operations', editArgs);
+    await editStarted.promise;
+    const m2 = invoke('apply_operations', editArgs);
+    editGate.resolve();
+    const [mr1, mr2] = await Promise.all([m1, m2]);
+    assert.equal(mr1.isError, undefined, JSON.stringify(mr1));
+    assert.equal(mr2.isError, true);
+    assert.match(mr2.content[0].text, /revision|conflict/i);
+    assert.equal((await call('get_deck_summary', { deck_id: deckA.deck_id })).revision, 1);
+  }, ['--busy-timeout-ms', '5000']);
+});
+
+test('issue113 MCP busy timeout returns structured error and omits edit advice on read-only tools', async () => {
+  await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
+    const deck = await call('create_presentation', { title: 'Timeout deck' });
+    const invoke = (name, input) => {
+      const tool = registrations.get(name);
+      return tool.callback(tool.config.inputSchema.parse(input), { signal: new AbortController().signal });
+    };
+    const gate = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    fixture.onRequest = async () => { started.resolve(); return gate.promise; };
+    const first = invoke('preview_presentation', { deck_id: deck.deck_id, include_images: false });
+    await started.promise;
+    try {
+      const readTimedOut = await invoke('preview_presentation', { deck_id: deck.deck_id, include_images: false });
+      assert.equal(readTimedOut.isError, true);
+      const readErr = JSON.parse(readTimedOut.content[0].text);
+      assert.equal(readErr.code, 'busy');
+      assert.equal(readErr.retryable, true);
+      assert.equal(readErr.deck_id, deck.deck_id);
+      assert.equal(readErr.active_tool, 'preview_presentation');
+      assert.equal(readErr.revision, 0);
+      assert.doesNotMatch(readErr.message, /planned edit/i);
+    } finally {
+      gate.reject(new Error('stopped'));
+      await first;
+    }
+  }, ['--busy-timeout-ms', '40']);
+});
+
+test('issue110 MCP export_pptx and finalize_presentation accept Japanese NFC/NFD filenames', { timeout: 60000 }, async () => {
+  const outDir = await mkdtemp(join(tmpdir(), 'aislide-jp-name-'));
+  try {
+    const client = new Client({ name: 'issue110-test', version: '1.0.0' });
+    const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full', '--output-dir', outDir], stderr: 'pipe', env: coreEnvironment });
+    const call = async (name, args = {}) => {
+      const res = await client.callTool({ name, arguments: args });
+      assert.ok(!res.isError, `${name}: ${JSON.stringify(res.content)}`);
+      return JSON.parse(res.content[0].text);
+    };
+    try {
+      await client.connect(transport);
+      const created = await call('create_presentation', { title: '日本語ファイル名テスト' });
+      const summary = await call('get_deck_summary', { deck_id: created.deck_id });
+      const exported = await call('export_pptx', { deck_id: created.deck_id, filename: '109_取り込み量の検証結果_性能の説明.pptx' });
+      assert.ok(exported.path.endsWith('109_取り込み量の検証結果_性能の説明.pptx'), exported.path);
+      // NFD decomposed name normalizes to NFC and matches manifest filename!
+      const finalized = await call('finalize_presentation', {
+        deck_id: created.deck_id,
+        expected_revision: summary.revision,
+        expected_hash: summary.hash,
+        name: '見本_テ\u3099ッキ検証',
+        include_images: false,
+      });
+      assert.equal(finalized.files[0].filename, '見本_デッキ検証.pptx');
+      assert.equal(finalized.manifest.filename, '見本_デッキ検証.manifest.json');
+      const manifestOnDisk = JSON.parse(await readFile(finalized.manifest.path, 'utf8'));
+      assert.equal(manifestOnDisk.files[0].filename, '見本_デッキ検証.pptx');
+    } finally { await client.close(); }
+  } finally { await rm(outDir, { recursive: true, force: true }); }
 });

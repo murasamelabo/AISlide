@@ -288,7 +288,65 @@ pub(crate) fn preserve_alternative_languages(previous: &[RichParagraph], paragra
     Ok(())
 }
 
-fn replace_paragraph_line(paragraph: &RichParagraph, replacement: &str) -> RichParagraph {
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleInheritanceWarning {
+    pub paragraph_index: usize,
+    pub start: usize,
+    pub end: usize,
+    pub inherited_style: RunStyle,
+    pub message: String,
+}
+
+fn summarize_run_style(style: &RunStyle) -> String {
+    let mut parts = Vec::new();
+    if let Some(bold) = style.bold { parts.push(format!("bold={bold}")); }
+    if let Some(italic) = style.italic { parts.push(format!("italic={italic}")); }
+    if let Some(underline) = style.underline { parts.push(format!("underline={underline}")); }
+    if let Some(color) = &style.color { parts.push(format!("color={color}")); }
+    if let Some(size) = style.font_size { parts.push(format!("font_size={size}")); }
+    if let Some(family) = &style.font_family { parts.push(format!("font_family={family}")); }
+    if parts.is_empty() { "default".into() } else { parts.join(", ") }
+}
+
+/// Deterministic character-level LCS pairing between `old` and `new` slices.
+/// Returns matched index pairs `(old_idx, new_idx)` in ascending order.
+fn lcs_pairs(old: &[(char, RunStyle)], new: &[char]) -> Option<Vec<(usize, usize)>> {
+    let (m, n) = (old.len(), new.len());
+    if m == 0 || n == 0 { return Some(Vec::new()); }
+    if m.saturating_mul(n) > 250_000 { return None; }
+    let cols = n + 1;
+    let mut dp = vec![0u32; (m + 1) * cols];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i * cols + j] = if old[i].0 == new[j] {
+                dp[(i + 1) * cols + (j + 1)] + 1
+            } else {
+                dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+            };
+        }
+    }
+    let mut pairs = Vec::with_capacity(dp[0] as usize);
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if old[i].0 == new[j] {
+            pairs.push((i, j));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    Some(pairs)
+}
+
+fn uniform_style(slice: &[(char, RunStyle)]) -> Option<&RunStyle> {
+    let first = &slice.first()?.1;
+    slice.iter().all(|(_, style)| style == first).then_some(first)
+}
+
+fn replace_paragraph_line(paragraph: &RichParagraph, paragraph_index: usize, replacement: &str, warnings: &mut Vec<StyleInheritanceWarning>) -> RichParagraph {
     let mut out = paragraph.clone();
     let old_line: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
     if old_line == replacement && !out.runs.is_empty() { return out; }
@@ -301,27 +359,82 @@ fn replace_paragraph_line(paragraph: &RichParagraph, replacement: &str) -> RichP
     let before: Vec<_> = paragraph.runs.iter().flat_map(|run| run.text.chars().map(|character| (character, run.style.clone()))).collect();
     let prefix = before.iter().zip(&after).take_while(|((left, _), right)| left == *right).count();
     let suffix = before[prefix..].iter().rev().zip(after[prefix..].iter().rev()).take_while(|((left, _), right)| left == *right).count();
-    let inserted_style = prefix.checked_sub(1).and_then(|index| before.get(index)).or_else(|| before.get(prefix)).map(|(_, style)| style.clone()).unwrap_or(fallback);
+    let old_mid = &before[prefix..before.len() - suffix];
+    let new_mid = &after[prefix..after.len() - suffix];
     out.runs.clear();
     for (character, style) in &before[..prefix] { append(&mut out.runs, character.to_string(), style.clone()); }
-    if after.len() > prefix + suffix { append(&mut out.runs, after[prefix..after.len() - suffix].iter().collect(), inserted_style); }
+
+    let mut emit_segment = |out_runs: &mut Vec<RichRun>, o_start: usize, o_end: usize, n_start: usize, n_end: usize, last_style: Option<&RunStyle>, next_style: Option<&RunStyle>, diff_truncated: bool| {
+        if n_start >= n_end { return; }
+        let old_del = &old_mid[o_start..o_end];
+        let text: String = new_mid[n_start..n_end].iter().collect();
+        let (chosen, ambiguous) = if old_del.is_empty() {
+            let style = last_style.or(next_style).cloned().unwrap_or_else(|| fallback.clone());
+            (style, false)
+        } else if let Some(single) = uniform_style(old_del) {
+            (single.clone(), false)
+        } else {
+            let style = last_style.cloned().unwrap_or_else(|| old_del[0].1.clone());
+            (style, true)
+        };
+        if ambiguous || (diff_truncated && !old_del.is_empty() && uniform_style(old_del).is_none()) {
+            let abs_start = prefix + n_start;
+            let abs_end = prefix + n_end;
+            warnings.push(StyleInheritanceWarning {
+                paragraph_index,
+                start: abs_start,
+                end: abs_end,
+                inherited_style: chosen.clone(),
+                message: format!(
+                    "Paragraph {} characters [{}..{}) replaced text spanning multiple run styles; inherited style ({}) — use update_paragraphs for exact run boundaries",
+                    paragraph_index, abs_start, abs_end, summarize_run_style(&chosen)
+                ),
+            });
+        }
+        append(out_runs, text, chosen);
+    };
+
+    if !new_mid.is_empty() {
+        let mut last_style = prefix.checked_sub(1).and_then(|i| before.get(i)).map(|(_, s)| s.clone());
+        let suffix_style = (suffix > 0).then(|| before[before.len() - suffix].1.clone());
+        if let Some(pairs) = lcs_pairs(old_mid, new_mid) {
+            let (mut o_cur, mut n_cur) = (0usize, 0usize);
+            for (oi, ni) in pairs {
+                emit_segment(&mut out.runs, o_cur, oi, n_cur, ni, last_style.as_ref(), Some(&old_mid[oi].1), false);
+                append(&mut out.runs, old_mid[oi].0.to_string(), old_mid[oi].1.clone());
+                last_style = Some(old_mid[oi].1.clone());
+                o_cur = oi + 1;
+                n_cur = ni + 1;
+            }
+            emit_segment(&mut out.runs, o_cur, old_mid.len(), n_cur, new_mid.len(), last_style.as_ref(), suffix_style.as_ref(), false);
+        } else {
+            emit_segment(&mut out.runs, 0, old_mid.len(), 0, new_mid.len(), last_style.as_ref(), suffix_style.as_ref(), true);
+        }
+    }
     for (character, style) in &before[before.len() - suffix..] { append(&mut out.runs, character.to_string(), style.clone()); }
     out
 }
 
-pub fn replace_text_content(mut element: Element, replacement: String) -> Result<Element> {
+pub fn replace_text_content(element: Element, replacement: String) -> Result<Element> {
+    Ok(replace_text_content_with_warnings(element, replacement)?.0)
+}
+
+pub fn replace_text_content_with_warnings(mut element: Element, replacement: String) -> Result<(Element, Vec<StyleInheritanceWarning>)> {
     validate_element(&element)?; valid_text(&replacement, 4000)?;
-    if crate::fields::has_fields(&element) { return crate::fields::replace_body(element, replacement); }
+    if crate::fields::has_fields(&element) { return Ok((crate::fields::replace_body(element, replacement)?, Vec::new())); }
     let (text, format) = editable(&mut element)?;
-    if *text == replacement { return Ok(element); }
-    if format.paragraphs.is_empty() { *text = replacement; return Ok(element); }
+    if *text == replacement { return Ok((element, Vec::new())); }
+    if format.paragraphs.is_empty() { *text = replacement; return Ok((element, Vec::new())); }
     if replacement.contains('\r') { return Err(Error::Invalid("rich text uses LF paragraph separators".into())); }
+    let mut warnings = Vec::new();
     let lines: Vec<_> = replacement.split('\n').collect();
     if lines.len() == format.paragraphs.len() {
-        format.paragraphs = format.paragraphs.iter().zip(&lines).map(|(paragraph, line)| replace_paragraph_line(paragraph, line)).collect();
+        format.paragraphs = format.paragraphs.iter().enumerate().zip(&lines)
+            .map(|((idx, paragraph), line)| replace_paragraph_line(paragraph, idx, line, &mut warnings))
+            .collect();
         *text = replacement;
         validate_element(&element)?;
-        return Ok(element);
+        return Ok((element, warnings));
     }
     let before: Vec<_> = text.chars().collect(); let after: Vec<_> = replacement.chars().collect();
     let prefix = before.iter().zip(&after).take_while(|(left, right)| left == right).count();
@@ -334,11 +447,29 @@ pub fn replace_text_content(mut element: Element, replacement: String) -> Result
     }
     let start_paragraph = before[..prefix].iter().filter(|character| **character == '\n').count();
     let end_paragraph = before[..before.len() - suffix].iter().filter(|character| **character == '\n').count();
+    let replaced_non_nl: Vec<(char, RunStyle)> = tokens[prefix..tokens.len() - suffix].iter().filter(|t| t.0 != '\n').map(|t| (t.0, t.1.clone())).collect();
     let first_inherited = prefix.checked_sub(1).and_then(|index| tokens.get(index)).filter(|token| token.0 != '\n')
         .or_else(|| tokens.get(prefix).filter(|token| token.0 != '\n' && token.2 == start_paragraph));
-    let first_style = first_inherited.map(|token| token.1.clone())
-        .unwrap_or_else(|| format.paragraphs[start_paragraph].runs.first().map(|run| run.style.clone()).unwrap_or_default());
+    let (first_style, multi_ambiguous) = if let Some(single) = uniform_style(&replaced_non_nl) {
+        (single.clone(), false)
+    } else {
+        let style = first_inherited.map(|token| token.1.clone())
+            .unwrap_or_else(|| format.paragraphs[start_paragraph].runs.first().map(|run| run.style.clone()).unwrap_or_default());
+        (style, !replaced_non_nl.is_empty())
+    };
     let middle = &after[prefix..after.len() - suffix];
+    if multi_ambiguous && !middle.is_empty() {
+        warnings.push(StyleInheritanceWarning {
+            paragraph_index: start_paragraph,
+            start: prefix,
+            end: after.len() - suffix,
+            inherited_style: first_style.clone(),
+            message: format!(
+                "Replaced text [{}..{}) spanned multiple run styles across paragraph change; inherited style ({}) — use update_paragraphs for exact run boundaries",
+                prefix, after.len() - suffix, summarize_run_style(&first_style)
+            ),
+        });
+    }
     let segments: Vec<&[char]> = middle.split(|character| *character == '\n').collect();
     let suffix_head = (suffix > 0).then(|| tokens.get(tokens.len() - suffix)).flatten().filter(|token| token.0 != '\n');
     let mut inserted = Vec::with_capacity(middle.len());
@@ -377,5 +508,5 @@ pub fn replace_text_content(mut element: Element, replacement: String) -> Result
     if paragraph.runs.is_empty() { paragraph.runs.push(RichRun { text: String::new(), style: empty_style, field: None }); }
     result.push(paragraph); format.paragraphs = result; *text = replacement;
     validate_element(&element)?;
-    Ok(element)
+    Ok((element, warnings))
 }

@@ -431,9 +431,20 @@ pub fn preflight_presentation(document: &Document, options: &PreflightOptions) -
 	let projection_warnings = crate::native_projection::warnings(document, &selected)?;
 	let page_effects = crate::native_projection::effects(document, &selected)?;
 	report.checks.push("slide_transitions".into());
+	report.checks.push("slide_title_sync".into());
 	report.limitations.push("SLIDE_TRANSITION and SLIDE_ANIMATIONS read p:transition and p:timing from the package the document was opened from: a slide's own transition, else its layout's, else its master's. AISlide neither plays nor edits them and the preview omits them; the effect PowerPoint shows depends on its version. A transition without a visual effect is reported only when it advances the slide by itself or has a sound action (starts or stops a sound). include_inherited:false omits the ones a layout or master sets. Documents without an imported package report nothing.".into());
 	for page in selected {
 		let slide = &deck.slides[page];
+		if crate::guided::is_guided_slide(deck, slide) {
+			if let Some(headline) = crate::guided::headline_text(slide) {
+				let expected = crate::guided::expected_slide_title(headline);
+				if slide.title.trim() != expected {
+					push_finding(&mut report, page, &slide.id, &[], "SLIDE_TITLE_MISMATCH", "info", "document",
+						&format!("Slide {} title ({}) differs from its guided headline ({}); PPTX exports slide.title as p:cSld/@name", slide.id, slide.title, expected),
+						&["Edit the headline text or call edit_slides rename to align slide.title with the visible headline"])?;
+				}
+			}
+		}
 		if let Some(effects) = page_effects.iter().find(|effects| effects.page_index == page) {
 			if let Some((transition, source)) = &effects.transition {
 				if (source.scope == "slide" || options.include_inherited) && (transition.kind != "none" || transition.advance_after_ms.is_some() || transition.sound.is_some()) {

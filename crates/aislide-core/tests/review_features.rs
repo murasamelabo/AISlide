@@ -401,7 +401,7 @@ fn native_preservation_resolving_comments_keeps_complete_text_and_raw_xml() {
 #[test]
 fn native_accessibility_and_actual_reading_order_survive_reopen() {
     let original = open(&pptx::export_pptx(&deck()).unwrap());
-    let next = review::set_accessibility(&original.deck, "slide-1", "box", Some(review::ElementAccessibility { title: Some("Status".into()), description: Some("Synthetic green indicator".into()), decorative: Some(true) })).unwrap();
+    let next = review::set_accessibility(&original.deck, "slide-1", "box", Some(review::ElementAccessibility { title: Some("Status".into()), description: Some("Synthetic green indicator".into()), decorative: Some(true), ..Default::default() })).unwrap();
     let next = review::set_reading_order(&next, "slide-1", vec!["box".into(), "title".into()]).unwrap();
     let next = transact(&original, next); let bytes = save(&next); let reopened = open(&bytes);
     assert_eq!(reopened.deck.slides[0].elements[0].bounds().0, "box");
@@ -1235,4 +1235,41 @@ fn issue105_clean_copy_detaches_stale_part_specs_and_custom_xml_removes_provenan
             assert!(!String::from_utf8_lossy(bytes).contains("旧サブタイトル"), "pre-edit spec text leaked in {name}");
         }
     }
+}
+
+#[test]
+fn issue115_clean_copy_custom_xml_only_preserves_classification_label_parts() {
+    use review::InspectionCategory::*;
+    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"issue115-lbl","title":"Labelled"})).unwrap();
+    let with_refs = aislide_core::execute_request(json!({"op":"set_references","document":created,"expected_revision":0,"expected_hash":created["hash"],"options":{
+        "placement":"appendix_only","title":"References","entries":[
+            {"id":"ref-a","name":"Source A","url":"https://example.com/a","slide_ids":["slide-1"],"publish":true}
+        ]
+    }})).unwrap()["document"].clone();
+    let exported = aislide_core::execute_request(json!({"op":"export_presentation","document":with_refs})).unwrap();
+    let raw = STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap();
+    let label_path = "docMetadata/LabelInfo.xml";
+    let label_bytes = b"<clbl:labelList xmlns:clbl='http://schemas.microsoft.com/office/2020/mipLabelMetadata'><clbl:label id='{00112233-4455-6677-8899-aabbccddeeff}' enabled='1'/></clbl:labelList>";
+    let mut parts = Package::open(raw).unwrap().parts().clone();
+    parts.insert(label_path.into(), label_bytes.to_vec());
+    let ct = String::from_utf8(parts.get("[Content_Types].xml").unwrap().clone()).unwrap()
+        .replace("</Types>", "<Override PartName=\"/docMetadata/LabelInfo.xml\" ContentType=\"application/vnd.ms-office.classificationlabels+xml\"/></Types>");
+    parts.insert("[Content_Types].xml".into(), ct.into_bytes());
+    let rels = String::from_utf8(parts.get("_rels/.rels").unwrap().clone()).unwrap()
+        .replace("</Relationships>", "<Relationship Id=\"rIdSyntheticLabel\" Type=\"http://schemas.microsoft.com/office/2020/02/relationships/classificationlabels\" Target=\"docMetadata/LabelInfo.xml\"/></Relationships>");
+    parts.insert("_rels/.rels".into(), rels.into_bytes());
+    let labelled_bytes = Package::from_parts(parts).unwrap().save().unwrap();
+    let labelled_doc = open(&labelled_bytes);
+
+    // custom_xml-only clean copy succeeds and preserves label parts intact while stripping AISlide provenance.
+    let clean = review::export_clean_copy(&labelled_doc, &clean_options(&[CustomXml])).unwrap();
+    let out_pkg = Package::open(clean.bytes).unwrap();
+    assert_eq!(out_pkg.part(label_path).unwrap(), label_bytes);
+    assert!(out_pkg.text("[Content_Types].xml").unwrap().contains("classificationlabels+xml"));
+    assert!(out_pkg.text("_rels/.rels").unwrap().contains("rIdSyntheticLabel"));
+    assert!(!out_pkg.parts().keys().any(|p| p.starts_with("customXml/")));
+    assert!(clean.document.references.is_none());
+
+    // Selecting Notes on the same labelled package is still rejected.
+    assert!(review::export_clean_copy(&labelled_doc, &clean_options(&[Notes])).is_err());
 }

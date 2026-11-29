@@ -61,6 +61,304 @@ pub(crate) fn check_copy_element(package: &Package, binding: &NativePart, elemen
     Ok(())
 }
 
+const A16: &str = "http://schemas.microsoft.com/office/drawing/2014/main";
+const PPT_ROW_ID_URI: &str = "{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}";
+const PPT_COL_ID_URI: &str = "{9D8B030D-6E8A-4147-A177-3AD203B41FA5}";
+
+fn is_ppt_table_id_ext(node: Node<'_, '_>, parent_tag: &str) -> bool {
+    if !node.has_tag_name((A, "ext")) { return false; }
+    let (expected_uri, expected_child) = match parent_tag {
+        "tr" => (PPT_ROW_ID_URI, "rowId"),
+        "gridCol" => (PPT_COL_ID_URI, "colId"),
+        _ => return false,
+    };
+    if node.attribute("uri") != Some(expected_uri) { return false; }
+    let elems: Vec<_> = node.children().filter(|c| c.is_element()).collect();
+    elems.len() == 1 && elems[0].has_tag_name((A16, expected_child))
+}
+
+fn is_default_table_cell_body_pr(node: Node<'_, '_>) -> bool {
+    if !node.has_tag_name((A, "bodyPr")) { return false; }
+    let elems: Vec<_> = node.children().filter(|c| c.is_element()).collect();
+    // PowerPoint rewrites default empty cell bodyPr as `<a:bodyPr/>`.
+    if node.attributes().len() == 0 && elems.is_empty() { return true; }
+    // AISlide writes `<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" wrap="square" anchor="t"><a:noAutofit/></a:bodyPr>`.
+    let allowed_attrs = node.attributes().all(|attr| attr.namespace().is_none() && match attr.name() {
+        "lIns" | "tIns" | "rIns" | "bIns" => attr.value() == "0",
+        "wrap" => attr.value() == "square",
+        "anchor" => attr.value() == "t",
+        _ => false,
+    });
+    allowed_attrs && (elems.is_empty() || (elems.len() == 1 && elems[0].has_tag_name((A, "noAutofit")) && elems[0].attributes().len() == 0))
+}
+
+fn normalized_table_xml_value(node: Node<'_, '_>, _parent_tag: &str, in_table_cell: bool) -> serde_json::Value {
+    let tag = node.tag_name().name();
+    let in_cell = in_table_cell || node.has_tag_name((A, "tc"));
+    if in_cell && is_default_table_cell_body_pr(node) {
+        return serde_json::json!({"namespace":node.tag_name().namespace(),"name":"bodyPr","attributes":{},"children":[]});
+    }
+    let attributes: BTreeMap<_, _> = node.attributes().filter(|attribute| {
+        !(node.has_tag_name((A, "rPr")) && attribute.namespace().is_none() && matches!(attribute.name(), "err" | "altLang"))
+    }).map(|attribute| {
+        let value = if node.has_tag_name((A, "schemeClr")) && attribute.namespace().is_none() && attribute.name() == "val" {
+            crate::design::color_slot(attribute.value())
+        } else {
+            attribute.value()
+        };
+        (format!("{}:{}", attribute.namespace().unwrap_or(""), attribute.name()), value)
+    }).collect();
+    let children: Vec<_> = node.children().filter_map(|child| {
+        if child.is_element() {
+            if child.has_tag_name((A, "extLst")) && matches!(tag, "tr" | "gridCol") {
+                let remaining: Vec<_> = child.children().filter(|c| c.is_element() && !is_ppt_table_id_ext(*c, tag))
+                    .map(|c| normalized_table_xml_value(c, "extLst", in_cell)).collect();
+                if remaining.is_empty() { return None; }
+                return Some(serde_json::json!({"namespace":child.tag_name().namespace(),"name":"extLst","attributes":{},"children":remaining}));
+            }
+            Some(normalized_table_xml_value(child, tag, in_cell))
+        } else if child.is_text() && !child.text().unwrap_or("").trim().is_empty() {
+            Some(serde_json::json!(child.text()))
+        } else {
+            None
+        }
+    }).collect();
+    serde_json::json!({"namespace":node.tag_name().namespace(),"name":tag,"attributes":attributes,"children":children})
+}
+
+fn first_xml_diff_path(actual: &serde_json::Value, expected: &serde_json::Value, path: &str) -> Option<String> {
+    if actual == expected { return None; }
+    let (Some(a_obj), Some(e_obj)) = (actual.as_object(), expected.as_object()) else {
+        return Some(path.to_owned());
+    };
+    if a_obj.get("name") != e_obj.get("name") || a_obj.get("namespace") != e_obj.get("namespace") || a_obj.get("attributes") != e_obj.get("attributes") {
+        return Some(path.to_owned());
+    }
+    let (Some(a_children), Some(e_children)) = (a_obj.get("children").and_then(|v| v.as_array()), e_obj.get("children").and_then(|v| v.as_array())) else {
+        return Some(path.to_owned());
+    };
+    let mut tag_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, (ac, ec)) in a_children.iter().zip(e_children.iter()).enumerate() {
+        let child_name = ac.get("name").and_then(|v| v.as_str()).unwrap_or("#text");
+        let count = tag_counts.entry(child_name.to_owned()).or_insert(0);
+        *count += 1;
+        let child_path = if child_name == "#text" {
+            format!("{path}/text()[{}]", idx + 1)
+        } else {
+            format!("{path}/a:{child_name}[{count}]")
+        };
+        if let Some(diff) = first_xml_diff_path(ac, ec, &child_path) {
+            return Some(diff);
+        }
+    }
+    if a_children.len() != e_children.len() {
+        let extra = if a_children.len() > e_children.len() { &a_children[e_children.len()] } else { &e_children[a_children.len()] };
+        let child_name = extra.get("name").and_then(|v| v.as_str()).unwrap_or("#text");
+        let count = tag_counts.entry(child_name.to_owned()).or_insert(0);
+        *count += 1;
+        return Some(if child_name == "#text" { format!("{path}/text()") } else { format!("{path}/a:{child_name}[{count}]") });
+    }
+    Some(path.to_owned())
+}
+
+/// Match preserved rows or columns in order when only insertions or only deletions occurred.
+/// Returns a mapping from each new index to `Some(old_index)` for preserved entries or `None` for newly inserted entries.
+fn match_axis_entries<T: PartialEq>(old: &[T], new: &[T]) -> Option<Vec<Option<usize>>> {
+    if new.len() < old.len() {
+        // Pure deletion: every entry in `new` must match an entry in `old` in order.
+        let mut mapping = Vec::with_capacity(new.len());
+        let mut cursor = 0;
+        for item in new {
+            let found = (cursor..old.len()).find(|&i| old[i] == *item)?;
+            mapping.push(Some(found));
+            cursor = found + 1;
+        }
+        Some(mapping)
+    } else if new.len() > old.len() {
+        // Pure insertion: every entry in `old` must match an entry in `new` in order.
+        let mut mapping = vec![None; new.len()];
+        let mut cursor = 0;
+        for (old_idx, item) in old.iter().enumerate() {
+            let found = (cursor..new.len()).find(|&i| new[i] == *item)?;
+            mapping[found] = Some(old_idx);
+            cursor = found + 1;
+        }
+        Some(mapping)
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_local_table_axis_edit<'a>(
+    xml: &str,
+    table: Node<'a, 'a>,
+    expected: Node<'a, 'a>,
+    generated: &str,
+    generated_table: Node<'a, 'a>,
+    rows: &[Vec<String>],
+    next_rows: &[Vec<String>],
+    format: &crate::table_format::TableFormat,
+    next_format: &crate::table_format::TableFormat,
+    theme: &crate::design::Theme,
+    edits: &mut Edits,
+) -> Result<bool> {
+    if !format.merges.is_empty() || !next_format.merges.is_empty() { return Ok(false); }
+    let old_r_count = rows.len();
+    let new_r_count = next_rows.len();
+    let old_c_count = rows[0].len();
+    let new_c_count = next_rows[0].len();
+    let row_change = old_r_count != new_r_count;
+    let col_change = old_c_count != new_c_count;
+    if row_change == col_change { return Ok(false); }
+
+    let actual_trs: Vec<_> = table.children().filter(|n| n.has_tag_name((A, "tr"))).collect();
+    let expected_trs: Vec<_> = expected.children().filter(|n| n.has_tag_name((A, "tr"))).collect();
+    let gen_trs: Vec<_> = generated_table.children().filter(|n| n.has_tag_name((A, "tr"))).collect();
+    if actual_trs.len() != old_r_count || expected_trs.len() != old_r_count || gen_trs.len() != new_r_count { return Ok(false); }
+
+    let Some(tbl_grid) = child(table, A, "tblGrid") else { return Ok(false); };
+    let actual_cols: Vec<_> = tbl_grid.children().filter(|n| n.has_tag_name((A, "gridCol"))).collect();
+    let Some(gen_grid) = child(generated_table, A, "tblGrid") else { return Ok(false); };
+    let gen_cols: Vec<_> = gen_grid.children().filter(|n| n.has_tag_name((A, "gridCol"))).collect();
+    if actual_cols.len() != old_c_count || gen_cols.len() != new_c_count { return Ok(false); }
+
+    let mut local_edits: Edits = Vec::new();
+
+    if row_change {
+        // Check column widths match if changed.
+        for (old_col, gen_col) in actual_cols.iter().zip(gen_cols.iter()) {
+            if let Some(w) = gen_col.attribute("w") {
+                if old_col.attribute("w") != Some(w) { set_attribute(xml, *old_col, "w", w, &mut local_edits)?; }
+            }
+        }
+        let row_sig = |r_list: &[Vec<String>], fmt: &crate::table_format::TableFormat| -> Vec<Vec<(String, crate::table_format::CellStyle)>> {
+            (0..r_list.len()).map(|r| (0..old_c_count).map(|c| (r_list[r][c].clone(), fmt.cell_style(r, c))).collect()).collect()
+        };
+        let Some(mapping) = match_axis_entries(&row_sig(rows, format), &row_sig(next_rows, next_format)) else { return Ok(false); };
+        let preserved_old: BTreeSet<usize> = mapping.iter().filter_map(|m| *m).collect();
+        // Verify preserved rows that shifted index don't silently change default row fill/color unless safely updatable.
+        for (new_r, entry) in mapping.iter().enumerate() {
+            let Some(old_r) = *entry else { continue; };
+            let old_tr = actual_trs[old_r];
+            let exp_tr = expected_trs[old_r];
+            let gen_tr = gen_trs[new_r];
+            if let Some(h) = gen_tr.attribute("h") {
+                if old_tr.attribute("h") != Some(h) { set_attribute(xml, old_tr, "h", h, &mut local_edits)?; }
+            }
+            if old_r != new_r {
+                let old_tcs: Vec<_> = old_tr.children().filter(|n| n.has_tag_name((A, "tc"))).collect();
+                let exp_tcs: Vec<_> = exp_tr.children().filter(|n| n.has_tag_name((A, "tc"))).collect();
+                let gen_tcs: Vec<_> = gen_tr.children().filter(|n| n.has_tag_name((A, "tc"))).collect();
+                if old_tcs.len() != old_c_count || exp_tcs.len() != old_c_count || gen_tcs.len() != old_c_count { return Ok(false); }
+                for c in 0..old_c_count {
+                    let style = format.cell_style(old_r, c);
+                    let old_fill = style.fill.as_deref().unwrap_or(crate::table_format::default_fill(old_r));
+                    let new_fill = style.fill.as_deref().unwrap_or(crate::table_format::default_fill(new_r));
+                    let old_fg = crate::table_format::effective_default_color(old_r, style.fill.as_deref(), Some(theme));
+                    let new_fg = crate::table_format::effective_default_color(new_r, style.fill.as_deref(), Some(theme));
+                    if old_fill != new_fill {
+                        let Some(props) = child(old_tcs[c], A, "tcPr") else { return Ok(false); };
+                        let Some(exp_props) = child(exp_tcs[c], A, "tcPr") else { return Ok(false); };
+                        let Some(gen_props) = child(gen_tcs[c], A, "tcPr") else { return Ok(false); };
+                        let order = ["lnL","lnR","lnT","lnB","lnTlToBr","lnBlToTr","cell3D","noFill","solidFill","gradFill","blipFill","pattFill","grpFill","headers","extLst"];
+                        for name in ["noFill","solidFill","gradFill","blipFill","pattFill","grpFill"] {
+                            if child(props, A, name).map(xml_value) != child(exp_props, A, name).map(xml_value) { return Ok(false); }
+                        }
+                        for name in ["noFill","solidFill","gradFill","blipFill","pattFill","grpFill"] {
+                            merge_child(xml, props, generated, gen_props, A, name, &order, &mut local_edits)?;
+                        }
+                    }
+                    if (old_r == 0) != (new_r == 0) || old_fg != new_fg {
+                        if style.text_style.as_ref().and_then(|s| s.color.as_ref()).is_none() || (old_r == 0) != (new_r == 0) {
+                            let Some(body) = child(old_tcs[c], A, "txBody") else { return Ok(false); };
+                            let Some(gen_body) = child(gen_tcs[c], A, "txBody") else { return Ok(false); };
+                            if body.descendants().any(|n| n.has_tag_name((A, "hlinkClick")) || n.has_tag_name((A, "hlinkMouseOver"))) { return Ok(false); }
+                            crate::table_format::patch_paragraphs(xml, body, generated, gen_body, &mut local_edits)?;
+                        }
+                    }
+                }
+            }
+        }
+        // Delete removed rows.
+        for (old_r, tr) in actual_trs.iter().enumerate() {
+            if !preserved_old.contains(&old_r) {
+                local_edits.push((tr.range(), String::new()));
+            }
+        }
+        // Insert added rows in groups before the next preserved row (or at end of a:tbl).
+        let mut new_i = 0;
+        while new_i < new_r_count {
+            if mapping[new_i].is_some() { new_i += 1; continue; }
+            let mut batch = String::new();
+            while new_i < new_r_count && mapping[new_i].is_none() {
+                batch.push_str(&fragment(generated, gen_trs[new_i]));
+                new_i += 1;
+            }
+            let before = mapping[new_i..].iter().find_map(|m| *m).map(|old_idx| actual_trs[old_idx]);
+            insert_child(xml, table, &batch, before, &mut local_edits)?;
+        }
+    } else {
+        // Column-only insertion or deletion.
+        let col_sig = |r_list: &[Vec<String>], fmt: &crate::table_format::TableFormat, c_count: usize| -> Vec<Vec<(String, crate::table_format::CellStyle)>> {
+            (0..c_count).map(|c| (0..old_r_count).map(|r| (r_list[r][c].clone(), fmt.cell_style(r, c))).collect()).collect()
+        };
+        let Some(mapping) = match_axis_entries(&col_sig(rows, format, old_c_count), &col_sig(next_rows, next_format, new_c_count)) else { return Ok(false); };
+        let preserved_old: BTreeSet<usize> = mapping.iter().filter_map(|m| *m).collect();
+        // Update row heights if changed.
+        for (old_tr, gen_tr) in actual_trs.iter().zip(gen_trs.iter()) {
+            if let Some(h) = gen_tr.attribute("h") {
+                if old_tr.attribute("h") != Some(h) { set_attribute(xml, *old_tr, "h", h, &mut local_edits)?; }
+            }
+        }
+        // Update preserved gridCol widths, delete removed gridCols, insert added gridCols.
+        for (new_c, entry) in mapping.iter().enumerate() {
+            if let Some(old_c) = *entry {
+                if let Some(w) = gen_cols[new_c].attribute("w") {
+                    if actual_cols[old_c].attribute("w") != Some(w) { set_attribute(xml, actual_cols[old_c], "w", w, &mut local_edits)?; }
+                }
+            }
+        }
+        for (old_c, col_node) in actual_cols.iter().enumerate() {
+            if !preserved_old.contains(&old_c) { local_edits.push((col_node.range(), String::new())); }
+        }
+        let mut new_c = 0;
+        while new_c < new_c_count {
+            if mapping[new_c].is_some() { new_c += 1; continue; }
+            let mut batch = String::new();
+            while new_c < new_c_count && mapping[new_c].is_none() {
+                batch.push_str(&fragment(generated, gen_cols[new_c]));
+                new_c += 1;
+            }
+            let before = mapping[new_c..].iter().find_map(|m| *m).map(|old_idx| actual_cols[old_idx]);
+            insert_child(xml, tbl_grid, &batch, before, &mut local_edits)?;
+        }
+        // For each row, delete removed cells and insert added cells (preserving existing cells and a:tr/a:extLst).
+        for r in 0..old_r_count {
+            let old_tcs: Vec<_> = actual_trs[r].children().filter(|n| n.has_tag_name((A, "tc"))).collect();
+            let gen_tcs: Vec<_> = gen_trs[r].children().filter(|n| n.has_tag_name((A, "tc"))).collect();
+            if old_tcs.len() != old_c_count || gen_tcs.len() != new_c_count { return Ok(false); }
+            for (old_c, tc) in old_tcs.iter().enumerate() {
+                if !preserved_old.contains(&old_c) { local_edits.push((tc.range(), String::new())); }
+            }
+            let tr_ext = child(actual_trs[r], A, "extLst");
+            let mut new_c = 0;
+            while new_c < new_c_count {
+                if mapping[new_c].is_some() { new_c += 1; continue; }
+                let mut batch = String::new();
+                while new_c < new_c_count && mapping[new_c].is_none() {
+                    batch.push_str(&fragment(generated, gen_tcs[new_c]));
+                    new_c += 1;
+                }
+                let before = mapping[new_c..].iter().find_map(|m| *m).map(|old_idx| old_tcs[old_idx]).or(tr_ext);
+                insert_child(xml, actual_trs[r], &batch, before, &mut local_edits)?;
+            }
+        }
+    }
+    edits.extend(local_edits);
+    Ok(true)
+}
+
 fn xml_value(node: Node<'_, '_>) -> serde_json::Value {
     xml_value_with_hyperlinks(node, false)
 }
@@ -598,8 +896,22 @@ fn patch_element(xml: &str, node: Node<'_, '_>, old: &Element, new: &Element, id
             let expected = previous.descendants().find(|node| node.has_tag_name((A, "tbl"))).ok_or_else(|| Error::Invalid("previous table missing".into()))?;
             let generated_table = next.descendants().find(|node| node.has_tag_name((A, "tbl"))).ok_or_else(|| Error::Invalid("generated table missing".into()))?;
             if rows.len() != next_rows.len() || rows[0].len() != next_rows[0].len() {
-                if xml_value(table) != xml_value(expected) { return Err(Error::Unsupported("custom native table formatting is preserved; structural replacement is not safely representable".into())); }
-                edits.push((table.range(), fragment(&generated, generated_table)));
+                let actual_val = normalized_table_xml_value(table, "graphicData", false);
+                let expected_val = normalized_table_xml_value(expected, "graphicData", false);
+                if actual_val != expected_val {
+                    let diff = first_xml_diff_path(&actual_val, &expected_val, "a:tbl").unwrap_or_else(|| "a:tbl".into());
+                    return Err(Error::Unsupported(format!(
+                        "custom native table formatting is preserved; structural replacement is not safely representable (first difference at {diff})"
+                    )));
+                }
+                let local_applied = if font_size == next_size {
+                    try_local_table_axis_edit(xml, table, expected, &generated, generated_table, rows, next_rows, format, next_format, theme, edits)?
+                } else {
+                    false
+                };
+                if !local_applied {
+                    edits.push((table.range(), fragment(&generated, generated_table)));
+                }
             } else {
                 fn cells<'node, 'input>(table: Node<'node, 'input>) -> Vec<Node<'node, 'input>> { table.children().filter(|node| node.has_tag_name((A,"tr"))).flat_map(|row| row.children().filter(|cell| cell.has_tag_name((A,"tc")))).collect() }
                 let actual_cells = cells(table); let expected_cells = cells(expected); let generated_cells = cells(generated_table);
@@ -610,7 +922,11 @@ fn patch_element(xml: &str, node: Node<'_, '_>, old: &Element, new: &Element, id
                     let next_cell = generated_cells[index]; let previous_cell = expected_cells[index];
                     let body = child(cell, A, "txBody").ok_or_else(|| Error::Unsupported("table cell text missing".into()))?;
                     let rich = [&old_style.text_format,&style.text_format].iter().any(|format| format.as_ref().is_some_and(|format| !format.paragraphs.is_empty()));
-                    let style_changed = old_style.text_style != style.text_style || old_style.text_format != style.text_format || font_size != next_size;
+                    let default_color_changed = crate::table_format::effective_default_color(row, old_style.fill.as_deref(), Some(theme))
+                        != crate::table_format::effective_default_color(row, style.fill.as_deref(), Some(theme))
+                        && style.text_style.as_ref().and_then(|s| s.color.as_ref()).is_none()
+                        && style.text_format.as_ref().is_none_or(|f| f.paragraphs.is_empty());
+                    let style_changed = old_style.text_style != style.text_style || old_style.text_format != style.text_format || font_size != next_size || default_color_changed;
                     if style_changed || (before != after && rich) {
                         validate_rich_style(body, &resources.hyperlinks).map_err(|error| Error::Unsupported(format!("slide_id {}, element {}, cell ({row}, {column}): {error}", binding.id, new.bounds().0)))?;
                         if body.descendants().any(|node| node.has_tag_name((A,"hlinkClick")) || node.has_tag_name((A,"hlinkMouseOver"))) { return Err(Error::Unsupported("native cell hyperlinks are preserved; text style replacement is unsupported".into())); }

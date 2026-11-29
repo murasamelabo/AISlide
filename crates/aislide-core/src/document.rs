@@ -1,4 +1,4 @@
-﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text, validate_deck}, report::ReportInput, sources::{SourceDocument, validate_source}, Error, Result};
+﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::ReportInput, sources::{SourceDocument, validate_source}, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use json_patch::Patch;
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,7 @@ pub struct TransactionResult {
     #[serde(skip_serializing_if = "Vec::is_empty")] pub render_warnings: Vec<crate::export_static::RenderWarning>,
     #[serde(skip_serializing_if = "Vec::is_empty")] pub removed: Vec<RemovedElements>,
     #[serde(skip_serializing_if = "Vec::is_empty")] pub dropped_review: Vec<DroppedReview>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub text_replace: Option<crate::text_ops::TextReplaceReport>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -147,11 +148,20 @@ fn content_ref(document: &Document) -> ContentRef<'_> {
 }
 
 fn seal(document: &mut Document) -> Result<()> {
+    seal_with_previous(document, None)
+}
+
+fn seal_with_previous(document: &mut Document, previous: Option<&Deck>) -> Result<()> {
     valid_text(&document.id, 80)?;
     if document.version != 1 || document.id.is_empty() || document.revision > MAX_REVISION || document.sources.len() > 8 || document.bindings.len() > 4096 { return Err(Error::Invalid("document version, identity, revision or resource count is invalid".into())); }
     crate::preflight::serialized_bytes(&content_ref(document), document.capacity_profile.limits().document_bytes, "document content including immutable origin")?;
-    crate::preflight::deck(&document.deck, document.capacity_profile.limits())?;
-    validate_deck(&document.deck)?;
+    let allow_existing_over = document.origin.is_some();
+    if let Some(before) = previous {
+        crate::preflight::enforce_image_growth(before, &document.deck, document.capacity_profile, allow_existing_over)?;
+    } else {
+        crate::preflight::check_deck(&document.deck, document.capacity_profile, allow_existing_over)?;
+    }
+    crate::model::validate_deck_structure(&document.deck, allow_existing_over)?;
     if let Some(state) = &document.references { crate::references::validate(state)?; }
     if let Some(record) = &document.guided_record { crate::guided::validate_record(record)?; }
     crate::parts::state::refresh(&mut document.parts,&document.deck,document.origin.as_ref())?;
@@ -202,7 +212,7 @@ fn seal(document: &mut Document) -> Result<()> {
 
 pub fn verify(document: &Document) -> Result<()> {
     crate::preflight::serialized_bytes(document, document.capacity_profile.limits().document_bytes, "complete document including immutable origin")?;
-    crate::preflight::deck(&document.deck, document.capacity_profile.limits())?;
+    crate::preflight::check_deck(&document.deck, document.capacity_profile, document.origin.is_some())?;
     let mut checked = document.clone(); seal(&mut checked)?;
     if checked.hash != document.hash { return Err(Error::Conflict("document content has changed outside a transaction".into())); }
     Ok(())
@@ -223,7 +233,7 @@ pub fn import_document(id: String, bytes: Vec<u8>) -> Result<Value> {
 
 pub fn import_document_with_profile(id: String, bytes: Vec<u8>, capacity_profile: crate::limits::CapacityProfile) -> Result<Value> {
     if bytes.len() > capacity_profile.limits().archive_bytes { return Err(Error::Limit("selected profile archive budget".into())); }
-    let imported = crate::import::import_pptx(bytes.clone())?;
+    let imported = crate::import::import_pptx_with_profile(bytes.clone(), capacity_profile)?;
     let mut document = Document { capacity_profile, version: 1, id, revision: 0, hash: String::new(), deck: imported.deck, sources: Vec::new(), bindings: Vec::new(), references: None, parts: Vec::new(), report: None, guided_record: None,
         origin: Some(ImportedOrigin { base64: STANDARD.encode(&bytes), sha256: digest(&bytes), native: false }) };
     seal(&mut document)?;
@@ -240,6 +250,8 @@ pub fn open_presentation_with_profile(id: String, bytes: Vec<u8>, capacity_profi
     let mut imported = crate::native::read(&package)?;
     let (sources, bindings, parts, references, guided_record) = imported.metadata.map(|metadata| (metadata.sources, metadata.bindings, metadata.parts, metadata.references, metadata.guided_record)).unwrap_or_default();
     let parts = crate::parts::state::imported_parts(parts, &mut imported.warnings)?;
+    let budget = crate::preflight::check_deck(&imported.deck, capacity_profile, true)?;
+    imported.warnings.extend(budget.warnings);
     let mut document = Document { capacity_profile, version: 1, id, revision: 0, hash: String::new(), deck: imported.deck, sources, bindings, references, parts, report: None, guided_record,
         origin: Some(ImportedOrigin { base64: STANDARD.encode(&bytes), sha256: digest(&bytes), native: true }) };
     seal(&mut document)?;
@@ -271,9 +283,10 @@ pub fn transact(document: &Document, transaction: Transaction) -> Result<Transac
     if document.deck.slides.iter().map(|slide| &slide.id).ne(updated.deck.slides.iter().map(|slide| &slide.id)) {
         crate::fields::refresh_pagination(&mut updated.deck, Some(&document.deck));
     }
+    crate::guided::sync_slide_titles(&document.deck, &mut updated.deck);
     crate::references::refresh(&mut updated)?;
-    seal(&mut updated)?;
-    if updated.hash == document.hash { return Ok(TransactionResult { document: document.clone(), receipt: None, changes: Vec::new(), diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new() }); }
+    seal_with_previous(&mut updated, Some(&document.deck))?;
+    if updated.hash == document.hash { return Ok(TransactionResult { document: document.clone(), receipt: None, changes: Vec::new(), diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None }); }
     updated.revision = document.revision.checked_add(1).filter(|revision| *revision <= MAX_REVISION).ok_or_else(|| Error::Limit("document revision exhausted".into()))?;
     crate::preflight::serialized_bytes(&updated, document.capacity_profile.limits().document_bytes, "complete transaction document")?;
     let updated_content = serde_json::to_value(content_ref(&updated))?;
@@ -293,7 +306,7 @@ pub fn transact(document: &Document, transaction: Transaction) -> Result<Transac
     }
     let changes = serde_json::to_value(&transaction.operations)?.as_array().into_iter().flatten().filter_map(|operation| operation["path"].as_str().map(String::from)).collect();
     let receipt = UndoReceipt { document_id: updated.id.clone(), after_hash: updated.hash.clone(), inverse };
-    Ok(TransactionResult { document: updated, receipt: Some(receipt), changes, diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new() })
+    Ok(TransactionResult { document: updated, receipt: Some(receipt), changes, diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None })
 }
 
 pub fn undo(document: &Document, expected_revision: u64, receipt: UndoReceipt) -> Result<TransactionResult> {

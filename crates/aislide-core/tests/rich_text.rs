@@ -1006,3 +1006,49 @@ fn issue104_replace_text_content_preserves_paragraph_styles_and_attributes_witho
     assert_eq!(dropped_first["format"]["paragraphs"][0]["runs"][0]["style"]["color"], "778899");
     assert_eq!(dropped_first["format"]["paragraphs"][1]["alignment"], "right");
 }
+
+#[test]
+fn issue112_single_paragraph_diff_preserves_run_styles_and_warns_on_ambiguous_span() {
+    let fixture = || {
+        let mut el = text_element();
+        el["text"] = json!("前半の説明文で、指標Aは条件Bのもとで、強調する語は途中まで同じで、後半は消える部分（補足の説明。条件は別紙）。結びの文は 約 3 件");
+        el["format"] = json!({"paragraphs":[{"runs":[
+            {"text":"前半の説明文で、指標Aは条件Bのもとで、","style":{"bold":false,"color":"@dk2","font_size":16}},
+            {"text":"強調する語は途中まで同じで、後半は消える部分","style":{"bold":true,"color":"@accent2","font_size":16}},
+            {"text":"（補足の説明。条件は別紙）。結びの文は 約 3 件","style":{"bold":false,"color":"@dk2","font_size":16}}
+        ]}]});
+        el
+    };
+
+    // Case t3: replacing only brackets in the trailing normal run preserves normal style on brackets and inner text, with ZERO warnings!
+    let doc = execute_request(json!({"op":"new_document","id":"issue112","deck":deck(fixture())})).unwrap();
+    let slide_id = doc["deck"]["slides"][0]["id"].as_str().unwrap().to_owned();
+    let target_id = doc["deck"]["slides"][0]["elements"][0]["id"].as_str().unwrap().to_owned();
+    let t3 = execute_request(json!({
+        "op":"replace_text_content","document":doc,"expected_revision":0,"slide_id":slide_id,"id":target_id,
+        "text":"前半の説明文で、指標Aは条件Bのもとで、強調する語は途中まで同じで、後半は消える部分［補足の説明。条件は別紙］。結びの文は 約 3 件"
+    })).unwrap();
+    assert!(t3.get("render_warnings").is_none() || t3["render_warnings"].as_array().unwrap().is_empty(), "t3 must not emit style warning: {t3}");
+    let t3_runs = t3["document"]["deck"]["slides"][0]["elements"][0]["format"]["paragraphs"][0]["runs"].as_array().unwrap();
+    assert_eq!(t3_runs.len(), 3, "{t3_runs:?}");
+    assert_eq!(t3_runs[1]["text"], "強調する語は途中まで同じで、後半は消える部分");
+    assert_eq!(t3_runs[1]["style"]["bold"], true);
+    assert_eq!(t3_runs[1]["style"]["color"], "@accent2");
+    assert_eq!(t3_runs[2]["text"], "［補足の説明。条件は別紙］。結びの文は 約 3 件");
+    assert_eq!(t3_runs[2]["style"]["bold"], false);
+    assert_eq!(t3_runs[2]["style"]["color"], "@dk2");
+
+    // Case t1: rewriting across emphasis run + normal run keeps matched normal substring normal AND emits RICH_TEXT_STYLE_INHERITED warning for the ambiguous span!
+    let t1 = execute_request(json!({
+        "op":"replace_text_content","document":doc,"expected_revision":0,"slide_id":slide_id,"id":target_id,
+        "text":"前半の説明文で、指標Aは条件Bのもとで、強調する語は途中まで同じだった。通常の書式で書き直した補足の説明と、結びの文は 約 3 件"
+    })).unwrap();
+    let t1_runs = t1["document"]["deck"]["slides"][0]["elements"][0]["format"]["paragraphs"][0]["runs"].as_array().unwrap();
+    // "補足の説明と、結びの文は 約 3 件" stays normal (@dk2, bold=false)!
+    let trailing = t1_runs.last().unwrap();
+    assert!(trailing["text"].as_str().unwrap().contains("補足の説明と、結びの文は 約 3 件"), "{t1_runs:?}");
+    assert_eq!(trailing["style"]["bold"], false);
+    assert_eq!(trailing["style"]["color"], "@dk2");
+    let warnings = t1["render_warnings"].as_array().expect("ambiguous cross-run edit must emit warning");
+    assert!(warnings.iter().any(|w| w["code"] == "RICH_TEXT_STYLE_INHERITED" && w["message"].as_str().unwrap().contains("@accent2")), "{warnings:?}");
+}

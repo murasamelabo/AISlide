@@ -772,7 +772,7 @@ impl Scene<'_> {
                                 text_height.max(1.0),
                             ],
                             *font_size,
-                            crate::table_format::default_color(row_index),
+                            crate::table_format::effective_default_color(row_index, style.fill.as_deref(), Some(self.theme)),
                             row_index == 0,
                             &text_format,
                         )?;
@@ -2123,7 +2123,24 @@ fn chart_svg(
             }
             if !kind.is_xy() {
                 use plotters::style::text_anchor::{HPos, Pos, VPos};
+                let step = if categories.len() <= 1 {
+                    1
+                } else if horizontal {
+                    let (_, y0) = chart.backend_coord(&(lower, 0.5));
+                    let (_, y1) = chart.backend_coord(&(lower, 1.5));
+                    let slot_px = f64::from((y1 - y0).abs()).max(1.0);
+                    (16.0 / slot_px).ceil().max(1.0) as usize
+                } else {
+                    let (x0, _) = chart.backend_coord(&(0.5, lower));
+                    let (x1, _) = chart.backend_coord(&(1.5, lower));
+                    let slot_px = f64::from((x1 - x0).abs()).max(1.0);
+                    let max_label = label_width(fonts, categories, 13.0);
+                    ((max_label + 6.0) / slot_px).ceil().max(1.0) as usize
+                };
                 for (index, category) in categories.iter().enumerate() {
+                    if index % step != 0 {
+                        continue;
+                    }
                     let slot = if horizontal { (categories.len() - 1 - index) as f64 } else { index as f64 };
                     let coordinate = if horizontal {
                         (lower, slot + 0.5)

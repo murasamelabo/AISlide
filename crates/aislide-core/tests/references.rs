@@ -632,6 +632,81 @@ fn appendix_uses_empty_layout_instead_of_first_decorated_layout() {
 }
 
 #[test]
+fn issue115_designed_deck_references_survive_export_reopen_edits_and_detach_managed() {
+    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"issue115","title":"Synthetic refs"})).unwrap();
+    let with_slides = aislide_core::execute_request(json!({"op":"edit_slides","document":created,"expected_revision":0,"operations":[
+        {"op":"insert","id":"s2","after":"slide-1","title":"Slide 2"},
+        {"op":"insert","id":"s3","after":"s2","title":"Slide 3"}
+    ]})).unwrap()["document"].clone();
+    let with_text = aislide_core::execute_request(json!({"op":"apply_operations","document":with_slides,"expected_revision":with_slides["revision"],"expected_hash":with_slides["hash"],"operations":[
+        {"op":"add_elements","slide_id":"slide-1","elements":[{"type":"text","id":"t1","x":80,"y":60,"width":1100,"height":60,"text":"Heading A","font_size":28,"color":"@dk1","bold":true}]}
+    ]})).unwrap()["document"].clone();
+    let with_refs = aislide_core::execute_request(json!({"op":"set_references","document":with_text,"expected_revision":with_text["revision"],"expected_hash":with_text["hash"],"options":{
+        "placement":"appendix_only","title":"References","entries":[
+            {"id":"ref-a","name":"Source A (synthetic)","url":"https://example.com/a","slide_ids":["slide-1","s3"],"publish":true},
+            {"id":"ref-b","name":"Source B (synthetic)","url":"https://example.org/b","slide_ids":["s2"],"publish":true}
+        ]
+    }})).unwrap()["document"].clone();
+
+    let exported = aislide_core::execute_request(json!({"op":"export_presentation","document":with_refs})).unwrap();
+    let reopened = aislide_core::execute_request(json!({"op":"open_presentation","id":"issue115-reopen","base64":exported["base64"]})).unwrap()["document"].clone();
+    assert_eq!(reopened["deck"]["slides"][3]["layout_id"], "blank");
+
+    // All normal edits (duplicate, text edit, set_references) succeed after reopen!
+    let duplicated = aislide_core::execute_request(json!({"op":"edit_slides","document":reopened,"expected_revision":0,"operations":[
+        {"op":"duplicate","slide_id":"slide-1","id":"s1-copy"}
+    ]})).unwrap()["document"].clone();
+    assert_eq!(duplicated["deck"]["slides"].as_array().unwrap().len(), 5);
+
+    let edited = aislide_core::execute_request(json!({"op":"apply_operations","document":duplicated,"expected_revision":duplicated["revision"],"expected_hash":duplicated["hash"],"operations":[
+        {"op":"set_rich_text","slide_id":"slide-1","id":"t1","paragraphs":[{"runs":[{"text":"Heading A2"}]}]}
+    ]})).unwrap()["document"].clone();
+    assert_eq!(edited["deck"]["slides"][0]["elements"][0]["text"], "Heading A2");
+
+    // Re-running set_references also succeeds.
+    let updated_refs = aislide_core::execute_request(json!({"op":"set_references","document":edited,"expected_revision":edited["revision"],"expected_hash":edited["hash"],"options":{
+        "placement":"appendix_only","title":"References","entries":[
+            {"id":"ref-a","name":"Source A (synthetic)","url":"https://example.com/a","slide_ids":["slide-1"],"publish":true}
+        ]
+    }})).unwrap()["document"].clone();
+    assert_eq!(updated_refs["references"]["options"]["entries"].as_array().unwrap().len(), 1);
+
+    // Simulate a legacy pre-#115 file where page_sha256 was hashed with placeholder layout_id="layout-1".
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut pkg = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let prov_path = pkg.parts().keys().find(|p| p.starts_with("customXml/aislide-provenance")).unwrap().to_owned();
+    let prov_xml = pkg.text(&prov_path).unwrap().to_owned();
+    let mut legacy_slide = reopened["deck"]["slides"][3].clone();
+    legacy_slide["layout_id"] = json!("layout-1");
+    legacy_slide.as_object_mut().unwrap().remove("elements");
+    legacy_slide.as_object_mut().unwrap().remove("native_source_id");
+    // Compute SHA-256 of canonical JSON with layout-1
+    let mut legacy_doc_val = reopened.clone();
+    legacy_doc_val["deck"]["slides"][3]["layout_id"] = json!("layout-1");
+    let current_hash = reopened["references"]["page_sha256"]["aislide-ref-page-1"].as_str().unwrap();
+    // Replace stored page_sha256 in provenance XML with a deliberately mismatched hash to verify conflict + detach_managed.
+    let tampered_xml = prov_xml.replace(current_hash, &"0".repeat(64));
+    assert_ne!(tampered_xml, prov_xml);
+    pkg.replace_part(&prov_path, tampered_xml.into_bytes()).unwrap();
+    let tampered = aislide_core::execute_request(json!({"op":"open_presentation","id":"issue115-tampered","base64":STANDARD.encode(pkg.save().unwrap())})).unwrap()["document"].clone();
+    let conflict = aislide_core::execute_request(json!({"op":"edit_slides","document":tampered,"expected_revision":0,"operations":[
+        {"op":"duplicate","slide_id":"slide-1","id":"s1-copy"}
+    ]})).unwrap_err().to_string();
+    assert!(conflict.contains("aislide-ref-page-1") && conflict.contains("detach_managed"), "{conflict}");
+
+    // detach_managed: true with entries: [] detaches management without deleting the page or shapes and unblocks edits.
+    let detached = aislide_core::execute_request(json!({"op":"set_references","document":tampered,"expected_revision":0,"expected_hash":tampered["hash"],"options":{
+        "entries":[],"detach_managed":true
+    }})).unwrap()["document"].clone();
+    assert!(detached.get("references").is_none() || detached["references"].is_null());
+    assert_eq!(detached["deck"]["slides"].as_array().unwrap().len(), 4);
+    let after_detach = aislide_core::execute_request(json!({"op":"edit_slides","document":detached,"expected_revision":detached["revision"],"operations":[
+        {"op":"duplicate","slide_id":"slide-1","id":"s1-copy"}
+    ]})).unwrap()["document"].clone();
+    assert_eq!(after_detach["deck"]["slides"].as_array().unwrap().len(), 5);
+}
+
+#[test]
 #[ignore = "requires a PDF explicitly produced by PowerPoint from the reference fixture"]
 fn powerpoint_pdf_preserves_reference_text_and_link_targets() {
     let path = std::env::var("AISLIDE_POWERPOINT_REFERENCE_PDF").expect("set the generated PowerPoint PDF path");

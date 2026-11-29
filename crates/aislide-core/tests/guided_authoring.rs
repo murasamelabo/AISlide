@@ -2482,3 +2482,190 @@ fn issue103_summary_ledger_notes_follow_deck_language_including_caution_and_keep
     let en_created = execute_request(json!({"op":"create_guided_presentation","id":"issue103-en","input":en_input})).unwrap();
     assert!(en_created["document"]["deck"]["slides"][0]["notes"].as_str().unwrap().ends_with("Semantic truth and Office parity require human review."));
 }
+
+#[test]
+fn issue107_guided_headline_edits_sync_slide_title_and_preflight_detects_mismatch() {
+    let mut input = issue75_input();
+    input["language"] = json!("ja");
+    input["authoring"] = json!({"headline_style":"keyword","ledger_notes":"none"});
+    input["slides"] = json!([
+        {"id":"s1","section":"構成","headline":"旧い見出し（合成）","question":"見出しが変わるか","parent_message":"governing","pattern_id":"native-part","sentence_form":"explanation","parallel_basis":"項目","transition":"次へ",
+            "support":[{"clause":"旧い見出し（合成）","body_paths":["/data/rows/0/label"],"evidence_ids":["E1"]}],
+            "part":{"version":1,"preset":"list/icon-rows","title":"項目","data":{"kind":"icon_rows","rows":[{"label":"見本 A","detail":"説明 A"},{"label":"見本 B","detail":"説明 B"}]}}}
+    ]);
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue107","input":input})).unwrap();
+    assert_eq!(created["document"]["deck"]["slides"][0]["title"], "旧い見出し（合成）");
+
+    // 1. replace_text updates both headline and slide.title, and exported PPTX p:cSld/@name matches!
+    let replaced = execute_request(json!({"op":"replace_text","document":created["document"],"expected_revision":created["document"]["revision"],"options":{
+        "search":{"query":"旧い見出し（合成）","include_notes":false},"replacement":"新しい見出し（合成）","replace_all":true
+    }})).unwrap();
+    assert_eq!(replaced["document"]["deck"]["slides"][0]["title"], "新しい見出し（合成）");
+    let exported = execute_request(json!({"op":"export_presentation","document":replaced["document"]})).unwrap();
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let pkg = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(pkg.text("ppt/slides/slide1.xml").unwrap().contains("<p:cSld name=\"新しい見出し（合成）\">"));
+
+    // 2. replace_text_content, update_paragraphs, set_rich_text, and apply_slide_revision also sync slide.title.
+    let r2 = execute_request(json!({"op":"replace_text_content","document":replaced["document"],"expected_revision":replaced["document"]["revision"],"slide_id":"s1","id":"headline","text":"第2見出し（合成）"})).unwrap();
+    assert_eq!(r2["document"]["deck"]["slides"][0]["title"], "第2見出し（合成）");
+
+    let r3 = execute_request(json!({"op":"update_paragraphs","document":r2["document"],"expected_revision":r2["document"]["revision"],"slide_id":"s1","id":"headline","paragraphs":[{"runs":[{"text":"第3見出し（合成）"}]}]})).unwrap();
+    assert_eq!(r3["document"]["deck"]["slides"][0]["title"], "第3見出し（合成）");
+
+    let r4 = execute_request(json!({"op":"apply_operations","document":r3["document"],"expected_revision":r3["document"]["revision"],"expected_hash":r3["document"]["hash"],"operations":[
+        {"op":"set_rich_text","slide_id":"s1","id":"headline","paragraphs":[{"runs":[{"text":"第4見出し（合成）"}]}]}
+    ]})).unwrap();
+    assert_eq!(r4["document"]["deck"]["slides"][0]["title"], "第4見出し（合成）");
+
+    let edits = json!([{"op":"replace_text","id":"headline","text":"第5見出し（合成）"}]);
+    let preview = execute_request(json!({"op":"preview_slide_revision","document":r4["document"],"expected_revision":r4["document"]["revision"],"expected_hash":r4["document"]["hash"],"slide_id":"s1","edits":edits})).unwrap();
+    let r5 = execute_request(json!({"op":"apply_slide_revision","document":r4["document"],"expected_revision":r4["document"]["revision"],"expected_hash":r4["document"]["hash"],"slide_id":"s1","edits":edits,"candidate_hash":preview["candidate_hash"]})).unwrap();
+    assert_eq!(r5["document"]["deck"]["slides"][0]["title"], "第5見出し（合成）");
+
+    // 3. Explicit rename sets a custom slide.title (without changing headline), and preflight flags SLIDE_TITLE_MISMATCH (info).
+    let renamed = execute_request(json!({"op":"edit_slides","document":r5["document"],"expected_revision":r5["document"]["revision"],"operations":[
+        {"op":"rename","slide_id":"s1","title":"別の題名"}
+    ]})).unwrap();
+    assert_eq!(renamed["document"]["deck"]["slides"][0]["title"], "別の題名");
+    let preflight = execute_request(json!({"op":"preflight_presentation","document":renamed["document"]})).unwrap();
+    let mismatch = preflight["findings"].as_array().unwrap().iter().find(|f| f["code"] == "SLIDE_TITLE_MISMATCH").expect("expected SLIDE_TITLE_MISMATCH");
+    assert_eq!(mismatch["severity"], "info");
+
+    // 4. Formatting-only edit on headline does NOT overwrite the explicitly renamed slide.title.
+    let fmt_only = execute_request(json!({"op":"format_text","document":renamed["document"],"expected_revision":renamed["document"]["revision"],"slide_id":"s1","id":"headline","start":0,"end":2,"style":{"italic":true}})).unwrap();
+    assert_eq!(fmt_only["document"]["deck"]["slides"][0]["title"], "別の題名");
+
+    // 5. Ordinary (non-guided) slide with an element named "headline" does NOT auto-sync slide.title.
+    let plain = execute_request(json!({"op":"create_presentation","id":"plain-107","title":"Plain"})).unwrap();
+    let with_hl = execute_request(json!({"op":"apply_operations","document":plain,"expected_revision":0,"expected_hash":plain["hash"],"operations":[
+        {"op":"add_elements","slide_id":"slide-1","elements":[{"type":"text","id":"headline","x":64,"y":64,"width":800,"height":60,"text":"Before","font_size":28,"color":"@dk1","bold":true}]}
+    ]})).unwrap();
+    let plain_edited = execute_request(json!({"op":"replace_text_content","document":with_hl["document"],"expected_revision":with_hl["document"]["revision"],"slide_id":"slide-1","id":"headline","text":"After"})).unwrap();
+    assert_eq!(plain_edited["document"]["deck"]["slides"][0]["title"], plain["deck"]["slides"][0]["title"]);
+}
+
+#[test]
+fn issue108_replace_text_reports_changes_overflow_and_stale_parts_and_supports_skip_and_error() {
+    let mut input = issue75_input();
+    input["language"] = json!("ja");
+    input["authoring"] = json!({"headline_style":"keyword","ledger_notes":"none"});
+    input["slides"] = json!([
+        {"id":"s1","section":"一覧","headline":"一覧の見出し（合成）","question":"一覧か","parent_message":"governing","pattern_id":"native-part","sentence_form":"explanation","parallel_basis":"項目","transition":"次へ",
+            "support":[{"clause":"一覧の見出し（合成）","body_paths":["/data/rows/0/label"],"evidence_ids":["E1"]}],
+            "part":{"version":1,"preset":"list/icon-rows","title":"一覧","data":{"kind":"icon_rows","rows":[{"label":"見本 A","detail":"説明 A"},{"label":"見本 B","detail":"説明 B"}]}}},
+        {"id":"s2","section":"比較","headline":"比較の見出し（合成）","question":"比較か","parent_message":"governing","pattern_id":"native-part","sentence_form":"comparison","parallel_basis":"比較","transition":"終わり",
+            "support":[{"clause":"比較の見出し（合成）","body_paths":["/data/panels/0/label"],"evidence_ids":["E1"]}],
+            "part":{"version":1,"preset":"contrast/panels","title":"比較","data":{"kind":"comparison_panels","panels":[
+                {"label":"見本","items":[{"text":"行 A"}]},
+                {"label":"対照","items":[{"text":"行 B"}]}]}}}
+    ]);
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue108","input":input})).unwrap();
+    let doc = &created["document"];
+
+    // 1. replace_all replaces 3 occurrences, returns replacement_count=3, changes, stale_parts, and TEXT_OVERFLOW warning.
+    let long_label = "見本（合成の長いラベルをここまで足した）";
+    let replaced = execute_request(json!({"op":"replace_text","document":doc,"expected_revision":doc["revision"],"options":{
+        "search":{"query":"見本","include_notes":false},"replacement":long_label,"replace_all":true
+    }})).unwrap();
+    assert_eq!(replaced["text_replace"]["replacement_count"], 3);
+    assert_eq!(replaced["text_replace"]["changes"].as_array().unwrap().len(), 3);
+    assert_eq!(replaced["text_replace"]["stale_parts"].as_array().unwrap().len(), 2);
+    let warnings = replaced["render_warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w["code"] == "TEXT_OVERFLOW" && w["page_index"] == 1), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w["code"] == "MANAGED_PART_STALE"), "{warnings:?}");
+
+    // 2. on_overflow="error" rejects atomically without modifying the document.
+    let err = execute_request(json!({"op":"replace_text","document":doc,"expected_revision":doc["revision"],"options":{
+        "search":{"query":"見本","include_notes":false},"replacement":long_label,"replace_all":true,"on_overflow":"error"
+    }})).unwrap_err().to_string();
+    assert!(err.contains("TEXT_OVERFLOW"), "{err}");
+
+    // 3. skip_managed_parts=true skips matches inside managed parts so parts stay non-stale and update_part still works!
+    let skipped = execute_request(json!({"op":"replace_text","document":doc,"expected_revision":doc["revision"],"options":{
+        "search":{"query":"見本","include_notes":false},"replacement":"置換後","replace_all":true,"skip_managed_parts":true
+    }})).unwrap();
+    assert_eq!(skipped["text_replace"]["replacement_count"], 0);
+    assert_eq!(skipped["document"]["revision"], doc["revision"]);
+    assert!(skipped["document"]["parts"].as_array().unwrap().iter().all(|p| p["stale"] == false));
+
+    // 4. replace_text_content and update_paragraphs also report TEXT_OVERFLOW warnings on edited elements.
+    let panel_heading_id = doc["deck"]["slides"][1]["elements"][4]["children"].as_array().unwrap()
+        .iter().find(|c| c["text"] == "見本").unwrap()["id"].as_str().unwrap().to_owned();
+    let rtc = execute_request(json!({"op":"replace_text_content","document":doc,"expected_revision":doc["revision"],"slide_id":"s2","id":panel_heading_id,"text":long_label})).unwrap();
+    assert!(rtc["render_warnings"].as_array().unwrap().iter().any(|w| w["code"] == "TEXT_OVERFLOW" && w["element_id"] == panel_heading_id), "{rtc}");
+    assert!(rtc["render_warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MANAGED_PART_STALE"), "{rtc}");
+}
+
+#[test]
+fn issue109_update_part_rebuilds_guided_alt_text_and_chart_alt_while_preserving_user_alt() {
+    let mut input = issue75_input();
+    input["language"] = json!("ja");
+    input["authoring"] = json!({"headline_style":"keyword","ledger_notes":"none"});
+    input["slides"] = json!([
+        {"id":"s1","section":"一覧","headline":"行の見出し（合成）","question":"更新されるか","parent_message":"governing","pattern_id":"native-part","sentence_form":"explanation","parallel_basis":"項目","transition":"次へ",
+            "support":[{"clause":"行の見出し（合成）","body_paths":["/data/rows/0/detail"],"evidence_ids":["E1"]}],
+            "part":{"version":1,"preset":"list/icon-rows","title":"見本の行","data":{"kind":"icon_rows","rows":[{"label":"項目 A","detail":"古い説明 A"},{"label":"項目 B","detail":"古い説明 B"}]}}},
+        {"id":"s2","section":"推移","headline":"推移の見出し（合成）","question":"グラフは更新されるか","parent_message":"governing","pattern_id":"native-part","sentence_form":"explanation","parallel_basis":"推移","transition":"終わり",
+            "support":[{"clause":"推移の見出し（合成）","body_paths":["/data/series"],"evidence_ids":["E1"]}],
+            "numbers":[
+                {"path":"/data/series/0/values/0","value":10,"evidence_id":"E1"},
+                {"path":"/data/series/0/values/1","value":20,"evidence_id":"E1"},
+                {"path":"/data/series/0/values/2","value":30,"evidence_id":"E1"}
+            ],
+            "part":{"version":1,"preset":"line-graph/balanced","title":"古いグラフの題","data":{"kind":"chart","categories":["甲","乙","丙"],"series":[{"name":"系列","values":[10,20,30]}],"x_axis":"区分","y_axis":"値"}}}
+    ]);
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue109","input":input})).unwrap();
+    let doc = &created["document"];
+
+    // Initial check_accessibility has no chart_alt_missing.
+    let initial_a11y = execute_request(json!({"op":"check_accessibility","document":doc})).unwrap();
+    assert!(!initial_a11y["issues"].as_array().unwrap().iter().any(|i| i["code"] == "chart_alt_missing"), "{initial_a11y}");
+
+    // 1. update_part on s1 rebuilds the auto-generated root description (old text removed, new text present) and emits PART_ACCESSIBILITY_REBUILT.
+    let mut s1_spec = doc["parts"][0]["spec"].clone();
+    s1_spec["data"]["rows"][0]["detail"] = json!("新しい説明 A");
+    s1_spec["data"]["rows"][1]["detail"] = json!("新しい説明 B");
+    let u1 = execute_request(json!({"op":"update_part","document":doc,"expected_revision":doc["revision"],"slide_id":"s1","id":"guided-part-1","spec":s1_spec})).unwrap();
+    let s1_alt = u1["document"]["deck"]["slides"][0]["review"]["accessibility"]["guided-part-1"]["description"].as_str().unwrap();
+    assert!(s1_alt.contains("新しい説明 A") && !s1_alt.contains("古い説明 A"), "{s1_alt}");
+    assert!(u1["render_warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PART_ACCESSIBILITY_REBUILT"), "{u1}");
+
+    // 2. update_part on s2 rebuilds both root and chart child alt text under the new chart element ID, with ZERO chart_alt_missing and ZERO false dropped_review!
+    let mut s2_spec = doc["parts"][1]["spec"].clone();
+    s2_spec["title"] = json!("新しいグラフの題");
+    s2_spec["data"]["series"][0]["values"] = json!([40, 50, 60]);
+    let u2 = execute_request(json!({"op":"update_part","document":u1["document"],"expected_revision":u1["document"]["revision"],"slide_id":"s2","id":"guided-part-2","spec":s2_spec})).unwrap();
+    assert!(u2.get("dropped_review").is_none() || u2["dropped_review"].as_array().unwrap().is_empty(), "chart alt must not be falsely dropped: {u2}");
+    let s2_root_alt = &u2["document"]["deck"]["slides"][1]["review"]["accessibility"]["guided-part-2"];
+    assert_eq!(s2_root_alt["title"], "新しいグラフの題");
+    let new_chart_id = u2["document"]["deck"]["slides"][1]["elements"][4]["children"].as_array().unwrap()
+        .iter().find(|c| c["type"] == "chart").unwrap()["id"].as_str().unwrap().to_owned();
+    let chart_alt = &u2["document"]["deck"]["slides"][1]["review"]["accessibility"][&new_chart_id];
+    assert_eq!(chart_alt["title"], "新しいグラフの題");
+    assert!(chart_alt["description"].as_str().unwrap().contains("甲 = 40") && chart_alt["description"].as_str().unwrap().contains("丙 = 60"), "{chart_alt}");
+    let a11y_after = execute_request(json!({"op":"check_accessibility","document":u2["document"]})).unwrap();
+    assert!(!a11y_after["issues"].as_array().unwrap().iter().any(|i| i["code"] == "chart_alt_missing"), "{a11y_after}");
+
+    // 3. Explicit user-authored set_accessibility is preserved on the root and rehomed onto the new chart element ID!
+    let custom_root = execute_request(json!({"op":"set_accessibility","document":u2["document"],"expected_revision":u2["document"]["revision"],"slide_id":"s1","element_id":"guided-part-1","metadata":{"title":"手動タイトル","description":"利用者が書いた説明"}})).unwrap();
+    let custom_chart = execute_request(json!({"op":"set_accessibility","document":custom_root["document"],"expected_revision":custom_root["document"]["revision"],"slide_id":"s2","element_id":new_chart_id,"metadata":{"title":"手動グラフ","description":"利用者が書いたグラフ説明"}})).unwrap();
+    s1_spec["data"]["rows"][0]["detail"] = json!("さらに新しい説明 A");
+    let u3 = execute_request(json!({"op":"update_part","document":custom_chart["document"],"expected_revision":custom_chart["document"]["revision"],"slide_id":"s1","id":"guided-part-1","spec":s1_spec})).unwrap();
+    assert_eq!(u3["document"]["deck"]["slides"][0]["review"]["accessibility"]["guided-part-1"]["description"], "利用者が書いた説明");
+    s2_spec["data"]["series"][0]["values"] = json!([70, 80, 90]);
+    let u4 = execute_request(json!({"op":"update_part","document":u3["document"],"expected_revision":u3["document"]["revision"],"slide_id":"s2","id":"guided-part-2","spec":s2_spec})).unwrap();
+    let third_chart_id = u4["document"]["deck"]["slides"][1]["elements"][4]["children"].as_array().unwrap()
+        .iter().find(|c| c["type"] == "chart").unwrap()["id"].as_str().unwrap().to_owned();
+    assert_ne!(third_chart_id, new_chart_id);
+    assert_eq!(u4["document"]["deck"]["slides"][1]["review"]["accessibility"][&third_chart_id]["description"], "利用者が書いたグラフ説明");
+    assert!(u4["render_warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PART_ACCESSIBILITY_REHOMED"), "{u4}");
+
+    // 4. After PPTX export and reopen (where `generated` flag is not stored in OOXML), auto-generated alt text is STILL recognized and rebuilt on update_part!
+    let exported = execute_request(json!({"op":"export_presentation","document":u2["document"]})).unwrap();
+    let reopened = execute_request(json!({"op":"open_presentation","id":"issue109-reopen","base64":exported["base64"]})).unwrap();
+    s1_spec["data"]["rows"][0]["detail"] = json!("再読込後の説明 A");
+    let u5 = execute_request(json!({"op":"update_part","document":reopened["document"],"expected_revision":0,"slide_id":"s1","id":"guided-part-1","spec":s1_spec})).unwrap();
+    let reopened_alt = u5["document"]["deck"]["slides"][0]["review"]["accessibility"]["guided-part-1"]["description"].as_str().unwrap();
+    assert!(reopened_alt.contains("再読込後の説明 A") && !reopened_alt.contains("新しい説明 A"), "{reopened_alt}");
+}

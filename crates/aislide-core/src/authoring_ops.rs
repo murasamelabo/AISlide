@@ -1,7 +1,7 @@
 ﻿use crate::{document::{self, Document, Transaction, TransactionResult}, model::Deck, text_ops, Error, Result};
 use serde_json::json;
 use serde::{Deserialize, Serialize};
-use crate::{model::{Element, element_list}, rich_text::{RichParagraph, RunStyle}, selection::{ElementBundle, SelectionOperation, SelectionEffects}, table_format::{self, TableFormat, TableFormatPatch, CellStyle, MergeRegion}};
+use crate::{model::{Element, element_list}, rich_text::{RichParagraph, RunStyle}, selection::{ElementBundle, SelectionOperation, SelectionEffects}, table_format::{self, TableFormat, TableFormatPatch, CellStyle, CellStylePatch, MergeRegion}};
 
 fn check(document: &Document, expected_revision: u64) -> Result<()> {
     document::verify(document)?;
@@ -92,9 +92,72 @@ pub fn refresh_fields_with_options(document: &Document, expected_revision: u64, 
     replace_deck(document, expected_revision, deck)
 }
 
+fn overflow_warnings_for_targets(deck: &Deck, targets: &[(usize, String)]) -> Result<Vec<crate::export_static::RenderWarning>> {
+    if targets.is_empty() { return Ok(Vec::new()); }
+    let mut by_page: std::collections::BTreeMap<usize, std::collections::BTreeSet<&str>> = std::collections::BTreeMap::new();
+    for (page, id) in targets { by_page.entry(*page).or_default().insert(id.as_str()); }
+    let mut warnings = Vec::new();
+    for (page, ids) in by_page {
+        let Some(slide) = deck.slides.get(page) else { continue; };
+        let single = Deck { slides: vec![slide.clone()], ..deck.clone() };
+        let report = crate::layout::measure_visible_layout(&single)?;
+        for measurement in report.measurements {
+            if !measurement.overflow { continue; }
+            let matched = ids.iter().any(|id| measurement.element_id == *id || measurement.element_id.starts_with(&format!("{id}[")));
+            if !matched { continue; }
+            warnings.push(crate::export_static::RenderWarning {
+                code: "TEXT_OVERFLOW".into(),
+                page_index: page,
+                element_id: measurement.element_id.clone(),
+                element_ids: Vec::new(),
+                scope: Some("slide".into()),
+                message: format!("{} / {} needs {:.1}px height in a {:.1}px frame (blocks project export until shortened or resized)", measurement.slide_id, measurement.element_id, measurement.measured_height, measurement.height),
+            });
+        }
+    }
+    Ok(warnings)
+}
+
+fn newly_stale_parts(before: &Document, after: &Document) -> Vec<text_ops::StalePartNotice> {
+    let was_stale: std::collections::BTreeSet<(&str, &str)> = before.parts.iter()
+        .filter(|part| part.stale)
+        .map(|part| (part.slide_id.as_str(), part.element_id.as_str()))
+        .collect();
+    after.parts.iter()
+        .filter(|part| part.stale && !was_stale.contains(&(part.slide_id.as_str(), part.element_id.as_str())))
+        .map(|part| text_ops::StalePartNotice { slide_id: part.slide_id.clone(), part_id: part.element_id.clone() })
+        .collect()
+}
+
+fn append_stale_part_warnings(deck: &Deck, stale: &[text_ops::StalePartNotice], out: &mut Vec<crate::export_static::RenderWarning>) {
+    for entry in stale {
+        let page_index = deck.slides.iter().position(|slide| slide.id == entry.slide_id).unwrap_or(0);
+        out.push(crate::export_static::RenderWarning {
+            code: "MANAGED_PART_STALE".into(),
+            page_index,
+            element_id: entry.part_id.clone(),
+            element_ids: Vec::new(),
+            scope: Some("slide".into()),
+            message: format!("Managed part '{}' on slide '{}' became stale after direct text edit; update_part will reject until undone or detached (use skip_managed_parts: true or update_part to keep parts managed)", entry.part_id, entry.slide_id),
+        });
+    }
+}
+
 pub fn replace_text(document: &Document, expected_revision: u64, options: &text_ops::ReplaceOptions) -> Result<TransactionResult> {
     check(document, expected_revision)?;
-    replace_deck(document, expected_revision, text_ops::replace(document.deck.clone(), options)?)
+    let (next_deck, mut report, edited_targets) = text_ops::replace_with_report(document.deck.clone(), &document.parts, options)?;
+    let overflow = overflow_warnings_for_targets(&next_deck, &edited_targets)?;
+    if options.on_overflow == text_ops::OverflowPolicy::Error && !overflow.is_empty() {
+        let details = overflow.iter().map(|w| format!("{} ({})", w.element_id, w.message)).collect::<Vec<_>>().join("; ");
+        return Err(Error::Invalid(format!("replace_text rejected by on_overflow=error due to TEXT_OVERFLOW: {details}")));
+    }
+    let mut result = replace_deck(document, expected_revision, next_deck)?;
+    let stale = newly_stale_parts(document, &result.document);
+    append_stale_part_warnings(&result.document.deck, &stale, &mut result.render_warnings);
+    result.render_warnings.extend(overflow);
+    report.stale_parts = stale;
+    result.text_replace = Some(report);
+    Ok(result)
 }
 
 pub fn replace_font(document: &Document, expected_revision: u64, from: &str, to: &str) -> Result<TransactionResult> {
@@ -170,11 +233,32 @@ pub fn set_proofing_language(document: &Document, expected_revision: u64, slide_
 }
 
 pub fn replace_text_content(document: &Document, expected_revision: u64, slide_id: &str, id: &str, text: String) -> Result<TransactionResult> {
-    update_element(document, expected_revision, slide_id, id, |element| crate::rich_text::replace_text_content(element, text))
+    let page_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).unwrap_or(0);
+    let mut style_warnings = Vec::new();
+    let mut result = update_element(document, expected_revision, slide_id, id, |element| {
+        let (updated, warnings) = crate::rich_text::replace_text_content_with_warnings(element, text)?;
+        style_warnings = warnings;
+        Ok(updated)
+    })?;
+    for warning in style_warnings {
+        result.render_warnings.push(crate::export_static::RenderWarning {
+            code: "RICH_TEXT_STYLE_INHERITED".into(),
+            page_index,
+            element_id: id.into(),
+            element_ids: Vec::new(),
+            scope: Some("slide".into()),
+            message: warning.message,
+        });
+    }
+    let stale = newly_stale_parts(document, &result.document);
+    append_stale_part_warnings(&result.document.deck, &stale, &mut result.render_warnings);
+    result.render_warnings.extend(overflow_warnings_for_targets(&result.document.deck, &[(page_index, id.to_owned())])?);
+    Ok(result)
 }
 
 pub fn update_paragraphs(document: &Document, expected_revision: u64, slide_id: &str, id: &str, mut paragraphs: Vec<RichParagraph>) -> Result<TransactionResult> {
-    update_element(document, expected_revision, slide_id, id, |mut element| {
+    let page_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).unwrap_or(0);
+    let mut result = update_element(document, expected_revision, slide_id, id, |mut element| {
         crate::rich_text::validate_paragraphs(&paragraphs)?;
         let (text, format) = match &mut element {
             Element::Text { text, format, .. } | Element::Shape { text, format, .. } => (text, format),
@@ -186,7 +270,11 @@ pub fn update_paragraphs(document: &Document, expected_revision: u64, slide_id: 
         format.inherit_layout = false;
         crate::rich_text::validate_element(&element)?;
         Ok(element)
-    })
+    })?;
+    let stale = newly_stale_parts(document, &result.document);
+    append_stale_part_warnings(&result.document.deck, &stale, &mut result.render_warnings);
+    result.render_warnings.extend(overflow_warnings_for_targets(&result.document.deck, &[(page_index, id.to_owned())])?);
+    Ok(result)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -194,7 +282,8 @@ pub fn update_paragraphs(document: &Document, expected_revision: u64, slide_id: 
 pub enum TableOperation {
     UpdateFormat { format: TableFormatPatch },
     ReplaceFormat { format: TableFormat },
-    SetCellStyle { row: usize, column: usize, style: CellStyle },
+    SetCellStyle { row: usize, column: usize, style: CellStylePatch },
+    ReplaceCellStyle { row: usize, column: usize, style: CellStyle },
     SetCellText { row: usize, column: usize, text: String },
     Merge { region: MergeRegion },
     Split { row: usize, column: usize },
@@ -205,13 +294,52 @@ pub enum TableOperation {
 }
 
 pub fn edit_table(document: &Document, expected_revision: u64, slide_id: &str, id: &str, operations: Vec<TableOperation>) -> Result<TransactionResult> {
-    update_element(document, expected_revision, slide_id, id, |mut element| {
+    let page_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).unwrap_or(0);
+    let mut warnings: Vec<crate::export_static::RenderWarning> = Vec::new();
+    let mut result = update_element(document, expected_revision, slide_id, id, |mut element| {
         if operations.is_empty() || operations.len() > 128 { return Err(Error::Limit("table editing requires 1-128 operations".into())); }
         for operation in operations {
             element = match operation {
                 TableOperation::UpdateFormat { format } => table_format::update_format(element, format)?,
-                TableOperation::ReplaceFormat { format } => table_format::replace_format(element, format)?,
-                TableOperation::SetCellStyle { row, column, style } => table_format::set_cell_style(element, row, column, style)?,
+                TableOperation::ReplaceFormat { format } => {
+                    let before_cells = match &element { Element::Table { format: old, .. } => old.cells.clone(), _ => Vec::new() };
+                    let next = table_format::replace_format(element, format)?;
+                    if let Element::Table { format: after, .. } = &next {
+                        for cell in &before_cells {
+                            let cleared = table_format::cleared_cell_style_fields(&cell.style, &after.cell_style(cell.row, cell.column));
+                            if !cleared.is_empty() {
+                                warnings.push(crate::export_static::RenderWarning {
+                                    code: "TABLE_STYLE_CLEARED".into(),
+                                    page_index,
+                                    element_id: format!("{id}[{},{}]", cell.row, cell.column),
+                                    element_ids: Vec::new(),
+                                    scope: Some("slide".into()),
+                                    message: format!("replace_format cleared explicit style properties on cell ({}, {}): {}", cell.row, cell.column, cleared.join(", ")),
+                                });
+                            }
+                        }
+                    }
+                    next
+                }
+                TableOperation::SetCellStyle { row, column, style } => table_format::patch_cell_style(element, row, column, style)?,
+                TableOperation::ReplaceCellStyle { row, column, style } => {
+                    let before_style = match &element { Element::Table { format: old, .. } => old.cell_style(row, column), _ => CellStyle::default() };
+                    let next = table_format::replace_cell_style(element, row, column, style)?;
+                    if let Element::Table { format: after, .. } = &next {
+                        let cleared = table_format::cleared_cell_style_fields(&before_style, &after.cell_style(row, column));
+                        if !cleared.is_empty() {
+                            warnings.push(crate::export_static::RenderWarning {
+                                code: "TABLE_STYLE_CLEARED".into(),
+                                page_index,
+                                element_id: format!("{id}[{row},{column}]"),
+                                element_ids: Vec::new(),
+                                scope: Some("slide".into()),
+                                message: format!("replace_cell_style cleared explicit style properties on cell ({row}, {column}): {}", cleared.join(", ")),
+                            });
+                        }
+                    }
+                    next
+                }
                 TableOperation::SetCellText { row, column, text } => table_format::replace_cell_text(element, row, column, text)?,
                 TableOperation::Merge { region } => table_format::merge_cells(element, region)?,
                 TableOperation::Split { row, column } => table_format::split_cell(element, row, column)?,
@@ -222,7 +350,9 @@ pub fn edit_table(document: &Document, expected_revision: u64, slide_id: &str, i
             };
         }
         Ok(element)
-    })
+    })?;
+    result.render_warnings.extend(warnings);
+    Ok(result)
 }
 
 pub fn resize_canvas(document: &Document, expected_revision: u64, width: u32, height: u32, mode: crate::canvas::ResizeMode) -> Result<TransactionResult> {

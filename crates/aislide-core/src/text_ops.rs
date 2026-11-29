@@ -58,6 +58,47 @@ pub struct SearchResult {
     pub truncated: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OverflowPolicy {
+    #[default]
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextReplacementChange {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slide_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element_id: Option<String>,
+    pub is_notes: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_id: Option<String>,
+    pub start: usize,
+    pub end: usize,
+    pub before_snippet: String,
+    pub after_snippet: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StalePartNotice {
+    pub slide_id: String,
+    pub part_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextReplaceReport {
+    pub replacement_count: usize,
+    pub changes: Vec<TextReplacementChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_parts: Vec<StalePartNotice>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceOptions {
@@ -67,6 +108,12 @@ pub struct ReplaceOptions {
     pub replace_all: bool,
     #[serde(default)]
     pub selected: Option<Vec<TextMatch>>,
+    /// What to do if replacement causes TEXT_OVERFLOW on an edited element: warn (default) or error (reject atomically).
+    #[serde(default)]
+    pub on_overflow: OverflowPolicy,
+    /// When true, matches inside managed parts are skipped instead of turning those parts stale.
+    #[serde(default)]
+    pub skip_managed_parts: bool,
 }
 
 struct TextField<'a> {
@@ -183,7 +230,64 @@ pub fn search(deck: &Deck, options: &SearchOptions) -> Result<Vec<TextMatch>> {
     Ok(found.matches)
 }
 
-pub fn replace(mut deck: Deck, options: &ReplaceOptions) -> Result<Deck> {
+struct MatchLocation {
+    slide_index: Option<usize>,
+    slide_id: Option<String>,
+    element_id: Option<String>,
+    top_level_id: Option<String>,
+    is_notes: bool,
+}
+
+fn locate_element(elements: &[Element], segments: &[&str]) -> Option<(String, String)> {
+    let (index, rest) = segments.split_first()?;
+    let element = elements.get(index.parse::<usize>().ok()?)?;
+    let top_id = element.bounds().0.to_owned();
+    match (element, rest) {
+        (Element::Text { id, .. } | Element::Shape { id, .. }, ["text"]) => Some((top_id, id.clone())),
+        (Element::Table { id, .. }, ["rows", _, _]) => Some((top_id, id.clone())),
+        (Element::Group { children, .. }, ["children", rest @ ..]) => {
+            let (_, leaf_id) = locate_element(children, rest)?;
+            Some((top_id, leaf_id))
+        }
+        _ => None,
+    }
+}
+
+fn locate_path(deck: &Deck, path: &str) -> MatchLocation {
+    let segments: Vec<_> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "slides", index, "notes"] => {
+            let idx = index.parse::<usize>().ok();
+            MatchLocation { slide_index: idx, slide_id: idx.and_then(|i| deck.slides.get(i)).map(|s| s.id.clone()), element_id: None, top_level_id: None, is_notes: true }
+        }
+        ["", "slides", index, "elements", rest @ ..] => {
+            let idx = index.parse::<usize>().ok();
+            let slide = idx.and_then(|i| deck.slides.get(i));
+            let found = slide.and_then(|s| locate_element(&s.elements, rest));
+            MatchLocation {
+                slide_index: idx,
+                slide_id: slide.map(|s| s.id.clone()),
+                top_level_id: found.as_ref().map(|(top, _)| top.clone()),
+                element_id: found.map(|(_, leaf)| leaf),
+                is_notes: false,
+            }
+        }
+        _ => MatchLocation { slide_index: None, slide_id: None, element_id: None, top_level_id: None, is_notes: false },
+    }
+}
+
+fn make_snippet(text: &str, start: usize) -> String {
+    let chars: Vec<_> = text.chars().collect();
+    let snippet_start = start.saturating_sub(32);
+    let snippet_end = chars.len().min(snippet_start + SNIPPET_SCALARS);
+    chars[snippet_start..snippet_end].iter().collect()
+}
+
+pub fn replace(deck: Deck, options: &ReplaceOptions) -> Result<Deck> {
+    Ok(replace_with_report(deck, &[], options)?.0)
+}
+
+pub(crate) fn replace_with_report(mut deck: Deck, parts: &[crate::parts::state::PartInstance], options: &ReplaceOptions) -> Result<(Deck, TextReplaceReport, Vec<(usize, String)>)> {
     valid_text(&options.replacement, MAX_TEXT)?;
     if options.replace_all == options.selected.is_some() {
         return Err(Error::Invalid("choose replace_all or selected, exclusively".into()));
@@ -191,12 +295,18 @@ pub fn replace(mut deck: Deck, options: &ReplaceOptions) -> Result<Deck> {
     if options.selected.as_ref().is_some_and(|selected| selected.len() > MAX_MATCHES) {
         return Err(Error::Limit("too many selected text matches".into()));
     }
+    let managed_parts: BTreeSet<(&str, &str)> = parts.iter().map(|part| (part.slide_id.as_str(), part.element_id.as_str())).collect();
+    let part_owner = |loc: &MatchLocation| -> Option<String> {
+        let slide_id = loc.slide_id.as_deref()?;
+        let top_id = loc.top_level_id.as_deref()?;
+        managed_parts.contains(&(slide_id, top_id)).then(|| top_id.to_owned())
+    };
     // Selected matches come from an earlier search and may lie in the prefix of a larger result; replace_all has to see every match.
     let (available, truncated) = if options.selected.is_some() {
         let found = search_limited(&deck, &options.search)?;
         (found.matches, found.truncated)
     } else { (search(&deck, &options.search)?, false) };
-    let chosen = if let Some(selected) = &options.selected {
+    let mut chosen = if let Some(selected) = &options.selected {
         let indexed: BTreeMap<_, _> = available.iter().map(|found| ((found.path.as_str(), found.start, found.end), found)).collect();
         let mut seen = BTreeSet::new();
         let mut chosen = Vec::with_capacity(selected.len());
@@ -211,6 +321,12 @@ pub fn replace(mut deck: Deck, options: &ReplaceOptions) -> Result<Deck> {
         }
         chosen
     } else { available };
+    if options.skip_managed_parts {
+        chosen.retain(|found| {
+            let loc = locate_path(&deck, &found.path);
+            part_owner(&loc).is_none()
+        });
+    }
     let mut grouped: BTreeMap<&str, Vec<&TextMatch>> = BTreeMap::new();
     for found in &chosen { grouped.entry(&found.path).or_default().push(found); }
     let replacement_length = options.replacement.chars().count();
@@ -224,6 +340,27 @@ pub fn replace(mut deck: Deck, options: &ReplaceOptions) -> Result<Deck> {
             .ok_or_else(|| Error::Limit("replacement length overflow".into()))?;
         if next_length > field.limit { return Err(Error::Limit(format!("{} exceeds {} characters", field.path, field.limit))); }
     }
+    let mut changes = Vec::with_capacity(chosen.len());
+    let mut edited_targets: BTreeSet<(usize, String)> = BTreeSet::new();
+    for found in &chosen {
+        let loc = locate_path(&deck, &found.path);
+        let part_id = part_owner(&loc);
+        if let (Some(slide_idx), Some(elem_id)) = (loc.slide_index, &loc.element_id) {
+            edited_targets.insert((slide_idx, elem_id.clone()));
+        }
+        let after_preview = replace_range(&found.expected, found.start, found.end, &options.replacement);
+        changes.push(TextReplacementChange {
+            path: found.path.clone(),
+            slide_id: loc.slide_id,
+            element_id: loc.element_id,
+            is_notes: loc.is_notes,
+            part_id,
+            start: found.start,
+            end: found.end,
+            before_snippet: found.snippet.clone(),
+            after_snippet: make_snippet(&after_preview, found.start),
+        });
+    }
     for (path, found) in grouped {
         for found in found.into_iter().rev() {
             text_destination(&mut deck, path).ok_or_else(|| Error::Conflict("text destination changed".into()))?
@@ -231,7 +368,8 @@ pub fn replace(mut deck: Deck, options: &ReplaceOptions) -> Result<Deck> {
         }
     }
     validate_deck(&deck)?;
-    Ok(deck)
+    let report = TextReplaceReport { replacement_count: changes.len(), changes, stale_parts: Vec::new() };
+    Ok((deck, report, edited_targets.into_iter().collect()))
 }
 
 enum TextDestination<'a> {

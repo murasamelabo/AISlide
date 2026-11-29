@@ -342,6 +342,37 @@ fn text(id:&str,value:&str,bounds:[f64;4],size:f64,color:&str,bold:bool)->Elemen
 /// top-level text box. Nothing else is read: not the array position, the text or the frame. Same-named text on a slide of another
 /// layout, text inside a group, and an element whose size was changed afterwards (even for one run only) are ordinary text. Editing
 /// what the text says keeps the exemption, because the size is what the preset fixes.
+pub(crate) fn is_guided_slide(deck: &Deck, slide: &crate::model::Slide) -> bool {
+    slide.layout_id.as_deref() == Some(LAYOUT_ID)
+        && deck.design.as_ref().is_some_and(|design| design.layouts.iter().any(|layout| layout.id == LAYOUT_ID && layout.master_id == MASTER_ID))
+}
+
+pub(crate) fn headline_text(slide: &crate::model::Slide) -> Option<&str> {
+    slide.elements.iter().find_map(|element| match element {
+        Element::Text { id, text, .. } if id == "headline" => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+pub(crate) fn expected_slide_title(headline: &str) -> String {
+    headline.replace(['\r', '\n'], " ").trim().chars().take(120).collect()
+}
+
+pub(crate) fn sync_slide_titles(before: &Deck, after: &mut Deck) {
+    let guided_design = after.design.as_ref().is_some_and(|design| design.layouts.iter().any(|layout| layout.id == LAYOUT_ID && layout.master_id == MASTER_ID));
+    if !guided_design { return; }
+    for slide in &mut after.slides {
+        if slide.layout_id.as_deref() != Some(LAYOUT_ID) { continue; }
+        let Some(previous) = before.slides.iter().find(|candidate| candidate.id == slide.id) else { continue; };
+        // Respect explicit rename/title edits in the same transaction.
+        if slide.title != previous.title { continue; }
+        let (Some(old_headline), Some(new_headline)) = (headline_text(previous), headline_text(slide)) else { continue; };
+        if old_headline != new_headline {
+            slide.title = expected_slide_title(new_headline);
+        }
+    }
+}
+
 pub(crate) fn fixed_annotation(deck:&Deck,slide:&crate::model::Slide,element:&Element)->Option<&'static str> {
     let Element::Text{id,font_size,format,..}=element else {return None;};
     let role=match id.as_str() {SOURCE_ID=>"source line",PAGE_ID=>"page number",_=>return None};
@@ -493,45 +524,86 @@ fn bounded_description(value: &str, limit: usize) -> String {
     }
 }
 
-fn describe_visuals(slide: &mut crate::model::Slide, spec: Option<&PartSpec>) -> Result<()> {
-    let title=spec.map_or(slide.title.as_str(),|spec|spec.title.as_str());
-    let context=spec.filter(|spec|!spec.subtitle.trim().is_empty()).map_or_else(||title.to_owned(),|spec|format!("{}; {}",spec.title,spec.subtitle));
-    let matrix=spec.and_then(|spec| match &spec.data {
-        crate::parts::PartData::Raci {roles,tasks,..} => Some(tasks.iter().map(|task|format!("{}: {}",task.label,roles.iter().zip(&task.assignments).map(|(role,value)|format!("{role} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
-        crate::parts::PartData::Matrix {rows,columns,cells,..} => Some(rows.iter().zip(cells).map(|(row,cells)|format!("{row}: {}",columns.iter().zip(cells).map(|(column,value)|format!("{column} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
-        crate::parts::PartData::Heatmap {columns,rows,unit,..} => Some(rows.iter().map(|row|format!("{}: {}",row.label,columns.iter().zip(&row.values).map(|(column,value)|format!("{column} = {value}{unit}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
-        crate::parts::PartData::HarveyMatrix {columns,rows,..} => Some(rows.iter().map(|row|format!("{}: {}",row.label,columns.iter().zip(&row.levels).map(|(column,value)|format!("{column} = {value}/4")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
-        _=>None,
-    });
-    let connections=if let Some(PartSpec {data:crate::parts::PartData::Diagram {graph},..})=spec {
+pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec) -> BTreeMap<String, crate::review::ElementAccessibility> {
+    let title = spec.title.as_str();
+    let context = if !spec.subtitle.trim().is_empty() { format!("{}; {}", spec.title, spec.subtitle) } else { title.to_owned() };
+    let matrix = match &spec.data {
+        crate::parts::PartData::Raci { roles, tasks, .. } => Some(tasks.iter().map(|task| format!("{}: {}", task.label, roles.iter().zip(&task.assignments).map(|(role, value)| format!("{role} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
+        crate::parts::PartData::Matrix { rows, columns, cells, .. } => Some(rows.iter().zip(cells).map(|(row, cells)| format!("{row}: {}", columns.iter().zip(cells).map(|(column, value)| format!("{column} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
+        crate::parts::PartData::Heatmap { columns, rows, unit, .. } => Some(rows.iter().map(|row| format!("{}: {}", row.label, columns.iter().zip(&row.values).map(|(column, value)| format!("{column} = {value}{unit}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
+        crate::parts::PartData::HarveyMatrix { columns, rows, .. } => Some(rows.iter().map(|row| format!("{}: {}", row.label, columns.iter().zip(&row.levels).map(|(column, value)| format!("{column} = {value}/4")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
+        _ => None,
+    };
+    let connections = if let crate::parts::PartData::Diagram { graph } = &spec.data {
         graph.edges.iter().map(|edge| {
-            let label=|id:&str| graph.nodes.iter().find(|node|node.id==id).map_or(id.to_owned(),|node|node.label.clone());
-            format!("{} -> {} ({})",label(&edge.source),label(&edge.target),edge.label)
+            let label = |id: &str| graph.nodes.iter().find(|node| node.id == id).map_or(id.to_owned(), |node| node.label.clone());
+            format!("{} -> {} ({})", label(&edge.source), label(&edge.target), edge.label)
         }).collect::<Vec<_>>().join("; ")
-    } else {String::new()};
+    } else { String::new() };
+    let mut descriptions = BTreeMap::new();
+    for element in crate::model::element_list(std::slice::from_ref(root)) {
+        let description = match element {
+            Element::Group { children, .. } => {
+                let labels = crate::model::element_list(children).into_iter().filter_map(|element| match element {
+                    Element::Text { text, .. } | Element::Shape { text, .. } if !text.is_empty() && text != title && text != &spec.subtitle => Some(text.as_str()),
+                    Element::Picture { alt, .. } if !alt.is_empty() => Some(alt.as_str()),
+                    _ => None,
+                }).collect::<Vec<_>>().join("; ");
+                let mut description = if let Some(matrix) = &matrix { format!("{context}. Rows and columns: {matrix}") } else { format!("{context}. Labels: {labels}") };
+                if !connections.is_empty() { description.push_str(&format!(". Connections: {connections}")); }
+                description
+            }
+            Element::Chart { categories, series, .. } => {
+                let axes = if let crate::parts::PartData::Chart { x_axis, y_axis, .. } = &spec.data { format!("Axes: {x_axis}; {y_axis}. ") } else { String::new() };
+                let values = series.iter().map(|series| format!("{}: {}", series.name, categories.iter().zip(&series.values)
+                    .map(|(category, value)| format!("{category} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ");
+                format!("{context}. {axes}{values}")
+            }
+            _ => continue,
+        };
+        descriptions.insert(element.bounds().0.to_owned(), crate::review::ElementAccessibility {
+            title: Some(bounded_description(title, 500)),
+            description: Some(bounded_description(&description, 4000)),
+            decorative: None,
+            generated: true,
+        });
+    }
+    descriptions
+}
+
+fn describe_visuals(slide: &mut crate::model::Slide, spec: Option<&PartSpec>) -> Result<()> {
+    if let Some(spec) = spec {
+        let mut descriptions = Vec::new();
+        for element in &slide.elements {
+            if matches!(element, Element::Group { .. } | Element::Chart { .. }) {
+                descriptions.extend(part_visual_descriptions(element, spec));
+            }
+        }
+        for (id, metadata) in descriptions { crate::review::set_accessibility_on_slide(slide, &id, Some(metadata))?; }
+        return Ok(());
+    }
+    let title=slide.title.as_str();
+    let context=title.to_owned();
     let mut descriptions=Vec::new();
     for element in crate::model::element_list(&slide.elements) {
         let description=match element {
             Element::Group {children,..} => {
                 let labels=crate::model::element_list(children).into_iter().filter_map(|element|match element {
-                    Element::Text {text,..}|Element::Shape {text,..} if !text.is_empty() && text!=title && spec.is_none_or(|spec|text!=&spec.subtitle)=>Some(text.as_str()),
+                    Element::Text {text,..}|Element::Shape {text,..} if !text.is_empty() && text!=title=>Some(text.as_str()),
                     Element::Picture {alt,..} if !alt.is_empty()=>Some(alt.as_str()),
                     _=>None,
                 }).collect::<Vec<_>>().join("; ");
-                let mut description=if let Some(matrix)=&matrix {format!("{context}. Rows and columns: {matrix}")} else {format!("{context}. Labels: {labels}")};
-                if !connections.is_empty() {description.push_str(&format!(". Connections: {connections}"));}
-                description
+                format!("{context}. Labels: {labels}")
             }
             Element::Chart {categories,series,..} => {
-                let axes=if let Some(PartSpec {data:crate::parts::PartData::Chart {x_axis,y_axis,..},..})=spec {format!("Axes: {x_axis}; {y_axis}. ")} else {String::new()};
                 let values=series.iter().map(|series|format!("{}: {}",series.name,categories.iter().zip(&series.values)
                     .map(|(category,value)|format!("{category} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ");
-                format!("{context}. {axes}{values}")
+                format!("{context}. {values}")
             }
             _=>continue,
         };
         descriptions.push((element.bounds().0.to_owned(),crate::review::ElementAccessibility {
-            title:Some(bounded_description(title,500)),description:Some(bounded_description(&description,4000)),decorative:None,
+            title:Some(bounded_description(title,500)),description:Some(bounded_description(&description,4000)),decorative:None,generated:true,
         }));
     }
     for (id,metadata) in descriptions {crate::review::set_accessibility_on_slide(slide,&id,Some(metadata))?;}

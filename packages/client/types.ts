@@ -7,7 +7,7 @@ export type PresentationPreview = { revision: number; hash: string; canvas_width
 export type PreflightOptions = { page_indices?: number[] | null; min_font_size?: number; include_inherited?: boolean; include_preview_notices?: boolean }
 export type ReferenceEntry = { id: string; name: string; url: string; slide_ids: string[]; publish?: boolean }
 export type ReferencePublication = { supplied: number; published: number; excluded: number }
-export type ReferenceOptions = { entries: ReferenceEntry[]; placement?: 'auto' | 'footnotes' | 'appendix' | 'appendix_only'; title?: string; font_size?: number }
+export type ReferenceOptions = { entries: ReferenceEntry[]; placement?: 'auto' | 'footnotes' | 'appendix' | 'appendix_only'; title?: string; font_size?: number; detach_managed?: boolean }
 export type ReferenceState = { options: Required<ReferenceOptions>; elements: { slide_id: string; id: string; sha256: string }[]; slides: string[]; page_sha256: Record<string, string> }
 export type PreflightFinding = { code: string; severity: 'info' | 'warning' | 'error'; evidence: 'renderer' | 'geometry' | 'heuristic' | 'document'; page_index: number; slide_id: string; affected_page_indices: number[]; affected_slide_ids: string[]; element_ids: string[]; part_ids?: string[]; scopes: string[]; bounds: { x: number; y: number; width: number; height: number }; message: string; suggestions: string[] }
 /** A deck's mix of managed part presets, as `preflight_presentation` (`deck_composition`) and the guided review (`expression`) report it. Information for a review, never a target or a quota; slides without a managed part are counted in `without_parts`. */
@@ -525,6 +525,7 @@ export type TableOperation =
   | { op: 'update_format'; format: TableFormat }
   | { op: 'replace_format'; format: TableFormat }
   | { op: 'set_cell_style'; row: number; column: number; style: TableCellStyle }
+  | { op: 'replace_cell_style'; row: number; column: number; style: TableCellStyle }
   | { op: 'set_cell_text'; row: number; column: number; text: string }
   | { op: 'merge'; region: TableMerge }
   | { op: 'split'; row: number; column: number }

@@ -1,4 +1,4 @@
-﻿use crate::{model::{Element, TextFormat, VerticalAlign, validate_rows, valid_color}, rich_text::RunStyle, Error, Result};
+﻿use crate::{model::{Bullet, Element, TextAlign, TextFormat, VerticalAlign, validate_rows, valid_color}, rich_text::{RichParagraph, RunStyle}, Error, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +47,94 @@ pub struct TableFormat {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct RunStylePatch {
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub bold: Option<Option<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub italic: Option<Option<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub underline: Option<Option<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub font_size: Option<Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub color: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub font_family: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub baseline: Option<Option<i32>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub highlight: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub language: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub alternative_language: Option<Option<String>>,
+}
+
+impl RunStylePatch {
+    pub fn apply_to(&self, target: &mut RunStyle) {
+        macro_rules! patch { ($($field:ident),*) => { $(if let Some(value) = &self.$field { target.$field = value.clone(); })* }; }
+        patch!(bold, italic, underline, font_size, color, font_family, baseline, highlight, language, alternative_language);
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CellTextFormatPatch {
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub italic: Option<Option<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub underline: Option<Option<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub alignment: Option<Option<TextAlign>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub bullet: Option<Option<Bullet>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub font_family: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub paragraphs: Option<Option<Vec<RichParagraph>>>,
+}
+
+impl CellTextFormatPatch {
+    pub fn apply_to(&self, target: &mut TextFormat) {
+        if let Some(v) = self.italic { target.italic = v.unwrap_or(false); }
+        if let Some(v) = self.underline { target.underline = v.unwrap_or(false); }
+        if let Some(v) = self.alignment { target.alignment = v.unwrap_or(TextAlign::Left); }
+        if let Some(v) = self.bullet { target.bullet = v.unwrap_or(Bullet::None); }
+        if let Some(v) = &self.font_family { target.font_family = v.clone(); }
+        if let Some(v) = &self.paragraphs { target.paragraphs = v.clone().unwrap_or_default(); }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CellStylePatch {
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub fill: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub outline: Option<Option<CellOutline>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub padding: Option<Option<CellPadding>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub vertical: Option<Option<VerticalAlign>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub text_style: Option<Option<RunStylePatch>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")] pub text_format: Option<Option<CellTextFormatPatch>>,
+}
+
+impl CellStylePatch {
+    pub fn apply_to(&self, target: &mut CellStyle) {
+        if let Some(v) = &self.fill { target.fill = v.clone(); }
+        if let Some(v) = &self.outline { target.outline = v.clone(); }
+        if let Some(v) = &self.padding { target.padding = v.clone(); }
+        if let Some(v) = self.vertical { target.vertical = v; }
+        if let Some(v) = &self.text_style {
+            match v {
+                None => target.text_style = None,
+                Some(patch) => {
+                    let mut current = target.text_style.clone().unwrap_or_default();
+                    patch.apply_to(&mut current);
+                    target.text_style = if current == RunStyle::default() { None } else { Some(current) };
+                }
+            }
+        }
+        if let Some(v) = &self.text_format {
+            match v {
+                None => target.text_format = None,
+                Some(patch) => {
+                    let mut current = target.text_format.clone().unwrap_or_default();
+                    patch.apply_to(&mut current);
+                    target.text_format = if current == TextFormat::default() { None } else { Some(current) };
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CellFormatPatch { pub row: usize, pub column: usize, pub style: CellStylePatch }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct TableFormatPatch {
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")]
     pub column_widths: Option<Option<Dimensions>>,
@@ -55,7 +143,7 @@ pub struct TableFormatPatch {
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")]
     pub merges: Option<Vec<MergeRegion>>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "crate::deserialize_present")]
-    pub cells: Option<Vec<CellFormat>>,
+    pub cells: Option<Vec<CellFormatPatch>>,
 }
 
 impl TableFormat { pub fn is_default(&self) -> bool { self == &Self::default() } }
@@ -145,11 +233,27 @@ pub fn validate_element(element: &Element) -> Result<()> {
 
 pub fn update_format(mut element: Element, update: TableFormatPatch) -> Result<Element> {
     validate_element(&element)?;
-    if let Element::Table { format, .. } = &mut element {
+    if let Element::Table { format, rows, .. } = &mut element {
         if let Some(value) = update.column_widths { format.column_widths = value; }
         if let Some(value) = update.row_heights { format.row_heights = value; }
         if let Some(value) = update.merges { format.merges = value; }
-        if let Some(value) = update.cells { format.cells = value; }
+        if let Some(entries) = update.cells {
+            if entries.is_empty() {
+                format.cells.clear();
+            } else {
+                let mut seen = std::collections::BTreeSet::new();
+                for entry in entries {
+                    if entry.row >= rows.len() || entry.column >= rows[0].len() || !seen.insert((entry.row, entry.column)) {
+                        return Err(Error::Invalid("cell style index outside grid or duplicated".into()));
+                    }
+                    let mut merged = format.cell_style(entry.row, entry.column);
+                    entry.style.apply_to(&mut merged);
+                    format.cells.retain(|cell| (cell.row, cell.column) != (entry.row, entry.column));
+                    if merged != CellStyle::default() { format.cells.push(CellFormat { row: entry.row, column: entry.column, style: merged }); }
+                }
+                format.cells.sort_by_key(|cell| (cell.row, cell.column));
+            }
+        }
     }
     validate_element(&element)?; Ok(element)
 }
@@ -158,6 +262,63 @@ pub fn replace_format(mut element: Element, replacement: TableFormat) -> Result<
     validate_element(&element)?;
     if let Element::Table { format, .. } = &mut element { *format = replacement; }
     validate_element(&element)?; Ok(element)
+}
+
+pub fn patch_cell_style(mut element: Element, row: usize, column: usize, patch: CellStylePatch) -> Result<Element> {
+    validate_element(&element)?;
+    if let Element::Table { format, rows, .. } = &mut element {
+        if row >= rows.len() || column >= rows[0].len() { return Err(Error::Invalid("cell index outside grid".into())); }
+        let mut merged = format.cell_style(row, column);
+        patch.apply_to(&mut merged);
+        format.cells.retain(|cell| (cell.row, cell.column) != (row, column));
+        if merged != CellStyle::default() { format.cells.push(CellFormat { row, column, style: merged }); }
+        format.cells.sort_by_key(|cell| (cell.row, cell.column));
+    }
+    validate_element(&element)?; Ok(element)
+}
+
+pub fn replace_cell_style(element: Element, row: usize, column: usize, style: CellStyle) -> Result<Element> {
+    set_cell_style(element, row, column, style)
+}
+
+pub(crate) fn cleared_cell_style_fields(before: &CellStyle, after: &CellStyle) -> Vec<&'static str> {
+    let mut cleared = Vec::new();
+    if before.fill.is_some() && after.fill.is_none() { cleared.push("fill"); }
+    if before.outline.is_some() && after.outline.is_none() { cleared.push("outline"); }
+    if before.padding.is_some() && after.padding.is_none() { cleared.push("padding"); }
+    if before.vertical.is_some() && after.vertical.is_none() { cleared.push("vertical"); }
+    if let Some(old_ts) = &before.text_style {
+        match &after.text_style {
+            None => cleared.push("text_style"),
+            Some(new_ts) => {
+                macro_rules! chk { ($field:ident, $label:literal) => { if old_ts.$field.is_some() && new_ts.$field.is_none() { cleared.push($label); } }; }
+                chk!(bold, "text_style.bold");
+                chk!(italic, "text_style.italic");
+                chk!(underline, "text_style.underline");
+                chk!(font_size, "text_style.font_size");
+                chk!(color, "text_style.color");
+                chk!(font_family, "text_style.font_family");
+                chk!(baseline, "text_style.baseline");
+                chk!(highlight, "text_style.highlight");
+                chk!(language, "text_style.language");
+                chk!(alternative_language, "text_style.alternative_language");
+            }
+        }
+    }
+    if let Some(old_tf) = &before.text_format {
+        match &after.text_format {
+            None => cleared.push("text_format"),
+            Some(new_tf) => {
+                if old_tf.italic && !new_tf.italic { cleared.push("text_format.italic"); }
+                if old_tf.underline && !new_tf.underline { cleared.push("text_format.underline"); }
+                if old_tf.alignment != TextAlign::Left && new_tf.alignment == TextAlign::Left { cleared.push("text_format.alignment"); }
+                if old_tf.bullet != Bullet::None && new_tf.bullet == Bullet::None { cleared.push("text_format.bullet"); }
+                if old_tf.font_family.is_some() && new_tf.font_family.is_none() { cleared.push("text_format.font_family"); }
+                if !old_tf.paragraphs.is_empty() && new_tf.paragraphs.is_empty() { cleared.push("text_format.paragraphs"); }
+            }
+        }
+    }
+    cleared
 }
 
 pub fn replace_cell_text(mut element: Element, row: usize, column: usize, replacement: String) -> Result<Element> {
@@ -249,6 +410,20 @@ fn edit_axis(mut element: Element, index: usize, values: Option<Vec<String>>, ve
 pub(crate) fn default_fill(row: usize) -> &'static str { if row == 0 {"@accent1"} else if row % 2 == 0 {"@lt2"} else {"@lt1"} }
 pub(crate) fn default_color(row: usize) -> &'static str { if row == 0 {"@lt1"} else {"@dk1"} }
 
+pub(crate) fn effective_default_color(row: usize, fill: Option<&str>, theme: Option<&crate::design::Theme>) -> &'static str {
+    let base = default_color(row);
+    let Some(fill) = fill.filter(|value| *value != "none") else { return base; };
+    let bg = crate::design::resolve_color(fill, theme);
+    let ratio = |token: &str| crate::review::contrast_ratio(&crate::design::resolve_color(token, theme), &bg).ok();
+    if ratio(base).is_some_and(|value| value >= 4.5) { return base; }
+    match (ratio("@dk1"), ratio("@lt1")) {
+        (Some(dk), Some(lt)) => if dk > lt { "@dk1" } else if lt > dk { "@lt1" } else { base },
+        (Some(_), None) => "@dk1",
+        (None, Some(_)) => "@lt1",
+        (None, None) => base,
+    }
+}
+
 impl CellStyle {
     pub(crate) fn text(&self, text: &str) -> TextFormat {
         let mut format = self.text_format.clone().unwrap_or_default();
@@ -291,7 +466,7 @@ fn style_difference(mut style: RunStyle, base: &RunStyle) -> RunStyle {
     omit!(bold,italic,underline,font_size,color,font_family,baseline,highlight,language,alternative_language); style
 }
 
-pub(crate) fn read_native(table: roxmltree::Node<'_, '_>, width: f64, height: f64) -> Result<(Vec<Vec<String>>,f64,TableFormat)> {
+pub(crate) fn read_native(table: roxmltree::Node<'_, '_>, width: f64, height: f64, _theme: &crate::design::Theme) -> Result<(Vec<Vec<String>>,f64,TableFormat)> {
     use crate::native::{child,A,body_text};
     let native_rows: Vec<_> = table.children().filter(|node| node.has_tag_name((A,"tr"))).collect();
     let grid = child(table,A,"tblGrid").ok_or_else(|| Error::Invalid("native table grid missing".into()))?;
@@ -335,7 +510,7 @@ pub(crate) fn read_native(table: roxmltree::Node<'_, '_>, width: f64, height: f6
             if outlines.iter().all(|outline| outline.is_some() && *outline == outlines[0]) { style.outline = outlines[0].clone(); }
         }
         if let Some(body) = child(*cell,A,"txBody") {
-            let base = RunStyle::frame(size,default_color(row),row == 0,&TextFormat::default());
+            let base = RunStyle::frame(size, default_color(row), row == 0, &TextFormat::default());
             if let Ok(mut paragraphs) = crate::native::read_rich_paragraphs(body,&base,&TextFormat::default()) {
                 for paragraph in &mut paragraphs {
                     if paragraph.alignment == Some(crate::model::TextAlign::Left) { paragraph.alignment = None; }

@@ -225,9 +225,10 @@ pub fn change(document:&Document,expected_revision:u64,slide_id:&str,id:&str,spe
     if document.revision!=expected_revision {return Err(Error::Conflict("stale document revision".into()));}
     let mut parts=document.parts.clone();let mut deck=document.deck.clone();
     let mut native_guard=NativeRegenerationGuard::new(document);
-    let dropped=change_in_deck(&mut deck,&mut parts,slide_id,id,spec,update,&mut native_guard)?;
+    let (dropped, warnings)=change_in_deck(&mut deck,&mut parts,slide_id,id,spec,update,&mut native_guard)?;
     let mut result=crate::document::transact(document,Transaction {expected_revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck},{"op":"add","path":"/parts","value":parts}]))?})?;
     result.dropped_review=dropped;
+    result.render_warnings.extend(warnings);
     let targets=if matches!(spec.data,super::PartData::Diagram {..}) {BTreeSet::from([(slide_id.into(),id.into())])} else {BTreeSet::new()};
     Ok(crate::graphs::annotate_transaction(result,&targets))
 }
@@ -253,9 +254,15 @@ fn picture_alt_mut<'a>(element: &'a mut Element, id: &str) -> Option<&'a mut Str
 /// settings under its new ID, and a picture keeps a description set with `set_accessibility` unless the definition's own `alt` changed.
 /// Tables drawn in the same slot of a same-kind part carry over their `table_headers` policy under the new table ID. Settings of
 /// children or tables that are gone are dropped and returned so the caller can disclose them.
-fn rehome_review(review: &mut Option<crate::review::SlideReview>, slide_id: &str, root: &str, old: &PartSpec, new: &PartSpec, previous: &Element, next: &mut Element) -> Vec<crate::document::DroppedReview> {
+fn is_auto_accessibility(existing: &crate::review::ElementAccessibility, expected: Option<&crate::review::ElementAccessibility>) -> bool {
+    if existing.generated { return true; }
+    expected.is_some_and(|auto| existing.decorative.is_none() && existing.title == auto.title && existing.description == auto.description)
+}
+
+fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: usize, slide_id: &str, root: &str, old: &PartSpec, new: &PartSpec, previous: &Element, next: &mut Element) -> (Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>) {
     let mut dropped = Vec::new();
-    let Some(review_ref) = review.as_mut() else { return dropped; };
+    let mut warnings = Vec::new();
+    let Some(review_ref) = review.as_mut() else { return (dropped, warnings); };
     let kinds = |element: &Element| -> std::collections::BTreeMap<String, std::mem::Discriminant<Element>> {
         crate::model::element_list(std::slice::from_ref(element)).into_iter().map(|element| (element.bounds().0.to_owned(), std::mem::discriminant(element))).collect()
     };
@@ -265,6 +272,67 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, slide_id: &str
             _ => None,
         }).collect()
     };
+    let chart_ids = |element: &Element| -> Vec<String> {
+        crate::model::element_list(std::slice::from_ref(element)).into_iter().filter_map(|child| match child {
+            Element::Chart { id, .. } => Some(id.clone()),
+            _ => None,
+        }).collect()
+    };
+    let old_auto = crate::guided::part_visual_descriptions(previous, old);
+    let new_auto = crate::guided::part_visual_descriptions(next, new);
+
+    // 1. Rebuild auto-generated accessibility on the part root group while keeping user-authored descriptions intact.
+    if let Some(existing_root) = review_ref.accessibility.get(root).cloned() {
+        if is_auto_accessibility(&existing_root, old_auto.get(root)) {
+            if let Some(rebuilt) = new_auto.get(root) {
+                if existing_root.title != rebuilt.title || existing_root.description != rebuilt.description || !existing_root.generated {
+                    review_ref.accessibility.insert(root.to_owned(), rebuilt.clone());
+                    warnings.push(crate::export_static::RenderWarning {
+                        code: "PART_ACCESSIBILITY_REBUILT".into(),
+                        page_index,
+                        element_id: root.to_owned(),
+                        element_ids: Vec::new(),
+                        scope: Some("slide".into()),
+                        message: format!("Part '{}' was regenerated; auto-generated accessibility description was rebuilt from the new spec", root),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Rehome or rebuild accessibility for chart children across ID regeneration (same role by chart slot).
+    let (old_charts, new_charts) = (chart_ids(previous), chart_ids(next));
+    if !old_charts.is_empty() && old_charts.len() == new_charts.len() {
+        for (old_id, new_id) in old_charts.iter().zip(&new_charts) {
+            let Some(existing_chart) = review_ref.accessibility.remove(old_id) else { continue; };
+            if is_auto_accessibility(&existing_chart, old_auto.get(old_id)) {
+                if let Some(rebuilt) = new_auto.get(new_id) {
+                    review_ref.accessibility.insert(new_id.clone(), rebuilt.clone());
+                    warnings.push(crate::export_static::RenderWarning {
+                        code: "PART_ACCESSIBILITY_REBUILT".into(),
+                        page_index,
+                        element_id: new_id.clone(),
+                        element_ids: Vec::new(),
+                        scope: Some("slide".into()),
+                        message: format!("Part '{}' chart was regenerated ({old_id} -> {new_id}); auto-generated accessibility description was rebuilt from the new spec", root),
+                    });
+                }
+            } else {
+                review_ref.accessibility.insert(new_id.clone(), existing_chart);
+                if old_id != new_id {
+                    warnings.push(crate::export_static::RenderWarning {
+                        code: "PART_ACCESSIBILITY_REHOMED".into(),
+                        page_index,
+                        element_id: new_id.clone(),
+                        element_ids: Vec::new(),
+                        scope: Some("slide".into()),
+                        message: format!("Part '{}' chart was regenerated ({old_id} -> {new_id}); user-authored accessibility description was preserved on the updated chart", root),
+                    });
+                }
+            }
+        }
+    }
+
     let (old_kinds, new_kinds) = (kinds(previous), kinds(next));
     let (old_names, new_names) = (crate::graphs::managed_names(root, old), crate::graphs::managed_names(root, new));
     // The same role and entity under the new prefix, when it is drawn again as the same kind of element.
@@ -279,9 +347,14 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, slide_id: &str
         if let Some(to) = to {
             review_ref.accessibility.insert(to, metadata);
         } else {
+            let reason = if old_charts.contains(&from) {
+                "chart element is not drawn in the updated part"
+            } else {
+                "target child element is not drawn in the updated part"
+            };
             dropped.push(crate::document::DroppedReview {
                 slide_id: slide_id.into(), part_id: root.into(), element_id: from, kind: "accessibility".into(),
-                reason: "target child element is not drawn in the updated part".into(),
+                reason: reason.into(),
             });
         }
     }
@@ -322,7 +395,7 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, slide_id: &str
         }
     }
     if *review_ref == crate::review::SlideReview::default() { *review = None; }
-    dropped
+    (dropped, warnings)
 }
 
 /// Records that the definition declares these pictures decorative. The definition is authoritative for what it declares: it replaces a
@@ -350,9 +423,10 @@ pub(crate) fn declare_table_headers(review: &mut Option<crate::review::SlideRevi
     }
 }
 
-pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str,spec:&PartSpec,update:bool,native_guard:&mut NativeRegenerationGuard<'_>)->Result<Vec<crate::document::DroppedReview>> {
+pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str,spec:&PartSpec,update:bool,native_guard:&mut NativeRegenerationGuard<'_>)->Result<(Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>)> {
     if !update && parts.len()>=128 {return Err(Error::Limit("more than 128 metadata parts".into()));}
-    let slide=deck.slides.iter_mut().find(|slide|slide.id==slide_id).ok_or_else(||Error::Invalid("unknown part slide".into()))?;
+    let page_index=deck.slides.iter().position(|slide|slide.id==slide_id).ok_or_else(||Error::Invalid("unknown part slide".into()))?;
+    let slide=&mut deck.slides[page_index];
     let fallback=crate::design::Theme::default();
     let existing=parts.iter().position(|part|part.slide_id==slide_id && part.element_id==id);
     let mut effective_spec=spec.clone();
@@ -394,6 +468,7 @@ pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_i
     let native_sha256=existing.and_then(|index|parts[index].native_sha256.clone());
     if native_sha256.is_some() { explicit_native_padding(&mut element); }
     let mut dropped = Vec::new();
+    let mut warnings = Vec::new();
     if update {
         let index=existing.ok_or_else(||Error::Invalid("part metadata missing".into()))?;
         if parts[index].stale {return Err(Error::Conflict("part metadata is stale; retain manual edits or insert a new part".into()));}
@@ -409,7 +484,9 @@ pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_i
         }
         let current=slide.elements.iter_mut().find(|element|element.bounds().0==id).ok_or_else(||Error::Conflict("part element missing".into()))?;
         // The children are drawn again under new IDs: settings made for them follow, or go with the children that are gone.
-        dropped = rehome_review(&mut slide.review,slide_id,id,&parts[index].spec,&effective_spec,current,&mut element);
+        let (d, w) = rehome_review(&mut slide.review,page_index,slide_id,id,&parts[index].spec,&effective_spec,current,&mut element);
+        dropped = d;
+        warnings = w;
         declare_decoration(&mut slide.review,&declared);
         declare_table_headers(&mut slide.review,&effective_spec,&element);
         *current=element.clone();
@@ -421,5 +498,5 @@ pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_i
     }
     let instance=PartInstance {slide_id:slide_id.into(),element_id:id.into(),spec:effective_spec,render_sha256:render_hash(&element)?,native_sha256,stale:false};
     if let Some(index)=existing {parts[index]=instance;} else {parts.push(instance);}
-    Ok(dropped)
+    Ok((dropped, warnings))
 }

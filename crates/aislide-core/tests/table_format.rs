@@ -299,3 +299,152 @@ fn native_cell_style_add_remove_and_relative_resize_roundtrip() {
     assert_eq!(actual["format"]["column_widths"]["values"],json!([150.0,300.0,450.0]));
     assert_eq!(actual["format"]["row_heights"]["values"],json!([60.0,60.0,120.0]));
 }
+
+#[test]
+fn issue116_powerpoint_resaved_table_supports_local_row_col_edits_and_reports_custom_diff_path() {
+    // Export a formatted 4x2 table and inject the exact PowerPoint resave artifacts:
+    // a16:rowId on each a:tr, a16:colId on each a:gridCol, and empty <a:bodyPr/> on cells.
+    let mut tbl = table();
+    tbl["rows"] = json!([["区分","内容"],["検証","合成の行1"],["訂正","合成の行2"],["検証","合成の行3"]]);
+    tbl["format"] = json!({"cells":[
+        {"row":0,"column":0,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":0,"column":1,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":1,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}},
+        {"row":2,"column":0,"style":{"fill":"FBE3E0","text_style":{"bold":true,"color":"8E2B22"}}},
+        {"row":3,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}}
+    ]});
+    let mut pkg = Package::open(export_table(tbl)).unwrap();
+    let mut xml = pkg.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let a16 = "http://schemas.microsoft.com/office/drawing/2014/main";
+    // Add a16:colId to every a:gridCol
+    let mut col_idx = 0u32;
+    let mut col_from = 0;
+    while let Some(rel) = xml[col_from..].find("<a:gridCol ") {
+        let pos = col_from + rel;
+        let end = xml[pos..].find("/>").unwrap() + pos;
+        col_idx += 1;
+        let replacement = format!("{}><a:extLst><a:ext uri=\"{{9D8B030D-6E8A-4147-A177-3AD203B41FA5}}\"><a16:colId xmlns:a16=\"{a16}\" val=\"{}\"/></a:ext></a:extLst></a:gridCol>", &xml[pos..end], 1000 + col_idx);
+        let next_pos = pos + replacement.len();
+        xml.replace_range(pos..end + 2, &replacement);
+        col_from = next_pos;
+    }
+    assert_eq!(col_idx, 2);
+    // Add a16:rowId to every a:tr
+    let mut row_idx = 0u32;
+    let mut search_from = 0;
+    while let Some(rel) = xml[search_from..].find("</a:tr>") {
+        let pos = search_from + rel;
+        row_idx += 1;
+        let ext = format!("<a:extLst><a:ext uri=\"{{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}}\"><a16:rowId xmlns:a16=\"{a16}\" val=\"{}\"/></a:ext></a:extLst>", 2000 + row_idx);
+        xml.insert_str(pos, &ext);
+        search_from = pos + ext.len() + "</a:tr>".len();
+    }
+    assert_eq!(row_idx, 4);
+    // Rewrite default bodyPr to empty <a:bodyPr/>
+    xml = xml.replace("<a:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" wrap=\"square\" anchor=\"t\"><a:noAutofit/></a:bodyPr>", "<a:bodyPr/>");
+    pkg.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    let resaved = pkg.save().unwrap();
+    let doc = open(&resaved);
+
+    // 1. remove_row succeeds and preserves surviving a16:rowId / a16:colId without overwriting them.
+    let removed = table_format::remove_row(serde_json::from_value(current(&doc)).unwrap(), 3).unwrap();
+    let changed = transact(&doc, serde_json::to_value(&removed).unwrap()).unwrap();
+    let out_bytes = export_document(&changed["document"]);
+    let out_xml = Package::open(out_bytes.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+    assert!(out_xml.contains("val=\"2001\"") && out_xml.contains("val=\"2002\"") && out_xml.contains("val=\"2003\""), "surviving rowIds kept");
+    assert!(!out_xml.contains("val=\"2004\""), "deleted rowId removed");
+    assert!(out_xml.contains("val=\"1001\"") && out_xml.contains("val=\"1002\""), "colIds kept");
+    assert_eq!(current(&open(&out_bytes))["rows"].as_array().unwrap().len(), 3);
+
+    // 2. insert_row succeeds and preserves existing rowIds while adding a new row cleanly.
+    let added = table_format::insert_row(serde_json::from_value(current(&doc)).unwrap(), 4, vec!["検証".into(), "合成の行4".into()]).unwrap();
+    let changed2 = transact(&doc, serde_json::to_value(&added).unwrap()).unwrap();
+    let out_bytes2 = export_document(&changed2["document"]);
+    let out_xml2 = Package::open(out_bytes2.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+    for id in ["2001", "2002", "2003", "2004", "1001", "1002"] { assert!(out_xml2.contains(&format!("val=\"{id}\"")), "missing {id}"); }
+    assert_eq!(current(&open(&out_bytes2))["rows"].as_array().unwrap().len(), 5);
+
+    // 3. insert_column and remove_column also succeed and preserve surviving colIds and rowIds.
+    let col_added = table_format::insert_column(serde_json::from_value(current(&doc)).unwrap(), 2, vec!["備考".into(), "A".into(), "B".into(), "C".into()]).unwrap();
+    let changed3 = transact(&doc, serde_json::to_value(&col_added).unwrap()).unwrap();
+    let out_xml3 = Package::open(export_document(&changed3["document"])).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+    for id in ["2001", "2002", "2003", "2004", "1001", "1002"] { assert!(out_xml3.contains(&format!("val=\"{id}\"")), "missing {id}"); }
+
+    // 4. Genuine unknown custom extension is still rejected with the first differing XML path!
+    let mut unknown_pkg = Package::open(resaved).unwrap();
+    let bad_xml = unknown_pkg.text("ppt/slides/slide1.xml").unwrap().replacen("<a:tr ", "<a:tr custom=\"keep\" ", 1);
+    unknown_pkg.replace_part("ppt/slides/slide1.xml", bad_xml.into_bytes()).unwrap();
+    let bad_doc = open(&unknown_pkg.save().unwrap());
+    let err = transact(&bad_doc, serde_json::to_value(&removed).unwrap()).unwrap_err().to_string();
+    assert!(err.contains("first difference at a:tbl/a:tr[1]"), "{err}");
+}
+
+#[test]
+fn issue117_set_cell_style_and_update_format_cells_patch_and_replace_warns() {
+    let mut tbl = table();
+    tbl["rows"] = json!([["区分","内容"],["検証","合成の行1"],["訂正","合成の行2"],["検証","合成の行3"]]);
+    tbl["format"] = json!({"cells":[
+        {"row":0,"column":0,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":0,"column":1,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":1,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}},
+        {"row":2,"column":0,"style":{"fill":"FBE3E0","text_style":{"bold":true,"color":"8E2B22"}}},
+        {"row":3,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}}
+    ]});
+    let doc = open(&export_table(tbl));
+    let slide_id = doc["deck"]["slides"][0]["id"].as_str().unwrap().to_owned();
+
+    // 1. set_cell_style with alignment + vertical preserves fill and text_style (bold + color).
+    let aligned = execute_request(json!({"op":"edit_table","document":doc,"expected_revision":0,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"set_cell_style","row":1,"column":0,"style":{"text_format":{"alignment":"center"},"vertical":"middle"}}
+    ]})).unwrap();
+    assert!(aligned.get("render_warnings").is_none() || aligned["render_warnings"].as_array().unwrap().is_empty());
+    let aligned_tbl = current(&aligned["document"]);
+    let cells = aligned_tbl["format"]["cells"].as_array().unwrap();
+    let r1c0 = cells.iter().find(|c| c["row"] == 1 && c["column"] == 0).unwrap();
+    assert_eq!(r1c0["style"]["fill"], "E2F0D9");
+    assert_eq!(r1c0["style"]["text_style"]["bold"], true);
+    assert_eq!(r1c0["style"]["text_style"]["color"], "1E5E20");
+    assert_eq!(r1c0["style"]["text_format"]["alignment"], "center");
+    assert_eq!(r1c0["style"]["vertical"], "middle");
+
+    // 2. Nested partial patch (italic: true, bold: false) keeps color; explicit null clears fill.
+    let nested = execute_request(json!({"op":"edit_table","document":aligned["document"],"expected_revision":1,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"set_cell_style","row":1,"column":0,"style":{"fill":null,"text_style":{"bold":false,"italic":true}}}
+    ]})).unwrap();
+    let nested_tbl = current(&nested["document"]);
+    let r1c0_after = nested_tbl["format"]["cells"].as_array().unwrap().iter().find(|c| c["row"] == 1 && c["column"] == 0).unwrap();
+    assert!(r1c0_after["style"].get("fill").is_none());
+    assert_eq!(r1c0_after["style"]["text_style"]["bold"], false);
+    assert_eq!(r1c0_after["style"]["text_style"]["italic"], true);
+    assert_eq!(r1c0_after["style"]["text_style"]["color"], "1E5E20");
+
+    // 3. update_format with nonempty cells merges per-(row,column) and keeps all other cells intact.
+    let merged = execute_request(json!({"op":"edit_table","document":aligned["document"],"expected_revision":1,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"update_format","format":{"cells":[{"row":3,"column":0,"style":{"vertical":"middle"}}]}}
+    ]})).unwrap();
+    let merged_tbl = current(&merged["document"]);
+    let merged_cells = merged_tbl["format"]["cells"].as_array().unwrap();
+    assert_eq!(merged_cells.len(), 5);
+    let r3c0 = merged_cells.iter().find(|c| c["row"] == 3 && c["column"] == 0).unwrap();
+    assert_eq!(r3c0["style"]["fill"], "E2F0D9");
+    assert_eq!(r3c0["style"]["text_style"]["color"], "1E5E20");
+    assert_eq!(r3c0["style"]["vertical"], "middle");
+
+    // 4. replace_cell_style explicitly replaces the cell and reports cleared properties in render_warnings.
+    let replaced = execute_request(json!({"op":"edit_table","document":aligned["document"],"expected_revision":1,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"replace_cell_style","row":2,"column":0,"style":{"vertical":"middle"}}
+    ]})).unwrap();
+    let replaced_tbl = current(&replaced["document"]);
+    let r2c0 = replaced_tbl["format"]["cells"].as_array().unwrap().iter().find(|c| c["row"] == 2 && c["column"] == 0).unwrap();
+    assert!(r2c0["style"].get("fill").is_none());
+    assert!(r2c0["style"].get("text_style").is_none());
+    let warnings = replaced["render_warnings"].as_array().expect("replace_cell_style must report cleared properties");
+    assert_eq!(warnings[0]["code"], "TABLE_STYLE_CLEARED");
+    assert_eq!(warnings[0]["element_id"], "table-1[2,0]");
+    assert!(warnings[0]["message"].as_str().unwrap().contains("fill") && warnings[0]["message"].as_str().unwrap().contains("text_style"));
+
+    // 5. Unsupported text_format.vertical is rejected cleanly by CellTextFormatPatch deserialization.
+    assert!(execute_request(json!({"op":"edit_table","document":aligned["document"],"expected_revision":1,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"set_cell_style","row":2,"column":0,"style":{"text_format":{"alignment":"center","vertical":"middle"}}}
+    ]})).is_err());
+}

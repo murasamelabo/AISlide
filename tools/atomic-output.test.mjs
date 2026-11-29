@@ -349,7 +349,7 @@ test('bundle preflight errors other than ENOENT fail closed', async () => {
 
 test('bundle rejects invalid names, duplicates, item types, counts and byte limits before filesystem access', async (context) => {
   const reserved = ['CON', 'PRN', 'AUX', 'NUL', ...Array.from({ length: 9 }, (_, index) => `COM${index + 1}`), ...Array.from({ length: 9 }, (_, index) => `LPT${index + 1}`)];
-  const names = ['', '../escape.txt', '/absolute.txt', 'C:\\absolute.txt', 'C:drive.txt', '\\\\server\\file.txt', 'dir/file.txt', 'dir\\file.txt', 'name:stream.txt', '.hidden.txt', 'double..dot.txt', 'trailing.txt.', 'trailing.txt ', 'no-extension', 'bad.ext-', 'bad.ext_', 'with space.txt', 'bad\u0000.txt', 'bad\n.txt', 'bad\u00e9.txt', `${'a'.repeat(117)}.txt`, ...reserved.flatMap((stem) => [`${stem}.txt`, `${stem.toLowerCase()}.extra.txt`])];
+  const names = ['', '../escape.txt', '/absolute.txt', 'C:\\absolute.txt', 'C:drive.txt', '\\\\server\\file.txt', 'dir/file.txt', 'dir\\file.txt', 'name:stream.txt', '.hidden.txt', 'double..dot.txt', 'trailing.txt.', 'trailing.txt ', 'no-extension', 'bad.ext-', 'bad.ext_', 'with space.txt', 'bad\u0000.txt', 'bad\n.txt', 'bade\u0301.txt', 'bad\u202e.txt', 'COM\u00b9.txt', 'LPT\u00b2.txt', `${'あ'.repeat(85)}.txt`, `${'a'.repeat(117)}.txt`, ...reserved.flatMap((stem) => [`${stem}.txt`, `${stem.toLowerCase()}.extra.txt`])];
   const manifest = { filename: 'report.manifest.json', bytes: Buffer.from('{}') };
   const cases = names.map((filename) => ({ label: `name ${JSON.stringify(filename)}`, items: [{ filename, bytes: Buffer.from('data') }, manifest] }));
   cases.push(
@@ -484,3 +484,33 @@ for (const scenario of ['success', 'existing-manifest', 'racing-manifest']) {
     assert.deepEqual((await filesystem.readdir(directory)).sort(), (scenario === 'existing-manifest' ? [items.at(-1).filename] : items.map(({ filename }) => filename)).sort());
   });
 }
+
+test('issue110: Unicode plain filenames normalize to NFC and reject unsafe names', async () => {
+  const { validatePlainFilename, validatePlainStem, normalizePlainFilename } = publisher;
+  assert.equal(validatePlainFilename('109_取り込み量の検証結果_性能の説明.pptx', ['pptx'], 80, 14), null);
+  assert.equal(validatePlainStem('見本_検証結果', 60, 14), null);
+  // NFD decomposed Japanese ("ガ" = U+30AB U+3099) is accepted and normalized to NFC ("ガ" = U+30AC).
+  const nfd = 'テ\u3099ッキ_検証.pptx';
+  assert.equal(validatePlainFilename(nfd, ['pptx'], 80, 14), null);
+  assert.equal(normalizePlainFilename(nfd), 'デッキ_検証.pptx');
+  for (const bad of ['../逃亡.pptx', 'a/b.pptx', 'a\\b.pptx', 'a<b.pptx', 'con.pptx', 'COM\u00b9.pptx', '末尾空白 .pptx', '末尾ピリオド..pptx', `${'あ'.repeat(81)}.pptx`]) {
+    assert.notEqual(validatePlainFilename(bad, ['pptx'], 80, 14), null, bad);
+  }
+  // 80 3-byte Japanese chars = 240 bytes; + 14 (.manifest.json) = 254 <= 255 fits, 81 chars exceeds stem cap, 61 chars exceeds deliveryName cap.
+  assert.equal(validatePlainStem('あ'.repeat(60), 60, 14), null);
+  assert.notEqual(validatePlainStem('あ'.repeat(61), 60, 14), null);
+  // 4-byte Unicode letters (e.g. CJK Extension B) hit the 255-byte UTF-8 ceiling before 60 scalars (61*4 > 241, 60*4 = 240 <= 241).
+  assert.equal(validatePlainStem('\u{20000}'.repeat(60), 60, 14), null);
+  assert.notEqual(validatePlainStem('\u{20000}'.repeat(61), 80, 14), null);
+
+  // publishNewBundle accepts NFC Japanese filenames and writes manifest matching exact filename.
+  const { directory, files, io } = bundleFixture();
+  const base = normalizePlainFilename('見本_検証結果');
+  const items = [
+    { filename: `${base}.pptx`, bytes: Buffer.from('pptx') },
+    { filename: `${base}.manifest.json`, bytes: Buffer.from(JSON.stringify({ files: [{ filename: `${base}.pptx` }] })) },
+  ];
+  const result = await publisher.publishNewBundle(directory, items, undefined, io);
+  assert.deepEqual(result.paths, [join(directory, `${base}.pptx`), join(directory, `${base}.manifest.json`)]);
+  assert.equal(files.size, 2);
+});

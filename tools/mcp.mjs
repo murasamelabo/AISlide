@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requestCore as runCore, MAX_REQUEST_BYTES } from './core-client.mjs';
 import { CAPACITY_PROFILES, FONT_LIMITS } from '../packages/client/index.mjs';
-import { publishNewFile, publishNewBundle, BundlePublicationError } from './atomic-output.mjs';
+import { publishNewFile, publishNewBundle, BundlePublicationError, validatePlainFilename, validatePlainStem, normalizePlainFilename } from './atomic-output.mjs';
 import { publishProject } from './atomic-project.mjs';
 import { AislideClient } from '../packages/client/index.mjs';
 import { McpAssets } from './mcp-assets.mjs';
@@ -36,8 +36,9 @@ const MAX_EXPOSED_COMPACT_TOOLS = 4;
 // Open decks stay in memory until close_deck; every tool that adds one checks the same limit through assertDeckCapacity.
 const MAX_OPEN_DECKS = 8;
 const serverInfo = { name: 'aislide', version: '0.1.0' };
-const { values: args } = parseArgs({ options: { 'output-dir': { type: 'string' }, 'tool-profile': { type: 'string', default: 'compact' }, 'asset-dir': { type: 'string', multiple: true, default: [] }, 'layout-patterns': { type: 'string', default: 'off' } }, allowPositionals: false });
+const { values: args } = parseArgs({ options: { 'output-dir': { type: 'string' }, 'tool-profile': { type: 'string', default: 'compact' }, 'asset-dir': { type: 'string', multiple: true, default: [] }, 'layout-patterns': { type: 'string', default: 'off' }, 'busy-timeout-ms': { type: 'string', default: '30000' } }, allowPositionals: false });
 const toolProfile = z.enum(['compact', 'full']).parse(args['tool-profile']);
+const busyTimeoutMs = z.coerce.number().int().min(0).max(300000).parse(args['busy-timeout-ms']);
 const layoutPatternsAtStartup = z.enum(['on', 'off']).parse(args['layout-patterns']) === 'on';
 // The flag only sets the initial state; set_layout_patterns changes it for this process until restart.
 const layoutPatterns = { enabled: layoutPatternsAtStartup, source: 'startup' };
@@ -45,7 +46,7 @@ const layoutPatternInstruction = ' Before placing body content on a new slide, c
 const visualSelectionInstruction = 'Prefer explanatory visuals by default: diagrams, charts, parts and meaningful icons; vary by relation, never force decoration. Explicit user exclusions override this default.';
 // The first words a client shows of the initialization text are the ones an author reads, so the default and its relationship targets come right after the serialization rule.
 const visualDefaultInstruction = 'Prefer explanatory visuals by default; vary by relation, never force decoration. Relations, boundaries, handoffs: diagram/custom, flow/swimlane, correlation/c4-container (part_catalog), not lists. Explicit user exclusions override this default.';
-const server = new McpServer(serverInfo, { instructions: 'Serialize core-backed AISlide calls, including previews; no automatic queue or retry. ' + visualDefaultInstruction + ' Use apply_operations for bounded cross-slide content, notes, table headers and accessibility edits under revision/hash guards. Discover advanced tools as needed. For layers, evidence readings or activity-to-outcome mappings use recommend_recipes, preview_recipe and apply_recipe with returned base/candidate hashes on new empty slides; recipes choose their own layout and do not verify facts. Register assets once; pass asset_id, never model-generated base64. Resume with list_decks/get_deck_summary; at most ' + MAX_OPEN_DECKS + ' decks stay open. Check required images, page scope and exported files; disclose substitutions and unmet requirements. Existing slides and approved ledgers keep their scope.' + (layoutPatternsAtStartup ? layoutPatternInstruction : '') });
+const server = new McpServer(serverInfo, { instructions: 'Serialize core-backed AISlide calls per deck (FIFO wait; no auto-retry). ' + visualDefaultInstruction + ' Use apply_operations for bounded cross-slide content, notes, table headers and accessibility edits under revision/hash guards. Discover advanced tools as needed. For layers, evidence readings or activity-to-outcome mappings use recommend_recipes, preview_recipe and apply_recipe with returned base/candidate hashes on new empty slides; recipes choose their own layout and do not verify facts. Register assets once; pass asset_id, never model-generated base64. Resume with list_decks/get_deck_summary; at most ' + MAX_OPEN_DECKS + ' decks stay open. Check required images, page scope and exported files; disclose substitutions and unmet requirements. Existing slides and approved ledgers keep their scope.' + (layoutPatternsAtStartup ? layoutPatternInstruction : '') });
 const assets = await McpAssets.create(args['asset-dir']);
 let outputDirectory;
 if (args['output-dir']) {
@@ -68,7 +69,121 @@ const candidateLifetimeMs = 10 * 60 * 1000;
 const coreTimings = new AsyncLocalStorage();
 const client = new AislideClient(requestCore);
 const imageResult = Symbol('imageResult');
-let activeMutation = false;
+const MAX_QUEUED_CALLS = 32;
+const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_deck', 'get_deck_summary', 'list_decks', 'get_session_recovery', 'list_assets', 'discover_tools', 'get_tool_schema', 'capacity_profiles', 'layout_patterns', 'set_layout_patterns', 'design_tokens', 'get_graph']);
+const ASSET_LOCK_TOOLS = new Set(['register_asset', 'register_assets', 'prepare_assets', 'close_asset']);
+
+class BusyTimeoutError extends Error {
+	constructor({ scope, deck_id, active_tool, active_read_only, queued_count, waited_ms }) {
+		super('Document is busy');
+		this.name = 'BusyTimeoutError';
+		this.scope = scope;
+		this.deck_id = deck_id;
+		this.active_tool = active_tool;
+		this.active_read_only = active_read_only;
+		this.queued_count = queued_count;
+		this.waited_ms = waited_ms;
+	}
+}
+
+const scopeLocks = new Map();
+function getScopeLock(key) {
+	let lock = scopeLocks.get(key);
+	if (!lock) { lock = { active: null, queue: [] }; scopeLocks.set(key, lock); }
+	return lock;
+}
+function hasActiveMutation() {
+	for (const lock of scopeLocks.values()) {
+		if (lock.active && !lock.active.readOnly) return true;
+	}
+	return false;
+}
+function releaseScopeLock(key) {
+	const lock = scopeLocks.get(key);
+	if (!lock) return;
+	const next = lock.queue.shift();
+	if (next) {
+		lock.active = next.holder;
+		next.wake();
+	} else {
+		lock.active = null;
+		scopeLocks.delete(key);
+	}
+}
+async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs }) {
+	if (signal?.aborted) throw new Error('Operation cancelled');
+	const lock = getScopeLock(key);
+	const holder = { toolName, readOnly, startedAt: performance.now() };
+	if (!lock.active) {
+		lock.active = holder;
+		return () => releaseScopeLock(key);
+	}
+	const deck_id = key.startsWith('deck:') ? key.slice(5) : undefined;
+	if (timeoutMs <= 0 || lock.queue.length >= MAX_QUEUED_CALLS) {
+		throw new BusyTimeoutError({ scope: key, deck_id, active_tool: lock.active.toolName, active_read_only: lock.active.readOnly, queued_count: lock.queue.length, waited_ms: 0 });
+	}
+	const started = performance.now();
+	await new Promise((resolve, reject) => {
+		const entry = {
+			holder,
+			wake: () => { cleanup(); resolve(); },
+		};
+		const remove = () => {
+			const idx = lock.queue.indexOf(entry);
+			if (idx >= 0) lock.queue.splice(idx, 1);
+		};
+		const onAbort = () => {
+			cleanup();
+			remove();
+			reject(new Error('Operation cancelled'));
+		};
+		const timer = setTimeout(() => {
+			cleanup();
+			remove();
+			reject(new BusyTimeoutError({
+				scope: key,
+				deck_id,
+				active_tool: lock.active?.toolName ?? 'unknown',
+				active_read_only: lock.active?.readOnly ?? false,
+				queued_count: lock.queue.length,
+				waited_ms: Math.round(performance.now() - started),
+			}));
+		}, timeoutMs);
+		timer.unref?.();
+		const cleanup = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', onAbort);
+		};
+		signal?.addEventListener('abort', onAbort, { once: true });
+		lock.queue.push(entry);
+	});
+	if (signal?.aborted) {
+		releaseScopeLock(key);
+		throw new Error('Operation cancelled');
+	}
+	return () => releaseScopeLock(key);
+}
+function lockKeysForTool(name, input) {
+	if (LIGHTWEIGHT_NO_LOCK_TOOLS.has(name)) return [];
+	if (ASSET_LOCK_TOOLS.has(name)) return ['assets'];
+	const keys = [];
+	if (typeof input?.deck_id === 'string' && input.deck_id) keys.push(`deck:${input.deck_id}`);
+	if (name === 'import_slides' && typeof input?.source_deck_id === 'string' && input.source_deck_id) keys.push(`deck:${input.source_deck_id}`);
+	return [...new Set(keys)].sort();
+}
+async function acquireToolLocks(name, input, { readOnly, signal, timeoutMs }) {
+	const keys = lockKeysForTool(name, input);
+	const releases = [];
+	try {
+		for (const key of keys) {
+			releases.push(await acquireScopeLock(key, { toolName: name, readOnly, signal, timeoutMs }));
+		}
+	} catch (error) {
+		for (const release of releases.reverse()) release();
+		throw error;
+	}
+	return () => { for (const release of releases.reverse()) release(); };
+}
 const handle = z.string().uuid();
 const shortText = z.string().max(120);
 const detailSchema = z.enum(['summary', 'full']).describe('Response detail level; defaults to summary across all tool profiles.').optional();
@@ -115,8 +230,25 @@ const rowIndex = z.number().int().min(0).max(11);
 const columnIndex = z.number().int().min(0).max(7);
 const mergeSchema = z.object({ row: rowIndex, column: columnIndex, row_span: z.number().int().min(1).max(12), col_span: z.number().int().min(1).max(8) }).strict();
 const padding = z.number().min(0).max(4096);
+const cellTextFormatPatchSchema = z.object({
+	italic: optional(z.boolean()),
+	underline: optional(z.boolean()),
+	alignment: optional(z.enum(['left', 'center', 'right', 'justify'])),
+	bullet: optional(z.enum(['none', 'bullet', 'numbered'])),
+	font_family: optional(z.string().min(1).max(100)),
+	paragraphs: optional(paragraphsSchema),
+}).strict().describe('Table cell text format (supported properties only; set vertical alignment on cell style.vertical and padding on cell style.padding).');
 const cellStyleSchema = z.object({ fill: optional(z.union([colorSchema, z.literal('none')])), outline: optional(z.object({ color: colorSchema, width: z.number().min(0).max(20) }).strict()), padding: optional(z.object({ left: padding, right: padding, top: padding, bottom: padding }).strict()), vertical: optional(z.enum(['top', 'middle', 'bottom'])), text_style: optional(runStyleSchema), text_format: optional(textFormatSchema) }).strict();
+const cellStylePatchSchema = z.object({
+	fill: optional(z.union([colorSchema, z.literal('none')])),
+	outline: optional(z.object({ color: colorSchema, width: z.number().min(0).max(20) }).strict()),
+	padding: optional(z.object({ left: padding, right: padding, top: padding, bottom: padding }).strict()),
+	vertical: optional(z.enum(['top', 'middle', 'bottom'])),
+	text_style: optional(runStyleSchema),
+	text_format: optional(cellTextFormatPatchSchema),
+}).strict().describe('Partial cell style update: omitted fields (including nested text_style/text_format fields) are preserved; pass null to clear a field.');
 const tableFormatSchema = z.object({ column_widths: optional(dimensionsSchema), row_heights: optional(dimensionsSchema), merges: z.array(mergeSchema).max(96).optional(), cells: z.array(z.object({ row: rowIndex, column: columnIndex, style: cellStyleSchema }).strict()).max(96).optional() }).strict();
+const tableFormatPatchSchema = z.object({ column_widths: optional(dimensionsSchema), row_heights: optional(dimensionsSchema), merges: z.array(mergeSchema).max(96).optional(), cells: z.array(z.object({ row: rowIndex, column: columnIndex, style: cellStylePatchSchema }).strict()).max(96).optional() }).strict();
 const alpha = z.number().min(0).max(1);
 const stopsSchema = z.array(z.object({ offset: alpha, color: colorSchema, opacity: alpha }).strict()).min(2).max(16);
 const pointSchema = z.tuple([alpha, alpha]);
@@ -183,8 +315,12 @@ const section = z.object({
 	}
 }).meta({ allOf: [{ if: { properties: { layout: { const: 'process' } }, required: ['layout'] }, then: { required: ['body'], properties: { body: { minItems: 2, maxItems: 4, items: { maxLength: 80 } } } } }] });
 const reportSchema = z.object({ title: shortText, subtitle: z.string().max(200), period: z.string().max(80), source: z.string().max(1200), sections: z.array(section).min(1).max(CAPACITY_PROFILES.large.slides) }).strict();
-const filenameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.pptx$/).refine((name) => !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name), 'Reserved Windows filename');
-const staticFilename = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.(?:pdf|png|jpg)$/).refine((name) => !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name), 'Reserved Windows filename');
+const plainFilename = (extensions, maxStemScalars, extraSuffixBytes, label) => z.string().min(1).max(320).superRefine((value, ctx) => {
+	const error = validatePlainFilename(value, extensions, maxStemScalars, extraSuffixBytes);
+	if (error) ctx.addIssue({ code: 'custom', message: error });
+}).describe(label);
+const filenameSchema = plainFilename(['pptx'], 80, 14, 'Plain .pptx filename (NFC-normalized Unicode letters/digits, _, -; 1-80 stem scalars; <=255 UTF-8 bytes including derived suffixes; no paths or reserved Windows names).');
+const staticFilename = plainFilename(['pdf', 'png', 'jpg'], 80, 13, 'Plain .pdf/.png/.jpg filename (NFC-normalized Unicode letters/digits, _, -; 1-80 stem scalars; <=255 UTF-8 bytes including -page-NNN suffix).');
 const staticOptions = z.object({
 	format: z.enum(['pdf', 'png', 'jpeg']), page_indices: z.array(z.number().int().min(0).max(CAPACITY_PROFILES.large.slides - 1)).min(1).max(32).nullable().optional(),
 	scale: z.number().min(0.01).max(16).optional(), transparent: z.boolean().optional(), jpeg_quality: z.number().int().min(1).max(100).optional(),
@@ -198,7 +334,10 @@ const previewOptions = z.object({
 	max_output_bytes: z.number().int().min(1).max(2 * 1048576).optional(),
 	format: z.enum(['png', 'jpeg']).optional(), overflow: z.enum(['shrink', 'error']).optional(),
 }).strict();
-const deliveryName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/).refine(name => !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name), 'Reserved Windows filename');
+const deliveryName = z.string().min(1).max(240).superRefine((value, ctx) => {
+	const error = validatePlainStem(value, 60, 14);
+	if (error) ctx.addIssue({ code: 'custom', message: error });
+}).describe('Plain delivery base name without extension (NFC-normalized Unicode letters/digits, _, -; 1-60 scalars; <=255 UTF-8 bytes including .manifest.json; no paths or reserved Windows names).');
 const deliveryOptions = z.object({
 	page_indices: previewOptions.shape.page_indices, pdf: z.boolean().optional(), preview: z.enum(['none', 'pages', 'contact_sheet']).optional(),
 	notes: z.boolean().optional(), source_report: z.boolean().optional(), preflight: z.boolean().optional(),
@@ -264,7 +403,14 @@ const elementOperations = z.array(z.discriminatedUnion('op', [
 
 const searchSchema = z.object({ query: z.string().min(1).max(8000), case_sensitive: z.boolean().optional(), whole_word: z.boolean().optional(), include_notes: z.boolean().optional(), include_masters: z.boolean().optional(), max_matches: z.number().int().min(1).max(1024).optional().describe('The most matches to list, in document order; default 100. Further matches are not listed and the response has truncated=true. replace_text with replace_all fails with a Limit error instead of replacing a prefix.') }).strict();
 const matchSchema = z.object({ path: z.string().max(2048), start: z.number().int().min(0).max(8000), end: z.number().int().min(0).max(8000), expected: z.string().max(8000), snippet: z.string().max(320) }).strict();
-const replaceSchema = z.object({ search: searchSchema, replacement: z.string().max(8000), replace_all: z.boolean().optional(), selected: optional(z.array(matchSchema).max(1024)) }).strict();
+const replaceSchema = z.object({
+	search: searchSchema,
+	replacement: z.string().max(8000),
+	replace_all: z.boolean().optional(),
+	selected: optional(z.array(matchSchema).max(1024)),
+	on_overflow: z.enum(['warn', 'error']).optional().describe('When "warn" (default), TEXT_OVERFLOW on edited elements is reported in renderWarnings; when "error", the whole replacement is rejected atomically if any edited element overflows.'),
+	skip_managed_parts: z.boolean().optional().describe('When true, matches inside managed parts are skipped so those parts do not become stale.'),
+}).strict();
 const selectedIds = z.array(slideId).min(1).max(256);
 const clipboardFormat = z.literal('keep_source_formatting');
 const selectionSchema = z.discriminatedUnion('op', [
@@ -281,9 +427,10 @@ const selectionSchema = z.discriminatedUnion('op', [
 const clipboardSourceSchema = z.object({ id: slideId, hash: z.string().regex(/^[0-9a-fA-F]{64}$/), origin_sha256: optional(z.string().regex(/^[0-9a-fA-F]{64}$/)) }).strict();
 const clipboardSchema = z.object({ version: z.literal(1), format: clipboardFormat, source_slide_id: slideId, source_theme: themeSchema, elements: z.array(elementSchema).min(1).max(256), source_document: optional(clipboardSourceSchema) }).strict();
 const tableOperationsSchema = z.array(z.discriminatedUnion('op', [
-	z.object({ op: z.literal('update_format'), format: tableFormatSchema.describe('Partial update: omitted tracks, cells and merges are preserved. null clears a track; [] clears cells or merges.') }).strict(),
-	z.object({ op: z.literal('replace_format'), format: tableFormatSchema.describe('Replace the complete table format; omitted fields are cleared.') }).strict(),
-	z.object({ op: z.literal('set_cell_style'), row: rowIndex, column: columnIndex, style: cellStyleSchema }).strict(),
+	z.object({ op: z.literal('update_format'), format: tableFormatPatchSchema.describe('Partial update: omitted tracks, cells and merges are preserved. Nonempty cells merges per-(row,column) patches while preserving other cells; [] clears all cells or merges; null clears a track.') }).strict(),
+	z.object({ op: z.literal('replace_format'), format: tableFormatSchema.describe('Replace the complete table format; omitted fields are cleared and cleared cell properties are reported in renderWarnings.') }).strict(),
+	z.object({ op: z.literal('set_cell_style'), row: rowIndex, column: columnIndex, style: cellStylePatchSchema }).strict(),
+	z.object({ op: z.literal('replace_cell_style'), row: rowIndex, column: columnIndex, style: cellStylePatchSchema.describe('Replace the entire style of one cell; omitted fields are cleared and cleared properties are reported in renderWarnings.') }).strict(),
 	z.object({ op: z.literal('set_cell_text'), row: rowIndex, column: columnIndex, text: z.string().max(200) }).strict(),
 	z.object({ op: z.literal('merge'), region: mergeSchema }).strict(),
 	z.object({ op: z.literal('split'), row: rowIndex, column: columnIndex }).strict(),
@@ -334,7 +481,7 @@ const templateKind = z.enum(['potx', 'thmx']);
 const templateSelectionSchema = z.object({ include_sample_slides: z.boolean().optional(), layout_ids: z.array(z.string().min(1).max(512)).max(32).optional(), layout_names: z.array(z.string().min(1).max(100)).max(32).optional(), master_ids: z.array(z.string().min(1).max(512)).max(8).optional(), master_names: z.array(z.string().min(1).max(100)).max(8).optional(), strip_sections: z.boolean().optional(), strip_transitions: z.boolean().describe('Remove slide transitions (p:transition) from the imported copy of the retained masters, layouts and sample slides. Default false; PowerPoint applies a master or layout transition to every slide that inherits it.').optional(), strip_animations: z.boolean().describe('Remove animations (p:timing) from the imported copy of the retained masters, layouts and sample slides. Default false.').optional(), source_sha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional() }).strict()
 	.refine(options => (options.layout_ids?.length ?? 0) + (options.layout_names?.length ?? 0) <= 32, 'Select at most 32 layouts')
 	.refine(options => (options.master_ids?.length ?? 0) + (options.master_names?.length ?? 0) <= 8, 'Select at most eight masters');
-const templateFilename = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.(?:potx|thmx)$/).refine((name) => !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name), 'Reserved Windows filename');
+const templateFilename = plainFilename(['potx', 'thmx'], 80, 5, 'Plain .potx/.thmx filename (NFC-normalized Unicode letters/digits, _, -; 1-80 stem scalars; <=255 UTF-8 bytes).');
 
 const graphId = z.string().min(1).max(24).regex(/^[A-Za-z0-9_-]+$/, 'Use 1-24 ASCII letters, digits, - or _');
 const graphPort = z.enum(['auto', 'top', 'left', 'bottom', 'right']);
@@ -454,7 +601,7 @@ const partData = z.discriminatedUnion('kind', [
 		.refine(value => { const count = value.items.length; const columns = value.columns ?? (count <= 3 ? count : count === 4 ? 2 : 3); return columns <= count && Math.ceil(count / columns) <= 2; }, { message: 'Fact columns require at most two rows', path: ['columns'] }),
 	z.object({ kind: z.literal('image_columns'), items: z.array(imageColumn).min(2).max(4) }).strict(),
 	...businessData,
-	z.object({ kind: z.literal('chart'), categories: z.array(z.string().max(32)).min(1).max(12), series: z.array(z.object({ name: z.string().max(32), values: z.array(partValue).min(1).max(12) }).strict()).min(1).max(4), x_axis: z.string().max(60).optional(), y_axis: z.string().max(60).optional() }).strict(),
+	z.object({ kind: z.literal('chart'), categories: z.array(z.string().max(32)).min(1).max(32).describe('1-32 categories; all points are retained and crowded axis labels may be thinned during preview.'), series: z.array(z.object({ name: z.string().max(32), values: z.array(partValue).min(1).max(32) }).strict()).min(1).max(4), x_axis: z.string().max(60).optional(), y_axis: z.string().max(60).optional() }).strict(),
 	z.object({ kind: z.literal('items'), items: z.array(partItem).min(2).max(12), center: partLabel.optional() }).strict(),
 	z.object({ kind: z.literal('tree'), nodes: z.array(z.object({ id: z.string().min(1).max(32), label: z.string().max(40), parent: z.string().max(32).nullable().optional() }).strict()).min(2).max(12) }).strict(),
 	z.object({ kind: z.literal('network'), nodes: z.array(partItem).min(2).max(6), edges: z.array(z.object({ from: z.number().int().min(0).max(5), to: z.number().int().min(0).max(5), label: z.string().max(24).optional() }).strict()).min(1).max(12) }).strict(),
@@ -666,7 +813,11 @@ function releaseDeck(deck_id) {
 }
 
 function deckSummary(deck_id, options = { limit: 0 }) {
-	return { deck_id, ...getDeck(deck_id).getSummary(options), ...deckActivity.get(deck_id) };
+	const lock = scopeLocks.get(`deck:${deck_id}`);
+	return {
+		deck_id, ...getDeck(deck_id).getSummary(options), ...deckActivity.get(deck_id),
+		...(lock?.active ? { busy: true, active_tool: lock.active.toolName, queued_calls: lock.queue.length } : {}),
+	};
 }
 
 function compactResponse(detail) { return detail !== 'full'; }
@@ -812,10 +963,10 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 		annotations,
 	}, async (input, extra) => {
 		const timing = { started: performance.now(), core_calls: 0, core_roundtrip_ms: 0 };
-		if (!readOnly && activeMutation) return timedResponse({ isError: true, content: [{ type: 'text', text: 'Another mutation is in progress; wait for that call to finish and submit requests sequentially. Inspect the current revision/hash before retrying a planned edit; do not blindly replay it.' }] }, timing);
-		if (!readOnly) activeMutation = true;
+		let releaseLocks;
 		let stopProgress;
 		try {
+			releaseLocks = await acquireToolLocks(name, input, { readOnly, signal: extra.signal, timeoutMs: busyTimeoutMs });
 			const { capacity_profile } = input;
 			const profile = capacity_profile ?? (input.deck_id ? getDeck(input.deck_id).capacityProfile : 'large');
 			const budget = CAPACITY_PROFILES[profile].request_bytes;
@@ -844,6 +995,26 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 			if (size > limit) throw new Error('JSON tool output exceeds selected capacity profile; request a smaller result');
 			return timedResponse(response, timing, limit, size);
 		} catch (error) {
+			if (error instanceof BusyTimeoutError) {
+				const deck_id = error.deck_id;
+				const state = deck_id ? decks.get(deck_id) : undefined;
+				const subject = error.scope === 'assets' ? 'Asset registry' : 'Document';
+				const waited = error.waited_ms > 0 ? ` after waiting ${error.waited_ms}ms` : '';
+				const advice = readOnly
+					? 'Wait for the active call to finish and retry this read-only request.'
+					: 'Wait for the active call to finish and inspect the current revision/hash before retrying a planned edit.';
+				const payload = {
+					code: 'busy',
+					retryable: true,
+					scope: error.scope,
+					...(deck_id ? { deck_id } : {}),
+					...(state ? { revision: state.revision, hash: state.document.hash } : {}),
+					active_tool: error.active_tool,
+					queued_count: error.queued_count,
+					message: `${subject} is busy${waited} while '${error.active_tool}' is in progress. ${advice}`,
+				};
+				return timedResponse({ ...toolResponse(payload), isError: true }, timing);
+			}
 			if (error instanceof BundlePublicationError) {
 				const status = !error.published_paths.length ? 'not_published' : error.pending_filenames.length ? 'partially_published' : 'published_with_error';
 				return timedResponse({ ...toolResponse({ status, code: error.code, message: error.message, ...error.delivery_context,
@@ -851,11 +1022,21 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 					retry: 'Inspect published paths and manifest hashes; do not overwrite or blindly retry the same name. Use a new name for another complete delivery.', multi_file_atomic: false }), isError: true }, timing);
 			}
 			const message = error instanceof Error ? error.message : 'Operation failed';
-			const text = message === 'Document is busy'
-				? `${message}; wait for the current call to finish and submit requests sequentially. Inspect the current revision/hash before retrying a planned edit.`
-				: message;
-			return timedResponse({ isError: true, content: [{ type: 'text', text }] }, timing);
-		} finally { stopProgress?.(); if (!readOnly) activeMutation = false; }
+			if (message === 'Document is busy') {
+				const deck_id = typeof input?.deck_id === 'string' ? input.deck_id : undefined;
+				const state = deck_id ? decks.get(deck_id) : undefined;
+				const advice = readOnly
+					? 'Wait for the current call to finish and retry this read-only request.'
+					: 'Wait for the current call to finish and inspect the current revision/hash before retrying a planned edit.';
+				return timedResponse({ ...toolResponse({
+					code: 'busy', retryable: true,
+					...(deck_id ? { deck_id } : {}),
+					...(state ? { revision: state.revision, hash: state.document.hash } : {}),
+					message: `${message}. ${advice}`,
+				}), isError: true }, timing);
+			}
+			return timedResponse({ isError: true, content: [{ type: 'text', text: message }] }, timing);
+		} finally { stopProgress?.(); releaseLocks?.(); }
 	});
 }
 
@@ -905,7 +1086,7 @@ register('register_assets', 'Atomically register 1-32 relative files under exist
 register('list_assets', 'Recover registered asset IDs, types, hashes and sizes without returning bytes or scanning directories. Includes usage and remaining handles/raw bytes for the process-local registry only, not document encoded/raster budgets.', {}, true, async () => assets.list());
 register('prepare_assets', 'Atomically prepare 1-32 registered PNG/JPEG assets with the core image editor. Explicit resize, format and color adjustments; no model generation, file writes or document edits. Returns new reusable asset IDs, dimensions, per-image encoded/RGBA cost and registry usage. Keeps original assets and all limits. Per-image cost is not document capacity approval: encoded placement multiplicity and unique raster budgets still apply during insertion.', { assets: z.array(z.object({ asset_id: handle, params: imageParamsSchema }).strict()).min(1).max(32) }, false, async (input, signal) => assets.prepareRasters(input.assets, signal, (raster, signal) => client.editImage(raster, { signal })));
 register('close_asset', 'Release registered source bytes from this MCP process and return remaining registry usage. Pictures and source packages already stored in documents and their encoded/raster budgets remain unchanged.', { asset_id: handle }, false, async ({ asset_id }) => assets.close(asset_id));
-register('list_decks', 'Resume work after lost context: list open handles, titles, revision/hash, slide counts, Undo state, last successful operation and last export. max_decks is the number of decks that can stay open per session; close_deck releases one (export unsaved work first). Metadata only; no core call, rendering, source/image bytes or filesystem writes. State lasts only for this MCP process.', {}, true, async () => ({ persisted: false, mutation_in_progress: activeMutation, max_decks: MAX_OPEN_DECKS, decks: [...decks.keys()].map(deck_id => deckSummary(deck_id)) }));
+register('list_decks', 'Resume work after lost context: list open handles, titles, revision/hash, slide counts, Undo state, last successful operation and last export. max_decks is the number of decks that can stay open per session; close_deck releases one (export unsaved work first). Metadata only; no core call, rendering, source/image bytes or filesystem writes. State lasts only for this MCP process.', {}, true, async () => ({ persisted: false, mutation_in_progress: hasActiveMutation(), max_decks: MAX_OPEN_DECKS, decks: [...decks.keys()].map(deck_id => deckSummary(deck_id)) }));
 register('get_deck_summary', 'Read compact current state, master IDs/names, document layout IDs/names/master_id/source_id and a page of slide IDs/titles/counts without rendering or copying the full document. Use document layout id (or an unambiguous name) for insert/assign_layout; source_id is the inspected package-part ID. Set slide_id for a paginated flattened element index with parent IDs, local frames and 160-character text excerpts. No image, notes, source or original-package bytes. Use returned revision/hash for guarded edits; next_offset indicates more results.', { deck_id: handle, slide_id: slideId.optional(), offset: z.number().int().min(0).max(8192).optional(), limit: z.number().int().min(1).max(32).optional() }, true, async ({ deck_id, slide_id, offset, limit }) => deckSummary(deck_id, { slideId: slide_id, offset, limit }));
 register('sample_report', 'Return a twelve-slide structured example. All numbers are synthetic, and no model or network request is used.', {}, true, async (_input, signal) => requestCore({ op: 'sample' }, { signal }));
 register('inspect_font', 'Inspect explicitly selected TTF/OTF bytes, family/style, OS/2 fsType and hash. No installation, file access or license verification. Metadata-only fonts are not usable.', { base64: fontBase64 }, true, async ({ base64 }, signal) => client.inspectFont(base64, { signal }));
@@ -976,14 +1157,15 @@ register('set_reading_order', 'Set all top-level IDs exactly once or clear the e
 });
 register('check_accessibility', 'Read bounded core accessibility findings and coverage limitations. Text contrast is compared with one known solid color behind the text (the fill of the shape that holds it, where the outline of a rectangle, rounded rectangle or ellipse contains the text and a turned shape is judged like an upright one, a covering shape below it, or the inherited or own slide background; a connector or an unfilled outline whose stroke crosses the text, and the reach of a shadow, glow or reflection, are unsupported), including text in groups; contrast_checked and contrast_unsupported count text elements, and each unsupported issue names its reason (background_not_solid, partial_cover, unsupported_backdrop, transformed_text, text_highlight_or_baseline). checked_features lists capabilities, not what ran on this deck. Not WCAG certification or a screen-reader test.', { deck_id: handle }, true, async ({ deck_id }, signal) => getDeck(deck_id).checkAccessibility({ signal }));
 register('inspect_document', 'Read removable-category counts and separate masked email/phone/personal-property candidates with numeric locations in current_deck and embedded_origin scopes. custom_xml discloses aislide_provenance, managed_parts and stale_parts counts when present without returning content or paths. No values, snippets, paths or author names are returned. Candidates require manual review and cannot be clean-copy categories. Bounded scan, no OCR/external access; history retains content. Not proof of complete detection.', { deck_id: handle }, true, async ({ deck_id }, signal) => getDeck(deck_id).inspectDocument({ signal }));
-register('export_clean_copy', 'Export only a NEW PPTX after explicit category selection and confirmed=true. Source session/history are unchanged. Stale managed part definitions are always detached so pre-edit spec text is not retained; selecting custom_xml also removes AISlide part/provenance metadata (slides stay editable as native elements, while update_part/update_graph regeneration is detached). Refuses signed, labelled or protected packages; never unprotects. Inspection is incomplete, not a guarantee of secret removal. Requires the approved output directory and a new filename.', { ...mutationInput, categories: cleanCategories, confirmed: z.literal(true), filename: filenameSchema }, false, async ({ deck_id, expected_revision, categories, confirmed, filename }, signal) => {
+register('export_clean_copy', 'Export only a NEW PPTX after explicit category selection and confirmed=true. Source session/history are unchanged. Stale managed part definitions are always detached so pre-edit spec text is not retained; selecting custom_xml also removes AISlide part/provenance metadata (slides stay editable as native elements, while update_part/update_graph regeneration is detached). Refuses signed, encrypted or protected packages; never unprotects. Classification-labelled packages are refused except when categories is strictly ["custom_xml"] and label parts remain untouched. Inspection is incomplete, not a guarantee of secret removal. Requires the approved output directory and a new filename.', { ...mutationInput, categories: cleanCategories, confirmed: z.literal(true), filename: filenameSchema }, false, async ({ deck_id, expected_revision, categories, confirmed, filename }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
 	const state = getDeck(deck_id); if (state.revision !== expected_revision) throw new Error('Revision conflict');
 	const new_document_id = randomUUID();
 	const result = await state.exportCleanCopy({ new_document_id, categories, confirmed }, { signal });
 	if (result.document.id !== new_document_id || result.document.revision !== 0) throw new Error('Core did not return a new clean document');
 	if (signal.aborted) throw new Error('Operation cancelled');
-	const bytes = Buffer.from(result.base64, 'base64'); const destination = join(outputDirectory, filename);
+	const normalizedFilename = normalizePlainFilename(filename);
+	const bytes = Buffer.from(result.base64, 'base64'); const destination = join(outputDirectory, normalizedFilename);
 	await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), destination, bytes, signal);
 	return { new_document_id, path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), inspection: result.inspection, ...(result.warnings?.length ? { warnings: result.warnings } : {}) };
 });
@@ -1000,8 +1182,14 @@ register('apply_format', 'Apply a typed style to 1-128 compatible top-level obje
 register('set_proofing_language', 'Set an explicit proofing-language tag on all runs of one text box or shape. Does not install a dictionary or translate text. Revision checked and undoable.', { ...mutationInput, slide_id: slideId, id: slideId, language: proofLanguageSchema }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
 	const state = getDeck(deck_id); await state.setProofingLanguage(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
 });
-register('replace_text', 'Replace all or explicitly selected literal matches in one revision. replace_all fails with a Limit error when more than search.max_matches matches exist, so it never replaces a prefix; selected matches (from a search_text result with the same search options, even when truncated) apply as listed. Match expected values, document integrity and native preservation are checked; no regex or hidden model calls.', { ...mutationInput, options: replaceSchema }, false, async ({ deck_id, expected_revision, options }, signal) => {
-	const state = getDeck(deck_id); await state.replaceText(options, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+register('replace_text', 'Replace all or explicitly selected literal matches in one revision. Returns replacement_count, per-match changes (slide_id, element_id, is_notes, part_id, start/end, before/after snippets), stale_parts if managed parts became stale, and renderWarnings (including TEXT_OVERFLOW and MANAGED_PART_STALE). Set options.on_overflow="error" to reject atomically on overflow, or options.skip_managed_parts=true to skip text inside managed parts. replace_all fails with a Limit error when more than search.max_matches matches exist, so it never replaces a prefix; selected matches apply as listed. Match expected values, document integrity and native preservation are checked; no regex or hidden model calls.', { ...mutationInput, options: replaceSchema }, false, async ({ deck_id, expected_revision, options }, signal) => {
+	const state = getDeck(deck_id); await state.replaceText(options, { signal, expectedRevision: expected_revision });
+	const report = state.textReplace;
+	return {
+		deck_id, revision: state.revision, hash: state.document.hash,
+		...(report ? { replacement_count: report.replacement_count, changes: report.changes, ...(report.stale_parts?.length ? { stale_parts: report.stale_parts } : {}) } : {}),
+		...renderWarningMetadata(state),
+	};
 });
 register('replace_font', 'Replace exact explicit font-family names using the current core text contract, with revision checking and Undo. Never installs fonts or replaces theme tokens blindly.', { ...mutationInput, from: z.string().min(1).max(100), to: z.string().min(1).max(100) }, false, async ({ deck_id, expected_revision, from, to }, signal) => {
 	const state = getDeck(deck_id); await state.replaceFont(from, to, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
@@ -1010,11 +1198,11 @@ for (const [name, method, schema, description] of [
 	['format_text', 'formatText', { start: z.number().int().min(0).max(4000), end: z.number().int().min(0).max(4000), style: runStyleSchema }, 'Apply a RunStyle to a Unicode-scalar range [start,end) in a text box or shape; preserves rich runs outside the selection.'],
 	['replace_text_content', 'replaceTextContent', { text: z.string().max(4000) }, 'Replace the text of a text box or shape with rich-format preservation; synchronize plain text and paragraphs.'],
 	['update_paragraphs', 'updateParagraphs', { paragraphs: paragraphsSchema }, 'Replace typed rich paragraphs and synchronize plain text in one revision. Empty paragraphs clear the text.'],
-	['edit_table', 'editTable', { operations: tableOperationsSchema }, 'Apply typed table edits atomically. update_format changes only supplied fields; omitted tracks, cells and merges are preserved. null clears a track; [] clears cells/merges. replace_format explicitly replaces the entire format. Reject nonempty merge subordinates and edits crossing merges.'],
+	['edit_table', 'editTable', { operations: tableOperationsSchema }, 'Apply typed table edits atomically. set_cell_style and update_format.cells merge only supplied cell properties (including nested text_style/text_format fields; pass null to clear a field, [] clears all cells/merges, null clears a track). Use replace_cell_style or replace_format for explicit full replacement (cleared explicit cell properties are reported in renderWarnings). Cell text_format supports alignment, bullet, font_family, italic, underline and paragraphs; set vertical alignment on cell style.vertical and padding on style.padding. insert_row/remove_row/insert_column/remove_column edit table XML locally when safe, preserving PowerPoint a16:rowId/a16:colId extensions on surviving rows/columns; tables with unrepresented custom native formatting reject structural replacement with the first differing XML path. Reject nonempty merge subordinates and edits crossing merges.'],
 	['apply_image_edit', 'applyImageEdit', { image: preparedImageSchema }, 'Apply explicitly prepared PNG/JPEG bytes to a picture, retaining its frame, crop and alt text. Verify actual dimensions; discard any superseded SVG source. No implicit image processing.'],
 ]) {
 	register(name, `${description} Requires revision and passes native preservation validation before SDK acceptance.`, { ...mutationInput, slide_id: slideId, id: slideId, ...schema }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
-		const state = getDeck(deck_id); await state[method](slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+		const state = getDeck(deck_id); await state[method](slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash, ...renderWarningMetadata(state) };
 	});
 }
 register('combine_shapes', 'Union, intersect, subtract, XOR or fragment 2-32 filled rectangles/polygons. Beziers adaptively flatten within 0.25 slide pixels before clipping; output is polygonal, not exact Bezier. Fragment partitions covered areas into up to 128 nonoverlapping connected objects (result_id, result_id-2, ...). First ID defines style. 4096 vertices, 256 commands per compound path and 262144 edge-pair work budget. Transforms/effects, unsafe native content and empty results reject. One Undo; no Office parity.', { ...mutationInput, slide_id: slideId, ids: z.array(z.string().min(1).max(80)).min(2).max(32), operation: z.enum(['union', 'intersect', 'subtract', 'xor', 'fragment']), result_id: z.string().min(1).max(80) }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
@@ -1060,6 +1248,7 @@ register('import_masters', 'Import selected PPTX/POTX master or sample-slide des
 });
 register('export_template', 'Save a new POTX or THMX only inside the operator-approved output directory. Filename extension must exactly match kind. Never overwrites a file or converts protected/signed/macro content.', { deck_id: handle, kind: templateKind, filename: templateFilename }, false, async ({ deck_id, kind, filename }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
+	filename = normalizePlainFilename(filename);
 	if (!filename.endsWith(`.${kind}`)) throw new Error('Template filename extension must match kind');
 	const result = await getDeck(deck_id).exportTemplate(kind, { signal });
 	if (result.filename !== `template.${kind}`) throw new Error('Core returned an unexpected template format');
@@ -1091,12 +1280,13 @@ register('preview_presentation', 'Read selected pages as actual MCP PNG/JPEG ima
 register('preflight_presentation', 'Read bounded visual diagnostics for 1-8 selected pages: renderer clipping/glyph/font warnings, transformed off-slide frames, text overlap, connector-label interference, rounded-container corner and padding heuristics, small text and density. Template-owned SMALL_TEXT and FONT_FALLBACK are informational, deduplicated with affected-page coverage; include_inherited:false omits inherited-only findings. THEME_FONT_UNSET is a warning, one per page, for text that depends on a theme font the template leaves empty (PowerPoint chooses by language and installation); it stays a warning for template-owned text. SLIDE_TRANSITION and SLIDE_ANIMATIONS are info findings, per page, for the slide-show transition a slide shows (set on the slide, else on its layout, else on its master) and the animations an imported template defines; AISlide neither plays nor edits them, and import_template can strip them; include_inherited:false keeps only the ones the slide itself sets. The report field deck_composition is the part mix of the whole deck (slides per preset, longest runs, relationship diagrams, slides without a managed part, and stale_parts when a managed part was edited by hand after it was created), information for review and never a quota. SMALL_TEXT is information for part text at a preset-fixed size and for the unchanged 12px source and page text of guided slides. Verified managed graph badge/own-edge pairs are excluded, and the group frame of a verified diagram only collides with a connector over its heading text; hand-made, changed or other-edge crossings remain reportable. Generic chart parity notices and SHAPE_APPROXIMATION preview notices are summarized once per page and owner as info with element_ids; include_preview_notices:false omits them. Specific chart limits remain warnings. Returns IDs, part_ids (the managed part to repair through update_part or update_graph), scopes, bounds, evidence and repair suggestions. No automatic edits, external fetch, factual verification, Office parity or accessibility certification. Backgrounds are not text collisions; attached connector endpoints are excluded. Run check_accessibility separately.', { deck_id: handle, options: z.object({ page_indices: previewOptions.shape.page_indices, min_font_size: z.number().min(8).max(48).optional(), include_inherited: z.boolean().describe('Default true. False omits inherited-only template findings; slide-owned diagnostics and slide/template interactions remain actionable.').optional(), include_preview_notices: z.boolean().describe('Default true. False omits the page-level info notices about preview approximation (SHAPE_APPROXIMATION and generic chart parity); every other finding is unchanged.').optional() }).strict().optional() }, true, async ({ deck_id, options }, signal) => {
 	return { deck_id, ...await getDeck(deck_id).preflightPresentation(options, { signal }) };
 });
-register('set_references', 'Explicitly arrange approved distribution references in one Undo. Only publish=true entries are retained; publication returns supplied/published/excluded counts without URLs. Stable slide IDs and citation numbering, full names and URLs with URL-only hyperlinks. auto/footnotes prefer a clear footer; otherwise appendix pages and markers in the bottom quarter with at least 8px clearance. appendix always uses pages with markers. No free marker band rejects atomically with bottommost candidate coordinates and only intersecting obstacle IDs. Explicitly choose appendix_only for dense slides: no cited-slide additions, with current 1-based deck page numbers in separate appendix captions, never private slide titles or notes. Caption frames reserve maximum supported page-number widths; reorder, deletion and appendix movement update text and ownership without reflow. Never move or shrink body content. Ordinary edits preserve placement and appendix order; preflight REFERENCE_COLLISION requests explicit repair. Managed content rejects direct edits. Preserves notes and existing private metadata: not a privacy scrub. No URL fetch. Include appendix pages for customer/PDF delivery.', { ...mutationInput, expected_hash: contentHash, options: z.object({ entries: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/), name: z.string().min(1).max(200), url: z.string().max(2048), slide_ids: z.array(slideId).min(1).max(128), publish: z.boolean().optional() }).strict()).max(64), placement: z.enum(['auto', 'footnotes', 'appendix', 'appendix_only']).optional(), title: z.string().min(1).max(120).optional(), font_size: z.number().min(16).max(32).optional() }).strict() }, false, async ({ deck_id, expected_revision, expected_hash, options }, signal) => {
+register('set_references', 'Explicitly arrange approved distribution references in one Undo. Only publish=true entries are retained; publication returns supplied/published/excluded counts without URLs. Stable slide IDs and citation numbering, full names and URLs with URL-only hyperlinks. auto/footnotes prefer a clear footer; otherwise appendix pages and markers in the bottom quarter with at least 8px clearance. appendix always uses pages with markers. No free marker band rejects atomically with bottommost candidate coordinates and only intersecting obstacle IDs. Explicitly choose appendix_only for dense slides: no cited-slide additions, with current 1-based deck page numbers in separate appendix captions, never private slide titles or notes. Caption frames reserve maximum supported page-number widths; reorder, deletion and appendix movement update text and ownership without reflow. Never move or shrink body content. Ordinary edits preserve placement and appendix order; preflight REFERENCE_COLLISION requests explicit repair. Managed content rejects direct edits; pass entries:[] with detach_managed:true to keep manual edits and stop automatic reference management without deleting pages or shapes. Preserves notes and existing private metadata: not a privacy scrub. No URL fetch. Include appendix pages for customer/PDF delivery.', { ...mutationInput, expected_hash: contentHash, options: z.object({ entries: z.array(z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/), name: z.string().min(1).max(200), url: z.string().max(2048), slide_ids: z.array(slideId).min(1).max(128), publish: z.boolean().optional() }).strict()).max(64), placement: z.enum(['auto', 'footnotes', 'appendix', 'appendix_only']).optional(), title: z.string().min(1).max(120).optional(), font_size: z.number().min(16).max(32).optional(), detach_managed: z.boolean().optional() }).strict() }, false, async ({ deck_id, expected_revision, expected_hash, options }, signal) => {
 	await getDeck(deck_id).setReferences(options, { expectedRevision: expected_revision, expectedHash: expected_hash, signal });
 	return { ...deckSummary(deck_id), publication: getDeck(deck_id).referencePublication };
 });
 register('finalize_presentation', 'Publish a delivery from the exact revision/hash in the approved output directory. Always includes the complete PPTX and manifest; optional PDF/PNG preview/diagnostics select at most eight zero-based pages. Compact default (detail="summary" in all profiles): 640px contact sheet and preflight for the first eight pages, with page_scope and manifest reporting coverage. detail=full restores core defaults. PDF/notes/source-report are off by default; notes/source_report explicitly export plaintext. All generation, byte budgets and destination names are checked before publication; manifest last. No overwrite, source mutation, automatic persistence, factual verification or Office parity guarantee. Partial failures report published paths; multi-file output is not crash-atomic. Returns one preview unless include_images=false.', { ...mutationInput, expected_hash: contentHash, name: deliveryName, options: deliveryOptions.optional(), include_images: z.boolean().optional(), detail: detailSchema }, false, async ({ deck_id, expected_revision, expected_hash, name, options, include_images, detail }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
+	name = normalizePlainFilename(name);
 	const state = getDeck(deck_id);
 	const total = state.getSummary({ limit: 0 }).slide_count;
 	if (compactResponse(detail)) options = { max_dimension: 640, ...options, page_indices: previewSelection(total, options) };
@@ -1162,10 +1352,11 @@ register('apply_slide_revision', 'Apply one unexpired immutable preview candidat
 	const state = getDeck(deck_id);
 	await state.applySlideRevision(candidate.slide_id, candidate.edits, { expectedRevision: expected_revision, expectedHash: expected_hash, candidateHash: candidate.candidate_hash, signal });
 	revisionCandidates.delete(candidate_id);
-	return { deck_id, revision: state.revision, hash: state.document.hash, slide_id: candidate.slide_id, candidate_id, can_undo: state.canUndo, ...droppedReviewMetadata(state) };
+	return { deck_id, revision: state.revision, hash: state.document.hash, slide_id: candidate.slide_id, candidate_id, can_undo: state.canUndo, ...renderWarningMetadata(state), ...droppedReviewMetadata(state) };
 });
 register('export_static', 'Export selected/all pages as one multipage PDF or individual PNG/JPEG files in the approved output directory. Exact extension pdf/png/jpg must match format. Multiple images use name-page-NNN.ext in selection order. All names preflight before exclusive publication; racing partial outputs are retained and reported, never deleted. Shared core only, no Office. PDF retains outlined appearance with a positioned searchable/selectable Unicode overlay and basic reading-order/table/alt-text tags; visible text is not editable. Not PDF/UA, WCAG or Office parity certification. 8192px/32MiB core caps and stricter 4MiB JSON bundle cap apply. Does not print.', { deck_id: handle, filename: staticFilename, options: staticOptions }, false, async ({ deck_id, filename, options }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
+	filename = normalizePlainFilename(filename);
 	const extension = options.format === 'jpeg' ? 'jpg' : options.format;
 	if (!filename.endsWith(`.${extension}`)) throw new Error('Static filename extension must match format');
 	const result = await getDeck(deck_id).exportStatic(options, { signal });
@@ -1293,7 +1484,7 @@ for (const name of ['add_graph', 'update_graph', 'apply_graph']) {
 		if (name === 'add_graph') await state.addGraph(slide_id, input, options);
 		else if (name === 'update_graph') await state.updateGraph(slide_id, input, options);
 		else await state.applyGraph(slide_id, input, options);
-		return { deck_id, revision: state.revision, element_id: input.id, ...graphDiagnosticMetadata(state), ...droppedReviewMetadata(state) };
+		return { deck_id, revision: state.revision, element_id: input.id, ...graphDiagnosticMetadata(state), ...renderWarningMetadata(state), ...droppedReviewMetadata(state) };
 	});
 }
 register('object_catalog', 'List native preset shapes, supported chart types and table limits. Insertion examples contain clearly named synthetic chart values.', {}, true, async (_input, signal) => client.objectCatalog({ signal }));
@@ -1390,7 +1581,7 @@ for (const name of ['add_part', 'update_part']) {
 	register(name, (name === 'add_part' ? 'Insert a native metadata-driven part in one undoable revision. Presets and metadata schema come from part_catalog. Placement does not rearrange existing content.' : 'Update a part from metadata while retaining its placement, in one undoable revision. Rejects stale metadata after native edits; never restores a cached scene over external changes.') + graphDiagnosticDescription, { deck_id: handle, expected_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), slide_id: z.string().min(1).max(80), id: z.string().min(1).max(40), spec: partSpec }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
 		const state = getDeck(deck_id);
 		await (name === 'add_part' ? state.addPart(slide_id, input, { signal, expectedRevision: expected_revision }) : state.updatePart(slide_id, input, { signal, expectedRevision: expected_revision }));
-		return { deck_id, revision: state.revision, element_id: input.id, ...graphDiagnosticMetadata(state), ...droppedReviewMetadata(state) };
+		return { deck_id, revision: state.revision, element_id: input.id, ...graphDiagnosticMetadata(state), ...renderWarningMetadata(state), ...droppedReviewMetadata(state) };
 	});
 }
 register('detach_part', 'Remove only one managed part metadata record, including stale records, in one revision and Undo. Native figures, manual edits, sources, bindings and original PPTX are retained. The group becomes ordinary geometry and is no longer regenerated by update_part. Use this explicit recovery before duplicating stale parts; no raw patch path or cached-scene replacement.', { ...mutationInput, expected_hash: contentHash.optional(), slide_id: slideId, id: z.string().min(1).max(40) }, false, async ({ deck_id, expected_revision, expected_hash, slide_id, id }, signal) => {
@@ -1532,6 +1723,7 @@ register('validate_deck', 'Validate IDs, object types, text safety and page geom
 });
 register('export_pptx', 'Save one native PPTX including optional sources/bindings in internal Custom XML, without an external checkpoint. Uses the operator-approved --output-dir and never overwrites an existing file. A plain .pptx filename is required.', { deck_id: handle, filename: filenameSchema }, false, async ({ deck_id, filename }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
+	filename = normalizePlainFilename(filename);
 	 const { base64 } = await getDeck(deck_id).exportPresentation({ signal });
 	if (signal.aborted) throw new Error('Operation cancelled');
 	const bytes = Buffer.from(base64, 'base64');
@@ -1547,6 +1739,7 @@ register('export_powerpoint_interactive', 'Export a NEW PPTX with AISlide-owned 
     ]) }).strict(),
 }, false, async ({ deck_id, filename, options }, signal) => {
     if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
+    filename = normalizePlainFilename(filename);
     const result = await getDeck(deck_id).exportPowerpointInteractive(options, { signal });
     const manifestName = `${filename.slice(0, -5)}.addin.xml`;
     const bytes = Buffer.from(result.base64, 'base64');
@@ -1573,6 +1766,7 @@ register('export_copilot_interactive', 'EXPERIMENTAL: export generated AISlide H
         .describe('Explicit trusted built-in JavaScript experiments only; runtime calculations/drag/animation. Their static fallback is explanatory, not an identical live UI. No arbitrary scripts or URLs.'),
 }, false, async ({ deck_id, filename, acknowledged_experimental, javascript_labs }, signal) => {
     if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
+    filename = normalizePlainFilename(filename);
     const result = await getDeck(deck_id).exportCopilotInteractive({ acknowledged_experimental, ...(javascript_labs ? { javascript_labs } : {}) }, { signal });
     const bytes = Buffer.from(result.base64, 'base64');
     const { base64: _base64, ...metadata } = result;
@@ -1622,6 +1816,7 @@ async function appendElement(deck_id, slide_id, element, signal) {
 register('add_diagram', 'Create and append a native group of labeled shapes and connected arrows through the shared core.', { deck_id: handle, slide_id: shortText, id: z.string().min(1).max(50), steps: z.array(z.string().max(80)).min(2).max(6) }, false, async ({ deck_id, slide_id, id, steps }, signal) => appendElement(deck_id, slide_id, await requestCore({ op: 'create_diagram', id, steps }, { signal }), signal));
 register('export_project', 'Legacy compatibility only: save a new PPTX and hash-bound .aislide.json checkpoint. Prefer export_pptx for single-file operation. Never overwrites files; pair publication is not crash-atomic.', { deck_id: handle, filename: filenameSchema }, false, async ({ deck_id, filename }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
+	filename = normalizePlainFilename(filename);
 	const result = await getDeck(deck_id).exportProject({ signal });
 	return publishProject(outputDirectory, filename, result, signal);
 });
@@ -1641,7 +1836,7 @@ const authoringWorkflow = [
 	visualSelectionInstruction,
 	'For new content, consider one primary visual before a bullet-only layout: architecture graphs with boundaries and labeled edges for system connections; concept maps for supported relations; flows/swimlanes for handoffs; timelines for real time/phase information; native charts for verified values with units, periods and denominators; comparisons/tables for shared criteria; approved source figures with callouts for evidence. Meaningful icons support recognition without requiring an icon-led style. Discover part_catalog, supported recipes and graph tools for that relation; use lucide_icons and lucide_icon_assets only for suitable icons. Prefer editable native objects for original diagrams and charts, retaining required source images. A request for more icons or a visual style does not replace a relationship diagram: when content relates, bounds or hands off named things, use diagram/custom (search part_catalog; add_part with data.kind "diagram", or add_graph), flow/swimlane or correlation/c4-container instead of a list; an explicit no-diagram request still wins.',
 	'Apply visual preferences only within the authorized scope and approved ledger. text-only or no visuals requests suppress the visual-first preference. No diagrams excludes diagrams, not an otherwise permitted chart; No icons excludes only icons. Honor page-specific exclusions without a new tool toggle. A cover, quotation, short decision or no suitable visual can remain text-led. Preserve original facts and templates; do not invent values, links or assets, redesign untouched slides or rasterize native charts merely for polish. Review deck-wide repetition when relationships differ, while retaining consistent roles and intentional repeated comparisons. There is no fixed quota for figures or variety; record a concise visual choice or text-only reason in the same ledger. These notes are not new API fields.',
-	'Serialize core-backed AISlide calls, including previews and read-only inspections; independent external research can run in parallel. There is no automatic core queue or retry. Plan final content, notes and metadata together, then execute bounded typed batches without returning to the model for each target. Stop on a conflict or unexpected failure; inspect current state before replanning.',
+	'Serialize core-backed AISlide calls per deck, including previews and read-only inspections; calls targeting the same deck wait in FIFO order up to the server busy timeout (default 30s), while calls targeting different decks run independently. There is no automatic retry or revision rebase: concurrent mutations with the same expected_revision reject with Revision conflict once queued work finishes. Plan final content, notes and metadata together, then execute bounded typed batches without returning to the model for each target. Stop on a conflict or unexpected failure; inspect current state before replanning.',
 	'compile_report process sections require 2-4 body entries of at most 80 Unicode scalars; other body entries allow 240. Constraint errors name the input path and actual count. Correct only that field, retaining the intended slide count and facts. Do not respond to a repeated validation failure by shortening and resending the entire deck.',
 	'For freeform, exact recreation or high-volume authoring, use create_presentation and apply_operations with complete add_elements at their final frames. Each atomic batch accepts 1..128 typed operations; successful changed batches create one Undo entry, while no-ops create none. Supply expected_revision and expected_hash from the last successful compact mutation response or get_deck_summary. set_frame/set_frames change geometry only. set_text_style, set_surface and set_effects are partial updates that retain unspecified properties. apply_format copies a complete compatible style and can unify mixed run formatting; kind:"filled" changes only surface/effects and preserves rich text. Do not delete/re-add a shape to change its appearance. Do not force a preview_slide_revision candidate for every frame change. Finish with preview_presentation and preflight_presentation.',
 	'Register local files once with register_asset using an operator-approved asset root. Pass asset_id instead of base64 to image/archive/source/font tools, batch add_picture, and GraphNode.icon or GraphGroup.icon. PNG/JPEG registration returns validated pixel width/height. Set add_picture fit="contain" to keep the whole cropped image inside a frame, or fit="cover" for centered additional cropping; omitted fit keeps legacy stretch. Prepared graph icons and catalog icon assets return reusable IDs. list_assets recovers IDs; close_asset releases unused bytes. Original files are never overwritten and imported content is never executed or fetched.',

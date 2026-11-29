@@ -1,7 +1,20 @@
-﻿use crate::{limits::{CapacityLimits, STANDARD}, model::{Deck, Element}, Error, Result};
+﻿use crate::{limits::{CapacityLimits, CapacityProfile, ABSOLUTE_IMAGE_ENCODED_BYTES, ABSOLUTE_RASTER_WORK_BYTES, ABSOLUTE_UNIQUE_IMAGES, LARGE, LEGACY, STANDARD}, model::{Deck, Element}, Error, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::{self, Write}};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImageUsage {
+    pub encoded_bytes: usize,
+    pub unique_images: usize,
+    pub raster_work: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ImageBudgetReport {
+    pub usage: ImageUsage,
+    pub warnings: Vec<String>,
+}
 
 struct BudgetWriter { remaining: usize, written: usize }
 
@@ -23,12 +36,62 @@ pub fn serialized_bytes(value: &impl Serialize, limit: usize, label: &str) -> Re
     Ok(writer.written)
 }
 
+fn profile_label(limits: &CapacityLimits) -> &'static str {
+    if limits.slides == LEGACY.slides && limits.image_encoded_bytes == LEGACY.image_encoded_bytes && limits.raster_work_bytes == LEGACY.raster_work_bytes {
+        "legacy"
+    } else if limits.slides == STANDARD.slides && limits.image_encoded_bytes == STANDARD.image_encoded_bytes && limits.raster_work_bytes == STANDARD.raster_work_bytes {
+        "standard"
+    } else if limits.slides == LARGE.slides && limits.image_encoded_bytes == LARGE.image_encoded_bytes && limits.raster_work_bytes == LARGE.raster_work_bytes {
+        "large"
+    } else {
+        "custom"
+    }
+}
+
 pub fn deck(deck: &Deck, limits: &CapacityLimits) -> Result<()> {
+    deck_checked(deck, limits, profile_label(limits), false)?;
+    Ok(())
+}
+
+pub fn check_deck(deck: &Deck, profile: CapacityProfile, allow_over_budget: bool) -> Result<ImageBudgetReport> {
+    deck_checked(deck, profile.limits(), profile.as_str(), allow_over_budget)
+}
+
+pub fn enforce_image_growth(before: &Deck, after: &Deck, profile: CapacityProfile, allow_existing_over_budget: bool) -> Result<ImageBudgetReport> {
+    let report = check_deck(after, profile, allow_existing_over_budget)?;
+    if !allow_existing_over_budget || report.warnings.is_empty() {
+        return Ok(report);
+    }
+    let prior = check_deck(before, profile, true)?;
+    let limits = profile.limits();
+    let p = profile.as_str();
+    if report.usage.encoded_bytes > limits.image_encoded_bytes && report.usage.encoded_bytes > prior.usage.encoded_bytes {
+        return Err(Error::Limit(format!(
+            "deck-wide image payload encoded bytes increased while over {p} profile budget: before={}, after={}, limit={} (capacity_profile={p}); reduce or remove images before adding new ones",
+            prior.usage.encoded_bytes, report.usage.encoded_bytes, limits.image_encoded_bytes
+        )));
+    }
+    if report.usage.unique_images > limits.unique_images && report.usage.unique_images > prior.usage.unique_images {
+        return Err(Error::Limit(format!(
+            "deck-wide unique scene images increased while over {p} profile budget: before={}, after={}, limit={} (capacity_profile={p}); reuse existing images or remove unused ones",
+            prior.usage.unique_images, report.usage.unique_images, limits.unique_images
+        )));
+    }
+    if report.usage.raster_work > limits.raster_work_bytes && report.usage.raster_work > prior.usage.raster_work {
+        return Err(Error::Limit(format!(
+            "deck-wide unique raster work RGBA estimate bytes increased while over {p} profile budget: before={}, after={}, limit={} (capacity_profile={p}); downscale or remove images before adding new ones",
+            prior.usage.raster_work, report.usage.raster_work, limits.raster_work_bytes
+        )));
+    }
+    Ok(report)
+}
+
+fn deck_checked(deck: &Deck, limits: &CapacityLimits, profile_name: &'static str, allow_over_budget: bool) -> Result<ImageBudgetReport> {
     if deck.slides.is_empty() || deck.slides.len() > limits.slides {
-        return Err(Error::Limit(format!("expected 1-{} slides", limits.slides)));
+        return Err(Error::Limit(format!("expected 1-{} slides (capacity_profile={profile_name})", limits.slides)));
     }
     let mut total = 0;
-    let mut images = ImageBudget::default();
+    let mut images = ImageBudget::new(profile_name, allow_over_budget);
     let mut charts = 0;
     for slide in &deck.slides {
         let mut per_slide = 0;
@@ -60,19 +123,39 @@ pub fn deck(deck: &Deck, limits: &CapacityLimits) -> Result<()> {
     if 16 + deck.slides.len() * 4 + design_parts + auxiliary_parts + charts * 3 + images.resources.len() * 2 > crate::package::MAX_PARTS {
         return Err(Error::Limit("generated resource part budget".into()));
     }
-    Ok(())
+    Ok(ImageBudgetReport {
+        usage: ImageUsage {
+            encoded_bytes: images.encoded_bytes,
+            unique_images: images.resources.len(),
+            raster_work: images.raster_work,
+        },
+        warnings: images.warnings,
+    })
 }
 
-#[derive(Default)]
 struct ImageBudget {
     encoded_bytes: usize,
     raster_work: usize,
     placements: usize,
     owner_placements: usize,
     resources: BTreeSet<[u8; 32]>,
+    profile_name: &'static str,
+    allow_over_budget: bool,
+    warned_encoded: bool,
+    warned_unique: bool,
+    warned_raster: bool,
+    warnings: Vec<String>,
 }
 
 impl ImageBudget {
+    fn new(profile_name: &'static str, allow_over_budget: bool) -> Self {
+        Self {
+            encoded_bytes: 0, raster_work: 0, placements: 0, owner_placements: 0,
+            resources: BTreeSet::new(), profile_name, allow_over_budget,
+            warned_encoded: false, warned_unique: false, warned_raster: false, warnings: Vec::new(),
+        }
+    }
+
     fn add(&mut self, element: &Element, owner: (&str, &str), limits: &CapacityLimits) -> Result<()> {
         let Element::Picture { id, base64, mime_type, svg, .. } = element else { return Ok(()); };
         self.placements += 1;
@@ -84,11 +167,31 @@ impl ImageBudget {
         if !self.resources.insert(hash.finalize().into()) { return Ok(()); }
         self.encoded_bytes = self.encoded_bytes.checked_add(base64.len()).and_then(|count| count.checked_add(svg.as_ref().map_or(0, String::len)))
             .ok_or_else(|| Error::Limit("deck-wide image size overflow".into()))?;
+        if self.encoded_bytes > ABSOLUTE_IMAGE_ENCODED_BYTES {
+            return Err(self.error("image payload encoded bytes (hard safety ceiling)", self.encoded_bytes, ABSOLUTE_IMAGE_ENCODED_BYTES, owner, id));
+        }
         if self.encoded_bytes > limits.image_encoded_bytes {
-            return Err(self.error("image payload encoded bytes", self.encoded_bytes, limits.image_encoded_bytes, owner, id));
+            if self.allow_over_budget {
+                if !self.warned_encoded {
+                    self.warned_encoded = true;
+                    self.warnings.push(self.warning_message("image payload encoded bytes", self.encoded_bytes, limits.image_encoded_bytes, owner, id));
+                }
+            } else {
+                return Err(self.error("image payload encoded bytes", self.encoded_bytes, limits.image_encoded_bytes, owner, id));
+            }
+        }
+        if self.resources.len() > ABSOLUTE_UNIQUE_IMAGES {
+            return Err(self.error("unique scene images (hard safety ceiling)", self.resources.len(), ABSOLUTE_UNIQUE_IMAGES, owner, id));
         }
         if self.resources.len() > limits.unique_images {
-            return Err(self.error("unique scene images", self.resources.len(), limits.unique_images, owner, id));
+            if self.allow_over_budget {
+                if !self.warned_unique {
+                    self.warned_unique = true;
+                    self.warnings.push(self.warning_message("unique scene images", self.resources.len(), limits.unique_images, owner, id));
+                }
+            } else {
+                return Err(self.error("unique scene images", self.resources.len(), limits.unique_images, owner, id));
+            }
         }
         let bytes = decode_archive(base64, 1024 * 1024)?;
         let format = match mime_type.as_str() { "image/png" => image::ImageFormat::Png, "image/jpeg" => image::ImageFormat::Jpeg, _ => return Err(Error::Unsupported("only PNG and JPEG raster images are accepted".into())) };
@@ -97,21 +200,46 @@ impl ImageBudget {
         if width == 0 || height == 0 || width > 4096 || height > 4096 { return Err(Error::Limit("image dimensions exceed 4096px".into())); }
         self.raster_work = self.raster_work.checked_add(width as usize * height as usize * 4)
             .ok_or_else(|| Error::Limit("deck-wide raster work overflow".into()))?;
+        if self.raster_work > ABSOLUTE_RASTER_WORK_BYTES {
+            return Err(self.error("unique raster work RGBA estimate bytes (hard safety ceiling)", self.raster_work, ABSOLUTE_RASTER_WORK_BYTES, owner, id));
+        }
         if self.raster_work > limits.raster_work_bytes {
-            return Err(self.error("unique raster work RGBA estimate bytes", self.raster_work, limits.raster_work_bytes, owner, id));
+            if self.allow_over_budget {
+                if !self.warned_raster {
+                    self.warned_raster = true;
+                    self.warnings.push(self.warning_message("unique raster work RGBA estimate bytes", self.raster_work, limits.raster_work_bytes, owner, id));
+                }
+            } else {
+                return Err(self.error("unique raster work RGBA estimate bytes", self.raster_work, limits.raster_work_bytes, owner, id));
+            }
         }
         Ok(())
     }
 
-    fn error(&self, budget: &str, total: usize, limit: usize, owner: (&str, &str), element_id: &str) -> Error {
+    fn format_diagnostic(&self, budget: &str, total: usize, limit: usize, owner: (&str, &str), element_id: &str) -> String {
         let bounded = |value: &str| value.chars().take(80).map(|character| if character.is_control() { ' ' } else { character }).collect::<String>();
-        Error::Limit(format!("deck-wide {budget}: total={total}, limit={limit}; first crossing {} {} element {}; placements={}, distinct_resources={}, owner_placements={} (through crossing); reduce image size or reuse identical MIME/base64/retained SVG payloads",
-            owner.0, bounded(owner.1), bounded(element_id), self.placements, self.resources.len(), self.owner_placements))
+        let hint = match self.profile_name {
+            "legacy" => "; capacity_profile=legacy (standard/large raise image budgets)",
+            "standard" => "; capacity_profile=standard (large raises image budgets)",
+            "large" => "; capacity_profile=large",
+            _ => "",
+        };
+        format!("deck-wide {budget}: total={total}, limit={limit}{hint}; first crossing {} {} element {}; placements={}, distinct_resources={}, owner_placements={} (through crossing); reduce image size or reuse identical MIME/base64/retained SVG payloads",
+            owner.0, bounded(owner.1), bounded(element_id), self.placements, self.resources.len(), self.owner_placements)
+    }
+
+    fn error(&self, budget: &str, total: usize, limit: usize, owner: (&str, &str), element_id: &str) -> Error {
+        Error::Limit(self.format_diagnostic(budget, total, limit, owner, element_id))
+    }
+
+    fn warning_message(&self, budget: &str, total: usize, limit: usize, owner: (&str, &str), element_id: &str) -> String {
+        format!("Opened over profile image budget ({}); existing slides remain editable, but edits that increase image usage are rejected until usage is within budget",
+            self.format_diagnostic(budget, total, limit, owner, element_id))
     }
 }
 
 pub(crate) fn element_image_budget(items: &[Element], depth: usize) -> Result<()> {
-    elements(items, depth, &mut 0, &mut 0, &mut ImageBudget::default(), ("element collection", "standalone"), &crate::limits::LARGE)
+    elements(items, depth, &mut 0, &mut 0, &mut ImageBudget::new("large", false), ("element collection", "standalone"), &crate::limits::LARGE)
 }
 
 fn elements(items: &[Element], depth: usize, per_slide: &mut usize, total: &mut usize, images: &mut ImageBudget, owner: (&str, &str), limits: &CapacityLimits) -> Result<()> {

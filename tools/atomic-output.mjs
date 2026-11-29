@@ -2,6 +2,48 @@
 import { randomUUID } from 'node:crypto';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 
+const RESERVED_WINDOWS_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9\u00B9\u00B2\u00B3]|LPT[1-9\u00B9\u00B2\u00B3])$/i;
+const PLAIN_STEM_RE = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}_-]*$/u;
+const BUNDLE_FILENAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}_.-]*$/u;
+
+export function isReservedWindowsName(name) {
+  const base = name.split('.')[0];
+  return RESERVED_WINDOWS_NAME.test(base);
+}
+
+export function validatePlainStem(value, maxScalars, extraSuffixBytes = 0) {
+  if (typeof value !== 'string') return 'Filename must be a string';
+  const normalized = value.normalize('NFC');
+  if (!normalized || normalized.includes('..') || /[\\/<>:"|?*\p{Cc}\p{Cf}]/u.test(normalized)) {
+    return 'Filename contains forbidden path, control or platform characters';
+  }
+  if (/[\s.]$/.test(normalized)) return 'Filename cannot end with whitespace or a period';
+  if (!PLAIN_STEM_RE.test(normalized)) {
+    return 'Filename must start with a Unicode letter or digit and use only Unicode letters, digits, combining marks, _ or -';
+  }
+  const scalars = Array.from(normalized).length;
+  if (scalars < 1 || scalars > maxScalars) return `Filename stem must be 1-${maxScalars} Unicode scalars after NFC normalization`;
+  if (isReservedWindowsName(normalized)) return 'Reserved Windows filename';
+  if (Buffer.byteLength(normalized, 'utf8') + extraSuffixBytes > 255) {
+    return `Filename exceeds 255 UTF-8 bytes including derived suffix (${extraSuffixBytes} bytes)`;
+  }
+  return null;
+}
+
+export function validatePlainFilename(value, allowedExtensions, maxStemScalars = 80, extraSuffixBytes = 0) {
+  if (typeof value !== 'string') return 'Filename must be a string';
+  const normalized = value.normalize('NFC');
+  const extension = allowedExtensions.find(ext => normalized.endsWith(`.${ext}`));
+  if (!extension) return `Filename must end with ${allowedExtensions.map(ext => `.${ext}`).join(' or ')}`;
+  const stem = normalized.slice(0, -(extension.length + 1));
+  const stemError = validatePlainStem(stem, maxStemScalars, Math.max(extension.length + 1, extraSuffixBytes));
+  return stemError;
+}
+
+export function normalizePlainFilename(value) {
+  return value.normalize('NFC');
+}
+
 export async function publishNewFile(temporary, destination, bytes, signal, io = filesystem) {
   const file = await io.open(temporary, 'wx', 0o600);
   try {
@@ -58,10 +100,13 @@ export async function publishNewBundle(directory, items, signal, io = filesystem
       if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid bundle item');
       const { filename, bytes } = item;
       if (typeof filename !== 'string'
-        || /^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$/.exec(filename)?.[0] !== filename
+        || filename !== filename.normalize('NFC')
+        || !BUNDLE_FILENAME_RE.test(filename)
+        || Array.from(filename).length > 120
+        || Buffer.byteLength(filename, 'utf8') > 255
         || filename.includes('..')
         || !/\.[A-Za-z0-9]+$/.test(filename)
-        || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(filename)) {
+        || isReservedWindowsName(filename)) {
         throw new Error('Invalid bundle filename');
       }
       const key = filename.toLowerCase();
