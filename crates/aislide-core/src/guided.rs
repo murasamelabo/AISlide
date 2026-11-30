@@ -334,14 +334,6 @@ fn text(id:&str,value:&str,bounds:[f64;4],size:f64,color:&str,bold:bool)->Elemen
     Element::Text{visual:None,id:id.into(),x,y,width,height,text:value.into(),font_size:size,color:color.into(),bold,format:TextFormat{font_family:Some("@minor".into()),alignment:TextAlign::Left,..TextFormat::default()}}
 }
 
-/// What `element` is when it is still the source line or page number that guided creation drew on `slide`, at the size it fixes for them.
-/// The guided input cannot resize these two (docs/authoring/README.md keeps citations and page numbers out of the body floor), so
-/// preflight reports their size as information rather than as something to repair.
-///
-/// The identity is the layout the slide still uses, which guided creation defines and the PPTX preserves, and the generated ID of a
-/// top-level text box. Nothing else is read: not the array position, the text or the frame. Same-named text on a slide of another
-/// layout, text inside a group, and an element whose size was changed afterwards (even for one run only) are ordinary text. Editing
-/// what the text says keeps the exemption, because the size is what the preset fixes.
 pub(crate) fn is_guided_slide(deck: &Deck, slide: &crate::model::Slide) -> bool {
     slide.layout_id.as_deref() == Some(LAYOUT_ID)
         && deck.design.as_ref().is_some_and(|design| design.layouts.iter().any(|layout| layout.id == LAYOUT_ID && layout.master_id == MASTER_ID))
@@ -373,6 +365,14 @@ pub(crate) fn sync_slide_titles(before: &Deck, after: &mut Deck) {
     }
 }
 
+/// What `element` is when it is still the source line or page number that guided creation drew on `slide`, at the size it fixes for them.
+/// The guided input cannot resize these two (docs/authoring/README.md keeps citations and page numbers out of the body floor), so
+/// preflight reports their size as information rather than as something to repair.
+///
+/// The identity is the layout the slide still uses, which guided creation defines and the PPTX preserves, and the generated ID of a
+/// top-level text box. Nothing else is read: not the array position, the text or the frame. Same-named text on a slide of another
+/// layout, text inside a group, and an element whose size was changed afterwards (even for one run only) are ordinary text. Editing
+/// what the text says keeps the exemption, because the size is what the preset fixes.
 pub(crate) fn fixed_annotation(deck:&Deck,slide:&crate::model::Slide,element:&Element)->Option<&'static str> {
     let Element::Text{id,font_size,format,..}=element else {return None;};
     let role=match id.as_str() {SOURCE_ID=>"source line",PAGE_ID=>"page number",_=>return None};

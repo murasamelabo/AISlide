@@ -355,6 +355,32 @@ fn try_local_table_axis_edit<'a>(
             }
         }
     }
+    // Verify the locally edited table XML is semantically identical to `generated_table`
+    // (modulo preserved PowerPoint row/col ID extensions and default cell bodyPr).
+    // Any unhandled difference (such as `a:tblPr` or surviving-cell formatting changes)
+    // falls back to whole-table replacement.
+    let Ok(edited_table) = edited_fragment(xml, table, local_edits.clone()) else { return Ok(false); };
+    let mut ns_decls = String::new();
+    let mut seen_ns = BTreeSet::new();
+    for ns in table.namespaces() {
+        if ns.name() == Some("xml") { continue; }
+        let key = ns.name().unwrap_or("");
+        if seen_ns.insert(key) {
+            if key.is_empty() {
+                ns_decls.push_str(&format!(" xmlns=\"{}\"", quick_xml::escape::escape(ns.uri())));
+            } else {
+                ns_decls.push_str(&format!(" xmlns:{key}=\"{}\"", quick_xml::escape::escape(ns.uri())));
+            }
+        }
+    }
+    let wrapped = format!("<root{ns_decls}>{edited_table}</root>");
+    let Ok(candidate_doc) = parse(&wrapped) else { return Ok(false); };
+    let Some(candidate_table) = candidate_doc.root_element().children().find(|n| n.is_element()) else { return Ok(false); };
+    if normalized_table_xml_value(candidate_table, "graphicData", false)
+        != normalized_table_xml_value(generated_table, "graphicData", false)
+    {
+        return Ok(false);
+    }
     edits.extend(local_edits);
     Ok(true)
 }

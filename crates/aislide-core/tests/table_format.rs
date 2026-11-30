@@ -448,3 +448,61 @@ fn issue117_set_cell_style_and_update_format_cells_patch_and_replace_warns() {
         {"op":"set_cell_style","row":2,"column":0,"style":{"text_format":{"alignment":"center","vertical":"middle"}}}
     ]})).is_err());
 }
+
+#[test]
+fn pr121_combined_axis_and_format_edit_in_one_edit_table_survives_export_and_reopen() {
+    let mut tbl = table();
+    tbl["rows"] = json!([["区分","内容"],["検証","合成の行1"],["訂正","合成の行2"],["検証","合成の行3"]]);
+    tbl["format"] = json!({"cells":[
+        {"row":0,"column":0,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":0,"column":1,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":1,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}}
+    ]});
+    let mut pkg = Package::open(export_table(tbl)).unwrap();
+    let mut xml = pkg.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let a16 = "http://schemas.microsoft.com/office/drawing/2014/main";
+    let mut row_idx = 0u32;
+    let mut search_from = 0;
+    while let Some(rel) = xml[search_from..].find("</a:tr>") {
+        let pos = search_from + rel;
+        row_idx += 1;
+        let ext = format!("<a:extLst><a:ext uri=\"{{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}}\"><a16:rowId xmlns:a16=\"{a16}\" val=\"{}\"/></a:ext></a:extLst>", 3000 + row_idx);
+        xml.insert_str(pos, &ext);
+        search_from = pos + ext.len() + "</a:tr>".len();
+    }
+    xml = xml.replace("<a:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" wrap=\"square\" anchor=\"t\"><a:noAutofit/></a:bodyPr>", "<a:bodyPr/>");
+    pkg.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    let doc = open(&pkg.save().unwrap());
+    let slide_id = doc["deck"]["slides"][0]["id"].as_str().unwrap().to_owned();
+
+    // Combine remove_row + set_cell_style + update_format (column_widths) in a single edit_table call.
+    let combined_row = execute_request(json!({"op":"edit_table","document":doc,"expected_revision":0,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"remove_row","index":3},
+        {"op":"set_cell_style","row":1,"column":0,"style":{"fill":"DDEEFF","text_format":{"alignment":"center"},"vertical":"middle"}},
+        {"op":"update_format","format":{"column_widths":{"unit":"relative","values":[1,3]}}}
+    ]})).unwrap();
+    let reopened_row = current(&open(&export_document(&combined_row["document"])));
+    assert_eq!(reopened_row["rows"].as_array().unwrap().len(), 3);
+    let r1c0 = reopened_row["format"]["cells"].as_array().unwrap().iter().find(|c| c["row"] == 1 && c["column"] == 0).unwrap();
+    assert_eq!(r1c0["style"]["fill"], "DDEEFF");
+    assert_eq!(r1c0["style"]["vertical"], "middle");
+    assert_eq!(r1c0["style"]["text_format"]["paragraphs"][0]["alignment"], "center");
+    assert_eq!(r1c0["style"]["text_format"]["paragraphs"][0]["runs"][0]["style"]["color"], "1E5E20");
+    assert_eq!(r1c0["style"]["text_format"]["paragraphs"][0]["runs"][0]["style"]["bold"], true);
+    let widths = reopened_row["format"]["column_widths"]["values"].as_array().unwrap();
+    assert!((widths[1].as_f64().unwrap() / widths[0].as_f64().unwrap() - 3.0).abs() < 0.01, "{widths:?}");
+
+    // Combine insert_column + set_cell_style on a surviving cell + row_heights in a single edit_table call.
+    let combined_col = execute_request(json!({"op":"edit_table","document":doc,"expected_revision":0,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"insert_column","index":2,"values":["備考","メモ1","メモ2","メモ3"]},
+        {"op":"set_cell_style","row":0,"column":1,"style":{"fill":"224466"}},
+        {"op":"update_format","format":{"row_heights":{"unit":"relative","values":[2,1,1,1]}}}
+    ]})).unwrap();
+    let reopened_col = current(&open(&export_document(&combined_col["document"])));
+    assert_eq!(reopened_col["rows"][0].as_array().unwrap().len(), 3);
+    assert_eq!(reopened_col["rows"][1][2], "メモ1");
+    let r0c1 = reopened_col["format"]["cells"].as_array().unwrap().iter().find(|c| c["row"] == 0 && c["column"] == 1).unwrap();
+    assert_eq!(r0c1["style"]["fill"], "224466");
+    let heights = reopened_col["format"]["row_heights"]["values"].as_array().unwrap();
+    assert!((heights[0].as_f64().unwrap() / heights[1].as_f64().unwrap() - 2.0).abs() < 0.01, "{heights:?}");
+}
