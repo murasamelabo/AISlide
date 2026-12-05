@@ -59,8 +59,10 @@ export function coreLane(request) {
 
 export const MAX_CORE_CONCURRENCY = 8;
 const ALONE_BYTES = 16 * 1048576;
-// A request that can hold hundreds of megabytes while it runs (a large document or archive, the segmentation model) or that waits for a
-// model or the network takes its whole lane, so that several of them never run side by side whatever the concurrency.
+// A request above 16 MiB (a large document or archive), a request for the segmentation model and a request that waits for a model or
+// the network take the whole lane, so that several of them never run side by side whatever the concurrency. Requests below that size
+// do run side by side, and a process holds several times its request: a 12.8 MiB request that opens a PPTX held 207 MiB when measured
+// (docs/implementation.md, Build Profile And Measured Speed).
 function runsAlone(request, bytes) {
   return bytes > ALONE_BYTES || ['generate', 'text_assist', 'segment_image'].includes(request?.op);
 }

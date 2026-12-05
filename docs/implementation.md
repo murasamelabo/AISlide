@@ -59,7 +59,7 @@ A request that touches no document (`capacity_profiles`) takes about 33 ms in ei
 
 The profile has a cost. The first `npm run core:build` builds the dependencies a second time, optimized: 8 minutes 13 seconds on that machine. After a change to one core module (`proposal.rs`) the build took 2 minutes 7 seconds. The effect on the duration of the CI job was not measured. A run of that job without a cache builds the dependencies for both profiles, so the limit of the Windows job was raised from 90 to 120 minutes; with a cache the job builds the workspace crates once more, for the profile, and its Node suites start a faster executable.
 
-Core requests also run side by side. The bridge admits a bounded number of processes to its editing lane, and the MCP server sets that number with `--core-concurrency` (default `auto`: half of the processors, four at most). Calls for different decks, calls that name no deck, and the independent requests of one call (the check of a guided input and its comparison with a plan) then overlap. A request that cannot start at once first waits for the requests its own call already has in the lane, outside the queue and its timeout, so the two requests of one call take turns when the lane has no room for both (one place, a request that takes the whole lane, places held by other calls) and the call is not refused because of its own request. When one of the two fails, the other is cancelled and the call answers once both have left the core: a request left to run would keep its place after its call had answered, and the next call would wait for it or, on a server that does not wait, be refused as busy. A cancelled request keeps its place until its process has closed: Node reports a cancellation as soon as it has sent the kill, before the process is gone, and a place returned then would let the lane run one process more than it admits. Calls for the same deck still run one at a time. A request that waits for its place keeps its size and not its encoded form, which the bridge builds again at its turn: up to 32 requests can wait, and their payloads would otherwise stay in memory together. A request above 16 MiB and a `generate`, `text_assist` or `segment_image` request take the whole lane, so that several requests that hold much memory or wait for a model never run together. Four MCP calls sent together for a three-slide guided deck measured:
+Core requests also run side by side. The bridge admits a bounded number of processes to its editing lane, and the MCP server sets that number with `--core-concurrency` (default `auto`: half of the processors, four at most). Calls for different decks, calls that name no deck, and the independent requests of one call (the check of a guided input and its comparison with a plan) then overlap. A request that cannot start at once first waits for the requests its own call already has in the lane, outside the queue and its timeout, so the two requests of one call take turns when the lane has no room for both (one place, a request that takes the whole lane, places held by other calls) and the call is not refused because of its own request. When one of the two fails, the other is cancelled and the call answers once both have left the core: a request left to run would keep its place after its call had answered, and the next call would wait for it or, on a server that does not wait, be refused as busy. A cancelled request keeps its place until its process has closed: Node reports a cancellation as soon as it has sent the kill, before the process is gone, and a place returned then would let the lane run one process more than it admits. Calls for the same deck still run one at a time. A request that waits for its place keeps its size and not its encoded form, which the bridge builds again at its turn: up to 32 requests can wait, and their payloads would otherwise stay in memory together. A request above 16 MiB and a `generate`, `text_assist` or `segment_image` request take the whole lane, so that the largest payloads and the requests that wait for a model never run together. Four MCP calls sent together for a three-slide guided deck measured:
 
 | Four calls at once | `--core-concurrency 1` | `--core-concurrency auto` (4) |
 | --- | --- | --- |
@@ -69,7 +69,34 @@ Core requests also run side by side. The bridge admits a bounded number of proce
 | `preflight_presentation`, four decks | 388 ms | 146 ms |
 | Preview, preflight, accessibility check and deck validation, four decks | 293 ms | 135 ms |
 
-Without the MCP server, one preview of eight pages took 180 ms, four at once 226 ms and eight at once 319 ms. The peak memory of the processes that run together was not measured; `--core-concurrency 1` restores one request at a time.
+Without the MCP server, one preview of eight pages took 180 ms, four at once 226 ms and eight at once 319 ms.
+
+Memory was measured on the same day and machine, with synthetic content. A wrapper process started the server inside a Windows job object, so that the job held the server and every core process it started: the peak commit of the job is the most private memory that all of them held at one moment. Each core process ran under a wrapper of its own, which recorded the peak of that process and adds under 1 MiB to the job. The pictures were PNG files of 1920×1080 pixels and 0.8 MiB each. One core process peaked at:
+
+| One core process | Request | Peak commit | Peak working set |
+| --- | --- | --- | --- |
+| A request without a document (`capacity_profiles`) | under 0.1 MiB | 1 MiB | 8 MiB |
+| Guided deck of 3 to 32 slides: validation, creation, preflight, PPTX export | under 0.4 MiB | 3 to 10 MiB | 13 to 21 MiB |
+| The same decks: preview of up to eight pages, as a 640px sheet or as 1600px PNG pages | under 0.4 MiB | 6 to 22 MiB | 17 to 35 MiB |
+| The same decks: static PNG of up to eight pages at scale 2 | under 0.4 MiB | 32 to 38 MiB | 43 to 49 MiB |
+| Twelve slides with twelve pictures: preview, preflight | 13.3 MiB | 86 MiB | 89 MiB |
+| The same deck: PPTX export | 13.3 MiB | 100 MiB | 103 MiB |
+| The same deck: the notes of one slide changed | 13.3 MiB | 117 MiB | 121 MiB |
+| The request that adds the twelve pictures | 13.3 MiB | 129 MiB | 127 MiB |
+| Opening the 9.6 MiB PPTX of that deck | 12.8 MiB | 207 MiB | 203 MiB |
+
+The core refuses a static PNG at scale 2.5 (its render budget), so the row at scale 2 is close to the most that one export holds. A process holds several times its request: six to ten times for the requests of the picture deck, which all carry the document, and sixteen times for opening its PPTX.
+
+The job of the server and its core processes peaked at the following commit, with the calls sent four at a time in three rounds. Each number is the median of three sessions, with the lowest and the highest in brackets:
+
+| Four calls at once | `--core-concurrency 1` | `--core-concurrency auto` (4) |
+| --- | --- | --- |
+| Three-slide guided deck: the five batches of the table above | 124 MiB (124–124) | 144 MiB (144–144) |
+| Twelve-slide guided deck, four decks: 1600px PNG previews, static PNG and PDF, PPTX export | 211 MiB (208–242) | 325 MiB (324–339) |
+| Twelve slides with twelve pictures, four decks: preview, preflight, PPTX export, the notes of one slide changed | 854 MiB (849–915) | 1,037 MiB (884–1,063) |
+| Four calls that open the 9.6 MiB PPTX | 835 MiB (693–886) | 1,244 MiB (1,228–1,363) |
+
+Most of each number is the server process, which keeps the open decks and passes every payload: with the default setting it peaked alone at 116 MiB, 219 MiB, 956 MiB and 1,015 MiB in the four rows (medians again). The core processes that ran together held at most 25 MiB, 149 MiB, 465 MiB and 827 MiB, counted as the sum of their own peaks, against 6 MiB, 38 MiB, 117 MiB and 207 MiB for one process at a time. The four opened files are the heaviest case found: each request stays below the 16 MiB above which a request takes the whole lane. Eight such calls with `--core-concurrency 8` peaked at 2,189 MiB, against 1,072 MiB with one request at a time. The numbers hold for this machine and this content, and the memory that a deployment can spare was not assessed. Where memory is scarce, `--core-concurrency 1` restores one request at a time.
 
 What stays as it was: every request still starts a process and carries the whole document, so the time grows with the deck (validation of 32 slides measured 167 ms against 108 ms for 12), and latency remains workload-dependent. A core process that stays running between requests, concurrent reads of one deck and creation of slides in parallel were considered and not built.
 
