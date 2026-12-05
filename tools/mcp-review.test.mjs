@@ -1,0 +1,458 @@
+﻿import test from 'node:test';
+import assert from 'node:assert/strict';
+import { resolve, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { Agent, request } from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { guidedExamples } from './guided-demo.mjs';
+import { REVIEW_LIMITS, reviewText, slideElements, slideGeometry } from './review-server.mjs';
+
+const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
+const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review'];
+
+async function connect(args, name = 'aislide-review-test') {
+  const client = new Client({ name, version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), ...args], stderr: 'pipe', env: coreEnvironment });
+  await client.connect(transport);
+  const call = async (tool, input = {}, options) => {
+    const result = await client.callTool({ name: tool, arguments: input }, undefined, options);
+    assert.ok(!result.isError, `${tool}: ${JSON.stringify(result.content)}`);
+    return JSON.parse(result.content[0].text);
+  };
+  // The text of a refusal, whether the server answers with an error result or the call fails; a call that succeeds fails the test.
+  const refusal = async (tool, input = {}) => {
+    let result;
+    try { result = await client.callTool({ name: tool, arguments: input }); }
+    catch (error) { return error instanceof Error ? error.message : String(error); }
+    assert.equal(result.isError, true, `${tool} was not refused: ${JSON.stringify(result.content).slice(0, 300)}`);
+    return result.content[0].text;
+  };
+  return { client, transport, call, refusal };
+}
+
+// One request to the review server with the headers the test chooses, Host included.
+function http(url, { method = 'GET', headers = {}, body, agent } = {}) {
+  const target = new URL(url);
+  return new Promise((done, fail) => {
+    const sent = request({ host: '127.0.0.1', port: target.port, path: target.pathname + target.search, method, headers, agent: agent ?? false }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => done({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+    });
+    sent.on('error', fail);
+    sent.end(body);
+  });
+}
+
+async function until(check, what, timeoutMs = 10000) {
+  const started = performance.now();
+  while (!(await check())) {
+    if (performance.now() - started > timeoutMs) assert.fail(`Timed out waiting for ${what}`);
+    await new Promise(next => setTimeout(next, 50));
+  }
+}
+
+// The five-slide guided example deck.
+const guidedDeck = session => session.call('create_guided_presentation', { input: structuredClone(guidedExamples().find(item => item.profile_id === 'consulting-decision')) });
+
+// A server in review mode with a deck (the guided example unless create makes another) and its review page open.
+async function reviewedDeck({ outputDirectory = true, args = [], create = guidedDeck } = {}) {
+  // The server names its output folder by its real path.
+  const directory = outputDirectory ? await realpath(await mkdtemp(join(tmpdir(), 'aislide-review-'))) : undefined;
+  const session = await connect(['--review-mode', 'on', '--tool-profile', 'full', ...(directory ? ['--output-dir', directory] : []), ...args]);
+  try {
+    const { deck_id } = await create(session);
+    const opened = await session.call('open_review', { deck_id });
+    const url = new URL(opened.url);
+    const page = { origin: url.origin, host: url.host, port: url.port, token: url.hash.slice('#token='.length), path: url.pathname };
+    const api = (path = '', options = {}) => http(`${page.origin}/api/decks/${deck_id}${path}`, { ...options, headers: { Host: page.host, 'X-AISlide-Review-Token': page.token, ...options.headers } });
+    const read = async (path = '') => {
+      const response = await api(path);
+      assert.equal(response.status, 200, `${path}: ${response.body}`);
+      return JSON.parse(response.body);
+    };
+    const post = (path, value, headers = {}) => api(path, { method: 'POST', body: JSON.stringify(value), headers: { Origin: page.origin, 'Content-Type': 'application/json', ...headers } });
+    const comment = async value => {
+      const response = await post('/comments', value);
+      assert.equal(response.status, 201, response.body.toString());
+      return JSON.parse(response.body).comment;
+    };
+    const close = async () => {
+      await session.client.close();
+      if (directory) await rm(directory, { recursive: true, force: true });
+    };
+    return { ...session, directory, deck_id, opened, page, api, read, post, comment, close };
+  } catch (error) {
+    await session.client.close();
+    throw error;
+  }
+}
+
+test('review text keeps line breaks, drops control characters and counts Unicode scalars', () => {
+  assert.equal(reviewText('  見出しを\r\n短く\u0007\t して  '), '見出しを\n短く\t して');
+  assert.throws(() => reviewText(' \n\t '), /empty/);
+  assert.throws(() => reviewText(42), /required/);
+  assert.equal(Array.from(reviewText('😀'.repeat(REVIEW_LIMITS.text))).length, REVIEW_LIMITS.text);
+  assert.throws(() => reviewText('😀'.repeat(REVIEW_LIMITS.text + 1)), /exceeds/);
+});
+
+test('review frames place group children in canvas pixels and leave hidden elements out', () => {
+  const { elements, truncated } = slideElements([
+    { id: 'title', type: 'text', x: 64, y: 24, width: 800, height: 60, text: '  Quarterly\nresults  ' },
+    { id: 'hidden', type: 'rect', x: 0, y: 0, width: 10, height: 10, visual: { hidden: true } },
+    { id: 'group', type: 'group', x: 100, y: 200, width: 400, height: 200, view_width: 800, view_height: 400, children: [
+      { id: 'photo', type: 'picture', x: 80, y: 40, width: 200, height: 100, alt: 'Fictional dashboard' },
+      { id: 'inner', type: 'group', x: 400, y: 200, width: 400, height: 200, view_width: 100, view_height: 100, children: [
+        { id: 'cell', type: 'table', x: 50, y: 50, width: 50, height: 50, rows: [['Region', 'Sales'], ['East', '12']] },
+      ] },
+    ] },
+  ]);
+  assert.equal(truncated, false);
+  assert.deepEqual(elements.map(item => item.id), ['title', 'group', 'photo', 'inner', 'cell']);
+  assert.deepEqual(elements.find(item => item.id === 'title'), { id: 'title', layer: 'slide', type: 'text', parent_id: null, depth: 0, x: 64, y: 24, width: 800, height: 60, label: 'Quarterly results' });
+  assert.deepEqual(elements.find(item => item.id === 'photo'), { id: 'photo', layer: 'slide', type: 'picture', parent_id: 'group', depth: 1, x: 140, y: 220, width: 100, height: 50, label: 'Fictional dashboard' });
+  assert.deepEqual(elements.find(item => item.id === 'inner'), { id: 'inner', layer: 'slide', type: 'group', parent_id: 'group', depth: 1, x: 300, y: 300, width: 200, height: 100, label: '' });
+  // The inner group scales its view of 100 x 100 to 200 x 100 slide pixels.
+  assert.deepEqual(elements.find(item => item.id === 'cell'), { id: 'cell', layer: 'slide', type: 'table', parent_id: 'inner', depth: 2, x: 400, y: 350, width: 100, height: 50, label: 'Region / Sales' });
+  const many = slideElements(Array.from({ length: 5 }, (_unused, index) => ({ id: `r${index}`, type: 'rect', x: 0, y: 0, width: 1, height: 1 })), 3);
+  assert.equal(many.elements.length, 3);
+  assert.equal(many.truncated, true);
+});
+
+test('review frames follow flipped groups and include what the layout and the master draw on the slide', () => {
+  const flipped = slideElements([
+    { id: 'group', type: 'group', x: 100, y: 200, width: 400, height: 200, view_width: 800, view_height: 400, visual: { flip_h: true }, children: [
+      { id: 'photo', type: 'picture', x: 80, y: 40, width: 200, height: 100, alt: 'Fictional dashboard' },
+      { id: 'inner', type: 'group', x: 400, y: 200, width: 400, height: 200, view_width: 100, view_height: 100, visual: { flip_v: true }, children: [
+        { id: 'cell', type: 'table', x: 50, y: 50, width: 50, height: 50, rows: [['Region', 'Sales']] },
+      ] },
+    ] },
+  ]).elements;
+  const frame = id => {
+    const { x, y, width, height } = flipped.find(item => item.id === id);
+    return { x, y, width, height };
+  };
+  // As the core renders them, a flipped group mirrors its children about the centre of its frame: the same deck unflipped puts the photo
+  // at x 140, the inner group at x 300 and the cell at 400, 350 (previous test).
+  assert.deepEqual(frame('group'), { x: 100, y: 200, width: 400, height: 200 });
+  assert.deepEqual(frame('photo'), { x: 360, y: 220, width: 100, height: 50 });
+  assert.deepEqual(frame('inner'), { x: 100, y: 300, width: 200, height: 100 });
+  assert.deepEqual(frame('cell'), { x: 100, y: 300, width: 100, height: 50 });
+
+  const deck = { design: {
+    masters: [{ id: 'm1', elements: [
+      { id: 'logo', type: 'picture', x: 1180, y: 20, width: 80, height: 30, alt: 'Fictional logo' },
+      { id: 'title-placeholder', type: 'text', x: 60, y: 30, width: 800, height: 60, text: 'Click to add title', format: { placeholder: { kind: 'title' } } },
+    ] }],
+    layouts: [
+      { id: 'l1', master_id: 'm1', elements: [{ id: 'band', type: 'rect', x: 0, y: 690, width: 1280, height: 30 }] },
+      { id: 'l2', master_id: 'm1', elements: [] },
+    ],
+  } };
+  const slide = { id: 's1', layout_id: 'l1', elements: [{ id: 'logo', type: 'text', x: 60, y: 120, width: 400, height: 40, text: 'Same ID as the master logo' }] };
+  const shown = slideGeometry(deck, slide);
+  assert.deepEqual(shown.elements.map(item => [item.layer, item.id]), [['master:m1', 'logo'], ['layout:l1', 'band'], ['slide', 'logo']], 'the placeholder of the master is not drawn on slides');
+  assert.equal(shown.truncated, false);
+  assert.deepEqual(slideGeometry(deck, { ...slide, hide_master_graphics: true }).elements.map(item => item.layer), ['layout:l1', 'slide']);
+  // Like the core, a slide whose layout is missing shows the first one.
+  assert.deepEqual(slideGeometry(deck, { ...slide, layout_id: 'gone' }).elements.map(item => item.layer), ['master:m1', 'layout:l1', 'slide']);
+  assert.deepEqual(slideGeometry({}, slide).elements.map(item => item.layer), ['slide']);
+  // The limit keeps the slide's own elements first.
+  const limited = slideGeometry(deck, slide, 2);
+  assert.deepEqual(limited.elements.map(item => [item.layer, item.id]), [['layout:l1', 'band'], ['slide', 'logo']]);
+  assert.equal(limited.truncated, true);
+});
+
+test('review mode is off by default: no review tools, no page and no instruction', async () => {
+  const { client, call } = await connect(['--tool-profile', 'full']);
+  try {
+    const names = (await client.listTools()).tools.map(tool => tool.name);
+    for (const name of reviewTools) assert.ok(!names.includes(name), name);
+    assert.doesNotMatch(client.getInstructions(), /[Rr]eview mode/);
+    const found = await call('discover_tools', { query: 'review' });
+    assert.ok(!found.tools.some(tool => reviewTools.includes(tool.name)));
+    const refused = await client.callTool({ name: 'open_review', arguments: { deck_id: randomUUID() } }).then(result => result.isError === true, () => true);
+    assert.equal(refused, true, 'open_review is not callable while review mode is off');
+  } finally { await client.close(); }
+  await assert.rejects(connect(['--review-mode', 'yes']), 'an unknown value stops the server at startup');
+});
+
+test('review mode puts its four tools in the initial list and adds the review step to the instructions and workflows', async () => {
+  const { client } = await connect(['--review-mode', 'on']);
+  try {
+    const names = (await client.listTools()).tools.map(tool => tool.name);
+    assert.equal(names.length, 14);
+    for (const name of reviewTools) assert.ok(names.includes(name), name);
+    assert.match(client.getInstructions(), /Review mode is on: after you build a deck.*open_review.*list_review_comments.*wait_for_review.*update_review_comments/s);
+    const proposal = await client.readResource({ uri: 'aislide://authoring/proposal-workflow' });
+    assert.match(proposal.contents[0].text, /Review the built deck with the user\. With review mode on \(--review-mode on\), call open_review/);
+    const authoring = await client.readResource({ uri: 'aislide://authoring/workflow' });
+    assert.match(authoring.contents[0].text, /With review mode on \(--review-mode on\), open_review gives the user a local page/);
+  } finally { await client.close(); }
+});
+
+test('the review page is served to this machine only, gives data only with its token and takes changes only from itself', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck();
+  try {
+    assert.match(deck.opened.url, /^http:\/\/127\.0\.0\.1:\d+\/review\/[0-9a-f-]{36}#token=[A-Za-z0-9_-]{32}$/);
+    assert.equal(deck.opened.saved_to, join(deck.directory, 'aislide-review', `${deck.deck_id}.json`));
+    const page = await http(`${deck.page.origin}${deck.page.path}`, { headers: { Host: deck.page.host } });
+    assert.equal(page.status, 200);
+    assert.match(page.headers['content-type'], /^text\/html/);
+    assert.match(page.headers['content-security-policy'], /default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'/);
+    assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+    assert.equal(page.headers['x-content-type-options'], 'nosniff');
+    assert.equal(page.headers['referrer-policy'], 'no-referrer');
+    assert.equal(page.headers['cache-control'], 'no-store');
+    assert.ok(!page.body.toString().includes(deck.page.token), 'the page itself does not carry the token');
+    const script = await http(`${deck.page.origin}/review/assets/page.mjs`, { headers: { Host: deck.page.host } });
+    assert.equal(script.status, 200);
+    assert.match(script.headers['content-type'], /^text\/javascript/);
+    assert.equal((await http(`${deck.page.origin}/review/assets/other.mjs`, { headers: { Host: deck.page.host } })).status, 404);
+    assert.equal((await http(`${deck.page.origin}/review/not-a-deck`, { headers: { Host: deck.page.host } })).status, 404);
+
+    // Data needs the token of the URL.
+    assert.equal((await http(`${deck.page.origin}/api/decks/${deck.deck_id}`, { headers: { Host: deck.page.host } })).status, 401);
+    assert.equal((await deck.api('', { headers: { 'X-AISlide-Review-Token': 'x'.repeat(32) } })).status, 401);
+    // Another name for the same address, as a rebound DNS name would send, gets nothing.
+    assert.equal((await deck.api('', { headers: { Host: `localhost:${deck.page.port}` } })).status, 403);
+    assert.equal((await http(`${deck.page.origin}${deck.page.path}`, { headers: { Host: 'attacker.example' } })).status, 403);
+    // A request from another site does not read data even with the token.
+    assert.equal((await deck.api('', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+    assert.equal((await deck.api('')).status, 200);
+
+    const { slides } = await deck.read('/layout');
+    const comment = { slide_id: slides[0].id, text: 'Synthetic request' };
+    assert.equal((await deck.post('/comments', comment, { Origin: 'http://attacker.example' })).status, 403);
+    assert.equal((await deck.api('/comments', { method: 'POST', body: JSON.stringify(comment), headers: { 'Content-Type': 'application/json' } })).status, 403, 'a change without Origin is refused');
+    assert.equal((await deck.post('/comments', comment, { 'Content-Type': 'text/plain' })).status, 415);
+    assert.equal((await deck.post('/comments', { ...comment, text: 'x'.repeat(REVIEW_LIMITS.body_bytes) })).status, 413);
+    assert.equal((await deck.api('/comments', { method: 'POST', body: '{"slide_id":', headers: { Origin: deck.page.origin, 'Content-Type': 'application/json' } })).status, 400);
+    assert.equal((await deck.post('/comments', { ...comment, extra: true })).status, 400);
+    assert.equal((await deck.api('', { method: 'DELETE' })).status, 405);
+    assert.equal((await http(`${deck.page.origin}/api/decks/${randomUUID()}`, { headers: { Host: deck.page.host, 'X-AISlide-Review-Token': deck.page.token } })).status, 404);
+    assert.equal((await deck.read('/comments')).comments.length, 0, 'nothing refused was stored');
+  } finally { await deck.close(); }
+});
+
+test('comments go from the page to the assistant and back, and are saved apart from the deck', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck();
+  try {
+    const layout = await deck.read('/layout');
+    const slide = layout.slides[1];
+    const headline = slide.elements.find(item => item.id === 'headline');
+    assert.ok(headline, JSON.stringify(slide.elements.map(item => item.id)));
+    const point = { x: headline.x + 10.04, y: headline.y + 5 };
+    const first = await deck.comment({ slide_id: slide.id, element_id: headline.id, point, text: '見出しを短くしてください' });
+    // A point is kept to a tenth of a pixel.
+    assert.deepEqual([first.id, first.status, first.version, first.element_layer, first.element_path, first.point], ['c1', 'open', 1, 'slide', ['headline'], { x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10 }]);
+    const second = await deck.comment({ slide_id: layout.slides[0].id, text: 'Use more white space' });
+    for (const [value, pattern] of [
+      [{ slide_id: 'missing', text: 'x' }, /Unknown slide/],
+      [{ slide_id: slide.id, element_id: 'missing', text: 'x' }, /Unknown element/],
+      [{ slide_id: slide.id, element_id: headline.id, element_layer: 'master:missing', text: 'x' }, /Unknown element/],
+      [{ slide_id: slide.id, point: { x: -1, y: 0 }, text: 'x' }, /outside/],
+      [{ slide_id: slide.id, point: { x: layout.width + 1, y: 0 }, text: 'x' }, /outside/],
+      [{ slide_id: slide.id, text: '   ' }, /empty/],
+      [{ slide_id: slide.id, text: 'x'.repeat(REVIEW_LIMITS.text + 1) }, /exceeds/],
+    ]) {
+      const refused = await deck.post('/comments', value);
+      assert.equal(refused.status, 400, JSON.stringify(value));
+      assert.match(JSON.parse(refused.body).error, pattern);
+    }
+
+    const before = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
+    const listed = await deck.call('list_review_comments', { deck_id: deck.deck_id });
+    assert.deepEqual(listed.counts, { open: 2, addressed: 0, needs_user: 0, resolved: 0, total: 2 });
+    const [elementComment, slideComment] = listed.comments;
+    assert.equal(elementComment.target, 'element');
+    assert.equal(elementComment.slide_index, 1);
+    assert.deepEqual([elementComment.version, elementComment.element.layer], [1, 'slide']);
+    assert.deepEqual(elementComment.element.frame, { x: headline.x, y: headline.y, width: headline.width, height: headline.height });
+    assert.equal(elementComment.element.exists, true);
+    assert.equal(elementComment.thread[0].text, '見出しを短くしてください');
+    assert.equal(slideComment.target, 'slide');
+    assert.equal(slideComment.id, second.id);
+    assert.match(listed.next_action, /update_review_comments/);
+    const seen = await deck.read('/comments');
+    assert.ok(seen.comments.every(comment => comment.seen_at), 'reading open comments marks them seen for the page');
+
+    const updated = await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [
+      { comment_id: 'c1', version: 1, status: 'addressed', note: '見出しを 18 字に縮めました' },
+      { comment_id: 'c2', version: 1, status: 'needs_user', note: 'How much more white space?' },
+    ] });
+    assert.equal(updated.updated, 2);
+    assert.deepEqual(updated.counts, { open: 0, addressed: 1, needs_user: 1, resolved: 0, total: 2 });
+    assert.equal(updated.comments.find(comment => comment.id === 'c1').addressed_revision, before.revision);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c9', version: 1, status: 'addressed', note: 'x' }] }), /Unknown comment c9/);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'addressed', note: 'x' }, { comment_id: 'c1', version: 1, status: 'needs_user', note: 'y' }] }), /appears twice/);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'resolved', note: 'x' }] }), /addressed|needs_user|Invalid/);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', status: 'addressed', note: 'x' }] }), /version|Invalid/, 'an update names the version it answers');
+
+    // The user answers the question, which opens the comment again with the reply, and accepts the other one.
+    const reopened = await deck.post('/comments/c2', { action: 'reopen', text: 'About half again' });
+    assert.equal(JSON.parse(reopened.body).comment.status, 'open');
+    assert.deepEqual(JSON.parse(reopened.body).comment.thread.map(entry => entry.author), ['user', 'assistant', 'user']);
+    assert.equal((await deck.post('/comments/c1', { action: 'resolve' })).status, 200);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'addressed', note: 'x' }] }), /resolved/);
+    assert.equal((await deck.post('/comments/c1', { action: 'edit', text: 'x' })).status, 409, 'only an open comment can be edited');
+    assert.equal((await deck.post('/comments/c2', { action: 'edit', text: 'About twice' })).status, 200);
+    // The reply made version 2 and the edit version 3: an answer to version 2 would close the new request, so it is refused and nothing
+    // is recorded.
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c2', version: 2, status: 'addressed', note: 'Added half again' }] }), /c2 has changed since you read it \(version 2, now 3\)/);
+    assert.equal((await deck.post('/comments/c2', { action: 'shout' })).status, 400);
+    assert.equal((await deck.post('/comments/c7', { action: 'resolve' })).status, 404);
+    const after = await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'all' });
+    assert.deepEqual(after.comments.map(comment => [comment.id, comment.status, comment.version, comment.thread.at(-1).text]), [['c1', 'resolved', 1, '見出しを 18 字に縮めました'], ['c2', 'open', 3, 'About twice']]);
+
+    // The review tools leave the deck and its last operation as they were.
+    const summary = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
+    assert.equal(summary.revision, before.revision);
+    assert.equal(summary.last_operation.name, before.last_operation.name);
+
+    await until(async () => {
+      try { return JSON.parse(await readFile(join(deck.directory, 'aislide-review', `${deck.deck_id}.json`), 'utf8')).comments.at(-1)?.thread.at(-1)?.text === 'About twice'; }
+      catch { return false; }
+    }, 'the comment file');
+    const saved = JSON.parse(await readFile(join(deck.directory, 'aislide-review', `${deck.deck_id}.json`), 'utf8'));
+    assert.equal(saved.format, 'aislide.review');
+    assert.equal(saved.deck_id, deck.deck_id);
+    assert.deepEqual(saved.comments.map(comment => comment.status), ['resolved', 'open']);
+    assert.ok(!JSON.stringify(saved).includes(deck.page.token), 'the file does not hold the token');
+
+    assert.equal((await deck.post('/comments/c1', { action: 'delete' })).status, 200);
+    assert.deepEqual((await deck.read('/comments')).comments.map(comment => comment.id), ['c2']);
+    assert.equal((await deck.comment({ slide_id: slide.id, text: 'Another request' })).id, 'c3', 'a deleted number is not used again');
+  } finally { await deck.close(); }
+});
+
+test('the review page frames what the master draws, and a comment there names its layer', { timeout: 120000 }, async () => {
+  // The dynamic design preset puts a corner shape on its master; its layouts hold placeholders only, which slides do not show.
+  const deck = await reviewedDeck({ outputDirectory: false, create: session => session.call('create_presentation', { title: 'Synthetic preset deck', setup: { design_preset: 'dynamic' } }) });
+  try {
+    const [slide] = (await deck.read('/layout')).slides;
+    assert.deepEqual(slide.elements.map(item => [item.layer, item.id, item.x, item.y, item.width, item.height]), [['master:preset-master', 'preset-corner', 1152, 0, 128, 64]]);
+    const bare = await deck.post('/comments', { slide_id: slide.id, element_id: 'preset-corner', text: 'x' });
+    assert.equal(bare.status, 400, 'without a layer the ID names an element of the slide itself');
+    const created = await deck.comment({ slide_id: slide.id, element_id: 'preset-corner', element_layer: 'master:preset-master', text: 'Make the corner smaller' });
+    assert.deepEqual([created.element_layer, created.element_path], ['master:preset-master', ['preset-corner']]);
+    const [listed] = (await deck.call('list_review_comments', { deck_id: deck.deck_id })).comments;
+    assert.deepEqual(listed.element, { id: 'preset-corner', layer: 'master:preset-master', path: ['preset-corner'], type: 'polygon', label: '', exists: true, frame: { x: 1152, y: 0, width: 128, height: 64 } });
+  } finally { await deck.close(); }
+});
+
+test('wait_for_review returns on Send to AI, at once for a sending nobody waited for, and submitted:false after its timeout', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    assert.equal(deck.opened.saved_to, null, 'without --output-dir comments stay in memory');
+    assert.equal((await deck.post('/submit', {})).status, 409, 'nothing to send yet');
+    const { slides } = await deck.read('/layout');
+    await deck.comment({ slide_id: slides[2].id, text: 'Synthetic request' });
+    const waiting = deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 60 });
+    await until(async () => (await deck.read('')).ai_waiting, 'the page to see the waiting assistant');
+    // The deck stays free for edits while the assistant waits for the page.
+    const state = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
+    await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: state.revision, expected_hash: state.hash, operations: [{ op: 'set_rich_text', slide_id: slides[2].id, id: 'headline', paragraphs: [{ runs: [{ text: 'Edited while waiting' }] }] }] });
+    const sent = JSON.parse((await deck.post('/submit', {})).body);
+    assert.equal(sent.delivered, true);
+    const delivered = await waiting;
+    assert.equal(delivered.submitted, true);
+    assert.equal(delivered.submission.comment_count, 1);
+    assert.equal(delivered.comments.length, 1);
+    assert.equal(delivered.revision, state.revision + 1);
+    assert.equal((await deck.read('')).ai_waiting, false);
+
+    // Pressed while nobody waits: the next wait hands it over at once.
+    assert.equal(JSON.parse((await deck.post('/submit', {})).body).delivered, false);
+    const started = performance.now();
+    const pending = await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 60 });
+    assert.equal(pending.submitted, true);
+    assert.ok(performance.now() - started < 5000);
+    // Reading the comments in chat takes a pending sending as well.
+    await deck.post('/submit', {});
+    assert.ok((await deck.call('list_review_comments', { deck_id: deck.deck_id })).submission);
+    assert.equal((await deck.read('')).pending, false);
+    // A read of one slide takes only the comments of the sending that it returns; the others wait for the next read.
+    await deck.comment({ slide_id: slides[3].id, text: 'Another synthetic request' });
+    await deck.post('/submit', {});
+    const one = await deck.call('list_review_comments', { deck_id: deck.deck_id, slide_id: slides[3].id });
+    assert.equal(one.comments.length, 1);
+    assert.deepEqual([one.submission.comment_count, one.submission.remaining], [2, 1]);
+    assert.match(one.next_action, /also holds 1 open comment\(s\) on other slides/);
+    assert.equal((await deck.read('')).pending, true, 'the comment of the other slide is still to be handed over');
+    const rest = await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 60 });
+    assert.deepEqual([rest.submitted, rest.submission.remaining, rest.comments.length], [true, 0, 2]);
+    assert.equal((await deck.read('')).pending, false);
+
+    let progress = 0;
+    const timedOut = await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 1 }, { onprogress: () => { progress += 1; } });
+    assert.deepEqual([timedOut.submitted, timedOut.timed_out], [false, true]);
+    assert.match(timedOut.next_action, /wait_for_review again/);
+    assert.ok(progress >= 1, 'a waiting call reports progress');
+
+    const controller = new AbortController();
+    const cancelled = deck.client.callTool({ name: 'wait_for_review', arguments: { deck_id: deck.deck_id, timeout_seconds: 60 } }, undefined, { signal: controller.signal });
+    await until(async () => (await deck.read('')).ai_waiting, 'the second wait');
+    controller.abort();
+    await assert.rejects(cancelled);
+    await until(async () => !(await deck.read('')).ai_waiting, 'the cancelled wait to end');
+  } finally { await deck.close(); }
+});
+
+test('page images follow the revision of the deck, and a closed deck ends its review', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck();
+  try {
+    const state = await deck.read('');
+    const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const first = await deck.api(`/pages/0?hash=${state.hash}`);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers['content-type'], 'image/png');
+    assert.deepEqual([...first.body.subarray(0, 8)], png);
+    for (let index = 1; index < state.slide_count; index += 1) assert.equal((await deck.api(`/pages/${index}?hash=${state.hash}`)).status, 200, `page ${index}`);
+    assert.equal((await deck.api(`/pages/${state.slide_count}?hash=${state.hash}`)).status, 404);
+    assert.equal((await deck.api('/pages/0?hash=0123')).status, 409);
+
+    const layout = await deck.read('/layout');
+    const early = await deck.comment({ slide_id: layout.slides[0].id, text: 'Synthetic request' });
+    await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: state.revision, expected_hash: state.hash, operations: [{ op: 'set_rich_text', slide_id: layout.slides[0].id, id: 'headline', paragraphs: [{ runs: [{ text: 'A synthetic headline after review' }] }] }] });
+    const next = await deck.read('');
+    assert.equal(next.revision, state.revision + 1);
+    assert.notEqual(next.hash, state.hash);
+    // A request edited after the deck changed is of the new revision; the comment still says when it was first made.
+    const edited = JSON.parse((await deck.post(`/comments/${early.id}`, { action: 'edit', text: 'Synthetic request, edited' })).body).comment;
+    assert.deepEqual([edited.thread.length, edited.thread[0].text, edited.thread[0].revision, edited.created_revision], [1, 'Synthetic request, edited', next.revision, state.revision]);
+    assert.equal((await deck.api(`/pages/0?hash=${state.hash}`)).status, 409, 'an image of the old revision is not served');
+    const second = await deck.api(`/pages/0?hash=${next.hash}`);
+    assert.equal(second.status, 200);
+    assert.ok(!second.body.equals(first.body), 'the new revision is rendered again');
+    assert.equal((await deck.read('/layout')).slides[0].elements.find(item => item.id === 'headline').label, 'A synthetic headline after review');
+
+    const waiting = deck.client.callTool({ name: 'wait_for_review', arguments: { deck_id: deck.deck_id, timeout_seconds: 60 } });
+    await until(async () => (await deck.read('')).ai_waiting, 'the wait');
+    await deck.call('close_deck', { deck_id: deck.deck_id });
+    const ended = await waiting;
+    assert.equal(ended.isError, true);
+    assert.match(ended.content[0].text, /closed/);
+    assert.equal((await deck.api('')).status, 404);
+  } finally { await deck.close(); }
+});
+
+test('an open review page does not keep the server running after its connection ends', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  const agent = new Agent({ keepAlive: true });
+  try {
+    assert.equal((await deck.api('', { agent })).status, 200);
+    const pid = deck.transport.pid;
+    const started = performance.now();
+    await deck.client.close();
+    // The client waits two seconds for the server to end by itself before it signals the process.
+    assert.ok(performance.now() - started < 1900, `the server ended by itself (${Math.round(performance.now() - started)}ms)`);
+    assert.throws(() => process.kill(pid, 0), /ESRCH/);
+  } finally {
+    agent.destroy();
+    await deck.client.close().catch(() => {});
+  }
+});

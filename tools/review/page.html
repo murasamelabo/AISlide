@@ -1,0 +1,68 @@
+﻿<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AISlide review</title>
+<link rel="stylesheet" href="/review/assets/page.css">
+<script type="module" src="/review/assets/page.mjs"></script>
+</head>
+<body>
+<header class="bar">
+	<div class="identity">
+		<span class="app" data-text="app"></span>
+		<span class="tag" data-text="experimental"></span>
+		<h1 id="deck-title" class="deck-title"></h1>
+	</div>
+	<div class="status">
+		<span id="revision" class="revision"></span>
+		<span id="ai-state" class="ai-state"></span>
+		<button id="send" type="button" class="primary" disabled></button>
+	</div>
+</header>
+<div id="fatal" class="fatal" role="alert" hidden></div>
+<main id="main" class="layout" hidden>
+	<nav id="slides-nav" class="slides"><ol id="slides"></ol></nav>
+	<section class="viewer">
+		<div class="viewer-head">
+			<button id="previous" type="button" class="quiet" data-text="previous"></button>
+			<span id="position" class="position"></span>
+			<button id="next" type="button" class="quiet" data-text="next"></button>
+			<span id="slide-title" class="slide-title"></span>
+			<button id="comment-slide" type="button" class="quiet" data-text="commentSlide"></button>
+		</div>
+		<div id="stage" class="stage">
+			<img id="slide-image" alt="" draggable="false">
+			<div id="hover-box" class="box hover" hidden></div>
+			<div id="focus-box" class="box focus" hidden></div>
+			<div id="pins" class="pins"></div>
+			<div id="stage-note" class="stage-note" hidden><span id="stage-message"></span><button id="stage-retry" type="button" data-text="retry" hidden></button></div>
+		</div>
+		<p class="hint" data-text="hint"></p>
+	</section>
+	<aside class="panel">
+		<form id="composer" class="composer" hidden>
+			<h2 id="composer-title"></h2>
+			<label class="field"><span data-text="target"></span><select id="target"></select></label>
+			<label class="field"><span data-text="request"></span><textarea id="composer-text" rows="4" maxlength="4000" required></textarea></label>
+			<div class="actions">
+				<button type="submit" class="primary" data-text="add"></button>
+				<button type="button" id="composer-cancel" data-text="cancel"></button>
+			</div>
+		</form>
+		<div class="filters">
+			<div id="scope-group" class="segmented" role="group">
+				<button type="button" id="scope-slide" data-text="thisSlide" aria-pressed="true"></button>
+				<button type="button" id="scope-all" data-text="allSlides" aria-pressed="false"></button>
+			</div>
+			<select id="status-filter"></select>
+		</div>
+		<ol id="comments" class="comments"></ol>
+		<p id="empty" class="empty" hidden></p>
+		<p id="storage" class="storage"></p>
+	</aside>
+</main>
+<div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
