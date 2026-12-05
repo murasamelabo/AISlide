@@ -425,3 +425,45 @@ fn issue76_counts_cover_every_text_element_and_low_contrast_counts_as_checked() 
 }
 
 fn report_without_text() -> AccessibilityReport { report("FFFFFF", vec![rect("only", [0.0, 0.0, 100.0, 100.0], DARK)]) }
+
+#[test]
+fn issue114_table_cells_auto_choose_readable_default_color_and_check_accessibility_evaluates_cells() {
+    // 1. Light fill on row 0 without explicit color automatically uses readable @dk1 (both in check_accessibility and exported PPTX).
+    let light_header = json!({"type":"table","id":"tbl","x":80,"y":120,"width":900,"height":180,
+        "rows":[["項目","値A","値B"],["見出しA","10","20"],["見出しB","30","40"]],"font_size":20,
+        "format":{"cells":[
+            {"row":0,"column":0,"style":{"fill":"E8EEF6","text_style":{"bold":true}}},
+            {"row":0,"column":1,"style":{"fill":"E8EEF6","text_style":{"bold":true}}},
+            {"row":0,"column":2,"style":{"fill":"E8EEF6","text_style":{"bold":true}}},
+            {"row":1,"column":0,"style":{"fill":"1F3A5F"}}
+        ]}});
+    let d = deck(slide("FFFFFF", vec![light_header.clone()]), Some(serde_json::to_value(Design::default()).unwrap()));
+    let rep = check_accessibility(&d);
+    assert_eq!((rep.contrast_checked, rep.contrast_unsupported), (9, 0), "{:?}", rep.issues);
+    assert!(!rep.issues.iter().any(|i| i.code == "text_contrast_low"), "{:?}", rep.issues);
+
+    // Exported PPTX writes dk1 for the light-filled row 0 and lt1 for the dark-filled row 1!
+    let pptx = aislide_core::pptx::export_pptx(&d).unwrap();
+    let pkg = aislide_core::package::Package::open(pptx.clone()).unwrap();
+    let slide_xml = pkg.text("ppt/slides/slide1.xml").unwrap();
+    assert!(slide_xml.contains("<a:schemeClr val=\"dk1\"/>") && slide_xml.contains("<a:t>項目</a:t>"), "expected readable dk1 on E8EEF6");
+    // Reopening preserves the readable @dk1 text color written to the PPTX.
+    let reopened = aislide_core::document::open_presentation("issue114-reopen".into(), pptx).unwrap();
+    let cells = reopened["document"]["deck"]["slides"][0]["elements"][0]["format"]["cells"].as_array().unwrap();
+    let r0c0 = cells.iter().find(|c| c["row"] == 0 && c["column"] == 0).unwrap();
+    assert_eq!(r0c0["style"]["text_style"]["color"], "@dk1", "readable color must be preserved on reopen: {r0c0}");
+
+    // 2. Explicit low-contrast color on row 0 IS preserved and flagged by check_accessibility; unfilled cell is counted as unsupported.
+    let explicit_low = json!({"type":"table","id":"tbl2","x":80,"y":120,"width":900,"height":180,
+        "rows":[["Low","Unfilled"],["OK",""]],"font_size":18,
+        "format":{"cells":[
+            {"row":0,"column":0,"style":{"fill":"E8EEF6","text_style":{"bold":true,"color":"@lt1"}}},
+            {"row":0,"column":1,"style":{"fill":"none"}}
+        ]}});
+    let d2 = deck(slide("FFFFFF", vec![explicit_low]), Some(serde_json::to_value(Design::default()).unwrap()));
+    let rep2 = check_accessibility(&d2);
+    assert_eq!((rep2.contrast_checked, rep2.contrast_unsupported), (2, 1), "{:?}", rep2.issues);
+    assert_eq!(outcome(&rep2, "tbl2[0,0]"), ["text_contrast_low"]);
+    assert_eq!(outcome(&rep2, "tbl2[0,1]"), ["contrast_background_unverified:table_cell_unfilled"]);
+    assert!(outcome(&rep2, "tbl2[1,0]").is_empty());
+}

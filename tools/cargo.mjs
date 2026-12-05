@@ -1,5 +1,6 @@
 ﻿import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { totalmem } from 'node:os';
 import { dirname, delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,6 +24,14 @@ if (hasLocal) {
 const argumentsList = process.argv.slice(2);
 const tauri = argumentsList[0] === 'tauri';
 const tauriArguments = argumentsList.slice(1);
+// On Windows MSVC, `cargo test` links 60+ integration test binaries in parallel; cap default jobs
+// based on total RAM unless the caller already passed -j/--jobs or CARGO_BUILD_JOBS.
+if (!tauri && process.platform === 'win32' && !environment.CARGO_BUILD_JOBS
+  && argumentsList.some((arg) => arg === 'test' || arg === 'nextest')
+  && !argumentsList.some((arg) => arg === '-j' || arg === '--jobs' || arg.startsWith('-j') || arg.startsWith('--jobs='))) {
+  const safeJobs = Math.min(4, Math.max(2, Math.floor(totalmem() / (10 * 1024 ** 3))));
+  environment.CARGO_BUILD_JOBS = String(safeJobs);
+}
 const command = tauri ? process.execPath : hasLocal ? localCargo : 'cargo';
 const commandArguments = tauri ? [join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js'), ...tauriArguments] : argumentsList;
 const result = spawnSync(command, commandArguments, {

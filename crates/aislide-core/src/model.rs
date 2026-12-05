@@ -289,8 +289,16 @@ pub fn valid_color(value: &str) -> Result<()> {
 }
 
 pub fn validate_deck(deck: &Deck) -> Result<()> {
+    validate_deck_inner(deck, false)
+}
+
+pub(crate) fn validate_deck_structure(deck: &Deck, allow_over_image_budget: bool) -> Result<()> {
+    validate_deck_inner(deck, allow_over_image_budget)
+}
+
+fn validate_deck_inner(deck: &Deck, allow_over_image_budget: bool) -> Result<()> {
     crate::fonts::validate(&deck.embedded_fonts)?;
-    crate::preflight::deck(deck, &crate::limits::LARGE)?;
+    crate::preflight::check_deck(deck, crate::limits::CapacityProfile::Large, allow_over_image_budget)?;
     if deck.version != 1 {
         return Err(Error::Unsupported("expected scene version 1".into()));
     }

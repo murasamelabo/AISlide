@@ -19,6 +19,8 @@ pub struct Reference {
     pub publish: bool,
 }
 
+fn is_false(value: &bool) -> bool { !*value }
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReferenceOptions {
@@ -26,10 +28,12 @@ pub struct ReferenceOptions {
     pub placement: Placement,
     pub title: String,
     pub font_size: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub detach_managed: bool,
 }
 
 impl Default for ReferenceOptions {
-    fn default() -> Self { Self { entries: Vec::new(), placement: Placement::Auto, title: "References".into(), font_size: 16.0 } }
+    fn default() -> Self { Self { entries: Vec::new(), placement: Placement::Auto, title: "References".into(), font_size: 16.0, detach_managed: false } }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,9 +86,23 @@ pub(crate) fn exported_state(state: &ReferenceState, authored: &Deck, emitted: &
         let page = authored.slides.iter().position(|slide| &slide.id == id).ok_or_else(|| Error::Conflict("reference page missing during export".into()))?;
         let mut slide = emitted.slides.get(page).cloned().ok_or_else(|| Error::Conflict("reference page cannot be reopened".into()))?;
         slide.id = id.clone();
+        if let Some(layout_id) = &authored.slides[page].layout_id {
+            slide.layout_id = Some(layout_id.clone());
+        }
         result.page_sha256.insert(id.clone(), page_fingerprint(&slide)?);
     }
     Ok(result)
+}
+
+/// Checks whether a stored `page_sha256` matches a slide whose layout ID was recorded as the
+/// pre-reopen placeholder `layout-N` (1-based index into `deck.design.layouts`) before #115.
+fn matches_legacy_layout_page_fingerprint(deck: &Deck, slide: &Slide, expected: Option<&String>) -> Result<bool> {
+    let Some(expected) = expected else { return Ok(false); };
+    let (Some(design), Some(layout_id)) = (&deck.design, &slide.layout_id) else { return Ok(false); };
+    let Some(index) = design.layouts.iter().position(|layout| &layout.id == layout_id) else { return Ok(false); };
+    let mut legacy = slide.clone();
+    legacy.layout_id = Some(format!("layout-{}", index + 1));
+    Ok(&page_fingerprint(&legacy)? == expected)
 }
 
 fn validate_options(options: &ReferenceOptions) -> Result<()> {
@@ -134,20 +152,36 @@ pub(crate) fn validate(state: &ReferenceState) -> Result<()> {
 fn strip(deck: &mut Deck, state: &ReferenceState) -> Result<()> {
     validate(state)?;
     for slide in deck.slides.iter().filter(|slide| state.slides.contains(&slide.id)) {
-        if state.page_sha256.get(&slide.id) != Some(&page_fingerprint(slide)?) {
-            return Err(Error::Conflict("managed reference page was edited; change references through set_references".into()));
+        let expected = state.page_sha256.get(&slide.id);
+        let current = page_fingerprint(slide)?;
+        if expected != Some(&current) && !matches_legacy_layout_page_fingerprint(deck, slide, expected)? {
+            return Err(Error::Conflict(format!(
+                "managed reference page '{}' metadata was edited (page_sha256 mismatch); change references through set_references, or pass entries: [] with detach_managed: true to keep manual edits and stop automatic reference management",
+                slide.id
+            )));
         }
     }
     for owned in &state.elements {
         let Some(slide) = deck.slides.iter().find(|slide| slide.id == owned.slide_id) else { continue; };
         let element = slide.elements.iter().find(|element| element.bounds().0 == owned.id)
-            .ok_or_else(|| Error::Conflict("managed reference was removed; change references through set_references".into()))?;
-        if fingerprint(element)? != owned.sha256 { return Err(Error::Conflict("managed reference was edited; change references through set_references".into())); }
+            .ok_or_else(|| Error::Conflict(format!(
+                "managed reference element '{}' on slide '{}' was removed; change references through set_references, or pass entries: [] with detach_managed: true to stop automatic reference management",
+                owned.id, owned.slide_id
+            )))?;
+        if fingerprint(element)? != owned.sha256 {
+            return Err(Error::Conflict(format!(
+                "managed reference element '{}' on slide '{}' was edited; change references through set_references, or pass entries: [] with detach_managed: true to keep manual edits and stop automatic reference management",
+                owned.id, owned.slide_id
+            )));
+        }
     }
     for slide in &mut deck.slides {
         slide.elements.retain(|element| !state.elements.iter().any(|owned| owned.slide_id == slide.id && owned.id == element.bounds().0));
         if state.slides.contains(&slide.id) && (!slide.elements.is_empty() || !slide.notes.is_empty() || !slide.notes_paragraphs.is_empty()) {
-            return Err(Error::Conflict("reference appendix contains authored content; refusing to replace it".into()));
+            return Err(Error::Conflict(format!(
+                "reference appendix slide '{}' contains authored content; refusing to replace it (pass entries: [] with detach_managed: true to keep it as ordinary content)",
+                slide.id
+            )));
         }
     }
     deck.slides.retain(|slide| !state.slides.contains(&slide.id));
@@ -275,6 +309,9 @@ pub(crate) fn refresh(document: &mut Document) -> Result<()> {
     state.elements.retain(|owned| document.deck.slides.iter().any(|slide| slide.id == owned.slide_id && slide.elements.iter().any(|element| element.bounds().0 == owned.id)));
     state.slides.retain(|id| document.deck.slides.iter().any(|slide| &slide.id == id));
     state.page_sha256.retain(|id, _| state.slides.contains(id));
+    for slide in document.deck.slides.iter().filter(|slide| state.slides.contains(&slide.id)) {
+        state.page_sha256.insert(slide.id.clone(), page_fingerprint(slide)?);
+    }
     refresh_captions(&mut document.deck, &mut state)?;
     document.references = Some(state);
     Ok(())
@@ -375,6 +412,19 @@ pub fn set_references(document: &Document, expected_revision: u64, expected_hash
     crate::document::verify(document)?;
     if document.revision != expected_revision || document.hash != expected_hash { return Err(Error::Conflict("stale document revision or content hash".into())); }
     if options.entries.len() > 64 { return Err(Error::Limit("at most 64 references".into())); }
+    if options.detach_managed {
+        if !options.entries.is_empty() {
+            return Err(Error::Invalid("detach_managed requires empty entries; detach first or omit detach_managed to replace references".into()));
+        }
+        let publication = Publication { supplied: 0, published: 0, excluded: 0 };
+        let operations = if document.references.is_some() { vec![json!({"op":"remove","path":"/references"})] } else { Vec::new() };
+        let transaction = if operations.is_empty() {
+            TransactionResult { document: document.clone(), receipt: None, changes: Vec::new(), diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None }
+        } else {
+            crate::document::transact(document, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(operations))? })?
+        };
+        return Ok(ReferenceResult { transaction, publication });
+    }
     let supplied = options.entries.len();
     options.entries.retain(|entry| entry.publish);
     let publication = Publication { supplied, published: options.entries.len(), excluded: supplied - options.entries.len() };

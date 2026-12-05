@@ -53,13 +53,17 @@ export function coreBinary(selected = process.env.AISLIDE_CORE_BINARY) {
 }
 const binary = coreBinary();
 const active = new Set();
+// One core process runs per lane, and a request for an occupied lane is rejected. A caller that waits for the lane instead names it the same way.
+export function coreLane(request) {
+  return ['render_element_preview', 'compute_chart_presentation'].includes(request?.op) ? 'chart-preview' : ['prepare_recovery', 'verify_recovery_record', 'verify_session_recovery'].includes(request?.op) ? 'recovery' : 'editing';
+}
 
 export async function requestCore(request, { signal } = {}) {
   if (signal?.aborted) throw new Error('Operation cancelled');
   const started = performance.now();
   const payload = encodeCoreRequest(request);
   const timeout = coreTimeout(request, Buffer.byteLength(payload));
-  const worker = ['render_element_preview', 'compute_chart_presentation'].includes(request?.op) ? 'chart-preview' : ['prepare_recovery', 'verify_recovery_record', 'verify_session_recovery'].includes(request?.op) ? 'recovery' : 'editing';
+  const worker = coreLane(request);
   if (active.has(worker)) throw new Error('Core is busy; wait for the current operation to finish and submit requests sequentially. Inspect the current revision/hash before retrying a planned edit.');
   active.add(worker);
   try {

@@ -128,6 +128,8 @@ fn counts_depth_and_image_payload_remain_fail_closed() {
     }
     let mut deck = text_deck(1);
     deck["slides"][0]["elements"] = json!([{"type":"picture","id":"large","x":0,"y":0,"width":10,"height":10,"base64":"!".repeat(3*1024*1024+1),"mime_type":"image/png","alt":"Synthetic","crop":{}}]);
+    assert!(execute_request(json!({"op":"validate","capacity_profile":"legacy","deck":deck})).unwrap_err().to_string().contains("image payload"));
+    deck["slides"][0]["elements"] = json!([{"type":"picture","id":"large","x":0,"y":0,"width":10,"height":10,"base64":"!".repeat(16*1024*1024+1),"mime_type":"image/png","alt":"Synthetic","crop":{}}]);
     assert!(execute_request(json!({"op":"validate","deck":deck})).unwrap_err().to_string().contains("image payload"));
 }
 
@@ -189,12 +191,14 @@ fn issue18_distinct_payload_error_identifies_first_crossing_owner() {
         let mut repeated = pictures[0].clone(); repeated["id"] = json!("repeat");
         *deck.pointer_mut(path).unwrap() = json!([repeated, pictures[2]]);
         let typed = serde_json::from_value(deck).unwrap();
-        let error = aislide_core::preflight::standard_deck(&typed).unwrap_err().to_string();
-        for expected in ["deck-wide", "image payload", &format!("{total}"), "3145728", owner, "budget-picture", "placements=4", "distinct_resources=3", "owner_placements=2", "reuse"] {
+        let error = aislide_core::preflight::deck(&typed, &aislide_core::limits::LEGACY).unwrap_err().to_string();
+        for expected in ["deck-wide", "image payload", &format!("{total}"), "3145728", "capacity_profile=legacy", owner, "budget-picture", "placements=4", "distinct_resources=3", "owner_placements=2", "reuse"] {
             assert!(error.contains(expected), "missing {expected}: {error}");
         }
         assert!(error.len() < 1024, "{error}");
-        assert_eq!(aislide_core::model::validate_deck(&typed).unwrap_err().to_string(), error);
+        // Under standard/large profiles, 3 noisy pictures (~3.4 MiB base64) now fit within the raised image budgets.
+        aislide_core::preflight::standard_deck(&typed).unwrap();
+        aislide_core::model::validate_deck(&typed).unwrap();
     }
 }
 
@@ -282,13 +286,14 @@ fn issue18_auxiliary_raster_budget_reports_first_crossing() {
     deck["slides"][0]["elements"] = json!([first]);
     deck["auxiliary_design"]["notes_master"]["elements"] = json!([first]);
     let typed = serde_json::from_value(deck.clone()).unwrap();
-    aislide_core::preflight::standard_deck(&typed).unwrap();
+    aislide_core::preflight::deck(&typed, &aislide_core::limits::LEGACY).unwrap();
     deck["auxiliary_design"]["handout_master"]["elements"] = json!([first, solid_picture(2049, 4096, 1)]);
     let typed = serde_json::from_value(deck).unwrap();
-    let error = aislide_core::preflight::standard_deck(&typed).unwrap_err().to_string();
-    for expected in ["deck-wide", "raster work", "total=67141632", "limit=67108864", "handout_master", "solid-1", "placements=4", "distinct_resources=2", "owner_placements=2"] {
+    let error = aislide_core::preflight::deck(&typed, &aislide_core::limits::LEGACY).unwrap_err().to_string();
+    for expected in ["deck-wide", "raster work", "total=67141632", "limit=67108864", "capacity_profile=legacy", "handout_master", "solid-1", "placements=4", "distinct_resources=2", "owner_placements=2"] {
         assert!(error.contains(expected), "missing {expected}: {error}");
     }
+    aislide_core::preflight::standard_deck(&typed).unwrap();
 }
 
 #[test]
@@ -342,9 +347,11 @@ fn image_resource_count_is_bounded() {
         pictures.push(json!({"type":"picture","id":format!("p{index}"),"x":0,"y":0,"width":10,"height":10,"base64":STANDARD.encode(bytes.into_inner()),"mime_type":"image/png","alt":"Synthetic","crop":{}}));
     }
     deck["slides"][0]["elements"] = json!(&pictures[..128]);
-    assert!(execute_request(json!({"op":"validate","deck":deck})).is_ok());
+    assert!(execute_request(json!({"op":"validate","capacity_profile":"standard","deck":deck})).is_ok());
     deck["slides"][0]["elements"] = json!(pictures);
-    assert!(execute_request(json!({"op":"validate","deck":deck})).unwrap_err().to_string().contains("unique scene images"));
+    let err = execute_request(json!({"op":"validate","capacity_profile":"standard","deck":deck})).unwrap_err().to_string();
+    assert!(err.contains("unique scene images") && err.contains("capacity_profile=standard"), "{err}");
+    assert!(execute_request(json!({"op":"validate","capacity_profile":"large","deck":deck})).is_ok());
 }
 
 #[tokio::test]
@@ -366,7 +373,8 @@ fn raster_work_and_chart_part_counts_are_preflighted() {
     }
     deck["slides"][0]["elements"] = json!(pictures);
     let typed = serde_json::from_value(deck).unwrap();
-    assert!(aislide_core::preflight::standard_deck(&typed).unwrap_err().to_string().contains("raster work"));
+    assert!(aislide_core::preflight::deck(&typed, &aislide_core::limits::LEGACY).unwrap_err().to_string().contains("raster work"));
+    aislide_core::preflight::standard_deck(&typed).unwrap();
     let mut deck = text_deck(32);
     let chart = execute_request(json!({"op":"create_object","id":"chart","kind":"chart"})).unwrap();
     for slide in deck["slides"].as_array_mut().unwrap() {
@@ -538,4 +546,84 @@ fn recovery_policy_requires_v2_consent_and_rejects_stale_generations() {
     assert!(!bounded["state"]["entries"].as_array().unwrap().iter().any(|entry|entry["id"] == "old-0"));
     full["entries"][0]["byte_length"] = json!(48 * 1024 * 1024 + 1);
     assert!(prepare(&full, 2, save, 2000).is_err());
+}
+
+#[test]
+fn issue118_profile_image_budgets_scale_and_over_budget_imports_warn_and_block_growth() {
+    // Build a 4-slide presentation with 4 distinct noisy PNGs (~3.4 MB base64 total, > 3 MiB legacy limit).
+    let mut deck = text_deck(4);
+    for (index, slide) in deck["slides"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let mut pic = noisy_picture((index + 1) as u32);
+        pic["id"] = json!(format!("img-{index}"));
+        slide["elements"] = json!([
+            {"type":"text","id":format!("txt-{index}"),"x":40,"y":20,"width":400,"height":40,"text":"Before","font_size":18,"color":"202426","bold":false},
+            pic
+        ]);
+    }
+    // Under large and standard profiles, creation and PPTX export/reopen succeed cleanly without image-budget warnings.
+    let doc_large = execute_request(json!({"op":"new_document","capacity_profile":"large","id":"issue118-large","deck":deck})).unwrap();
+    let exported = execute_request(json!({"op":"export_presentation","capacity_profile":"large","document":doc_large})).unwrap();
+    let reopened_large = execute_request(json!({"op":"open_presentation","capacity_profile":"large","id":"reopen-large","base64":exported["base64"]})).unwrap();
+    assert!(!reopened_large["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("image budget")), "{reopened_large}");
+
+    // Under legacy profile (3 MiB image_encoded_bytes, 3 MiB-1024 archive_bytes), use 3 noisy PNGs (~2.57 MiB raw PPTX, ~3.4 MiB base64)
+    // so archive fits in legacy while base64 exceeds legacy's 3 MiB image_encoded_bytes.
+    let mut deck3 = text_deck(3);
+    for (index, slide) in deck3["slides"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let mut pic = noisy_picture((index + 10) as u32);
+        pic["id"] = json!(format!("img-{index}"));
+        slide["elements"] = json!([
+            {"type":"text","id":format!("txt-{index}"),"x":40,"y":20,"width":400,"height":40,"text":"Original","font_size":18,"color":"202426","bold":false},
+            pic
+        ]);
+    }
+    // Under legacy profile, validate rejects 3 noisy PNGs (~3.4 MiB base64 > 3 MiB legacy image_encoded_bytes) and names capacity_profile=legacy.
+    let validate_err = execute_request(json!({"op":"validate","capacity_profile":"legacy","deck":deck3})).unwrap_err().to_string();
+    assert!(validate_err.contains("capacity_profile=legacy") && validate_err.contains("image payload"), "{validate_err}");
+    // Under standard profile, creating a new document with 5 large-dimension PNGs (~168 MiB RGBA > 128 MiB standard raster_work_bytes) fails closed.
+    let mut raster_deck = text_deck(5);
+    for (index, slide) in raster_deck["slides"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let mut pic = solid_picture(2049, 4096, (index + 1) as u8);
+        pic["id"] = json!(format!("big-{index}"));
+        slide["elements"] = json!([
+            {"type":"text","id":format!("txt-{index}"),"x":40,"y":20,"width":400,"height":40,"text":"Original","font_size":18,"color":"202426","bold":false},
+            pic
+        ]);
+    }
+    let new_err = execute_request(json!({"op":"new_document","capacity_profile":"standard","id":"issue118-std-new","deck":raster_deck})).unwrap_err().to_string();
+    assert!(new_err.contains("capacity_profile=standard") && new_err.contains("raster work"), "{new_err}");
+
+    // 5 * 2049 * 4096 * 4 = 167,854,080 bytes (> 128 MiB standard, < 256 MiB large).
+    let raster_large = execute_request(json!({"op":"new_document","capacity_profile":"large","id":"raster-large","deck":raster_deck})).unwrap();
+    let raster_pptx = execute_request(json!({"op":"export_presentation","capacity_profile":"large","document":raster_large})).unwrap();
+    // open_presentation and import_document under standard succeed with an over-budget warning naming capacity_profile=standard and crossing location.
+    let opened = execute_request(json!({"op":"open_presentation","capacity_profile":"standard","id":"raster-std","base64":raster_pptx["base64"]})).unwrap();
+    assert!(opened["warnings"].as_array().unwrap().iter().any(|w| {
+        let s = w.as_str().unwrap_or("");
+        s.contains("image budget") && s.contains("capacity_profile=standard") && s.contains("big-3")
+    }), "{opened}");
+    let imported = execute_request(json!({"op":"import_document","capacity_profile":"standard","id":"raster-imp","base64":raster_pptx["base64"]})).unwrap();
+    assert!(imported["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("image budget")), "{imported}");
+
+    // Text edits on the over-budget opened presentation succeed because image usage does not increase.
+    let text_edited = execute_request(json!({"op":"transaction","capacity_profile":"standard","document":opened["document"],"transaction":{
+        "expected_revision":0,"expected_hash":opened["document"]["hash"],
+        "operations":[{"op":"replace","path":"/deck/slides/0/elements/0/text","value":"Updated text"}]
+    }})).unwrap();
+    assert_eq!(text_edited["document"]["revision"], 1);
+
+    // Adding a new distinct image that increases raster work while over budget is rejected without mutating the document.
+    let extra = solid_picture(2049, 4096, 99);
+    let grow_err = execute_request(json!({"op":"transaction","capacity_profile":"standard","document":text_edited["document"],"transaction":{
+        "expected_revision":1,"expected_hash":text_edited["document"]["hash"],
+        "operations":[{"op":"add","path":"/deck/slides/0/elements/-","value":extra}]
+    }})).unwrap_err().to_string();
+    assert!(grow_err.contains("increased while over standard profile budget"), "{grow_err}");
+
+    // Removing one image reduces usage and succeeds.
+    let reduced = execute_request(json!({"op":"transaction","capacity_profile":"standard","document":text_edited["document"],"transaction":{
+        "expected_revision":1,"expected_hash":text_edited["document"]["hash"],
+        "operations":[{"op":"remove","path":"/deck/slides/4/elements/1"}]
+    }})).unwrap();
+    assert_eq!(reduced["document"]["revision"], 2);
 }

@@ -78,7 +78,9 @@ pub fn apply(document: &Document, expected_revision: u64, slide_id: &str, id: &s
     validate_text(expected_text)?;
     validate_text(&candidate.text)?;
     if candidate.source_sha256 != format!("{:x}", Sha256::digest(expected_text.as_bytes())) { return Err(Error::Conflict("text assistance source hash mismatch".into())); }
-    crate::authoring_ops::update_review(document, expected_revision, |deck| {
+    let page_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).unwrap_or(0);
+    let mut style_warnings = Vec::new();
+    let mut result = crate::authoring_ops::update_review(document, expected_revision, |deck| {
         let mut deck = deck.clone();
         let element = deck.slides.iter_mut().find(|slide| slide.id == slide_id)
             .and_then(|slide| slide.elements.iter_mut().find(|element| element.bounds().0 == id))
@@ -93,21 +95,36 @@ pub fn apply(document: &Document, expected_revision: u64, slide_id: &str, id: &s
         let replacements: Vec<_> = candidate.text.split('\n').collect();
         if expected_text.split('\n').count() != replacements.len() { return Err(Error::Invalid("text assistance must preserve paragraph count".into())); }
         if format.paragraphs.is_empty() {
-            *element = crate::rich_text::replace_text_content(element.clone(), candidate.text.clone())?;
+            let (updated, warnings) = crate::rich_text::replace_text_content_with_warnings(element.clone(), candidate.text.clone())?;
+            *element = updated;
+            style_warnings.extend(warnings);
         } else {
             let mut paragraphs = Vec::new();
-            for (paragraph, replacement) in format.paragraphs.clone().into_iter().zip(replacements) {
+            for (para_idx, (paragraph, replacement)) in format.paragraphs.clone().into_iter().zip(replacements).enumerate() {
                 let mut proxy = element.clone();
                 if let Element::Text { text, format, .. } | Element::Shape { text, format, .. } = &mut proxy {
                     *text = crate::rich_text::plain_text(std::slice::from_ref(&paragraph));
                     format.paragraphs = vec![paragraph];
                 }
-                let changed = crate::rich_text::replace_text_content(proxy, replacement.into())?;
+                let (changed, mut warnings) = crate::rich_text::replace_text_content_with_warnings(proxy, replacement.into())?;
+                for w in &mut warnings { w.paragraph_index = para_idx; }
+                style_warnings.extend(warnings);
                 if let Element::Text { format, .. } | Element::Shape { format, .. } = changed { paragraphs.extend(format.paragraphs); }
             }
             if let Element::Text { text, format, .. } | Element::Shape { text, format, .. } = element { *text = candidate.text.clone(); format.paragraphs = paragraphs; }
         }
         crate::rich_text::validate_element(element)?;
         Ok(deck)
-    })
+    })?;
+    for warning in style_warnings {
+        result.render_warnings.push(crate::export_static::RenderWarning {
+            code: "RICH_TEXT_STYLE_INHERITED".into(),
+            page_index,
+            element_id: id.into(),
+            element_ids: Vec::new(),
+            scope: Some("slide".into()),
+            message: warning.message,
+        });
+    }
+    Ok(result)
 }

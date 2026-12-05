@@ -1619,3 +1619,46 @@ fn issue100_layoutless_and_updated_parts_reject_table_cell_overflow_with_cell_lo
     let update_err = execute_request(json!({"op":"update_part","document":inserted["document"],"expected_revision":1,"slide_id":"slide","id":"mx","spec":overflowing_spec()})).unwrap_err().to_string();
     assert!(update_err.contains("table[3,2] (cells[1][0])") && update_err.contains("over by "), "{update_err}");
 }
+
+#[test]
+fn issue111_chart_parts_accept_up_to_32_categories_preserve_all_points_and_render_cleanly() {
+    let hourly_cats: Vec<String> = (0..24).map(|h| h.to_string()).collect();
+    let mut hourly_vals = vec![10.0; 24];
+    hourly_vals[14] = 95.0; // isolated single-hour peak
+    let spec24 = json!({"version":1,"preset":"line-graph/balanced","title":"Hourly load (synthetic)",
+        "data":{"kind":"chart","categories":hourly_cats,"series":[{"name":"Requests","values":hourly_vals}],"x_axis":"Hour","y_axis":"Count"}});
+    let part24 = execute_request(json!({"op":"create_part","id":"hourly","spec":spec24})).unwrap();
+    let chart = part24["children"].as_array().unwrap().iter().find(|c| c["type"] == "chart").unwrap();
+    assert_eq!(chart["categories"].as_array().unwrap().len(), 24);
+    assert_eq!(chart["series"][0]["values"][14], 95.0);
+    let rendered = execute_request(json!({"op":"preview_presentation","document":execute_request(json!({"op":"new_document","id":"h24","deck":deck(part24.clone())})).unwrap(),"options":{"page_indices":[0]}})).unwrap();
+    assert_eq!(rendered["pages"].as_array().unwrap().len(), 1);
+
+    // Labeled (variant 2) ledger also fits 24 points cleanly in two columns without text overflow.
+    let mut spec24_ledger = spec24.clone();
+    spec24_ledger["preset"] = json!("line-graph/labeled");
+    let ledger = execute_request(json!({"op":"create_part","id":"hourly-ledger","spec":spec24_ledger})).unwrap();
+    let measured = execute_request(json!({"op":"measure_layout","deck":deck(ledger)})).unwrap();
+    assert!(measured["issues"].as_array().unwrap().iter().all(|i| i["severity"] != "error"), "{measured}");
+
+    // 32 categories succeeds; 33 categories and mismatched series lengths are rejected clearly.
+    let cats32: Vec<String> = (0..32).map(|i| format!("P{i}")).collect();
+    let vals32: Vec<f64> = (0..32).map(|i| (i * 3) as f64).collect();
+    let spec32 = json!({"version":1,"preset":"vertical-bar-graph/balanced","title":"32 points (synthetic)",
+        "data":{"kind":"chart","categories":cats32,"series":[{"name":"S1","values":vals32}]}});
+    let part32 = execute_request(json!({"op":"create_part","id":"c32","spec":spec32})).unwrap();
+    let chart32 = part32["children"].as_array().unwrap().iter().find(|c| c["type"] == "chart").unwrap();
+    assert_eq!(chart32["categories"].as_array().unwrap().len(), 32);
+
+    let cats33: Vec<String> = (0..33).map(|i| format!("P{i}")).collect();
+    let vals33: Vec<f64> = vec![1.0; 33];
+    let spec33 = json!({"version":1,"preset":"line-graph/balanced","title":"Too many",
+        "data":{"kind":"chart","categories":cats33,"series":[{"name":"S1","values":vals33}]}});
+    let err33 = execute_request(json!({"op":"create_part","id":"c33","spec":spec33})).unwrap_err().to_string();
+    assert!(err33.contains("1-32"), "{err33}");
+
+    let mismatch = json!({"version":1,"preset":"line-graph/balanced","title":"Mismatch",
+        "data":{"kind":"chart","categories":["A","B","C"],"series":[{"name":"S1","values":[1.0,2.0]}]}});
+    let err_m = execute_request(json!({"op":"create_part","id":"cm","spec":mismatch})).unwrap_err().to_string();
+    assert!(err_m.contains("2") && err_m.contains("3"), "{err_m}");
+}

@@ -299,3 +299,349 @@ fn native_cell_style_add_remove_and_relative_resize_roundtrip() {
     assert_eq!(actual["format"]["column_widths"]["values"],json!([150.0,300.0,450.0]));
     assert_eq!(actual["format"]["row_heights"]["values"],json!([60.0,60.0,120.0]));
 }
+
+#[test]
+fn issue116_powerpoint_resaved_table_supports_local_row_col_edits_and_reports_custom_diff_path() {
+    // Export a formatted 4x2 table and inject the exact PowerPoint resave artifacts:
+    // a16:rowId on each a:tr, a16:colId on each a:gridCol, and empty <a:bodyPr/> on cells.
+    let mut tbl = table();
+    tbl["rows"] = json!([["区分","内容"],["検証","合成の行1"],["訂正","合成の行2"],["検証","合成の行3"]]);
+    tbl["format"] = json!({"cells":[
+        {"row":0,"column":0,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":0,"column":1,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":1,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}},
+        {"row":2,"column":0,"style":{"fill":"FBE3E0","text_style":{"bold":true,"color":"8E2B22"}}},
+        {"row":3,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}}
+    ]});
+    let mut pkg = Package::open(export_table(tbl)).unwrap();
+    let mut xml = pkg.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let a16 = "http://schemas.microsoft.com/office/drawing/2014/main";
+    // Add a16:colId to every a:gridCol
+    let mut col_idx = 0u32;
+    let mut col_from = 0;
+    while let Some(rel) = xml[col_from..].find("<a:gridCol ") {
+        let pos = col_from + rel;
+        let end = xml[pos..].find("/>").unwrap() + pos;
+        col_idx += 1;
+        let replacement = format!("{}><a:extLst><a:ext uri=\"{{9D8B030D-6E8A-4147-A177-3AD203B41FA5}}\"><a16:colId xmlns:a16=\"{a16}\" val=\"{}\"/></a:ext></a:extLst></a:gridCol>", &xml[pos..end], 1000 + col_idx);
+        let next_pos = pos + replacement.len();
+        xml.replace_range(pos..end + 2, &replacement);
+        col_from = next_pos;
+    }
+    assert_eq!(col_idx, 2);
+    // Add a16:rowId to every a:tr
+    let mut row_idx = 0u32;
+    let mut search_from = 0;
+    while let Some(rel) = xml[search_from..].find("</a:tr>") {
+        let pos = search_from + rel;
+        row_idx += 1;
+        let ext = format!("<a:extLst><a:ext uri=\"{{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}}\"><a16:rowId xmlns:a16=\"{a16}\" val=\"{}\"/></a:ext></a:extLst>", 2000 + row_idx);
+        xml.insert_str(pos, &ext);
+        search_from = pos + ext.len() + "</a:tr>".len();
+    }
+    assert_eq!(row_idx, 4);
+    // Rewrite default bodyPr to empty <a:bodyPr/>
+    xml = xml.replace("<a:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" wrap=\"square\" anchor=\"t\"><a:noAutofit/></a:bodyPr>", "<a:bodyPr/>");
+    pkg.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    let resaved = pkg.save().unwrap();
+    let doc = open(&resaved);
+
+    // 1. remove_row succeeds and preserves surviving a16:rowId / a16:colId without overwriting them.
+    let removed = table_format::remove_row(serde_json::from_value(current(&doc)).unwrap(), 3).unwrap();
+    let changed = transact(&doc, serde_json::to_value(&removed).unwrap()).unwrap();
+    let out_bytes = export_document(&changed["document"]);
+    let out_xml = Package::open(out_bytes.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+    assert!(out_xml.contains("val=\"2001\"") && out_xml.contains("val=\"2002\"") && out_xml.contains("val=\"2003\""), "surviving rowIds kept");
+    assert!(!out_xml.contains("val=\"2004\""), "deleted rowId removed");
+    assert!(out_xml.contains("val=\"1001\"") && out_xml.contains("val=\"1002\""), "colIds kept");
+    assert_eq!(current(&open(&out_bytes))["rows"].as_array().unwrap().len(), 3);
+
+    // 2. insert_row succeeds and preserves existing rowIds while adding a new row cleanly.
+    let added = table_format::insert_row(serde_json::from_value(current(&doc)).unwrap(), 4, vec!["検証".into(), "合成の行4".into()]).unwrap();
+    let changed2 = transact(&doc, serde_json::to_value(&added).unwrap()).unwrap();
+    let out_bytes2 = export_document(&changed2["document"]);
+    let out_xml2 = Package::open(out_bytes2.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+    for id in ["2001", "2002", "2003", "2004", "1001", "1002"] { assert!(out_xml2.contains(&format!("val=\"{id}\"")), "missing {id}"); }
+    assert_eq!(current(&open(&out_bytes2))["rows"].as_array().unwrap().len(), 5);
+
+    // 3. insert_column and remove_column also succeed and preserve surviving colIds and rowIds.
+    let col_added = table_format::insert_column(serde_json::from_value(current(&doc)).unwrap(), 2, vec!["備考".into(), "A".into(), "B".into(), "C".into()]).unwrap();
+    let changed3 = transact(&doc, serde_json::to_value(&col_added).unwrap()).unwrap();
+    let out_xml3 = Package::open(export_document(&changed3["document"])).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+    for id in ["2001", "2002", "2003", "2004", "1001", "1002"] { assert!(out_xml3.contains(&format!("val=\"{id}\"")), "missing {id}"); }
+
+    // 4. Genuine unknown custom extension is still rejected with the first differing XML path!
+    let mut unknown_pkg = Package::open(resaved).unwrap();
+    let bad_xml = unknown_pkg.text("ppt/slides/slide1.xml").unwrap().replacen("<a:tr ", "<a:tr custom=\"keep\" ", 1);
+    unknown_pkg.replace_part("ppt/slides/slide1.xml", bad_xml.into_bytes()).unwrap();
+    let bad_doc = open(&unknown_pkg.save().unwrap());
+    let err = transact(&bad_doc, serde_json::to_value(&removed).unwrap()).unwrap_err().to_string();
+    assert!(err.contains("first difference at a:tbl/a:tr[1]"), "{err}");
+}
+
+#[test]
+fn issue117_set_cell_style_and_update_format_cells_patch_and_replace_warns() {
+    let mut tbl = table();
+    tbl["rows"] = json!([["区分","内容"],["検証","合成の行1"],["訂正","合成の行2"],["検証","合成の行3"]]);
+    tbl["format"] = json!({"cells":[
+        {"row":0,"column":0,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":0,"column":1,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":1,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}},
+        {"row":2,"column":0,"style":{"fill":"FBE3E0","text_style":{"bold":true,"color":"8E2B22"}}},
+        {"row":3,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}}
+    ]});
+    let doc = open(&export_table(tbl));
+    let slide_id = doc["deck"]["slides"][0]["id"].as_str().unwrap().to_owned();
+
+    // 1. set_cell_style with alignment + vertical preserves fill and text_style (bold + color).
+    let aligned = execute_request(json!({"op":"edit_table","document":doc,"expected_revision":0,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"set_cell_style","row":1,"column":0,"style":{"text_format":{"alignment":"center"},"vertical":"middle"}}
+    ]})).unwrap();
+    assert!(aligned.get("render_warnings").is_none() || aligned["render_warnings"].as_array().unwrap().is_empty());
+    let aligned_tbl = current(&aligned["document"]);
+    let cells = aligned_tbl["format"]["cells"].as_array().unwrap();
+    let r1c0 = cells.iter().find(|c| c["row"] == 1 && c["column"] == 0).unwrap();
+    assert_eq!(r1c0["style"]["fill"], "E2F0D9");
+    assert_eq!(r1c0["style"]["text_style"]["bold"], true);
+    assert_eq!(r1c0["style"]["text_style"]["color"], "1E5E20");
+    assert_eq!(r1c0["style"]["text_format"]["alignment"], "center");
+    assert_eq!(r1c0["style"]["vertical"], "middle");
+
+    // 2. Nested partial patch (italic: true, bold: false) keeps color; explicit null clears fill.
+    let nested = execute_request(json!({"op":"edit_table","document":aligned["document"],"expected_revision":1,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"set_cell_style","row":1,"column":0,"style":{"fill":null,"text_style":{"bold":false,"italic":true}}}
+    ]})).unwrap();
+    let nested_tbl = current(&nested["document"]);
+    let r1c0_after = nested_tbl["format"]["cells"].as_array().unwrap().iter().find(|c| c["row"] == 1 && c["column"] == 0).unwrap();
+    assert!(r1c0_after["style"].get("fill").is_none());
+    assert_eq!(r1c0_after["style"]["text_style"]["bold"], false);
+    assert_eq!(r1c0_after["style"]["text_style"]["italic"], true);
+    assert_eq!(r1c0_after["style"]["text_style"]["color"], "1E5E20");
+
+    // 3. update_format with nonempty cells merges per-(row,column) and keeps all other cells intact.
+    let merged = execute_request(json!({"op":"edit_table","document":aligned["document"],"expected_revision":1,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"update_format","format":{"cells":[{"row":3,"column":0,"style":{"vertical":"middle"}}]}}
+    ]})).unwrap();
+    let merged_tbl = current(&merged["document"]);
+    let merged_cells = merged_tbl["format"]["cells"].as_array().unwrap();
+    assert_eq!(merged_cells.len(), 5);
+    let r3c0 = merged_cells.iter().find(|c| c["row"] == 3 && c["column"] == 0).unwrap();
+    assert_eq!(r3c0["style"]["fill"], "E2F0D9");
+    assert_eq!(r3c0["style"]["text_style"]["color"], "1E5E20");
+    assert_eq!(r3c0["style"]["vertical"], "middle");
+
+    // 4. replace_cell_style explicitly replaces the cell and reports cleared properties in render_warnings.
+    let replaced = execute_request(json!({"op":"edit_table","document":aligned["document"],"expected_revision":1,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"replace_cell_style","row":2,"column":0,"style":{"vertical":"middle"}}
+    ]})).unwrap();
+    let replaced_tbl = current(&replaced["document"]);
+    let r2c0 = replaced_tbl["format"]["cells"].as_array().unwrap().iter().find(|c| c["row"] == 2 && c["column"] == 0).unwrap();
+    assert!(r2c0["style"].get("fill").is_none());
+    assert!(r2c0["style"].get("text_style").is_none());
+    let warnings = replaced["render_warnings"].as_array().expect("replace_cell_style must report cleared properties");
+    assert_eq!(warnings[0]["code"], "TABLE_STYLE_CLEARED");
+    assert_eq!(warnings[0]["element_id"], "table-1[2,0]");
+    assert!(warnings[0]["message"].as_str().unwrap().contains("fill") && warnings[0]["message"].as_str().unwrap().contains("text_style"));
+
+    // 5. Unsupported text_format.vertical is rejected cleanly by CellTextFormatPatch deserialization.
+    assert!(execute_request(json!({"op":"edit_table","document":aligned["document"],"expected_revision":1,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"set_cell_style","row":2,"column":0,"style":{"text_format":{"alignment":"center","vertical":"middle"}}}
+    ]})).is_err());
+}
+
+#[test]
+fn pr121_combined_axis_and_format_edit_in_one_edit_table_survives_export_and_reopen() {
+    let mut tbl = table();
+    tbl["rows"] = json!([["区分","内容"],["検証","合成の行1"],["訂正","合成の行2"],["検証","合成の行3"]]);
+    tbl["format"] = json!({"cells":[
+        {"row":0,"column":0,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":0,"column":1,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":1,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}}
+    ]});
+    let mut pkg = Package::open(export_table(tbl)).unwrap();
+    let mut xml = pkg.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let a16 = "http://schemas.microsoft.com/office/drawing/2014/main";
+    let mut row_idx = 0u32;
+    let mut search_from = 0;
+    while let Some(rel) = xml[search_from..].find("</a:tr>") {
+        let pos = search_from + rel;
+        row_idx += 1;
+        let ext = format!("<a:extLst><a:ext uri=\"{{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}}\"><a16:rowId xmlns:a16=\"{a16}\" val=\"{}\"/></a:ext></a:extLst>", 3000 + row_idx);
+        xml.insert_str(pos, &ext);
+        search_from = pos + ext.len() + "</a:tr>".len();
+    }
+    xml = xml.replace("<a:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" wrap=\"square\" anchor=\"t\"><a:noAutofit/></a:bodyPr>", "<a:bodyPr/>");
+    pkg.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    let doc = open(&pkg.save().unwrap());
+    let slide_id = doc["deck"]["slides"][0]["id"].as_str().unwrap().to_owned();
+
+    // Combine remove_row + set_cell_style + update_format (column_widths) in a single edit_table call.
+    let combined_row = execute_request(json!({"op":"edit_table","document":doc,"expected_revision":0,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"remove_row","index":3},
+        {"op":"set_cell_style","row":1,"column":0,"style":{"fill":"DDEEFF","text_format":{"alignment":"center"},"vertical":"middle"}},
+        {"op":"update_format","format":{"column_widths":{"unit":"relative","values":[1,3]}}}
+    ]})).unwrap();
+    let reopened_row = current(&open(&export_document(&combined_row["document"])));
+    assert_eq!(reopened_row["rows"].as_array().unwrap().len(), 3);
+    let r1c0 = reopened_row["format"]["cells"].as_array().unwrap().iter().find(|c| c["row"] == 1 && c["column"] == 0).unwrap();
+    assert_eq!(r1c0["style"]["fill"], "DDEEFF");
+    assert_eq!(r1c0["style"]["vertical"], "middle");
+    assert_eq!(r1c0["style"]["text_format"]["paragraphs"][0]["alignment"], "center");
+    assert_eq!(r1c0["style"]["text_format"]["paragraphs"][0]["runs"][0]["style"]["color"], "1E5E20");
+    assert_eq!(r1c0["style"]["text_format"]["paragraphs"][0]["runs"][0]["style"]["bold"], true);
+    let widths = reopened_row["format"]["column_widths"]["values"].as_array().unwrap();
+    assert!((widths[1].as_f64().unwrap() / widths[0].as_f64().unwrap() - 3.0).abs() < 0.01, "{widths:?}");
+
+    // Combine insert_column + set_cell_style on a surviving cell + row_heights in a single edit_table call.
+    let combined_col = execute_request(json!({"op":"edit_table","document":doc,"expected_revision":0,"slide_id":slide_id,"id":"table-1","operations":[
+        {"op":"insert_column","index":2,"values":["備考","メモ1","メモ2","メモ3"]},
+        {"op":"set_cell_style","row":0,"column":1,"style":{"fill":"224466"}},
+        {"op":"update_format","format":{"row_heights":{"unit":"relative","values":[2,1,1,1]}}}
+    ]})).unwrap();
+    let reopened_col = current(&open(&export_document(&combined_col["document"])));
+    assert_eq!(reopened_col["rows"][0].as_array().unwrap().len(), 3);
+    assert_eq!(reopened_col["rows"][1][2], "メモ1");
+    let r0c1 = reopened_col["format"]["cells"].as_array().unwrap().iter().find(|c| c["row"] == 0 && c["column"] == 1).unwrap();
+    assert_eq!(r0c1["style"]["fill"], "224466");
+    let heights = reopened_col["format"]["row_heights"]["values"].as_array().unwrap();
+    assert!((heights[0].as_f64().unwrap() / heights[1].as_f64().unwrap() - 2.0).abs() < 0.01, "{heights:?}");
+}
+
+/// Rewrites an exported table the way PowerPoint does when it saves the file: every `a:gridCol` gets an
+/// `a16:colId` (`col_base + 1`, ...), every `a:tr` an `a16:rowId` (`row_base + 1`, ...), and each default
+/// cell `a:bodyPr` becomes empty.
+fn resaved_by_powerpoint(element: Value, row_base: u32, col_base: u32) -> Vec<u8> {
+    const A16: &str = "http://schemas.microsoft.com/office/drawing/2014/main";
+    let mut package = Package::open(export_table(element)).unwrap();
+    let source = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let mut xml = String::new();
+    let mut columns = 0;
+    for (index, piece) in source.split("<a:gridCol ").enumerate() {
+        if index == 0 { xml.push_str(piece); continue; }
+        let (attributes, rest) = piece.split_once("/>").unwrap();
+        columns += 1;
+        xml.push_str(&format!("<a:gridCol {attributes}><a:extLst><a:ext uri=\"{{9D8B030D-6E8A-4147-A177-3AD203B41FA5}}\"><a16:colId xmlns:a16=\"{A16}\" val=\"{}\"/></a:ext></a:extLst></a:gridCol>{rest}", col_base + columns));
+    }
+    let source = xml;
+    let mut xml = String::new();
+    let mut rows = 0;
+    let mut pieces = source.split("</a:tr>").peekable();
+    while let Some(piece) = pieces.next() {
+        xml.push_str(piece);
+        if pieces.peek().is_none() { break; }
+        rows += 1;
+        xml.push_str(&format!("<a:extLst><a:ext uri=\"{{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}}\"><a16:rowId xmlns:a16=\"{A16}\" val=\"{}\"/></a:ext></a:extLst></a:tr>", row_base + rows));
+    }
+    let default_body = "<a:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" wrap=\"square\" anchor=\"t\"><a:noAutofit/></a:bodyPr>";
+    assert!(columns > 0 && rows > 0 && xml.contains(default_body), "the fixture needs a generated grid, rows and default cell bodies");
+    package.replace_part("ppt/slides/slide1.xml", xml.replace(default_body, "<a:bodyPr/>").into_bytes()).unwrap();
+    package.save().unwrap()
+}
+
+/// The `a16:rowId` of every `a:tr` and the `a16:colId` of every `a:gridCol`, in document order (`None` where absent).
+fn axis_ids(bytes: &[u8]) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
+    let package = Package::open(bytes.to_vec()).unwrap();
+    let parsed = roxmltree::Document::parse(package.text("ppt/slides/slide1.xml").unwrap()).unwrap();
+    let ids = |track: &str, id: &str| parsed.descendants().filter(|node| node.tag_name().name() == track)
+        .map(|node| node.descendants().find(|child| child.tag_name().name() == id).map(|child| child.attribute("val").unwrap().parse().unwrap()))
+        .collect::<Vec<Option<u32>>>();
+    (ids("tr", "rowId"), ids("gridCol", "colId"))
+}
+
+/// Replaces the opened table with `next`, exports the document and returns the row and column IDs of the saved table.
+/// The saved table must read back exactly as a fresh export of the edited table does.
+fn saved_axis_ids(document: &Value, next: Element) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
+    let changed = transact(document, serde_json::to_value(&next).unwrap()).unwrap();
+    let saved = export_document(&changed["document"]);
+    assert_eq!(current(&open(&saved)), current(&open(&export_table(current(&changed["document"])))));
+    axis_ids(&saved)
+}
+
+#[test]
+fn pr121_local_axis_edits_keep_the_ids_of_remaining_tracks_at_every_index() {
+    // The formatted table covers a row that becomes or stops being the header, banded default fills that shift
+    // with the row index, and a rich cell.
+    let mut formatted = table();
+    formatted["rows"] = json!([["区分","内容"],["検証","合成の行1"],["訂正","合成の行2"],["検証","合成の行3"]]);
+    formatted["format"] = json!({"cells":[
+        {"row":0,"column":0,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":1,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}},
+        {"row":2,"column":1,"style":{"text_format":{"paragraphs":[{"alignment":"center","runs":[{"text":"合成の","style":{"italic":true}},{"text":"行2","style":{"color":"FF0000"}}]}]}}}
+    ]});
+    let mut plain = table();
+    plain["rows"] = json!([["A","B"],["C","D"],["E","F"],["G","H"]]);
+    for element in [formatted, plain] {
+        let document = open(&resaved_by_powerpoint(element, 2000, 1000));
+        let opened = || -> Element { serde_json::from_value(current(&document)).unwrap() };
+        let rows: Vec<_> = (2001..=2004).map(Some).collect();
+        let columns: Vec<_> = (1001..=1002).map(Some).collect();
+        for index in 0..4 {
+            let mut remaining = rows.clone(); remaining.remove(index);
+            assert_eq!(saved_axis_ids(&document, table_format::remove_row(opened(), index).unwrap()), (remaining, columns.clone()), "remove_row {index}");
+        }
+        for index in 0..=4 {
+            let mut widened = rows.clone(); widened.insert(index, None);
+            assert_eq!(saved_axis_ids(&document, table_format::insert_row(opened(), index, vec!["新".into(), "行".into()]).unwrap()), (widened, columns.clone()), "insert_row {index}");
+        }
+        for index in 0..2 {
+            let mut remaining = columns.clone(); remaining.remove(index);
+            assert_eq!(saved_axis_ids(&document, table_format::remove_column(opened(), index).unwrap()), (rows.clone(), remaining), "remove_column {index}");
+        }
+        for index in 0..=2 {
+            let mut widened = columns.clone(); widened.insert(index, None);
+            assert_eq!(saved_axis_ids(&document, table_format::insert_column(opened(), index, vec!["新".into(), "列1".into(), "列2".into(), "列3".into()]).unwrap()), (rows.clone(), widened), "insert_column {index}");
+        }
+    }
+}
+
+#[test]
+fn pr121_axis_edits_among_identical_rows_or_columns_keep_the_leading_ids() {
+    // Rows 1-2 and columns 1-2 have the same text and formatting. The document does not record which of two
+    // identical tracks an edit named, so the leading tracks of the run keep their IDs whichever index was edited:
+    // no ID moves to a track with other content or repeats, and the added track has none.
+    let twin_style = || -> table_format::CellStyle { serde_json::from_value(json!({"fill":"E2F0D9","text_style":{"bold":true}})).unwrap() };
+    let mut element = table();
+    element["rows"] = json!([["区分","同じ列","同じ列","備考"],["検証","同じ","同じ","A"],["検証","同じ","同じ","A"],["訂正","別","別","B"]]);
+    element["format"] = json!({"cells":[{"row":1,"column":0,"style":twin_style()},{"row":2,"column":0,"style":twin_style()}]});
+    let document = open(&resaved_by_powerpoint(element, 2000, 1000));
+    let opened = || -> Element { serde_json::from_value(current(&document)).unwrap() };
+    let rows: Vec<_> = (2001..=2004).map(Some).collect();
+    let columns: Vec<_> = (1001..=1004).map(Some).collect();
+    for index in [1, 2] {
+        assert_eq!(saved_axis_ids(&document, table_format::remove_row(opened(), index).unwrap()), (vec![Some(2001), Some(2002), Some(2004)], columns.clone()), "remove_row {index}");
+        assert_eq!(saved_axis_ids(&document, table_format::remove_column(opened(), index).unwrap()), (rows.clone(), vec![Some(1001), Some(1002), Some(1004)]), "remove_column {index}");
+    }
+    for index in [1, 2, 3] {
+        let twin_row = table_format::insert_row(opened(), index, vec!["検証".into(), "同じ".into(), "同じ".into(), "A".into()]).unwrap();
+        let twin_row = table_format::set_cell_style(twin_row, index, 0, twin_style()).unwrap();
+        assert_eq!(saved_axis_ids(&document, twin_row), (vec![Some(2001), Some(2002), Some(2003), None, Some(2004)], columns.clone()), "insert_row {index}");
+        let twin_column = table_format::insert_column(opened(), index, vec!["同じ列".into(), "同じ".into(), "同じ".into(), "別".into()]).unwrap();
+        assert_eq!(saved_axis_ids(&document, twin_column), (rows.clone(), vec![Some(1001), Some(1002), Some(1003), None, Some(1004)]), "insert_column {index}");
+    }
+}
+
+#[test]
+fn pr121_axis_edit_together_with_a_cell_change_rewrites_the_table_without_ids() {
+    // A grid change that comes with another change to the remaining cells is written from the document as a whole
+    // table. No ID is kept then, rather than some staying on tracks they may not belong to.
+    let mut element = table();
+    element["rows"] = json!([["A","B"],["C","D"],["E","F"],["G","H"]]);
+    let document = open(&resaved_by_powerpoint(element, 2000, 1000));
+    let removed = table_format::remove_row(serde_json::from_value(current(&document)).unwrap(), 1).unwrap();
+    let next = table_format::replace_cell_text(removed, 2, 1, "変更".into()).unwrap();
+    assert_eq!(saved_axis_ids(&document, next), (vec![None; 3], vec![None; 2]));
+}
+
+#[test]
+fn pr121_edits_that_keep_the_grid_size_leave_every_id_in_place() {
+    // Without a change of the grid size the cells are patched where they are, so every `a:tr` and `a:gridCol` keeps
+    // its ID. That includes a row removed and another added since the file was opened: the IDs stay with the positions.
+    let mut element = table();
+    element["rows"] = json!([["A","B"],["C","D"],["E","F"],["G","H"]]);
+    let document = open(&resaved_by_powerpoint(element, 2000, 1000));
+    let opened = || -> Element { serde_json::from_value(current(&document)).unwrap() };
+    let ids = ((2001..=2004).map(Some).collect::<Vec<_>>(), (1001..=1002).map(Some).collect::<Vec<_>>());
+    assert_eq!(saved_axis_ids(&document, table_format::replace_cell_text(opened(), 2, 1, "変更".into()).unwrap()), ids);
+    let exchanged = table_format::insert_row(table_format::remove_row(opened(), 1).unwrap(), 3, vec!["I".into(), "J".into()]).unwrap();
+    assert_eq!(saved_axis_ids(&document, exchanged), ids);
+}

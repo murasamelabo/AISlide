@@ -430,11 +430,12 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::Export { deck } => encoded(export_pptx(&deck)?),
         Request::MeasureLayout { deck } => Ok(serde_json::to_value(crate::layout::measure_layout(&deck)?)?),
         Request::Validate { deck } => {
+            crate::preflight::check_deck(&deck, profile, false)?;
             validate_deck(&deck)?;
             Ok(json!({"structurally_valid":true,"slides":deck.slides.len(),"deck":deck,"warnings":["Only structure and geometry were checked. Text fit and PowerPoint visual parity require separate validation."]}))
         }
         Request::Inspect { base64 } => Ok(serde_json::to_value(inspect_pptx(decode(&base64)?)?)?),
-        Request::ImportPptx { base64 } => Ok(serde_json::to_value(crate::import::import_pptx(decode(&base64)?)?)?),
+        Request::ImportPptx { base64 } => Ok(serde_json::to_value(crate::import::import_pptx_with_profile(decode(&base64)?, profile)?)?),
         Request::ImportDocument { id, base64 } => crate::document::import_document_with_profile(id, decode(&base64)?, profile),
         Request::SaveImport { base64, deck } => encoded(crate::import::save_import(decode(&base64)?, &deck)?),
         Request::Roundtrip { base64 } => {

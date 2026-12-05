@@ -94,7 +94,19 @@ pub(super) fn svg(kind: ChartKind, categories: &[String], series: &[ChartSeries]
         }
     }
     if !category_hidden {
-        for tick in &model.category_axis.ticks {
+        let ticks = &model.category_axis.ticks;
+        let step = if ticks.len() <= 1 {
+            1
+        } else if horizontal {
+            let slot_px = (plot_height / ticks.len() as f64).max(1.0);
+            (13.0 / slot_px).ceil().max(1.0) as usize
+        } else {
+            let slot_px = (plot_width / ticks.len() as f64).max(1.0);
+            let max_w = widest(fonts, &model.category_axis);
+            ((max_w + 6.0) / slot_px).ceil().max(1.0) as usize
+        };
+        for (index, tick) in ticks.iter().enumerate() {
+            if index % step != 0 { continue; }
             let position = if horizontal { [left - 5.0, top + tick.position * plot_height - 6.0] } else { [left + tick.position * plot_width, top + plot_height + 4.0] };
             text(&mut writer, position, &tick.label, &ink, 10.0, if horizontal { "end" } else { "middle" });
         }

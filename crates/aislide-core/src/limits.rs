@@ -36,19 +36,30 @@ pub const LEGACY: CapacityLimits = CapacityLimits {
 pub const STANDARD: CapacityLimits = CapacityLimits {
     slides: 128, elements_total: 8192, document_bytes: 8 * MIB,
     request_bytes: 16 * MIB, archive_bytes: 8 * MIB,
+    image_encoded_bytes: 6 * MIB, unique_images: 128, raster_work_bytes: 128 * MIB,
     ..LEGACY
 };
 
 pub const LARGE: CapacityLimits = CapacityLimits {
     slides: 256, document_bytes: 32 * MIB, request_bytes: 96 * MIB,
     archive_bytes: 16 * MIB,
+    image_encoded_bytes: 16 * MIB, unique_images: 256, raster_work_bytes: 256 * MIB,
     ..STANDARD
 };
+
+/// Hard safety ceilings for existing imported presentations opened with over-budget warnings.
+pub const ABSOLUTE_IMAGE_ENCODED_BYTES: usize = 32 * MIB;
+pub const ABSOLUTE_UNIQUE_IMAGES: usize = 512;
+pub const ABSOLUTE_RASTER_WORK_BYTES: usize = 512 * MIB;
 
 pub const MAX_PROVENANCE_IDENTITIES: usize = LARGE.slides + 8 + 32;
 
 impl CapacityProfile {
     pub const fn limits(self) -> &'static CapacityLimits {
         match self { Self::Legacy => &LEGACY, Self::Standard => &STANDARD, Self::Large => &LARGE }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self { Self::Legacy => "legacy", Self::Standard => "standard", Self::Large => "large" }
     }
 }

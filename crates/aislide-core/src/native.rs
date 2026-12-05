@@ -438,8 +438,8 @@ fn read_chart(package: &Package, part: &str, node: Node<'_, '_>, id: String, bou
     Ok(Element::Chart { id, x, y, width, height, kind, categories, series, options })
 }
 
-fn read_element(package: &Package, part: &str, node: Node<'_, '_>, scale: (f64, f64), ids: &BTreeMap<String, String>, templates: &[Element], depth: usize) -> Result<Element> {
-    let mut element = read_element_base(package, part, node, scale, ids, templates, depth)?;
+fn read_element(package: &Package, part: &str, node: Node<'_, '_>, scale: (f64, f64), ids: &BTreeMap<String, String>, templates: &[Element], depth: usize, theme: &Theme) -> Result<Element> {
+    let mut element = read_element_base(package, part, node, scale, ids, templates, depth, theme)?;
     let mut visual = crate::visual::read(node)?;
     if matches!(element, Element::Shape { .. }) {
         if let Some(style) = &mut visual { style.rotation = None; }
@@ -453,7 +453,7 @@ fn read_element(package: &Package, part: &str, node: Node<'_, '_>, scale: (f64, 
     Ok(element)
 }
 
-fn read_element_base(package: &Package, part: &str, node: Node<'_, '_>, scale: (f64, f64), ids: &BTreeMap<String, String>, templates: &[Element], depth: usize) -> Result<Element> {
+fn read_element_base(package: &Package, part: &str, node: Node<'_, '_>, scale: (f64, f64), ids: &BTreeMap<String, String>, templates: &[Element], depth: usize, theme: &Theme) -> Result<Element> {
     if depth > 8 { return Err(Error::Limit("group nesting > 8".into())); }
     let numeric = properties(node).and_then(|node| node.attribute("id")).ok_or_else(|| Error::Invalid("shape identity".into()))?;
     let id = ids.get(numeric).ok_or_else(|| Error::Invalid("shape identity map".into()))?.clone();
@@ -470,7 +470,7 @@ fn read_element_base(package: &Package, part: &str, node: Node<'_, '_>, scale: (
         let origin_x = frame_coordinate(offset, "x")? / 9525.0; let origin_y = frame_coordinate(offset, "y")? / 9525.0;
         if !origin_x.is_finite() || !origin_y.is_finite() || origin_x.abs() > 1e6 || origin_y.abs() > 1e6 { return Err(Error::Unsupported("group child origin exceeds supported range".into())); }
         let extent = child(transform, A, "chExt").ok_or_else(|| Error::Unsupported("group child extent".into()))?;
-        let mut children = node.children().filter(|node| is_shape(*node)).map(|node| read_element(package, part, node, (1.0 / 9525.0, 1.0 / 9525.0), ids, &[], depth + 1)).collect::<Result<Vec<_>>>()?;
+        let mut children = node.children().filter(|node| is_shape(*node)).map(|node| read_element(package, part, node, (1.0 / 9525.0, 1.0 / 9525.0), ids, &[], depth + 1, theme)).collect::<Result<Vec<_>>>()?;
         for element in &mut children {
             let (x,y) = match element {
                 Element::Text {x,y,..} | Element::Rect {x,y,..} | Element::Polygon {x,y,..} | Element::Shape {x,y,..} | Element::Picture {x,y,..} | Element::Group {x,y,..} | Element::Connector {x,y,..} | Element::Table {x,y,..} | Element::Chart {x,y,..} => (x,y),
@@ -539,7 +539,7 @@ fn read_element_base(package: &Package, part: &str, node: Node<'_, '_>, scale: (
     if node.has_tag_name((P, "graphicFrame")) {
         if node.descendants().any(|node| node.has_tag_name((crate::chart_extended::NS, "chart"))) { return read_chart(package, part, node, id, bounds); }
         if let Some(table) = node.descendants().find(|node| node.has_tag_name((A, "tbl"))) {
-            let (rows, font_size, format) = crate::table_format::read_native(table, width, height)?;
+            let (rows, font_size, format) = crate::table_format::read_native(table, width, height, theme)?;
             return Ok(Element::Table { id, x, y, width, height, rows, font_size, format });
         }
         return read_chart(package, part, node, id, bounds);
@@ -669,7 +669,7 @@ fn normalize_native_frame(element: &mut Element, node: Node<'_, '_>, canvas: (u3
     Ok(Some(NativeFrameProjection { edges, read_only }))
 }
 
-pub(crate) fn read_part(package: &Package, path: &str, id: String, scale: (f64, f64), templates: &[Element], warnings: &mut Vec<String>, metadata: Option<&crate::provenance::Metadata>, canvas: (u32, u32)) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
+pub(crate) fn read_part(package: &Package, path: &str, id: String, scale: (f64, f64), templates: &[Element], warnings: &mut Vec<String>, metadata: Option<&crate::provenance::Metadata>, canvas: (u32, u32), theme: &Theme) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
     let tag = doc(package, path).map(|d| d.root_element().tag_name().name().to_owned()).unwrap_or_default();
     let color_map = part_color_map(package, path);
     if part_color_map_unsupported(package, path) { warnings.push(color_mapping_warning(path)); }
@@ -677,20 +677,20 @@ pub(crate) fn read_part(package: &Package, path: &str, id: String, scale: (f64, 
         (true, Some((p1, e1))) if part_color_map(package, &p1) != color_map => {
             let m_el = if e1 == "sldLayout" {
                 let (mp, _) = parent_part(package, &p1, e1).ok_or_else(|| Error::Invalid("slide master missing".into()))?;
-                read_part_with_map(package, &mp, String::new(), scale, &[], color_map, &mut Vec::new(), metadata, canvas)?.2
+                read_part_with_map(package, &mp, String::new(), scale, &[], color_map, &mut Vec::new(), metadata, canvas, theme)?.2
             } else { Vec::new() };
-            Some(read_part_with_map(package, &p1, String::new(), scale, &m_el, color_map, &mut Vec::new(), metadata, canvas)?.2)
+            Some(read_part_with_map(package, &p1, String::new(), scale, &m_el, color_map, &mut Vec::new(), metadata, canvas, theme)?.2)
         }
         _ => None,
     };
-    let (name, bg, mut elements, binding) = read_part_with_map(package, path, id, scale, mapped.as_deref().unwrap_or(templates), color_map, warnings, metadata, canvas)?;
+    let (name, bg, mut elements, binding) = read_part_with_map(package, path, id, scale, mapped.as_deref().unwrap_or(templates), color_map, warnings, metadata, canvas, theme)?;
     if mapped.is_some() {
         for e in &mut elements { if let Element::Text { color, format, .. } = e { if format.inherit_layout && !templates.iter().any(|o| matches!(o, Element::Text { color: c, format: f, .. } if f.placeholder == format.placeholder && c == color)) { format.inherit_layout = false; } } }
     }
     Ok((name, bg.or_else(|| synthesized_bg(package, path)), elements, binding))
 }
 
-fn read_part_with_map(package: &Package, path: &str, id: String, scale: (f64, f64), templates: &[Element], color_map: crate::design::ColorMap, warnings: &mut Vec<String>, metadata: Option<&crate::provenance::Metadata>, canvas: (u32, u32)) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
+fn read_part_with_map(package: &Package, path: &str, id: String, scale: (f64, f64), templates: &[Element], color_map: crate::design::ColorMap, warnings: &mut Vec<String>, metadata: Option<&crate::provenance::Metadata>, canvas: (u32, u32), theme: &Theme) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
     let document = parse(package.text(path)?)?;
     let _scope = color_map.enter();
     let common = child(document.root_element(), P, "cSld").ok_or_else(|| Error::Invalid("native common slide data missing".into()))?;
@@ -705,7 +705,7 @@ fn read_part_with_map(package: &Package, path: &str, id: String, scale: (f64, f6
         } else { node };
         let element_id = properties(node).and_then(|node| node.attribute("id")).and_then(|numeric| ids.get(numeric)).map(String::as_str).unwrap_or("unknown");
         let context = format!("{scope} {id}, {path}, element {element_id}");
-        let result = if is_shape(node) { read_element(package, path, node, scale, &ids, templates, 0) } else { Err(Error::Unsupported(node.tag_name().name().into())) };
+        let result = if is_shape(node) { read_element(package, path, node, scale, &ids, templates, 0, theme) } else { Err(Error::Unsupported(node.tag_name().name().into())) };
         match result {
             Ok(mut element) => {
                 if !document.root_element().has_tag_name((P, "sld")) { if let Element::Text { format, .. } = &mut element { format.inherit_layout = false; } }
@@ -785,19 +785,19 @@ pub(crate) fn read(package: &Package) -> Result<NativeDeck> {
     for node in master_list.children().filter(|node| node.has_tag_name((P, "sldMasterId"))) {
         let path = node.attribute((R, "id")).and_then(|id| master_targets.get(id)).ok_or_else(|| Error::Invalid("master relationship missing".into()))?;
         let master_id = identity(path, format!("master-{}", masters.len() + 1));
-        let (name, background, elements, binding) = read_part(package, path, master_id.clone(), scale, &[], &mut warnings, metadata.as_ref(), canvas)?;
         let theme_targets = relationship_targets(package, path, "theme")?;
         let theme_path = theme_targets.values().next().ok_or_else(|| Error::Unsupported("master theme missing".into()))?;
         let current_theme = read_theme(package, theme_path)?;
+        let (name, background, elements, binding) = read_part(package, path, master_id.clone(), scale, &[], &mut warnings, metadata.as_ref(), canvas, &current_theme)?;
         if theme.is_none() { theme = Some(current_theme.clone()); }
-        let override_theme = if crate::canonical::bytes(&theme)? != crate::canonical::bytes(&Some(&current_theme))? { Some(current_theme) } else { None };
+        let override_theme = if crate::canonical::bytes(&theme)? != crate::canonical::bytes(&Some(&current_theme))? { Some(current_theme.clone()) } else { None };
         let master_xml = parse(package.text(path)?)?;
         let layout_list = child(master_xml.root_element(), P, "sldLayoutIdLst").ok_or_else(|| Error::Unsupported("master layout list missing".into()))?;
         let targets = relationship_targets(package, path, "slideLayout")?;
         for layout in layout_list.children().filter(|node| node.has_tag_name((P, "sldLayoutId"))) {
             let path = layout.attribute((R, "id")).and_then(|id| targets.get(id)).ok_or_else(|| Error::Invalid("layout relationship missing".into()))?;
             let id = identity(path, format!("layout-{}", layouts.len() + 1));
-            let (name, background, elements, binding) = read_part(package, path, id.clone(), scale, &elements, &mut warnings, metadata.as_ref(), canvas)?;
+            let (name, background, elements, binding) = read_part(package, path, id.clone(), scale, &elements, &mut warnings, metadata.as_ref(), canvas, &current_theme)?;
             layouts.push(SlideLayout { id, name, master_id: master_id.clone(), source_id: Some(path.clone()), background, elements }); layout_parts.push(binding);
         }
         masters.push(Master { id: master_id, name, background: background.unwrap_or_else(|| "@lt1".into()), elements, theme: override_theme }); master_parts.push(binding);
@@ -810,7 +810,8 @@ pub(crate) fn read(package: &Package) -> Result<NativeDeck> {
         let targets = relationship_targets(package, path, "slideLayout")?;
         let layout = targets.values().next().and_then(|path| layout_parts.iter().position(|entry| &entry.path == path)).map(|position| &design.layouts[position]).ok_or_else(|| Error::Unsupported("slide layout unavailable".into()))?;
         let id = identity(path, format!("slide-{}", index + 1));
-        let (name, background, elements, binding) = read_part(package, path, id.clone(), scale, &layout.elements, &mut warnings, metadata.as_ref(), canvas)?;
+        let slide_theme = design.masters.iter().find(|m| m.id == layout.master_id).and_then(|m| m.theme.as_ref()).unwrap_or(&design.theme);
+        let (name, background, elements, binding) = read_part(package, path, id.clone(), scale, &layout.elements, &mut warnings, metadata.as_ref(), canvas, slide_theme)?;
         let xml = parse(package.text(path)?)?;
         let note_targets = relationship_targets(package, path, "notesSlide")?;
         let mut notes_paragraphs = Vec::new();
@@ -869,7 +870,7 @@ fn prepare_clipped_projection_edits(package: &Package, binding: &NativePart, bef
         if unchanged { continue; }
         let numeric = binding.nodes.get(&id).ok_or_else(|| Error::Invalid("native clipped projection identity missing".into()))?;
         let node = xml.descendants().find(|node| is_shape(*node) && properties(*node).and_then(|node| node.attribute("id")) == Some(numeric.as_str())).ok_or_else(|| Error::Invalid("native clipped projection node missing".into()))?;
-        let native = read_element(package, &binding.path, node, scale, &ids, &[], 0)?;
+        let native = read_element(package, &binding.path, node, scale, &ids, &[], 0, &Theme::default())?;
         let mut projected = native.clone();
         if normalize_native_frame(&mut projected, node, canvas)?.is_none() { continue; }
         if candidates.is_empty() || candidates.iter().any(|candidate| candidate.is_none_or(|new| new.visual().is_some_and(|style| locked && style.locked || hidden && style.hidden))) { return Err(Error::Unsupported(format!("{}: normalized native projection {id} is locked or hidden; explicitly unlock/unhide before editing or removing it", binding.path))); }

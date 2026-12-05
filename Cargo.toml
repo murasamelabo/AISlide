@@ -16,3 +16,11 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 sha2 = "0.10"
 tempfile = "3"
+
+# Keep line numbers for workspace crates while stripping debug info from third-party dependencies so
+# linking the 60+ integration test binaries stays within bounded memory and PDB disk I/O.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0

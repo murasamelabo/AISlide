@@ -320,7 +320,7 @@ fn shape(writer: &mut XmlWriter, element: &Element, id: usize, ids: &BTreeMap<&s
                 if rows > 1 { writer.write_attribute("rowSpan", &rows.to_string()); }
                 if horizontal { writer.write_attribute("hMerge", "1"); }
                 if vertical { writer.write_attribute("vMerge", "1"); }
-                formatted_text_body(writer, "a:txBody", cell, *font_size, crate::table_format::default_color(row_index), row_index == 0, &style.text(cell), None, theme);
+                formatted_text_body(writer, "a:txBody", cell, *font_size, crate::table_format::effective_default_color(row_index, style.fill.as_deref(), Some(theme)), row_index == 0, &style.text(cell), None, theme);
                 writer.start_element("a:tcPr");
                 if let Some(padding) = &style.padding {
                     for (key,value) in [("marL",padding.left),("marR",padding.right),("marT",padding.top),("marB",padding.bottom)] { writer.write_attribute(key, &emu(value)); }

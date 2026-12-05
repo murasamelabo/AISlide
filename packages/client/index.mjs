@@ -1,7 +1,7 @@
 ﻿export const CAPACITY_PROFILES = Object.freeze({
   legacy: Object.freeze({ slides: 32, elements_per_slide: 256, elements_total: 2048, group_depth: 8, document_bytes: 2097152, request_bytes: 4194304, archive_bytes: 3144704, image_encoded_bytes: 3145728, unique_images: 128, raster_work_bytes: 67108864, json_nodes: 250000, json_depth: 64 }),
-  standard: Object.freeze({ slides: 128, elements_per_slide: 256, elements_total: 8192, group_depth: 8, document_bytes: 8388608, request_bytes: 16777216, archive_bytes: 8388608, image_encoded_bytes: 3145728, unique_images: 128, raster_work_bytes: 67108864, json_nodes: 250000, json_depth: 64 }),
-  large: Object.freeze({ slides: 256, elements_per_slide: 256, elements_total: 8192, group_depth: 8, document_bytes: 33554432, request_bytes: 100663296, archive_bytes: 16777216, image_encoded_bytes: 3145728, unique_images: 128, raster_work_bytes: 67108864, json_nodes: 250000, json_depth: 64 }),
+  standard: Object.freeze({ slides: 128, elements_per_slide: 256, elements_total: 8192, group_depth: 8, document_bytes: 8388608, request_bytes: 16777216, archive_bytes: 8388608, image_encoded_bytes: 6291456, unique_images: 128, raster_work_bytes: 134217728, json_nodes: 250000, json_depth: 64 }),
+  large: Object.freeze({ slides: 256, elements_per_slide: 256, elements_total: 8192, group_depth: 8, document_bytes: 33554432, request_bytes: 100663296, archive_bytes: 16777216, image_encoded_bytes: 16777216, unique_images: 256, raster_work_bytes: 268435456, json_nodes: 250000, json_depth: 64 }),
 });
 
 function capacityProfile(profile = 'large') {
@@ -151,16 +151,22 @@ export class DocumentSession {
   #past = [];
   #future = [];
   #busy = false;
+  #queue = [];
+  #queueTimeoutMs = 0;
+  #maxQueueSize = 32;
   #fieldWarnings = [];
   #graphDiagnostics = null;
   #renderWarnings = null;
   #removedElements = null;
   #droppedReview = null;
+  #textReplace = null;
   #referencePublication = null;
   #profile;
   #historyBoundary = null;
   constructor(transport, document, options = {}) {
     this.#profile = capacityProfile(options.capacityProfile);
+    this.#queueTimeoutMs = Number.isInteger(options.queueTimeoutMs) && options.queueTimeoutMs > 0 ? options.queueTimeoutMs : 0;
+    this.#maxQueueSize = Number.isInteger(options.maxQueueSize) && options.maxQueueSize > 0 ? options.maxQueueSize : 32;
     this.#request = (request, requestOptions) => transport(withProfile(request, request.capacity_profile ?? this.#profile), requestOptions);
     this.#document = structuredClone(document);
   }
@@ -200,6 +206,7 @@ export class DocumentSession {
   get renderWarnings() { return structuredClone(this.#renderWarnings); }
   get removedElements() { return structuredClone(this.#removedElements); }
   get droppedReview() { return structuredClone(this.#droppedReview); }
+  get textReplace() { return structuredClone(this.#textReplace); }
   get referencePublication() { return structuredClone(this.#referencePublication); }
 
   getSummary({ offset = 0, limit = 16, slideId } = {}) {
@@ -238,11 +245,56 @@ export class DocumentSession {
       this.#historyBoundary = 'history_limit';
     }
   }
-  async #run(action, { signal } = {}) {
+  async #run(action, { signal, queueTimeoutMs } = {}) {
     if (signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
-    if (this.#busy) throw new Error('Document is busy');
-    this.#busy = true;
-    try { return await action(); } finally { this.#busy = false; }
+    const timeout = queueTimeoutMs ?? this.#queueTimeoutMs;
+    if (this.#busy) {
+      if (timeout <= 0 || this.#queue.length >= this.#maxQueueSize) throw new Error('Document is busy');
+      await new Promise((resolve, reject) => {
+        const entry = {
+          wake: () => {
+            cleanup();
+            resolve();
+          },
+        };
+        const remove = () => {
+          const idx = this.#queue.indexOf(entry);
+          if (idx >= 0) this.#queue.splice(idx, 1);
+        };
+        const onAbort = () => {
+          cleanup();
+          remove();
+          reject(new DOMException('Operation cancelled', 'AbortError'));
+        };
+        const timer = setTimeout(() => {
+          cleanup();
+          remove();
+          reject(new Error('Document is busy'));
+        }, timeout);
+        timer.unref?.();
+        const cleanup = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        this.#queue.push(entry);
+      });
+      if (signal?.aborted) {
+        this.#releaseQueue();
+        throw new DOMException('Operation cancelled', 'AbortError');
+      }
+    } else {
+      this.#busy = true;
+    }
+    try { return await action(); } finally { this.#releaseQueue(); }
+  }
+  #releaseQueue() {
+    const next = this.#queue.shift();
+    if (next) {
+      next.wake();
+    } else {
+      this.#busy = false;
+    }
   }
   async transact(operations, options = {}) {
     return this.#run(() => this.#commit(operations, options), options);
@@ -286,6 +338,7 @@ export class DocumentSession {
     this.#renderWarnings = renderWarningsSnapshot(result, this.#document);
     this.#removedElements = removedElementsSnapshot(result, this.#document);
     this.#droppedReview = droppedReviewSnapshot(result, this.#document);
+    this.#textReplace = result.text_replace && typeof result.text_replace === 'object' ? structuredClone(result.text_replace) : null;
     const publication = result.publication;
     this.#referencePublication = publication && [publication.supplied, publication.published, publication.excluded].every(value => Number.isInteger(value) && value >= 0 && value <= 64)
       && publication.supplied === publication.published + publication.excluded
@@ -490,6 +543,7 @@ export class DocumentSession {
       this.#renderWarnings = null;
       this.#removedElements = null;
       this.#droppedReview = null;
+      this.#textReplace = null;
       return this.document;
     }, options);
   }

@@ -37,13 +37,29 @@ pub(super) fn render(drawing: &mut Drawing, category: &str, variant: usize, data
         drawing.text(categories.last().map(String::as_str).unwrap_or(""),[856.0,252.0,264.0,52.0],24.0,"@dk1",true,TextAlign::Left);
         drawing.text(&series[0].name,[856.0,318.0,264.0,68.0],18.0,"@dk2",false,TextAlign::Left);
     } else if variant == 2 {
-        let row_height = 340.0 / categories.len() as f64;
-        for (index, category) in categories.iter().enumerate() {
-            let top=104.0+index as f64*row_height;
-            drawing.rect([816.0,top,304.0,1.0],"@lt2");
-            drawing.text(category,[824.0,top+5.0,132.0,row_height-7.0],16.0,"@dk1",true,TextAlign::Left);
-            let values=series.iter().map(|series| crate::model::chart_format::exact_chart_number(series.values[index])).collect::<Vec<_>>().join(" / ");
-            drawing.text(&values,[966.0,top+5.0,154.0,row_height-7.0],14.0,"@dk2",false,TextAlign::Right);
+        if categories.len() <= 12 {
+            let row_height = 340.0 / categories.len() as f64;
+            for (index, category) in categories.iter().enumerate() {
+                let top=104.0+index as f64*row_height;
+                drawing.rect([816.0,top,304.0,1.0],"@lt2");
+                drawing.text(category,[824.0,top+5.0,132.0,row_height-7.0],16.0,"@dk1",true,TextAlign::Left);
+                let values=series.iter().map(|series| crate::model::chart_format::exact_chart_number(series.values[index])).collect::<Vec<_>>().join(" / ");
+                drawing.text(&values,[966.0,top+5.0,154.0,row_height-7.0],14.0,"@dk2",false,TextAlign::Right);
+            }
+        } else {
+            let rows_per_col = categories.len().div_ceil(2);
+            let row_height = 340.0 / rows_per_col as f64;
+            let font_size = if rows_per_col > 13 { 9.5 } else { 11.0 };
+            for (index, category) in categories.iter().enumerate() {
+                let col = index / rows_per_col;
+                let row = index % rows_per_col;
+                let col_left = 816.0 + col as f64 * 156.0;
+                let top = 104.0 + row as f64 * row_height;
+                drawing.rect([col_left, top, 148.0, 1.0], "@lt2");
+                drawing.text(category, [col_left + 2.0, top + 2.0, 68.0, (row_height - 3.0).max(12.0)], font_size, "@dk1", true, TextAlign::Left);
+                let values = series.iter().map(|series| crate::model::chart_format::exact_chart_number(series.values[index])).collect::<Vec<_>>().join("/");
+                drawing.text(&values, [col_left + 72.0, top + 2.0, 74.0, (row_height - 3.0).max(12.0)], font_size, "@dk2", false, TextAlign::Right);
+            }
         }
     }
     Ok(())

@@ -124,6 +124,10 @@ fn text_is_writable(node: Node<'_, '_>) -> bool {
 }
 
 pub fn import_pptx(bytes: Vec<u8>) -> Result<ImportedDeck> {
+    import_pptx_with_profile(bytes, crate::limits::CapacityProfile::default())
+}
+
+pub fn import_pptx_with_profile(bytes: Vec<u8>, profile: crate::limits::CapacityProfile) -> Result<ImportedDeck> {
     let source_sha256 = format!("{:x}", Sha256::digest(&bytes));
     let package = Package::open(bytes)?;
     let main = relationship_targets(&package, "", "officeDocument")?.values().next().cloned().ok_or_else(|| Error::Invalid("presentation root missing".into()))?;
@@ -162,7 +166,9 @@ pub fn import_pptx(bytes: Vec<u8>) -> Result<ImportedDeck> {
         slides.push(Slide { id: slide_id, title, background, elements, notes, notes_paragraphs: Vec::new(), layout_id: None, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None });
     }
     let deck = Deck { version: 1, title: "Imported presentation".into(), width: 1280, height: 720, slides, design: None, embedded_fonts: Vec::new(), auxiliary_design: None };
-    validate_deck(&deck)?;
+    let budget = crate::preflight::check_deck(&deck, profile, true)?;
+    warnings.extend(budget.warnings);
+    crate::model::validate_deck_structure(&deck, true)?;
     Ok(ImportedDeck { deck, source_sha256, warnings, objects })
 }
 

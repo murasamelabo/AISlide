@@ -12,12 +12,15 @@ pub struct SlideReview {
     #[serde(skip_serializing_if = "Vec::is_empty")] pub reading_order: Vec<String>,
 }
 
+fn is_false(value: &bool) -> bool { !*value }
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ElementAccessibility {
     #[serde(skip_serializing_if = "Option::is_none")] pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub decorative: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")] pub generated: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +108,7 @@ pub(crate) fn read_slide(package: &crate::package::Package, binding: &crate::nat
         let Some((id, _)) = binding.nodes.iter().find(|(_, numeric)| Some(numeric.as_str()) == props.attribute("id")) else { continue };
         if !element_list(elements).iter().any(|element| element.bounds().0 == id) { continue; }
         let decorative = child(props, A, "extLst").into_iter().flat_map(|node| node.children()).flat_map(|node| node.children()).find(|node| node.has_tag_name((DECORATIVE, "decorative"))).and_then(|node| node.attribute("val")).map(|value| matches!(value, "1" | "true"));
-        let metadata = ElementAccessibility { title: props.attribute("title").map(str::to_owned), description: props.attribute("descr").filter(|_| !shape.has_tag_name((P, "pic"))).map(str::to_owned), decorative };
+        let metadata = ElementAccessibility { title: props.attribute("title").map(str::to_owned), description: props.attribute("descr").filter(|_| !shape.has_tag_name((P, "pic"))).map(str::to_owned), decorative, generated: false };
         if metadata != ElementAccessibility::default() { review.accessibility.insert(id.clone(), metadata); }
         if let Some(headers) = child(props, A, "extLst").into_iter().flat_map(|node| node.children()).filter(|node| node.has_tag_name((A, "ext")) && node.attribute("uri") == Some(HEADERS_URI)).flat_map(|node| node.children()).find(|node| node.has_tag_name((NS, "tableHeaders"))) {
             let policy = headers.attribute("policy").ok_or_else(|| Error::Invalid("table headers policy missing".into()))?;
@@ -285,11 +288,25 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
     for (page, slide) in deck.slides.iter().enumerate() {
         let backdrops = contrast::text_backdrops(deck, page);
         let reason = std::cell::Cell::new(None::<&'static str>);
-        let resolve = |color: &str| crate::design::resolve_color(color, crate::design::slide_theme(slide, deck.design.as_ref()));
+        let slide_theme = crate::design::slide_theme(slide, deck.design.as_ref());
+        let resolve = |color: &str| crate::design::resolve_color(color, slide_theme);
         let mut issue = |code: &str, element: Option<&str>, status: &str, ratio, required| issues.push(AccessibilityIssue { code: code.into(), slide_id: slide.id.clone(), element_id: element.map(str::to_owned), status: status.into(), contrast_ratio: ratio, required_ratio: required, repair_target: if code.contains("alt_missing") { Some("alternative_text".into()) } else if code.starts_with("table_") { Some("table_headers".into()) } else { None }, reason: reason.take().map(str::to_owned) });
         if slide.title.trim().is_empty() { issue("title_missing", None, "finding", None, None); }
         if slide.review.as_ref().is_none_or(|review| review.reading_order.is_empty()) { issue("reading_order_review", None, "manual_review", None, None); }
-        for element in element_list(&slide.elements) {
+        fn collect_scaled<'a>(elements: &'a [Element], scale: f64, out: &mut Vec<(&'a Element, f64)>) {
+            for element in elements {
+                out.push((element, scale));
+                if let Element::Group { width, height, view_width, view_height, children, .. } = element {
+                    let child_scale = if *view_width > 0.0 && *view_height > 0.0 {
+                        scale * (width / view_width).min(height / view_height)
+                    } else { scale };
+                    collect_scaled(children, child_scale, out);
+                }
+            }
+        }
+        let mut scaled_elements = Vec::new();
+        collect_scaled(&slide.elements, 1.0, &mut scaled_elements);
+        for (element, element_scale) in scaled_elements {
             let id = element.bounds().0;
             let metadata = slide.review.as_ref().and_then(|review| review.accessibility.get(id));
             if metadata.is_some_and(|metadata| metadata.decorative == Some(true)) { issue("decoration_meaning_unverified", Some(id), "manual_review", None, None); continue; }
@@ -297,7 +314,7 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
                 Element::Picture { alt, .. } => {
                     if metadata.and_then(|metadata| metadata.description.as_deref()).unwrap_or(alt).trim().is_empty() { issue("image_alt_missing", Some(id), "finding", None, None); }
                 }
-                Element::Table { rows, format, .. } => {
+                Element::Table { rows, font_size, format, .. } => {
                     let policy = slide.review.as_ref().and_then(|review| review.table_headers.get(id)).copied().unwrap_or_default();
                     match policy {
                         TableHeaders::Unknown => issue("table_headers_unknown", Some(id), "manual_review", None, None),
@@ -309,6 +326,55 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
                         }
                     }
                     if !format.merges.is_empty() { issue("table_merged_semantics_unverified", Some(id), "manual_review", None, None); }
+                    for (row_index, row) in rows.iter().enumerate() {
+                        for (col_index, cell_text) in row.iter().enumerate() {
+                            if cell_text.trim().is_empty() { continue; }
+                            let (_, _, h_merge, v_merge) = crate::table_format::merge_flags(format, row_index, col_index);
+                            if h_merge || v_merge { continue; }
+                            let cell_id = format!("{id}[{row_index},{col_index}]");
+                            let style = format.cell_style(row_index, col_index);
+                            let fill = style.fill.as_deref().unwrap_or(crate::table_format::default_fill(row_index));
+                            if fill == "none" {
+                                reason.set(Some("table_cell_unfilled"));
+                                issue("contrast_background_unverified", Some(&cell_id), "unsupported", None, None);
+                                contrast_unsupported += 1;
+                                continue;
+                            }
+                            let text_format = style.text(cell_text);
+                            let styled = text_format.paragraphs.iter().flat_map(|p| &p.runs).any(|run| run.style.highlight.as_deref().is_some_and(|v| v != "none") || run.style.baseline.is_some_and(|v| v != 0));
+                            if styled {
+                                reason.set(Some(contrast::TEXT_STYLE));
+                                issue("contrast_background_unverified", Some(&cell_id), "unsupported", None, None);
+                                contrast_unsupported += 1;
+                                continue;
+                            }
+                            let background = resolve(fill);
+                            let default_fg = crate::table_format::effective_default_color(row_index, style.fill.as_deref(), slide_theme);
+                            let default_bold = row_index == 0;
+                            let mut verified = true;
+                            let mut check_cell = |fg: &str, size: f64, bold: bool| {
+                                let scaled = size * element_scale;
+                                let required = if scaled >= 24.0 || (bold && scaled >= 56.0 / 3.0) { 3.0 } else { 4.5 };
+                                match contrast_ratio(&resolve(fg), &background) {
+                                    Ok(ratio) if ratio < required => issue("text_contrast_low", Some(&cell_id), "finding", Some(ratio), Some(required)),
+                                    Err(_) => { verified = false; issue("contrast_color_unverified", Some(&cell_id), "unsupported", None, None); }
+                                    _ => {}
+                                }
+                            };
+                            if text_format.paragraphs.is_empty() {
+                                check_cell(default_fg, *font_size, default_bold);
+                            } else {
+                                for run in text_format.paragraphs.iter().flat_map(|p| &p.runs).filter(|run| !run.text.trim().is_empty()) {
+                                    check_cell(
+                                        run.style.color.as_deref().unwrap_or(default_fg),
+                                        run.style.font_size.unwrap_or(*font_size),
+                                        run.style.bold.unwrap_or(default_bold),
+                                    );
+                                }
+                            }
+                            if verified { contrast_checked += 1; } else { contrast_unsupported += 1; }
+                        }
+                    }
                 }
                 Element::Text { text, color, font_size, bold, format, .. } | Element::Shape { text, color, font_size, bold, format, .. } if !text.trim().is_empty() => {
                     let styled = format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).any(|run| run.style.highlight.as_deref().is_some_and(|value| value != "none") || run.style.baseline.is_some_and(|value| value != 0));
@@ -881,7 +947,12 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     valid_text(&options.new_document_id, 80)?;
     if !options.confirmed || options.new_document_id.is_empty() || options.new_document_id == document.id || options.categories.is_empty() { return Err(Error::Invalid("clean-copy export requires confirmation, explicit categories and a new document ID".into())); }
     let mut package = current_package(document)?;
-    ensure_unprotected(&package)?;
+    let custom_xml_only = options.categories.len() == 1 && options.categories.contains(&CustomXml);
+    if custom_xml_only {
+        ensure_native_write(&package, "clean-copy custom_xml export")?;
+    } else {
+        ensure_unprotected(&package)?;
+    }
     let mut sanitized = document.clone();
     if options.categories.contains(&Sources) { sanitized.sources.clear(); sanitized.bindings.clear(); sanitized.report = None; }
     // Full ledger notes carry the same evidence, so either category removes the guided record.
@@ -915,7 +986,12 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
         let is_provenance = Some(path) == provenance.as_ref();
         if (options.categories.contains(&Comments) && comment_type(kind))
             || (options.categories.contains(&Notes) && ["application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml", "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"].contains(&kind.as_str()))
-            || (options.categories.contains(&CustomXml) && (!is_provenance || !keep_source_provenance) && (path.starts_with("customXml/") || relations.iter().any(|relation| relation.kind == format!("{}/customXml", crate::native::R) && relation.target.as_ref() == Some(path)))) { removed.insert(path.clone()); }
+            || (options.categories.contains(&CustomXml) && (!is_provenance || !keep_source_provenance) && (path.starts_with("customXml/") || relations.iter().any(|relation| relation.kind == format!("{}/customXml", crate::native::R) && relation.target.as_ref() == Some(path)))) {
+            if custom_xml_only && (path.to_ascii_lowercase().contains("labelinfo") || kind.to_ascii_lowercase().contains("sensitivitylabel") || relations.iter().any(|relation| relation.target.as_ref() == Some(path) && relation.kind.to_ascii_lowercase().contains("classificationlabel"))) {
+                return Err(Error::Unsupported(format!("{path}: clean-copy custom_xml export cannot remove classification label parts")));
+            }
+            removed.insert(path.clone());
+        }
     }
     let mut warnings = Vec::new();
     if options.categories.contains(&CustomXml) && (had_managed_metadata || (provenance.is_some() && !keep_source_provenance)) {

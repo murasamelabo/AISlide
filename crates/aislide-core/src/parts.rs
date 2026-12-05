@@ -178,7 +178,8 @@ pub enum PartData {
         #[serde(default, skip_serializing_if = "Option::is_none")] message: Option<PartMessage>,
     },
     Architecture { #[schemars(length(min = 1, max = 40))] system: String, #[schemars(length(min = 2, max = 12))] elements: Vec<ArchitectureElement>, #[schemars(length(min = 1, max = 16))] relations: Vec<ArchitectureRelation> },
-    Chart { #[schemars(length(min = 1, max = 12), inner(length(max = 32)))] categories: Vec<String>, #[schemars(length(min = 1, max = 4))] series: Vec<PartSeries>, #[serde(default)] #[schemars(length(max = 60))] x_axis: String, #[serde(default)] #[schemars(length(max = 60))] y_axis: String },
+    /// 1-32 categories; all data points are kept and dense axis tick labels may be thinned during rendering.
+    Chart { #[schemars(length(min = 1, max = 32), inner(length(max = 32)))] categories: Vec<String>, #[schemars(length(min = 1, max = 4))] series: Vec<PartSeries>, #[serde(default)] #[schemars(length(max = 60))] x_axis: String, #[serde(default)] #[schemars(length(max = 60))] y_axis: String },
     Items { #[schemars(length(min = 2, max = 12))] items: Vec<PartItem>, #[serde(default)] #[schemars(length(max = 48))] center: String },
     Tree { #[schemars(length(min = 2, max = 12))] nodes: Vec<TreeNode> },
     Network { #[schemars(length(min = 2, max = 6))] nodes: Vec<PartItem>, #[schemars(length(min = 1, max = 12))] edges: Vec<PartEdge> },
@@ -196,10 +197,10 @@ pub enum PartData {
     Diagram { graph: crate::graphs::GraphSpec },
 }
 
-/// `values` holds one number per category.
+/// `values` holds one number per category (1-32 items).
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PartSeries { #[schemars(length(max = 32))] pub name: String, #[schemars(length(min = 1, max = 12), inner(range(min = -1e15, max = 1e15)))] pub values: Vec<f64> }
+pub struct PartSeries { #[schemars(length(max = 32))] pub name: String, #[schemars(length(min = 1, max = 32), inner(range(min = -1e15, max = 1e15)))] pub values: Vec<f64> }
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -266,10 +267,19 @@ fn validate_data(data: &PartData) -> Result<()> {
         | PartData::Journey { .. } | PartData::Architecture { .. } => briefing::validate(data)?,
         PartData::Diagram { graph } => crate::graphs::validate(graph)?,
         PartData::Chart { categories, series, x_axis, y_axis } => {
-            count(categories.len(), 1, 12)?; count(series.len(), 1, 4)?;
+            if categories.is_empty() || categories.len() > 32 {
+                return Err(Error::Invalid("chart part requires 1-32 categories; split data across multiple charts when more points are needed".into()));
+            }
+            count(series.len(), 1, 4)?;
             bounded_text(x_axis, 60)?; bounded_text(y_axis, 60)?;
             for category in categories { bounded_text(category, 32)?; }
-            for entry in series { bounded_text(&entry.name, 32)?; if entry.values.len() != categories.len() { return Err(Error::Invalid("series must match categories".into())); } for value in &entry.values { finite(*value)?; } }
+            for entry in series {
+                bounded_text(&entry.name, 32)?;
+                if entry.values.len() != categories.len() {
+                    return Err(Error::Invalid(format!("series '{}' has {} values; expected {} to match categories", entry.name, entry.values.len(), categories.len())));
+                }
+                for value in &entry.values { finite(*value)?; }
+            }
         }
         PartData::Items { items, center } => {
             count(items.len(), 2, 12)?; bounded_text(center, 48)?;

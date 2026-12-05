@@ -82,6 +82,7 @@ fn candidate(document: &Document, expected_revision: u64, expected_hash: &str, s
     let slide_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("revision slide not found".into()))?;
     let mut working = document.clone();
     let mut dropped_review = Vec::new();
+    let mut render_warnings = Vec::new();
     for edit in edits {
         let ids: Vec<&String> = match edit {
             RevisionEdit::Translate { ids, .. } | RevisionEdit::Align { ids, .. } => ids.iter().collect(),
@@ -114,6 +115,7 @@ fn candidate(document: &Document, expected_revision: u64, expected_hash: &str, s
             RevisionEdit::UpdateGraph { id, spec } => crate::graphs::change(&working, working.revision, slide_id, id, spec, true)?,
         };
         dropped_review.extend(result.dropped_review);
+        render_warnings.extend(result.render_warnings);
         working = result.document;
         working.revision = document.revision;
     }
@@ -128,6 +130,7 @@ fn candidate(document: &Document, expected_revision: u64, expected_hash: &str, s
         {"op":"replace","path":"/bindings","value":working.bindings}
     ]))? })?;
     result.dropped_review = dropped_review;
+    result.render_warnings.extend(render_warnings);
     Ok(result)
 }
 
