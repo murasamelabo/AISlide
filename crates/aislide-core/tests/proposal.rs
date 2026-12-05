@@ -52,6 +52,88 @@ fn every_proposed_preset_exists_in_the_part_catalog() {
     for preset in proposed { assert!(known.contains(preset), "{preset} is not a preset of part_catalog"); }
 }
 
+/// The part catalog example of `preset` holding `count` of the things that the proposal counts for it: the example's own entries
+/// repeated, each with its own label and ID, and the lists that depend on them adjusted.
+fn example_holding(catalog: &Value, preset: &str, count: usize) -> Value {
+    let mut spec = ["presets", "related"].iter().flat_map(|list| catalog[*list].as_array().unwrap()).find(|entry| entry["id"] == preset)
+        .unwrap_or_else(|| panic!("{preset} is not a preset of part_catalog"))["example"].clone();
+    let repeat = |list: &Value| -> Value {
+        let list = list.as_array().unwrap();
+        (0..count).map(|index| {
+            let mut entry = list[index % list.len()].clone();
+            if let Some(label) = entry.get("label").and_then(Value::as_str).map(str::to_owned) { entry["label"] = json!(format!("{label} {}", index + 1)); }
+            for (field, prefix) in [("id", "e"), ("period", "P")] { if entry.get(field).is_some() { entry[field] = json!(format!("{prefix}{}", index + 1)); } }
+            entry
+        }).collect()
+    };
+    let numbered = |prefix: &str| -> Value { (1..=count).map(|index| json!(format!("{prefix} {index}"))).collect() };
+    let data = &mut spec["data"];
+    let kind = data["kind"].as_str().unwrap().to_owned();
+    match kind.as_str() {
+        "chart" => {
+            data["categories"] = numbered("Category");
+            for series in data["series"].as_array_mut().unwrap() { series["values"] = json!((0..count).map(|index| 10 + index).collect::<Vec<_>>()); }
+        }
+        "tree" => data["nodes"] = (0..count).map(|index| if index == 0 { json!({"id": "n0", "label": "Root"}) }
+            else { json!({"id": format!("n{index}"), "label": format!("Node {index}"), "parent": format!("n{}", (index - 1) / 3)}) }).collect(),
+        "matrix" => {
+            let rows = data["rows"].as_array().unwrap().len();
+            data["columns"] = numbered("Option");
+            data["cells"] = json!(vec![vec!["Text"; count]; rows]);
+        }
+        "comparison_panels" => for panel in data["panels"].as_array_mut().unwrap() { panel["items"] = repeat(&panel["items"]); },
+        // Explicit columns keep the steps within the seven columns that a swimlane draws.
+        "swimlane" => {
+            let lanes = data["lanes"].as_array().unwrap().len();
+            data["steps"] = (0..count).map(|index| json!({"id": format!("s{index}"), "label": format!("Step {}", index + 1), "lane": index % lanes, "column": index / lanes})).collect();
+            data["flows"] = (1..count).map(|index| json!({"from": format!("s{}", index - 1), "to": format!("s{index}")})).collect();
+        }
+        kind => {
+            let field = match kind {
+                "items" | "agenda" | "fact_columns" | "icon_columns" | "image_columns" => "items",
+                "icon_rows" | "shift_rows" | "harvey_matrix" => "rows",
+                "open_steps" | "rail_steps" | "step_cards" => "steps",
+                "timeline" | "raci" => "tasks",
+                "kpi_cards" => "cards", "roadmap" => "phases", "fishbone" => "categories", "groups" => "groups", "risk_matrix" => "risks",
+                "screenshot_callouts" => "callouts", "architecture" => "elements",
+                other => panic!("{preset}: no counted list for data kind {other}"),
+            };
+            let list = data[field].clone();
+            data[field] = repeat(&list);
+            match kind {
+                // One relation between the first two elements, so that no relation runs through another box.
+                "architecture" => data["relations"] = json!([{"from": "e1", "to": "e2", "label": "Uses"}]),
+                // A cell of the risk matrix holds at most four risks.
+                "risk_matrix" => for (index, risk) in data["risks"].as_array_mut().unwrap().iter_mut().enumerate() {
+                    risk["likelihood"] = json!(index % 5 + 1);
+                    risk["impact"] = json!(index / 5 % 5 + 1);
+                },
+                "screenshot_callouts" => for (index, callout) in data["callouts"].as_array_mut().unwrap().iter_mut().enumerate() {
+                    callout["x"] = json!(0.1 + 0.15 * index as f64);
+                    callout["y"] = json!(0.15 + 0.13 * index as f64);
+                },
+                _ => {}
+            }
+        }
+    }
+    spec
+}
+
+/// A plan sizes a slide by the range of its visual, so the part must draw both ends of every range a proposal states.
+#[test]
+fn every_proposed_preset_draws_both_ends_of_its_range() {
+    let catalog = aislide_core::parts::catalog();
+    let ranges = proposal::proposed_ranges();
+    assert!(ranges.len() >= 30, "the tables state a range for lists, diagrams, charts, figures and images");
+    for (preset, low, high) in ranges {
+        for count in [low, high] {
+            if let Err(error) = execute_request(json!({"op": "create_part", "id": "range", "spec": example_holding(&catalog, preset, count)})) {
+                panic!("{preset} is proposed for {low}-{high} items, but the part does not draw {count}: {error}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_brief_without_a_goal_asks_before_it_proposes_outlines() {
     let proposal = propose(json!({"version": 1, "instruction": "ゼロトラストについての資料を作って", "language": "ja",

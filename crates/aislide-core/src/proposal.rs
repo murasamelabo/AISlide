@@ -799,6 +799,13 @@ pub fn proposed_presets() -> BTreeSet<&'static str> {
     tables().filter(|entry| !matches!(entry.family, Family::Text | Family::Template)).map(|entry| entry.preset).collect()
 }
 
+/// Every part preset a proposal can name with the range of related things it is proposed for, for the check that the part draws
+/// both ends of that range.
+pub fn proposed_ranges() -> BTreeSet<(&'static str, usize, usize)> {
+    tables().filter(|entry| !matches!(entry.family, Family::Text | Family::Template) && entry.holds != (0, 0))
+        .map(|entry| (entry.preset, entry.holds.0, entry.holds.1)).collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SlotVisual { Relation(Relation), Agenda, DecisionSummary, DecisionClose }
 

@@ -199,7 +199,7 @@ fn filled_arrow(drawing: &mut Drawing, start: [f64;2], end: [f64;2], width: f64,
 }
 
 fn cycle(drawing: &mut Drawing, items: &[PartItem], center_label: &str, variant: usize) -> Result<()> {
-    count(items.len(),3,6)?;
+    count(items.len(),2,6)?;
     let center=[if variant==2 {304.0} else {324.0},292.0];
     let outer=if variant==1 {192.0} else {180.0}; let inner=if variant==1 {126.0} else {132.0};
     let point=|angle:f64,radius:f64| [center[0]+radius*angle.cos(),center[1]+radius*angle.sin()];
@@ -230,9 +230,16 @@ fn node_positions(length: usize, center: [f64;2], radius: [f64;2]) -> Vec<[f64;2
 }
 
 fn radial(drawing: &mut Drawing, items: &[PartItem], center_label: &str, cycle: bool, variant: usize) -> Result<()> {
-    count(items.len(),3,6)?;
+    count(items.len(),2,8)?;
     let center=if variant==2 {[416.0,286.0]} else {[576.0,286.0]}; let radius=if variant==2 {[274.0,136.0]} else {[380.0,138.0]};
-    let positions=node_positions(items.len(),center,radius);
+    // Two spokes sit left and right of the hub. From three on, the first sits on top and the others follow clockwise.
+    let positions=if items.len()==2 {vec![[center[0]-radius[0],center[1]],[center[0]+radius[0],center[1]]]} else {node_positions(items.len(),center,radius)};
+    // Under each node the explanation has three lines at 14px up to seven nodes. At eight it has two: three lines under a diagonal
+    // node would reach the node beside it on the horizontal axis.
+    let detail_height=if items.len()>7 {36.0} else {52.0};
+    // The list of the labeled variant keeps a 64px pitch up to six items. From seven the items share 408px, so each explanation
+    // has less room.
+    let pitch=if items.len()>6 {408.0/items.len() as f64} else {64.0};
     if variant==1 { drawing.shape("ellipse",[center[0]-radius[0],center[1]-radius[1],radius[0]*2.0,radius[1]*2.0],"none","@lt2"); }
     for (index,position) in positions.iter().enumerate() {
         let target=if cycle {positions[(index+1)%positions.len()]} else {center};
@@ -246,8 +253,8 @@ fn radial(drawing: &mut Drawing, items: &[PartItem], center_label: &str, cycle: 
         let width=if variant==2 {152.0} else {200.0};
         drawing.rect([position[0]-width/2.0,position[1]-38.0,width,76.0],"@lt1");
         drawing.text_on(&item.label,[position[0]-width/2.0,position[1]-30.0,width,42.0],        18.0,&accent(index),"@lt1",true,TextAlign::Center);
-        if variant==2 { drawing.text(&format!("{}. {}",index+1,item.label),[832.0,98.0+index as f64*64.0,280.0,26.0],17.0,"@dk1",true,TextAlign::Left); drawing.text(&item.detail,[832.0,126.0+index as f64*64.0,280.0,34.0],14.0,"@dk2",false,TextAlign::Left); }
-        else { drawing.text(&item.detail,[position[0]-width/2.0,position[1]+14.0,width,52.0],14.0,"@dk2",false,TextAlign::Center); }
+        if variant==2 { drawing.text(&format!("{}. {}",index+1,item.label),[832.0,98.0+index as f64*pitch,280.0,26.0],17.0,"@dk1",true,TextAlign::Left); drawing.text(&item.detail,[832.0,126.0+index as f64*pitch,280.0,pitch-30.0],14.0,"@dk2",false,TextAlign::Left); }
+        else { drawing.text(&item.detail,[position[0]-width/2.0,position[1]+14.0,width,detail_height],14.0,"@dk2",false,TextAlign::Center); }
     }
     Ok(())
 }
@@ -440,11 +447,15 @@ fn market(drawing: &mut Drawing, items: &[PartItem], variant: usize, maximum: f6
 }
 
 fn layers(drawing: &mut Drawing, items: &[PartItem], steps: bool, variant: usize) -> Result<()> {
-    count(items.len(),2,5)?;
+    // Each step stands 54px above the one before it, so a sixth step would reach the title band. A stack holds six layers.
+    count(items.len(),2,if steps {5} else {6})?;
     if steps {let slot=1080.0/items.len() as f64;for (index,item) in items.iter().enumerate() {let left=32.0+index as f64*slot;let top=376.0-index as f64*54.0;
         if variant==0 {drawing.rect([left,top,slot-10.0,100.0+index as f64*54.0],"@lt2");} else {drawing.line([left,top+48.0],[left+slot-10.0,top+48.0],false,&accent(index));if variant==1 {drawing.shape("ellipse",[left+12.0,top+28.0,40.0,40.0],"@lt1",&accent(index));}}
         drawing.text(&item.label,[left+14.0,top-70.0,slot-36.0,64.0],20.0,"@dk1",true,TextAlign::Left);drawing.text(&item.detail,[left+14.0,top+74.0,slot-36.0,50.0],14.0,"@dk2",false,TextAlign::Left);drawing.text_on(&(index+1).to_string(),[left+16.0,top+8.0,slot-36.0,36.0],24.0,&accent(index),if variant==0 {"@lt2"} else {"@lt1"},true,TextAlign::Left);
-    }} else {let row=380.0/items.len() as f64;for (index,item) in items.iter().enumerate() {let top=100.0+index as f64*row;let left=32.0+if variant==1 {index as f64*26.0} else {0.0};let width=if variant==2 {664.0} else {1000.0};
+    }} else {let row=380.0/items.len() as f64;
+        // The focus variant moves each layer to the right: 26px a layer up to five layers, and the same 104px in all for six.
+        let shift=(104.0/(items.len()-1) as f64).min(26.0);
+        for (index,item) in items.iter().enumerate() {let top=100.0+index as f64*row;let left=32.0+if variant==1 {index as f64*shift} else {0.0};let width=if variant==2 {664.0} else {1000.0};
         if variant==1 {drawing.polygon(vec![[left,top+16.0],[left+width-32.0,top],[left+width,top+row-18.0],[left+32.0,top+row-4.0]],"@lt2",&accent(index));} else {drawing.rect([left,top,width,row-12.0],"@lt2");drawing.rect([left,top,4.0,row-12.0],&accent(index));}
         drawing.text(&item.label,[left+22.0,top+14.0,300.0,row-28.0],21.0,"@dk1",true,TextAlign::Left);drawing.text(&item.detail,[if variant==2 {744.0} else {left+360.0},top+16.0,if variant==2 {376.0} else {600.0},row-28.0],16.0,"@dk2",false,TextAlign::Left);
     }} Ok(())

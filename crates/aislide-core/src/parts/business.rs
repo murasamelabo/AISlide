@@ -423,7 +423,8 @@ fn harvey_matrix(drawing: &mut Drawing, columns: &[String], rows: &[HarveyRow], 
     let label_width = (width * 0.28).clamp(140.0, 320.0);
     let column_width = (width - label_width) / columns.len() as f64;
     let pitch = ((height - header - legend_height) / rows.len() as f64).min(60.0);
-    if column_width < 72.0 || pitch < 34.0 { return Err(too_small("harvey ball rows")); }
+    // At 33px the eight rows the preset takes fit the 424px body under a one-line message, with the legend.
+    if column_width < 72.0 || pitch < 33.0 { return Err(too_small("harvey ball rows")); }
     let diameter = (pitch - 14.0).min(30.0);
     for (index, column) in columns.iter().enumerate() {
         text(drawing, [left + label_width + index as f64 * column_width + 4.0, top, column_width - 8.0, header - 8.0], label(column, 14.0, "@dk1", true), TextAlign::Center, VerticalAlign::Bottom);
@@ -492,7 +493,8 @@ fn raci(drawing: &mut Drawing, roles: &[String], tasks: &[RaciTask], legend: &[S
     let label_width = (width * 0.3).clamp(160.0, 360.0);
     let column_width = (width - label_width) / roles.len() as f64;
     let pitch = ((height - header - legend_height) / tasks.len() as f64).min(52.0);
-    if column_width < 64.0 || pitch < 34.0 { return Err(too_small("RACI rows")); }
+    // At 33px the ten tasks the preset takes fit the 424px body with the legend.
+    if column_width < 64.0 || pitch < 33.0 { return Err(too_small("RACI rows")); }
     for (index, role) in roles.iter().enumerate() {
         text(drawing, [left + label_width + index as f64 * column_width + 4.0, top, column_width - 8.0, header - 8.0], label(role, 14.0, "@dk1", true), TextAlign::Center, VerticalAlign::Bottom);
     }
