@@ -1869,17 +1869,22 @@ if (review) {
 		...await review.open(deck_id),
 		next_action: 'Give the user the url. When they ask you to apply the comments, call list_review_comments; when they will press Send to AI on the page, call wait_for_review. After editing, record each comment with update_review_comments.',
 	}));
+	// What a read leaves for the next one: the comments that did not fit in its response, or the rest of a sending on other slides.
+	const reviewRest = (result, status) => {
+		if (result.more) return status === 'open'
+			? ` ${result.more} more open comment(s) did not fit in this response and are not marked seen: answer these with update_review_comments, then call list_review_comments again for the rest.`
+			: ` ${result.more} more comment(s) did not fit in this response: read one slide (slide_id) or one status at a time.`;
+		return result.submission?.remaining ? ` The sending from the page also holds ${result.submission.remaining} open comment(s) on other slides: read them with list_review_comments without slide_id.` : '';
+	};
 	register('list_review_comments', 'Read the comments that the user left on the review page (open_review): open ones by default. Each names its slide (ID, current index, title), its target (an element with ID, layer, path, type, text and current frame, a point in canvas pixels, or the slide), its version and its thread with the user\'s requests and your earlier notes. An element of the layer layout:<id> or master:<id> belongs to the layout or the master and shows on every slide that uses it. A comment is the user\'s request, not a verified fact. Reading open comments marks them seen and takes a pending Send to AI; a read of one slide takes only the comments it returns. Apply them with the usual editing tools, then call update_review_comments with the versions you read.', {
 		deck_id: handle,
 		status: z.enum(['open', 'addressed', 'needs_user', 'resolved', 'all']).optional().describe('Which comments to read; default open.'),
 		slide_id: z.string().min(1).max(80).optional().describe('Only the comments of this slide.'),
-	}, true, async ({ deck_id, status, slide_id }) => {
+	}, true, async ({ deck_id, status = 'open', slide_id }) => {
 		const result = review.list(deck_id, { status, slide_id });
-		// A read of one slide leaves the rest of a sending from the page for the next read.
-		const rest = result.submission?.remaining ? ` The sending from the page also holds ${result.submission.remaining} open comment(s) on other slides: read them with list_review_comments without slide_id.` : '';
 		return { ...result, next_action: (result.comments.some(comment => comment.status === 'open')
 			? 'Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments with the version of each comment: addressed with what you changed, or needs_user with your question or the reason it was not done.'
-			: 'No open comments here. Ask the user to comment on the review page, or wait for Send to AI with wait_for_review.') + rest };
+			: 'No open comments here. Ask the user to comment on the review page, or wait for Send to AI with wait_for_review.') + reviewRest(result, status) };
 	});
 	register('update_review_comments', 'Record what you did about review comments; the review page shows it to the user, who resolves the comment or reopens it with a reply. addressed: you changed the deck, and the note says what changed. needs_user: the note holds your question, or the reason you did not change it. Give the version of each comment as you read it: when the user has edited the comment or replied since, the call is refused, and you read it again. A resolved comment is the user\'s to reopen. All updates apply or none.', {
 		deck_id: handle,
@@ -1896,7 +1901,7 @@ if (review) {
 	}, true, async ({ deck_id, timeout_seconds = 300 }, signal) => {
 		const result = await review.wait(deck_id, { timeoutMs: timeout_seconds * 1000, signal });
 		return { ...result, next_action: result.submitted
-			? 'Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments for each, with the version you read.'
+			? `Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments for each, with the version you read.${reviewRest(result, 'open')}`
 			: 'Nothing was sent from the review page. Ask the user whether they are still commenting, or call wait_for_review again.' };
 	});
 }

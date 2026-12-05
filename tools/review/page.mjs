@@ -205,6 +205,9 @@ function renderHeader() {
 
 function renderSlides() {
 	const list = $('slides');
+	// A new revision draws the list again, scrolled where it was.
+	const nav = $('slides-nav');
+	const scrolled = [nav.scrollTop, list.scrollLeft];
 	list.replaceChildren();
 	layout.slides.forEach((slide, index) => {
 		const button = element('button', { className: 'thumb', attributes: { type: 'button', 'aria-label': TEXT.slideHeading(index + 1, slide.title) } }, [
@@ -217,6 +220,7 @@ function renderSlides() {
 		button.addEventListener('click', () => showSlide(index));
 		list.append(element('li', {}, [button]));
 	});
+	[nav.scrollTop, list.scrollLeft] = scrolled;
 	updateCounts();
 	loadThumbnails();
 }
@@ -246,6 +250,7 @@ async function showSlide(index) {
 	if (!layout?.slides.length) return;
 	current = Math.max(0, Math.min(layout.slides.length - 1, index));
 	const slide = layout.slides[current];
+	const moved = slide.id !== currentSlideId;
 	currentSlideId = slide.id;
 	if (draft && draft.slideId !== slide.id) closeComposer();
 	$('position').textContent = TEXT.position(current + 1, layout.slides.length);
@@ -256,15 +261,29 @@ async function showSlide(index) {
 	$('slide-image').alt = TEXT.slideImage(current + 1);
 	for (const [position, item] of [...$('slides').children].entries()) {
 		const button = item.querySelector('button');
-		if (position === current) { button.setAttribute('aria-current', 'true'); button.scrollIntoView({ block: 'nearest' }); }
+		if (position === current) { button.setAttribute('aria-current', 'true'); revealThumbnail(button); }
 		else button.removeAttribute('aria-current');
 	}
 	$('hover-box').hidden = true;
 	$('focus-box').hidden = true;
 	if (draft) showDraftTarget();
 	renderPins();
-	renderComments();
+	// The same slide again, as after a new revision, leaves the form of a comment being edited as it is, so that the typing goes on; the
+	// cards are drawn again when the form closes.
+	if (moved || !editingShown()) renderComments();
 	await loadSlideImage();
+}
+// Brings the thumbnail of the current slide into view within the slide list only. scrollIntoView would scroll the page too, which on a
+// narrow screen takes the user away from a comment being typed whenever a new revision arrives.
+function revealThumbnail(button) {
+	for (const box of [$('slides-nav'), $('slides')]) {
+		const outer = box.getBoundingClientRect();
+		const inner = button.getBoundingClientRect();
+		if (inner.top < outer.top) box.scrollTop -= outer.top - inner.top;
+		else if (inner.bottom > outer.bottom) box.scrollTop += inner.bottom - outer.bottom;
+		if (inner.left < outer.left) box.scrollLeft -= outer.left - inner.left;
+		else if (inner.right > outer.right) box.scrollLeft += inner.right - outer.right;
+	}
 }
 // The image of the current slide. The image of another slide or revision leaves the stage, which takes no clicks until this one has
 // loaded and decoded. If it cannot be shown, the stage says so, still takes no clicks, and offers to load it again.

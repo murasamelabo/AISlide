@@ -11,7 +11,9 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export const REVIEW_LIMITS = Object.freeze({ comments: 200, entries: 20, text: 2000, body_bytes: 64 * 1024, image_cache_bytes: 48 * 1048576, wait_seconds: 600, elements: 600 });
+// response_bytes: the comments that one read of the assistant returns, as JSON. The tool response that carries them stays below the
+// smallest capacity profile (4 MiB), even if the text of each had to be escaped twice.
+export const REVIEW_LIMITS = Object.freeze({ comments: 200, entries: 20, text: 2000, body_bytes: 64 * 1024, image_cache_bytes: 48 * 1048576, wait_seconds: 600, elements: 600, response_bytes: 1048576 });
 export const REVIEW_STATUSES = Object.freeze(['open', 'addressed', 'needs_user', 'resolved']);
 // Rendered at the canvas size, as preview_presentation does by default. The core renders a few pages per request; a batch whose images do
 // not fit the output limit is split until each page goes alone.
@@ -316,6 +318,8 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	}
 
 	// What the assistant reads about a comment: where it is now, and the thread. The version names the request that an answer is for.
+	// The path and the frame of an element are those of now, so that a group made since names it; an element that is gone keeps the path
+	// it had when the user commented. Its type and label stay those that the user saw.
 	function forAssistant(comment, slides) {
 		const slide = slides.get(comment.slide_id);
 		const element = comment.element_id && slide ? elementIn(slide, comment.element_id, comment.element_layer) : undefined;
@@ -323,7 +327,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			id: comment.id, number: comment.number, status: comment.status, version: comment.version,
 			slide_id: comment.slide_id, slide_index: slide ? slide.index : null, slide_title: slide ? slide.title : comment.slide_title, slide_exists: Boolean(slide),
 			target: comment.element_id ? 'element' : comment.point ? 'point' : 'slide',
-			...(comment.element_id ? { element: { id: comment.element_id, layer: comment.element_layer, path: comment.element_path, type: comment.element_type, label: comment.element_label,
+			...(comment.element_id ? { element: { id: comment.element_id, layer: comment.element_layer, path: element ? elementPath(slide, element) : comment.element_path, type: comment.element_type, label: comment.element_label,
 				exists: Boolean(element), frame: element ? { x: element.x, y: element.y, width: element.width, height: element.height } : null } } : {}),
 			...(comment.point ? { point: comment.point } : {}),
 			thread: comment.thread,
@@ -332,24 +336,36 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		};
 	}
 	// take: the assistant reads the comments now (list_review_comments, wait_for_review). Open ones are then marked seen, and the comments
-	// of a sending from the page that waited for the assistant count as delivered. A read of one slide delivers only the comments it
-	// returns: the rest of the sending waits for the next read, and remaining counts them.
+	// of a sending from the page that waited for the assistant count as delivered. A read returns the comments in order while they fit in
+	// REVIEW_LIMITS.response_bytes, and at least one: a response over the budget of the tool would fail after the read had taken them.
+	// more counts those that did not fit. A read takes only the comments it returns: the rest of a sending, whether on other slides or
+	// beyond the budget, waits for the next read, and remaining counts it.
 	function listing(review, open, status, slideId, take) {
 		const summary = open.summary();
 		const snapshot = snapshotOf(review, open, summary);
 		const slides = new Map(snapshot.layout.slides.map(slide => [slide.id, slide]));
 		const selected = review.comments.filter(comment => (status === 'all' || comment.status === status) && (!slideId || comment.slide_id === slideId));
+		const comments = [];
+		let bytes = 0;
+		for (const comment of selected) {
+			const item = forAssistant(comment, slides);
+			const size = Buffer.byteLength(JSON.stringify(item));
+			if (comments.length && bytes + size > REVIEW_LIMITS.response_bytes) break;
+			comments.push(item);
+			bytes += size;
+		}
+		const returned = selected.slice(0, comments.length);
 		const now = new Date().toISOString();
 		let seen = false;
-		for (const comment of take ? selected : []) {
+		for (const comment of take ? returned : []) {
 			if (comment.status === 'open' && !comment.seen_at) { comment.seen_at = now; seen = true; }
 		}
 		let submission = null;
 		const { pending } = review;
 		if (take && (status === 'open' || status === 'all') && pending) {
-			const returned = new Set(selected.map(comment => comment.id));
+			const ids = new Set(returned.map(comment => comment.id));
 			// A comment that the user resolved or deleted after sending it is not waited for.
-			const remaining = pending.comment_ids.filter(id => !returned.has(id) && review.comments.some(comment => comment.id === id && comment.status === 'open'));
+			const remaining = pending.comment_ids.filter(id => !ids.has(id) && review.comments.some(comment => comment.id === id && comment.status === 'open'));
 			submission = { id: pending.id, at: pending.at, comment_count: pending.comment_count, remaining: remaining.length };
 			if (!remaining.length) { review.pending = null; seen = true; }
 			else if (remaining.length < pending.comment_ids.length) { pending.comment_ids = remaining; seen = true; }
@@ -358,7 +374,8 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		return {
 			deck_id: review.deck_id, revision: summary.revision, hash: summary.hash, counts: counts(review.comments),
 			...(submission ? { submission } : {}),
-			comments: selected.map(comment => forAssistant(comment, slides)),
+			...(returned.length < selected.length ? { more: selected.length - returned.length } : {}),
+			comments,
 		};
 	}
 
@@ -623,8 +640,12 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 				comment.updated_at = now;
 			}
 			changed(review);
-			const result = listing(review, open, 'all', undefined, false);
-			return { deck_id, revision, updated: targets.length, counts: result.counts, comments: result.comments.filter(comment => ids.has(comment.id)) };
+			// The answer names each comment and its state, not its thread: threads can be long, and the response must not fail once the
+			// notes are recorded, or a retry would record them twice.
+			return { deck_id, revision, updated: targets.length, counts: counts(review.comments), comments: targets.map(({ comment }) => ({
+				id: comment.id, number: comment.number, status: comment.status, version: comment.version,
+				...(comment.addressed_revision === null ? {} : { addressed_revision: comment.addressed_revision }),
+			})) };
 		},
 		wait(deck_id, { timeoutMs, signal }) {
 			const review = reviewOf(deck_id);

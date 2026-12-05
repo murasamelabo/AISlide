@@ -344,6 +344,63 @@ test('the review page frames what the master draws, and a comment there names it
   } finally { await deck.close(); }
 });
 
+test('a commented element is read where it is now: a group made since names it, and a removed one keeps the path it had', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const [slide] = (await deck.read('/layout')).slides;
+    const ids = ['section', 'headline'];
+    for (const id of ids) assert.ok(slide.elements.some(item => item.id === id && item.layer === 'slide' && item.depth === 0), id);
+    const created = await deck.comment({ slide_id: slide.id, element_id: 'headline', text: 'Synthetic request' });
+    assert.deepEqual(created.element_path, ['headline']);
+    const read = async () => (await deck.call('list_review_comments', { deck_id: deck.deck_id })).comments[0].element;
+    let state = await deck.read('');
+    await deck.call('edit_selection', { deck_id: deck.deck_id, expected_revision: state.revision, slide_id: slide.id, operation: { op: 'group', ids, group_id: 'review-group' } });
+    const grouped = await read();
+    assert.deepEqual([grouped.path, grouped.exists, grouped.label], [['review-group', 'headline'], true, created.element_label]);
+    assert.ok(grouped.frame);
+    state = await deck.read('');
+    await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: state.revision, expected_hash: state.hash, operations: [{ op: 'remove_elements', slide_id: slide.id, ids: ['review-group'] }] });
+    const removed = await read();
+    assert.deepEqual([removed.path, removed.exists, removed.frame], [['headline'], false, null]);
+  } finally { await deck.close(); }
+});
+
+test('a read returns the comments that fit in one response and takes only those; the rest of a sending waits', { timeout: 180000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const [slide] = (await deck.read('/layout')).slides;
+    // Nine comments with full threads of the longest Japanese entries, open at the end: about 120 KB each as JSON, so eight fit in
+    // REVIEW_LIMITS.response_bytes and the ninth does not.
+    const long = mark => `${mark}${'あ'.repeat(REVIEW_LIMITS.text - 1)}`;
+    const ids = [];
+    for (let index = 0; index < 9; index += 1) ids.push((await deck.comment({ slide_id: slide.id, text: long('依') })).id);
+    for (let round = 0; round < 10; round += 1) {
+      const answered = await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: ids.map(id => ({ comment_id: id, version: round + 1, status: 'needs_user', note: long('問') })) });
+      assert.deepEqual(answered.comments.map(comment => [comment.id, comment.status, comment.version, 'thread' in comment]), ids.map(id => [id, 'needs_user', round + 1, false]), 'the answer to an update leaves the threads out');
+      for (const id of ids) assert.equal((await deck.post(`/comments/${id}`, { action: 'reopen', text: long('答') })).status, 200);
+    }
+    assert.equal(JSON.parse((await deck.post('/submit', {})).body).submission.comment_count, 9);
+
+    const first = await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 5 });
+    assert.equal(first.submitted, true);
+    assert.deepEqual(first.comments.map(comment => [comment.id, comment.thread.length]), ids.slice(0, 8).map(id => [id, REVIEW_LIMITS.entries]));
+    assert.ok(Buffer.byteLength(JSON.stringify(first.comments)) <= REVIEW_LIMITS.response_bytes);
+    assert.deepEqual([first.more, first.submission.comment_count, first.submission.remaining], [1, 9, 1]);
+    assert.match(first.next_action, /1 more open comment\(s\) did not fit in this response and are not marked seen/);
+    const seen = new Map((await deck.read('/comments')).comments.map(comment => [comment.id, Boolean(comment.seen_at)]));
+    assert.deepEqual(ids.map(id => seen.get(id)), [...Array(8).fill(true), false], 'only the comments returned are marked seen');
+    assert.equal((await deck.read('')).pending, true, 'the comment that did not fit still waits');
+    const all = await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'all' });
+    assert.deepEqual([all.comments.length, all.more, all.submission.remaining], [8, 1, 1]);
+    assert.match(all.next_action, /1 more comment\(s\) did not fit in this response: read one slide \(slide_id\) or one status at a time/);
+
+    await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: first.comments.map(comment => ({ comment_id: comment.id, version: comment.version, status: 'addressed', note: 'Synthetic note' })) });
+    const rest = await deck.call('list_review_comments', { deck_id: deck.deck_id });
+    assert.deepEqual([rest.comments.map(comment => comment.id), rest.more, rest.submission.remaining], [[ids[8]], undefined, 0]);
+    assert.equal((await deck.read('')).pending, false);
+  } finally { await deck.close(); }
+});
+
 test('wait_for_review returns on Send to AI, at once for a sending nobody waited for, and submitted:false after its timeout', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck({ outputDirectory: false });
   try {
