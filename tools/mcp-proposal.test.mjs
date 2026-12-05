@@ -297,6 +297,20 @@ test('a guided input is compared with the plan, and a deck is created from the p
   } finally { await session.client.close(); }
 });
 
+test('with one place in the core and no waiting, a call that compares its input with the plan is not refused because of its own request', async () => {
+  const session = await connect(['--proposal-mode', 'on', '--core-concurrency', '1', '--busy-timeout-ms', '0'], 'proposal-one-place');
+  try {
+    const { input, brief, visuals } = plannedExample();
+    const proposal = await session.call('propose_presentation', { brief });
+    const plan = await session.call('accept_proposal', { proposal_id: proposal.proposal_id, outline_id: proposal.outlines[0].id, visuals, confirmed_by_user: true });
+    const review = await session.call('validate_guided_presentation', { input, plan_id: plan.plan_id });
+    assert.equal(review.ready, true, JSON.stringify(review.issues));
+    assert.equal(review.plan_alignment.aligned, true);
+    const created = await session.call('create_guided_presentation', { input_id: review.input_id, plan_id: plan.plan_id });
+    assert.deepEqual([created.slides, created.plan_alignment.aligned], [3, true]);
+  } finally { await session.client.close(); }
+});
+
 test('a validated guided input is stored, corrected by slide and created without being sent again', async () => {
   const session = await connect([], 'guided-input-reuse');
   try {

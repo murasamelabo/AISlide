@@ -132,7 +132,7 @@ function releaseScopeLock(key, holder) {
 	lock.used -= holder.units;
 	admitQueued(key, lock);
 }
-async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, owner, units = 1, capacity = 1 }) {
+async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, owner, units = 1, capacity = 1, onQueued }) {
 	if (signal?.aborted) throw new Error('Operation cancelled');
 	const lock = getScopeLock(key, capacity);
 	const holder = { toolName, readOnly, owner, units: Math.min(units, lock.capacity), startedAt: performance.now() };
@@ -147,6 +147,8 @@ async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, ow
 		throw new BusyTimeoutError({ scope: key, deck_id, active_tool: lock.active.toolName, active_read_only: lock.active.readOnly, queued_count: lock.queue.length, waited_ms: 0 });
 	}
 	const started = performance.now();
+	// The caller hears that it has to wait before the wait begins, so that it can let go of what it need not hold meanwhile.
+	onQueued?.();
 	await new Promise((resolve, reject) => {
 		const entry = {
 			holder,
@@ -872,12 +874,14 @@ function withRuleDiagnostics(review, input, documentRules) {
 // The core client runs a bounded number of requests per lane and rejects one beyond that. Calls for different decks hold different deck
 // locks, and one call can send independent requests together, so core requests meet here: each takes its place in the lane in arrival
 // order, waiting up to the busy timeout, instead of failing with "Core is busy". The core client says how much of the lane a request takes.
+// A request that has to wait says so (`queued`), and the core client lets go of its encoded form until its turn: up to 32 requests can
+// wait, and their payloads would otherwise stay in memory together.
 async function requestCore(request, options) {
 	const call = coreTimings.getStore();
 	let waited = 0;
-	const admit = async ({ lane, units, capacity }) => {
+	const admit = async ({ lane, units, capacity }, queued) => {
 		const asked = performance.now();
-		try { return await acquireScopeLock(`core:${lane}`, { toolName: call?.tool ?? 'resource', readOnly: call?.readOnly ?? true, signal: options?.signal, timeoutMs: busyTimeoutMs, owner: call, units, capacity }); }
+		try { return await acquireScopeLock(`core:${lane}`, { toolName: call?.tool ?? 'resource', readOnly: call?.readOnly ?? true, signal: options?.signal, timeoutMs: busyTimeoutMs, owner: call, units, capacity, onQueued: queued }); }
 		// A request that got no place did not reach the core.
 		catch (error) { if (call) call.core_calls -= 1; throw error; }
 		finally { waited = performance.now() - asked; }
@@ -888,6 +892,18 @@ async function requestCore(request, options) {
 	try { return await runCore(request, { ...options, admit }); }
 	// The round trip is the time in the core client without the wait for the lane. Requests that ran side by side each count in full.
 	finally { call.core_roundtrip_ms += performance.now() - started - waited; }
+}
+
+// One call can send two core requests that do not depend on each other: its main request and the comparison of the same input with the
+// plan. They run side by side when the core has more than one place and the server may wait for one. Otherwise the second could be
+// refused because of the first of its own call: with one place it waits for that request, longer than a short busy timeout allows,
+// and with waiting off (--busy-timeout-ms 0) it is refused as soon as no place is free. There the two run one after the other.
+const pairedRequestsOverlap = coreConcurrencyLimit > 1 && busyTimeoutMs > 0;
+async function withPlanComparison(main, comparison) {
+	if (!comparison) return [await main(), undefined];
+	if (pairedRequestsOverlap) return Promise.all([main(), comparison()]);
+	const result = await main();
+	return [result, await comparison()];
 }
 
 function withAssetReference(schema) {
@@ -1785,8 +1801,7 @@ register('validate_guided_presentation', 'Dry-run a structured outline, clause-t
 	const checked = replace_slides ? replaceGuidedSlides(base, replace_slides) : base;
 	// The rules of a stored input are read from the input as it is checked now; those of an input sent whole came with the call.
 	const rules = input === undefined ? documentRuleIssues(strictGuidedCall, { input: checked }) : documentRules;
-	// The check of the input and its comparison with the plan do not depend on each other, so the core runs them side by side.
-	const [validation, plan_alignment] = await Promise.all([client.validateGuidedPresentation(checked, { signal }), plan ? client.proposalAlignment(plan.brief, plan.selection, checked, { signal }) : undefined]);
+	const [validation, plan_alignment] = await withPlanComparison(() => client.validateGuidedPresentation(checked, { signal }), plan && (() => client.proposalAlignment(plan.brief, plan.selection, checked, { signal })));
 	const review = withRuleDiagnostics(validation, checked, rules);
 	const stored = rememberGuidedInput(checked);
 	return { ...review, ...(stored ? { input_id: stored } : {}), ...(plan_alignment ? { plan_alignment } : {}) };
@@ -1797,8 +1812,7 @@ register('create_guided_presentation', 'Create a NEW evidence-led presentation a
 	const supplied = input ?? creatableGuidedInput(input_id);
 	assertDeckCapacity();
 	const id = randomUUID();
-	// The creation and the comparison with the plan do not depend on each other, so the core runs them side by side.
-	const [result, plan_alignment] = await Promise.all([client.createGuidedPresentation(id, supplied, options), plan ? client.proposalAlignment(plan.brief, plan.selection, supplied, { signal }) : undefined]);
+	const [result, plan_alignment] = await withPlanComparison(() => client.createGuidedPresentation(id, supplied, options), plan && (() => client.proposalAlignment(plan.brief, plan.selection, supplied, { signal })));
 	if (signal.aborted) throw new Error('Operation cancelled');
 	storeHandle(decks, id, result.session);
 	return { deck_id: id, revision: result.session.revision, slides: result.session.document.deck.slides.length, profile_id: result.profile_id, validation: result.validation, model_inference: false, ...planReceipt(plan_id, plan), ...(plan_alignment ? { plan_alignment } : {}) };

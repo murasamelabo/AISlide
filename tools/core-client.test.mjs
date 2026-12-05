@@ -210,3 +210,34 @@ test('with a concurrency of two the bridge runs two core processes side by side 
   assert.equal(report.sections.length, 12);
   assert.deepEqual(order, [{ lane: 'editing', units: 1, capacity: 1 }, 'returned']);
 });
+
+test('a request that waits in the queue of its caller does not keep its encoded form and is encoded again when its turn comes', async () => {
+  // The admission rule hands the queue the means to say that the request has to wait; nothing is said for a request that does not.
+  const lanes = coreLanes();
+  let told = 0;
+  const waits = async (_place, queued) => { queued(); return () => {}; };
+  (await lanes.enter({ op: 'sample' }, 10, { admit: waits, queued: () => { told += 1; } }))();
+  (await lanes.enter({ op: 'sample' }, 10, { admit: async () => () => {}, queued: () => { told += 1; } }))();
+  (await lanes.enter({ op: 'sample' }, 10, { admit: waits }))();
+  assert.equal(told, 1);
+
+  // Only an encoding reads capacity_profile, so its reads count the encodings of this request.
+  let reads = 0;
+  const request = { op: 'sample', get capacity_profile() { reads += 1; return 'large'; } };
+  assert.equal((await requestCore(request)).sections.length, 12);
+  const once = reads;
+  assert.ok(once > 0);
+  assert.equal((await requestCore(request, { admit: async () => () => {} })).sections.length, 12);
+  assert.equal(reads, 2 * once, 'a request that found its place at once is encoded once');
+  const returned = [];
+  const queue = async (place, queued) => { queued(); await new Promise(resolve => setImmediate(resolve)); return () => returned.push(place.units); };
+  assert.equal((await requestCore(request, { admit: queue })).sections.length, 12);
+  assert.equal(reads, 4 * once, 'a request that waited is encoded again: it held no encoded form meanwhile');
+  assert.deepEqual(returned, [1]);
+
+  // The place was given for the request as it was measured. One that belongs elsewhere when its turn comes is refused and gives the place back.
+  const changed = { op: 'sample' };
+  await assert.rejects(requestCore(changed, { admit: async (place, queued) => { queued(); changed.op = 'generate'; return () => returned.push(place.units); } }), /changed while it waited/);
+  assert.deepEqual(returned, [1, 1]);
+  assert.equal((await requestCore({ op: 'sample' })).sections.length, 12, 'the lane is free again');
+});

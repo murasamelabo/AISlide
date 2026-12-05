@@ -69,7 +69,8 @@ function runsAlone(request, bytes) {
 // process runs per request, and a lane runs a bounded number of them at once: the editing lane as many as `concurrency` says (one
 // unless set), the two background lanes one each. A request beyond that is rejected. A caller that would rather wait passes `admit`,
 // its own queue: it is told the lane, the units the request takes and the capacity of the lane, and resolves, once the request may
-// start, to the function that gives the units back.
+// start, to the function that gives the units back. Its second argument is `queued`, which a queue calls when the request has to wait
+// rather than start: whoever entered the request then lets go of what the request need not hold until its turn.
 export function coreLanes() {
   const lanes = new Map(['editing', 'chart-preview', 'recovery'].map(name => [name, { capacity: 1, used: 0 }]));
   return {
@@ -81,11 +82,11 @@ export function coreLanes() {
       editing.capacity = value;
       return value;
     },
-    async enter(request, bytes, { signal, admit } = {}) {
+    async enter(request, bytes, { signal, admit, queued = () => {} } = {}) {
       const name = coreLane(request);
       const lane = lanes.get(name);
       const units = runsAlone(request, bytes) ? lane.capacity : 1;
-      const leaveQueue = admit ? await admit({ lane: name, units, capacity: lane.capacity }) : undefined;
+      const leaveQueue = admit ? await admit({ lane: name, units, capacity: lane.capacity }, queued) : undefined;
       if (signal?.aborted || lane.used + units > lane.capacity) {
         leaveQueue?.();
         throw new Error(signal?.aborted ? 'Operation cancelled' : 'Core is busy; wait for the current operation to finish and submit requests sequentially. Inspect the current revision/hash before retrying a planned edit.');
@@ -107,13 +108,23 @@ export function coreConcurrency(value) { return lanes.concurrency(value); }
 
 export async function requestCore(request, { signal, admit } = {}) {
   if (signal?.aborted) throw new Error('Operation cancelled');
-  const payload = encodeCoreRequest(request);
-  const bytes = Buffer.byteLength(payload);
-  const timeout = coreTimeout(request, bytes);
-  const leave = await lanes.enter(request, bytes, { signal, admit });
-  // The time limit, and the elapsed time a timeout reports, count from here: waiting for a place is the caller's wait, not core work.
-  const started = performance.now();
+  let payload = encodeCoreRequest(request);
+  let bytes = Buffer.byteLength(payload);
+  const lane = coreLane(request);
+  const alone = runsAlone(request, bytes);
+  // A request that waits in the queue of its caller keeps its size, which decided how much of the lane it takes, and not its encoded
+  // form: dozens of waiting requests of tens of megabytes each would otherwise hold gigabytes of text that nothing reads yet.
+  const leave = await lanes.enter(request, bytes, { signal, admit, queued: () => { payload = undefined; } });
   try {
+    if (payload === undefined) {
+      // Its turn has come, and it is encoded again. The place was given for the request as it was measured on arrival.
+      payload = encodeCoreRequest(request);
+      bytes = Buffer.byteLength(payload);
+      if (coreLane(request) !== lane || runsAlone(request, bytes) !== alone) throw new Error('The request changed while it waited for the core and was not sent; submit it again.');
+    }
+    const timeout = coreTimeout(request, bytes);
+    // The time limit, and the elapsed time a timeout reports, count from here: waiting for a place is the caller's wait, not core work.
+    const started = performance.now();
     return await new Promise((resolveResponse, reject) => {
       const child = execFile(binary, ['request'], {
         cwd: root,
