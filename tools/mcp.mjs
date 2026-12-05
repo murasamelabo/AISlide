@@ -9,7 +9,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, readFile, realpath, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { requestCore as runCore, MAX_REQUEST_BYTES } from './core-client.mjs';
+import { requestCore as runCore, coreLane, MAX_REQUEST_BYTES } from './core-client.mjs';
 import { CAPACITY_PROFILES, FONT_LIMITS } from '../packages/client/index.mjs';
 import { publishNewFile, publishNewBundle, BundlePublicationError, validatePlainFilename, validatePlainStem, normalizePlainFilename } from './atomic-output.mjs';
 import { publishProject } from './atomic-project.mjs';
@@ -75,8 +75,10 @@ const ASSET_LOCK_TOOLS = new Set(['register_asset', 'register_assets', 'prepare_
 
 class BusyTimeoutError extends Error {
 	constructor({ scope, deck_id, active_tool, active_read_only, queued_count, waited_ms }) {
-		super('Document is busy');
+		const subject = scope === 'assets' ? 'Asset registry' : scope.startsWith('core:') ? 'Core' : 'Document';
+		super(`${subject} is busy`);
 		this.name = 'BusyTimeoutError';
+		this.subject = subject;
 		this.scope = scope;
 		this.deck_id = deck_id;
 		this.active_tool = active_tool;
@@ -96,7 +98,7 @@ function hasActiveMutation() {
 	for (const lock of scopeLocks.values()) {
 		if (lock.active && !lock.active.readOnly) return true;
 	}
-	return false;
+	return [...reservedSlots.values()].some(count => count > 0);
 }
 function releaseScopeLock(key) {
 	const lock = scopeLocks.get(key);
@@ -110,10 +112,10 @@ function releaseScopeLock(key) {
 		scopeLocks.delete(key);
 	}
 }
-async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs }) {
+async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, owner }) {
 	if (signal?.aborted) throw new Error('Operation cancelled');
 	const lock = getScopeLock(key);
-	const holder = { toolName, readOnly, startedAt: performance.now() };
+	const holder = { toolName, readOnly, owner, startedAt: performance.now() };
 	if (!lock.active) {
 		lock.active = holder;
 		return () => releaseScopeLock(key);
@@ -171,12 +173,12 @@ function lockKeysForTool(name, input) {
 	if (name === 'import_slides' && typeof input?.source_deck_id === 'string' && input.source_deck_id) keys.push(`deck:${input.source_deck_id}`);
 	return [...new Set(keys)].sort();
 }
-async function acquireToolLocks(name, input, { readOnly, signal, timeoutMs }) {
+async function acquireToolLocks(name, input, { readOnly, signal, timeoutMs, owner }) {
 	const keys = lockKeysForTool(name, input);
 	const releases = [];
 	try {
 		for (const key of keys) {
-			releases.push(await acquireScopeLock(key, { toolName: name, readOnly, signal, timeoutMs }));
+			releases.push(await acquireScopeLock(key, { toolName: name, readOnly, signal, timeoutMs, owner }));
 		}
 	} catch (error) {
 		for (const release of releases.reverse()) release();
@@ -735,13 +737,18 @@ function withRuleDiagnostics(review, input, documentRules) {
 	return { ...review, ready: false, issues, diagnostics: listed };
 }
 
+// The core client runs one request per lane and rejects a second one. Calls for different decks hold different deck locks, so their core
+// requests can meet here: each takes the lane in arrival order, waiting up to the busy timeout, instead of failing with "Core is busy".
 async function requestCore(request, options) {
-	const timing = coreTimings.getStore();
-	if (!timing) return runCore(request, options);
-	const started = performance.now();
-	timing.core_calls += 1;
-	try { return await runCore(request, options); }
-	finally { timing.core_roundtrip_ms += performance.now() - started; }
+	const call = coreTimings.getStore();
+	const releaseLane = await acquireScopeLock(`core:${coreLane(request)}`, { toolName: call?.tool ?? 'resource', readOnly: call?.readOnly ?? true, signal: options?.signal, timeoutMs: busyTimeoutMs, owner: call });
+	try {
+		if (!call) return await runCore(request, options);
+		const started = performance.now();
+		call.core_calls += 1;
+		try { return await runCore(request, options); }
+		finally { call.core_roundtrip_ms += performance.now() - started; }
+	} finally { releaseLane(); }
 }
 
 function withAssetReference(schema) {
@@ -802,8 +809,31 @@ function getDeck(id) {
 	return state;
 }
 
+// Tools that add a deck or a source hold no deck lock, so their calls can overlap. Each call takes its slot at the limit check and keeps it
+// until it stores the handle or ends; otherwise overlapping calls would all pass the check before any of them stores a handle.
+const reservedSlots = new Map([[decks, 0], [sources, 0]]);
+function reserveSlot(handles) {
+	const call = coreTimings.getStore();
+	if (!call) return;
+	call.slots.push(handles);
+	reservedSlots.set(handles, reservedSlots.get(handles) + 1);
+}
+function releaseSlots(call) {
+	for (const handles of call.slots.splice(0)) reservedSlots.set(handles, reservedSlots.get(handles) - 1);
+}
+function storeHandle(handles, id, value) {
+	handles.set(id, value);
+	const slots = coreTimings.getStore()?.slots;
+	const index = slots ? slots.indexOf(handles) : -1;
+	if (index < 0) return;
+	slots.splice(index, 1);
+	reservedSlots.set(handles, reservedSlots.get(handles) - 1);
+}
+
 function assertDeckCapacity() {
-	if (decks.size >= MAX_OPEN_DECKS) throw new Error(`At most ${MAX_OPEN_DECKS} open decks per session (${decks.size} open). Use list_decks to find handles you no longer need and close_deck to release one; export unsaved work first.`);
+	const opening = reservedSlots.get(decks);
+	if (decks.size + opening >= MAX_OPEN_DECKS) throw new Error(`At most ${MAX_OPEN_DECKS} open decks per session (${decks.size} open${opening ? `, ${opening} opening` : ''}). Use list_decks to find handles you no longer need and close_deck to release one; export unsaved work first.`);
+	reserveSlot(decks);
 }
 
 function releaseDeck(deck_id) {
@@ -814,9 +844,11 @@ function releaseDeck(deck_id) {
 
 function deckSummary(deck_id, options = { limit: 0 }) {
 	const lock = scopeLocks.get(`deck:${deck_id}`);
+	// The call that holds the lock (set_references returns this summary) is not itself a reason the deck is busy.
+	const busy = lock?.active && lock.active.owner !== coreTimings.getStore();
 	return {
 		deck_id, ...getDeck(deck_id).getSummary(options), ...deckActivity.get(deck_id),
-		...(lock?.active ? { busy: true, active_tool: lock.active.toolName, queued_calls: lock.queue.length } : {}),
+		...(busy ? { busy: true, active_tool: lock.active.toolName, queued_calls: lock.queue.length } : {}),
 	};
 }
 
@@ -962,11 +994,11 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 		inputSchema: lenientSchema ?? schema,
 		annotations,
 	}, async (input, extra) => {
-		const timing = { started: performance.now(), core_calls: 0, core_roundtrip_ms: 0 };
+		const timing = { tool: name, readOnly, started: performance.now(), core_calls: 0, core_roundtrip_ms: 0, slots: [] };
 		let releaseLocks;
 		let stopProgress;
 		try {
-			releaseLocks = await acquireToolLocks(name, input, { readOnly, signal: extra.signal, timeoutMs: busyTimeoutMs });
+			releaseLocks = await acquireToolLocks(name, input, { readOnly, signal: extra.signal, timeoutMs: busyTimeoutMs, owner: timing });
 			const { capacity_profile } = input;
 			const profile = capacity_profile ?? (input.deck_id ? getDeck(input.deck_id).capacityProfile : 'large');
 			const budget = CAPACITY_PROFILES[profile].request_bytes;
@@ -996,9 +1028,9 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 			return timedResponse(response, timing, limit, size);
 		} catch (error) {
 			if (error instanceof BusyTimeoutError) {
-				const deck_id = error.deck_id;
+				// A wait for the core has no deck of its own, so the reply reports the deck this call addressed.
+				const deck_id = error.deck_id ?? (error.scope.startsWith('core:') && typeof input?.deck_id === 'string' ? input.deck_id : undefined);
 				const state = deck_id ? decks.get(deck_id) : undefined;
-				const subject = error.scope === 'assets' ? 'Asset registry' : 'Document';
 				const waited = error.waited_ms > 0 ? ` after waiting ${error.waited_ms}ms` : '';
 				const advice = readOnly
 					? 'Wait for the active call to finish and retry this read-only request.'
@@ -1011,7 +1043,7 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 					...(state ? { revision: state.revision, hash: state.document.hash } : {}),
 					active_tool: error.active_tool,
 					queued_count: error.queued_count,
-					message: `${subject} is busy${waited} while '${error.active_tool}' is in progress. ${advice}`,
+					message: `${error.subject} is busy${waited} while '${error.active_tool}' is in progress. ${advice}`,
 				};
 				return timedResponse({ ...toolResponse(payload), isError: true }, timing);
 			}
@@ -1036,7 +1068,7 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 				}), isError: true }, timing);
 			}
 			return timedResponse({ isError: true, content: [{ type: 'text', text: message }] }, timing);
-		} finally { stopProgress?.(); releaseLocks?.(); }
+		} finally { stopProgress?.(); releaseSlots(timing); releaseLocks?.(); }
 	});
 }
 
@@ -1107,7 +1139,7 @@ register('get_session_recovery', 'Read a typed session recovery envelope includi
 register('recover_session', 'Core-verify a versioned session envelope and both receipt chains, then create a new handle. No arbitrary filesystem access, original mutation or storage consent changes.', { recovery_json: recoveryJson }, false, async ({ recovery_json }, signal) => {
 	assertDeckCapacity();
 	const state = await client.recoverSession(JSON.parse(recovery_json), { signal });
-	const deck_id = randomUUID(); decks.set(deck_id, state);
+	const deck_id = randomUUID(); storeHandle(decks, deck_id, state);
 	return { deck_id, revision: state.revision, capacity_profile: state.capacityProfile, can_undo: state.canUndo, can_redo: state.canRedo, history_boundary: state.historyBoundary };
 });
 register('authoring_capabilities', 'Read current supported authoring operations, schemas and limits. limits.open_decks is the number of decks that can stay open per session. Native preservation may reject edits; no Office parity or future implementation claims.', {}, true, async (_input, signal) => {
@@ -1233,7 +1265,7 @@ register('import_template', 'Create a NEW document from explicit POTX or THMX by
 		catch (reason) { if (signal.aborted) throw reason; template_effects = { unavailable: reason instanceof Error ? reason.message : String(reason) }; }
 	}
 	if (signal.aborted) throw new Error('Operation cancelled');
-	decks.set(id, state);
+	storeHandle(decks, id, state);
 	const summary = state.getSummary({ limit: 0 });
 	return { deck_id: id, revision: state.revision, slides: summary.slide_count, kind: input.kind, masters: summary.masters, layouts: summary.layouts, theme_fonts, ...(template_effects ? { template_effects } : {}) };
 });
@@ -1259,7 +1291,7 @@ register('export_template', 'Save a new POTX or THMX only inside the operator-ap
 });
 register('create_presentation', 'Create a blank one-slide presentation. Optional setup applies a design preset, then explicit theme and font family before revision zero. Set fonts before inserting parts or graphs. Font names do not install fonts. No synthetic report, file writes or network access.', { title: z.string().min(1).max(120), setup: z.object({ design_preset: z.enum(['public', 'minimal', 'stylish', 'pop', 'dynamic', 'trust', 'luxury']).optional(), theme: themeSchema.optional(), font_family: z.string().min(1).max(100).refine(value => value.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value), 'Use a nonempty font name without control characters').optional() }).strict().optional() }, false, async ({ title, setup }, signal, options) => {
 	assertDeckCapacity();
-	const id = randomUUID(); const state = await client.createPresentation(id, title, { ...options, setup }); decks.set(id, state);
+	const id = randomUUID(); const state = await client.createPresentation(id, title, { ...options, setup }); storeHandle(decks, id, state);
 	return { deck_id: id, revision: state.revision, slides: 1 };
 });
 register('verify_recovery', 'Verify caller-supplied recovery JSON with document::verify. Checks shape, content hash, source bindings and native origin; never trusts database hashes, accesses storage or removes protection. Returns the verified document without mutation.', { document_json: recoveryJson }, true, async ({ document_json }, signal, options) => client.verifyRecovery(JSON.parse(document_json), options));
@@ -1267,7 +1299,7 @@ register('recover_presentation', 'Verify supplied recovery JSON and create a NEW
 	assertDeckCapacity();
 	const state = await client.recoverPresentation(JSON.parse(document_json), options);
 	if (signal.aborted) throw new Error('Operation cancelled');
-	const id = randomUUID(); decks.set(id, state);
+	const id = randomUUID(); storeHandle(decks, id, state);
 	return { deck_id: id, revision: state.revision, hash: state.document.hash, slides: state.document.deck.slides.length };
 });
 register('preview_presentation', 'Read selected pages as actual MCP PNG/JPEG images with slide IDs, coordinates, revision/hash and warnings. Compact default (detail="summary" in all profiles): 640px JPEG contact sheet, 384KiB images, first 1-8 pages with page_scope showing unselected pages. detail=full restores core defaults (PNG, explicit selection for decks over eight pages). Explicit options override defaults; maximum 1600px, 2MiB encoded, 4MiB response. Only encoded-byte overflow shrinks at 75% then 56.25%, minimum 160px; selected pages are retained. quality_reduced and actual_max_dimension disclose reduction; overflow=error forbids shrink. include_images=false still renders; use get_deck_summary for metadata without rendering. No files, network or Undo changes; not Office parity.', { deck_id: handle, options: previewOptions.optional(), include_images: z.boolean().optional(), detail: detailSchema }, true, async ({ deck_id, options, include_images, detail }, signal) => {
@@ -1570,7 +1602,7 @@ register('create_guided_presentation', 'Create a NEW evidence-led presentation a
 	assertDeckCapacity();
 	const id = randomUUID(); const result = await client.createGuidedPresentation(id, input, options);
 	if (signal.aborted) throw new Error('Operation cancelled');
-	decks.set(id, result.session);
+	storeHandle(decks, id, result.session);
 	return { deck_id: id, revision: result.session.revision, slides: result.session.document.deck.slides.length, profile_id: result.profile_id, validation: result.validation, model_inference: false };
 });
 register('create_part', 'Preview a part without inserting it. Choose a preset from part_catalog by information relationship and use_when/avoid_when, not item count alone; relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container, not a list. Prefer apply_operations with add_part and PartSpec.layout for regenerable metadata. create_part plus add_elements is an explicit unmanaged choice, never a timeout fallback. Core validates bounds, numeric meaning and references. Deterministic design, not AI generation.', { id: z.string().min(1).max(40), spec: partSpec, theme: themeSchema.optional() }, true, async (input, signal) => client.createPart(input, { signal }));
@@ -1675,26 +1707,26 @@ register('generate_report', 'Ask the operator-configured OpenAI-compatible model
 	const result = await requestCore({ op: 'generate', input }, { signal });
 	if (signal.aborted) throw new Error('Operation cancelled');
 	const id = randomUUID();
-	decks.set(id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report }, { signal }));
+	storeHandle(decks, id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report }, { signal }));
 	return { deck_id: id, slides: result.compiled.deck.slides.length, revision: 0, issues: result.compiled.issues, provenance: result.provenance };
 });
 register('compile_report', 'Compile structured content into native text, rectangles, tables, charts and process groups. Without design_preset the fixed structured layouts are used; with design_preset each section becomes a layout-pattern slide in that preset (master decorations, spacing, type scale, theme accents), trying deterministic fallbacks and rejecting text that would need shrinking. A shortcut, not the best path for exact recreation: use complete add_elements/apply_operations for freeform final geometry. Returns a session document handle. Deterministic layout, not a model call.', { report: reportSchema, design_preset: designPresetId.optional() }, false, async ({ report, design_preset }, signal, options) => {
 	assertDeckCapacity();
 	const result = await client.request({ op: 'compile', report, ...(design_preset ? { options: { design_preset } } : {}) }, options);
 	const id = randomUUID();
-	decks.set(id, await client.createDocument({ id, deck: result.deck, report }, options));
+	storeHandle(decks, id, await client.createDocument({ id, deck: result.deck, report }, options));
 	return { deck_id: id, slides: result.deck.slides.length, revision: 0, issues: result.issues };
 });
 register('get_deck', 'Read the scene with stable slide and element IDs. Coordinates are pixels within deck.width and deck.height, each 320..4096.', { deck_id: handle }, true, async ({ deck_id }) => getDeck(deck_id).document.deck);
 register('get_document', 'Read the revisioned document, source hashes and field bindings. Hashes detect accidental changes, not source authenticity.', { deck_id: handle }, true, async ({ deck_id }) => getDeck(deck_id).document);
 register('open_pptx', 'Open one standard unencrypted Open XML PPTX without a checkpoint. Current native XML is authoritative; embedded provenance is optional. Unknown parts are preserved and unsupported edits fail. Encrypted/protected OLE containers and legacy .ppt are rejected without removing protection.', { base64: archiveBase64 }, false, async ({ base64 }, signal, options) => {
 	assertDeckCapacity();
-	const id = randomUUID(); const opened = await client.openPresentation(id, base64, options); decks.set(id, opened.session);
+	const id = randomUUID(); const opened = await client.openPresentation(id, base64, options); storeHandle(decks, id, opened.session);
 	return { deck_id: id, revision: 0, slides: opened.session.document.deck.slides.length, format: opened.format, warnings: opened.warnings, objects: opened.objects };
 });
 register('import_pptx', 'Open a caller-provided PPTX for approximate native preview and strictly limited non-destructive edits. Preserves original package bytes, including opaque parts. Unsupported content is not executed or fetched. Original byte identity is preserved on no-op export.', { base64: archiveBase64 }, false, async ({ base64 }, signal, options) => {
 	assertDeckCapacity();
-	const id = randomUUID(); const imported = await client.importPresentation(id, base64, options); decks.set(id, imported.session);
+	const id = randomUUID(); const imported = await client.importPresentation(id, base64, options); storeHandle(decks, id, imported.session);
 	return { deck_id: id, revision: 0, slides: imported.session.document.deck.slides.length, warnings: imported.warnings, objects: imported.objects };
 });
 register('measure_layout', 'Measure text and table cells with installed fonts and cosmic-text. Reports overflow, missing glyphs and fallback fonts. This is not Office parity and does not measure charts or images.', { deck_id: handle }, true, async ({ deck_id }, signal) => requestCore({ op: 'measure_layout', capacity_profile: getDeck(deck_id).capacityProfile, deck: getDeck(deck_id).document.deck }, { signal }));
@@ -1783,9 +1815,10 @@ register('ingest_source', 'Read a caller-provided CSV, JSON, XLSX, UTF-8 text/Ma
 	name: z.string().min(1).max(200), format: z.enum(['csv', 'json', 'xlsx', 'markdown', 'text', 'pdf', 'png', 'jpeg']), base64: z.string().max(2_796_204), ocr: z.boolean().default(false), ocr_language: z.string().max(35).optional(),
 	attribution: z.object({ citation: z.string().max(1000), url: z.string().max(2048), license: z.string().max(500), derived_from_sha256: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(), transformation: z.string().max(2000).default('') }).strict().optional(),
 }, false, async (input, signal) => {
-	if (sources.size >= 8) throw new Error('At most eight sources per session');
+	if (sources.size + reservedSlots.get(sources) >= 8) throw new Error('At most eight sources per session');
+	reserveSlot(sources);
 	const source = await client.ingest(input, { signal });
-	const source_id = randomUUID(); sources.set(source_id, source);
+	const source_id = randomUUID(); storeHandle(sources, source_id, source);
 	return { source_id, source };
 });
 register('close_source', 'Release an ingested source handle. Sources already attached to documents remain available in those documents.', { source_id: handle }, false, async ({ source_id }) => {
@@ -1798,7 +1831,7 @@ register('compile_data_report', 'Create a twelve-slide report from explicitly se
 	const source = sources.get(source_id); if (!source) throw new Error('Unknown source handle');
 	const result = await client.dataReport(source, mapping, { signal });
 	const id = randomUUID();
-	decks.set(id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings }, { signal }));
+	storeHandle(decks, id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings }, { signal }));
 	return { deck_id: id, revision: 0, slides: result.compiled.deck.slides.length, source_sha256: source.sha256, bindings: result.bindings.length, issues: result.compiled.issues };
 });
 const patchSchema = z.array(z.object({ op: z.enum(['add', 'remove', 'replace', 'move', 'copy', 'test']), path: z.string().max(2048), from: z.string().max(2048).optional(), value: z.unknown().optional() }).strict()).min(1).max(128);
@@ -1822,7 +1855,7 @@ register('export_project', 'Legacy compatibility only: save a new PPTX and hash-
 });
 register('open_project', 'Legacy compatibility only: open an exact PPTX/checkpoint pair. Prefer open_pptx for a standalone presentation. Does not read paths, fetch content or ignore integrity failures.', { base64: archiveBase64, checkpoint: z.object({ format: z.literal('aislide.project'), version: z.literal(1), pptx_sha256: z.string().length(64), document: z.record(z.string(), z.unknown()) }).strict() }, false, async (input, signal, options) => {
 	assertDeckCapacity();
-	const state = await client.openProject(input, options); const id = randomUUID(); decks.set(id, state);
+	const state = await client.openProject(input, options); const id = randomUUID(); storeHandle(decks, id, state);
 	return { deck_id: id, revision: state.revision, slides: state.document.deck.slides.length };
 });
 
@@ -1836,7 +1869,7 @@ const authoringWorkflow = [
 	visualSelectionInstruction,
 	'For new content, consider one primary visual before a bullet-only layout: architecture graphs with boundaries and labeled edges for system connections; concept maps for supported relations; flows/swimlanes for handoffs; timelines for real time/phase information; native charts for verified values with units, periods and denominators; comparisons/tables for shared criteria; approved source figures with callouts for evidence. Meaningful icons support recognition without requiring an icon-led style. Discover part_catalog, supported recipes and graph tools for that relation; use lucide_icons and lucide_icon_assets only for suitable icons. Prefer editable native objects for original diagrams and charts, retaining required source images. A request for more icons or a visual style does not replace a relationship diagram: when content relates, bounds or hands off named things, use diagram/custom (search part_catalog; add_part with data.kind "diagram", or add_graph), flow/swimlane or correlation/c4-container instead of a list; an explicit no-diagram request still wins.',
 	'Apply visual preferences only within the authorized scope and approved ledger. text-only or no visuals requests suppress the visual-first preference. No diagrams excludes diagrams, not an otherwise permitted chart; No icons excludes only icons. Honor page-specific exclusions without a new tool toggle. A cover, quotation, short decision or no suitable visual can remain text-led. Preserve original facts and templates; do not invent values, links or assets, redesign untouched slides or rasterize native charts merely for polish. Review deck-wide repetition when relationships differ, while retaining consistent roles and intentional repeated comparisons. There is no fixed quota for figures or variety; record a concise visual choice or text-only reason in the same ledger. These notes are not new API fields.',
-	'Serialize core-backed AISlide calls per deck, including previews and read-only inspections; calls targeting the same deck wait in FIFO order up to the server busy timeout (default 30s), while calls targeting different decks run independently. There is no automatic retry or revision rebase: concurrent mutations with the same expected_revision reject with Revision conflict once queued work finishes. Plan final content, notes and metadata together, then execute bounded typed batches without returning to the model for each target. Stop on a conflict or unexpected failure; inspect current state before replanning.',
+	'Serialize core-backed AISlide calls per deck, including previews and read-only inspections; calls targeting the same deck wait in FIFO order up to the server busy timeout (default 30s). A call does not wait for work on another deck, but the core runs one request at a time, so core requests from different decks take turns in arrival order under the same timeout. There is no automatic retry or revision rebase: concurrent mutations with the same expected_revision reject with Revision conflict once queued work finishes. Plan final content, notes and metadata together, then execute bounded typed batches without returning to the model for each target. Stop on a conflict or unexpected failure; inspect current state before replanning.',
 	'compile_report process sections require 2-4 body entries of at most 80 Unicode scalars; other body entries allow 240. Constraint errors name the input path and actual count. Correct only that field, retaining the intended slide count and facts. Do not respond to a repeated validation failure by shortening and resending the entire deck.',
 	'For freeform, exact recreation or high-volume authoring, use create_presentation and apply_operations with complete add_elements at their final frames. Each atomic batch accepts 1..128 typed operations; successful changed batches create one Undo entry, while no-ops create none. Supply expected_revision and expected_hash from the last successful compact mutation response or get_deck_summary. set_frame/set_frames change geometry only. set_text_style, set_surface and set_effects are partial updates that retain unspecified properties. apply_format copies a complete compatible style and can unify mixed run formatting; kind:"filled" changes only surface/effects and preserves rich text. Do not delete/re-add a shape to change its appearance. Do not force a preview_slide_revision candidate for every frame change. Finish with preview_presentation and preflight_presentation.',
 	'Register local files once with register_asset using an operator-approved asset root. Pass asset_id instead of base64 to image/archive/source/font tools, batch add_picture, and GraphNode.icon or GraphGroup.icon. PNG/JPEG registration returns validated pixel width/height. Set add_picture fit="contain" to keep the whole cropped image inside a frame, or fit="cover" for centered additional cropping; omitted fit keeps legacy stretch. Prepared graph icons and catalog icon assets return reusable IDs. list_assets recovers IDs; close_asset releases unused bytes. Original files are never overwritten and imported content is never executed or fetched.',

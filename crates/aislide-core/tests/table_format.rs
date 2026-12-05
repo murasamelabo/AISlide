@@ -506,3 +506,142 @@ fn pr121_combined_axis_and_format_edit_in_one_edit_table_survives_export_and_reo
     let heights = reopened_col["format"]["row_heights"]["values"].as_array().unwrap();
     assert!((heights[0].as_f64().unwrap() / heights[1].as_f64().unwrap() - 2.0).abs() < 0.01, "{heights:?}");
 }
+
+/// Rewrites an exported table the way PowerPoint does when it saves the file: every `a:gridCol` gets an
+/// `a16:colId` (`col_base + 1`, ...), every `a:tr` an `a16:rowId` (`row_base + 1`, ...), and each default
+/// cell `a:bodyPr` becomes empty.
+fn resaved_by_powerpoint(element: Value, row_base: u32, col_base: u32) -> Vec<u8> {
+    const A16: &str = "http://schemas.microsoft.com/office/drawing/2014/main";
+    let mut package = Package::open(export_table(element)).unwrap();
+    let source = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let mut xml = String::new();
+    let mut columns = 0;
+    for (index, piece) in source.split("<a:gridCol ").enumerate() {
+        if index == 0 { xml.push_str(piece); continue; }
+        let (attributes, rest) = piece.split_once("/>").unwrap();
+        columns += 1;
+        xml.push_str(&format!("<a:gridCol {attributes}><a:extLst><a:ext uri=\"{{9D8B030D-6E8A-4147-A177-3AD203B41FA5}}\"><a16:colId xmlns:a16=\"{A16}\" val=\"{}\"/></a:ext></a:extLst></a:gridCol>{rest}", col_base + columns));
+    }
+    let source = xml;
+    let mut xml = String::new();
+    let mut rows = 0;
+    let mut pieces = source.split("</a:tr>").peekable();
+    while let Some(piece) = pieces.next() {
+        xml.push_str(piece);
+        if pieces.peek().is_none() { break; }
+        rows += 1;
+        xml.push_str(&format!("<a:extLst><a:ext uri=\"{{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}}\"><a16:rowId xmlns:a16=\"{A16}\" val=\"{}\"/></a:ext></a:extLst></a:tr>", row_base + rows));
+    }
+    let default_body = "<a:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" wrap=\"square\" anchor=\"t\"><a:noAutofit/></a:bodyPr>";
+    assert!(columns > 0 && rows > 0 && xml.contains(default_body), "the fixture needs a generated grid, rows and default cell bodies");
+    package.replace_part("ppt/slides/slide1.xml", xml.replace(default_body, "<a:bodyPr/>").into_bytes()).unwrap();
+    package.save().unwrap()
+}
+
+/// The `a16:rowId` of every `a:tr` and the `a16:colId` of every `a:gridCol`, in document order (`None` where absent).
+fn axis_ids(bytes: &[u8]) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
+    let package = Package::open(bytes.to_vec()).unwrap();
+    let parsed = roxmltree::Document::parse(package.text("ppt/slides/slide1.xml").unwrap()).unwrap();
+    let ids = |track: &str, id: &str| parsed.descendants().filter(|node| node.tag_name().name() == track)
+        .map(|node| node.descendants().find(|child| child.tag_name().name() == id).map(|child| child.attribute("val").unwrap().parse().unwrap()))
+        .collect::<Vec<Option<u32>>>();
+    (ids("tr", "rowId"), ids("gridCol", "colId"))
+}
+
+/// Replaces the opened table with `next`, exports the document and returns the row and column IDs of the saved table.
+/// The saved table must read back exactly as a fresh export of the edited table does.
+fn saved_axis_ids(document: &Value, next: Element) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
+    let changed = transact(document, serde_json::to_value(&next).unwrap()).unwrap();
+    let saved = export_document(&changed["document"]);
+    assert_eq!(current(&open(&saved)), current(&open(&export_table(current(&changed["document"])))));
+    axis_ids(&saved)
+}
+
+#[test]
+fn pr121_local_axis_edits_keep_the_ids_of_remaining_tracks_at_every_index() {
+    // The formatted table covers a row that becomes or stops being the header, banded default fills that shift
+    // with the row index, and a rich cell.
+    let mut formatted = table();
+    formatted["rows"] = json!([["区分","内容"],["検証","合成の行1"],["訂正","合成の行2"],["検証","合成の行3"]]);
+    formatted["format"] = json!({"cells":[
+        {"row":0,"column":0,"style":{"fill":"1F3A5F","text_style":{"bold":true,"color":"FFFFFF"}}},
+        {"row":1,"column":0,"style":{"fill":"E2F0D9","text_style":{"bold":true,"color":"1E5E20"}}},
+        {"row":2,"column":1,"style":{"text_format":{"paragraphs":[{"alignment":"center","runs":[{"text":"合成の","style":{"italic":true}},{"text":"行2","style":{"color":"FF0000"}}]}]}}}
+    ]});
+    let mut plain = table();
+    plain["rows"] = json!([["A","B"],["C","D"],["E","F"],["G","H"]]);
+    for element in [formatted, plain] {
+        let document = open(&resaved_by_powerpoint(element, 2000, 1000));
+        let opened = || -> Element { serde_json::from_value(current(&document)).unwrap() };
+        let rows: Vec<_> = (2001..=2004).map(Some).collect();
+        let columns: Vec<_> = (1001..=1002).map(Some).collect();
+        for index in 0..4 {
+            let mut remaining = rows.clone(); remaining.remove(index);
+            assert_eq!(saved_axis_ids(&document, table_format::remove_row(opened(), index).unwrap()), (remaining, columns.clone()), "remove_row {index}");
+        }
+        for index in 0..=4 {
+            let mut widened = rows.clone(); widened.insert(index, None);
+            assert_eq!(saved_axis_ids(&document, table_format::insert_row(opened(), index, vec!["新".into(), "行".into()]).unwrap()), (widened, columns.clone()), "insert_row {index}");
+        }
+        for index in 0..2 {
+            let mut remaining = columns.clone(); remaining.remove(index);
+            assert_eq!(saved_axis_ids(&document, table_format::remove_column(opened(), index).unwrap()), (rows.clone(), remaining), "remove_column {index}");
+        }
+        for index in 0..=2 {
+            let mut widened = columns.clone(); widened.insert(index, None);
+            assert_eq!(saved_axis_ids(&document, table_format::insert_column(opened(), index, vec!["新".into(), "列1".into(), "列2".into(), "列3".into()]).unwrap()), (rows.clone(), widened), "insert_column {index}");
+        }
+    }
+}
+
+#[test]
+fn pr121_axis_edits_among_identical_rows_or_columns_keep_the_leading_ids() {
+    // Rows 1-2 and columns 1-2 have the same text and formatting. The document does not record which of two
+    // identical tracks an edit named, so the leading tracks of the run keep their IDs whichever index was edited:
+    // no ID moves to a track with other content or repeats, and the added track has none.
+    let twin_style = || -> table_format::CellStyle { serde_json::from_value(json!({"fill":"E2F0D9","text_style":{"bold":true}})).unwrap() };
+    let mut element = table();
+    element["rows"] = json!([["区分","同じ列","同じ列","備考"],["検証","同じ","同じ","A"],["検証","同じ","同じ","A"],["訂正","別","別","B"]]);
+    element["format"] = json!({"cells":[{"row":1,"column":0,"style":twin_style()},{"row":2,"column":0,"style":twin_style()}]});
+    let document = open(&resaved_by_powerpoint(element, 2000, 1000));
+    let opened = || -> Element { serde_json::from_value(current(&document)).unwrap() };
+    let rows: Vec<_> = (2001..=2004).map(Some).collect();
+    let columns: Vec<_> = (1001..=1004).map(Some).collect();
+    for index in [1, 2] {
+        assert_eq!(saved_axis_ids(&document, table_format::remove_row(opened(), index).unwrap()), (vec![Some(2001), Some(2002), Some(2004)], columns.clone()), "remove_row {index}");
+        assert_eq!(saved_axis_ids(&document, table_format::remove_column(opened(), index).unwrap()), (rows.clone(), vec![Some(1001), Some(1002), Some(1004)]), "remove_column {index}");
+    }
+    for index in [1, 2, 3] {
+        let twin_row = table_format::insert_row(opened(), index, vec!["検証".into(), "同じ".into(), "同じ".into(), "A".into()]).unwrap();
+        let twin_row = table_format::set_cell_style(twin_row, index, 0, twin_style()).unwrap();
+        assert_eq!(saved_axis_ids(&document, twin_row), (vec![Some(2001), Some(2002), Some(2003), None, Some(2004)], columns.clone()), "insert_row {index}");
+        let twin_column = table_format::insert_column(opened(), index, vec!["同じ列".into(), "同じ".into(), "同じ".into(), "別".into()]).unwrap();
+        assert_eq!(saved_axis_ids(&document, twin_column), (rows.clone(), vec![Some(1001), Some(1002), Some(1003), None, Some(1004)]), "insert_column {index}");
+    }
+}
+
+#[test]
+fn pr121_axis_edit_together_with_a_cell_change_rewrites_the_table_without_ids() {
+    // A grid change that comes with another change to the remaining cells is written from the document as a whole
+    // table. No ID is kept then, rather than some staying on tracks they may not belong to.
+    let mut element = table();
+    element["rows"] = json!([["A","B"],["C","D"],["E","F"],["G","H"]]);
+    let document = open(&resaved_by_powerpoint(element, 2000, 1000));
+    let removed = table_format::remove_row(serde_json::from_value(current(&document)).unwrap(), 1).unwrap();
+    let next = table_format::replace_cell_text(removed, 2, 1, "変更".into()).unwrap();
+    assert_eq!(saved_axis_ids(&document, next), (vec![None; 3], vec![None; 2]));
+}
+
+#[test]
+fn pr121_edits_that_keep_the_grid_size_leave_every_id_in_place() {
+    // Without a change of the grid size the cells are patched where they are, so every `a:tr` and `a:gridCol` keeps
+    // its ID. That includes a row removed and another added since the file was opened: the IDs stay with the positions.
+    let mut element = table();
+    element["rows"] = json!([["A","B"],["C","D"],["E","F"],["G","H"]]);
+    let document = open(&resaved_by_powerpoint(element, 2000, 1000));
+    let opened = || -> Element { serde_json::from_value(current(&document)).unwrap() };
+    let ids = ((2001..=2004).map(Some).collect::<Vec<_>>(), (1001..=1002).map(Some).collect::<Vec<_>>());
+    assert_eq!(saved_axis_ids(&document, table_format::replace_cell_text(opened(), 2, 1, "変更".into()).unwrap()), ids);
+    let exchanged = table_format::insert_row(table_format::remove_row(opened(), 1).unwrap(), 3, vec!["I".into(), "J".into()]).unwrap();
+    assert_eq!(saved_axis_ids(&document, exchanged), ids);
+}

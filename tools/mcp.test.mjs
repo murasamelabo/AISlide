@@ -12,6 +12,7 @@ import { registerHooks } from 'node:module';
 import { randomUUID, createHash } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { coreLane } from './core-client.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -32,6 +33,7 @@ async function feedbackMcpFixture(run, args = ['--tool-profile', 'full']) {
   const resources = new Map();
   const prompts = new Map();
   const calls = [];
+  const occupiedLanes = new Set();
   const key = `aislide-feedback-${randomUUID()}`;
   const entry = new URL(`./mcp.mjs?${key}`, import.meta.url).href;
   const fixture = {
@@ -44,9 +46,18 @@ async function feedbackMcpFixture(run, args = ['--tool-profile', 'full']) {
     },
     StdioServerTransport: class {},
     MAX_REQUEST_BYTES: 100663296,
+    coreLane,
+    // Like the real core client, the stand-in core runs one request per lane and rejects a second one instead of queueing it,
+    // so a test cannot pass on overlapping core work that the real server does not have.
     requestCore: async (request, options) => {
       calls.push({ request: structuredClone(request), signal: options?.signal });
-      if (fixture.onRequest) return fixture.onRequest(request, options);
+      const lane = coreLane(request);
+      if (occupiedLanes.has(lane)) throw new Error('Core is busy; wait for the current operation to finish and submit requests sequentially. Inspect the current revision/hash before retrying a planned edit.');
+      occupiedLanes.add(lane);
+      try { return await (fixture.onRequest ? fixture.onRequest(request, options) : fixture.answer(request)); } finally { occupiedLanes.delete(lane); }
+    },
+    // What the stand-in core answers when a test sets no onRequest.
+    answer: request => {
       if (request.op === 'inspect_raster') {
         const bytes = Buffer.from(request.base64, 'base64');
         return { width: 1, height: 1, mime_type: request.mime_type, sha256: createHash('sha256').update(bytes).digest('hex'), byte_length: bytes.length };
@@ -64,7 +75,7 @@ async function feedbackMcpFixture(run, args = ['--tool-profile', 'full']) {
   const replacements = new Map([
     ['@modelcontextprotocol/sdk/server/mcp.js', ['McpServer']],
     ['@modelcontextprotocol/sdk/server/stdio.js', ['StdioServerTransport']],
-    ['./core-client.mjs', ['requestCore', 'MAX_REQUEST_BYTES']],
+    ['./core-client.mjs', ['requestCore', 'coreLane', 'MAX_REQUEST_BYTES']],
   ]);
   const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
     const names = context.parentURL === entry ? replacements.get(specifier) : undefined;
@@ -5174,7 +5185,7 @@ test('issue85 MCP part_catalog finds the relationship diagram by architecture an
   } finally { await client.close(); }
 });
 
-test('issue113 MCP queues same-deck calls in FIFO order, allows independent decks concurrently, and returns structured busy on timeout', async () => {
+test('issue113 MCP queues same-deck calls in FIFO order and lets a call for another deck wait for the core instead of failing', async () => {
   await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
     const deckA = await call('create_presentation', { title: 'Deck A' });
     const deckB = await call('create_presentation', { title: 'Deck B' });
@@ -5209,26 +5220,30 @@ test('issue113 MCP queues same-deck calls in FIFO order, allows independent deck
       return undefined;
     };
 
-    // 1. Start preview 1 on deckA, queue preview 2 on deckA, and run a mutation on deckB concurrently!
+    // 1. Preview 1 on deckA holds the core. Preview 2 on deckA waits for the deck; an edit of deckB, whose deck is free, waits for the core.
     const p1 = invoke('preview_presentation', { deck_id: deckA.deck_id, include_images: false });
     await firstStarted.promise;
     const p2 = invoke('preview_presentation', { deck_id: deckA.deck_id, include_images: false });
-    // Deck B mutation completes immediately while Deck A is busy!
-    const bRes = await invoke('apply_operations', { deck_id: deckB.deck_id, expected_revision: 0, expected_hash: deckB.hash, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] });
-    assert.equal(bRes.isError, undefined, JSON.stringify(bRes));
-    // list_decks reports deckA busy with 1 queued call!
+    const pB = invoke('apply_operations', { deck_id: deckB.deck_id, expected_revision: 0, expected_hash: deckB.hash, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] });
+    // While they wait, list_decks reports deckA busy with 1 queued call and deckB held by its own edit.
     const decksStatus = await call('list_decks');
     const aStatus = decksStatus.decks.find(d => d.deck_id === deckA.deck_id);
     assert.equal(aStatus.busy, true);
     assert.equal(aStatus.active_tool, 'preview_presentation');
     assert.equal(aStatus.queued_calls, 1);
+    const bStatus = decksStatus.decks.find(d => d.deck_id === deckB.deck_id);
+    assert.equal(bStatus.busy, true);
+    assert.equal(bStatus.active_tool, 'apply_operations');
+    assert.equal(bStatus.queued_calls, 0);
+    assert.deepEqual(order, ['preview-1-start'], 'no other request reaches the core while it is occupied');
 
-    // Release preview 1; preview 2 runs strictly after preview 1 finishes and both succeed!
+    // Release preview 1. The deckB edit asked for the core before preview 2 could, so it runs next; preview 2 runs after it and nothing fails.
     firstGate.resolve();
-    const [r1, r2] = await Promise.all([p1, p2]);
+    const [r1, r2, bRes] = await Promise.all([p1, p2, pB]);
     assert.equal(r1.isError, undefined, JSON.stringify(r1));
     assert.equal(r2.isError, undefined, JSON.stringify(r2));
-    assert.deepEqual(order, ['preview-1-start', 'deckB-edit', 'preview-1-end', 'preview-2-start', 'preview-2-end']);
+    assert.equal(bRes.isError, undefined, JSON.stringify(bRes));
+    assert.deepEqual(order, ['preview-1-start', 'preview-1-end', 'deckB-edit', 'preview-2-start', 'preview-2-end']);
 
     // 2. Two concurrent mutations on deckA with the same expected_revision=0: first succeeds (rev 0->1), second waits and then fails with Revision conflict!
     const editGate = Promise.withResolvers();
@@ -5314,4 +5329,152 @@ test('issue110 MCP export_pptx and finalize_presentation accept Japanese NFC/NFD
       assert.equal(manifestOnDisk.files[0].filename, '見本_デッキ検証.pptx');
     } finally { await client.close(); }
   } finally { await rm(outDir, { recursive: true, force: true }); }
+});
+
+test('pr121 overlapping calls for different decks and new decks take turns at the real core instead of failing', { timeout: 60000 }, async () => {
+  // The real server, core client and core binary. The stand-in core of the fixture tests cannot show what the real core client does with requests that arrive together.
+  const client = new Client({ name: 'pr121-core-turns', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, `${name}: ${JSON.stringify(result.content)}`);
+    return JSON.parse(result.content[0].text);
+  };
+  try {
+    await client.connect(transport);
+    const edits = [];
+    for (const title of ['Synthetic A', 'Synthetic B']) {
+      const { deck_id } = await call('create_presentation', { title });
+      const summary = await call('get_deck_summary', { deck_id });
+      edits.push({ deck_id, expected_revision: summary.revision, expected_hash: summary.hash, operations: [{ op: 'set_slide_background', slide_id: summary.slides[0].id, color: 'F2F2F2' }] });
+    }
+    // Sent together, so every later call arrives while an earlier one is still in the core.
+    const [editedA, editedB, created, createdToo] = await Promise.all([
+      call('apply_operations', edits[0]), call('apply_operations', edits[1]),
+      call('create_presentation', { title: 'Synthetic C' }), call('create_presentation', { title: 'Synthetic D' }),
+    ]);
+    assert.deepEqual([editedA.revision, editedB.revision], [1, 1]);
+    const listed = await call('list_decks');
+    assert.deepEqual(listed.decks.map(deck => deck.deck_id).sort(), [edits[0].deck_id, edits[1].deck_id, created.deck_id, createdToo.deck_id].sort());
+    assert.equal(listed.mutation_in_progress, false);
+  } finally { await client.close(); }
+});
+
+test('pr121 a call that cannot wait for the core is refused with the busy reply for its own deck', async () => {
+  await feedbackMcpFixture(async ({ registrations, call, calls, fixture }) => {
+    const invoke = async (name, input) => {
+      const tool = registrations.get(name);
+      const result = await tool.callback(tool.config.inputSchema.parse(input), { signal: new AbortController().signal });
+      return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
+    };
+    const deckA = await call('create_presentation', { title: 'Synthetic A' });
+    const deckB = await call('create_presentation', { title: 'Synthetic B' });
+    const edit = { deck_id: deckB.deck_id, expected_revision: 0, expected_hash: deckB.hash, operations: [{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }] };
+    const started = Promise.withResolvers();
+    const gate = Promise.withResolvers();
+    fixture.onRequest = async request => {
+      started.resolve();
+      await gate.promise;
+      return { revision: request.document.revision, hash: request.document.hash, images: [], pages: [{ page_index: 0, image_index: 0, width: 10, height: 10 }], warnings: [], office_visual_parity: false };
+    };
+    const preview = invoke('preview_presentation', { deck_id: deckA.deck_id, include_images: false });
+    await started.promise;
+    const requests = calls.length;
+    try {
+      // deckB is free, but the core is occupied by the deckA preview and this server does not wait (--busy-timeout-ms 0).
+      assert.deepEqual(await invoke('apply_operations', edit), { isError: true, payload: {
+        code: 'busy', retryable: true, scope: 'core:editing', deck_id: deckB.deck_id, revision: 0, hash: deckB.hash, active_tool: 'preview_presentation', queued_count: 0,
+        message: "Core is busy while 'preview_presentation' is in progress. Wait for the active call to finish and inspect the current revision/hash before retrying a planned edit.",
+      } });
+      const read = await invoke('preview_presentation', { deck_id: deckB.deck_id, include_images: false });
+      assert.equal(read.isError, true);
+      assert.equal(read.payload.message, "Core is busy while 'preview_presentation' is in progress. Wait for the active call to finish and retry this read-only request.");
+      // A call that addresses no deck reports none.
+      assert.deepEqual(await invoke('create_presentation', { title: 'Synthetic C' }), { isError: true, payload: {
+        code: 'busy', retryable: true, scope: 'core:editing', active_tool: 'preview_presentation', queued_count: 0,
+        message: "Core is busy while 'preview_presentation' is in progress. Wait for the active call to finish and inspect the current revision/hash before retrying a planned edit.",
+      } });
+      assert.equal(calls.length, requests, 'a refused call does not reach the core');
+    } finally { gate.resolve(); }
+    assert.equal((await preview).isError, undefined);
+    fixture.onRequest = undefined;
+    // The refused calls left nothing held: the edit goes through, and the refused create returned its deck slot.
+    assert.equal((await call('apply_operations', edit)).revision, 1);
+    const listed = await call('list_decks');
+    assert.equal(listed.decks.length, 2);
+    assert.equal(listed.mutation_in_progress, false);
+  }, ['--busy-timeout-ms', '0']);
+});
+
+test('pr121 overlapping deck-creating calls each hold a slot, so the open-deck limit also bounds decks still being opened', async () => {
+  await feedbackMcpFixture(async ({ registrations, call, calls, fixture }) => {
+    const invoke = (name, input) => {
+      const tool = registrations.get(name);
+      return tool.callback(tool.config.inputSchema.parse(input), { signal: new AbortController().signal });
+    };
+    // Core answers wait for the gate, so calls started together overlap; the answer itself is the fixture default.
+    const hold = () => {
+      const gate = Promise.withResolvers();
+      fixture.onRequest = async request => { await gate.promise; return fixture.answer(request); };
+      return gate;
+    };
+    for (let index = 1; index <= 6; index += 1) await call('create_presentation', { title: `Synthetic ${index}` });
+
+    const gate = hold();
+    const requests = calls.length;
+    const overlapping = [7, 8, 9, 10].map(index => invoke('create_presentation', { title: `Synthetic ${index}` }));
+    // A refused call settles without the core. `undefined` here means the call is still waiting for the core.
+    const settled = promise => Promise.race([promise, new Promise(resolve => setImmediate(resolve))]);
+    // The two calls beyond the limit fail at once, before any core request, and say why six open decks are not enough.
+    for (const pending of overlapping.slice(2)) {
+      const refused = await settled(pending);
+      assert.equal(refused?.isError, true, 'a call beyond the limit is refused before any core request');
+      assert.equal(refused.content[0].text, 'At most 8 open decks per session (6 open, 2 opening). Use list_decks to find handles you no longer need and close_deck to release one; export unsaved work first.');
+    }
+    // Of the two calls that hold a slot, one is in the core and the other waits its turn for it.
+    assert.equal(calls.length, requests + 1);
+    const during = await call('list_decks');
+    assert.equal(during.decks.length, 6);
+    assert.equal(during.mutation_in_progress, true, 'decks still being opened are reported as work in progress');
+    gate.resolve();
+    for (const opened of await Promise.all(overlapping.slice(0, 2))) assert.equal(opened.isError, undefined, JSON.stringify(opened));
+    assert.equal(calls.length, requests + 2, 'only the two calls that held a slot reached the core');
+    fixture.onRequest = undefined;
+    const after = await call('list_decks');
+    assert.equal(after.decks.length, 8);
+    assert.equal(after.mutation_in_progress, false);
+    await assert.rejects(() => call('create_presentation', { title: 'Synthetic 11' }), /At most 8 open decks per session \(8 open\)\./);
+
+    // A call that fails gives its slot back.
+    await call('close_deck', { deck_id: after.decks[0].deck_id });
+    fixture.onRequest = async () => { throw new Error('Synthetic core failure'); };
+    assert.equal((await invoke('create_presentation', { title: 'Synthetic failing' })).isError, true);
+    fixture.onRequest = undefined;
+    await call('create_presentation', { title: 'Synthetic 12' });
+    assert.equal((await call('list_decks')).decks.length, 8);
+
+    // Sources have the same kind of limit.
+    const source = index => ({ name: `synthetic-${index}.txt`, format: 'text', base64: Buffer.from(`Synthetic ${index}`).toString('base64') });
+    for (let index = 1; index <= 7; index += 1) await call('ingest_source', source(index));
+    const sourceGate = hold();
+    const ingesting = [8, 9].map(index => invoke('ingest_source', source(index)));
+    const refused = await settled(ingesting[1]);
+    assert.equal(refused?.isError, true, 'a source beyond the limit is refused before any core request');
+    assert.equal(refused.content[0].text, 'At most eight sources per session');
+    sourceGate.resolve();
+    assert.equal((await ingesting[0]).isError, undefined);
+    fixture.onRequest = undefined;
+    await assert.rejects(() => call('ingest_source', source(10)), /At most eight sources per session/);
+  });
+});
+
+test('pr121 a tool that returns the deck summary does not report its own call as the reason the deck is busy', async () => {
+  await feedbackMcpFixture(async ({ call, fixture }) => {
+    const created = await call('create_presentation', { title: 'Synthetic reference test' });
+    fixture.onRequest = async request => ({ document: { ...request.document, revision: 1, hash: 'b'.repeat(64) }, receipt: { inverse: [] }, publication: { supplied: 1, published: 0, excluded: 1 } });
+    const result = await call('set_references', { deck_id: created.deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), options: { placement: 'appendix_only', entries: [{ id: 'learn', name: 'Microsoft Learn', url: 'https://learn.microsoft.com/azure/', slide_ids: ['slide-1'] }] } });
+    assert.equal(result.revision, 1);
+    assert.equal(result.busy, false, 'the session is idle again once the call has done its work');
+    for (const field of ['active_tool', 'queued_calls']) assert.equal(field in result, false, field);
+  });
 });

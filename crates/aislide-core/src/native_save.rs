@@ -163,6 +163,15 @@ fn first_xml_diff_path(actual: &serde_json::Value, expected: &serde_json::Value,
 
 /// Match preserved rows or columns in order when only insertions or only deletions occurred.
 /// Returns a mapping from each new index to `Some(old_index)` for preserved entries or `None` for newly inserted entries.
+///
+/// The deck records the resulting grid, not the index an edit named, so entries are recognized by cell text and
+/// cell style alone (track sizes are not compared), each at its earliest candidate. Within a run of identical
+/// entries the leading ones therefore count as preserved: removing either of two identical adjacent rows deletes
+/// the second `a:tr`, and inserting a copy beside its twin adds the new `a:tr` after the run. The written table is
+/// the same either way. What the choice decides is which PowerPoint `a16:rowId` / `a16:colId` stays, because those
+/// extensions travel with the preserved `a:tr` / `a:gridCol`. An old entry is matched at most once and in order, so
+/// a kept ID is never repeated, reordered or attached to an entry with other content, and inserted entries are
+/// written without an ID, like every row and column of a table AISlide generates.
 fn match_axis_entries<T: PartialEq>(old: &[T], new: &[T]) -> Option<Vec<Option<usize>>> {
     if new.len() < old.len() {
         // Pure deletion: every entry in `new` must match an entry in `old` in order.
