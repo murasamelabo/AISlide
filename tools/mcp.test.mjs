@@ -55,7 +55,8 @@ async function feedbackMcpFixture(run, args = ['--tool-profile', 'full']) {
     requestCore: async (request, options) => {
       // The real core client lets go of the encoded request when the server's queue says that the request waits. A test hears the
       // same word through fixture.queued.
-      const leave = await lanes.enter(request, Buffer.byteLength(JSON.stringify(request)), { ...options, queued: () => fixture.queued?.(request) });
+      // A test that needs a request above the size that runs alone says so through fixture.bytes instead of building 16 MiB.
+      const leave = await lanes.enter(request, fixture.bytes?.(request) ?? Buffer.byteLength(JSON.stringify(request)), { ...options, queued: () => fixture.queued?.(request) });
       calls.push({ request: structuredClone(request), signal: options?.signal });
       try { return await (fixture.onRequest ? fixture.onRequest(request, options) : fixture.answer(request)); } finally { leave(); }
     },
@@ -5679,15 +5680,20 @@ test('multiplex a core request that has to wait for its place says so before it 
   }, ['--busy-timeout-ms', timeout]);
 });
 
-test('multiplex the check of a guided input and its comparison with the plan run side by side, and one after the other when the core has one place or the server does not wait', async () => {
+test('multiplex the check of a guided input and its comparison with the plan run side by side when the core has room for both, and one after the other when it has not', async () => {
   const input = structuredClone(guidedExamples()[0]);
   const brief = { version: 1, instruction: 'Synthetic instruction', language: 'en' };
-  // The stand-in core takes 30 ms for a request. With one place, the second request of a call would wait for the first: longer than a
-  // busy timeout of 10 ms allows, and not at all when the timeout is 0. Neither may make the call refuse itself.
-  for (const [concurrency, timeout, overlap] of [[2, '30000', true], [1, '30000', false], [1, '0', false], [1, '10', false], [2, '0', false]]) await feedbackMcpFixture(async ({ call, fixture }) => {
+  // The stand-in core takes 30 ms for a request. Without room for both (one place, or requests above 16 MiB, which take the whole
+  // lane), the second request waits for the first of its own call and not in the queue: there the wait is longer than a busy timeout
+  // of 10 ms allows and is refused at once when the timeout is 0, and the call would be refused because of its own request.
+  const settings = [[2, '30000', 'small', true], [2, '0', 'small', true], [1, '30000', 'small', false], [1, '0', 'small', false], [1, '10', 'small', false], [2, '10', 'large', false], [2, '0', 'large', false]];
+  for (const [concurrency, timeout, size, overlap] of settings) await feedbackMcpFixture(async ({ call, fixture }) => {
     const order = [];
     let running = 0;
     let most = 0;
+    const waited = [];
+    if (size === 'large') fixture.bytes = () => 17 * 1048576;
+    fixture.queued = request => waited.push(request.op);
     fixture.onRequest = async request => {
       if (request.op === 'propose_presentation') return { brief_hash: '1'.repeat(64), status: 'proposed' };
       if (request.op === 'accept_proposal') return { plan_hash: '2'.repeat(64), slides: [] };
@@ -5708,8 +5714,10 @@ test('multiplex the check of a guided input and its comparison with the plan run
     const review = await call('validate_guided_presentation', { input, plan_id });
     assert.deepEqual(review.plan_alignment, { aligned: true });
     assert.match(review.input_id, /^gi-[0-9a-f]{16}$/);
-    assert.deepEqual(order, overlap ? together : inTurn, `--core-concurrency ${concurrency} --busy-timeout-ms ${timeout}`);
+    assert.deepEqual(order, overlap ? together : inTurn, `--core-concurrency ${concurrency} --busy-timeout-ms ${timeout}, ${size} requests`);
     assert.equal(most, overlap ? 2 : 1);
+    // The comparison that waited said so: the core client keeps no encoded form of it meanwhile.
+    assert.deepEqual(waited, overlap ? [] : ['proposal_alignment']);
     // Without a plan there is one request and nothing to run beside it.
     order.length = 0;
     assert.equal('plan_alignment' in await call('validate_guided_presentation', { input }), false);
@@ -5724,8 +5732,44 @@ test('multiplex the check of a guided input and its comparison with the plan run
       ? ['start create_guided_presentation', 'start proposal_alignment', 'end create_guided_presentation', 'end proposal_alignment']
       : ['start create_guided_presentation', 'end create_guided_presentation', 'start proposal_alignment', 'end proposal_alignment']);
     assert.equal(most, overlap ? 2 : 1);
+    assert.equal(waited.length, overlap ? 0 : 2);
     assert.equal((await call('list_decks')).decks.length, 1);
   }, ['--tool-profile', 'full', '--core-concurrency', String(concurrency), '--busy-timeout-ms', timeout]);
+});
+
+test('multiplex the second request of a call waits for the first when other calls hold the remaining places, also on a server that does not wait', async () => {
+  const input = structuredClone(guidedExamples()[0]);
+  const brief = { version: 1, instruction: 'Synthetic instruction', language: 'en' };
+  await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
+    const invoke = (name, input) => {
+      const tool = registrations.get(name);
+      return tool.callback(tool.config.inputSchema.parse(input), { signal: new AbortController().signal });
+    };
+    const deck = await call('create_presentation', { title: 'Synthetic' });
+    const gate = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const order = [];
+    fixture.onRequest = async request => {
+      if (request.op === 'propose_presentation') return { brief_hash: '1'.repeat(64), status: 'proposed' };
+      if (request.op === 'accept_proposal') return { plan_hash: '2'.repeat(64), slides: [] };
+      if (request.op === 'preview_presentation') { started.resolve(); await gate.promise; return syntheticPreview(request); }
+      order.push(`start ${request.op}`);
+      await settled();
+      order.push(`end ${request.op}`);
+      return request.op === 'proposal_alignment' ? { aligned: true } : { ready: true, issues: [], diagnostics: [] };
+    };
+    const { proposal_id } = await call('propose_presentation', { brief });
+    const { plan_id } = await call('accept_proposal', { proposal_id, outline_id: 'synthetic', confirmed_by_user: true });
+    // The preview of another deck holds one of the two places, and this server does not wait (--busy-timeout-ms 0).
+    const preview = invoke('preview_presentation', { deck_id: deck.deck_id, include_images: false });
+    await started.promise;
+    // The check takes the place that is left. The comparison finds none and is not refused: it waits for the check, whose place it takes.
+    const review = await call('validate_guided_presentation', { input, plan_id });
+    assert.deepEqual(review.plan_alignment, { aligned: true });
+    assert.deepEqual(order, ['start validate_guided_presentation', 'end validate_guided_presentation', 'start proposal_alignment', 'end proposal_alignment']);
+    gate.resolve();
+    assert.equal((await preview).isError, undefined);
+  }, ['--tool-profile', 'full', '--busy-timeout-ms', '0', '--core-concurrency', '2']);
 });
 
 test('multiplex the core concurrency option is a number from one to eight or auto, and the workflow guide states what the server runs at once', async () => {

@@ -59,7 +59,7 @@ Focused verification commands (run from repository root):
 node tools/cargo.mjs test -p aislide-core --test generation --test local_ai --test image_edit --locked --offline
 node tools/cargo.mjs test -p aislide-core --lib segmentation --locked --offline
 node tools/cargo.mjs test -p aislide-core --test local_ai real_u2netp --locked --offline -- --ignored --nocapture
-node tools/cargo.mjs build -p aislide-cli --locked --offline
+node tools/cargo.mjs build -p aislide-cli --profile dev-opt --locked --offline
 node --test tools/local-ai.test.mjs
 ```
 

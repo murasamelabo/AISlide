@@ -132,12 +132,17 @@ function releaseScopeLock(key, holder) {
 	lock.used -= holder.units;
 	admitQueued(key, lock);
 }
+// Whether a call that asks for the scope now starts at once: its units fit, and no call that arrived before it still waits.
+function scopeHasRoom(key, units) {
+	const lock = scopeLocks.get(key);
+	return !lock || !lock.queue.length && lock.used + Math.min(units, lock.capacity) <= lock.capacity;
+}
 async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, owner, units = 1, capacity = 1, onQueued }) {
 	if (signal?.aborted) throw new Error('Operation cancelled');
 	const lock = getScopeLock(key, capacity);
 	const holder = { toolName, readOnly, owner, units: Math.min(units, lock.capacity), startedAt: performance.now() };
 	// A call that fits still waits behind the calls that arrived before it.
-	if (!lock.queue.length && lock.used + holder.units <= lock.capacity) {
+	if (scopeHasRoom(key, units)) {
 		lock.holders.push(holder);
 		lock.used += holder.units;
 		return () => releaseScopeLock(key, holder);
@@ -876,12 +881,28 @@ function withRuleDiagnostics(review, input, documentRules) {
 // order, waiting up to the busy timeout, instead of failing with "Core is busy". The core client says how much of the lane a request takes.
 // A request that has to wait says so (`queued`), and the core client lets go of its encoded form until its turn: up to 32 requests can
 // wait, and their payloads would otherwise stay in memory together.
+//
+// A call is not refused because of its own request. When a call already has requests in a lane and a further one cannot start at once,
+// that one first waits for them, outside the queue and its timeout: the place it needs may be the one they hold (a lane with one place,
+// a request that takes the whole lane, a lane that other calls fill). In the queue it would wait for its own call until the busy timeout
+// ran out, or be refused at once on a server that does not wait. After them it takes its turn like any other request.
 async function requestCore(request, options) {
 	const call = coreTimings.getStore();
 	let waited = 0;
+	let mine;
 	const admit = async ({ lane, units, capacity }, queued) => {
 		const asked = performance.now();
-		try { return await acquireScopeLock(`core:${lane}`, { toolName: call?.tool ?? 'resource', readOnly: call?.readOnly ?? true, signal: options?.signal, timeoutMs: busyTimeoutMs, owner: call, units, capacity, onQueued: queued }); }
+		const key = `core:${lane}`;
+		try {
+			if (call) {
+				const earlier = call.in_core.filter(other => other.key === key).map(other => other.ended);
+				mine = { key };
+				mine.ended = new Promise(resolve => { mine.end = resolve; });
+				call.in_core.push(mine);
+				if (earlier.length && !scopeHasRoom(key, units)) { queued?.(); await Promise.all(earlier); }
+			}
+			return await acquireScopeLock(key, { toolName: call?.tool ?? 'resource', readOnly: call?.readOnly ?? true, signal: options?.signal, timeoutMs: busyTimeoutMs, owner: call, units, capacity, onQueued: queued });
+		}
 		// A request that got no place did not reach the core.
 		catch (error) { if (call) call.core_calls -= 1; throw error; }
 		finally { waited = performance.now() - asked; }
@@ -890,20 +911,12 @@ async function requestCore(request, options) {
 	const started = performance.now();
 	call.core_calls += 1;
 	try { return await runCore(request, { ...options, admit }); }
-	// The round trip is the time in the core client without the wait for the lane. Requests that ran side by side each count in full.
-	finally { call.core_roundtrip_ms += performance.now() - started - waited; }
-}
-
-// One call can send two core requests that do not depend on each other: its main request and the comparison of the same input with the
-// plan. They run side by side when the core has more than one place and the server may wait for one. Otherwise the second could be
-// refused because of the first of its own call: with one place it waits for that request, longer than a short busy timeout allows,
-// and with waiting off (--busy-timeout-ms 0) it is refused as soon as no place is free. There the two run one after the other.
-const pairedRequestsOverlap = coreConcurrencyLimit > 1 && busyTimeoutMs > 0;
-async function withPlanComparison(main, comparison) {
-	if (!comparison) return [await main(), undefined];
-	if (pairedRequestsOverlap) return Promise.all([main(), comparison()]);
-	const result = await main();
-	return [result, await comparison()];
+	finally {
+		// The requests of this call that waited for this one go on: its place in the lane is free by now.
+		if (mine) { call.in_core.splice(call.in_core.indexOf(mine), 1); mine.end(); }
+		// The round trip is the time in the core client without the wait for the lane. Requests that ran side by side each count in full.
+		call.core_roundtrip_ms += performance.now() - started - waited;
+	}
 }
 
 function withAssetReference(schema) {
@@ -1149,7 +1162,7 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 		inputSchema: lenientSchema ?? schema,
 		annotations,
 	}, async (input, extra) => {
-		const timing = { tool: name, readOnly, started: performance.now(), core_calls: 0, core_roundtrip_ms: 0, slots: [] };
+		const timing = { tool: name, readOnly, started: performance.now(), core_calls: 0, core_roundtrip_ms: 0, slots: [], in_core: [] };
 		let releaseLocks;
 		let stopProgress;
 		try {
@@ -1801,7 +1814,9 @@ register('validate_guided_presentation', 'Dry-run a structured outline, clause-t
 	const checked = replace_slides ? replaceGuidedSlides(base, replace_slides) : base;
 	// The rules of a stored input are read from the input as it is checked now; those of an input sent whole came with the call.
 	const rules = input === undefined ? documentRuleIssues(strictGuidedCall, { input: checked }) : documentRules;
-	const [validation, plan_alignment] = await withPlanComparison(() => client.validateGuidedPresentation(checked, { signal }), plan && (() => client.proposalAlignment(plan.brief, plan.selection, checked, { signal })));
+	// The check of the input and its comparison with the plan do not depend on each other, so the core runs them side by side when it has
+	// room for both. Without room the comparison waits for the check (see requestCore).
+	const [validation, plan_alignment] = await Promise.all([client.validateGuidedPresentation(checked, { signal }), plan ? client.proposalAlignment(plan.brief, plan.selection, checked, { signal }) : undefined]);
 	const review = withRuleDiagnostics(validation, checked, rules);
 	const stored = rememberGuidedInput(checked);
 	return { ...review, ...(stored ? { input_id: stored } : {}), ...(plan_alignment ? { plan_alignment } : {}) };
@@ -1812,7 +1827,8 @@ register('create_guided_presentation', 'Create a NEW evidence-led presentation a
 	const supplied = input ?? creatableGuidedInput(input_id);
 	assertDeckCapacity();
 	const id = randomUUID();
-	const [result, plan_alignment] = await withPlanComparison(() => client.createGuidedPresentation(id, supplied, options), plan && (() => client.proposalAlignment(plan.brief, plan.selection, supplied, { signal })));
+	// The creation and the comparison with the plan run like the two requests of a validation.
+	const [result, plan_alignment] = await Promise.all([client.createGuidedPresentation(id, supplied, options), plan ? client.proposalAlignment(plan.brief, plan.selection, supplied, { signal }) : undefined]);
 	if (signal.aborted) throw new Error('Operation cancelled');
 	storeHandle(decks, id, result.session);
 	return { deck_id: id, revision: result.session.revision, slides: result.session.document.deck.slides.length, profile_id: result.profile_id, validation: result.validation, model_inference: false, ...planReceipt(plan_id, plan), ...(plan_alignment ? { plan_alignment } : {}) };
