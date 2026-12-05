@@ -143,7 +143,11 @@ export async function requestCore(request, { signal, admit } = {}) {
           else if (stderr) {
             try { message = JSON.parse(stderr).error ?? message; } catch { message = 'Core failed without a valid error response'; }
           }
-          reject(new Error(message));
+          // The request ends when its process has ended. Node reports a cancellation as soon as it has sent the kill, before the process
+          // is gone: until it has closed, the process is one of those that the lane runs at once, and the request keeps its place.
+          const fail = () => reject(new Error(message));
+          if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.once('close', fail);
+          else fail();
           return;
         }
         try { resolveResponse(JSON.parse(stdout)); }

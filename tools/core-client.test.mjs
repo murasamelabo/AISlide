@@ -1,5 +1,8 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { registerHooks } from 'node:module';
 import { requestCore, coreTimeout, coreLanes, coreConcurrency, MAX_REQUEST_BYTES } from './core-client.mjs';
 import { CAPACITY_PROFILES } from '../packages/client/index.mjs';
 
@@ -240,4 +243,30 @@ test('a request that waits in the queue of its caller does not keep its encoded 
   await assert.rejects(requestCore(changed, { admit: async (place, queued) => { queued(); changed.op = 'generate'; return () => returned.push(place.units); } }), /changed while it waited/);
   assert.deepEqual(returned, [1, 1]);
   assert.equal((await requestCore({ op: 'sample' })).sections.length, 12, 'the lane is free again');
+});
+
+test('a cancelled request keeps its place in the lane until its core process has closed', async () => {
+  // A core client of its own whose processes this test watches: it starts the real core, and cancels the request once the process runs.
+  const key = `aislide-core-client-${randomUUID()}`;
+  const entry = new URL(`./core-client.mjs?${key}`, import.meta.url).href;
+  const order = [];
+  const controller = new AbortController();
+  globalThis[key] = { execFile: (...args) => {
+    const child = execFile(...args);
+    child.once('spawn', () => { order.push('process started'); controller.abort(); });
+    child.once('close', () => order.push('process closed'));
+    return child;
+  } };
+  const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
+    if (context.parentURL !== entry || specifier !== 'node:child_process') return nextResolve(specifier, context);
+    return { url: `data:text/javascript,${encodeURIComponent(`export const execFile = globalThis[${JSON.stringify(key)}].execFile;`)}`, shortCircuit: true };
+  } });
+  try {
+    const client = await import(entry);
+    await assert.rejects(client.requestCore({ op: 'sample' }, { signal: controller.signal, admit: async () => () => order.push('place returned') }), /Operation cancelled/);
+    // Node reports a cancellation when it has sent the kill, which is before the process has ended. A place returned then would let
+    // the next request start a process while this one still runs, one more than the lane runs at once.
+    assert.deepEqual(order, ['process started', 'process closed', 'place returned']);
+    assert.equal((await client.requestCore({ op: 'sample' })).sections.length, 12, 'the lane is free again');
+  } finally { hooks.deregister(); delete globalThis[key]; }
 });
