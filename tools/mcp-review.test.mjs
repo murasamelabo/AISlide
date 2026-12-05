@@ -416,10 +416,14 @@ test('page images follow the revision of the deck, and a closed deck ends its re
     assert.equal((await deck.api('/pages/0?hash=0123')).status, 409);
 
     const layout = await deck.read('/layout');
+    const early = await deck.comment({ slide_id: layout.slides[0].id, text: 'Synthetic request' });
     await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: state.revision, expected_hash: state.hash, operations: [{ op: 'set_rich_text', slide_id: layout.slides[0].id, id: 'headline', paragraphs: [{ runs: [{ text: 'A synthetic headline after review' }] }] }] });
     const next = await deck.read('');
     assert.equal(next.revision, state.revision + 1);
     assert.notEqual(next.hash, state.hash);
+    // A request edited after the deck changed is of the new revision; the comment still says when it was first made.
+    const edited = JSON.parse((await deck.post(`/comments/${early.id}`, { action: 'edit', text: 'Synthetic request, edited' })).body).comment;
+    assert.deepEqual([edited.thread.length, edited.thread[0].text, edited.thread[0].revision, edited.created_revision], [1, 'Synthetic request, edited', next.revision, state.revision]);
     assert.equal((await deck.api(`/pages/0?hash=${state.hash}`)).status, 409, 'an image of the old revision is not served');
     const second = await deck.api(`/pages/0?hash=${next.hash}`);
     assert.equal(second.status, 200);

@@ -37,7 +37,7 @@
 			<div id="hover-box" class="box hover" hidden></div>
 			<div id="focus-box" class="box focus" hidden></div>
 			<div id="pins" class="pins"></div>
-			<div id="stage-note" class="stage-note" hidden></div>
+			<div id="stage-note" class="stage-note" hidden><span id="stage-message"></span><button id="stage-retry" type="button" data-text="retry" hidden></button></div>
 		</div>
 		<p class="hint" data-text="hint"></p>
 	</section>
@@ -52,7 +52,7 @@
 			</div>
 		</form>
 		<div class="filters">
-			<div class="segmented" role="group">
+			<div id="scope-group" class="segmented" role="group">
 				<button type="button" id="scope-slide" data-text="thisSlide" aria-pressed="true"></button>
 				<button type="button" id="scope-all" data-text="allSlides" aria-pressed="false"></button>
 			</div>

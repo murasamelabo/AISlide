@@ -9,6 +9,7 @@ const TEXT = japanese ? {
 	hint: 'スライドをクリックすると、その場所の要素にコメントを付けられます。← → キーでスライドを移動できます。',
 	newComment: n => `新しいコメント（スライド ${n}）`, target: '対象', request: '直してほしいこと', placeholder: '例: この見出しをもう少し短くしてください',
 	add: 'コメントを追加', cancel: 'キャンセル', thisSlide: 'このスライド', allSlides: 'すべてのスライド',
+	scopeLabel: 'コメントを表示するスライド', statusLabel: '表示するコメントの状態',
 	filters: { active: '完了以外', all: 'すべての状態', open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '完了' },
 	statuses: { open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '完了' },
 	targetPoint: 'この位置（要素を指定しない）', targetSlide: 'スライド全体',
@@ -22,6 +23,7 @@ const TEXT = japanese ? {
 	sentWaiting: 'AI に送りました。AI が作業を始めます。',
 	sentIdle: 'AI に送りました。AI は今は待機していないので、チャットで「レビューのコメントを反映して」と伝えてください。',
 	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
+	retry: 'もう一度読み込む',
 	closed: 'このデッキはもう開かれていません。AI に新しいレビュー URL を頼んでください。',
 	offline: 'AISlide の MCP サーバーに接続できません。サーバーが止まった可能性があります。',
 	noToken: 'この URL には合言葉（#token=…）が含まれていません。AI から受け取った URL をそのまま開き直してください。',
@@ -37,6 +39,7 @@ const TEXT = japanese ? {
 	hint: 'Click the slide to comment on the element at that spot. Use the ← → keys to move between slides.',
 	newComment: n => `New comment (slide ${n})`, target: 'Target', request: 'What to change', placeholder: 'For example: make this heading shorter',
 	add: 'Add comment', cancel: 'Cancel', thisSlide: 'This slide', allSlides: 'All slides',
+	scopeLabel: 'Slides to show comments for', statusLabel: 'Status of comments to show',
 	filters: { active: 'Not resolved', all: 'All', open: 'Open', addressed: 'Addressed by AI', needs_user: 'Question from AI', resolved: 'Resolved' },
 	statuses: { open: 'Open', addressed: 'Addressed by AI', needs_user: 'Question from AI', resolved: 'Resolved' },
 	targetPoint: 'This spot (no element)', targetSlide: 'The whole slide',
@@ -50,6 +53,7 @@ const TEXT = japanese ? {
 	sentWaiting: 'Sent. The assistant starts working on it.',
 	sentIdle: 'Sent. The assistant is not waiting now: tell it in the chat to apply the review comments.',
 	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
+	retry: 'Try again',
 	closed: 'This deck is no longer open. Ask the assistant for a new review URL.',
 	offline: 'Cannot reach the AISlide MCP server. It may have stopped.',
 	noToken: 'This URL has no token (#token=…). Open the URL the assistant gave you, unchanged.',
@@ -86,6 +90,7 @@ let editing = null;
 let failures = 0;
 let thumbnailRun = 0;
 let refreshRun = 0;
+let imageRun = 0;
 // The key (hash|index) of the image on the stage once it has loaded. Until the image of the current slide is there, the stage takes no
 // clicks: the frames that a click picks from belong to the current slide.
 let shownImage = null;
@@ -139,12 +144,13 @@ function imageFor(index) {
 	}
 	return images.get(key);
 }
+function dropImage(key) {
+	const loading = images.get(key);
+	images.delete(key);
+	loading?.then(url => URL.revokeObjectURL(url), () => {});
+}
 function forgetImages(hash) {
-	for (const [key, loading] of images) {
-		if (key.startsWith(`${hash}|`)) continue;
-		images.delete(key);
-		loading.then(url => URL.revokeObjectURL(url), () => {});
-	}
+	for (const key of [...images.keys()]) if (!key.startsWith(`${hash}|`)) dropImage(key);
 }
 
 const slideNumber = slideId => (layout?.slides.findIndex(slide => slide.id === slideId) ?? -1) + 1;
@@ -258,34 +264,51 @@ async function showSlide(index) {
 	if (draft) showDraftTarget();
 	renderPins();
 	renderComments();
+	await loadSlideImage();
+}
+// The image of the current slide. The image of another slide or revision leaves the stage, which takes no clicks until this one has
+// loaded and decoded. If it cannot be shown, the stage says so, still takes no clicks, and offers to load it again.
+async function loadSlideImage() {
 	const hash = layout.hash;
+	const slide = layout.slides[current];
 	const key = `${hash}|${current}`;
 	if (shownImage === key) return;
-	// The image of another slide or revision leaves the stage, which takes no clicks until this one has loaded, or at all if it fails.
+	// Only the last load counts: one that a later load, another slide or another revision has overtaken changes nothing.
+	const run = ++imageRun;
+	const overtaken = () => run !== imageRun || layout.hash !== hash || currentSlideId !== slide.id;
 	const image = $('slide-image');
-	const note = $('stage-note');
+	const stage = $('stage');
 	shownImage = null;
 	image.hidden = true;
-	$('stage').classList.add('waiting');
-	note.textContent = TEXT.loading;
-	note.hidden = false;
+	stage.classList.remove('failed');
+	stage.classList.add('waiting');
+	stageNote(TEXT.loading);
 	try {
 		const url = await imageFor(current);
-		if (layout.hash !== hash || currentSlideId !== slide.id) return;
+		if (overtaken()) return;
 		image.src = url;
 		await image.decode();
-		if (layout.hash !== hash || currentSlideId !== slide.id) return;
+		if (overtaken()) return;
 		image.hidden = false;
 		shownImage = key;
-		$('stage').classList.remove('waiting');
-		note.hidden = true;
+		stage.classList.remove('waiting');
+		stageNote(null);
 		forgetImages(hash);
 	} catch (error) {
-		if (layout.hash !== hash || currentSlideId !== slide.id) return;
+		if (overtaken()) return;
+		// The deck has changed: the next poll reads the new revision and shows its image.
 		if (error.status === 409) return;
-		note.textContent = `${TEXT.renderFailed} ${error.message}`;
-		note.hidden = false;
+		// Trying again fetches the image anew, also when it was fetched but could not be decoded.
+		dropImage(key);
+		stage.classList.remove('waiting');
+		stage.classList.add('failed');
+		stageNote(`${TEXT.renderFailed} ${error.message}`, true);
 	}
+}
+function stageNote(message, retry = false) {
+	$('stage-message').textContent = message ?? '';
+	$('stage-retry').hidden = !retry;
+	$('stage-note').hidden = message === null;
 }
 
 function pinFrame(comment, slide) {
@@ -460,6 +483,10 @@ function closeComposer() {
 	if (layout) renderPins();
 }
 
+// Whether the form of the comment being edited is on the page. While it is, a poll leaves the cards as they are, so that the typing, the
+// caret and an input method's composition go on undisturbed. A form that is not shown (another slide, scope or filter) holds nothing back.
+const editingShown = () => Boolean(editing) && Boolean($('comments').querySelector(`li.card[data-id="${CSS.escape(editing.id)}"] form.inline`));
+
 // Nothing is kept until every read has succeeded: a read that fails leaves the page as it was, and the next poll tries the whole refresh
 // again. When refreshes overlap, the last one started wins.
 async function refresh() {
@@ -491,7 +518,7 @@ async function refresh() {
 	} else if (listed) {
 		updateCounts();
 		renderPins();
-		if (!editing) renderComments();
+		if (!editingShown()) renderComments();
 	}
 }
 async function poll() {
@@ -512,6 +539,8 @@ function wire() {
 	}
 	document.documentElement.lang = japanese ? 'ja' : 'en';
 	$('slides-nav').setAttribute('aria-label', TEXT.slides);
+	$('scope-group').setAttribute('aria-label', TEXT.scopeLabel);
+	$('status-filter').setAttribute('aria-label', TEXT.statusLabel);
 	$('composer-text').placeholder = TEXT.placeholder;
 	for (const [value, label] of Object.entries(TEXT.filters)) $('status-filter').append(element('option', { text: label, attributes: { value } }));
 	$('status-filter').value = statusFilter;
@@ -539,6 +568,10 @@ function wire() {
 		if (!targetable()) return;
 		const point = pointOf(event);
 		openComposer(layout.slides[current], point, elementsAt(layout.slides[current], point.x, point.y));
+	});
+	$('stage-retry').addEventListener('click', event => {
+		event.stopPropagation();
+		if (layout) loadSlideImage();
 	});
 	$('target').addEventListener('change', showDraftTarget);
 	$('composer-cancel').addEventListener('click', closeComposer);

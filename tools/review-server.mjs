@@ -414,10 +414,11 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		switch (body.action) {
 			case 'edit': {
 				if (comment.status !== 'open') throw new ReviewError(409, 'Only an open comment can be edited; reopen it with a reply instead');
-				const text = reviewText(body.text);
+				const entry = { text: reviewText(body.text), at: now, revision: open.summary().revision };
 				const last = comment.thread.at(-1);
-				if (last.author === 'user') Object.assign(last, { text, at: now });
-				else appendEntry(comment, { author: 'user', text, at: now, revision: open.summary().revision });
+				// The edited request is of this moment, deck revision included; created_revision keeps the revision of the first one.
+				if (last.author === 'user') Object.assign(last, entry);
+				else appendEntry(comment, { author: 'user', ...entry });
 				reset();
 				break;
 			}
