@@ -18,12 +18,15 @@ const TEXT = japanese ? {
 	you: 'あなた', assistant: 'AI', sent: '送信済み', seen: 'AI が確認済み', atRevision: value => `リビジョン ${value} で対応`,
 	edit: '編集', save: '保存', resolve: '完了にする', reopen: '再依頼する', reply: '返信して再依頼', reopenResolved: '開き直す', remove: '削除',
 	replyPlaceholder: '追加で伝えたいこと（省略できます）', confirmRemove: 'このコメントを削除しますか？',
+	confirmDiscard: '入力した文はまだ保存されていません。破棄しますか？',
+	draftSlideGone: 'このコメントのスライドは削除されました。付け先のスライドをクリックしてください。',
+	unsent: '保存されていない文です。コピーして、新しいレビュー URL のページで使えます。',
 	none: 'このスライドにはまだコメントがありません。スライドをクリックして追加できます。', noneAll: '条件に合うコメントはありません。',
 	removedSlide: '削除されたスライド', slideHeading: (n, title) => `スライド ${n}: ${title}`, slideImage: n => `スライド ${n} のプレビュー`,
 	sentWaiting: 'AI に送りました。AI が作業を始めます。',
 	sentIdle: 'AI に送りました。AI は今は待機していないので、チャットで「レビューのコメントを反映して」と伝えてください。',
 	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
-	retry: 'もう一度読み込む',
+	retry: 'もう一度読み込む', imageTimeout: '時間内に画像が届きませんでした。',
 	closed: 'このデッキはもう開かれていません。AI に新しいレビュー URL を頼んでください。',
 	offline: 'AISlide の MCP サーバーに接続できません。サーバーが止まった可能性があります。',
 	noToken: 'この URL には合言葉（#token=…）が含まれていません。AI から受け取った URL をそのまま開き直してください。',
@@ -48,12 +51,15 @@ const TEXT = japanese ? {
 	you: 'You', assistant: 'AI', sent: 'Sent', seen: 'Seen by AI', atRevision: value => `addressed in revision ${value}`,
 	edit: 'Edit', save: 'Save', resolve: 'Resolve', reopen: 'Ask again', reply: 'Reply and ask again', reopenResolved: 'Reopen', remove: 'Delete',
 	replyPlaceholder: 'Anything to add (optional)', confirmRemove: 'Delete this comment?',
+	confirmDiscard: 'The text you typed is not saved. Discard it?',
+	draftSlideGone: 'The slide of this comment was removed. Click a slide to choose where the comment goes.',
+	unsent: 'Text that was not saved. Copy it to use on the page of a new review URL.',
 	none: 'No comments on this slide yet. Click the slide to add one.', noneAll: 'No comments match.',
 	removedSlide: 'Removed slides', slideHeading: (n, title) => `Slide ${n}: ${title}`, slideImage: n => `Preview of slide ${n}`,
 	sentWaiting: 'Sent. The assistant starts working on it.',
 	sentIdle: 'Sent. The assistant is not waiting now: tell it in the chat to apply the review comments.',
 	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
-	retry: 'Try again',
+	retry: 'Try again', imageTimeout: 'The image did not arrive in time.',
 	closed: 'This deck is no longer open. Ask the assistant for a new review URL.',
 	offline: 'Cannot reach the AISlide MCP server. It may have stopped.',
 	noToken: 'This URL has no token (#token=…). Open the URL the assistant gave you, unchanged.',
@@ -94,7 +100,23 @@ let imageRun = 0;
 // The key (hash|index) of the image on the stage once it has loaded. Until the image of the current slide is there, the stage takes no
 // clicks: the frames that a click picks from belong to the current slide.
 let shownImage = null;
+// What the stage shows: loading, shown, failed (with Try again) or stale: the server had no image for the revision of the page because the
+// deck changed meanwhile, and the next poll loads the image of the revision that it finds, which may be the same one again.
+let stageState = 'loading';
+// The thumbnails of the slide list come one after another. One that did not come because the deck changed meanwhile or the core was busy
+// is asked for again at a later poll; after any other failure it stays empty, and the slide reports the failure when it is shown.
+let thumbnailsLoading = false;
+let thumbnailsMissed = false;
+// The full-size images of the slides, as object URLs, are kept while they fit in IMAGE_BYTES: the least recently used go first, never the
+// image of the current slide. The slide list shows small copies, THUMBNAIL_WIDTH pixels wide, so a long deck does not keep every full-size
+// image. A new revision drops the images and the copies of the earlier one.
+const IMAGE_BYTES = 16 * 1048576;
+const THUMBNAIL_WIDTH = 336;
+// An image that has not arrived by then counts as failed, and the stage offers to load it again. The server answers sooner: by default it
+// waits 30 seconds for a busy core.
+const IMAGE_TIMEOUT_MS = 120000;
 const images = new Map();
+const thumbnails = new Map();
 
 function element(tag, options = {}, children = []) {
 	const node = document.createElement(tag);
@@ -114,15 +136,21 @@ function notice(message) {
 	noticeTimer = setTimeout(() => { box.hidden = true; }, 6000);
 }
 function fatal(message) {
-	$('fatal').textContent = message;
-	$('fatal').hidden = false;
+	const box = $('fatal');
+	box.replaceChildren(element('p', { text: message }));
+	// The page goes with the deck, but text that the user typed and did not save stays here to copy.
+	const texts = unsentTexts();
+	if (texts.length) {
+		box.append(element('p', { text: TEXT.unsent }), element('textarea', { text: texts.join('\n\n'), attributes: { readonly: '', rows: '6', 'aria-label': TEXT.unsent } }));
+	}
+	box.hidden = false;
 	$('main').hidden = true;
 	$('send').disabled = true;
 }
 
-async function call(path, { method = 'GET', body } = {}) {
+async function call(path, { method = 'GET', body, timeout } = {}) {
 	const response = await fetch(`/api/decks/${encodeURIComponent(deckId)}${path}`, {
-		method, cache: 'no-store', credentials: 'omit',
+		method, cache: 'no-store', credentials: 'omit', signal: timeout ? AbortSignal.timeout(timeout) : undefined,
 		headers: { 'X-AISlide-Review-Token': token ?? '', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
@@ -135,22 +163,70 @@ async function call(path, { method = 'GET', body } = {}) {
 }
 const json = async (path, options) => (await call(path, options)).json();
 
+// The full-size image of a slide of the current revision, as { blob, url }. Each use makes it the most recently used.
 function imageFor(index) {
 	const key = `${layout.hash}|${index}`;
-	if (!images.has(key)) {
-		const loading = call(`/pages/${index}?hash=${encodeURIComponent(layout.hash)}`).then(response => response.blob()).then(blob => URL.createObjectURL(blob));
-		images.set(key, loading);
-		loading.catch(() => images.delete(key));
+	const known = images.get(key);
+	if (known) {
+		images.delete(key);
+		images.set(key, known);
+		return known.loading;
 	}
-	return images.get(key);
+	const entry = { bytes: 0 };
+	entry.loading = call(`/pages/${index}?hash=${encodeURIComponent(layout.hash)}`, { timeout: IMAGE_TIMEOUT_MS })
+		.then(response => response.blob())
+		.then(blob => {
+			entry.bytes = blob.size;
+			trimImages(key);
+			return { blob, url: URL.createObjectURL(blob) };
+		});
+	images.set(key, entry);
+	entry.loading.catch(() => { if (images.get(key) === entry) images.delete(key); });
+	return entry.loading;
 }
 function dropImage(key) {
-	const loading = images.get(key);
+	const entry = images.get(key);
 	images.delete(key);
-	loading?.then(url => URL.revokeObjectURL(url), () => {});
+	entry?.loading.then(({ url }) => URL.revokeObjectURL(url), () => {});
 }
+// Keeps the full-size images within IMAGE_BYTES, the least recently used out first. The image of the current slide stays, which is the
+// only one that the page shows by its URL, and so do the one that has just arrived and those still on their way.
+function trimImages(arrived) {
+	let bytes = 0;
+	for (const entry of images.values()) bytes += entry.bytes;
+	const shown = `${layout.hash}|${current}`;
+	for (const [key, entry] of [...images]) {
+		if (bytes <= IMAGE_BYTES) return;
+		if (key === shown || key === arrived || !entry.bytes) continue;
+		bytes -= entry.bytes;
+		dropImage(key);
+	}
+}
+// Drops the full-size images and the thumbnails of every revision but this one.
 function forgetImages(hash) {
 	for (const key of [...images.keys()]) if (!key.startsWith(`${hash}|`)) dropImage(key);
+	for (const [key, url] of [...thumbnails]) {
+		if (key.startsWith(`${hash}|`)) continue;
+		thumbnails.delete(key);
+		URL.revokeObjectURL(url);
+	}
+}
+// A small copy of a slide image for the slide list.
+async function thumbnailOf(blob) {
+	const bitmap = await createImageBitmap(blob);
+	try {
+		const scale = Math.min(1, THUMBNAIL_WIDTH / bitmap.width);
+		const canvas = element('canvas');
+		canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+		canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+		const context = canvas.getContext('2d');
+		context.imageSmoothingQuality = 'high';
+		context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+		const small = await new Promise((resolve, reject) => {
+			canvas.toBlob(value => (value ? resolve(value) : reject(new Error('The thumbnail could not be made'))), 'image/webp', 0.9);
+		});
+		return URL.createObjectURL(small);
+	} finally { bitmap.close(); }
 }
 
 const slideNumber = slideId => (layout?.slides.findIndex(slide => slide.id === slideId) ?? -1) + 1;
@@ -235,15 +311,27 @@ function updateCounts() {
 }
 async function loadThumbnails() {
 	const run = ++thumbnailRun;
+	const hash = layout.hash;
+	thumbnailsLoading = true;
+	thumbnailsMissed = false;
 	for (let index = 0; index < layout.slides.length; index += 1) {
-		if (run !== thumbnailRun) return;
+		const key = `${hash}|${index}`;
 		try {
-			const url = await imageFor(index);
-			if (run !== thumbnailRun) return;
+			if (!thumbnails.has(key)) {
+				const { blob } = await imageFor(index);
+				if (run !== thumbnailRun) return;
+				const url = await thumbnailOf(blob);
+				if (run !== thumbnailRun) { URL.revokeObjectURL(url); return; }
+				thumbnails.set(key, url);
+			}
 			const image = $('slides').children[index]?.querySelector('img');
-			if (image) image.src = url;
-		} catch { /* The thumbnail stays empty; the slide itself reports the failure when shown. */ }
+			if (image && image.getAttribute('src') !== thumbnails.get(key)) image.src = thumbnails.get(key);
+		} catch (error) {
+			if (run !== thumbnailRun) return;
+			if (error.status === 409 || error.status === 503) thumbnailsMissed = true;
+		}
 	}
+	thumbnailsLoading = false;
 }
 
 async function showSlide(index) {
@@ -252,7 +340,6 @@ async function showSlide(index) {
 	const slide = layout.slides[current];
 	const moved = slide.id !== currentSlideId;
 	currentSlideId = slide.id;
-	if (draft && draft.slideId !== slide.id) closeComposer();
 	$('position').textContent = TEXT.position(current + 1, layout.slides.length);
 	$('slide-title').textContent = slide.title;
 	$('previous').disabled = current === 0;
@@ -298,30 +385,33 @@ async function loadSlideImage() {
 	const image = $('slide-image');
 	const stage = $('stage');
 	shownImage = null;
+	stageState = 'loading';
 	image.hidden = true;
 	stage.classList.remove('failed');
 	stage.classList.add('waiting');
 	stageNote(TEXT.loading);
 	try {
-		const url = await imageFor(current);
+		const { url } = await imageFor(current);
 		if (overtaken()) return;
 		image.src = url;
 		await image.decode();
 		if (overtaken()) return;
 		image.hidden = false;
 		shownImage = key;
+		stageState = 'shown';
 		stage.classList.remove('waiting');
 		stageNote(null);
-		forgetImages(hash);
 	} catch (error) {
 		if (overtaken()) return;
-		// The deck has changed: the next poll reads the new revision and shows its image.
-		if (error.status === 409) return;
+		// The deck changed while the image was on its way. The next poll loads the image of the revision that it finds: a new one, or this
+		// one again if the deck has come back to it or the server dropped the image when the revision changed without a change of content.
+		if (error.status === 409) { stageState = 'stale'; return; }
 		// Trying again fetches the image anew, also when it was fetched but could not be decoded.
 		dropImage(key);
+		stageState = 'failed';
 		stage.classList.remove('waiting');
 		stage.classList.add('failed');
-		stageNote(`${TEXT.renderFailed} ${error.message}`, true);
+		stageNote(`${TEXT.renderFailed} ${error.name === 'TimeoutError' ? TEXT.imageTimeout : error.message}`, true);
 	}
 }
 function stageNote(message, retry = false) {
@@ -390,13 +480,33 @@ async function act(comment, action, text) {
 	// A poll that ran while the form was open may have read this change already without drawing the cards, so they are drawn here.
 	renderComments();
 }
+// Cancel, Escape and a form opened on another comment ask before they throw away text that the user typed.
+const mayDiscard = (text, original = '') => !text.trim() || text === original || confirm(TEXT.confirmDiscard);
+// Text typed on the page that no comment holds yet: a new comment, and the change to a comment or the reply being written.
+function unsentTexts() {
+	const texts = [];
+	const typed = draft ? $('composer-text').value.trim() : '';
+	if (typed) texts.push(typed);
+	if (editing?.text?.trim() && editing.text !== editing.original) texts.push(editing.text.trim());
+	return texts;
+}
+function startEditing(comment, mode) {
+	if (editing && !mayDiscard(editing.text ?? '', editing.original)) return;
+	editing = { id: comment.id, mode, fresh: true };
+	renderComments();
+}
 function inlineForm(comment, mode) {
 	const area = element('textarea', { attributes: { rows: '3', maxlength: '4000', placeholder: mode === 'edit' ? TEXT.placeholder : TEXT.replyPlaceholder } });
-	area.value = editing.text ?? (mode === 'edit' ? [...comment.thread].reverse().find(entry => entry.author === 'user')?.text ?? '' : '');
+	if (editing.text === undefined) editing.text = editing.original = mode === 'edit' ? [...comment.thread].reverse().find(entry => entry.author === 'user')?.text ?? '' : '';
+	area.value = editing.text;
 	area.addEventListener('input', () => { if (editing) editing.text = area.value; });
 	const form = element('form', { className: 'inline' }, [area, element('div', { className: 'actions' }, [
 		element('button', { className: 'primary', text: mode === 'edit' ? TEXT.save : comment.status === 'needs_user' ? TEXT.reply : comment.status === 'resolved' ? TEXT.reopenResolved : TEXT.reopen, attributes: { type: 'submit' } }),
-		actionButton(TEXT.cancel, () => { editing = null; renderComments(); }),
+		actionButton(TEXT.cancel, () => {
+			if (!mayDiscard(editing.text, editing.original)) return;
+			editing = null;
+			renderComments();
+		}),
 	])]);
 	form.addEventListener('submit', event => {
 		event.preventDefault();
@@ -423,11 +533,11 @@ function card(comment) {
 	])));
 	const actions = [];
 	if (editing?.id !== comment.id) {
-		if (comment.status === 'open') actions.push(actionButton(TEXT.edit, () => { editing = { id: comment.id, mode: 'edit', fresh: true }; renderComments(); }));
-		if (comment.status === 'needs_user') actions.push(actionButton(TEXT.reply, () => { editing = { id: comment.id, mode: 'reopen', fresh: true }; renderComments(); }, 'primary'));
+		if (comment.status === 'open') actions.push(actionButton(TEXT.edit, () => startEditing(comment, 'edit')));
+		if (comment.status === 'needs_user') actions.push(actionButton(TEXT.reply, () => startEditing(comment, 'reopen'), 'primary'));
 		if (comment.status !== 'resolved') actions.push(actionButton(TEXT.resolve, () => act(comment, 'resolve'), comment.status === 'addressed' ? 'primary' : ''));
-		if (comment.status === 'addressed') actions.push(actionButton(TEXT.reopen, () => { editing = { id: comment.id, mode: 'reopen', fresh: true }; renderComments(); }));
-		if (comment.status === 'resolved') actions.push(actionButton(TEXT.reopenResolved, () => { editing = { id: comment.id, mode: 'reopen', fresh: true }; renderComments(); }));
+		if (comment.status === 'addressed') actions.push(actionButton(TEXT.reopen, () => startEditing(comment, 'reopen')));
+		if (comment.status === 'resolved') actions.push(actionButton(TEXT.reopenResolved, () => startEditing(comment, 'reopen')));
 		actions.push(actionButton(TEXT.remove, () => { if (confirm(TEXT.confirmRemove)) act(comment, 'delete'); }, 'danger'));
 	}
 	const node = element('li', { className: `card status-${comment.status}`, attributes: { 'data-id': comment.id } }, [
@@ -471,6 +581,7 @@ function renderComments() {
 	$('empty').hidden = shown.length > 0;
 }
 
+// A click on a slide while a comment is being written gives that comment a new place; its text stays.
 function openComposer(slide, point, hits) {
 	draft = { slideId: slide.id, point, hits };
 	const select = $('target');
@@ -478,7 +589,6 @@ function openComposer(slide, point, hits) {
 	hits.forEach((item, index) => select.append(element('option', { text: describeElement(item), attributes: { value: `element:${index}` } })));
 	if (point) select.append(element('option', { text: TEXT.targetPoint, attributes: { value: 'point' } }));
 	select.append(element('option', { text: TEXT.targetSlide, attributes: { value: 'slide' } }));
-	$('composer-title').textContent = TEXT.newComment(current + 1);
 	$('composer').hidden = false;
 	showDraftTarget();
 	renderPins();
@@ -489,9 +599,14 @@ function draftHit() {
 	const value = $('target').value;
 	return value.startsWith('element:') ? draft?.hits[Number(value.slice(8))] : undefined;
 }
+// The composer names the slide of the new comment and stays while the user looks at other slides; the target is drawn on its own slide
+// only. A comment whose slide a new revision removed cannot be added until a click on a slide gives it a new place.
 function showDraftTarget() {
-	const hit = draftHit();
-	const item = hit ? elementOf(slideOf(draft.slideId), hit.id, hit.layer) : undefined;
+	const slide = slideOf(draft.slideId);
+	$('composer-title').textContent = slide ? TEXT.newComment(slideNumber(draft.slideId)) : TEXT.draftSlideGone;
+	$('composer-add').disabled = !slide;
+	const hit = draft.slideId === currentSlideId ? draftHit() : undefined;
+	const item = hit ? elementOf(slide, hit.id, hit.layer) : undefined;
 	if (item) place($('focus-box'), item); else $('focus-box').hidden = true;
 }
 function closeComposer() {
@@ -500,6 +615,9 @@ function closeComposer() {
 	$('composer-text').value = '';
 	$('focus-box').hidden = true;
 	if (layout) renderPins();
+}
+function cancelComposer() {
+	if (draft && mayDiscard($('composer-text').value)) closeComposer();
 }
 
 // Whether the form of the comment being edited is on the page. While it is, a poll leaves the cards as they are, so that the typing, the
@@ -526,6 +644,8 @@ async function refresh() {
 	if (changed) {
 		const first = !layout;
 		layout = nextLayout;
+		// The images of the earlier revision are of no use now: the stage and the slide list load those of this one.
+		forgetImages(layout.hash);
 		const index = layout.slides.findIndex(slide => slide.id === currentSlideId);
 		current = index >= 0 ? index : Math.min(current, Math.max(0, layout.slides.length - 1));
 		if (!first) notice(TEXT.updated);
@@ -533,12 +653,18 @@ async function refresh() {
 	renderHeader();
 	if (changed) {
 		renderSlides();
-		await showSlide(current);
-	} else if (listed) {
+		// The image of the slide loads on its own, and the polls go on meanwhile.
+		showSlide(current);
+		return;
+	}
+	if (listed) {
 		updateCounts();
 		renderPins();
 		if (!editingShown()) renderComments();
 	}
+	// An image that did not come because the deck changed meanwhile is asked for again, now that the revision of the page holds.
+	if (stageState === 'stale') loadSlideImage();
+	if (thumbnailsMissed && !thumbnailsLoading) loadThumbnails();
 }
 async function poll() {
 	try { await refresh(); }
@@ -590,13 +716,15 @@ function wire() {
 	});
 	$('stage-retry').addEventListener('click', event => {
 		event.stopPropagation();
-		if (layout) loadSlideImage();
+		if (!layout) return;
+		loadSlideImage();
+		loadThumbnails();
 	});
 	$('target').addEventListener('change', showDraftTarget);
-	$('composer-cancel').addEventListener('click', closeComposer);
+	$('composer-cancel').addEventListener('click', cancelComposer);
 	$('composer').addEventListener('submit', async event => {
 		event.preventDefault();
-		if (!draft) return;
+		if (!draft || !slideOf(draft.slideId)) return;
 		const value = $('target').value;
 		const body = { slide_id: draft.slideId, text: $('composer-text').value };
 		const hit = draftHit();
@@ -617,13 +745,21 @@ function wire() {
 		} catch (error) { notice(TEXT.failed(error.message)); }
 	});
 	document.addEventListener('keydown', event => {
+		// A key that an input method takes, such as Escape that cancels a conversion, is not for the page.
+		if (event.isComposing || event.keyCode === 229) return;
 		if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select')) {
-			if (event.key === 'Escape' && event.target.id === 'composer-text') closeComposer();
+			if (event.key === 'Escape' && event.target.id === 'composer-text') cancelComposer();
 			return;
 		}
-		if (event.key === 'Escape') closeComposer();
+		if (event.key === 'Escape') cancelComposer();
 		else if (event.key === 'ArrowLeft' || event.key === 'PageUp') showSlide(current - 1);
 		else if (event.key === 'ArrowRight' || event.key === 'PageDown') showSlide(current + 1);
+	});
+	// Closing or reloading the tab with typed text that no comment holds yet asks first.
+	window.addEventListener('beforeunload', event => {
+		if (!unsentTexts().length) return;
+		event.preventDefault();
+		event.returnValue = '';
 	});
 }
 

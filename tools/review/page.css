@@ -63,6 +63,9 @@ button.danger { color: var(--danger); }
 .ai-state.waiting::before { background: #1f9d55; }
 
 .fatal { margin: 48px auto; max-width: 640px; padding: 16px 20px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--danger); border-radius: 8px; }
+.fatal p { margin: 0; }
+.fatal p + p { margin-top: 12px; }
+.fatal textarea { display: block; width: 100%; margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
 
 .layout {
 	display: grid;
