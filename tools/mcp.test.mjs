@@ -5772,6 +5772,105 @@ test('multiplex the second request of a call waits for the first when other call
   }, ['--tool-profile', 'full', '--busy-timeout-ms', '0', '--core-concurrency', '2']);
 });
 
+test('multiplex a call that sent two requests together answers a failure once both have left the core, and the request that did not fail is cancelled', async () => {
+  const input = structuredClone(guidedExamples()[0]);
+  const brief = { version: 1, instruction: 'Synthetic instruction', language: 'en' };
+  for (const tool of ['validate_guided_presentation', 'create_guided_presentation']) for (const [places, refused, expected, coreCalls] of [
+    // One place: the comparison with the plan waited for the request that the core refuses, and is not sent.
+    [1, tool, [`start ${tool}`, `refused ${tool}`], 1],
+    // Two places: both run, and the one that the core did not refuse is cancelled, whichever of the two it is.
+    [2, tool, [`start ${tool}`, 'start proposal_alignment', `refused ${tool}`, 'cancelled proposal_alignment'], 2],
+    [2, 'proposal_alignment', [`start ${tool}`, 'start proposal_alignment', 'refused proposal_alignment', `cancelled ${tool}`], 2],
+  ]) await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
+    const invoke = (name, input) => {
+      const entry = registrations.get(name);
+      return entry.callback(entry.config.inputSchema.parse(input), { signal: new AbortController().signal });
+    };
+    const order = [];
+    let inCore = 0;
+    let refuse = true;
+    fixture.onRequest = async (request, options) => {
+      if (request.op === 'propose_presentation') return { brief_hash: '1'.repeat(64), status: 'proposed' };
+      if (request.op === 'accept_proposal') return { plan_hash: '2'.repeat(64), slides: [] };
+      const refuses = refuse && request.op === refused;
+      order.push(`start ${request.op}`);
+      inCore += 1;
+      try {
+        // The request that the core refuses fails after 10 ms and the other one takes 40 ms. Like a core process, a request whose call
+        // is cancelled ends with a cancellation, and a moment later rather than at once.
+        await new Promise((resolve, reject) => {
+          const cancel = () => { clearTimeout(timer); setImmediate(() => reject(new Error('Operation cancelled'))); };
+          const timer = setTimeout(resolve, refuses ? 10 : 40);
+          if (options.signal.aborted) cancel(); else options.signal.addEventListener('abort', cancel, { once: true });
+        });
+        if (refuses) throw new Error(`The core refused ${request.op}`);
+        order.push(`end ${request.op}`);
+        if (request.op === 'proposal_alignment') return { aligned: true };
+        if (request.op === 'create_guided_presentation') return { profile_id: request.input.profile_id, validation: { ready: true }, document: { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Synthetic', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Synthetic', background: 'FFFFFF', elements: [], notes: '' }] } } };
+        return { ready: true, issues: [], diagnostics: [] };
+      } catch (error) {
+        order.push(`${error.message === 'Operation cancelled' ? 'cancelled' : 'refused'} ${request.op}`);
+        throw error;
+      } finally { inCore -= 1; }
+    };
+    const { proposal_id } = await call('propose_presentation', { brief });
+    const { plan_id } = await call('accept_proposal', { proposal_id, outline_id: 'synthetic', confirmed_by_user: true });
+    const settings = `${tool}, the core refuses ${refused}, --core-concurrency ${places}`;
+    const reply = await invoke(tool, { input, plan_id });
+    // The call reports the request that the core refused and not the cancellation of the other one. By then neither is in the core.
+    assert.equal(inCore, 0, `a request of the call is still in the core when the call answers: ${settings}`);
+    assert.equal(reply.isError, true, settings);
+    assert.equal(reply.content[0].text, `The core refused ${refused}`, settings);
+    assert.deepEqual(order, expected, settings);
+    assert.equal(reply._meta.aislide_timing.core_calls, coreCalls, settings);
+    // The corrected call follows at once. This server does not wait (--busy-timeout-ms 0): it would refuse the call as busy if a
+    // request of the failed call still held a place.
+    refuse = false;
+    const corrected = await call(tool, { input, plan_id });
+    assert.deepEqual(corrected.plan_alignment, { aligned: true }, settings);
+    assert.equal(inCore, 0, settings);
+    // The failed creation kept no deck.
+    assert.equal((await call('list_decks')).decks.length, tool === 'create_guided_presentation' ? 1 : 0, settings);
+  }, ['--tool-profile', 'full', '--core-concurrency', String(places), '--busy-timeout-ms', '0']);
+});
+
+test('multiplex a call whose first request finds the core busy reports that, and its second request is not sent afterwards', async () => {
+  const input = structuredClone(guidedExamples()[0]);
+  const brief = { version: 1, instruction: 'Synthetic instruction', language: 'en' };
+  await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
+    const invoke = (name, input) => {
+      const entry = registrations.get(name);
+      return entry.callback(entry.config.inputSchema.parse(input), { signal: new AbortController().signal });
+    };
+    const deck = await call('create_presentation', { title: 'Synthetic' });
+    const gate = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const sent = [];
+    fixture.onRequest = async request => {
+      if (request.op === 'propose_presentation') return { brief_hash: '1'.repeat(64), status: 'proposed' };
+      if (request.op === 'accept_proposal') return { plan_hash: '2'.repeat(64), slides: [] };
+      if (request.op === 'preview_presentation') { started.resolve(); await gate.promise; return syntheticPreview(request); }
+      sent.push(request.op);
+      return request.op === 'proposal_alignment' ? { aligned: true } : { ready: true, issues: [], diagnostics: [] };
+    };
+    const { proposal_id } = await call('propose_presentation', { brief });
+    const { plan_id } = await call('accept_proposal', { proposal_id, outline_id: 'synthetic', confirmed_by_user: true });
+    // The preview of another deck holds the one place for longer than a call waits (--busy-timeout-ms 50).
+    const preview = invoke('preview_presentation', { deck_id: deck.deck_id, include_images: false });
+    await started.promise;
+    const reply = await invoke('validate_guided_presentation', { input, plan_id });
+    assert.equal(reply.isError, true);
+    const busy = JSON.parse(reply.content[0].text);
+    assert.deepEqual([busy.code, busy.scope, busy.active_tool], ['busy', 'core:editing', 'preview_presentation']);
+    assert.equal(reply._meta.aislide_timing.core_calls, 0, 'neither request of the call got a place');
+    // The place becomes free. The comparison with the plan does not take it: it waited for the check and was cancelled with it.
+    gate.resolve();
+    assert.equal((await preview).isError, undefined);
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.deepEqual(sent, []);
+  }, ['--tool-profile', 'full', '--busy-timeout-ms', '50', '--core-concurrency', '1']);
+});
+
 test('multiplex the core concurrency option is a number from one to eight or auto, and the workflow guide states what the server runs at once', async () => {
   for (const value of ['0', '9', '2.5', 'many']) await assert.rejects(feedbackMcpFixture(async () => {}, ['--core-concurrency', value]), value);
   const workflow = async value => {

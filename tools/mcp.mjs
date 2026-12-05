@@ -910,13 +910,32 @@ async function requestCore(request, options) {
 	if (!call) return runCore(request, { ...options, admit });
 	const started = performance.now();
 	call.core_calls += 1;
+	let failed = false;
 	try { return await runCore(request, { ...options, admit }); }
+	catch (error) { failed = true; throw error; }
 	finally {
-		// The requests of this call that waited for this one go on: its place in the lane is free by now.
-		if (mine) { call.in_core.splice(call.in_core.indexOf(mine), 1); mine.end(); }
+		// The requests of this call that waited for this one go on: its place in the lane is free by now. After a failure they go on in
+		// the next turn of the event loop: by then the call has heard of the failure and has cancelled the requests it sent together
+		// with this one (sendTogether), and a cancelled request asks for no place.
+		if (mine) { call.in_core.splice(call.in_core.indexOf(mine), 1); if (failed) setImmediate(mine.end); else mine.end(); }
 		// The round trip is the time in the core client without the wait for the lane. Requests that ran side by side each count in full.
 		call.core_roundtrip_ms += performance.now() - started - waited;
 	}
+}
+
+// The requests that one call sends together end together. When one of them fails, nobody reads what the others return: they are
+// cancelled, and the call reports the failure, the first one, once every request has left the core. A request left to run would keep
+// its place in the lane after its call has answered: the next call would wait for it or, on a server that does not wait, be refused as
+// busy. `send` gets the signal that each of its requests has to take, and returns the requests in the order in which it sent them.
+async function sendTogether(signal, send) {
+	const others = new AbortController();
+	let failure;
+	const results = await Promise.allSettled(send(AbortSignal.any([signal, others.signal])).map(async sent => {
+		try { return await sent; }
+		catch (error) { failure ??= { error }; others.abort(); throw error; }
+	}));
+	if (failure) throw failure.error;
+	return results.map(result => result.value);
 }
 
 function withAssetReference(schema) {
@@ -1815,8 +1834,9 @@ register('validate_guided_presentation', 'Dry-run a structured outline, clause-t
 	// The rules of a stored input are read from the input as it is checked now; those of an input sent whole came with the call.
 	const rules = input === undefined ? documentRuleIssues(strictGuidedCall, { input: checked }) : documentRules;
 	// The check of the input and its comparison with the plan do not depend on each other, so the core runs them side by side when it has
-	// room for both. Without room the comparison waits for the check (see requestCore).
-	const [validation, plan_alignment] = await Promise.all([client.validateGuidedPresentation(checked, { signal }), plan ? client.proposalAlignment(plan.brief, plan.selection, checked, { signal }) : undefined]);
+	// room for both. Without room the comparison waits for the check (see requestCore). When one of the two fails, the other is cancelled
+	// and the call answers after both have left the core (see sendTogether).
+	const [validation, plan_alignment] = await sendTogether(signal, both => [client.validateGuidedPresentation(checked, { signal: both }), plan ? client.proposalAlignment(plan.brief, plan.selection, checked, { signal: both }) : undefined]);
 	const review = withRuleDiagnostics(validation, checked, rules);
 	const stored = rememberGuidedInput(checked);
 	return { ...review, ...(stored ? { input_id: stored } : {}), ...(plan_alignment ? { plan_alignment } : {}) };
@@ -1827,8 +1847,8 @@ register('create_guided_presentation', 'Create a NEW evidence-led presentation a
 	const supplied = input ?? creatableGuidedInput(input_id);
 	assertDeckCapacity();
 	const id = randomUUID();
-	// The creation and the comparison with the plan run like the two requests of a validation.
-	const [result, plan_alignment] = await Promise.all([client.createGuidedPresentation(id, supplied, options), plan ? client.proposalAlignment(plan.brief, plan.selection, supplied, { signal }) : undefined]);
+	// The creation and the comparison with the plan run, and end, like the two requests of a validation.
+	const [result, plan_alignment] = await sendTogether(signal, both => [client.createGuidedPresentation(id, supplied, { ...options, signal: both }), plan ? client.proposalAlignment(plan.brief, plan.selection, supplied, { signal: both }) : undefined]);
 	if (signal.aborted) throw new Error('Operation cancelled');
 	storeHandle(decks, id, result.session);
 	return { deck_id: id, revision: result.session.revision, slides: result.session.document.deck.slides.length, profile_id: result.profile_id, validation: result.validation, model_inference: false, ...planReceipt(plan_id, plan), ...(plan_alignment ? { plan_alignment } : {}) };

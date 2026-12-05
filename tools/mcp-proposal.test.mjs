@@ -311,6 +311,25 @@ test('with one place in the core and no waiting, a call that compares its input 
   } finally { await session.client.close(); }
 });
 
+test('with one place in the core and no waiting, the corrected call that follows a refused creation at once is not refused as busy', async () => {
+  const session = await connect(['--proposal-mode', 'on', '--core-concurrency', '1', '--busy-timeout-ms', '0'], 'proposal-refused-creation');
+  try {
+    const { input, brief, visuals } = plannedExample();
+    const proposal = await session.call('propose_presentation', { brief });
+    const plan = await session.call('accept_proposal', { proposal_id: proposal.proposal_id, outline_id: proposal.outlines[0].id, visuals, confirmed_by_user: true });
+    // The core refuses to create from an input whose headline names evidence that the input does not have. The comparison with the
+    // plan waited for the creation and is cancelled with it: left to run, it would hold the one place when the next call arrives.
+    const unsupported = structuredClone(input);
+    unsupported.slides[0].support[0].evidence_ids = ['missing'];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      assert.match(await session.refusal('create_guided_presentation', { input: unsupported, plan_id: plan.plan_id }), /missing evidence/);
+      const created = await session.call('create_guided_presentation', { input, plan_id: plan.plan_id });
+      assert.deepEqual([created.slides, created.plan_alignment.aligned], [3, true]);
+    }
+    assert.equal((await session.call('list_decks')).decks.length, 3, 'a refused creation keeps no deck');
+  } finally { await session.client.close(); }
+});
+
 test('a validated guided input is stored, corrected by slide and created without being sent again', async () => {
   const session = await connect([], 'guided-input-reuse');
   try {
