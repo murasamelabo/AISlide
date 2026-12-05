@@ -114,9 +114,16 @@ function hasActiveMutation() {
 	return [...reservedSlots.values()].some(count => count > 0);
 }
 // Starts the waiting calls that fit, from the head of the queue. The first one that does not fit stops the rest, so a call that needs
-// the whole scope is not overtaken by smaller ones that arrived after it.
-function admitQueued(key, lock) {
+// the whole scope is not overtaken by smaller ones that arrived after it. A place given back (`released`) that would go to another
+// request of the same call goes in the next turn of the event loop instead: a call that has failed has cancelled that request by then
+// (sendTogether), and a cancelled request leaves the queue rather than starting work whose result nobody reads. Until then the queue
+// waits, and a request that arrives meanwhile queues behind it.
+function admitQueued(key, lock, released) {
 	while (lock.queue.length && lock.used + lock.queue[0].holder.units <= lock.capacity) {
+		if (released?.owner && lock.queue[0].holder.owner === released.owner) {
+			setImmediate(() => { if (scopeLocks.get(key) === lock) admitQueued(key, lock); });
+			return;
+		}
 		const next = lock.queue.shift();
 		lock.holders.push(next.holder);
 		lock.used += next.holder.units;
@@ -130,14 +137,15 @@ function releaseScopeLock(key, holder) {
 	if (index < 0) return;
 	lock.holders.splice(index, 1);
 	lock.used -= holder.units;
-	admitQueued(key, lock);
+	admitQueued(key, lock, holder);
 }
 // Whether a call that asks for the scope now starts at once: its units fit, and no call that arrived before it still waits.
 function scopeHasRoom(key, units) {
 	const lock = scopeLocks.get(key);
 	return !lock || !lock.queue.length && lock.used + Math.min(units, lock.capacity) <= lock.capacity;
 }
-async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, owner, units = 1, capacity = 1, onQueued }) {
+// `after`, for a request whose call already has requests in the scope, settles once they have ended (requestCore).
+async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, owner, units = 1, capacity = 1, onQueued, after }) {
 	if (signal?.aborted) throw new Error('Operation cancelled');
 	const lock = getScopeLock(key, capacity);
 	const holder = { toolName, readOnly, owner, units: Math.min(units, lock.capacity), startedAt: performance.now() };
@@ -148,13 +156,22 @@ async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, ow
 		return () => releaseScopeLock(key, holder);
 	}
 	const deck_id = key.startsWith('deck:') ? key.slice(5) : undefined;
-	if (timeoutMs <= 0 || lock.queue.length >= MAX_QUEUED_CALLS) {
-		throw new BusyTimeoutError({ scope: key, deck_id, active_tool: lock.active.toolName, active_read_only: lock.active.readOnly, queued_count: lock.queue.length, waited_ms: 0 });
-	}
-	const started = performance.now();
+	// While a place passes to the next request of the same call (admitQueued), the queue waits with no holder: the reply then names the
+	// request that the place goes to.
+	const busy = waited_ms => {
+		const active = lock.active ?? lock.queue[0]?.holder;
+		return new BusyTimeoutError({ scope: key, deck_id, active_tool: active?.toolName ?? 'unknown', active_read_only: active?.readOnly ?? false, queued_count: lock.queue.length, waited_ms });
+	};
+	// A request whose call has earlier requests in the scope is not refused because of them: it takes its place in the queue now, so
+	// that calls arriving later do not overtake it, and its wait counts against the timeout only once they have ended. A server that
+	// does not wait refuses it only if it has not started by then.
+	if (lock.queue.length >= MAX_QUEUED_CALLS || timeoutMs <= 0 && !after) throw busy(0);
 	// The caller hears that it has to wait before the wait begins, so that it can let go of what it need not hold meanwhile.
 	onQueued?.();
 	await new Promise((resolve, reject) => {
+		let waiting = true;
+		let started;
+		let timer;
 		const entry = {
 			holder,
 			wake: () => { cleanup(); resolve(); },
@@ -166,30 +183,33 @@ async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, ow
 			// A call that gave up at the head of the queue no longer holds back the calls behind it.
 			admitQueued(key, lock);
 		};
+		const cleanup = () => {
+			waiting = false;
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', onAbort);
+		};
 		const onAbort = () => {
 			cleanup();
 			remove();
 			reject(new Error('Operation cancelled'));
 		};
-		const timer = setTimeout(() => {
+		const expire = () => {
 			cleanup();
 			remove();
-			reject(new BusyTimeoutError({
-				scope: key,
-				deck_id,
-				active_tool: lock.active?.toolName ?? 'unknown',
-				active_read_only: lock.active?.readOnly ?? false,
-				queued_count: lock.queue.length,
-				waited_ms: Math.round(performance.now() - started),
-			}));
-		}, timeoutMs);
-		timer.unref?.();
-		const cleanup = () => {
-			clearTimeout(timer);
-			signal?.removeEventListener('abort', onAbort);
+			reject(busy(Math.round(performance.now() - started)));
+		};
+		const startClock = () => {
+			if (!waiting) return;
+			started = performance.now();
+			if (timeoutMs <= 0) { expire(); return; }
+			timer = setTimeout(expire, timeoutMs);
+			timer.unref?.();
 		};
 		signal?.addEventListener('abort', onAbort, { once: true });
 		lock.queue.push(entry);
+		// The clock of a request that waited for its own call starts in the next turn of the event loop, by when a place that the call gave
+		// back has gone to the next request (admitQueued).
+		if (after) after.then(() => setImmediate(startClock)); else startClock();
 	});
 	if (signal?.aborted) {
 		releaseScopeLock(key, holder);
@@ -883,9 +903,10 @@ function withRuleDiagnostics(review, input, documentRules) {
 // wait, and their payloads would otherwise stay in memory together.
 //
 // A call is not refused because of its own request. When a call already has requests in a lane and a further one cannot start at once,
-// that one first waits for them, outside the queue and its timeout: the place it needs may be the one they hold (a lane with one place,
-// a request that takes the whole lane, a lane that other calls fill). In the queue it would wait for its own call until the busy timeout
-// ran out, or be refused at once on a server that does not wait. After them it takes its turn like any other request.
+// that one takes its place in the queue on arrival like any other request, so that a call arriving later does not overtake it, but its
+// wait counts against the busy timeout only once those requests have ended: the place it needs may be the one they hold (a lane with
+// one place, a request that takes the whole lane, a lane that other calls fill). A server that does not wait refuses it only if it has
+// not started by then.
 async function requestCore(request, options) {
 	const call = coreTimings.getStore();
 	let waited = 0;
@@ -894,14 +915,15 @@ async function requestCore(request, options) {
 		const asked = performance.now();
 		const key = `core:${lane}`;
 		try {
+			let after;
 			if (call) {
 				const earlier = call.in_core.filter(other => other.key === key).map(other => other.ended);
 				mine = { key };
 				mine.ended = new Promise(resolve => { mine.end = resolve; });
 				call.in_core.push(mine);
-				if (earlier.length && !scopeHasRoom(key, units)) { queued?.(); await Promise.all(earlier); }
+				if (earlier.length) after = Promise.all(earlier);
 			}
-			return await acquireScopeLock(key, { toolName: call?.tool ?? 'resource', readOnly: call?.readOnly ?? true, signal: options?.signal, timeoutMs: busyTimeoutMs, owner: call, units, capacity, onQueued: queued });
+			return await acquireScopeLock(key, { toolName: call?.tool ?? 'resource', readOnly: call?.readOnly ?? true, signal: options?.signal, timeoutMs: busyTimeoutMs, owner: call, units, capacity, onQueued: queued, after });
 		}
 		// A request that got no place did not reach the core.
 		catch (error) { if (call) call.core_calls -= 1; throw error; }
@@ -910,14 +932,11 @@ async function requestCore(request, options) {
 	if (!call) return runCore(request, { ...options, admit });
 	const started = performance.now();
 	call.core_calls += 1;
-	let failed = false;
 	try { return await runCore(request, { ...options, admit }); }
-	catch (error) { failed = true; throw error; }
 	finally {
-		// The requests of this call that waited for this one go on: its place in the lane is free by now. After a failure they go on in
-		// the next turn of the event loop: by then the call has heard of the failure and has cancelled the requests it sent together
-		// with this one (sendTogether), and a cancelled request asks for no place.
-		if (mine) { call.in_core.splice(call.in_core.indexOf(mine), 1); if (failed) setImmediate(mine.end); else mine.end(); }
+		// The requests of this call that wait for this one now count their wait against the timeout. The place this one gave back passes
+		// to them in the next turn of the event loop (admitQueued): after a failure, the call has cancelled them by then.
+		if (mine) { call.in_core.splice(call.in_core.indexOf(mine), 1); mine.end(); }
 		// The round trip is the time in the core client without the wait for the lane. Requests that ran side by side each count in full.
 		call.core_roundtrip_ms += performance.now() - started - waited;
 	}
@@ -2162,7 +2181,7 @@ const proposalWorkflow = [
 	'Revise with the user. To add, remove, split or reorder points, to set the order the user gave (keep_order), to drop visuals the user does not want (exclusions) or to change the length, change the brief and call propose_presentation again. A point whose items no visual holds on one slide comes with split, the number of slides it needs: offer to divide it into that many points or to reduce its items, because accept_proposal refuses it undivided unless the user chooses "text" or a visual that holds them. With keep_order, a slide the outline adds may name in overlaps_point a point elsewhere that covers the same ground: ask the user whether to keep both.',
 	'When the user has chosen, call accept_proposal with the outline they chose, the slides whose visual they changed and the slides they removed. Set confirmed_by_user to true only after the user chose or approved; the server cannot verify who confirmed. A request to decide for them ("you choose") is their approval of the recommended outline: say which outline and visuals you took. A visual that the brief rules out for its slide is refused with the reason and what to change: tell the user and choose again with them.',
 	'Build from the plan. Keep its slide IDs. inputs holds a synthetic example per part preset that shows the shape only: replace every label, value and image with the real content. Pass plan_id to the tool that creates the deck; while proposal mode is on, create_presentation, create_guided_presentation, compile_report, generate_report, compile_data_report and import_template refuse to start a deck without it. The server checks that the plan exists, not that the deck follows it: following the plan is your part. Opening and editing an existing deck needs no plan.',
-	'For the guided path, pass plan_id to validate_guided_presentation and read plan_alignment: slides the plan has and the input lacks, slides the plan does not have, a different visual, profile or language, and a changed order. A difference is a question to settle with the user, not an error. Guided creation has no text-only page: leave the planned text-led pages out of the input, where plan_alignment lists them in added_after_creation, and add them after creation. Then create from the input_id of the validation.',
+	'For the guided path, pass plan_id to validate_guided_presentation and read plan_alignment: slides the plan has and the input lacks, slides the plan does not have, a repeated slide ID, a different visual, profile or language, and a changed order. A difference is a question to settle with the user, not an error. Guided creation has no text-only page: leave the planned text-led pages out of the input, where plan_alignment lists them in added_after_creation, and add them after creation. Then create from the input_id of the validation.',
 	'Keep every open item of the plan visible as an assumption or an unknown until the user confirms it. Never invent a fact, a number or a source; leave an unknown number as xx.',
 	'A proposal is compiled from fixed rules over the brief. The server calls no model, does not interpret the instruction text and verifies nothing: the relations and counts are your classification, and model_inference, classification_verified and facts_verified are false in every answer. Proposals and plans last until the server restarts.',
 ].join('\n\n');

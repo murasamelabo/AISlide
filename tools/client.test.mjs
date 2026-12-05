@@ -1631,7 +1631,7 @@ test('proposal SDK forwards the brief, the choice and the guided input, and the 
 
   const client = new AislideClient(requestCore);
   const guide = await client.proposalGuide();
-  assert.deepEqual([guide.version, guide.goals.length, guide.relations.length, guide.model_inference], [1, 5, 20, false]);
+  assert.deepEqual([guide.version, guide.goals.length, guide.relations.length, guide.model_inference, guide.classification_verified, guide.facts_verified], [1, 5, 20, false, false, false]);
   assert.ok(guide.goals.find(goal => goal.id === 'explanation').outlines.some(outline => outline.id === selection.outline_id));
   const proposal = await client.proposePresentation(brief);
   assert.deepEqual([proposal.status, proposal.profile.id, proposal.model_inference, proposal.classification_verified, proposal.facts_verified], ['ready_for_choice', 'technical-explainer', false, false, false]);
@@ -1643,6 +1643,7 @@ test('proposal SDK forwards the brief, the choice and the guided input, and the 
   await assert.rejects(() => client.acceptProposal(brief, { ...selection, confirmed_by_user: false }), /confirmed_by_user must be true/);
   const alignment = await client.proposalAlignment(brief, selection, input);
   assert.deepEqual([alignment.aligned, alignment.plan_hash, alignment.planned_slides, alignment.supplied_slides], [true, plan.plan_hash, 3, 3]);
+  assert.deepEqual([alignment.model_inference, alignment.classification_verified, alignment.facts_verified], [false, false, false]);
   const reordered = await client.proposalAlignment(brief, selection, { ...input, slides: [input.slides[1], input.slides[0], input.slides[2]] });
   assert.deepEqual([reordered.aligned, reordered.order_changed], [false, true]);
   // The plan is what guided creation can build: the input that follows it is ready.
@@ -1670,8 +1671,10 @@ test('proposal SDK declarations type the brief, the choice and the flags that st
     const proposal: Promise<PresentationProposal> = client.proposePresentation(brief, options);
     const plan: Promise<PresentationPlan> = client.acceptProposal(brief, selection, options);
     const alignment: Promise<ProposalAlignment> = client.proposalAlignment(brief, selection, guided, options);
-    const flags: [false, false, false, false, false, false, true] = [proposed.model_inference, proposed.classification_verified, proposed.facts_verified,
-      planned.model_inference, planned.classification_verified, planned.facts_verified, planned.confirmed_by_user];
+    declare const guidance: ProposalGuide;
+    const flags: [false, false, false, false, false, false, true, false, false, false, false, false, false] = [proposed.model_inference, proposed.classification_verified, proposed.facts_verified,
+      planned.model_inference, planned.classification_verified, planned.facts_verified, planned.confirmed_by_user,
+      aligned.model_inference, aligned.classification_verified, aligned.facts_verified, guidance.model_inference, guidance.classification_verified, guidance.facts_verified];
     const preset: string | undefined = proposed.points[0].visual?.primary.preset;
     const relation: ProposalRelation | undefined = proposed.points[0].relation;
     const goal: ProposalGoal = planned.goal;
@@ -1679,7 +1682,8 @@ test('proposal SDK declarations type the brief, the choice and the flags that st
     const split: number | undefined = proposed.points[0].visual?.split;
     const heldBack: string | undefined = proposed.points[0].visual?.withheld?.[0].reason;
     const later: string[] | undefined = aligned.added_after_creation;
-    void [guide, proposal, plan, alignment, flags, preset, relation, goal, planned.inputs['list/rows'], overlap, split, heldBack, later];
+    const repeated: string[] | undefined = aligned.duplicated;
+    void [guide, proposal, plan, alignment, flags, preset, relation, goal, planned.inputs['list/rows'], overlap, split, heldBack, later, repeated];
   `;
   const check = sourceText => {
     const compilerOptions = { noEmit: true, strict: true, skipLibCheck: false, target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
@@ -1704,6 +1708,8 @@ test('proposal SDK declarations type the brief, the choice and the flags that st
     "const inferred: PresentationProposal['model_inference'] = true;",
     "const classified: PresentationProposal['classification_verified'] = true;",
     "const verified: PresentationPlan['facts_verified'] = true;",
+    "const alignedVerified: ProposalAlignment['facts_verified'] = true;",
+    "const guideClassified: ProposalGuide['classification_verified'] = true;",
     "const unconfirmedPlan: PresentationPlan['confirmed_by_user'] = false;",
     "client.proposePresentation('Explain sign-in');",
     "client.acceptProposal(brief);",

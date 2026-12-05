@@ -287,6 +287,20 @@ fn exclusions_remove_candidates_and_never_add_one() {
     assert_eq!(risks["primary"]["preset"], "list/rows");
     assert!(risks["withheld"].as_array().unwrap().iter().any(|entry| entry["preset"] == "list/icon-rows"));
     assert!(!serde_json::to_string(&proposal["points"]).unwrap().contains("\"preset\":\"list-horizontal/icon-columns\",\"name\"") || point(&proposal, "risks")["visual"]["primary"]["preset"] != "list-horizontal/icon-columns");
+
+    // A brief that shows no image asks for none: the slide describes the screen in text, and no open item waits for an image.
+    for exclusions in [json!({"images": true}), json!({"visuals": true})] {
+        let mut value = explanation();
+        value["exclusions"] = exclusions.clone();
+        let proposal = propose(value.clone());
+        let screen = point(&proposal, "screen");
+        assert_eq!(screen["visual"]["primary"]["preset"], "list/rows", "{exclusions}");
+        assert!(screen["information"].as_array().unwrap().iter().all(|need| need["status"] != "missing"), "{exclusions}: {screen}");
+        assert!(proposal["questions"].as_array().unwrap().iter().all(|question| question["id"] != "image"), "{exclusions}");
+        let plan = serde_json::to_value(proposal::accept(&brief(value), &selection(json!({"outline_id": "overview-first", "visuals": {"s7": "text"}, "confirmed_by_user": true}))).unwrap()).unwrap();
+        let slide = plan["slides"].as_array().unwrap().iter().find(|slide| slide["point_id"] == "screen").unwrap()["id"].clone();
+        assert!(plan["open_items"].as_array().unwrap().iter().all(|item| item["scope"] != slide || item["status"] != "missing"), "{exclusions}: {}", plan["open_items"]);
+    }
 }
 
 #[test]
@@ -560,8 +574,15 @@ fn accept_refuses_a_visual_that_the_brief_rules_out_for_the_slide() {
     let explain = brief(explanation());
     let error = reject(&explain, "overview-first", json!({"s5": "line-graph/balanced", "s7": "text"}));
     assert!(error.contains("selection.visuals[\"s5\"] is \"line-graph/balanced\", which the plan cannot use. It draws measured values, and point \"numbers\" has none at hand. Set quantities to true on the point"), "{error}");
-    // A chart that the tables do not name is judged by its family in the part catalog.
+    // A chart that the tables do not name is judged by its family in the part catalog, and a diagram by whether its part can be made
+    // without values.
     assert!(reject(&explain, "overview-first", json!({"s5": "area-graph/balanced", "s7": "text"})).contains("It draws measured values"));
+    for preset in ["ranking/balanced", "matrix/heatmap", "flow/sankey", "scale-contrast/focus", "map/focus"] {
+        let error = reject(&explain, "overview-first", json!({"s5": preset, "s7": "text"}));
+        assert!(error.contains("It draws measured values, and point \"numbers\" has none at hand"), "{preset}: {error}");
+    }
+    let places = proposal::accept(&explain, &selection(json!({"outline_id": "overview-first", "visuals": {"s5": "map/balanced", "s7": "text"}, "confirmed_by_user": true}))).unwrap();
+    assert_eq!((places.slides[4].visual.preset.as_deref(), places.slides[4].visual.choice), (Some("map/balanced"), "other"), "a map of places draws without values");
     let error = reject(&explain, "overview-first", json!({"s9": "vertical-bar-graph/balanced", "s7": "text"}));
     assert!(error.contains("a slide that the outline adds has none at hand. Add a point with quantities set to true"), "{error}");
     assert!(reject(&explain, "overview-first", json!({"s6": "list-horizontal/image-columns", "s7": "text"})).contains("It shows an approved image, and point \"screen\" has none"));
@@ -575,6 +596,16 @@ fn accept_refuses_a_visual_that_the_brief_rules_out_for_the_slide() {
     let error = reject(&brief(value.clone()), "overview-first", json!({"s3": "flow/open-steps", "s7": "text"}));
     assert!(error.contains("which the plan cannot use. The brief excludes diagrams. Remove the exclusion from the brief and propose again"), "{error}");
     assert!(reject(&brief(value), "overview-first", json!({"s3": "venn/balanced", "s7": "text"})).contains("The brief excludes diagrams"), "the catalog names the family of a preset outside the tables");
+    // A diagram that draws measured values is a chart to a brief that excludes charts, even with the values at hand.
+    let mut value = explanation();
+    value["points"][3]["quantities"] = json!(true);
+    value["exclusions"] = json!({"charts": true});
+    let charted = brief(value);
+    for preset in ["line-graph/balanced", "ranking/balanced", "matrix/heatmap", "flow/sankey", "scale-contrast/balanced"] {
+        assert!(reject(&charted, "overview-first", json!({"s5": preset, "s7": "text"})).contains("The brief excludes charts"), "{preset}");
+    }
+    let places = proposal::accept(&charted, &selection(json!({"outline_id": "overview-first", "visuals": {"s5": "map/balanced", "s7": "text"}, "confirmed_by_user": true}))).unwrap();
+    assert_eq!(places.slides[4].visual.preset.as_deref(), Some("map/balanced"), "a diagram that draws no values is not a chart");
     let mut value = explanation();
     value["exclusions"] = json!({"visuals": true});
     assert!(reject(&brief(value.clone()), "overview-first", json!({"s3": "list-horizontal/icon-cards", "s7": "text"})).contains("The brief asks for text only"));
@@ -625,6 +656,7 @@ fn alignment_compares_a_guided_input_with_the_plan_by_slide_visual_profile_and_l
     assert_eq!((aligned["planned_slides"].as_u64(), aligned["supplied_slides"].as_u64(), aligned["order_changed"].as_bool()), (Some(8), Some(6), Some(false)));
     assert_eq!(aligned["added_after_creation"], json!(["s5", "s7"]), "text-led pages are added after guided creation");
     assert_eq!(aligned["plan_hash"], plan["plan_hash"]);
+    assert_eq!((aligned["model_inference"].as_bool(), aligned["classification_verified"].as_bool(), aligned["facts_verified"].as_bool()), (Some(false), Some(false), Some(false)));
 
     let mut changed = planned.clone();
     changed.swap(0, 1);
@@ -639,6 +671,19 @@ fn alignment_compares_a_guided_input_with_the_plan_by_slide_visual_profile_and_l
         {"scope": "deck", "field": "profile", "planned": "technical-explainer", "supplied": "status-report"},
         {"scope": "deck", "field": "language", "planned": "ja", "supplied": "en"}
     ]));
+
+    // A repeated slide ID is reported once, every copy is compared with the plan, and the order is that of the first copies.
+    let mut repeated = planned.clone();
+    repeated.insert(2, slide("s3", "vertical-flow/rail"));
+    repeated.extend([slide("extra", "list/rows"), slide("extra", "list/rows")]);
+    let report = serde_json::to_value(proposal::alignment(&brief, &chosen, &input(repeated, "technical-explainer", "ja")).unwrap()).unwrap();
+    assert_eq!((report["aligned"].as_bool(), report["order_changed"].as_bool(), report["supplied_slides"].as_u64()), (Some(false), Some(false), Some(9)));
+    assert_eq!((report["duplicated"].clone(), report["unplanned"].clone(), report.get("missing")), (json!(["s3", "extra"]), json!(["extra"]), None));
+    assert_eq!(report["differences"], json!([{"scope": "s3", "field": "visual", "planned": "flow/open-steps", "supplied": "vertical-flow/rail"}]));
+    let mut twice = planned.clone();
+    twice.push(planned[0].clone());
+    let report = serde_json::to_value(proposal::alignment(&brief, &chosen, &input(twice, "technical-explainer", "ja")).unwrap()).unwrap();
+    assert_eq!((report["aligned"].as_bool(), report["duplicated"].clone(), report["order_changed"].as_bool(), report.get("differences")), (Some(false), json!(["s1"]), Some(false), None));
 
     // A slide supplied for a planned text-led page differs from the plan, and so does a planned part slide that comes without a part.
     let mut partial = planned.clone();
@@ -687,7 +732,7 @@ fn the_protocol_serves_the_guide_the_proposal_the_plan_and_the_alignment() {
     assert_eq!(guide["goals"][1]["outlines"].as_array().unwrap().len(), 3);
     assert!(guide["relations"].as_array().unwrap().iter().all(|relation| !relation["description"]["ja"].as_str().unwrap().is_empty() && !relation["visuals"].as_array().unwrap().is_empty()));
     assert!(guide["brief_schema"]["properties"]["points"].is_object());
-    assert_eq!(guide["model_inference"], false);
+    assert_eq!((guide["model_inference"].as_bool(), guide["classification_verified"].as_bool(), guide["facts_verified"].as_bool()), (Some(false), Some(false), Some(false)));
 
     let proposal = execute_request(json!({"op": "propose_presentation", "brief": explanation()})).unwrap();
     assert_eq!(proposal["status"], "ready_for_choice");

@@ -5684,8 +5684,8 @@ test('multiplex the check of a guided input and its comparison with the plan run
   const input = structuredClone(guidedExamples()[0]);
   const brief = { version: 1, instruction: 'Synthetic instruction', language: 'en' };
   // The stand-in core takes 30 ms for a request. Without room for both (one place, or requests above 16 MiB, which take the whole
-  // lane), the second request waits for the first of its own call and not in the queue: there the wait is longer than a busy timeout
-  // of 10 ms allows and is refused at once when the timeout is 0, and the call would be refused because of its own request.
+  // lane), the second request waits in the queue for the first of its own call, and that wait does not count against the busy timeout:
+  // it is longer than 10 ms, and a server that does not wait would refuse it at once. The call is not refused because of its own request.
   const settings = [[2, '30000', 'small', true], [2, '0', 'small', true], [1, '30000', 'small', false], [1, '0', 'small', false], [1, '10', 'small', false], [2, '10', 'large', false], [2, '0', 'large', false]];
   for (const [concurrency, timeout, size, overlap] of settings) await feedbackMcpFixture(async ({ call, fixture }) => {
     const order = [];
@@ -5770,6 +5770,49 @@ test('multiplex the second request of a call waits for the first when other call
     gate.resolve();
     assert.equal((await preview).isError, undefined);
   }, ['--tool-profile', 'full', '--busy-timeout-ms', '0', '--core-concurrency', '2']);
+});
+
+test('multiplex the second request of a call keeps the place in the queue that it took on arrival, so calls that arrive later do not overtake it', async () => {
+  const input = structuredClone(guidedExamples()[0]);
+  const brief = { version: 1, instruction: 'Synthetic instruction', language: 'en' };
+  for (const tool of ['validate_guided_presentation', 'create_guided_presentation']) await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
+    const invoke = (name, input) => {
+      const entry = registrations.get(name);
+      return entry.callback(entry.config.inputSchema.parse(input), { signal: new AbortController().signal });
+    };
+    const decks = [await call('create_presentation', { title: 'Synthetic A' }), await call('create_presentation', { title: 'Synthetic B' })];
+    const gate = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const order = [];
+    fixture.onRequest = async request => {
+      if (request.op === 'propose_presentation') return { brief_hash: '1'.repeat(64), status: 'proposed' };
+      if (request.op === 'accept_proposal') return { plan_hash: '2'.repeat(64), slides: [] };
+      order.push(`start ${request.op}`);
+      if (request.op === tool) { started.resolve(); await gate.promise; } else await settled();
+      order.push(`end ${request.op}`);
+      if (request.op === 'preview_presentation') return syntheticPreview(request);
+      if (request.op === 'proposal_alignment') return { aligned: true };
+      if (request.op === 'create_guided_presentation') return { profile_id: request.input.profile_id, validation: { ready: true }, document: { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Synthetic', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Synthetic', background: 'FFFFFF', elements: [], notes: '' }] } } };
+      return { ready: true, issues: [], diagnostics: [] };
+    };
+    const { proposal_id } = await call('propose_presentation', { brief });
+    const { plan_id } = await call('accept_proposal', { proposal_id, outline_id: 'synthetic', confirmed_by_user: true });
+    // The check or the creation holds the one place, and its comparison with the plan waits in the queue. The previews of two other
+    // decks arrive after the comparison and wait behind it.
+    const first = invoke(tool, { input, plan_id });
+    await started.promise;
+    await settled();
+    const later = decks.map(deck => invoke('preview_presentation', { deck_id: deck.deck_id, include_images: false }));
+    await settled();
+    gate.resolve();
+    const reply = await first;
+    assert.equal(reply.isError, undefined, JSON.stringify(reply));
+    assert.deepEqual(JSON.parse(reply.content[0].text).plan_alignment, { aligned: true });
+    for (const result of await Promise.all(later)) assert.equal(result.isError, undefined, JSON.stringify(result));
+    // The place that the first request gives back goes to the comparison, which arrived before the previews.
+    assert.deepEqual(order, [`start ${tool}`, `end ${tool}`, 'start proposal_alignment', 'end proposal_alignment',
+      'start preview_presentation', 'end preview_presentation', 'start preview_presentation', 'end preview_presentation'], tool);
+  }, ['--tool-profile', 'full', '--core-concurrency', '1', '--busy-timeout-ms', '5000']);
 });
 
 test('multiplex a call that sent two requests together answers a failure once both have left the core, and the request that did not fail is cancelled', async () => {

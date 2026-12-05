@@ -92,12 +92,13 @@ five.
 - `inputs` are the catalog's synthetic examples and show the shape only.
   Replace every label, value and image; never deliver example content.
 - Guided path: call `validate_guided_presentation` with `input` and `plan_id`,
-  read `plan_alignment` (missing or unplanned slides, a changed order, a
-  different visual, profile or language), then `create_guided_presentation`
-  with the returned `input_id` and `plan_id`. Correct slides with `input_id`
-  and `replace_slides` instead of sending the deck again; an input above
-  8 MiB gets no `input_id` and is sent whole. A difference is a question for
-  the user, not an error; creation does not refuse it.
+  read `plan_alignment` (missing, unplanned or repeated slides, a changed
+  order, a different visual, profile or language), then
+  `create_guided_presentation` with the returned `input_id` and `plan_id`.
+  Correct slides with `input_id` and `replace_slides` instead of sending the
+  deck again; an input above 8 MiB gets no `input_id` and is sent whole. A
+  difference is a question for the user, not an error; creation does not
+  refuse it.
 - Text-led pages of the plan are listed in `added_after_creation`: add them
   after guided creation with `edit_slides` and `apply_operations`.
 - Calls that do not depend on each other can go in one turn (`proposal_guide`

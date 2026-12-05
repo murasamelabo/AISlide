@@ -120,6 +120,8 @@ pub struct Exclusions {
 
 impl Exclusions {
     fn is_empty(&self) -> bool { *self == Self::default() }
+    /// The deck shows no image: the brief excludes images or asks for text only.
+    fn no_images(&self) -> bool { self.images || self.visuals }
 }
 
 /// One thing the deck has to cover, in the caller's words and classification.
@@ -444,8 +446,8 @@ pub struct Difference {
 #[derive(Debug, Serialize)]
 pub struct Alignment {
     pub plan_hash: String,
-    /// True when the input has the planned slides in the planned order with the planned visuals, profile and language. Planned
-    /// text-led pages are expected to be absent.
+    /// True when the input has the planned slides once each, in the planned order, with the planned visuals, profile and language.
+    /// Planned text-led pages are expected to be absent.
     pub aligned: bool,
     /// Every slide of the plan, the text-led pages included.
     pub planned_slides: usize,
@@ -454,12 +456,18 @@ pub struct Alignment {
     #[serde(skip_serializing_if = "Vec::is_empty")] pub missing: Vec<String>,
     /// Slides of the input the plan does not contain.
     #[serde(skip_serializing_if = "Vec::is_empty")] pub unplanned: Vec<String>,
+    /// Slide IDs that the input repeats, each once. Every copy is compared with the plan, and the order of the input is that of the
+    /// first copies.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub duplicated: Vec<String>,
     /// Planned text-led pages the input does not contain: guided creation has no text-only page, so they are added after creation.
     /// A slide the input does supply for one is a `visual` difference.
     #[serde(skip_serializing_if = "Vec::is_empty")] pub added_after_creation: Vec<String>,
     pub order_changed: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")] pub differences: Vec<Difference>,
     pub note: &'static str,
+    pub model_inference: bool,
+    pub classification_verified: bool,
+    pub facts_verified: bool,
 }
 
 #[derive(Serialize)]
@@ -1014,7 +1022,10 @@ fn excluded(traits: Traits, exclusions: &Exclusions) -> Option<L> {
         return Some(["文字だけの指定のため", "The brief asks for text only"]);
     }
     if exclusions.diagrams && traits.family == Family::Diagram { return Some(["図を使わない指定のため", "The brief excludes diagrams"]); }
-    if exclusions.charts && traits.family == Family::Chart { return Some(["グラフを使わない指定のため", "The brief excludes charts"]); }
+    // A diagram that draws measured values, such as ranked bars or a Sankey flow, is a chart to a brief that excludes charts.
+    if exclusions.charts && (traits.family == Family::Chart || traits.family == Family::Diagram && traits.quantities) {
+        return Some(["グラフを使わない指定のため", "The brief excludes charts"]);
+    }
     if exclusions.icons && traits.icons { return Some(["アイコンを使わない指定のため", "The brief excludes icons"]); }
     if exclusions.images && traits.family == Family::Image { return Some(["画像を使わない指定のため", "The brief excludes images"]); }
     None
@@ -1173,7 +1184,8 @@ fn point_proposal(point: &Point, brief: &Brief) -> PointProposal {
             information.push(Need { item: language.text(["確かめた値と、その単位・対象期間・分母", "Confirmed values with their unit, period and denominator"]), status: "missing",
                 note: Some(language.text(["値がそろうまで数値の図にせず、数値は xx のままにする", "Until the values are at hand, draw no chart and leave numbers as xx"])) });
         }
-        if relation == Relation::Image && !point.image {
+        // Where the brief shows no image, the slide describes the screen in text, so no image is asked for.
+        if relation == Relation::Image && !point.image && !brief.exclusions.no_images() {
             information.push(Need { item: language.text(["承認済みの画面画像や原図", "An approved screenshot or source figure"]), status: "missing",
                 note: Some(language.text(["画像を描き直したり作ったりせず、用意できるまで文章で示す", "Do not redraw or invent the image; describe it in text until it is supplied"])) });
         }
@@ -1380,7 +1392,7 @@ fn questions(brief: &Brief, points: &[PointProposal], outlines: &[Outline], budg
         ask("quantities", "user", about(["次の論点の数値はありますか（値、単位、対象期間、分母）", "Do you have the numbers for these points, with values, unit, period and denominator"], &unmeasured),
             ["値がなければグラフにせず、数値は xx のままにする", "Without the values no chart is drawn and numbers stay xx"], unmeasured, Vec::new());
     }
-    let unpictured = select(&|point| point.relation == Some(Relation::Image) && !point.image);
+    let unpictured = select(&|point| point.relation == Some(Relation::Image) && !point.image && !brief.exclusions.no_images());
     if !unpictured.is_empty() {
         ask("image", "user", about(["次の論点で使える画面画像や原図はありますか", "Is there a screenshot or source figure to use for these points"], &unpictured),
             ["画像は作らず、提供されたものだけを使う", "Images are never invented; only supplied ones are used"], unpictured, Vec::new());
@@ -1548,8 +1560,10 @@ fn example(entry: &Value) -> Value {
     example
 }
 
-/// A preset outside the tables, as the part catalog describes it: its family, and whether its example carries icons or an image. The
-/// catalog does not say how many things it holds, nor whether a diagram draws measured values.
+/// A preset outside the tables, as the part catalog describes it: its family, whether its example carries icons or an image, and
+/// whether it draws measured values. A chart does, and so does a part that cannot be made from its example once the numeric `value`
+/// and `values` of the example are taken out: ranked bars, a heatmap or a Sankey flow need them, and a map of places does not. The
+/// catalog does not say how many things a preset holds.
 fn catalog_traits(entry: &Value) -> Traits {
     fn carries_image(value: &Value) -> bool {
         match value {
@@ -1558,11 +1572,29 @@ fn catalog_traits(entry: &Value) -> Traits {
             _ => false,
         }
     }
+    /// Takes the numeric `value` and `values` out of `value`, and tells whether it had any.
+    fn without_values(value: &mut Value) -> bool {
+        let numeric = |entry: &Value| entry.is_number() || entry.as_array().is_some_and(|entries| entries.iter().any(Value::is_number));
+        match value {
+            Value::Object(object) => {
+                let before = object.len();
+                object.retain(|name, entry| !(matches!(name.as_str(), "value" | "values") && numeric(entry)));
+                let removed = object.len() != before;
+                object.values_mut().fold(removed, |found, entry| without_values(entry) | found)
+            }
+            Value::Array(entries) => entries.iter_mut().fold(false, |found, entry| without_values(entry) | found),
+            _ => false,
+        }
+    }
     let category = entry["category"].as_str().unwrap_or_default();
     let chart = entry["family"] == "Charts";
     let family = if chart { Family::Chart } else if carries_image(&entry["example"]) { Family::Image }
         else if matches!(category, "list" | "list-horizontal" | "list-enumeration") { Family::List } else { Family::Diagram };
-    Traits { family, quantities: chart, icons: entry["example"]["data"]["kind"].as_str().is_some_and(|kind| kind.starts_with("icon_")), pie: category == "pie-chart", holds: (0, 0) }
+    let quantities = chart || {
+        let mut example = entry["example"].clone();
+        without_values(&mut example) && !serde_json::from_value::<crate::parts::PartSpec>(example).is_ok_and(|spec| crate::parts::create("part", &spec).is_ok())
+    };
+    Traits { family, quantities, icons: entry["example"]["data"]["kind"].as_str().is_some_and(|kind| kind.starts_with("icon_")), pie: category == "pie-chart", holds: (0, 0) }
 }
 
 /// Why a plan cannot use the preset chosen for a slide, with what the caller can change.
@@ -1740,33 +1772,44 @@ pub fn accept(brief: &Brief, selection: &Selection) -> Result<Plan> {
 
 pub fn alignment(brief: &Brief, selection: &Selection, input: &GuidedInput) -> Result<Alignment> {
     let plan = accept(brief, selection)?;
-    // What a supplied slide shows: its part, or the decision table that its pattern names.
-    let supplied: BTreeMap<&str, String> = input.slides.iter().map(|slide| (slide.id.as_str(), match (&slide.part, slide.pattern_id.as_str()) {
-        (Some(part), _) => part.preset.clone(),
-        (None, table @ ("C02" | "C03")) => table.to_owned(),
-        (None, pattern) => format!("no part (pattern_id {pattern})"),
-    })).collect();
+    // What each copy of a supplied slide shows: its part, or the decision table that its pattern names. Guided validation refuses a
+    // repeated slide ID; here every copy is compared with the plan, and `first` keeps the IDs in the order of their first copies.
+    let mut supplied: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let (mut first, mut duplicated): (Vec<&str>, Vec<String>) = (Vec::new(), Vec::new());
+    for slide in &input.slides {
+        let copies = supplied.entry(slide.id.as_str()).or_default();
+        match copies.len() { 0 => first.push(slide.id.as_str()), 1 => duplicated.push(slide.id.clone()), _ => {} }
+        copies.push(match (&slide.part, slide.pattern_id.as_str()) {
+            (Some(part), _) => part.preset.clone(),
+            (None, table @ ("C02" | "C03")) => table.to_owned(),
+            (None, pattern) => format!("no part (pattern_id {pattern})"),
+        });
+    }
     let planned_ids: BTreeSet<&str> = plan.slides.iter().map(|slide| slide.id.as_str()).collect();
     // Guided creation has no text-only page, so a planned one is expected to be absent and is added afterwards.
     let absent = |slide: &&PlannedSlide, text: bool| (slide.visual.kind == "text") == text && !supplied.contains_key(slide.id.as_str());
     let missing: Vec<String> = plan.slides.iter().filter(|slide| absent(slide, false)).map(|slide| slide.id.clone()).collect();
     let added_after_creation: Vec<String> = plan.slides.iter().filter(|slide| absent(slide, true)).map(|slide| slide.id.clone()).collect();
-    let unplanned: Vec<String> = input.slides.iter().filter(|slide| !planned_ids.contains(slide.id.as_str())).map(|slide| slide.id.clone()).collect();
+    let unplanned: Vec<String> = first.iter().filter(|id| !planned_ids.contains(*id)).map(|id| (*id).to_owned()).collect();
     let common_planned: Vec<&str> = plan.slides.iter().map(|slide| slide.id.as_str()).filter(|id| supplied.contains_key(id)).collect();
-    let common_supplied: Vec<&str> = input.slides.iter().map(|slide| slide.id.as_str()).filter(|id| planned_ids.contains(id)).collect();
-    let mut differences: Vec<Difference> = plan.slides.iter().filter_map(|slide| {
-        let actual = supplied.get(slide.id.as_str())?;
+    let common_supplied: Vec<&str> = first.iter().copied().filter(|id| planned_ids.contains(id)).collect();
+    let mut differences: Vec<Difference> = Vec::new();
+    for slide in &plan.slides {
         let expected = slide.visual.preset.as_deref().unwrap_or(slide.visual.kind);
-        (actual.as_str() != expected).then(|| Difference { scope: slide.id.clone(), field: "visual", planned: expected.to_owned(), supplied: actual.clone() })
-    }).collect();
+        for actual in supplied.get(slide.id.as_str()).into_iter().flatten().filter(|actual| actual.as_str() != expected) {
+            let difference = Difference { scope: slide.id.clone(), field: "visual", planned: expected.to_owned(), supplied: actual.clone() };
+            if !differences.contains(&difference) { differences.push(difference); }
+        }
+    }
     if input.profile_id != plan.profile.id { differences.push(Difference { scope: "deck".into(), field: "profile", planned: plan.profile.id.into(), supplied: input.profile_id.clone() }); }
     let language = key(&plan.language);
     if input.language != language { differences.push(Difference { scope: "deck".into(), field: "language", planned: language, supplied: input.language.clone() }); }
     let order_changed = common_planned != common_supplied;
     Ok(Alignment {
-        aligned: missing.is_empty() && unplanned.is_empty() && differences.is_empty() && !order_changed,
-        planned_slides: plan.slides.len(), supplied_slides: input.slides.len(), plan_hash: plan.plan_hash, missing, unplanned, added_after_creation, order_changed, differences,
+        aligned: missing.is_empty() && unplanned.is_empty() && duplicated.is_empty() && differences.is_empty() && !order_changed,
+        planned_slides: plan.slides.len(), supplied_slides: input.slides.len(), plan_hash: plan.plan_hash, missing, unplanned, duplicated, added_after_creation, order_changed, differences,
         note: "A structural comparison by slide ID, visual, profile and language. A difference is a question to settle with the user, not an error; the content of the slides is not compared. A planned text-led page is expected to be absent from a guided input and is listed in added_after_creation.",
+        model_inference: false, classification_verified: false, facts_verified: false,
     })
 }
 
@@ -1795,6 +1838,8 @@ pub fn guide() -> Value {
         "selection_schema": schemars::schema_for!(Selection),
         "note": NOTE,
         "model_inference": false,
+        "classification_verified": false,
+        "facts_verified": false,
     })
 }
 
@@ -1871,11 +1916,20 @@ mod tests {
         assert_eq!(seen("list/labeled"), (false, true, false, false, false, false));
         assert_eq!(seen("list-horizontal/icon-cards"), (false, true, false, false, true, false));
         assert_eq!(seen("venn/balanced"), (false, false, false, false, false, false));
-        // The catalog agrees with the tables about the presets both know.
+        // A diagram draws measured values when its part cannot be made from its example without them. Coordinates, positions,
+        // ratings and a schedule are not measured values, and a map of places draws without its values.
+        for preset in ["ranking/balanced", "ranking/focus", "scale-contrast/labeled", "grow/balanced", "matrix/heatmap", "flow/sankey", "map/focus", "interactive/dashboard"] {
+            assert_eq!(seen(preset), (false, false, false, true, false, false), "{preset}");
+        }
+        for preset in ["map/balanced", "map/labeled", "interactive/summary", "gantt-chart/balanced", "matrix/risk", "matrix/harvey-balls", "flow/journey", "flow/swimlane", "correlation/balanced", "diagram/custom", "list-enumeration/screenshot-callouts"] {
+            assert!(!traits(preset).quantities, "{preset}");
+        }
+        // The catalog agrees with the tables about the presets both know, and a table asks for values wherever the part needs them.
         for entry in tables().filter(|entry| !entry.preset.is_empty()) {
             let (stated, read) = (entry.traits(), traits(entry.preset));
             assert_eq!((stated.family == Family::Chart, stated.family == Family::Image, stated.icons, stated.pie), (read.family == Family::Chart, read.family == Family::Image, read.icons, read.pie), "{}", entry.preset);
             assert_eq!(matches!(stated.family, Family::List | Family::Figures), read.family == Family::List, "{}", entry.preset);
+            assert!(stated.quantities || !read.quantities, "{} needs values that its table does not ask for", entry.preset);
         }
     }
 
