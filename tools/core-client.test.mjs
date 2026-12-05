@@ -194,6 +194,30 @@ test('a caller with a queue of its own is asked for a place first and gets it ba
   assert.deepEqual((await lanes.enter({ op: 'prepare_recovery' }, 10, { admit }), asked.at(-1)), { lane: 'recovery', units: 1, capacity: 1 });
 });
 
+test('the concurrency does not change while a request waits for its place, so a request that runs alone gets the whole lane', async () => {
+  const lanes = coreLanes();
+  const turn = Promise.withResolvers();
+  const asked = [];
+  // A request that runs alone waits in the queue of its caller. It asked for the one unit that the lane has.
+  const alone = lanes.enter({ op: 'generate' }, 10, { admit: async place => { asked.push(place); await turn.promise; return () => asked.push('returned'); } });
+  assert.deepEqual(asked, [{ lane: 'editing', units: 1, capacity: 1 }]);
+  // With two places that unit would be half of the lane, and an ordinary request would run beside the one that has to run alone.
+  assert.throws(() => lanes.concurrency(2), /cannot change while a request runs or waits for its place/);
+  assert.equal(lanes.concurrency(), 1);
+  turn.resolve();
+  const leave = await alone;
+  await assert.rejects(lanes.enter({ op: 'sample' }, 10), /Core is busy/);
+  assert.throws(() => lanes.concurrency(2), /cannot change while a request runs or waits for its place/);
+  leave();
+  assert.equal(asked.at(-1), 'returned');
+  // A request that its queue refused waits no longer, and the lane is free: the concurrency can change again.
+  await assert.rejects(lanes.enter({ op: 'sample' }, 10, { admit: async () => { throw new Error('Synthetic queue refusal'); } }), /Synthetic queue refusal/);
+  assert.equal(lanes.concurrency(2), 2);
+  const both = [await lanes.enter({ op: 'sample' }, 10), await lanes.enter({ op: 'sample' }, 10)];
+  both.forEach(place => place());
+  assert.equal(lanes.concurrency(1), 1);
+});
+
 test('with a concurrency of two the bridge runs two core processes side by side and rejects a third request', async () => {
   assert.equal(coreConcurrency(), 1);
   coreConcurrency(2);

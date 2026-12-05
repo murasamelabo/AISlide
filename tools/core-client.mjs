@@ -72,13 +72,15 @@ function runsAlone(request, bytes) {
 // start, to the function that gives the units back. Its second argument is `queued`, which a queue calls when the request has to wait
 // rather than start: whoever entered the request then lets go of what the request need not hold until its turn.
 export function coreLanes() {
-  const lanes = new Map(['editing', 'chart-preview', 'recovery'].map(name => [name, { capacity: 1, used: 0 }]));
+  const lanes = new Map(['editing', 'chart-preview', 'recovery'].map(name => [name, { capacity: 1, used: 0, waiting: 0 }]));
   return {
     concurrency(value) {
       const editing = lanes.get('editing');
       if (value === undefined) return editing.capacity;
       if (!Number.isSafeInteger(value) || value < 1 || value > MAX_CORE_CONCURRENCY) throw new Error(`Core concurrency must be an integer from 1 to ${MAX_CORE_CONCURRENCY}`);
-      if (editing.used) throw new Error('Core concurrency cannot change while a request runs');
+      // A request in the queue of its caller was counted against the lane as it is: one that has to run alone asked for as many units
+      // as the lane has. With more places those units would be a part of the lane, and another request would run beside it.
+      if (editing.used || editing.waiting) throw new Error('Core concurrency cannot change while a request runs or waits for its place');
       editing.capacity = value;
       return value;
     },
@@ -86,7 +88,13 @@ export function coreLanes() {
       const name = coreLane(request);
       const lane = lanes.get(name);
       const units = runsAlone(request, bytes) ? lane.capacity : 1;
-      const leaveQueue = admit ? await admit({ lane: name, units, capacity: lane.capacity }, queued) : undefined;
+      let leaveQueue;
+      if (admit) {
+        // The lane keeps its capacity while the queue holds the request (see concurrency).
+        lane.waiting += 1;
+        try { leaveQueue = await admit({ lane: name, units, capacity: lane.capacity }, queued); }
+        finally { lane.waiting -= 1; }
+      }
       if (signal?.aborted || lane.used + units > lane.capacity) {
         leaveQueue?.();
         throw new Error(signal?.aborted ? 'Operation cancelled' : 'Core is busy; wait for the current operation to finish and submit requests sequentially. Inspect the current revision/hash before retrying a planned edit.');
@@ -103,7 +111,8 @@ export function coreLanes() {
   };
 }
 const lanes = coreLanes();
-// Sets how many requests the editing lane runs at once, or reads it when called without a value.
+// Sets how many requests the editing lane runs at once, or reads it when called without a value. The number can be set only while no
+// request runs or waits for its place.
 export function coreConcurrency(value) { return lanes.concurrency(value); }
 
 export async function requestCore(request, { signal, admit } = {}) {
