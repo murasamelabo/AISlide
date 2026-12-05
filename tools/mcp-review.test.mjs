@@ -508,6 +508,32 @@ test('page images follow the revision of the deck, and a closed deck ends its re
   } finally { await deck.close(); }
 });
 
+test('a slide that the core cannot draw leaves the other slides of its batch visible', { timeout: 120000 }, async () => {
+  const plain = index => ({ id: `page-${index}`, title: `Synthetic page ${index + 1}`, background: 'FFFFFF', notes: '', elements: [{ type: 'rect', id: `box-${index}`, x: 100, y: 100, width: 300, height: 200, fill: '1976D2' }] });
+  // The axis labels of this synthetic chart do not fit its frame: the core refuses to draw its slide, and any batch of pages that holds it.
+  const crowded = { id: 'page-crowded', title: 'Synthetic crowded chart', background: 'FFFFFF', notes: '', elements: [{ type: 'chart', id: 'crowded-chart', x: 20, y: 20, width: 160, height: 120, kind: 'column',
+    categories: ['Provided'], series: [{ name: 'Synthetic fixture', values: [41172], color: '1976D2' }], options: { primary_axis: { number_format: '0.000000000000' } } }] };
+  const deck = await reviewedDeck({ outputDirectory: false, create: async session => {
+    const { deck_id } = await session.call('create_presentation', { title: 'Synthetic deck with a crowded chart' });
+    const value = await session.call('get_deck', { deck_id });
+    value.slides = [plain(0), plain(1), crowded, plain(3), plain(4)];
+    const { revision } = await session.call('get_deck_summary', { deck_id });
+    await session.call('replace_deck', { deck_id, expected_revision: revision, deck: value });
+    return { deck_id };
+  } });
+  try {
+    const state = await deck.read('');
+    assert.equal(state.slide_count, 5);
+    assert.equal((await deck.api(`/pages/0?hash=${state.hash}`)).status, 200, 'a slide drawn with the crowded one');
+    const failed = await deck.api(`/pages/2?hash=${state.hash}`);
+    assert.equal(failed.status, 500);
+    assert.match(JSON.parse(failed.body).error, /crowded-chart: chart axis labels do not fit/);
+    for (const index of [1, 3, 4]) assert.equal((await deck.api(`/pages/${index}?hash=${state.hash}`)).status, 200, `page ${index}`);
+    // The slide is drawn again, alone, when the page asks again.
+    assert.equal((await deck.api(`/pages/2?hash=${state.hash}`)).status, 500);
+  } finally { await deck.close(); }
+});
+
 test('an open review page does not keep the server running after its connection ends', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck({ outputDirectory: false });
   const agent = new Agent({ keepAlive: true });

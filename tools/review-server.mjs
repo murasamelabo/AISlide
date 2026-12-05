@@ -15,10 +15,12 @@ import { join } from 'node:path';
 // smallest capacity profile (4 MiB), even if the text of each had to be escaped twice.
 export const REVIEW_LIMITS = Object.freeze({ comments: 200, entries: 20, text: 2000, body_bytes: 64 * 1024, image_cache_bytes: 48 * 1048576, wait_seconds: 600, elements: 600, response_bytes: 1048576 });
 export const REVIEW_STATUSES = Object.freeze(['open', 'addressed', 'needs_user', 'resolved']);
-// Rendered at the canvas size, as preview_presentation does by default. The core renders a few pages per request; a batch whose images do
-// not fit the output limit is split until each page goes alone.
+// Rendered at the canvas size, as preview_presentation does by default. The core renders a few pages per request; a batch that it cannot
+// render is split until each page goes alone (see renderPages).
 export const REVIEW_PREVIEW = Object.freeze({ layout: 'pages', format: 'png', max_dimension: 1280, max_output_bytes: 2 * 1048576 });
 const PAGE_BATCH = 4;
+// A render failure that another try may not repeat: the core stayed busy, or the request was cancelled or ran out of time.
+const transient = error => error?.name === 'BusyTimeoutError' || error?.name === 'AbortError' || /cancelled|timed out/i.test(error instanceof Error ? error.message : '');
 // The copy of the document that renders and frames come from is let go after this long without use; the frames stay.
 const SNAPSHOT_IDLE_MS = 30000;
 const DECK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -266,23 +268,30 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			review.image_bytes -= cached.bytes.length;
 		}
 	}
-	async function renderPages(review, snapshot, document, pages) {
+	// Keeps the images of the pages and returns the pages that the core could not draw, each with its error. The core refuses a whole batch
+	// when its images do not fit the output limit or when one of its pages cannot be drawn (a chart whose labels do not fit), so a batch
+	// that fails is split until each page goes alone: a page that cannot be drawn leaves the others visible. A failure that another try
+	// may not repeat ends the rendering instead (a busy core, a cancelled request, a request out of time): the page asks again later.
+	async function renderPages(review, snapshot, document, pages, failures = new Map()) {
 		let result;
 		try { result = await render(document, pages); }
 		catch (error) {
-			if (pages.length > 1 && /byte limit/i.test(error instanceof Error ? error.message : '')) {
-				const half = Math.ceil(pages.length / 2);
-				await renderPages(review, snapshot, document, pages.slice(0, half));
-				await renderPages(review, snapshot, document, pages.slice(half));
-				return;
+			if (transient(error)) throw error;
+			if (pages.length === 1) {
+				failures.set(pages[0], error);
+				return failures;
 			}
-			throw error;
+			const half = Math.ceil(pages.length / 2);
+			await renderPages(review, snapshot, document, pages.slice(0, half), failures);
+			await renderPages(review, snapshot, document, pages.slice(half), failures);
+			return failures;
 		}
-		if (review.snapshot !== snapshot) return;
+		if (review.snapshot !== snapshot) return failures;
 		for (const page of result.pages) {
 			const image = result.images[page.image_index];
 			keepImage(review, `${snapshot.key}|${page.page_index}`, { bytes: Buffer.from(image.base64, 'base64'), mime_type: image.mime_type, width: image.width, height: image.height });
 		}
+		return failures;
 	}
 	async function pageImage(deck_id, index, hash) {
 		const review = reviewOf(deck_id);
@@ -297,11 +306,14 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			const batch = `${snapshot.key}|${start}`;
 			let rendering = review.renders.get(batch);
 			if (!rendering) {
-				const pages = Array.from({ length: Math.min(PAGE_BATCH, summary.slide_count - start) }, (_unused, offset) => start + offset);
+				// The pages of the batch that have no image yet: a page that could not be drawn is tried again without the others.
+				const pages = Array.from({ length: Math.min(PAGE_BATCH, summary.slide_count - start) }, (_unused, offset) => start + offset)
+					.filter(page => page === index || !review.images.has(`${snapshot.key}|${page}`));
 				rendering = renderPages(review, snapshot, snapshot.document, pages).finally(() => { review.renders.delete(batch); touch(review, snapshot); });
 				review.renders.set(batch, rendering);
 			}
-			await rendering;
+			const failure = (await rendering).get(index);
+			if (failure && review.snapshot === snapshot) throw failure;
 		}
 		const image = review.images.get(key);
 		if (!image) throw new ReviewError(409, 'The deck has changed; reload its state');

@@ -25,6 +25,7 @@ const TEXT = japanese ? {
 	removedSlide: '削除されたスライド', slideHeading: (n, title) => `スライド ${n}: ${title}`, slideImage: n => `スライド ${n} のプレビュー`,
 	sentWaiting: 'AI に送りました。AI が作業を始めます。',
 	sentIdle: 'AI に送りました。AI は今は待機していないので、チャットで「レビューのコメントを反映して」と伝えてください。',
+	keptTyping: '保存しました。そのあとに入力した文は、コメントの編集欄に残っています。もう一度保存すると反映されます。',
 	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
 	retry: 'もう一度読み込む', imageTimeout: '時間内に画像が届きませんでした。',
 	closed: 'このデッキはもう開かれていません。AI に新しいレビュー URL を頼んでください。',
@@ -58,6 +59,7 @@ const TEXT = japanese ? {
 	removedSlide: 'Removed slides', slideHeading: (n, title) => `Slide ${n}: ${title}`, slideImage: n => `Preview of slide ${n}`,
 	sentWaiting: 'Sent. The assistant starts working on it.',
 	sentIdle: 'Sent. The assistant is not waiting now: tell it in the chat to apply the review comments.',
+	keptTyping: 'Saved. The text you typed since is in the edit box of the comment; save again to apply it.',
 	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
 	retry: 'Try again', imageTimeout: 'The image did not arrive in time.',
 	closed: 'This deck is no longer open. Ask the assistant for a new review URL.',
@@ -115,6 +117,8 @@ const THUMBNAIL_WIDTH = 336;
 // An image that has not arrived by then counts as failed, and the stage offers to load it again. The server answers sooner: by default it
 // waits 30 seconds for a busy core.
 const IMAGE_TIMEOUT_MS = 120000;
+// The pointer finds a thin element, such as a line, within this many screen pixels of it (see elementsAt).
+const HIT_SLOP = 4;
 const images = new Map();
 const thumbnails = new Map();
 
@@ -247,12 +251,17 @@ function place(box, frame) {
 	box.style.height = `${(frame.height / layout.height) * 100}%`;
 	box.hidden = false;
 }
-// The element under a point: the deepest one, and among those the smallest, since a large frame usually lies behind small ones.
-function elementsAt(slide, x, y) {
+// The elements under a point: the deepest first, and among those the smallest, since a large frame usually lies behind small ones. Along a
+// side shorter than twice the slop, a frame is hit within the slop of its middle: a straight connector has a frame a fraction of a pixel
+// high under its stroke. The frame itself, as the page draws and names it, stays as it is.
+function elementsAt(slide, x, y, slop = 0) {
+	const near = (value, start, length) => (length >= 2 * slop ? value >= start && value <= start + length : Math.abs(value - start - length / 2) <= slop);
 	return slide.elements
-		.filter(item => x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height)
+		.filter(item => near(x, item.x, item.width) && near(y, item.y, item.height))
 		.sort((left, right) => right.depth - left.depth || left.width * left.height - right.width * right.height);
 }
+// HIT_SLOP screen pixels in the units of the slide.
+const slopOf = () => (HIT_SLOP * layout.width) / Math.max(1, $('stage').getBoundingClientRect().width);
 function pointOf(event) {
 	const rect = $('stage').getBoundingClientRect();
 	return {
@@ -472,13 +481,34 @@ function actionButton(label, handler, className = '') {
 	return button;
 }
 async function act(comment, action, text) {
+	// The form that sends this, and its text as sent: the user may type on, or close the form and open another, while the request is out.
+	const form = editing?.id === comment.id ? editing : null;
+	const sent = form?.text;
 	try {
 		await json(`/comments/${comment.id}`, { method: 'POST', body: text === undefined ? { action } : { action, text } });
 	} catch (error) { notice(TEXT.failed(error.message)); return; }
-	if (editing?.id === comment.id) editing = null;
+	let reformed = false;
+	if (action === 'delete') {
+		// Nothing can take the text of a removed comment.
+		if (editing?.id === comment.id) editing = null;
+	} else if (form && editing === form) {
+		if (form.text === sent) editing = null;
+		else {
+			// Text typed on while the form was saved stays in it, as a change to what was just saved: a reply has made the comment open,
+			// so its form becomes the one that edits the reply.
+			reformed = form.mode !== 'edit';
+			Object.assign(form, { mode: 'edit', original: text ?? '', fresh: reformed });
+			notice(TEXT.keptTyping);
+		}
+	}
 	try { await refresh(); } catch { /* The next poll reads the change. */ }
-	// A poll that ran while the form was open may have read this change already without drawing the cards, so they are drawn here.
-	renderComments();
+	// A poll that ran while the form was open may have read this change already without drawing the cards, so they are drawn here. While
+	// the user types in a form that stays open, which would lose its caret, only the thread of this comment is drawn again.
+	if (reformed || !typingInForm()) renderComments();
+	else {
+		const now = comments.find(entry => entry.id === comment.id);
+		if (now) $('comments').querySelector(`li.card[data-id="${CSS.escape(comment.id)}"] .thread`)?.replaceWith(threadOf(now));
+	}
 }
 // Cancel, Escape and a form opened on another comment ask before they throw away text that the user typed.
 const mayDiscard = (text, original = '') => !text.trim() || text === original || confirm(TEXT.confirmDiscard);
@@ -520,6 +550,12 @@ function inlineForm(comment, mode) {
 	}
 	return form;
 }
+function threadOf(comment) {
+	return element('ol', { className: 'thread' }, comment.thread.map(entry => element('li', { className: `entry ${entry.author}` }, [
+		element('span', { className: 'who', text: entry.author === 'user' ? TEXT.you : TEXT.assistant }),
+		element('p', { text: entry.text }),
+	])));
+}
 function card(comment) {
 	const slide = slideOf(comment.slide_id);
 	const item = slide && comment.element_id ? elementOf(slide, comment.element_id, comment.element_layer) : undefined;
@@ -527,10 +563,7 @@ function card(comment) {
 		? `${describeElement({ type: comment.element_type, label: comment.element_label, layer: comment.element_layer })}${item ? '' : ` ${TEXT.elementGone}`}`
 		: comment.point ? TEXT.targetPoint : TEXT.targetSlide;
 	const meta = [comment.seen_at ? TEXT.seen : comment.sent_at ? TEXT.sent : '', comment.status === 'addressed' && comment.addressed_revision != null ? TEXT.atRevision(comment.addressed_revision) : ''].filter(Boolean).join(' · ');
-	const thread = element('ol', { className: 'thread' }, comment.thread.map(entry => element('li', { className: `entry ${entry.author}` }, [
-		element('span', { className: 'who', text: entry.author === 'user' ? TEXT.you : TEXT.assistant }),
-		element('p', { text: entry.text }),
-	])));
+	const thread = threadOf(comment);
 	const actions = [];
 	if (editing?.id !== comment.id) {
 		if (comment.status === 'open') actions.push(actionButton(TEXT.edit, () => startEditing(comment, 'edit')));
@@ -623,6 +656,8 @@ function cancelComposer() {
 // Whether the form of the comment being edited is on the page. While it is, a poll leaves the cards as they are, so that the typing, the
 // caret and an input method's composition go on undisturbed. A form that is not shown (another slide, scope or filter) holds nothing back.
 const editingShown = () => Boolean(editing) && Boolean($('comments').querySelector(`li.card[data-id="${CSS.escape(editing.id)}"] form.inline`));
+// Whether the user is in that form: drawing the cards again would take the caret away from them.
+const typingInForm = () => editingShown() && $('comments').querySelector('form.inline').contains(document.activeElement);
 
 // Nothing is kept until every read has succeeded: a read that fails leaves the page as it was, and the next poll tries the whole refresh
 // again. When refreshes overlap, the last one started wins.
@@ -705,14 +740,14 @@ function wire() {
 	stage.addEventListener('mousemove', event => {
 		if (!targetable()) { $('hover-box').hidden = true; return; }
 		const point = pointOf(event);
-		const [item] = elementsAt(layout.slides[current], point.x, point.y);
+		const [item] = elementsAt(layout.slides[current], point.x, point.y, slopOf());
 		if (item) place($('hover-box'), item); else $('hover-box').hidden = true;
 	});
 	stage.addEventListener('mouseleave', () => { $('hover-box').hidden = true; });
 	stage.addEventListener('click', event => {
 		if (!targetable()) return;
 		const point = pointOf(event);
-		openComposer(layout.slides[current], point, elementsAt(layout.slides[current], point.x, point.y));
+		openComposer(layout.slides[current], point, elementsAt(layout.slides[current], point.x, point.y, slopOf()));
 	});
 	$('stage-retry').addEventListener('click', event => {
 		event.stopPropagation();
@@ -724,18 +759,35 @@ function wire() {
 	$('composer-cancel').addEventListener('click', cancelComposer);
 	$('composer').addEventListener('submit', async event => {
 		event.preventDefault();
-		if (!draft || !slideOf(draft.slideId)) return;
+		if (!draft || !slideOf(draft.slideId) || draft.sending) return;
+		// What is sent: the user may type on, pick another target or click another place while the request is out.
+		const sent = draft;
 		const value = $('target').value;
 		const body = { slide_id: draft.slideId, text: $('composer-text').value };
 		const hit = draftHit();
 		if (hit) Object.assign(body, { element_id: hit.id, element_layer: hit.layer });
 		if (value !== 'slide' && draft.point) body.point = draft.point;
-		try {
-			await json('/comments', { method: 'POST', body });
+		sent.sending = true;
+		let added;
+		try { added = (await json('/comments', { method: 'POST', body })).comment; }
+		catch (error) { notice(TEXT.failed(error.message)); return; }
+		finally { sent.sending = false; }
+		// The composer closes only on the comment that it sent; one that has another target or place now stays, text and all.
+		const typed = draft === sent && $('target').value === value ? $('composer-text').value : undefined;
+		if (typed === body.text || typed?.trim() === '') {
 			closeComposer();
 			notice(TEXT.added);
-			await refresh();
-		} catch (error) { notice(TEXT.failed(error.message)); }
+		} else if (typed !== undefined && !editing) {
+			// Text typed on while the comment was added stays, as a change to it, as it does when a reply is saved.
+			editing = { id: added.id, mode: 'edit', fresh: true, text: typed, original: added.thread.at(-1).text };
+			closeComposer();
+			notice(TEXT.keptTyping);
+		} else {
+			notice(TEXT.added);
+		}
+		try { await refresh(); } catch { /* The next poll reads the change. */ }
+		// A poll that ran meanwhile may have drawn the new comment already, without the form that now holds the text.
+		if (!typingInForm()) renderComments();
 	});
 	$('send').addEventListener('click', async () => {
 		try {
