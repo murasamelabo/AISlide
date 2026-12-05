@@ -1,0 +1,545 @@
+﻿// The review page of AISlide review mode (experimental), served by tools/review-server.mjs on 127.0.0.1. It reads the deck and its
+// comments with the token of the review URL and changes only comments. Text from the deck and from comments is always set as text.
+const japanese = (navigator.language ?? '').toLowerCase().startsWith('ja');
+const TEXT = japanese ? {
+	app: 'AISlide レビュー', experimental: '試験運用', slides: 'スライド一覧', previous: '← 前へ', next: '次へ →', commentSlide: 'スライド全体にコメント',
+	position: (n, total) => `${n} / ${total}`, revision: value => `リビジョン ${value}`,
+	aiWaiting: 'AI が送信を待っています', aiIdle: 'AI は待機していません',
+	send: count => (count ? `AI に送る（未対応 ${count} 件）` : 'AI に送る'),
+	hint: 'スライドをクリックすると、その場所の要素にコメントを付けられます。← → キーでスライドを移動できます。',
+	newComment: n => `新しいコメント（スライド ${n}）`, target: '対象', request: '直してほしいこと', placeholder: '例: この見出しをもう少し短くしてください',
+	add: 'コメントを追加', cancel: 'キャンセル', thisSlide: 'このスライド', allSlides: 'すべてのスライド',
+	filters: { active: '完了以外', all: 'すべての状態', open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '完了' },
+	statuses: { open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '完了' },
+	targetPoint: 'この位置（要素を指定しない）', targetSlide: 'スライド全体',
+	types: { text: 'テキスト', rect: '四角形', polygon: '多角形', shape: '図形', table: '表', chart: 'グラフ', picture: '画像', connector: '線', group: 'グループ' },
+	you: 'あなた', assistant: 'AI', sent: '送信済み', seen: 'AI が確認済み', atRevision: value => `リビジョン ${value} で対応`,
+	edit: '編集', save: '保存', resolve: '完了にする', reopen: '再依頼する', reply: '返信して再依頼', reopenResolved: '開き直す', remove: '削除',
+	replyPlaceholder: '追加で伝えたいこと（省略できます）', confirmRemove: 'このコメントを削除しますか？',
+	none: 'このスライドにはまだコメントがありません。スライドをクリックして追加できます。', noneAll: '条件に合うコメントはありません。',
+	removedSlide: '削除されたスライド', slideHeading: (n, title) => `スライド ${n}: ${title}`, slideImage: n => `スライド ${n} のプレビュー`,
+	sentWaiting: 'AI に送りました。AI が作業を始めます。',
+	sentIdle: 'AI に送りました。AI は今は待機していないので、チャットで「レビューのコメントを反映して」と伝えてください。',
+	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
+	closed: 'このデッキはもう開かれていません。AI に新しいレビュー URL を頼んでください。',
+	offline: 'AISlide の MCP サーバーに接続できません。サーバーが止まった可能性があります。',
+	noToken: 'この URL には合言葉（#token=…）が含まれていません。AI から受け取った URL をそのまま開き直してください。',
+	badToken: '合言葉が違います。AI から受け取った最新の URL を開き直してください。',
+	savedTo: path => `コメントの保存先: ${path}`, memoryOnly: 'コメントはサーバーのメモリーにだけあります（--output-dir の指定なし）。サーバーを止めると消えます。',
+	saveError: message => `コメントのファイルを保存できませんでした: ${message}`,
+	elementGone: '（この要素は今はありません）', slideGone: '（このスライドは今はありません）', failed: message => `操作できませんでした: ${message}`,
+} : {
+	app: 'AISlide review', experimental: 'Experimental', slides: 'Slides', previous: '← Previous', next: 'Next →', commentSlide: 'Comment on the whole slide',
+	position: (n, total) => `${n} / ${total}`, revision: value => `Revision ${value}`,
+	aiWaiting: 'The assistant is waiting for you', aiIdle: 'The assistant is not waiting',
+	send: count => (count ? `Send to AI (${count} open)` : 'Send to AI'),
+	hint: 'Click the slide to comment on the element at that spot. Use the ← → keys to move between slides.',
+	newComment: n => `New comment (slide ${n})`, target: 'Target', request: 'What to change', placeholder: 'For example: make this heading shorter',
+	add: 'Add comment', cancel: 'Cancel', thisSlide: 'This slide', allSlides: 'All slides',
+	filters: { active: 'Not resolved', all: 'All', open: 'Open', addressed: 'Addressed by AI', needs_user: 'Question from AI', resolved: 'Resolved' },
+	statuses: { open: 'Open', addressed: 'Addressed by AI', needs_user: 'Question from AI', resolved: 'Resolved' },
+	targetPoint: 'This spot (no element)', targetSlide: 'The whole slide',
+	types: { text: 'Text', rect: 'Rectangle', polygon: 'Polygon', shape: 'Shape', table: 'Table', chart: 'Chart', picture: 'Picture', connector: 'Line', group: 'Group' },
+	you: 'You', assistant: 'AI', sent: 'Sent', seen: 'Seen by AI', atRevision: value => `addressed in revision ${value}`,
+	edit: 'Edit', save: 'Save', resolve: 'Resolve', reopen: 'Ask again', reply: 'Reply and ask again', reopenResolved: 'Reopen', remove: 'Delete',
+	replyPlaceholder: 'Anything to add (optional)', confirmRemove: 'Delete this comment?',
+	none: 'No comments on this slide yet. Click the slide to add one.', noneAll: 'No comments match.',
+	removedSlide: 'Removed slides', slideHeading: (n, title) => `Slide ${n}: ${title}`, slideImage: n => `Preview of slide ${n}`,
+	sentWaiting: 'Sent. The assistant starts working on it.',
+	sentIdle: 'Sent. The assistant is not waiting now: tell it in the chat to apply the review comments.',
+	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
+	closed: 'This deck is no longer open. Ask the assistant for a new review URL.',
+	offline: 'Cannot reach the AISlide MCP server. It may have stopped.',
+	noToken: 'This URL has no token (#token=…). Open the URL the assistant gave you, unchanged.',
+	badToken: 'The token is wrong. Open the latest URL the assistant gave you.',
+	savedTo: path => `Comments are saved to ${path}`, memoryOnly: 'Comments are kept in the server\'s memory only (no --output-dir) and end with it.',
+	saveError: message => `The comment file could not be saved: ${message}`,
+	elementGone: '(this element is gone)', slideGone: '(this slide is gone)', failed: message => `That did not work: ${message}`,
+};
+
+const $ = id => document.getElementById(id);
+const deckId = decodeURIComponent(location.pathname.split('/').at(-1) ?? '');
+const tokenKey = `aislide-review-token:${deckId}`;
+const token = (() => {
+	const match = /(?:^#|&)token=([A-Za-z0-9_-]+)/.exec(location.hash);
+	if (match) {
+		sessionStorage.setItem(tokenKey, match[1]);
+		// The token stays in this tab only, not in the address bar where a screenshot or a copied link would carry it.
+		history.replaceState(null, '', location.pathname + location.search);
+		return match[1];
+	}
+	return sessionStorage.getItem(tokenKey);
+})();
+
+let deckState = null;
+let layout = null;
+let comments = [];
+let commentsVersion = -1;
+let current = 0;
+let currentSlideId = null;
+let scope = 'slide';
+let statusFilter = 'active';
+let draft = null;
+let editing = null;
+let failures = 0;
+let thumbnailRun = 0;
+const images = new Map();
+
+function element(tag, options = {}, children = []) {
+	const node = document.createElement(tag);
+	if (options.className) node.className = options.className;
+	if (options.text !== undefined) node.textContent = options.text;
+	for (const [name, value] of Object.entries(options.attributes ?? {})) node.setAttribute(name, value);
+	for (const child of children) if (child) node.append(child);
+	return node;
+}
+
+let noticeTimer;
+function notice(message) {
+	const box = $('notice');
+	box.textContent = message;
+	box.hidden = false;
+	clearTimeout(noticeTimer);
+	noticeTimer = setTimeout(() => { box.hidden = true; }, 6000);
+}
+function fatal(message) {
+	$('fatal').textContent = message;
+	$('fatal').hidden = false;
+	$('main').hidden = true;
+	$('send').disabled = true;
+}
+
+async function call(path, { method = 'GET', body } = {}) {
+	const response = await fetch(`/api/decks/${encodeURIComponent(deckId)}${path}`, {
+		method, cache: 'no-store', credentials: 'omit',
+		headers: { 'X-AISlide-Review-Token': token ?? '', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+		body: body === undefined ? undefined : JSON.stringify(body),
+	});
+	if (!response.ok) {
+		const error = new Error((await response.json().catch(() => ({}))).error ?? response.statusText);
+		error.status = response.status;
+		throw error;
+	}
+	return response;
+}
+const json = async (path, options) => (await call(path, options)).json();
+
+function imageFor(index) {
+	const key = `${layout.hash}|${index}`;
+	if (!images.has(key)) {
+		const loading = call(`/pages/${index}?hash=${encodeURIComponent(layout.hash)}`).then(response => response.blob()).then(blob => URL.createObjectURL(blob));
+		images.set(key, loading);
+		loading.catch(() => images.delete(key));
+	}
+	return images.get(key);
+}
+function forgetImages(hash) {
+	for (const [key, loading] of images) {
+		if (key.startsWith(`${hash}|`)) continue;
+		images.delete(key);
+		loading.then(url => URL.revokeObjectURL(url), () => {});
+	}
+}
+
+const slideNumber = slideId => (layout?.slides.findIndex(slide => slide.id === slideId) ?? -1) + 1;
+const slideOf = slideId => layout?.slides.find(slide => slide.id === slideId);
+const typeName = type => TEXT.types[type] ?? type;
+function describeElement(item) {
+	const label = item.label ? `「${item.label}」` : '';
+	return japanese ? `${typeName(item.type)}${label}` : `${typeName(item.type)}${item.label ? ` "${item.label}"` : ''}`;
+}
+function place(box, frame) {
+	box.style.left = `${(frame.x / layout.width) * 100}%`;
+	box.style.top = `${(frame.y / layout.height) * 100}%`;
+	box.style.width = `${(frame.width / layout.width) * 100}%`;
+	box.style.height = `${(frame.height / layout.height) * 100}%`;
+	box.hidden = false;
+}
+// The element under a point: the deepest one, and among those the smallest, since a large frame usually lies behind small ones.
+function elementsAt(slide, x, y) {
+	return slide.elements
+		.filter(item => x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height)
+		.sort((left, right) => right.depth - left.depth || left.width * left.height - right.width * right.height);
+}
+function pointOf(event) {
+	const rect = $('stage').getBoundingClientRect();
+	return {
+		x: Math.min(layout.width, Math.max(0, ((event.clientX - rect.left) / rect.width) * layout.width)),
+		y: Math.min(layout.height, Math.max(0, ((event.clientY - rect.top) / rect.height) * layout.height)),
+	};
+}
+
+function visible(comment) {
+	if (statusFilter === 'active') return comment.status !== 'resolved';
+	return statusFilter === 'all' || comment.status === statusFilter;
+}
+
+function renderHeader() {
+	document.title = `${deckState.title || 'AISlide'} – ${TEXT.app}`;
+	$('deck-title').textContent = deckState.title;
+	$('revision').textContent = TEXT.revision(deckState.revision);
+	$('ai-state').textContent = deckState.ai_waiting ? TEXT.aiWaiting : TEXT.aiIdle;
+	$('ai-state').classList.toggle('waiting', deckState.ai_waiting);
+	const open = comments.filter(comment => comment.status === 'open').length;
+	$('send').textContent = TEXT.send(open);
+	$('send').disabled = open === 0;
+	$('storage').textContent = deckState.save_error ? TEXT.saveError(deckState.save_error) : deckState.saved_to ? TEXT.savedTo(deckState.saved_to) : TEXT.memoryOnly;
+	$('storage').classList.toggle('error', Boolean(deckState.save_error));
+}
+
+function renderSlides() {
+	const list = $('slides');
+	list.replaceChildren();
+	layout.slides.forEach((slide, index) => {
+		const button = element('button', { className: 'thumb', attributes: { type: 'button', 'aria-label': TEXT.slideHeading(index + 1, slide.title) } }, [
+			element('img', { attributes: { alt: '', draggable: 'false' } }),
+			element('span', { className: 'number', text: String(index + 1) }),
+			element('span', { className: 'count' }),
+		]);
+		button.querySelector('img').style.aspectRatio = `${layout.width} / ${layout.height}`;
+		if (index === current) button.setAttribute('aria-current', 'true');
+		button.addEventListener('click', () => showSlide(index));
+		list.append(element('li', {}, [button]));
+	});
+	updateCounts();
+	loadThumbnails();
+}
+function updateCounts() {
+	layout.slides.forEach((slide, index) => {
+		const badge = $('slides').children[index]?.querySelector('.count');
+		if (!badge) return;
+		const count = comments.filter(comment => comment.slide_id === slide.id && comment.status !== 'resolved').length;
+		badge.textContent = count ? String(count) : '';
+		badge.hidden = count === 0;
+	});
+}
+async function loadThumbnails() {
+	const run = ++thumbnailRun;
+	for (let index = 0; index < layout.slides.length; index += 1) {
+		if (run !== thumbnailRun) return;
+		try {
+			const url = await imageFor(index);
+			if (run !== thumbnailRun) return;
+			const image = $('slides').children[index]?.querySelector('img');
+			if (image) image.src = url;
+		} catch { /* The thumbnail stays empty; the slide itself reports the failure when shown. */ }
+	}
+}
+
+async function showSlide(index) {
+	if (!layout?.slides.length) return;
+	current = Math.max(0, Math.min(layout.slides.length - 1, index));
+	const slide = layout.slides[current];
+	currentSlideId = slide.id;
+	if (draft && draft.slideId !== slide.id) closeComposer();
+	$('position').textContent = TEXT.position(current + 1, layout.slides.length);
+	$('slide-title').textContent = slide.title;
+	$('previous').disabled = current === 0;
+	$('next').disabled = current === layout.slides.length - 1;
+	$('stage').style.aspectRatio = `${layout.width} / ${layout.height}`;
+	$('slide-image').alt = TEXT.slideImage(current + 1);
+	for (const [position, item] of [...$('slides').children].entries()) {
+		const button = item.querySelector('button');
+		if (position === current) { button.setAttribute('aria-current', 'true'); button.scrollIntoView({ block: 'nearest' }); }
+		else button.removeAttribute('aria-current');
+	}
+	$('hover-box').hidden = true;
+	$('focus-box').hidden = true;
+	if (draft) showDraftTarget();
+	renderPins();
+	renderComments();
+	const hash = layout.hash;
+	const note = $('stage-note');
+	note.textContent = TEXT.loading;
+	note.hidden = false;
+	try {
+		const url = await imageFor(current);
+		if (layout.hash !== hash || currentSlideId !== slide.id) return;
+		$('slide-image').src = url;
+		note.hidden = true;
+		forgetImages(hash);
+	} catch (error) {
+		if (layout.hash !== hash || currentSlideId !== slide.id) return;
+		if (error.status === 409) return;
+		note.textContent = `${TEXT.renderFailed} ${error.message}`;
+	}
+}
+
+function pinFrame(comment, slide) {
+	if (comment.point) return comment.point;
+	const item = comment.element_id ? slide.elements.find(entry => entry.id === comment.element_id) : undefined;
+	return item ? { x: item.x + 6, y: item.y + 6 } : null;
+}
+function renderPins() {
+	const pins = $('pins');
+	pins.replaceChildren();
+	const slide = layout.slides[current];
+	for (const comment of comments) {
+		if (comment.slide_id !== slide.id || !visible(comment)) continue;
+		const at = pinFrame(comment, slide);
+		if (!at) continue;
+		const pin = element('button', { className: `pin status-${comment.status}`, text: String(comment.number), attributes: { type: 'button', 'aria-label': `#${comment.number} ${TEXT.statuses[comment.status]}` } });
+		pin.style.left = `${(at.x / layout.width) * 100}%`;
+		pin.style.top = `${(at.y / layout.height) * 100}%`;
+		pin.addEventListener('click', event => { event.stopPropagation(); focusComment(comment.id); });
+		pin.addEventListener('mouseenter', () => highlight(comment));
+		pin.addEventListener('mouseleave', () => { $('focus-box').hidden = true; });
+		pins.append(pin);
+	}
+	if (draft && draft.slideId === slide.id && draft.point) {
+		const pin = element('span', { className: 'pin draft', text: '+' });
+		pin.style.left = `${(draft.point.x / layout.width) * 100}%`;
+		pin.style.top = `${(draft.point.y / layout.height) * 100}%`;
+		pins.append(pin);
+	}
+}
+function highlight(comment) {
+	const slide = layout.slides[current];
+	const item = comment.slide_id === slide.id && comment.element_id ? slide.elements.find(entry => entry.id === comment.element_id) : undefined;
+	if (item) place($('focus-box'), item); else $('focus-box').hidden = true;
+}
+function focusComment(id) {
+	if (scope === 'slide') {
+		const comment = comments.find(entry => entry.id === id);
+		if (comment && comment.slide_id !== currentSlideId) { const index = slideNumber(comment.slide_id) - 1; if (index >= 0) showSlide(index); }
+	}
+	const card = $('comments').querySelector(`[data-id="${id}"]`);
+	if (!card) return;
+	card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+	card.classList.remove('flash');
+	void card.offsetWidth;
+	card.classList.add('flash');
+}
+
+function actionButton(label, handler, className = '') {
+	const button = element('button', { className, text: label, attributes: { type: 'button' } });
+	button.addEventListener('click', handler);
+	return button;
+}
+async function act(comment, action, text) {
+	try {
+		await json(`/comments/${comment.id}`, { method: 'POST', body: text === undefined ? { action } : { action, text } });
+		editing = null;
+		await refresh();
+	} catch (error) { notice(TEXT.failed(error.message)); }
+}
+function inlineForm(comment, mode) {
+	const area = element('textarea', { attributes: { rows: '3', maxlength: '4000', placeholder: mode === 'edit' ? TEXT.placeholder : TEXT.replyPlaceholder } });
+	area.value = editing.text ?? (mode === 'edit' ? [...comment.thread].reverse().find(entry => entry.author === 'user')?.text ?? '' : '');
+	area.addEventListener('input', () => { if (editing) editing.text = area.value; });
+	const form = element('form', { className: 'inline' }, [area, element('div', { className: 'actions' }, [
+		element('button', { className: 'primary', text: mode === 'edit' ? TEXT.save : comment.status === 'needs_user' ? TEXT.reply : comment.status === 'resolved' ? TEXT.reopenResolved : TEXT.reopen, attributes: { type: 'submit' } }),
+		actionButton(TEXT.cancel, () => { editing = null; renderComments(); }),
+	])]);
+	form.addEventListener('submit', event => {
+		event.preventDefault();
+		const text = area.value.trim();
+		if (mode === 'edit') { if (text) act(comment, 'edit', text); return; }
+		act(comment, 'reopen', text || undefined);
+	});
+	if (editing.fresh) {
+		editing.fresh = false;
+		setTimeout(() => { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }, 0);
+	}
+	return form;
+}
+function card(comment) {
+	const slide = slideOf(comment.slide_id);
+	const item = slide && comment.element_id ? slide.elements.find(entry => entry.id === comment.element_id) : undefined;
+	const target = comment.element_id
+		? `${describeElement({ type: comment.element_type, label: comment.element_label })}${item ? '' : ` ${TEXT.elementGone}`}`
+		: comment.point ? TEXT.targetPoint : TEXT.targetSlide;
+	const meta = [comment.seen_at ? TEXT.seen : comment.sent_at ? TEXT.sent : '', comment.status === 'addressed' && comment.addressed_revision != null ? TEXT.atRevision(comment.addressed_revision) : ''].filter(Boolean).join(' · ');
+	const thread = element('ol', { className: 'thread' }, comment.thread.map(entry => element('li', { className: `entry ${entry.author}` }, [
+		element('span', { className: 'who', text: entry.author === 'user' ? TEXT.you : TEXT.assistant }),
+		element('p', { text: entry.text }),
+	])));
+	const actions = [];
+	if (editing?.id !== comment.id) {
+		if (comment.status === 'open') actions.push(actionButton(TEXT.edit, () => { editing = { id: comment.id, mode: 'edit', fresh: true }; renderComments(); }));
+		if (comment.status === 'needs_user') actions.push(actionButton(TEXT.reply, () => { editing = { id: comment.id, mode: 'reopen', fresh: true }; renderComments(); }, 'primary'));
+		if (comment.status !== 'resolved') actions.push(actionButton(TEXT.resolve, () => act(comment, 'resolve'), comment.status === 'addressed' ? 'primary' : ''));
+		if (comment.status === 'addressed') actions.push(actionButton(TEXT.reopen, () => { editing = { id: comment.id, mode: 'reopen', fresh: true }; renderComments(); }));
+		if (comment.status === 'resolved') actions.push(actionButton(TEXT.reopenResolved, () => { editing = { id: comment.id, mode: 'reopen', fresh: true }; renderComments(); }));
+		actions.push(actionButton(TEXT.remove, () => { if (confirm(TEXT.confirmRemove)) act(comment, 'delete'); }, 'danger'));
+	}
+	const node = element('li', { className: `card status-${comment.status}`, attributes: { 'data-id': comment.id } }, [
+		element('div', { className: 'card-head' }, [
+			element('span', { className: 'number', text: `#${comment.number}` }),
+			element('span', { className: 'badge', text: TEXT.statuses[comment.status] }),
+			meta ? element('span', { className: 'meta', text: meta }) : null,
+		]),
+		element('p', { className: 'target', text: target }),
+		thread,
+		editing?.id === comment.id ? inlineForm(comment, editing.mode) : element('div', { className: 'actions' }, actions),
+	]);
+	node.addEventListener('mouseenter', () => highlight(comment));
+	node.addEventListener('mouseleave', () => { $('focus-box').hidden = true; });
+	return node;
+}
+function renderComments() {
+	const list = $('comments');
+	list.replaceChildren();
+	const shown = comments.filter(comment => visible(comment) && (scope === 'all' || comment.slide_id === currentSlideId)).sort((left, right) => left.number - right.number);
+	if (scope === 'all') {
+		const groups = new Map();
+		for (const comment of shown) {
+			const index = slideNumber(comment.slide_id);
+			const key = index > 0 ? index : Number.MAX_SAFE_INTEGER;
+			if (!groups.has(key)) groups.set(key, []);
+			groups.get(key).push(comment);
+		}
+		for (const key of [...groups.keys()].sort((left, right) => left - right)) {
+			const first = groups.get(key)[0];
+			const heading = key === Number.MAX_SAFE_INTEGER ? TEXT.removedSlide : TEXT.slideHeading(key, slideOf(first.slide_id)?.title ?? first.slide_title);
+			const button = actionButton(heading, () => showSlide(key - 1), 'group-heading');
+			if (key === Number.MAX_SAFE_INTEGER) button.disabled = true;
+			list.append(element('li', { className: 'group' }, [button]));
+			for (const comment of groups.get(key)) list.append(card(comment));
+		}
+	} else {
+		for (const comment of shown) list.append(card(comment));
+	}
+	$('empty').textContent = scope === 'slide' && statusFilter === 'active' ? TEXT.none : TEXT.noneAll;
+	$('empty').hidden = shown.length > 0;
+}
+
+function openComposer(slide, point, hits) {
+	draft = { slideId: slide.id, point, hits };
+	const select = $('target');
+	select.replaceChildren();
+	for (const item of hits) select.append(element('option', { text: describeElement(item), attributes: { value: `element:${item.id}` } }));
+	if (point) select.append(element('option', { text: TEXT.targetPoint, attributes: { value: 'point' } }));
+	select.append(element('option', { text: TEXT.targetSlide, attributes: { value: 'slide' } }));
+	$('composer-title').textContent = TEXT.newComment(current + 1);
+	$('composer').hidden = false;
+	showDraftTarget();
+	renderPins();
+	$('composer-text').focus();
+}
+function showDraftTarget() {
+	const value = $('target').value;
+	const slide = slideOf(draft?.slideId);
+	const item = value.startsWith('element:') && slide ? slide.elements.find(entry => entry.id === value.slice(8)) : undefined;
+	if (item) place($('focus-box'), item); else $('focus-box').hidden = true;
+}
+function closeComposer() {
+	draft = null;
+	$('composer').hidden = true;
+	$('composer-text').value = '';
+	$('focus-box').hidden = true;
+	if (layout) renderPins();
+}
+
+async function refresh() {
+	const next = await json('');
+	failures = 0;
+	$('fatal').hidden = true;
+	$('main').hidden = false;
+	const changed = !layout || next.hash !== layout.hash;
+	deckState = next;
+	if (changed) {
+		const first = !layout;
+		layout = await json('/layout');
+		const index = layout.slides.findIndex(slide => slide.id === currentSlideId);
+		current = index >= 0 ? index : Math.min(current, Math.max(0, layout.slides.length - 1));
+		if (!first) notice(TEXT.updated);
+	}
+	const commentsChanged = next.comments_version !== commentsVersion;
+	if (commentsChanged) {
+		const listed = await json('/comments');
+		comments = listed.comments;
+		commentsVersion = listed.version;
+	}
+	renderHeader();
+	if (changed) {
+		renderSlides();
+		await showSlide(current);
+	} else if (commentsChanged) {
+		updateCounts();
+		renderPins();
+		if (!editing) renderComments();
+	}
+}
+async function poll() {
+	try { await refresh(); }
+	catch (error) {
+		if (error.status === 404) { fatal(TEXT.closed); return; }
+		if (error.status === 401) { fatal(TEXT.badToken); return; }
+		failures += 1;
+		if (failures >= 2) notice(TEXT.offline);
+	}
+	setTimeout(poll, document.hidden ? 5000 : failures ? 4000 : 1500);
+}
+
+function wire() {
+	for (const node of document.querySelectorAll('[data-text]')) {
+		const value = TEXT[node.dataset.text];
+		if (typeof value === 'string') node.textContent = value;
+	}
+	document.documentElement.lang = japanese ? 'ja' : 'en';
+	$('slides-nav').setAttribute('aria-label', TEXT.slides);
+	$('composer-text').placeholder = TEXT.placeholder;
+	for (const [value, label] of Object.entries(TEXT.filters)) $('status-filter').append(element('option', { text: label, attributes: { value } }));
+	$('status-filter').value = statusFilter;
+	$('status-filter').addEventListener('change', () => { statusFilter = $('status-filter').value; renderPins(); renderComments(); });
+	const setScope = value => {
+		scope = value;
+		$('scope-slide').setAttribute('aria-pressed', String(value === 'slide'));
+		$('scope-all').setAttribute('aria-pressed', String(value === 'all'));
+		renderComments();
+	};
+	$('scope-slide').addEventListener('click', () => setScope('slide'));
+	$('scope-all').addEventListener('click', () => setScope('all'));
+	$('previous').addEventListener('click', () => showSlide(current - 1));
+	$('next').addEventListener('click', () => showSlide(current + 1));
+	$('comment-slide').addEventListener('click', () => { if (layout) openComposer(layout.slides[current], null, []); });
+	const stage = $('stage');
+	stage.addEventListener('mousemove', event => {
+		if (!layout) return;
+		const point = pointOf(event);
+		const [item] = elementsAt(layout.slides[current], point.x, point.y);
+		if (item) place($('hover-box'), item); else $('hover-box').hidden = true;
+	});
+	stage.addEventListener('mouseleave', () => { $('hover-box').hidden = true; });
+	stage.addEventListener('click', event => {
+		if (!layout) return;
+		const point = pointOf(event);
+		openComposer(layout.slides[current], point, elementsAt(layout.slides[current], point.x, point.y));
+	});
+	$('target').addEventListener('change', showDraftTarget);
+	$('composer-cancel').addEventListener('click', closeComposer);
+	$('composer').addEventListener('submit', async event => {
+		event.preventDefault();
+		if (!draft) return;
+		const value = $('target').value;
+		const body = { slide_id: draft.slideId, text: $('composer-text').value };
+		if (value.startsWith('element:')) body.element_id = value.slice(8);
+		if (value !== 'slide' && draft.point) body.point = draft.point;
+		try {
+			await json('/comments', { method: 'POST', body });
+			closeComposer();
+			notice(TEXT.added);
+			await refresh();
+		} catch (error) { notice(TEXT.failed(error.message)); }
+	});
+	$('send').addEventListener('click', async () => {
+		try {
+			const result = await json('/submit', { method: 'POST', body: {} });
+			notice(result.delivered ? TEXT.sentWaiting : TEXT.sentIdle);
+			await refresh();
+		} catch (error) { notice(TEXT.failed(error.message)); }
+	});
+	document.addEventListener('keydown', event => {
+		if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select')) {
+			if (event.key === 'Escape' && event.target.id === 'composer-text') closeComposer();
+			return;
+		}
+		if (event.key === 'Escape') closeComposer();
+		else if (event.key === 'ArrowLeft' || event.key === 'PageUp') showSlide(current - 1);
+		else if (event.key === 'ArrowRight' || event.key === 'PageDown') showSlide(current + 1);
+	});
+}
+
+wire();
+if (!token) fatal(TEXT.noToken); else poll();

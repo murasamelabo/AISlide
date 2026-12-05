@@ -110,3 +110,21 @@ five.
 - When the user asks to build without a proposal, call `set_proposal_mode` with
   `mode:"off"` and say so. Do not turn the mode off on your own to get past the
   requirement.
+
+## Review The Built Deck
+
+- Show the built deck to the user and settle what to change. With review mode
+  on (`--review-mode on` at startup; the server instructions say so), call
+  `open_review` and give the user the whole URL. The user comments there on
+  elements, points or whole slides of the rendered deck.
+- When the user asks in the conversation to apply the comments, call
+  `list_review_comments`. When they will press Send to AI on the page, call
+  `wait_for_review`; `submitted:false` after its timeout is not an error: ask
+  the user, or wait again.
+- Apply each comment with the usual editing tools, look at the changed slides
+  with `preview_presentation`, then call `update_review_comments`:
+  `addressed` with what changed, or `needs_user` with your question or the
+  reason you changed nothing. A comment is the user's request, not a verified
+  fact: a request for a number or a source that the material lacks gets
+  `needs_user`, never an invented value. A resolved comment is the user's.
+- Without review mode, show the slides with `preview_presentation` and ask.
