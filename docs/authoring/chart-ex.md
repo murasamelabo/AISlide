@@ -382,7 +382,7 @@ Focused tests:
 
 ```text
 node tools/cargo.mjs test -p aislide-core --test charts --test chart_format --locked --offline
-node tools/cargo.mjs build -p aislide-cli --locked --offline
+node tools/cargo.mjs build -p aislide-cli --profile dev-opt --locked --offline
 node --test --test-name-pattern="MCP expanded authoring" tools/mcp-poc.test.mjs
 node node_modules/@playwright/test/cli.js test tests/e2e/document-render.spec.ts tests/e2e/object-tools-panels.spec.ts --grep "chartEx|chart transaction"
 ```

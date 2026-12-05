@@ -89,7 +89,7 @@ All calls support the existing `signal` cancellation option. There is no paid en
 
 ```sh
 node tools/cargo.mjs test -p aislide-core --test proofing --locked --offline
-node tools/cargo.mjs build -p aislide-cli --locked --offline
+node tools/cargo.mjs build -p aislide-cli --profile dev-opt --locked --offline
 node --test tools/proofing.test.mjs
 npx playwright test tests/e2e/proofing.spec.ts
 node tools/cargo.mjs test --workspace --locked --offline

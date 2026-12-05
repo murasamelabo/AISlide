@@ -113,6 +113,10 @@ export class AislideClient {
     if (options?.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
     return { session: new DocumentSession(this.#transport, result.document, this.#options(options)), validation: result.validation, profile_id: result.profile_id, model_inference: result.model_inference };
   }
+  proposalGuide(options) { return this.request({ op: 'proposal_guide' }, options); }
+  proposePresentation(brief, options) { return this.request({ op: 'propose_presentation', brief }, options); }
+  acceptProposal(brief, selection, options) { return this.request({ op: 'accept_proposal', brief, selection }, options); }
+  proposalAlignment(brief, selection, input, options) { return this.request({ op: 'proposal_alignment', brief, selection, input }, options); }
   graphCatalog(options) { return this.request({ op: 'graph_catalog' }, options); }
   architectureIcons(options) { return this.request({ op: 'architecture_icons' }, options); }
   architectureIconAssets(ids, options) { return this.request({ op: 'architecture_icon_assets', ids }, options); }

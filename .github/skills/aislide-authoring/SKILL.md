@@ -9,6 +9,7 @@ description: 'AISlide MCP / SDK で編集可能な PowerPoint / PPTX を作成�
 
 Use AISlide core via MCP/SDK only. Reuse supplied ledgers without replanning.
 For new structure without a ledger, use `slide-planning` once; ask if absent.
+Plan with the user: [proposal mode](references/proposal-mode.md).
 Wording: [Japanese](../japanese-editing/SKILL.md), [English](../english-editing/SKILL.md).
 Bounded edits skip planning. Honor scope/language; separate facts from assumptions.
 Skills do not connect MCP. Label synthetic data.
@@ -46,8 +47,8 @@ Skills do not connect MCP. Label synthetic data.
 	attached connectors; check `removedElements[].cascaded`.
 8. `set_text_padding` leaves positive space; `null` resets defaults. `set_rich_text`
 	takes paragraphs; empty input clears. Use dynamic-field ops; keep validation.
-9. Serialize core-backed AISlide calls, including reads/previews. Await each batch;
-	no queues, retries or parallel edits per handle.
+9. Serialize core-backed AISlide calls per deck, reads too; other calls may
+	overlap. Await each batch; no retries or parallel edits per handle.
 10. Review all required pages in groups of <=8; recheck affected pages. For
 	 customer/PDF delivery use `set_references` (`title:"参考資料"` in Japanese; see
 	 [distribution references](references/distribution-references.md)) and check

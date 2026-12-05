@@ -90,6 +90,70 @@ All four include the [common five-stage workflow](common.md): Claim, Logic, Patt
 
 The [48-pattern consulting catalog](consulting-patterns.json) preserves the supplied IDs, purposes and drawing rules. `C02` and `C03` are implemented native templates. Other catalog entries declare `composition-required` or `guidance-only`: they are not 48 automatic slide templates. `native-part` composes a headline and an existing part. Select the exact existing preset separately and preserve its limitations, rather than presenting it as the complete compound pattern. The seven existing design presets are unchanged; guided creation uses a separate native master/layout and evidence-led palette.
 
+## Plan With The User First
+
+Proposal mode settles three things with the user before a deck is built: which slides it has, which visual each slide uses, and what information each slide needs. It is opt-in; the [API contract](../api.md#proposal-mode) has the fields. The assistant reads the instruction and writes a brief. The core answers from fixed rule tables: it calls no model, does not read the instruction text and verifies no fact. A proposal is therefore a set of candidates to discuss with the user, not a judgment about the content.
+
+1. Write the brief: the instruction verbatim, the language, and what the instruction or the user's material states about the goal, the audience, the delivery, the length and the points to cover. Give each point the `relation` its content has, such as ordered steps, options compared on shared criteria, or components and their connections. `proposal_guide` lists the twenty relations with the visuals each leads to. State `items`, the number of things a point relates, where it is known: a visual is proposed only if it holds that many on one slide. Set `keep_order` when the user gave the order of the points. Leave out what is not known: a missing goal becomes the first question, and a point without a relation gets no visual until the relation is settled.
+2. `propose_presentation({brief})` returns two or three outlines (none before the goal is stated, and one when a single slide is asked for at most one point), a visual for each point with its alternatives and the candidates held back with the reason, the information to supply, and the questions that remain. A point with more items than its candidates hold on one slide comes back with `split`, the number of slides it needs.
+3. Show the user the recommended outline with its reason and how the others differ, the visual of each slide with its alternatives, and the information each slide needs. Ask the questions marked `for:"user"`. The questions and section names are templates: rewrite them for the content.
+4. When the user adds, removes or reorders points or changes the length, correct the brief and propose again. Divide a point that came back with `split` into that many points or reduce its items, unless the user prefers a text-led page or a visual that holds them. The same brief always returns the same proposal and `proposal_id`.
+5. `accept_proposal({proposal_id,outline_id,visuals?,omit?,confirmed_by_user:true})` records the user's choice and returns the plan with `plan_id`: the slides with their IDs, the chosen visual of each, the input shape of every part preset in use, and the items that are still open. A choice that the brief rules out is refused with the reason and what to change: a chart without the values at hand, an image that is not approved, an excluded family, a pie chart in a decision deck, a visual that does not hold the items of the point, and a point with `split` that is still undivided. Change the brief only by what the user confirmed, not to get past the refusal.
+6. Build with any path below and pass `plan_id` to the tool that creates the deck. For a guided deck keep the slide IDs of the plan: `validate_guided_presentation` and `create_guided_presentation` then report in `plan_alignment` where the input differs from the plan. A difference is something to settle with the user, not an error, and creation does not refuse it. The other tools that start a deck take `plan_id` and compare nothing: the server checks that the plan exists, and following it is the assistant's part.
+
+For the instruction 「新入社員向けに、社内の認証基盤の仕組みを20分で説明する資料を作って」, the assistant could write this brief after reading the user's design notes. The points are the assistant's reading of what the deck has to cover; the user sees them in the proposal and can change them.
+
+```json
+{
+  "version": 1,
+  "instruction": "新入社員向けに、社内の認証基盤の仕組みを20分で説明する資料を作って",
+  "language": "ja",
+  "goal": "explanation",
+  "audience": "新入社員。認証の基礎知識はない",
+  "delivery": "live",
+  "minutes": 20,
+  "points": [
+    { "id": "flow", "label": "サインインの流れ", "relation": "sequence", "items": 5, "evidence": "source" },
+    { "id": "parts", "label": "認証基盤の構成要素", "relation": "architecture", "evidence": "source" },
+    { "id": "mfa", "label": "多要素認証の種類", "relation": "comparison", "items": 3 },
+    { "id": "numbers", "label": "月ごとのサインイン失敗件数", "relation": "trend", "items": 12 },
+    { "id": "faq", "label": "よくある質問" }
+  ]
+}
+```
+
+The proposal for it has the status `ready_for_choice`, the profile `technical-explainer` and, from the rule of thumb of one to three minutes per slide, a range of 7-20 slides with a target of 10. It offers three outlines of eight slides each and recommends `overview-first`:
+
+| Outline | Order of the slides |
+| --- | --- |
+| `overview-first` (recommended) | Orientation, components, sign-in flow, MFA types, failure counts, questions, scope and unknowns, summary |
+| `problem-first` | Problem, approach, sign-in flow, components, failure counts, questions, MFA types, summary |
+| `walkthrough` | Orientation, sign-in flow, components, MFA types, failure counts, questions, pitfalls, summary |
+
+| Point | Relation in the brief | Proposed visual | Alternatives and candidates held back |
+| --- | --- | --- | --- |
+| サインインの流れ | `sequence`, 5 items | `flow/open-steps` | `vertical-flow/rail`, `list/balanced`. `flow/cards` is held back because it holds two to four items on one slide |
+| 認証基盤の構成要素 | `architecture` | `diagram/custom` | `correlation/c4-container`, `list/rows` |
+| 多要素認証の種類 | `comparison`, 3 items | `matrix/labeled` | `matrix/harvey-balls`, `list/rows`. `contrast/panels` is held back because it holds two items |
+| 月ごとのサインイン失敗件数 | `trend`, 12 items | A text-led page | None. `line-graph/balanced` and `vertical-bar-graph/balanced` are held back because the brief does not state that the measured values are at hand |
+| よくある質問 | Not given | None yet | The proposal asks which relation the content has |
+
+It also asks the user whether the monthly values exist with their unit, period and denominator, which sources support the three points that name none, and what the audience should do afterwards. Suppose the user takes the recommended outline, prefers the C4 container diagram for the components, wants the questions as plain rows and drops the page on scope and unknowns. The choice is:
+
+```json
+{
+  "proposal_id": "<proposal_id of the proposal>",
+  "outline_id": "overview-first",
+  "visuals": { "s2": "correlation/c4-container", "s6": "list/rows" },
+  "omit": ["s7"],
+  "confirmed_by_user": true
+}
+```
+
+The plan then lists seven slides (`s1`-`s6` and `s8`; `s7` is recorded as omitted), marks the two changed visuals as `alternative` and `other`, and carries six open items: the measured values for `s5`, the evidence for `s4`, `s5` and `s6`, whether `list/rows` fits the questions of `s6` (the rules give no visual to a point without a relation, so the fit was not checked), and the purpose of the deck. Its `inputs` hold the catalog's synthetic example for each of the six part presets in use, to be replaced by the real content. The failure counts stay a text-led page with the numbers written as `xx` until the user supplies the values. Because guided creation has no text-only page, the plan says to add that page after creation with `edit_slides` and `apply_operations`. Had the user asked for `line-graph/balanced` on `s5`, `accept_proposal` would have refused the choice: the brief does not state that the values are at hand, and the answer says to set `quantities` on the point once they are confirmed with their unit, period and denominator, or to choose another visual or `text`.
+
+What the mode does not do: it does not choose the content, check that a relation fits the material, confirm that a person saw the proposal, or check that the deck follows the plan. `confirmed_by_user` is the assistant's statement. Proposals and plans are kept in the memory of the MCP server until it restarts.
+
 ## Choose An Authoring Path
 
 | Need | Recommended path | Boundary |
@@ -147,6 +211,10 @@ The default connection is lightweight: ten common tools are initially exposed. `
 
 Layout patterns are opt-in. Starting the server with `--layout-patterns on` exposes `layout_patterns` alongside the common tools and adds one server instruction: choose a body pattern by information relationship, resolve it for the deck and use the returned slot frames unchanged. Without the flag (default `off`) the tool is absent and discovery does not list it. The flag only sets the initial state. Authors can also turn the guide on or off from the prompt, for example by asking to use patterns, or for free placement or an existing template: the agent calls `set_layout_patterns` (`on`, `off` or `status`), which publishes or hides `layout_patterns` and returns the instruction to follow. That choice is deterministic for the running server, lasts until it restarts and is not saved; a request the agent does not turn into a call still depends on the model.
 
+Proposal mode is opt-in as well. Starting the server with `--proposal-mode on` adds `propose_presentation`, `accept_proposal` and `set_proposal_mode` to the common tools and one server instruction: propose before creating a new deck. While the mode is on, the tools that start a new deck (`create_presentation`, `create_guided_presentation`, `compile_report`, `generate_report`, `compile_data_report`, `import_template`) need the `plan_id` of a plan the user chose, and answer without it with the steps to take. The requirement is that the plan exists; what is built is compared with it only by the two guided tools. Opening, recovering and editing existing decks are unchanged. Authors can switch from the prompt, for example by asking to decide the structure together first, or to build straight away: the agent calls `set_proposal_mode` (`on`, `off` or `status`). The choice lasts until the server restarts and is not saved. With the mode off the proposal tools stay available through discovery, and a creation tool still accepts `plan_id`. See [Plan With The User First](#plan-with-the-user-first); the `author_with_proposals` prompt and the `aislide://authoring/proposal-workflow` resource hold the same steps.
+
+Calls that do not depend on each other can be sent together: calls for different decks, catalog and guide lookups, and validations of separate inputs. The server runs their core requests side by side, as many as `--core-concurrency` says: `auto` (the default) is half of the processors and four at most, an integer from 1 to 8 sets the number, and `1` runs one request at a time. Calls for one deck keep their order. [Build profile and measured speed](../implementation.md#build-profile-and-measured-speed) has the timings and the memory measured on one machine.
+
 For ordinary freeform authoring, use `create_presentation`, `edit_slides`, and bounded `apply_operations` batches with final content/geometry. Compact mutation replies carry the next revision/hash. `list_decks` restores lost handles and last successful operations/exports and reports `max_decks`, the 8 decks that can stay open at once; `close_deck` frees a slot after the deck is exported. `get_deck_summary` returns small paginated slide or element indexes without core calls, image/source bytes, notes or rendering. This removes the need for a manual progress file or repeated full-document reads just to continue working. It does not persist across server restarts or determine whether content is complete.
 
 With operator-approved `--asset-dir` roots, `register_asset({path:"image.png"})` reads the file once. Use its `asset_id` in binary tools, `apply_operations` with `add_picture`, or graph `icon` values. Prepared graph icons and catalog icon assets already return handles by default (unless `detail:"full"` is passed). `list_assets` recovers them and `close_asset` releases unused registry bytes. No arbitrary paths, external relationship fetching or source overwrite is enabled. See [local asset bounds and contracts](../api.md#local-asset-handles).
@@ -162,8 +230,8 @@ The evidence-led guided path remains available through discovery:
 1. `best_practice_profiles` lists the four profiles.
 2. `best_practice_guide({profile_id})` returns combined English guidance, pattern capabilities, limits and the Rust-derived `input_schema`.
 3. The assistant resolves the audience, purpose, evidence, logical ledger and body content. Missing quantities stay `xx` or are explicitly sourced assumptions.
-4. `validate_guided_presentation({input})` checks input relationships and compiles a temporary native layout. It creates no persistent handle or file. Every slide's part is compiled, and each text that does not fit is returned with the slide ID and its field path (see [What Ready Means](#what-ready-means)).
-5. `create_guided_presentation({input})` repeats the same validation, then returns a new `deck_id`, actual `revision`, slide count and review report. No existing document is replaced.
+4. `validate_guided_presentation({input})` checks input relationships and compiles a temporary native layout. It creates no persistent handle or file and returns `input_id`. To correct slides, send only them: `validate_guided_presentation({input_id,replace_slides})` replaces whole slides by ID and returns a new `input_id`. Every slide's part is compiled, and each text that does not fit is returned with the slide ID and its field path (see [What Ready Means](#what-ready-means)).
+5. `create_guided_presentation({input_id})`, or `({input})` with the whole input, repeats the same validation, then returns a new `deck_id`, actual `revision`, slide count and review report. No existing document is replaced.
 6. Use `preview_presentation({deck_id})` for a compact 640px JPEG contact sheet. Explicitly select later pages and/or a larger size when needed; specify `format:"png"` for lossless images. `detail:"full"` restores core defaults. No file write is needed.
 7. Run `preflight_presentation({deck_id,options:{page_indices:[0],min_font_size:24}})` for renderer warnings, possible collisions and readability heuristics. Review the image before treating geometry findings as defects.
 8. For direct edits, use `apply_operations` with current revision/hash and 1-128 typed operations, then review selected pages. When before/after approval is needed, use `preview_slide_revision`, inspect its images, then explicitly call `apply_slide_revision` with the candidate ID and exact base revision/hash. One Undo reverses a changed batch; a preview candidate is not required for every frame edit.
@@ -176,8 +244,14 @@ after the operator has updated the server code and matching CLI actually used
 by that connection. Editing this checkout or reconnecting does not
 automatically update a normally installed MCP package. For source-based use,
 the existing `npm run core:build` command is
-`node tools/cargo.mjs build -p aislide-cli`, building the single core CLI;
-the bridge's default executable is `target/debug/aislide[.exe]`. An operator
+`node tools/cargo.mjs build -p aislide-cli --profile dev-opt`, building the
+single core CLI; the bridge's default executable is
+`target/dev-opt/aislide[.exe]`. That profile optimizes the dependencies fully
+and the workspace crates lightly
+(see [build profile and measured speed](../implementation.md#build-profile-and-measured-speed)). A checkout
+built before the profile existed has its executable in `target/debug`, which
+the bridge no longer reads by default: run `npm run core:build` once after
+updating. An operator
 may instead select an already built binary with `AISLIDE_CORE_BINARY` at
 host process startup: an absolute local path only, never a request field or
 relative/UNC path. The official MCP SDK's child environment allowlist means

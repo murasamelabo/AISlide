@@ -6,11 +6,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { AislideClient } from '../packages/client/index.mjs';
-import { requestCore } from './core-client.mjs';
+import { coreBinary, requestCore } from './core-client.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const validator = join(root, 'tools/validate-openxml.ps1');
-const cli = join(root, 'target/debug', process.platform === 'win32' ? 'aislide.exe' : 'aislide');
+const cli = coreBinary();
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 const knownIds = ['Sch_ElementValueDataTypeDetailed', 'Sch_UndeclaredAttribute'];
 const evidence = [];

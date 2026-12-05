@@ -25,11 +25,9 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
     ("PartData::sankey.nodes", &["list-max"], "every node needs a link, and the cloned nodes have none"),
     ("PartData::swimlane.steps", &["list-max"], "steps of one lane need distinct columns, and the cloned steps share one"),
     // The default frame does not leave room at the maximum count.
-    ("PartData::harvey_matrix.rows", &["list-max"], "also limited by the frame: eight rows need a taller frame than the default"),
     ("PartData::icon_cards.cards", &["list-max"], "also limited by the frame: six cards of the example text do not fit at the fixed font size"),
     ("PartData::network.edges", &["list-max"], "also limited by the frame: relationship labels need room"),
     ("PartData::network.nodes", &["list-max"], "also limited by the frame: relationship labels need room"),
-    ("PartData::raci.tasks", &["list-max"], "also limited by the frame: ten rows need a taller frame than the default"),
     // A number whose bound another field or the rendering narrows.
     ("PartEdge.to", &["number-at-min"], "the endpoints of an edge differ, so 0 collides with `from` in the example"),
     ("BulletRow.actual", &["number-at-max"], "actual and target must not exceed the last range, which the example keeps"),

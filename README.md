@@ -16,6 +16,8 @@ A local-first slide editor with an independently implemented Rust PresentationML
 
 **Filled process diagrams and evidence-led MCP authoring.** Horizontal/vertical flows, trees and cycles now use stage panels, hierarchy blocks and segmented arrows with safe label areas. Four English best-practice profiles support consulting decisions, technical explanations, event talks and reports. MCP can retrieve guides, validate an evidence-linked outline and create a new editable presentation without inventing values or calling a model. The consulting guide retains 48 patterns with honest implementation status; dedicated summary/closing templates supplement the existing parts. See [guided authoring and complete input examples](docs/authoring/README.md).
 
+**Proposal mode: plan a new deck with the user before it is built.** An assistant writes a brief from the instruction, and the shared core proposes two or three outlines, a visual for each point with alternatives and with the candidates it holds back and why, the information each slide needs and the questions still to ask. The user's choice becomes a plan that the deck is created from: a choice that the brief rules out is refused with what to change, and a guided input is compared with the plan. The mode is opt-in for MCP (`--proposal-mode on` or `set_proposal_mode`): while it is on, the tools that start a new deck ask for a plan first. They check that a plan exists, not that the deck follows it. Proposals come from fixed rule tables over the brief. No model is called, and no fact, number or source is verified. See [planning with the user](docs/authoring/README.md#plan-with-the-user-first) and the [contract](docs/api.md#proposal-mode).
+
 **Architecture diagrams through Studio, SDK and MCP.** The **Architecture diagram** command opens a six-shape editor with boundaries, movement, resizing, alignment, grid, straight/right-angle routes and arrowheads. Graphs are native PPTX objects with internal metadata and Undo/Redo. See the [five-slide sample generator](tools/graphs-demo.mjs) and the [graph API](docs/api.md#architecture-graphs).
 
 **Icons inside architecture nodes.** Select a node and use **Choose icon** to add a library icon or supplied SVG/PNG/JPEG beside its label. Change/remove, movement, Undo and single-PPTX reopen share the graph workflow. Graph-specific image preparation caps the longest side at 256px; SVG becomes PNG. Use `node tools/graphs-demo.mjs --icons` for a reproducible synthetic example.
@@ -109,7 +111,7 @@ Open **Architecture diagram**, choose an example or add shapes, and select **Ins
 
 ## Headless CLI
 
-The executable is `target/debug/aislide.exe` on Windows, or `target/debug/aislide` on other systems.
+After `npm run core:build` the executable is `target/dev-opt/aislide.exe` on Windows, or `target/dev-opt/aislide` on other systems.
 
 ```sh
 aislide sample
@@ -142,6 +144,8 @@ node tools/mcp.mjs --output-dir ./output
 The official MCP SDK exposes stdio tools for model generation, source ingestion/mapping, complete document reads, atomic edits, Undo/Redo, object/part insertion, part metadata updates, master/theme editing, layout assignment, layout measurement and single-PPTX export/reopen. The previous tools such as `compile_report`, `update_text` and legacy project APIs remain available. The GUI need not be running. `aislide://report/example` supplies the structured example. VS Code configuration is in [.vscode/mcp.json](.vscode/mcp.json).
 
 Generation creates a new in-memory document and never automatically exports it. Up to eight documents and eight source handles are retained; each document's Undo/Redo history has count and memory caps. Export is disabled without `--output-dir`, accepts a plain filename only, and refuses existing files. A project pair is published per file, not as an atomic filesystem transaction. Concurrent collisions or process interruption can leave a partial pair, which must be checked before use; recovery never deletes published paths. No generic filesystem, shell, or network tool is exposed.
+
+Calls that do not depend on each other can be sent together: the server runs the core requests of calls for different decks, of calls that name no deck and of separate validations side by side, as many as `--core-concurrency` says (`auto` by default: half of the processors and four at most; `1` runs one request at a time). Calls for one deck keep their order. `npm run core:build` builds the core with the `dev-opt` profile: on one Windows machine the seven core requests of a twelve-slide guided deck took 827 ms with it instead of 3,044 ms with the plain `dev` build. [Build profile and measured speed](docs/implementation.md#build-profile-and-measured-speed) has the conditions, the other timings and the memory measured for requests that run side by side.
 
 Graph MCP tools are `graph_catalog`, `create_graph`, `transform_graph`, `get_graph`, `add_graph`, `update_graph` and `apply_graph`. Mutations require the current `expected_revision`. `node tools/graphs-demo.mjs` exercises creation, export, reopen, movement and byte-identical Undo through the official MCP SDK in a new artifact directory. See [the graph API](docs/api.md#architecture-graphs).
 
@@ -205,7 +209,7 @@ npm run test:native
 npm run encoding:check
 ```
 
-Browser E2E uses installed Microsoft Edge through Playwright. Generation tests use an explicitly synthetic loopback provider fixture, not a real model or paid API. The Windows GitHub Actions workflow runs the core, bridge, MCP, browser and native gates without model credentials. The optional Windows PowerPoint checks operate on disposable copies outside cloud-synchronized folders:
+`npm run bench:core` is a measurement, not a gate: it times the core requests of a synthetic twelve-slide guided deck against the built `aislide` binary and prints the median of each. Browser E2E uses installed Microsoft Edge through Playwright. Generation tests use an explicitly synthetic loopback provider fixture, not a real model or paid API. The Windows GitHub Actions workflow runs the core, bridge, MCP, browser and native gates without model credentials. The optional Windows PowerPoint checks operate on disposable copies outside cloud-synchronized folders:
 
 ```powershell
 ./tools/verify-demo.ps1

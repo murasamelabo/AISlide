@@ -76,7 +76,7 @@ Commands use `C:/Program Files/nodejs/node.exe`:
 
 ```text
 node tools/cargo.mjs test -p aislide-core --test chart_format --test charts --test export_static --test visual --offline
-node tools/cargo.mjs build -p aislide-cli --offline
+node tools/cargo.mjs build -p aislide-cli --profile dev-opt --offline
 node --test --test-concurrency=1 --test-name-pattern=phase3 tools/client.test.mjs tools/core-client.test.mjs tools/mcp.test.mjs
 node node_modules/typescript/bin/tsc -p apps/studio/tsconfig.app.json --noEmit
 node node_modules/@playwright/test/cli.js test tests/e2e/object-tools-panels.spec.ts --grep phase3

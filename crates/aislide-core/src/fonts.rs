@@ -22,26 +22,58 @@ fn rendering_locale(locale: &str) -> String {
     }
 }
 
-fn prepared_system(locale: &str, mut database: cosmic_text::fontdb::Database) -> cosmic_text::FontSystem {
-    let faces: Vec<_> = database.faces().cloned().collect();
-    for mut face in faces {
-        let Some((_, language)) = face.families.first().cloned() else { continue; };
-        let aliases = database.with_face_data(face.id, |bytes, index| {
+/// The legacy family names (name ID 1) of each face, in the order of `faces`. Reading them opens and parses every font file, which is
+/// about half of preparing the installed fonts. The files are independent, so up to four threads share the work.
+fn legacy_family_names(database: &cosmic_text::fontdb::Database, faces: &[cosmic_text::fontdb::FaceInfo]) -> Vec<Vec<String>> {
+    let read = |face: &cosmic_text::fontdb::FaceInfo| -> Vec<String> {
+        if face.families.is_empty() { return Vec::new(); }
+        database.with_face_data(face.id, |bytes, index| {
             let parsed = ttf_parser::Face::parse(bytes, index).ok()?;
             Some(parsed.names().into_iter().filter(|name| name.name_id == 1).filter_map(|name| name.to_string()).filter(|name| !name.is_empty() && name.chars().count() <= 100).take(64).collect::<Vec<_>>())
-        }).flatten().unwrap_or_default();
+        }).flatten().unwrap_or_default()
+    };
+    // A thread is worth starting for some tens of faces.
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(4).min(faces.len() / 32);
+    if threads < 2 { return faces.iter().map(read).collect(); }
+    let read = &read;
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = faces.chunks(faces.len().div_ceil(threads)).map(|chunk| scope.spawn(move || chunk.iter().map(read).collect::<Vec<_>>())).collect();
+        workers.into_iter().flat_map(|worker| worker.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload))).collect()
+    })
+}
+
+/// Registers the legacy family names of every face as aliases, so that a family name PowerPoint lists finds the face.
+fn with_legacy_family_names(mut database: cosmic_text::fontdb::Database) -> cosmic_text::fontdb::Database {
+    let faces: Vec<_> = database.faces().cloned().collect();
+    let names = legacy_family_names(&database, &faces);
+    for (mut face, aliases) in faces.into_iter().zip(names) {
+        let Some((_, language)) = face.families.first().cloned() else { continue; };
         let mut changed = false;
         for alias in aliases {
             if !face.families.iter().any(|(name, _)| name.eq_ignore_ascii_case(&alias)) { face.families.push((alias, language)); changed = true; }
         }
         if changed { database.remove_face(face.id); database.push_face_info(face); }
     }
-    cosmic_text::FontSystem::new_with_locale_and_db(rendering_locale(locale), database)
+    database
+}
+
+fn prepared_system(locale: &str, database: cosmic_text::fontdb::Database) -> cosmic_text::FontSystem {
+    cosmic_text::FontSystem::new_with_locale_and_db(rendering_locale(locale), with_legacy_family_names(database))
+}
+
+/// The installed fonts with their legacy family names, read once per process. Text measurement and rendering each keep a font system of
+/// their own, and each starts from a copy of this database (well under a millisecond) instead of reading the font directories again.
+fn installed() -> &'static (String, cosmic_text::fontdb::Database) {
+    static INSTALLED: std::sync::OnceLock<(String, cosmic_text::fontdb::Database)> = std::sync::OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let (locale, database) = cosmic_text::FontSystem::new().into_locale_and_db();
+        (locale, with_legacy_family_names(database))
+    })
 }
 
 pub(crate) fn system() -> cosmic_text::FontSystem {
-    let (locale, database) = cosmic_text::FontSystem::new().into_locale_and_db();
-    prepared_system(&locale, database)
+    let (locale, database) = installed();
+    cosmic_text::FontSystem::new_with_locale_and_db(rendering_locale(locale), database.clone())
 }
 
 pub(crate) fn weight(fonts: &cosmic_text::FontSystem, family: &str, bold: bool, italic: bool) -> cosmic_text::Weight {
@@ -77,6 +109,37 @@ mod rendering_tests {
             assert_eq!(super::requested_family(text, Some("Explicit Family"), &theme), "Explicit Family");
         }
         assert_eq!(super::requested_family("Latin only", None, &theme), theme.fonts.minor);
+    }
+
+    #[test]
+    fn the_shared_installed_fonts_equal_a_system_prepared_on_its_own() {
+        // Faces in order with their family names: the order decides which face a query finds first.
+        let listing = |fonts: &cosmic_text::FontSystem| -> Vec<(String, Vec<String>, u16, bool)> {
+            fonts.db().faces().map(|face| (face.post_script_name.clone(), face.families.iter().map(|(name, _)| name.clone()).collect(), face.weight.0, face.monospaced)).collect()
+        };
+        let (locale, database) = cosmic_text::FontSystem::new().into_locale_and_db();
+        // The names are read face by face on one thread here, as they were before the installed fonts were shared.
+        let mut alone = database;
+        for mut face in alone.faces().cloned().collect::<Vec<_>>() {
+            let Some((_, language)) = face.families.first().cloned() else { continue; };
+            let aliases = alone.with_face_data(face.id, |bytes, index| {
+                let parsed = ttf_parser::Face::parse(bytes, index).ok()?;
+                Some(parsed.names().into_iter().filter(|name| name.name_id == 1).filter_map(|name| name.to_string()).filter(|name| !name.is_empty() && name.chars().count() <= 100).take(64).collect::<Vec<_>>())
+            }).flatten().unwrap_or_default();
+            let mut changed = false;
+            for alias in aliases {
+                if !face.families.iter().any(|(name, _)| name.eq_ignore_ascii_case(&alias)) { face.families.push((alias, language)); changed = true; }
+            }
+            if changed { alone.remove_face(face.id); alone.push_face_info(face); }
+        }
+        let alone = cosmic_text::FontSystem::new_with_locale_and_db(super::rendering_locale(&locale), alone);
+        let first = super::system();
+        let second = super::system();
+        assert_eq!(listing(&first), listing(&alone));
+        assert_eq!(listing(&second), listing(&alone));
+        assert_eq!(first.locale(), alone.locale());
+        // The copies share face IDs, so an ID taken from one system names the same face in the other.
+        assert_eq!(first.db().faces().map(|face| face.id).collect::<Vec<_>>(), second.db().faces().map(|face| face.id).collect::<Vec<_>>());
     }
 
     #[test]

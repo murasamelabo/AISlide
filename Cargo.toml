@@ -24,3 +24,15 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = 0
+
+# The `aislide` binary that the MCP server, the SDK bridge and the Node tests start, one process per request, is built with
+# this profile into target/dev-opt (`npm run core:build`). Dependencies (fonts, rasterizing, compression, JSON) are fully
+# optimized and the workspace crates lightly, which gives most of the speed of a release build; debug assertions, overflow
+# checks and incremental rebuilds stay as in `dev`. Tests keep `dev`: with these settings the 60+ test binaries took 2.6
+# times as long to build. docs/implementation.md ("Build Profile And Measured Speed") has the measurements.
+[profile.dev-opt]
+inherits = "dev"
+opt-level = 1
+
+[profile.dev-opt.package."*"]
+opt-level = 3

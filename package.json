@@ -7,11 +7,11 @@
     "apps/studio"
   ],
   "scripts": {
-    "core:build": "node tools/cargo.mjs build -p aislide-cli",
+    "core:build": "node tools/cargo.mjs build -p aislide-cli --profile dev-opt",
     "core:test": "node tools/cargo.mjs test --workspace",
     "test:bridge": "node --test tools/core-client.test.mjs tools/atomic-output.test.mjs tools/atomic-project.test.mjs",
     "test:capacity": "npm run core:build && npm run build && node --test tools/capacity.test.mjs",
-    "test:mcp": "node --test tools/mcp.test.mjs tools/mcp-poc.test.mjs tools/references.test.mjs",
+    "test:mcp": "node --test tools/mcp.test.mjs tools/mcp-proposal.test.mjs tools/mcp-poc.test.mjs tools/references.test.mjs",
     "test:sdk": "node --test tools/client.test.mjs",
     "test:extraction": "node --test tools/extraction.test.mjs",
     "test:generation": "node --test tools/generation.test.mjs",
@@ -34,6 +34,7 @@
     "demo": "node tools/demo.mjs",
     "demo:poc": "node tools/poc-demo.mjs",
     "demo:benchmark": "node tools/benchmark-deck.mjs",
+    "bench:core": "node tools/core-bench.mjs",
     "test:corpus": "node tools/corpus.mjs",
     "model:setup": "node tools/local-model-setup.mjs",
     "model:qualify": "node tools/qualify-local-model.mjs --mcp",

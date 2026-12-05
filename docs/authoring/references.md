@@ -173,7 +173,7 @@ Regression commands (run from the issue worktree):
 
 ```text
 node tools/cargo.mjs test -p aislide-core --test references
-node tools/cargo.mjs build -p aislide-cli
+node tools/cargo.mjs build -p aislide-cli --profile dev-opt
 node --test tools/references.test.mjs
 ```
 
