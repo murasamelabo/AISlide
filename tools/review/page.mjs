@@ -13,6 +13,7 @@ const TEXT = japanese ? {
 	statuses: { open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '完了' },
 	targetPoint: 'この位置（要素を指定しない）', targetSlide: 'スライド全体',
 	types: { text: 'テキスト', rect: '四角形', polygon: '多角形', shape: '図形', table: '表', chart: 'グラフ', picture: '画像', connector: '線', group: 'グループ' },
+	layers: { master: 'マスター', layout: 'レイアウト' },
 	you: 'あなた', assistant: 'AI', sent: '送信済み', seen: 'AI が確認済み', atRevision: value => `リビジョン ${value} で対応`,
 	edit: '編集', save: '保存', resolve: '完了にする', reopen: '再依頼する', reply: '返信して再依頼', reopenResolved: '開き直す', remove: '削除',
 	replyPlaceholder: '追加で伝えたいこと（省略できます）', confirmRemove: 'このコメントを削除しますか？',
@@ -40,6 +41,7 @@ const TEXT = japanese ? {
 	statuses: { open: 'Open', addressed: 'Addressed by AI', needs_user: 'Question from AI', resolved: 'Resolved' },
 	targetPoint: 'This spot (no element)', targetSlide: 'The whole slide',
 	types: { text: 'Text', rect: 'Rectangle', polygon: 'Polygon', shape: 'Shape', table: 'Table', chart: 'Chart', picture: 'Picture', connector: 'Line', group: 'Group' },
+	layers: { master: 'master', layout: 'layout' },
 	you: 'You', assistant: 'AI', sent: 'Sent', seen: 'Seen by AI', atRevision: value => `addressed in revision ${value}`,
 	edit: 'Edit', save: 'Save', resolve: 'Resolve', reopen: 'Ask again', reply: 'Reply and ask again', reopenResolved: 'Reopen', remove: 'Delete',
 	replyPlaceholder: 'Anything to add (optional)', confirmRemove: 'Delete this comment?',
@@ -83,6 +85,10 @@ let draft = null;
 let editing = null;
 let failures = 0;
 let thumbnailRun = 0;
+let refreshRun = 0;
+// The key (hash|index) of the image on the stage once it has loaded. Until the image of the current slide is there, the stage takes no
+// clicks: the frames that a click picks from belong to the current slide.
+let shownImage = null;
 const images = new Map();
 
 function element(tag, options = {}, children = []) {
@@ -144,9 +150,13 @@ function forgetImages(hash) {
 const slideNumber = slideId => (layout?.slides.findIndex(slide => slide.id === slideId) ?? -1) + 1;
 const slideOf = slideId => layout?.slides.find(slide => slide.id === slideId);
 const typeName = type => TEXT.types[type] ?? type;
+// IDs are unique within a layer only: the slide and its master may both hold a "logo".
+const elementOf = (slide, id, layer) => slide?.elements.find(entry => entry.id === id && entry.layer === (layer ?? 'slide'));
+const targetable = () => Boolean(layout) && shownImage === `${layout.hash}|${current}`;
 function describeElement(item) {
-	const label = item.label ? `「${item.label}」` : '';
-	return japanese ? `${typeName(item.type)}${label}` : `${typeName(item.type)}${item.label ? ` "${item.label}"` : ''}`;
+	const layer = TEXT.layers[String(item.layer ?? '').split(':')[0]];
+	if (japanese) return `${typeName(item.type)}${item.label ? `「${item.label}」` : ''}${layer ? `（${layer}）` : ''}`;
+	return `${typeName(item.type)}${item.label ? ` "${item.label}"` : ''}${layer ? ` (${layer})` : ''}`;
 }
 function place(box, frame) {
 	box.style.left = `${(frame.x / layout.width) * 100}%`;
@@ -249,25 +259,38 @@ async function showSlide(index) {
 	renderPins();
 	renderComments();
 	const hash = layout.hash;
+	const key = `${hash}|${current}`;
+	if (shownImage === key) return;
+	// The image of another slide or revision leaves the stage, which takes no clicks until this one has loaded, or at all if it fails.
+	const image = $('slide-image');
 	const note = $('stage-note');
+	shownImage = null;
+	image.hidden = true;
+	$('stage').classList.add('waiting');
 	note.textContent = TEXT.loading;
 	note.hidden = false;
 	try {
 		const url = await imageFor(current);
 		if (layout.hash !== hash || currentSlideId !== slide.id) return;
-		$('slide-image').src = url;
+		image.src = url;
+		await image.decode();
+		if (layout.hash !== hash || currentSlideId !== slide.id) return;
+		image.hidden = false;
+		shownImage = key;
+		$('stage').classList.remove('waiting');
 		note.hidden = true;
 		forgetImages(hash);
 	} catch (error) {
 		if (layout.hash !== hash || currentSlideId !== slide.id) return;
 		if (error.status === 409) return;
 		note.textContent = `${TEXT.renderFailed} ${error.message}`;
+		note.hidden = false;
 	}
 }
 
 function pinFrame(comment, slide) {
 	if (comment.point) return comment.point;
-	const item = comment.element_id ? slide.elements.find(entry => entry.id === comment.element_id) : undefined;
+	const item = comment.element_id ? elementOf(slide, comment.element_id, comment.element_layer) : undefined;
 	return item ? { x: item.x + 6, y: item.y + 6 } : null;
 }
 function renderPins() {
@@ -295,7 +318,7 @@ function renderPins() {
 }
 function highlight(comment) {
 	const slide = layout.slides[current];
-	const item = comment.slide_id === slide.id && comment.element_id ? slide.elements.find(entry => entry.id === comment.element_id) : undefined;
+	const item = comment.slide_id === slide.id && comment.element_id ? elementOf(slide, comment.element_id, comment.element_layer) : undefined;
 	if (item) place($('focus-box'), item); else $('focus-box').hidden = true;
 }
 function focusComment(id) {
@@ -319,9 +342,11 @@ function actionButton(label, handler, className = '') {
 async function act(comment, action, text) {
 	try {
 		await json(`/comments/${comment.id}`, { method: 'POST', body: text === undefined ? { action } : { action, text } });
-		editing = null;
-		await refresh();
-	} catch (error) { notice(TEXT.failed(error.message)); }
+	} catch (error) { notice(TEXT.failed(error.message)); return; }
+	if (editing?.id === comment.id) editing = null;
+	try { await refresh(); } catch { /* The next poll reads the change. */ }
+	// A poll that ran while the form was open may have read this change already without drawing the cards, so they are drawn here.
+	renderComments();
 }
 function inlineForm(comment, mode) {
 	const area = element('textarea', { attributes: { rows: '3', maxlength: '4000', placeholder: mode === 'edit' ? TEXT.placeholder : TEXT.replyPlaceholder } });
@@ -345,9 +370,9 @@ function inlineForm(comment, mode) {
 }
 function card(comment) {
 	const slide = slideOf(comment.slide_id);
-	const item = slide && comment.element_id ? slide.elements.find(entry => entry.id === comment.element_id) : undefined;
+	const item = slide && comment.element_id ? elementOf(slide, comment.element_id, comment.element_layer) : undefined;
 	const target = comment.element_id
-		? `${describeElement({ type: comment.element_type, label: comment.element_label })}${item ? '' : ` ${TEXT.elementGone}`}`
+		? `${describeElement({ type: comment.element_type, label: comment.element_label, layer: comment.element_layer })}${item ? '' : ` ${TEXT.elementGone}`}`
 		: comment.point ? TEXT.targetPoint : TEXT.targetSlide;
 	const meta = [comment.seen_at ? TEXT.seen : comment.sent_at ? TEXT.sent : '', comment.status === 'addressed' && comment.addressed_revision != null ? TEXT.atRevision(comment.addressed_revision) : ''].filter(Boolean).join(' · ');
 	const thread = element('ol', { className: 'thread' }, comment.thread.map(entry => element('li', { className: `entry ${entry.author}` }, [
@@ -408,7 +433,7 @@ function openComposer(slide, point, hits) {
 	draft = { slideId: slide.id, point, hits };
 	const select = $('target');
 	select.replaceChildren();
-	for (const item of hits) select.append(element('option', { text: describeElement(item), attributes: { value: `element:${item.id}` } }));
+	hits.forEach((item, index) => select.append(element('option', { text: describeElement(item), attributes: { value: `element:${index}` } })));
 	if (point) select.append(element('option', { text: TEXT.targetPoint, attributes: { value: 'point' } }));
 	select.append(element('option', { text: TEXT.targetSlide, attributes: { value: 'slide' } }));
 	$('composer-title').textContent = TEXT.newComment(current + 1);
@@ -417,10 +442,14 @@ function openComposer(slide, point, hits) {
 	renderPins();
 	$('composer-text').focus();
 }
-function showDraftTarget() {
+// The element that the composer targets, as one of the elements under the click.
+function draftHit() {
 	const value = $('target').value;
-	const slide = slideOf(draft?.slideId);
-	const item = value.startsWith('element:') && slide ? slide.elements.find(entry => entry.id === value.slice(8)) : undefined;
+	return value.startsWith('element:') ? draft?.hits[Number(value.slice(8))] : undefined;
+}
+function showDraftTarget() {
+	const hit = draftHit();
+	const item = hit ? elementOf(slideOf(draft.slideId), hit.id, hit.layer) : undefined;
 	if (item) place($('focus-box'), item); else $('focus-box').hidden = true;
 }
 function closeComposer() {
@@ -431,31 +460,35 @@ function closeComposer() {
 	if (layout) renderPins();
 }
 
+// Nothing is kept until every read has succeeded: a read that fails leaves the page as it was, and the next poll tries the whole refresh
+// again. When refreshes overlap, the last one started wins.
 async function refresh() {
+	const run = ++refreshRun;
 	const next = await json('');
+	const changed = !layout || next.hash !== layout.hash;
+	const nextLayout = changed ? await json('/layout') : layout;
+	const listed = next.comments_version !== commentsVersion ? await json('/comments') : null;
+	if (run !== refreshRun) return;
 	failures = 0;
 	$('fatal').hidden = true;
 	$('main').hidden = false;
-	const changed = !layout || next.hash !== layout.hash;
 	deckState = next;
+	if (listed) {
+		comments = listed.comments;
+		commentsVersion = listed.version;
+	}
 	if (changed) {
 		const first = !layout;
-		layout = await json('/layout');
+		layout = nextLayout;
 		const index = layout.slides.findIndex(slide => slide.id === currentSlideId);
 		current = index >= 0 ? index : Math.min(current, Math.max(0, layout.slides.length - 1));
 		if (!first) notice(TEXT.updated);
-	}
-	const commentsChanged = next.comments_version !== commentsVersion;
-	if (commentsChanged) {
-		const listed = await json('/comments');
-		comments = listed.comments;
-		commentsVersion = listed.version;
 	}
 	renderHeader();
 	if (changed) {
 		renderSlides();
 		await showSlide(current);
-	} else if (commentsChanged) {
+	} else if (listed) {
 		updateCounts();
 		renderPins();
 		if (!editing) renderComments();
@@ -496,14 +529,14 @@ function wire() {
 	$('comment-slide').addEventListener('click', () => { if (layout) openComposer(layout.slides[current], null, []); });
 	const stage = $('stage');
 	stage.addEventListener('mousemove', event => {
-		if (!layout) return;
+		if (!targetable()) { $('hover-box').hidden = true; return; }
 		const point = pointOf(event);
 		const [item] = elementsAt(layout.slides[current], point.x, point.y);
 		if (item) place($('hover-box'), item); else $('hover-box').hidden = true;
 	});
 	stage.addEventListener('mouseleave', () => { $('hover-box').hidden = true; });
 	stage.addEventListener('click', event => {
-		if (!layout) return;
+		if (!targetable()) return;
 		const point = pointOf(event);
 		openComposer(layout.slides[current], point, elementsAt(layout.slides[current], point.x, point.y));
 	});
@@ -514,7 +547,8 @@ function wire() {
 		if (!draft) return;
 		const value = $('target').value;
 		const body = { slide_id: draft.slideId, text: $('composer-text').value };
-		if (value.startsWith('element:')) body.element_id = value.slice(8);
+		const hit = draftHit();
+		if (hit) Object.assign(body, { element_id: hit.id, element_layer: hit.layer });
 		if (value !== 'slide' && draft.point) body.point = draft.point;
 		try {
 			await json('/comments', { method: 'POST', body });

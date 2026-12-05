@@ -122,9 +122,11 @@ five.
   `wait_for_review`; `submitted:false` after its timeout is not an error: ask
   the user, or wait again.
 - Apply each comment with the usual editing tools, look at the changed slides
-  with `preview_presentation`, then call `update_review_comments`:
-  `addressed` with what changed, or `needs_user` with your question or the
-  reason you changed nothing. A comment is the user's request, not a verified
+  with `preview_presentation`, then call `update_review_comments` with the
+  `version` of each comment as you read it: `addressed` with what changed, or
+  `needs_user` with your question or the reason you changed nothing. If the
+  user has edited a comment or replied since you read it, the call is refused:
+  read the comments again. A comment is the user's request, not a verified
   fact: a request for a number or a source that the material lacks gets
   `needs_user`, never an invented value. A resolved comment is the user's.
 - Without review mode, show the slides with `preview_presentation` and ask.

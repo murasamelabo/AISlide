@@ -8,7 +8,7 @@ import { Agent, request } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { guidedExamples } from './guided-demo.mjs';
-import { REVIEW_LIMITS, reviewText, slideElements } from './review-server.mjs';
+import { REVIEW_LIMITS, reviewText, slideElements, slideGeometry } from './review-server.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review'];
@@ -55,14 +55,16 @@ async function until(check, what, timeoutMs = 10000) {
   }
 }
 
-// A server in review mode with a five-slide guided deck and its review page open.
-async function reviewedDeck({ outputDirectory = true, args = [] } = {}) {
+// The five-slide guided example deck.
+const guidedDeck = session => session.call('create_guided_presentation', { input: structuredClone(guidedExamples().find(item => item.profile_id === 'consulting-decision')) });
+
+// A server in review mode with a deck (the guided example unless create makes another) and its review page open.
+async function reviewedDeck({ outputDirectory = true, args = [], create = guidedDeck } = {}) {
   // The server names its output folder by its real path.
   const directory = outputDirectory ? await realpath(await mkdtemp(join(tmpdir(), 'aislide-review-'))) : undefined;
   const session = await connect(['--review-mode', 'on', '--tool-profile', 'full', ...(directory ? ['--output-dir', directory] : []), ...args]);
   try {
-    const input = structuredClone(guidedExamples().find(item => item.profile_id === 'consulting-decision'));
-    const { deck_id } = await session.call('create_guided_presentation', { input });
+    const { deck_id } = await create(session);
     const opened = await session.call('open_review', { deck_id });
     const url = new URL(opened.url);
     const page = { origin: url.origin, host: url.host, port: url.port, token: url.hash.slice('#token='.length), path: url.pathname };
@@ -110,14 +112,58 @@ test('review frames place group children in canvas pixels and leave hidden eleme
   ]);
   assert.equal(truncated, false);
   assert.deepEqual(elements.map(item => item.id), ['title', 'group', 'photo', 'inner', 'cell']);
-  assert.deepEqual(elements.find(item => item.id === 'title'), { id: 'title', type: 'text', parent_id: null, depth: 0, x: 64, y: 24, width: 800, height: 60, label: 'Quarterly results' });
-  assert.deepEqual(elements.find(item => item.id === 'photo'), { id: 'photo', type: 'picture', parent_id: 'group', depth: 1, x: 140, y: 220, width: 100, height: 50, label: 'Fictional dashboard' });
-  assert.deepEqual(elements.find(item => item.id === 'inner'), { id: 'inner', type: 'group', parent_id: 'group', depth: 1, x: 300, y: 300, width: 200, height: 100, label: '' });
+  assert.deepEqual(elements.find(item => item.id === 'title'), { id: 'title', layer: 'slide', type: 'text', parent_id: null, depth: 0, x: 64, y: 24, width: 800, height: 60, label: 'Quarterly results' });
+  assert.deepEqual(elements.find(item => item.id === 'photo'), { id: 'photo', layer: 'slide', type: 'picture', parent_id: 'group', depth: 1, x: 140, y: 220, width: 100, height: 50, label: 'Fictional dashboard' });
+  assert.deepEqual(elements.find(item => item.id === 'inner'), { id: 'inner', layer: 'slide', type: 'group', parent_id: 'group', depth: 1, x: 300, y: 300, width: 200, height: 100, label: '' });
   // The inner group scales its view of 100 x 100 to 200 x 100 slide pixels.
-  assert.deepEqual(elements.find(item => item.id === 'cell'), { id: 'cell', type: 'table', parent_id: 'inner', depth: 2, x: 400, y: 350, width: 100, height: 50, label: 'Region / Sales' });
+  assert.deepEqual(elements.find(item => item.id === 'cell'), { id: 'cell', layer: 'slide', type: 'table', parent_id: 'inner', depth: 2, x: 400, y: 350, width: 100, height: 50, label: 'Region / Sales' });
   const many = slideElements(Array.from({ length: 5 }, (_unused, index) => ({ id: `r${index}`, type: 'rect', x: 0, y: 0, width: 1, height: 1 })), 3);
   assert.equal(many.elements.length, 3);
   assert.equal(many.truncated, true);
+});
+
+test('review frames follow flipped groups and include what the layout and the master draw on the slide', () => {
+  const flipped = slideElements([
+    { id: 'group', type: 'group', x: 100, y: 200, width: 400, height: 200, view_width: 800, view_height: 400, visual: { flip_h: true }, children: [
+      { id: 'photo', type: 'picture', x: 80, y: 40, width: 200, height: 100, alt: 'Fictional dashboard' },
+      { id: 'inner', type: 'group', x: 400, y: 200, width: 400, height: 200, view_width: 100, view_height: 100, visual: { flip_v: true }, children: [
+        { id: 'cell', type: 'table', x: 50, y: 50, width: 50, height: 50, rows: [['Region', 'Sales']] },
+      ] },
+    ] },
+  ]).elements;
+  const frame = id => {
+    const { x, y, width, height } = flipped.find(item => item.id === id);
+    return { x, y, width, height };
+  };
+  // As the core renders them, a flipped group mirrors its children about the centre of its frame: the same deck unflipped puts the photo
+  // at x 140, the inner group at x 300 and the cell at 400, 350 (previous test).
+  assert.deepEqual(frame('group'), { x: 100, y: 200, width: 400, height: 200 });
+  assert.deepEqual(frame('photo'), { x: 360, y: 220, width: 100, height: 50 });
+  assert.deepEqual(frame('inner'), { x: 100, y: 300, width: 200, height: 100 });
+  assert.deepEqual(frame('cell'), { x: 100, y: 300, width: 100, height: 50 });
+
+  const deck = { design: {
+    masters: [{ id: 'm1', elements: [
+      { id: 'logo', type: 'picture', x: 1180, y: 20, width: 80, height: 30, alt: 'Fictional logo' },
+      { id: 'title-placeholder', type: 'text', x: 60, y: 30, width: 800, height: 60, text: 'Click to add title', format: { placeholder: { kind: 'title' } } },
+    ] }],
+    layouts: [
+      { id: 'l1', master_id: 'm1', elements: [{ id: 'band', type: 'rect', x: 0, y: 690, width: 1280, height: 30 }] },
+      { id: 'l2', master_id: 'm1', elements: [] },
+    ],
+  } };
+  const slide = { id: 's1', layout_id: 'l1', elements: [{ id: 'logo', type: 'text', x: 60, y: 120, width: 400, height: 40, text: 'Same ID as the master logo' }] };
+  const shown = slideGeometry(deck, slide);
+  assert.deepEqual(shown.elements.map(item => [item.layer, item.id]), [['master:m1', 'logo'], ['layout:l1', 'band'], ['slide', 'logo']], 'the placeholder of the master is not drawn on slides');
+  assert.equal(shown.truncated, false);
+  assert.deepEqual(slideGeometry(deck, { ...slide, hide_master_graphics: true }).elements.map(item => item.layer), ['layout:l1', 'slide']);
+  // Like the core, a slide whose layout is missing shows the first one.
+  assert.deepEqual(slideGeometry(deck, { ...slide, layout_id: 'gone' }).elements.map(item => item.layer), ['master:m1', 'layout:l1', 'slide']);
+  assert.deepEqual(slideGeometry({}, slide).elements.map(item => item.layer), ['slide']);
+  // The limit keeps the slide's own elements first.
+  const limited = slideGeometry(deck, slide, 2);
+  assert.deepEqual(limited.elements.map(item => [item.layer, item.id]), [['layout:l1', 'band'], ['slide', 'logo']]);
+  assert.equal(limited.truncated, true);
 });
 
 test('review mode is off by default: no review tools, no page and no instruction', async () => {
@@ -202,11 +248,12 @@ test('comments go from the page to the assistant and back, and are saved apart f
     const point = { x: headline.x + 10.04, y: headline.y + 5 };
     const first = await deck.comment({ slide_id: slide.id, element_id: headline.id, point, text: '見出しを短くしてください' });
     // A point is kept to a tenth of a pixel.
-    assert.deepEqual([first.id, first.status, first.element_path, first.point], ['c1', 'open', ['headline'], { x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10 }]);
+    assert.deepEqual([first.id, first.status, first.version, first.element_layer, first.element_path, first.point], ['c1', 'open', 1, 'slide', ['headline'], { x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10 }]);
     const second = await deck.comment({ slide_id: layout.slides[0].id, text: 'Use more white space' });
     for (const [value, pattern] of [
       [{ slide_id: 'missing', text: 'x' }, /Unknown slide/],
       [{ slide_id: slide.id, element_id: 'missing', text: 'x' }, /Unknown element/],
+      [{ slide_id: slide.id, element_id: headline.id, element_layer: 'master:missing', text: 'x' }, /Unknown element/],
       [{ slide_id: slide.id, point: { x: -1, y: 0 }, text: 'x' }, /outside/],
       [{ slide_id: slide.id, point: { x: layout.width + 1, y: 0 }, text: 'x' }, /outside/],
       [{ slide_id: slide.id, text: '   ' }, /empty/],
@@ -223,6 +270,7 @@ test('comments go from the page to the assistant and back, and are saved apart f
     const [elementComment, slideComment] = listed.comments;
     assert.equal(elementComment.target, 'element');
     assert.equal(elementComment.slide_index, 1);
+    assert.deepEqual([elementComment.version, elementComment.element.layer], [1, 'slide']);
     assert.deepEqual(elementComment.element.frame, { x: headline.x, y: headline.y, width: headline.width, height: headline.height });
     assert.equal(elementComment.element.exists, true);
     assert.equal(elementComment.thread[0].text, '見出しを短くしてください');
@@ -233,28 +281,32 @@ test('comments go from the page to the assistant and back, and are saved apart f
     assert.ok(seen.comments.every(comment => comment.seen_at), 'reading open comments marks them seen for the page');
 
     const updated = await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [
-      { comment_id: 'c1', status: 'addressed', note: '見出しを 18 字に縮めました' },
-      { comment_id: 'c2', status: 'needs_user', note: 'How much more white space?' },
+      { comment_id: 'c1', version: 1, status: 'addressed', note: '見出しを 18 字に縮めました' },
+      { comment_id: 'c2', version: 1, status: 'needs_user', note: 'How much more white space?' },
     ] });
     assert.equal(updated.updated, 2);
     assert.deepEqual(updated.counts, { open: 0, addressed: 1, needs_user: 1, resolved: 0, total: 2 });
     assert.equal(updated.comments.find(comment => comment.id === 'c1').addressed_revision, before.revision);
-    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c9', status: 'addressed', note: 'x' }] }), /Unknown comment c9/);
-    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', status: 'addressed', note: 'x' }, { comment_id: 'c1', status: 'needs_user', note: 'y' }] }), /appears twice/);
-    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', status: 'resolved', note: 'x' }] }), /addressed|needs_user|Invalid/);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c9', version: 1, status: 'addressed', note: 'x' }] }), /Unknown comment c9/);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'addressed', note: 'x' }, { comment_id: 'c1', version: 1, status: 'needs_user', note: 'y' }] }), /appears twice/);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'resolved', note: 'x' }] }), /addressed|needs_user|Invalid/);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', status: 'addressed', note: 'x' }] }), /version|Invalid/, 'an update names the version it answers');
 
     // The user answers the question, which opens the comment again with the reply, and accepts the other one.
     const reopened = await deck.post('/comments/c2', { action: 'reopen', text: 'About half again' });
     assert.equal(JSON.parse(reopened.body).comment.status, 'open');
     assert.deepEqual(JSON.parse(reopened.body).comment.thread.map(entry => entry.author), ['user', 'assistant', 'user']);
     assert.equal((await deck.post('/comments/c1', { action: 'resolve' })).status, 200);
-    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', status: 'addressed', note: 'x' }] }), /resolved/);
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'addressed', note: 'x' }] }), /resolved/);
     assert.equal((await deck.post('/comments/c1', { action: 'edit', text: 'x' })).status, 409, 'only an open comment can be edited');
     assert.equal((await deck.post('/comments/c2', { action: 'edit', text: 'About twice' })).status, 200);
+    // The reply made version 2 and the edit version 3: an answer to version 2 would close the new request, so it is refused and nothing
+    // is recorded.
+    assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c2', version: 2, status: 'addressed', note: 'Added half again' }] }), /c2 has changed since you read it \(version 2, now 3\)/);
     assert.equal((await deck.post('/comments/c2', { action: 'shout' })).status, 400);
     assert.equal((await deck.post('/comments/c7', { action: 'resolve' })).status, 404);
     const after = await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'all' });
-    assert.deepEqual(after.comments.map(comment => [comment.id, comment.status, comment.thread.at(-1).text]), [['c1', 'resolved', '見出しを 18 字に縮めました'], ['c2', 'open', 'About twice']]);
+    assert.deepEqual(after.comments.map(comment => [comment.id, comment.status, comment.version, comment.thread.at(-1).text]), [['c1', 'resolved', 1, '見出しを 18 字に縮めました'], ['c2', 'open', 3, 'About twice']]);
 
     // The review tools leave the deck and its last operation as they were.
     const summary = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
@@ -274,6 +326,21 @@ test('comments go from the page to the assistant and back, and are saved apart f
     assert.equal((await deck.post('/comments/c1', { action: 'delete' })).status, 200);
     assert.deepEqual((await deck.read('/comments')).comments.map(comment => comment.id), ['c2']);
     assert.equal((await deck.comment({ slide_id: slide.id, text: 'Another request' })).id, 'c3', 'a deleted number is not used again');
+  } finally { await deck.close(); }
+});
+
+test('the review page frames what the master draws, and a comment there names its layer', { timeout: 120000 }, async () => {
+  // The dynamic design preset puts a corner shape on its master; its layouts hold placeholders only, which slides do not show.
+  const deck = await reviewedDeck({ outputDirectory: false, create: session => session.call('create_presentation', { title: 'Synthetic preset deck', setup: { design_preset: 'dynamic' } }) });
+  try {
+    const [slide] = (await deck.read('/layout')).slides;
+    assert.deepEqual(slide.elements.map(item => [item.layer, item.id, item.x, item.y, item.width, item.height]), [['master:preset-master', 'preset-corner', 1152, 0, 128, 64]]);
+    const bare = await deck.post('/comments', { slide_id: slide.id, element_id: 'preset-corner', text: 'x' });
+    assert.equal(bare.status, 400, 'without a layer the ID names an element of the slide itself');
+    const created = await deck.comment({ slide_id: slide.id, element_id: 'preset-corner', element_layer: 'master:preset-master', text: 'Make the corner smaller' });
+    assert.deepEqual([created.element_layer, created.element_path], ['master:preset-master', ['preset-corner']]);
+    const [listed] = (await deck.call('list_review_comments', { deck_id: deck.deck_id })).comments;
+    assert.deepEqual(listed.element, { id: 'preset-corner', layer: 'master:preset-master', path: ['preset-corner'], type: 'polygon', label: '', exists: true, frame: { x: 1152, y: 0, width: 128, height: 64 } });
   } finally { await deck.close(); }
 });
 
@@ -307,6 +374,17 @@ test('wait_for_review returns on Send to AI, at once for a sending nobody waited
     // Reading the comments in chat takes a pending sending as well.
     await deck.post('/submit', {});
     assert.ok((await deck.call('list_review_comments', { deck_id: deck.deck_id })).submission);
+    assert.equal((await deck.read('')).pending, false);
+    // A read of one slide takes only the comments of the sending that it returns; the others wait for the next read.
+    await deck.comment({ slide_id: slides[3].id, text: 'Another synthetic request' });
+    await deck.post('/submit', {});
+    const one = await deck.call('list_review_comments', { deck_id: deck.deck_id, slide_id: slides[3].id });
+    assert.equal(one.comments.length, 1);
+    assert.deepEqual([one.submission.comment_count, one.submission.remaining], [2, 1]);
+    assert.match(one.next_action, /also holds 1 open comment\(s\) on other slides/);
+    assert.equal((await deck.read('')).pending, true, 'the comment of the other slide is still to be handed over');
+    const rest = await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 60 });
+    assert.deepEqual([rest.submitted, rest.submission.remaining, rest.comments.length], [true, 0, 2]);
     assert.equal((await deck.read('')).pending, false);
 
     let progress = 0;

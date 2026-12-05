@@ -93,6 +93,7 @@ button.danger { color: var(--danger); }
 	user-select: none;
 }
 .stage img { display: block; width: 100%; height: 100%; }
+.stage.waiting { cursor: progress; }
 .box { position: absolute; pointer-events: none; border-radius: 2px; }
 .box.hover { outline: 1px dashed var(--accent); background: rgba(36, 83, 212, 0.06); }
 .box.focus { outline: 2px solid var(--accent); background: rgba(36, 83, 212, 0.1); }
@@ -185,6 +186,8 @@ textarea { resize: vertical; }
 }
 @media (max-width: 720px) {
 	.layout { grid-template-columns: minmax(0, 1fr); }
+	/* The panel goes below the slide: column 2 from the wider layout would add a column beside it. */
+	.panel { grid-column: 1; }
 	.slides { position: static; max-height: none; }
 	.slides ol { grid-auto-flow: column; grid-auto-columns: 120px; overflow-x: auto; }
 	.bar { flex-wrap: wrap; }

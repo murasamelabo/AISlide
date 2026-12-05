@@ -65,19 +65,35 @@ function elementLabel(element) {
 
 const round = value => Math.round(value * 100) / 100;
 
-// The elements of a slide in drawing order with frames in canvas pixels. A group draws its children in its own view, scaled to its frame.
-// Frames are not rotated, and hidden elements are left out.
-export function slideElements(elements, limit = REVIEW_LIMITS.elements) {
+// The elements of one layer in drawing order with frames in canvas pixels. The layer is 'slide', or 'layout:<id>' or 'master:<id>' for
+// what a slide shows of its layout and master. A group draws its children in its own view, scaled to its frame and mirrored with it when
+// it is flipped, as the core renders them; frames are not rotated. Hidden elements are left out, and so are the placeholders of a layout
+// or a master, which the core does not draw on a slide.
+export function slideElements(elements, limit = REVIEW_LIMITS.elements, layer = 'slide') {
 	const flat = [];
 	let truncated = false;
 	const visit = (list, parent_id, origin, depth) => {
 		for (const element of list ?? []) {
 			if (element?.visual?.hidden) continue;
+			if (layer !== 'slide' && depth === 0 && element.type === 'text' && element.format?.placeholder != null) continue;
 			if (flat.length >= limit) { truncated = true; return; }
-			const frame = { x: origin.x + element.x * origin.sx, y: origin.y + element.y * origin.sy, width: element.width * origin.sx, height: element.height * origin.sy };
-			flat.push({ id: element.id, type: element.type, parent_id, depth, x: round(frame.x), y: round(frame.y), width: round(frame.width), height: round(frame.height), label: elementLabel(element) });
+			// origin maps the coordinates of the list to canvas pixels; a negative scale mirrors them.
+			const left = origin.x + element.x * origin.sx;
+			const right = origin.x + (element.x + element.width) * origin.sx;
+			const top = origin.y + element.y * origin.sy;
+			const bottom = origin.y + (element.y + element.height) * origin.sy;
+			flat.push({ id: element.id, layer, type: element.type, parent_id, depth, x: round(Math.min(left, right)), y: round(Math.min(top, bottom)),
+				width: round(Math.abs(right - left)), height: round(Math.abs(bottom - top)), label: elementLabel(element) });
 			if (element.type === 'group' && element.view_width > 0 && element.view_height > 0) {
-				visit(element.children, element.id, { x: frame.x, y: frame.y, sx: frame.width / element.view_width, sy: frame.height / element.view_height }, depth + 1);
+				// The core scales the view of a group to its frame, then flips it about the centre of the frame.
+				const flipH = element.visual?.flip_h === true;
+				const flipV = element.visual?.flip_v === true;
+				const sx = origin.sx * element.width / element.view_width;
+				const sy = origin.sy * element.height / element.view_height;
+				visit(element.children, element.id, {
+					x: origin.x + (element.x + (flipH ? element.width : 0)) * origin.sx, sx: flipH ? -sx : sx,
+					y: origin.y + (element.y + (flipV ? element.height : 0)) * origin.sy, sy: flipV ? -sy : sy,
+				}, depth + 1);
 			}
 		}
 	};
@@ -85,16 +101,46 @@ export function slideElements(elements, limit = REVIEW_LIMITS.elements) {
 	return { elements: flat, truncated };
 }
 
+// The layers that the core paints on a slide, in order: the master unless the slide hides its graphics, the layout, then the slide
+// itself (slide_layers in crates/aislide-core/src/render.rs).
+export function slideLayers(deck, slide) {
+	const design = deck.design;
+	const layout = design ? (slide.layout_id != null ? design.layouts.find(item => item.id === slide.layout_id) : undefined) ?? design.layouts[0] : undefined;
+	const master = layout ? design.masters.find(item => item.id === layout.master_id) : undefined;
+	return [
+		...(master && !slide.hide_master_graphics ? [{ layer: `master:${master.id}`, elements: master.elements }] : []),
+		...(layout ? [{ layer: `layout:${layout.id}`, elements: layout.elements }] : []),
+		{ layer: 'slide', elements: slide.elements },
+	];
+}
+
+// Every element that a slide shows, in drawing order. The limit takes the slide's own elements first, then those of the layout and the
+// master.
+export function slideGeometry(deck, slide, limit = REVIEW_LIMITS.elements) {
+	let room = limit;
+	let truncated = false;
+	const layers = slideLayers(deck, slide).reverse().map(({ layer, elements }) => {
+		const part = slideElements(elements, room, layer);
+		room -= part.elements.length;
+		truncated ||= part.truncated;
+		return part.elements;
+	});
+	return { elements: layers.reverse().flat(), truncated };
+}
+
 function deckLayout(document) {
 	const { deck } = document;
 	return {
 		revision: document.revision, hash: document.hash, title: deck.title, width: deck.width, height: deck.height,
-		slides: deck.slides.map((slide, index) => ({ index, id: slide.id, title: slide.title, ...slideElements(slide.elements) })),
+		slides: deck.slides.map((slide, index) => ({ index, id: slide.id, title: slide.title, ...slideGeometry(deck, slide) })),
 	};
 }
 
+// IDs are unique within a layer only: the slide and its master may both hold a "logo".
+const elementIn = (slide, id, layer) => slide.elements.find(item => item.id === id && item.layer === layer);
+
 function elementPath(slide, element) {
-	const byId = new Map(slide.elements.map(item => [item.id, item]));
+	const byId = new Map(slide.elements.filter(item => item.layer === element.layer).map(item => [item.id, item]));
 	const path = [];
 	for (let item = element; item; item = item.parent_id ? byId.get(item.parent_id) : undefined) path.unshift(item.id);
 	return path;
@@ -269,24 +315,25 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		};
 	}
 
-	// What the assistant reads about a comment: where it is now, and the thread.
+	// What the assistant reads about a comment: where it is now, and the thread. The version names the request that an answer is for.
 	function forAssistant(comment, slides) {
 		const slide = slides.get(comment.slide_id);
-		const element = comment.element_id && slide ? slide.elements.find(item => item.id === comment.element_id) : undefined;
+		const element = comment.element_id && slide ? elementIn(slide, comment.element_id, comment.element_layer) : undefined;
 		return {
-			id: comment.id, number: comment.number, status: comment.status,
+			id: comment.id, number: comment.number, status: comment.status, version: comment.version,
 			slide_id: comment.slide_id, slide_index: slide ? slide.index : null, slide_title: slide ? slide.title : comment.slide_title, slide_exists: Boolean(slide),
 			target: comment.element_id ? 'element' : comment.point ? 'point' : 'slide',
-			...(comment.element_id ? { element: { id: comment.element_id, path: comment.element_path, type: comment.element_type, label: comment.element_label, exists: Boolean(element),
-				frame: element ? { x: element.x, y: element.y, width: element.width, height: element.height } : null } } : {}),
+			...(comment.element_id ? { element: { id: comment.element_id, layer: comment.element_layer, path: comment.element_path, type: comment.element_type, label: comment.element_label,
+				exists: Boolean(element), frame: element ? { x: element.x, y: element.y, width: element.width, height: element.height } : null } } : {}),
 			...(comment.point ? { point: comment.point } : {}),
 			thread: comment.thread,
 			created_revision: comment.created_revision,
 			...(comment.addressed_revision === null ? {} : { addressed_revision: comment.addressed_revision }),
 		};
 	}
-	// take: the assistant reads the comments now (list_review_comments, wait_for_review). Open ones are then marked seen, and a sending
-	// from the page that waited for the assistant counts as delivered.
+	// take: the assistant reads the comments now (list_review_comments, wait_for_review). Open ones are then marked seen, and the comments
+	// of a sending from the page that waited for the assistant count as delivered. A read of one slide delivers only the comments it
+	// returns: the rest of the sending waits for the next read, and remaining counts them.
 	function listing(review, open, status, slideId, take) {
 		const summary = open.summary();
 		const snapshot = snapshotOf(review, open, summary);
@@ -298,10 +345,14 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			if (comment.status === 'open' && !comment.seen_at) { comment.seen_at = now; seen = true; }
 		}
 		let submission = null;
-		if (take && (status === 'open' || status === 'all') && review.pending) {
-			submission = { id: review.pending.id, at: review.pending.at, comment_count: review.pending.comment_ids.length };
-			review.pending = null;
-			seen = true;
+		const { pending } = review;
+		if (take && (status === 'open' || status === 'all') && pending) {
+			const returned = new Set(selected.map(comment => comment.id));
+			// A comment that the user resolved or deleted after sending it is not waited for.
+			const remaining = pending.comment_ids.filter(id => !returned.has(id) && review.comments.some(comment => comment.id === id && comment.status === 'open'));
+			submission = { id: pending.id, at: pending.at, comment_count: pending.comment_count, remaining: remaining.length };
+			if (!remaining.length) { review.pending = null; seen = true; }
+			else if (remaining.length < pending.comment_ids.length) { pending.comment_ids = remaining; seen = true; }
 		}
 		if (seen) changed(review);
 		return {
@@ -318,7 +369,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	}
 
 	function createComment(review, open, body) {
-		only(body, ['slide_id', 'element_id', 'point', 'text']);
+		only(body, ['slide_id', 'element_id', 'element_layer', 'point', 'text']);
 		if (review.comments.length >= REVIEW_LIMITS.comments) throw new ReviewError(409, `At most ${REVIEW_LIMITS.comments} comments per deck; delete finished ones first`);
 		const text = reviewText(body.text);
 		const summary = open.summary();
@@ -327,7 +378,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		if (!slide) throw new ReviewError(400, 'Unknown slide; reload the page');
 		let element = null;
 		if (body.element_id !== undefined && body.element_id !== null) {
-			element = slide.elements.find(item => item.id === body.element_id);
+			element = elementIn(slide, body.element_id, body.element_layer ?? 'slide');
 			if (!element) throw new ReviewError(400, 'Unknown element; reload the page');
 		}
 		let point = null;
@@ -340,8 +391,9 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		const number = review.next_number;
 		review.next_number += 1;
 		const comment = {
-			id: `c${number}`, number, status: 'open', slide_id: slide.id, slide_title: slide.title,
-			element_id: element?.id ?? null, element_path: element ? elementPath(slide, element) : [], element_type: element?.type ?? null, element_label: element?.label ?? null,
+			id: `c${number}`, number, status: 'open', version: 1, slide_id: slide.id, slide_title: slide.title,
+			element_id: element?.id ?? null, element_layer: element?.layer ?? null, element_path: element ? elementPath(slide, element) : [], element_type: element?.type ?? null,
+			element_label: element?.label ?? null,
 			point, thread: [{ author: 'user', text, at: now, revision: summary.revision }],
 			created_at: now, updated_at: now, created_revision: summary.revision, sent_at: null, seen_at: null, addressed_revision: null,
 		};
@@ -356,7 +408,9 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		if (index < 0) throw new ReviewError(404, 'Unknown comment');
 		const comment = review.comments[index];
 		const now = new Date().toISOString();
-		const reset = () => { comment.status = 'open'; comment.sent_at = null; comment.seen_at = null; };
+		// An edit or a reply makes a new request: open, neither sent nor seen, and of a new version, so that an answer to the old request
+		// does not close it.
+		const reset = () => { comment.status = 'open'; comment.sent_at = null; comment.seen_at = null; comment.version += 1; };
 		switch (body.action) {
 			case 'edit': {
 				if (comment.status !== 'open') throw new ReviewError(409, 'Only an open comment can be edited; reopen it with a reply instead');
@@ -399,7 +453,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		const now = new Date().toISOString();
 		for (const comment of opened) comment.sent_at ??= now;
 		review.submissions += 1;
-		review.pending = { id: review.submissions, at: now, comment_ids: opened.map(comment => comment.id) };
+		review.pending = { id: review.submissions, at: now, comment_count: opened.length, comment_ids: opened.map(comment => comment.id) };
 		changed(review);
 		const waiting = review.waiters.size > 0;
 		if (waiting) {
@@ -553,6 +607,9 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 				const comment = review.comments.find(item => item.id === update.comment_id);
 				if (!comment) throw new ReviewError(404, `Unknown comment ${update.comment_id}; read them with list_review_comments`);
 				if (comment.status === 'resolved') throw new ReviewError(409, `Comment ${update.comment_id} is resolved; the user closed it`);
+				if (update.version !== comment.version) {
+					throw new ReviewError(409, `Comment ${update.comment_id} has changed since you read it (version ${update.version}, now ${comment.version}): the user edited it or replied. Read it again with list_review_comments; nothing was recorded`);
+				}
 				if (!['addressed', 'needs_user'].includes(update.status)) throw new ReviewError(400, 'status is addressed or needs_user');
 				return { comment, status: update.status, note: reviewText(update.note, 'note') };
 			});
