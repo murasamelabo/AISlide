@@ -91,6 +91,12 @@ The preset Text and visual layout additionally fits newly inserted parts/graphs 
 
 Manual changes that disagree with stored metadata mark it stale and prevent semantic replacement, while preserving native content. Unsupported polygon point/style replacement after reopening fails closed. Insertion does not reflow existing objects.
 
+## Proposal Planning
+
+Core, SDK and MCP compile a proposal for a new deck from a brief that the caller writes: two or three outlines for one of five goals, a visual for each point chosen by the relation the caller states (twenty relations) and by the number of items it holds on one slide, alternatives and withheld candidates with the reason, the information to supply and the questions that remain, worded in Japanese or English. The user's choice becomes a plan; a choice that the brief rules out is refused with the reason and what to change. A guided input can be compared with the plan by slide ID, visual, profile and language. MCP can require a plan before the tools that start a new deck (`--proposal-mode on` or `set_proposal_mode`; off by default) and keeps the 16 newest proposals and plans in memory until it restarts.
+
+Proposals come from fixed rule tables. Nothing interprets the instruction text, calls a model, or verifies a relation, a fact, a number or a source: `model_inference`, `classification_verified` and `facts_verified` are always `false`. The server cannot verify that a person saw or confirmed a proposal. While the mode is on it checks that a plan exists, not that the deck follows it: only the two guided tools compare an input with the plan, the comparison does not read the content of the slides, and creation reports a difference without refusing it. The number of items a visual holds comes from the rule tables. A preset that no table lists is judged by its catalog entry only, and whether a visual fits the content is not checked. Studio has no proposal interface. See [the workflow and an example](authoring/README.md#plan-with-the-user-first).
+
 ## Guided Authoring
 
 Core, SDK and MCP provide four English best-practice profiles and deterministic creation from a structured evidence-linked outline: consulting decisions, technical explanation, event presentation and reports. Guided creation makes a new document, not a replacement for an imported deck. It uses existing parts and a native headline/evidence layout; consulting multi-page decks additionally have dedicated C02 summary and C03 closing grids with the same 3-6 issue IDs, analysis references, owners, timing and criteria.

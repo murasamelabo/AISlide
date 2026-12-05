@@ -1,6 +1,7 @@
 ﻿import type { AislideDocument, Checkpoint, DataMapping, DataReport, Deck, Design, Element, ImportedObject, ObjectCatalog, ObjectKind, PatchOperation, PresentationExport, ProjectExport, Report, SourceBinding, SourceDocument, SourceInput, Theme } from './types'
 import type { PartCatalog, PartSpec, GraphCatalog, GraphIcon, GraphSpec, GraphOperation, GraphCreation, GraphDiagnosticsSnapshot, SlideOperation, ElementOperation, AssetInput, DesignPreset } from './types'
 import type { AuthoringProfile, BestPracticeGuide, BestPracticeProfiles, GuidedInput, GuidedReview } from './types'
+import type { ProposalGuide, ProposalBrief, ProposalSelection, PresentationProposal, PresentationPlan, ProposalAlignment } from './types'
 import type { RecipeCatalog, RecipeIntent, RecipeSelection, RecipeRecommendationReport, RecipePreview, RecipeApplyOptions, ComponentProfile, ComponentStyles } from './types'
 import type { ArchitectureIconCatalog, ArchitectureIconAssets } from './types'
 import type { MasterSourceInput, MasterSourceInspection, MasterImportInput, MasterImportPreview } from './types'
@@ -91,6 +92,10 @@ export class AislideClient {
   bestPracticeGuide(profileId: AuthoringProfile, options?: RequestOptions): Promise<BestPracticeGuide>
   validateGuidedPresentation(input: GuidedInput, options?: RequestOptions): Promise<GuidedReview>
   createGuidedPresentation(id: string, input: GuidedInput, options?: RequestOptions): Promise<{ session: DocumentSession; validation: GuidedReview; profile_id: AuthoringProfile; model_inference: false }>
+  proposalGuide(options?: RequestOptions): Promise<ProposalGuide>
+  proposePresentation(brief: ProposalBrief, options?: RequestOptions): Promise<PresentationProposal>
+  acceptProposal(brief: ProposalBrief, selection: ProposalSelection, options?: RequestOptions): Promise<PresentationPlan>
+  proposalAlignment(brief: ProposalBrief, selection: ProposalSelection, input: GuidedInput, options?: RequestOptions): Promise<ProposalAlignment>
   graphCatalog(options?: RequestOptions): Promise<GraphCatalog>
   architectureIcons(options?: RequestOptions): Promise<ArchitectureIconCatalog>
   architectureIconAssets(ids: string[], options?: RequestOptions): Promise<ArchitectureIconAssets>

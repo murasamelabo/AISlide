@@ -7,9 +7,10 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, readFile, realpath, lstat } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { requestCore as runCore, coreLane, MAX_REQUEST_BYTES } from './core-client.mjs';
+import { requestCore as runCore, coreConcurrency, MAX_REQUEST_BYTES } from './core-client.mjs';
 import { CAPACITY_PROFILES, FONT_LIMITS } from '../packages/client/index.mjs';
 import { publishNewFile, publishNewBundle, BundlePublicationError, validatePlainFilename, validatePlainStem, normalizePlainFilename } from './atomic-output.mjs';
 import { publishProject } from './atomic-project.mjs';
@@ -36,17 +37,26 @@ const MAX_EXPOSED_COMPACT_TOOLS = 4;
 // Open decks stay in memory until close_deck; every tool that adds one checks the same limit through assertDeckCapacity.
 const MAX_OPEN_DECKS = 8;
 const serverInfo = { name: 'aislide', version: '0.1.0' };
-const { values: args } = parseArgs({ options: { 'output-dir': { type: 'string' }, 'tool-profile': { type: 'string', default: 'compact' }, 'asset-dir': { type: 'string', multiple: true, default: [] }, 'layout-patterns': { type: 'string', default: 'off' }, 'busy-timeout-ms': { type: 'string', default: '30000' } }, allowPositionals: false });
+const { values: args } = parseArgs({ options: { 'output-dir': { type: 'string' }, 'tool-profile': { type: 'string', default: 'compact' }, 'asset-dir': { type: 'string', multiple: true, default: [] }, 'layout-patterns': { type: 'string', default: 'off' }, 'busy-timeout-ms': { type: 'string', default: '30000' }, 'proposal-mode': { type: 'string', default: 'off' }, 'core-concurrency': { type: 'string', default: 'auto' } }, allowPositionals: false });
 const toolProfile = z.enum(['compact', 'full']).parse(args['tool-profile']);
 const busyTimeoutMs = z.coerce.number().int().min(0).max(300000).parse(args['busy-timeout-ms']);
+// How many core processes run at once: calls for different decks, calls that address no deck, and the independent requests of one call.
+// auto takes half of the processors, four at most; 1 runs one request at a time, as before the option existed.
+const coreConcurrencyLimit = coreConcurrency(args['core-concurrency'] === 'auto' ? Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2))) : z.coerce.number().int().min(1).max(8).parse(args['core-concurrency']));
 const layoutPatternsAtStartup = z.enum(['on', 'off']).parse(args['layout-patterns']) === 'on';
 // The flag only sets the initial state; set_layout_patterns changes it for this process until restart.
 const layoutPatterns = { enabled: layoutPatternsAtStartup, source: 'startup' };
 const layoutPatternInstruction = ' Before placing body content on a new slide, choose a pattern with layout_patterns by information relationship and use its resolved slot frames unchanged, unless the user asks for free placement, no layout patterns or an existing template.';
+const proposalModeAtStartup = z.enum(['on', 'off']).parse(args['proposal-mode']) === 'on';
+// The flag only sets the initial state; set_proposal_mode changes it for this process until restart.
+const proposalMode = { enabled: proposalModeAtStartup, source: 'startup' };
+const proposalModeInstruction = ' Proposal mode is on: before creating a new deck, write a brief from the user\'s instruction and call propose_presentation; show the user the outlines, the visual of each slide with its alternatives and the information to supply, and ask the questions marked for the user; then call accept_proposal with their choice and pass the plan_id it returns to the tool that creates the deck. Editing an existing deck needs no proposal. The user can turn the mode off.';
+// While the mode is on these are part of the initial tool list, like the ten common tools.
+const proposalModeTools = new Set(['propose_presentation', 'accept_proposal', 'set_proposal_mode']);
 const visualSelectionInstruction = 'Prefer explanatory visuals by default: diagrams, charts, parts and meaningful icons; vary by relation, never force decoration. Explicit user exclusions override this default.';
 // The first words a client shows of the initialization text are the ones an author reads, so the default and its relationship targets come right after the serialization rule.
 const visualDefaultInstruction = 'Prefer explanatory visuals by default; vary by relation, never force decoration. Relations, boundaries, handoffs: diagram/custom, flow/swimlane, correlation/c4-container (part_catalog), not lists. Explicit user exclusions override this default.';
-const server = new McpServer(serverInfo, { instructions: 'Serialize core-backed AISlide calls per deck (FIFO wait; no auto-retry). ' + visualDefaultInstruction + ' Use apply_operations for bounded cross-slide content, notes, table headers and accessibility edits under revision/hash guards. Discover advanced tools as needed. For layers, evidence readings or activity-to-outcome mappings use recommend_recipes, preview_recipe and apply_recipe with returned base/candidate hashes on new empty slides; recipes choose their own layout and do not verify facts. Register assets once; pass asset_id, never model-generated base64. Resume with list_decks/get_deck_summary; at most ' + MAX_OPEN_DECKS + ' decks stay open. Check required images, page scope and exported files; disclose substitutions and unmet requirements. Existing slides and approved ledgers keep their scope.' + (layoutPatternsAtStartup ? layoutPatternInstruction : '') });
+const server = new McpServer(serverInfo, { instructions: 'Serialize core-backed AISlide calls per deck (FIFO wait; no auto-retry). ' + visualDefaultInstruction + ' Use apply_operations for bounded cross-slide content, notes, table headers and accessibility edits under revision/hash guards. Discover advanced tools as needed. For layers, evidence readings or activity-to-outcome mappings use recommend_recipes, preview_recipe and apply_recipe with returned base/candidate hashes on new empty slides; recipes choose their own layout and do not verify facts. Register assets once; pass asset_id, never model-generated base64. Resume with list_decks/get_deck_summary; at most ' + MAX_OPEN_DECKS + ' decks stay open. Check required images, page scope and exported files; disclose substitutions and unmet requirements. Existing slides and approved ledgers keep their scope.' + (layoutPatternsAtStartup ? layoutPatternInstruction : '') + (proposalModeAtStartup ? proposalModeInstruction : '') });
 const assets = await McpAssets.create(args['asset-dir']);
 let outputDirectory;
 if (args['output-dir']) {
@@ -62,7 +72,7 @@ const publishedTools = new Map();
 const loadedTools = new Set();
 const compactTools = new Set(['discover_tools', 'get_tool_schema', 'list_decks', 'get_deck_summary', 'create_presentation', 'edit_slides', 'apply_operations', 'preview_presentation', 'finalize_presentation', 'register_asset']);
 const availableTool = tool => tool.name !== 'layout_patterns' || layoutPatterns.enabled;
-const alwaysPublished = name => compactTools.has(name) || (name === 'layout_patterns' && layoutPatterns.enabled);
+const alwaysPublished = name => compactTools.has(name) || (name === 'layout_patterns' && layoutPatterns.enabled) || (proposalMode.enabled && proposalModeTools.has(name));
 const loadedNow = name => toolProfile === 'full' || alwaysPublished(name) || loadedTools.has(name);
 const nestedAssetTools = new Set(['apply_operations', 'compose_slide', 'create_graph', 'add_graph', 'update_graph', 'transform_graph', 'layout_graph', 'apply_graph', 'create_part', 'add_part', 'update_part', 'create_guided_presentation', 'validate_guided_presentation', 'preview_slide_revision', 'preview_recipe', 'apply_recipe']);
 const candidateLifetimeMs = 10 * 60 * 1000;
@@ -70,7 +80,7 @@ const coreTimings = new AsyncLocalStorage();
 const client = new AislideClient(requestCore);
 const imageResult = Symbol('imageResult');
 const MAX_QUEUED_CALLS = 32;
-const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_deck', 'get_deck_summary', 'list_decks', 'get_session_recovery', 'list_assets', 'discover_tools', 'get_tool_schema', 'capacity_profiles', 'layout_patterns', 'set_layout_patterns', 'design_tokens', 'get_graph']);
+const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_deck', 'get_deck_summary', 'list_decks', 'get_session_recovery', 'list_assets', 'discover_tools', 'get_tool_schema', 'capacity_profiles', 'layout_patterns', 'set_layout_patterns', 'set_proposal_mode', 'design_tokens', 'get_graph']);
 const ASSET_LOCK_TOOLS = new Set(['register_asset', 'register_assets', 'prepare_assets', 'close_asset']);
 
 class BusyTimeoutError extends Error {
@@ -88,37 +98,49 @@ class BusyTimeoutError extends Error {
 	}
 }
 
+// A scope admits calls in arrival order up to its capacity. A deck and the asset registry hold one call at a time. A core lane holds as
+// many units as the core client runs requests at once: a request takes one unit, or all of them when it has to run alone.
+// `active` is the holder that has held the scope longest; busy replies and deck summaries name it.
 const scopeLocks = new Map();
-function getScopeLock(key) {
+function getScopeLock(key, capacity) {
 	let lock = scopeLocks.get(key);
-	if (!lock) { lock = { active: null, queue: [] }; scopeLocks.set(key, lock); }
+	if (!lock) { lock = { capacity, used: 0, holders: [], queue: [], get active() { return this.holders[0] ?? null; } }; scopeLocks.set(key, lock); }
 	return lock;
 }
 function hasActiveMutation() {
 	for (const lock of scopeLocks.values()) {
-		if (lock.active && !lock.active.readOnly) return true;
+		if (lock.holders.some(holder => !holder.readOnly)) return true;
 	}
 	return [...reservedSlots.values()].some(count => count > 0);
 }
-function releaseScopeLock(key) {
-	const lock = scopeLocks.get(key);
-	if (!lock) return;
-	const next = lock.queue.shift();
-	if (next) {
-		lock.active = next.holder;
+// Starts the waiting calls that fit, from the head of the queue. The first one that does not fit stops the rest, so a call that needs
+// the whole scope is not overtaken by smaller ones that arrived after it.
+function admitQueued(key, lock) {
+	while (lock.queue.length && lock.used + lock.queue[0].holder.units <= lock.capacity) {
+		const next = lock.queue.shift();
+		lock.holders.push(next.holder);
+		lock.used += next.holder.units;
 		next.wake();
-	} else {
-		lock.active = null;
-		scopeLocks.delete(key);
 	}
+	if (!lock.holders.length && !lock.queue.length) scopeLocks.delete(key);
 }
-async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, owner }) {
+function releaseScopeLock(key, holder) {
+	const lock = scopeLocks.get(key);
+	const index = lock ? lock.holders.indexOf(holder) : -1;
+	if (index < 0) return;
+	lock.holders.splice(index, 1);
+	lock.used -= holder.units;
+	admitQueued(key, lock);
+}
+async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, owner, units = 1, capacity = 1 }) {
 	if (signal?.aborted) throw new Error('Operation cancelled');
-	const lock = getScopeLock(key);
-	const holder = { toolName, readOnly, owner, startedAt: performance.now() };
-	if (!lock.active) {
-		lock.active = holder;
-		return () => releaseScopeLock(key);
+	const lock = getScopeLock(key, capacity);
+	const holder = { toolName, readOnly, owner, units: Math.min(units, lock.capacity), startedAt: performance.now() };
+	// A call that fits still waits behind the calls that arrived before it.
+	if (!lock.queue.length && lock.used + holder.units <= lock.capacity) {
+		lock.holders.push(holder);
+		lock.used += holder.units;
+		return () => releaseScopeLock(key, holder);
 	}
 	const deck_id = key.startsWith('deck:') ? key.slice(5) : undefined;
 	if (timeoutMs <= 0 || lock.queue.length >= MAX_QUEUED_CALLS) {
@@ -132,7 +154,10 @@ async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, ow
 		};
 		const remove = () => {
 			const idx = lock.queue.indexOf(entry);
-			if (idx >= 0) lock.queue.splice(idx, 1);
+			if (idx < 0) return;
+			lock.queue.splice(idx, 1);
+			// A call that gave up at the head of the queue no longer holds back the calls behind it.
+			admitQueued(key, lock);
 		};
 		const onAbort = () => {
 			cleanup();
@@ -160,10 +185,10 @@ async function acquireScopeLock(key, { toolName, readOnly, signal, timeoutMs, ow
 		lock.queue.push(entry);
 	});
 	if (signal?.aborted) {
-		releaseScopeLock(key);
+		releaseScopeLock(key, holder);
 		throw new Error('Operation cancelled');
 	}
-	return () => releaseScopeLock(key);
+	return () => releaseScopeLock(key, holder);
 }
 function lockKeysForTool(name, input) {
 	if (LIGHTWEIGHT_NO_LOCK_TOOLS.has(name)) return [];
@@ -683,6 +708,113 @@ const guidedInput = guidedInputSchema(partSpec, true);
 // What validate_guided_presentation accepts: every rule of the strict input that core checks as well is left out, and core or ruleDiagnostics reports it.
 const lenientGuidedInput = guidedInputSchema(lenientPartSpec, false);
 
+// validate_guided_presentation keeps the inputs it has checked, newest last, so that a correction or the creation names one by input_id instead
+// of receiving the whole deck again. The id is the first 16 hex digits of the SHA-256 of the input's JSON.
+const MAX_GUIDED_INPUTS = 4;
+const MAX_GUIDED_INPUT_BYTES = 8 * 1048576;
+const guidedInputs = new Map();
+const guidedInputReference = z.string().regex(/^gi-[0-9a-f]{16}$/, 'Use the input_id that validate_guided_presentation returned');
+const strictGuidedCall = z.object({ input: guidedInput }).strict();
+function rememberGuidedInput(input) {
+	const bytes = Buffer.from(JSON.stringify(input));
+	if (bytes.length > MAX_GUIDED_INPUT_BYTES) return undefined;
+	const id = `gi-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}`;
+	guidedInputs.delete(id);
+	guidedInputs.set(id, input);
+	if (guidedInputs.size > MAX_GUIDED_INPUTS) guidedInputs.delete(guidedInputs.keys().next().value);
+	return id;
+}
+function storedGuidedInput(input_id) {
+	const stored = guidedInputs.get(input_id);
+	if (!stored) throw new Error(`Unknown input_id: the server keeps the ${MAX_GUIDED_INPUTS} inputs validated last, until it restarts. Send the input again.`);
+	return stored;
+}
+// The input a guided tool was given: sent whole, or stored by an earlier validation.
+function guidedInputArgument(input, input_id) {
+	if ((input === undefined) === (input_id === undefined)) throw new Error('Pass exactly one of input and input_id');
+	return input ?? storedGuidedInput(input_id);
+}
+// A stored input with some slides replaced whole, each matched by its id. Anything else (another field, a new, removed or moved slide) needs the input again.
+function replaceGuidedSlides(base, slides) {
+	const replacements = new Map();
+	for (const slide of slides) {
+		if (replacements.has(slide.id)) throw new Error(`replace_slides repeats "${slide.id}"`);
+		replacements.set(slide.id, slide);
+	}
+	const known = new Set(base.slides.map(slide => slide.id));
+	const unknown = [...replacements.keys()].filter(id => !known.has(id));
+	if (unknown.length) throw new Error(`replace_slides names ${unknown.map(id => `"${id}"`).join(', ')}, which the stored input does not have. It replaces whole slides by id; to add, remove or reorder slides or to change another field, send the input again.`);
+	return { ...base, slides: base.slides.map(slide => replacements.get(slide.id) ?? slide) };
+}
+// A stored input for creation. Validation accepts an input that breaks document rules and reports them; creation does not.
+function creatableGuidedInput(input_id) {
+	const stored = storedGuidedInput(input_id);
+	const issues = documentRuleIssues(strictGuidedCall, { input: stored });
+	if (issues.length) throw new Error(`The stored input breaks ${issues.length === 1 ? 'a document rule' : `${issues.length} document rules`} that validate_guided_presentation listed as PART_INVALID (${issues[0].path.slice(1).join('/')}: ${issues[0].message}). Correct those slides with validate_guided_presentation (input_id and replace_slides), then create from the input_id it returns.`);
+	return stored;
+}
+
+// Proposal mode. The core compiles a proposal from a brief (crates/aislide-core/src/proposal.rs). This server keeps the briefs it proposed for and
+// the plans the user accepted, so that later calls name them by id instead of sending the brief again. An id is the first 16 hex digits of the
+// core's hash: the same brief, and the same brief with the same selection, always get the same id.
+const MAX_PROPOSALS = 16;
+const proposals = new Map();
+const plans = new Map();
+const proposalReference = z.string().regex(/^pr-[0-9a-f]{16}$/, 'Use the proposal_id that propose_presentation returned');
+const planReference = z.string().regex(/^pl-[0-9a-f]{16}$/, 'Use the plan_id that accept_proposal returned');
+const planArgument = planReference.describe('The plan_id that accept_proposal returned for the plan the user chose. Required while proposal mode is on; optional otherwise.').optional();
+const proposalRelations = ['peers', 'sequence', 'handoff', 'comparison', 'change', 'hierarchy', 'layers', 'architecture', 'concept', 'cycle', 'cause', 'timeline', 'magnitude', 'trend', 'composition', 'facts', 'risks', 'roles', 'image', 'statement'];
+// The core counts the texts of a brief in Unicode scalars. The limit is checked on the scalars here too, as for the other texts of this file,
+// and the published schema states it.
+const proposalText = (maximum, name) => z.string().min(1).max(maximum * 2).refine(value => Array.from(value).length <= maximum, `${name} exceeds ${maximum} Unicode scalars`).meta({ maxLength: maximum });
+const proposalBrief = z.object({
+	version: z.literal(1),
+	instruction: proposalText(2000, 'instruction').describe('The request in the user\'s own words, verbatim. It is recorded with the proposal and not interpreted.'),
+	language: z.enum(['ja', 'en']).describe('Language of the deck and of the wording of the proposal.'),
+	goal: z.enum(['decision', 'explanation', 'training', 'status', 'talk']).describe('What the deck is for: decision (the audience approves or chooses), explanation (understands how or why), training (can do it themselves afterwards), status (learns the current state and what is asked), talk (leaves with a viewpoint or a next action). It selects the outlines and the guided profile. Omit it when the instruction does not tell: the proposal then asks before it proposes outlines.').optional(),
+	audience: proposalText(240, 'audience').describe('Who reads or hears the deck and what they already know.').optional(),
+	purpose: proposalText(600, 'purpose').describe('What the audience should decide, understand or do afterwards.').optional(),
+	delivery: z.enum(['live', 'read_alone', 'hands_on', 'recorded']).describe('How the deck reaches its audience: a speaker presents it, it is read alone, participants work along, or a recorded talk.').optional(),
+	minutes: z.number().int().min(1).max(480).describe('Speaking time in minutes. With a speaker (delivery live, recorded or not stated) it sets the length by a rule of thumb; for read_alone and hands_on it is not converted into a number of slides.').optional(),
+	slide_count: z.number().int().min(1).max(128).describe('The number of slides the user asked for.').optional(),
+	points: z.array(z.object({
+		id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/, 'Use 1-40 ASCII letters, digits, _ or -, starting with a letter or digit'),
+		label: proposalText(120, 'label').regex(/^[^\r\n]*$/, 'Use one line').describe('What this part of the deck is about, on one line.'),
+		relation: z.enum(proposalRelations).describe('How the things in this point relate, as the content states it; it selects the visual. peers (equal items), sequence (ordered steps), handoff (between roles or systems), comparison (options on shared criteria), change (one state to another), hierarchy (parent and child), layers, architecture (components, boundaries, connections), concept (a concept and its relations), cycle (a loop), cause (an effect and its causes), timeline (phases over time), magnitude (values across categories), trend (values over time), composition (parts of a whole, in numbers), facts (a few headline numbers), risks (risks and responses), roles (who does what), image (how to read a real screen or source figure), statement (one message with nothing to draw). Omit it when the content does not say: the proposal then asks.').optional(),
+		items: z.number().int().min(1).max(64).describe('How many things are related: steps, options, components, values. A visual that does not hold this many on one slide is held back, with the count as the reason.').optional(),
+		evidence: z.enum(['source', 'assumption', 'unknown']).describe('What supports the point: a source, an assumption, or nothing yet. Omit it when this was not checked.').optional(),
+		quantities: z.boolean().describe('True only when the measured values are at hand with their unit, period and denominator. A chart waits for it.').optional(),
+		image: z.boolean().describe('True only when an approved image (screenshot, source figure) exists for this point.').optional(),
+	}).strict()).max(24).describe('What the deck has to cover, in the order it should appear.').optional(),
+	keep_order: z.boolean().describe('True when the user gave the order of the points: outlines then add slides around the points and move none of them. A slide an outline adds stays even when a point elsewhere has its relation, and names that point in overlaps_point.').optional(),
+	exclusions: z.object({ visuals: z.boolean().optional(), diagrams: z.boolean().optional(), charts: z.boolean().optional(), icons: z.boolean().optional(), images: z.boolean().optional() }).strict().describe('What the user asked to leave out; visuals means text only. An exclusion removes candidates and never adds a requirement.').optional(),
+}).strict();
+function rememberProposal(store, id, value) {
+	store.delete(id);
+	store.set(id, value);
+	if (store.size > MAX_PROPOSALS) store.delete(store.keys().next().value);
+}
+function storedPlan(plan_id) {
+	const stored = plans.get(plan_id);
+	if (!stored) throw new Error(`Unknown plan_id: the server keeps the ${MAX_PROPOSALS} plans accepted last, until it restarts. Call propose_presentation with the brief and accept_proposal with the user's choice again; the same brief and choice return the same plan_id.`);
+	return stored;
+}
+// While proposal mode is on, a tool that starts a new deck needs the plan the user chose. Returns that plan, or nothing when none is named and the mode is off.
+function planFor(plan_id, tool) {
+	if (plan_id !== undefined) return storedPlan(plan_id);
+	if (proposalMode.enabled) throw new Error(`Proposal mode is on: ${tool} needs the plan_id of a plan the user chose. Write a brief from the user's instruction, call propose_presentation, show the user the outlines, the visual of each slide with its alternatives and the information to supply, then call accept_proposal with their choice and pass the plan_id it returns. When the user asks to create without a proposal, call set_proposal_mode with mode off.`);
+	return undefined;
+}
+// What a creation tool reports about the plan it was given.
+const planReceipt = (plan_id, stored) => stored ? { plan: { plan_id, plan_hash: stored.plan.plan_hash, outline_id: stored.plan.outline_id } } : {};
+// What validate_guided_presentation accepts, with the document rules (guidedInput) or without them (lenientGuidedInput).
+const guidedValidationShape = whole => ({
+	input: whole.optional(),
+	input_id: guidedInputReference.describe('The input_id of an earlier validation: checks that input again, or with replace_slides a correction of it.').optional(),
+	replace_slides: z.array(whole.shape.slides.element).min(1).max(32).describe('Only with input_id: whole slides, each replacing the slide of the stored input that has the same id. The other slides and fields stay as stored.').optional(),
+	plan_id: planReference.describe('The plan_id that accept_proposal returned: adds plan_alignment to the response.').optional(),
+});
+
 // What the strict schema rejects in a value that the lenient schema accepted: violations of document rules only. A tool registered with a
 // lenient shape receives them as options.documentRules.
 function documentRuleIssues(strictSchema, value) {
@@ -737,18 +869,25 @@ function withRuleDiagnostics(review, input, documentRules) {
 	return { ...review, ready: false, issues, diagnostics: listed };
 }
 
-// The core client runs one request per lane and rejects a second one. Calls for different decks hold different deck locks, so their core
-// requests can meet here: each takes the lane in arrival order, waiting up to the busy timeout, instead of failing with "Core is busy".
+// The core client runs a bounded number of requests per lane and rejects one beyond that. Calls for different decks hold different deck
+// locks, and one call can send independent requests together, so core requests meet here: each takes its place in the lane in arrival
+// order, waiting up to the busy timeout, instead of failing with "Core is busy". The core client says how much of the lane a request takes.
 async function requestCore(request, options) {
 	const call = coreTimings.getStore();
-	const releaseLane = await acquireScopeLock(`core:${coreLane(request)}`, { toolName: call?.tool ?? 'resource', readOnly: call?.readOnly ?? true, signal: options?.signal, timeoutMs: busyTimeoutMs, owner: call });
-	try {
-		if (!call) return await runCore(request, options);
-		const started = performance.now();
-		call.core_calls += 1;
-		try { return await runCore(request, options); }
-		finally { call.core_roundtrip_ms += performance.now() - started; }
-	} finally { releaseLane(); }
+	let waited = 0;
+	const admit = async ({ lane, units, capacity }) => {
+		const asked = performance.now();
+		try { return await acquireScopeLock(`core:${lane}`, { toolName: call?.tool ?? 'resource', readOnly: call?.readOnly ?? true, signal: options?.signal, timeoutMs: busyTimeoutMs, owner: call, units, capacity }); }
+		// A request that got no place did not reach the core.
+		catch (error) { if (call) call.core_calls -= 1; throw error; }
+		finally { waited = performance.now() - asked; }
+	};
+	if (!call) return runCore(request, { ...options, admit });
+	const started = performance.now();
+	call.core_calls += 1;
+	try { return await runCore(request, { ...options, admit }); }
+	// The round trip is the time in the core client without the wait for the lane. Requests that ran side by side each count in full.
+	finally { call.core_roundtrip_ms += performance.now() - started - waited; }
 }
 
 function withAssetReference(schema) {
@@ -1254,7 +1393,8 @@ register('apply_text_assist', 'Apply a reviewed candidate atomically after check
 register('segmentation_status', 'Read sanitized local U2NetP model setup status. Verified bytes do not prove inference availability or quality. No download or document mutation.', {}, true, async (_input, signal) => client.segmentationStatus({ signal }));
 register('segment_image', 'Generate a review-only PNG with U2NetP general saliency on local CPU. Explicit model setup and dataset terms acknowledgement required. Fixed pinned model, no path/URL inputs or runtime downloads, no color-key fallback. Native inference is non-preemptible; cancelled results are discarded. Use apply_image_edit separately.', { base64: preparedImageSchema.shape.base64, mime_type: preparedImageSchema.shape.mime_type }, true, async (input, signal) => client.segmentImage(input, { signal }));
 register('inspect_template', 'Inspect bounded POTX topology before the 32-layout document limit: up to eight masters, 256 layouts and 256 sample slides. Returns exact package-part IDs, names, ownership and source SHA-256, and theme_fonts per master: each major/minor Latin, East Asian and complex-script slot with the package\'s font, whether it is specified, empty or omitted, and whether AISlide has it installed. An empty slot means PowerPoint chooses by language and installation; AISlide previews with a stand-in. Each master and layout also reports its transition (p:transition; layouts add the effective one a slide inherits), whether it sets animations (p:timing) and the count and uncompressed size of the image parts it references (layouts also with their master\'s), and sample_slides counts the samples that set their own; AISlide does not play or edit these, and PowerPoint applies a master\'s or layout\'s transition to every slide that inherits it. Optional options (as for import_template) add import: what that import would retain and remove, without creating a document. Inspection is not editable-content or Office-parity approval. Inert external hyperlinks are preserved without fetching; external resources and protected content reject. No files, network or document mutation.', { kind: z.literal('potx'), base64: archiveBase64, options: templateSelectionSchema.optional() }, true, async (input, _signal, options) => client.inspectTemplate(input, options));
-register('import_template', 'Create a NEW document from explicit POTX or THMX bytes. POTX options select inspected master/layout IDs or unambiguous names, optionally exclude sample slides and explicitly strip sections, transitions (strip_transitions) or animations (strip_animations) from the imported copy; they default to keeping everything. Returns compact masters and layouts with source_id, document id, name and master_id, theme_fonts (the fonts each theme names and the slots it leaves empty, as design_tokens reports them) and template_effects (the transitions, animations and images of what was retained, and how many transitions and animations were removed, as inspect_template reports them); use document id or an unambiguous name for insert/assign_layout. Retained samples must use selected layouts. Selection is not sanitization: unselected payloads remain embedded. Defaults preserve prior behavior; THMX rejects POTX options. No files, fetches, original overwrite or protection changes.', { kind: templateKind, base64: archiveBase64, options: templateSelectionSchema.optional() }, false, async (input, signal, options) => {
+register('import_template', 'Create a NEW document from explicit POTX or THMX bytes. POTX options select inspected master/layout IDs or unambiguous names, optionally exclude sample slides and explicitly strip sections, transitions (strip_transitions) or animations (strip_animations) from the imported copy; they default to keeping everything. Returns compact masters and layouts with source_id, document id, name and master_id, theme_fonts (the fonts each theme names and the slots it leaves empty, as design_tokens reports them) and template_effects (the transitions, animations and images of what was retained, and how many transitions and animations were removed, as inspect_template reports them); use document id or an unambiguous name for insert/assign_layout. Retained samples must use selected layouts. Selection is not sanitization: unselected payloads remain embedded. Defaults preserve prior behavior; THMX rejects POTX options. No files, fetches, original overwrite or protection changes.', { kind: templateKind, base64: archiveBase64, options: templateSelectionSchema.optional(), plan_id: planArgument }, false, async ({ plan_id, ...input }, signal, options) => {
+	const plan = planFor(plan_id, 'import_template');
 	assertDeckCapacity();
 	const id = randomUUID(); const state = await client.importTemplate(id, input, options);
 	const { theme_fonts } = await client.designTokens(state.document.deck, { signal });
@@ -1267,7 +1407,7 @@ register('import_template', 'Create a NEW document from explicit POTX or THMX by
 	if (signal.aborted) throw new Error('Operation cancelled');
 	storeHandle(decks, id, state);
 	const summary = state.getSummary({ limit: 0 });
-	return { deck_id: id, revision: state.revision, slides: summary.slide_count, kind: input.kind, masters: summary.masters, layouts: summary.layouts, theme_fonts, ...(template_effects ? { template_effects } : {}) };
+	return { deck_id: id, revision: state.revision, slides: summary.slide_count, kind: input.kind, masters: summary.masters, layouts: summary.layouts, theme_fonts, ...(template_effects ? { template_effects } : {}), ...planReceipt(plan_id, plan) };
 });
 register('inspect_master_source', 'Inspect supplied PPTX/POTX bytes for source SHA-256, page size and selectable master/slide IDs with importability reasons. No files, source handles, network access or document mutation; not Office visual parity.', masterSourceSchema.shape, true, async (input, _signal, options) => client.inspectMasterSource(input, options));
 register('preview_master_import', 'Preview 1-8 distinct inspected source masters or sample slides as editable design content under exact source and base revision/hash guards. Returns candidate hash, Design and preview_slides as JSON only; no cached candidate, files, document or Undo changes. Not Office visual parity.', { ...mutationInput, expected_hash: contentHash, input: masterImportSchema }, true, async ({ deck_id, expected_revision, expected_hash, input }, signal) => {
@@ -1289,10 +1429,11 @@ register('export_template', 'Save a new POTX or THMX only inside the operator-ap
 	await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), destination, bytes, signal);
 	return { path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), kind };
 });
-register('create_presentation', 'Create a blank one-slide presentation. Optional setup applies a design preset, then explicit theme and font family before revision zero. Set fonts before inserting parts or graphs. Font names do not install fonts. No synthetic report, file writes or network access.', { title: z.string().min(1).max(120), setup: z.object({ design_preset: z.enum(['public', 'minimal', 'stylish', 'pop', 'dynamic', 'trust', 'luxury']).optional(), theme: themeSchema.optional(), font_family: z.string().min(1).max(100).refine(value => value.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value), 'Use a nonempty font name without control characters').optional() }).strict().optional() }, false, async ({ title, setup }, signal, options) => {
+register('create_presentation', 'Create a blank one-slide presentation. Optional setup applies a design preset, then explicit theme and font family before revision zero. Set fonts before inserting parts or graphs. Font names do not install fonts. No synthetic report, file writes or network access.', { title: z.string().min(1).max(120), setup: z.object({ design_preset: z.enum(['public', 'minimal', 'stylish', 'pop', 'dynamic', 'trust', 'luxury']).optional(), theme: themeSchema.optional(), font_family: z.string().min(1).max(100).refine(value => value.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value), 'Use a nonempty font name without control characters').optional() }).strict().optional(), plan_id: planArgument }, false, async ({ title, setup, plan_id }, signal, options) => {
+	const plan = planFor(plan_id, 'create_presentation');
 	assertDeckCapacity();
 	const id = randomUUID(); const state = await client.createPresentation(id, title, { ...options, setup }); storeHandle(decks, id, state);
-	return { deck_id: id, revision: state.revision, slides: 1 };
+	return { deck_id: id, revision: state.revision, slides: 1, ...planReceipt(plan_id, plan) };
 });
 register('verify_recovery', 'Verify caller-supplied recovery JSON with document::verify. Checks shape, content hash, source bindings and native origin; never trusts database hashes, accesses storage or removes protection. Returns the verified document without mutation.', { document_json: recoveryJson }, true, async ({ document_json }, signal, options) => client.verifyRecovery(JSON.parse(document_json), options));
 register('recover_presentation', 'Verify supplied recovery JSON and create a NEW session with empty Undo/Redo history. Never replaces an open deck, reads a recovery database, or bypasses protected origin validation.', { document_json: recoveryJson }, false, async ({ document_json }, signal, options) => {
@@ -1595,15 +1736,72 @@ register('set_layout_patterns', 'Turn the layout_patterns guide on or off for th
 	return { layout_patterns: layoutPatterns.enabled ? 'on' : 'off', changed, startup: layoutPatternsAtStartup ? 'on' : 'off', source: layoutPatterns.source, persistent: false,
 		instruction: layoutPatterns.enabled ? layoutPatternInstruction.trim() : 'Do not use layout_patterns; place body content freely or follow the existing template. Call set_layout_patterns with mode on to use patterns again.' };
 });
+// Not read-only: turning the mode off lifts the requirement that a plan the user chose exists, so a client that runs read-only tools without
+// asking does not run this one unasked. set_layout_patterns only publishes a guide and stays read-only.
+register('set_proposal_mode', 'Turn proposal mode on or off for this server process, or read its state with mode=status. Use it when the user asks to decide a new deck together before it is built (which slides, which diagrams, what information), or asks to stop doing so. While it is on, the tools that start a new deck (create_presentation, create_guided_presentation, compile_report, generate_report, compile_data_report, import_template) require the plan_id of a plan the user chose through propose_presentation and accept_proposal; opening and editing existing decks is unchanged. The server checks that such a plan exists, not that the deck follows it: only validate_guided_presentation and create_guided_presentation compare an input with the plan (plan_alignment), and a difference does not stop them. The startup --proposal-mode flag only sets the initial state; this choice lasts until the server restarts and is not saved. Turning it on publishes propose_presentation and accept_proposal and returns the instruction to follow. No document, file or history changes.', { mode: z.enum(['on', 'off', 'status']) }, false, async ({ mode }) => {
+	const changed = mode !== 'status' && proposalMode.enabled !== (mode === 'on');
+	if (mode !== 'status') {
+		proposalMode.enabled = mode === 'on';
+		proposalMode.source = 'prompt';
+		if (changed && server.isConnected()) await server.server.sendToolListChanged();
+	}
+	return { proposal_mode: proposalMode.enabled ? 'on' : 'off', changed, startup: proposalModeAtStartup ? 'on' : 'off', source: proposalMode.source, persistent: false,
+		instruction: proposalMode.enabled ? proposalModeInstruction.trim() : 'Proposal mode is off: a new deck can be created directly. propose_presentation and accept_proposal stay available when the user wants a proposal first. Call set_proposal_mode with mode on to require one.' };
+});
+register('proposal_guide', 'Read the vocabulary of a proposal brief: the five goals with the outlines each offers, the delivery forms, the twenty relations with the visuals each leads to, the exclusions and the limits, in Japanese and English, with the workflow. Read it before writing a first brief. Fixed tables, no model call; nothing is verified.', {}, true, async (_input, signal) => {
+	// The schemas of the core's own input are left out: the tools of this server publish theirs, and accept_proposal names a stored proposal instead.
+	const { brief_schema: _brief, selection_schema: _selection, ...guide } = await client.proposalGuide({ signal });
+	return { ...guide, proposal_mode: proposalMode.enabled ? 'on' : 'off' };
+});
+register('propose_presentation', 'Propose how to build a NEW deck before anything is created: alternative outlines, for every slide a primary visual with alternatives and the candidates held back, the information each slide needs, and the questions that remain. Write the brief from the user\'s instruction: record the instruction verbatim and state only what the instruction or the user\'s material says; leave a field out when you do not know it, and the proposal asks. Show the user the outlines (the recommended one, why, and how the others differ), the visuals and the information to supply, and ask the questions marked for the user; answer those marked for the author yourself when the instruction tells. To change the content or the order, change the brief and call again. A primary visual with split does not hold the items of its point on one slide: divide the point in the brief, reduce its items, or let the user choose "text" or a visual that holds them, because accept_proposal refuses the point undivided. The outlines differ in where they place the points; points lists each point once and suggested lists each added slide once. Returns proposal_id for accept_proposal. Fixed rules over the brief: no model call, the instruction text is not interpreted, the relations are your classification, and no fact, number or source is verified or invented. No document or file changes.', { brief: proposalBrief }, true, async ({ brief }, signal) => {
+	const proposal = await client.proposePresentation(brief, { signal });
+	const proposal_id = `pr-${proposal.brief_hash.slice(0, 16)}`;
+	rememberProposal(proposals, proposal_id, { brief });
+	return { proposal_id, ...proposal };
+});
+// Not read-only: it records the user's choice as the plan that the tools starting a new deck accept while proposal mode is on.
+register('accept_proposal', 'Record the user\'s choice on a proposal as the plan to build from: the outline they chose, the slides whose visual they changed and the slides they removed. Call it only after the user chose or approved; set confirmed_by_user to true then. The server cannot verify who confirmed. A visual that the brief rules out for its slide is refused with the reason and what to change: measured values or an approved image that are not at hand, an exclusion, a pie in a decision deck, or a number of items the visual does not hold. So is a point whose primary visual has split and that the choice leaves on one slide. A preset that the rules do not give for the slide is planned as the user\'s choice, with an open item to confirm that it fits. Returns plan_id with the planned slides (keep their IDs), a synthetic input example per part preset that shows the shape only, the items that stay open and the build steps. Pass plan_id to the tool that creates the deck, and to validate_guided_presentation to compare an input with the plan. The same proposal and choice return the same plan_id. No document or file changes.', {
+	proposal_id: proposalReference,
+	outline_id: z.string().min(1).max(40).describe('The id of the outline the user chose, from outlines[].id of the proposal.'),
+	visuals: z.record(slideId, z.string().min(1).max(80)).describe('Only the slides whose visual differs from the primary candidate: outline slide ID (s1, s2, ...) to a part preset ID from part_catalog, or "text" for a text-led page. A slide whose point has no relation needs an entry, and so does a slide whose primary visual has split.').optional(),
+	omit: z.array(slideId).max(128).describe('Outline slide IDs the user removed. The decision tables of a decision deck cannot be removed.').optional(),
+	confirmed_by_user: z.boolean().describe('True once the user chose or approved the outline and the visuals.'),
+}, false, async ({ proposal_id, outline_id, visuals, omit, confirmed_by_user }, signal) => {
+	const proposal = proposals.get(proposal_id);
+	if (!proposal) throw new Error(`Unknown proposal_id: the server keeps the ${MAX_PROPOSALS} proposals made last, until it restarts. Call propose_presentation with the brief again; the same brief returns the same proposal_id.`);
+	const selection = { outline_id, ...(visuals && Object.keys(visuals).length ? { visuals } : {}), ...(omit?.length ? { omit } : {}), confirmed_by_user };
+	const plan = await client.acceptProposal(proposal.brief, selection, { signal });
+	const plan_id = `pl-${plan.plan_hash.slice(0, 16)}`;
+	rememberProposal(plans, plan_id, { brief: proposal.brief, selection, plan });
+	return { plan_id, ...plan };
+});
+register('get_presentation_plan', 'Read again the plan that accept_proposal returned, for example when the conversation no longer holds it. The server keeps the 16 plans accepted last, until it restarts. No document or file changes.', { plan_id: planReference }, true, async ({ plan_id }) => ({ plan_id, ...storedPlan(plan_id).plan }));
 register('best_practice_profiles', 'List four evidence-led authoring profiles: consulting decisions, technical explanations, event talks and reports. English guides are retrieved separately; no file or model access.', {}, true, async (_input, signal) => client.bestPracticeProfiles({ signal }));
 register('best_practice_guide', 'Retrieve the English five-stage workflow, profile-specific guidance and strict creation schema. The consulting catalog retains 48 patterns with honest native-template, composition-required or guidance-only status. Read this before planning; guidance does not verify truth.', { profile_id: authoringProfile }, true, async ({ profile_id }, signal) => withAssetHandleSchema(await client.bestPracticeGuide(profile_id, { signal })));
-register('validate_guided_presentation', 'Dry-run a structured outline, clause-to-body evidence, numeric source declarations and native layout. ready means compilable, not semantically proven or Office-qualified. Returns unmet checks and human-review requirements; no deck handle or file is created. Every slide is compiled and measured as finished: each text that does not fit is listed in issues and diagnostics, so one call shows all of them. A text of a part carries the input slide ID and the part field path (JSON Pointer, e.g. r2 / /data/rows/0/from); a text of the slide itself carries field (section, headline, source, page), and the source line also the evidence_ids it lists. diagnostics codes: PART_TEXT_OVERFLOW and PART_MISSING_GLYPHS (the part alone, at its fixed size), LAYOUT_TEXT_OVERFLOW and LAYOUT_MISSING_GLYPHS (the finished slide, with measured_px and available_px), PART_INVALID (the part cannot be drawn; a diagram frame outside the canvas, a line rule or unpaired comparison panels name the node, group or field by path). warnings list what does not stop creation: SOURCE_LINE_SHORTENED (a source line that does not fit lists only the evidence IDs; give the evidence a short label) and SMALL_TEXT (an edge label, edge badge or group heading below the body floor, with the font size to ask for). The one-line and three-line rules of part texts and the paired item counts of comparison panels are reported as PART_INVALID diagnostics here; create_guided_presentation rejects them. Choose the part of each slide by its relation: relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container rather than a list, and more icons do not replace them; an explicit no-diagram request wins. The response also returns expression, the part mix of the deck (slides per preset, longest runs, relationship diagrams), as information for review, not a quota.', { input: guidedInput }, true, async ({ input }, signal, { documentRules }) => withRuleDiagnostics(await client.validateGuidedPresentation(input, { signal }), input, documentRules), { input: lenientGuidedInput });
-register('create_guided_presentation', 'Create a NEW evidence-led presentation after strict validation. Defaults: sentence headlines, 32 slides. input.authoring.headline_style="keyword" permits keyword headings; slide_limit explicitly raises the limit within 32..128. Evidence and numeric checks still apply. input.authoring.ledger_notes selects full (default, legacy notes), summary (speaker text first, readable summary), or none (speaker text only). Summary/none keep the complete creation record outside notes in document.guided_record and PPTX Custom XML; they do not redact evidence. Only consulting-decision multi-page decks require 3-6 issues, C02 summary and C03 close. Unknown numbers remain xx in qualitative content. Choose the part of each slide by its relation: relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container rather than a list, and more icons do not replace them; the expression field of the validation lists the part mix of the deck for review. No model call or file save; review actual rendering and export separately.', { input: guidedInput }, false, async ({ input }, signal, options) => {
+register('validate_guided_presentation', 'Dry-run a structured outline, clause-to-body evidence, numeric source declarations and native layout. ready means compilable, not semantically proven or Office-qualified. Returns unmet checks and human-review requirements; no deck handle or file is created. Every slide is compiled and measured as finished: each text that does not fit is listed in issues and diagnostics, so one call shows all of them. A text of a part carries the input slide ID and the part field path (JSON Pointer, e.g. r2 / /data/rows/0/from); a text of the slide itself carries field (section, headline, source, page), and the source line also the evidence_ids it lists. diagnostics codes: PART_TEXT_OVERFLOW and PART_MISSING_GLYPHS (the part alone, at its fixed size), LAYOUT_TEXT_OVERFLOW and LAYOUT_MISSING_GLYPHS (the finished slide, with measured_px and available_px), PART_INVALID (the part cannot be drawn; a diagram frame outside the canvas, a line rule or unpaired comparison panels name the node, group or field by path). warnings list what does not stop creation: SOURCE_LINE_SHORTENED (a source line that does not fit lists only the evidence IDs; give the evidence a short label) and SMALL_TEXT (an edge label, edge badge or group heading below the body floor, with the font size to ask for). The one-line and three-line rules of part texts and the paired item counts of comparison panels are reported as PART_INVALID diagnostics here; create_guided_presentation rejects them. Choose the part of each slide by its relation: relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container rather than a list, and more icons do not replace them; an explicit no-diagram request wins. The response also returns expression, the part mix of the deck (slides per preset, longest runs, relationship diagrams), as information for review, not a quota. The response carries input_id for the input it checked, unless the input is larger than 8 MiB as JSON: such an input is not kept and is sent again. The server keeps the four inputs validated last until it restarts. Pass input_id to create_guided_presentation instead of sending the input again. To check a correction, pass input_id with replace_slides (whole slides, each replacing the slide with the same id) instead of the whole deck; any other change needs the input again. With plan_id the response adds plan_alignment, a structural comparison with the plan from accept_proposal: a difference is a question for the user, not an error, and planned text-led pages, which guided creation cannot build, are listed in added_after_creation.', guidedValidationShape(guidedInput), true, async ({ input, input_id, replace_slides, plan_id }, signal, { documentRules }) => {
+	if (replace_slides && input_id === undefined) throw new Error('replace_slides corrects a stored input: pass input_id with it, or send the corrected input whole');
+	const plan = plan_id === undefined ? undefined : storedPlan(plan_id);
+	const base = guidedInputArgument(input, input_id);
+	const checked = replace_slides ? replaceGuidedSlides(base, replace_slides) : base;
+	// The rules of a stored input are read from the input as it is checked now; those of an input sent whole came with the call.
+	const rules = input === undefined ? documentRuleIssues(strictGuidedCall, { input: checked }) : documentRules;
+	// The check of the input and its comparison with the plan do not depend on each other, so the core runs them side by side.
+	const [validation, plan_alignment] = await Promise.all([client.validateGuidedPresentation(checked, { signal }), plan ? client.proposalAlignment(plan.brief, plan.selection, checked, { signal }) : undefined]);
+	const review = withRuleDiagnostics(validation, checked, rules);
+	const stored = rememberGuidedInput(checked);
+	return { ...review, ...(stored ? { input_id: stored } : {}), ...(plan_alignment ? { plan_alignment } : {}) };
+}, guidedValidationShape(lenientGuidedInput));
+register('create_guided_presentation', 'Create a NEW evidence-led presentation after strict validation. Defaults: sentence headlines, 32 slides. input.authoring.headline_style="keyword" permits keyword headings; slide_limit explicitly raises the limit within 32..128. Evidence and numeric checks still apply. input.authoring.ledger_notes selects full (default, legacy notes), summary (speaker text first, readable summary), or none (speaker text only). Summary/none keep the complete creation record outside notes in document.guided_record and PPTX Custom XML; they do not redact evidence. Only consulting-decision multi-page decks require 3-6 issues, C02 summary and C03 close. Unknown numbers remain xx in qualitative content. Choose the part of each slide by its relation: relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container rather than a list, and more icons do not replace them; the expression field of the validation lists the part mix of the deck for review. No model call or file save; review actual rendering and export separately. Pass input_id from validate_guided_presentation instead of input to create exactly the validated input without sending it again. While proposal mode is on, plan_id is required; with plan_id the response adds plan_alignment.', { input: guidedInput.optional(), input_id: guidedInputReference.describe('The input_id of a validate_guided_presentation response: creates that input without sending it again.').optional(), plan_id: planArgument }, false, async ({ input, input_id, plan_id }, signal, options) => {
+	const plan = planFor(plan_id, 'create_guided_presentation');
+	if ((input === undefined) === (input_id === undefined)) throw new Error('Pass exactly one of input and input_id');
+	const supplied = input ?? creatableGuidedInput(input_id);
 	assertDeckCapacity();
-	const id = randomUUID(); const result = await client.createGuidedPresentation(id, input, options);
+	const id = randomUUID();
+	// The creation and the comparison with the plan do not depend on each other, so the core runs them side by side.
+	const [result, plan_alignment] = await Promise.all([client.createGuidedPresentation(id, supplied, options), plan ? client.proposalAlignment(plan.brief, plan.selection, supplied, { signal }) : undefined]);
 	if (signal.aborted) throw new Error('Operation cancelled');
 	storeHandle(decks, id, result.session);
-	return { deck_id: id, revision: result.session.revision, slides: result.session.document.deck.slides.length, profile_id: result.profile_id, validation: result.validation, model_inference: false };
+	return { deck_id: id, revision: result.session.revision, slides: result.session.document.deck.slides.length, profile_id: result.profile_id, validation: result.validation, model_inference: false, ...planReceipt(plan_id, plan), ...(plan_alignment ? { plan_alignment } : {}) };
 });
 register('create_part', 'Preview a part without inserting it. Choose a preset from part_catalog by information relationship and use_when/avoid_when, not item count alone; relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container, not a list. Prefer apply_operations with add_part and PartSpec.layout for regenerable metadata. create_part plus add_elements is an explicit unmanaged choice, never a timeout fallback. Core validates bounds, numeric meaning and references. Deterministic design, not AI generation.', { id: z.string().min(1).max(40), spec: partSpec, theme: themeSchema.optional() }, true, async (input, signal) => client.createPart(input, { signal }));
 register('preview_interactive', 'Project a typed interactive part at a transient selection/filter/dimension/scale without changing any document or Undo history. Choose interactive/* presets from part_catalog. PPTX/PDF stores only the native editable initial_state view, not interactive HTML. No imported HTML, JavaScript, external URL, network or Office catalogue is executed.', { id: z.string().min(1).max(40), spec: partSpec, state: interactiveState.optional(), theme: themeSchema.optional() }, true, async (input, signal) => client.previewInteractive(input, { signal }));
@@ -1702,20 +1900,23 @@ register('generate_report', 'Ask the operator-configured OpenAI-compatible model
 	outline: z.array(z.object({ title: z.string().min(1).max(100), layout: z.enum(['cover', 'metrics', 'table', 'columns', 'statement', 'chart', 'process']) }).strict()).max(32).default([]),
 	design_preset: designPresetId.optional().describe('Compile the draft with this design preset: sections become layout-pattern slides in its tokens and the model receives per-language title budgets. Omit for the fixed report layout.'),
 	language: z.enum(['ja', 'en']).optional().describe('Write all slide text in Japanese or English regardless of the brief language. Omit to follow the brief.'),
-}, false, async (input, signal) => {
+	plan_id: planArgument,
+}, false, async ({ plan_id, ...input }, signal) => {
+	const plan = planFor(plan_id, 'generate_report');
 	assertDeckCapacity();
 	const result = await requestCore({ op: 'generate', input }, { signal });
 	if (signal.aborted) throw new Error('Operation cancelled');
 	const id = randomUUID();
 	storeHandle(decks, id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report }, { signal }));
-	return { deck_id: id, slides: result.compiled.deck.slides.length, revision: 0, issues: result.compiled.issues, provenance: result.provenance };
+	return { deck_id: id, slides: result.compiled.deck.slides.length, revision: 0, issues: result.compiled.issues, provenance: result.provenance, ...planReceipt(plan_id, plan) };
 });
-register('compile_report', 'Compile structured content into native text, rectangles, tables, charts and process groups. Without design_preset the fixed structured layouts are used; with design_preset each section becomes a layout-pattern slide in that preset (master decorations, spacing, type scale, theme accents), trying deterministic fallbacks and rejecting text that would need shrinking. A shortcut, not the best path for exact recreation: use complete add_elements/apply_operations for freeform final geometry. Returns a session document handle. Deterministic layout, not a model call.', { report: reportSchema, design_preset: designPresetId.optional() }, false, async ({ report, design_preset }, signal, options) => {
+register('compile_report', 'Compile structured content into native text, rectangles, tables, charts and process groups. Without design_preset the fixed structured layouts are used; with design_preset each section becomes a layout-pattern slide in that preset (master decorations, spacing, type scale, theme accents), trying deterministic fallbacks and rejecting text that would need shrinking. A shortcut, not the best path for exact recreation: use complete add_elements/apply_operations for freeform final geometry. Returns a session document handle. Deterministic layout, not a model call.', { report: reportSchema, design_preset: designPresetId.optional(), plan_id: planArgument }, false, async ({ report, design_preset, plan_id }, signal, options) => {
+	const plan = planFor(plan_id, 'compile_report');
 	assertDeckCapacity();
 	const result = await client.request({ op: 'compile', report, ...(design_preset ? { options: { design_preset } } : {}) }, options);
 	const id = randomUUID();
 	storeHandle(decks, id, await client.createDocument({ id, deck: result.deck, report }, options));
-	return { deck_id: id, slides: result.deck.slides.length, revision: 0, issues: result.issues };
+	return { deck_id: id, slides: result.deck.slides.length, revision: 0, issues: result.issues, ...planReceipt(plan_id, plan) };
 });
 register('get_deck', 'Read the scene with stable slide and element IDs. Coordinates are pixels within deck.width and deck.height, each 320..4096.', { deck_id: handle }, true, async ({ deck_id }) => getDeck(deck_id).document.deck);
 register('get_document', 'Read the revisioned document, source hashes and field bindings. Hashes detect accidental changes, not source authenticity.', { deck_id: handle }, true, async ({ deck_id }) => getDeck(deck_id).document);
@@ -1826,13 +2027,14 @@ register('close_source', 'Release an ingested source handle. Sources already att
 	return { closed: source_id };
 });
 const mappingSchema = z.object({ title: shortText, period: z.string().max(80), table_index: z.number().int().min(0).max(7), category_column: z.number().int().min(0).max(31), value_columns: z.array(z.number().int().min(0).max(31)).min(1).max(6), row_start: z.number().int().min(0).max(999), row_count: z.number().int().min(1).max(32), chart_kind: chartKinds }).strict();
-register('compile_data_report', 'Create a twelve-slide report from explicitly selected source cells. Numeric parsing is strict; no missing-value imputation or model request. Includes native charts, tables, a process diagram and source bindings.', { source_id: handle, mapping: mappingSchema }, false, async ({ source_id, mapping }, signal) => {
+register('compile_data_report', 'Create a twelve-slide report from explicitly selected source cells. Numeric parsing is strict; no missing-value imputation or model request. Includes native charts, tables, a process diagram and source bindings.', { source_id: handle, mapping: mappingSchema, plan_id: planArgument }, false, async ({ source_id, mapping, plan_id }, signal) => {
+	const plan = planFor(plan_id, 'compile_data_report');
 	assertDeckCapacity();
 	const source = sources.get(source_id); if (!source) throw new Error('Unknown source handle');
 	const result = await client.dataReport(source, mapping, { signal });
 	const id = randomUUID();
 	storeHandle(decks, id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings }, { signal }));
-	return { deck_id: id, revision: 0, slides: result.compiled.deck.slides.length, source_sha256: source.sha256, bindings: result.bindings.length, issues: result.compiled.issues };
+	return { deck_id: id, revision: 0, slides: result.compiled.deck.slides.length, source_sha256: source.sha256, bindings: result.bindings.length, issues: result.compiled.issues, ...planReceipt(plan_id, plan) };
 });
 const patchSchema = z.array(z.object({ op: z.enum(['add', 'remove', 'replace', 'move', 'copy', 'test']), path: z.string().max(2048), from: z.string().max(2048).optional(), value: z.unknown().optional() }).strict()).min(1).max(128);
 register('apply_transaction', 'Apply an atomic JSON Patch to document content (deck, sources, bindings, report). Revision is required. Invalid geometry, paths, references or preconditions roll back the whole batch. Edits to bound values mark citations stale.', { deck_id: handle, expected_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), operations: patchSchema }, false, async ({ deck_id, expected_revision, operations }, signal) => {
@@ -1866,10 +2068,11 @@ const authoringWorkflow = [
 	'Default compact mode exposes ten common tools. Search discover_tools and use get_tool_schema(name) only for a needed advanced operation; it returns the exact schema and publishes the tool. Start or resume with list_decks and get_deck_summary, which read current handles, revision/hash, slide IDs and last successful operation without rendering or source/image bytes. No manual progress file or full-document read is required for state recovery while this server process remains alive.',
 	'The initial apply_operations schema contains common text/rect/shape/connector elements, image placement and metadata operations. Fetch get_tool_schema(name="apply_operations") for complete table/chart/polygon/group and managed part/graph schemas before composing those operations. The full runtime validator is unchanged; recent advanced details share four bounded slots.',
 	'Choose the authoring path for the task; authoring_capabilities, including typed_authoring, remains available for deeper inspection. Establish audience, purpose, evidence and assumptions; do not invent facts or fetch imported relationships.',
+	'When the user wants to decide the deck together before it is built, or proposal mode is on (set_proposal_mode, or --proposal-mode on at startup), plan first: write a brief, call propose_presentation, show the user the outlines, the visual of each slide with its alternatives and the information to supply, and record their choice with accept_proposal. Pass the plan_id it returns to the tool that creates the deck; while the mode is on, the tools that start a new deck require it. The steps are in aislide://authoring/proposal-workflow and the author_with_proposals prompt. A proposal is compiled from fixed rules over your brief: it is not model inference and verifies no fact.',
 	visualSelectionInstruction,
 	'For new content, consider one primary visual before a bullet-only layout: architecture graphs with boundaries and labeled edges for system connections; concept maps for supported relations; flows/swimlanes for handoffs; timelines for real time/phase information; native charts for verified values with units, periods and denominators; comparisons/tables for shared criteria; approved source figures with callouts for evidence. Meaningful icons support recognition without requiring an icon-led style. Discover part_catalog, supported recipes and graph tools for that relation; use lucide_icons and lucide_icon_assets only for suitable icons. Prefer editable native objects for original diagrams and charts, retaining required source images. A request for more icons or a visual style does not replace a relationship diagram: when content relates, bounds or hands off named things, use diagram/custom (search part_catalog; add_part with data.kind "diagram", or add_graph), flow/swimlane or correlation/c4-container instead of a list; an explicit no-diagram request still wins.',
 	'Apply visual preferences only within the authorized scope and approved ledger. text-only or no visuals requests suppress the visual-first preference. No diagrams excludes diagrams, not an otherwise permitted chart; No icons excludes only icons. Honor page-specific exclusions without a new tool toggle. A cover, quotation, short decision or no suitable visual can remain text-led. Preserve original facts and templates; do not invent values, links or assets, redesign untouched slides or rasterize native charts merely for polish. Review deck-wide repetition when relationships differ, while retaining consistent roles and intentional repeated comparisons. There is no fixed quota for figures or variety; record a concise visual choice or text-only reason in the same ledger. These notes are not new API fields.',
-	'Serialize core-backed AISlide calls per deck, including previews and read-only inspections; calls targeting the same deck wait in FIFO order up to the server busy timeout (default 30s). A call does not wait for work on another deck, but the core runs one request at a time, so core requests from different decks take turns in arrival order under the same timeout. There is no automatic retry or revision rebase: concurrent mutations with the same expected_revision reject with Revision conflict once queued work finishes. Plan final content, notes and metadata together, then execute bounded typed batches without returning to the model for each target. Stop on a conflict or unexpected failure; inspect current state before replanning.',
+	'Serialize core-backed AISlide calls per deck, including previews and read-only inspections; calls targeting the same deck wait in FIFO order up to the server busy timeout (default 30s). A call does not wait for work on another deck. ' + (coreConcurrencyLimit > 1 ? `The core runs up to ${coreConcurrencyLimit} requests at a time (--core-concurrency), so independent calls can be sent together in one turn: calls for different decks, catalog and guide lookups, and validations of separate inputs. Requests beyond that number, and requests that run alone (a model or network call, a payload above 16 MiB), take turns in arrival order under the same timeout.` : 'The core runs one request at a time (--core-concurrency 1), so core requests from different decks take turns in arrival order under the same timeout.') + ' There is no automatic retry or revision rebase: concurrent mutations with the same expected_revision reject with Revision conflict once queued work finishes. Plan final content, notes and metadata together, then execute bounded typed batches without returning to the model for each target. Stop on a conflict or unexpected failure; inspect current state before replanning.',
 	'compile_report process sections require 2-4 body entries of at most 80 Unicode scalars; other body entries allow 240. Constraint errors name the input path and actual count. Correct only that field, retaining the intended slide count and facts. Do not respond to a repeated validation failure by shortening and resending the entire deck.',
 	'For freeform, exact recreation or high-volume authoring, use create_presentation and apply_operations with complete add_elements at their final frames. Each atomic batch accepts 1..128 typed operations; successful changed batches create one Undo entry, while no-ops create none. Supply expected_revision and expected_hash from the last successful compact mutation response or get_deck_summary. set_frame/set_frames change geometry only. set_text_style, set_surface and set_effects are partial updates that retain unspecified properties. apply_format copies a complete compatible style and can unify mixed run formatting; kind:"filled" changes only surface/effects and preserves rich text. Do not delete/re-add a shape to change its appearance. Do not force a preview_slide_revision candidate for every frame change. Finish with preview_presentation and preflight_presentation.',
 	'Register local files once with register_asset using an operator-approved asset root. Pass asset_id instead of base64 to image/archive/source/font tools, batch add_picture, and GraphNode.icon or GraphGroup.icon. PNG/JPEG registration returns validated pixel width/height. Set add_picture fit="contain" to keep the whole cropped image inside a frame, or fit="cover" for centered additional cropping; omitted fit keeps legacy stretch. Prepared graph icons and catalog icon assets return reusable IDs. list_assets recovers IDs; close_asset releases unused bytes. Original files are never overwritten and imported content is never executed or fetched.',
@@ -1882,7 +2085,7 @@ const authoringWorkflow = [
 	'Keep batches bounded: 1..128 operations, at most 128 metadata entries in the document, plus all selected capacity limits. Reduce chunk size for progress and cancellation responsiveness; these do not make limits unlimited. Each committed chunk has its own Undo. After timeout or cancellation, inspect list_decks/get_deck_summary before retrying; do not blindly repeat a mutation.',
 	'For evidence-led guided decks, read best_practice_guide for the chosen profile. Guided defaults remain sentence headlines and a 32-slide limit. Set input.authoring.headline_style="keyword" to opt into keyword-headline validation. For a 39-slide deck, use input.authoring.slide_limit=39 or a higher ceiling (explicit range 32..128). Evidence support and numeric declarations still apply. Consulting issues are required only for the consulting-decision profile.',
 	'Use optional input.authoring for reading/projection context, density, spacing, body_font_min, headline_font_size and font_family; existing brand_color controls the palette. Add speaker_notes to each input slide when supplied (at most 4000 Unicode scalars; complete notes at most 8000). input.authoring.ledger_notes defaults to full for legacy output. summary puts speaker text before a readable authoring summary; none includes only speaker text. Both keep the complete creation input, excluding duplicated speaker_notes, in document.guided_record and PPTX Custom XML (1 MiB JSON record, 2 MiB total provenance XML checked after escaping at creation). Retrieve it explicitly with get_document; these modes are not privacy redaction. inspect_document scans the record; a confirmed clean copy with sources or notes removes it.',
-	'For the guided path, run validate_guided_presentation, resolve unmet checks, then create_guided_presentation. ready means compilable, not factual truth or Office parity. compile_report is a fixed structured-layout shortcut, not the best path for exact recreation.',
+	'For the guided path, run validate_guided_presentation, resolve unmet checks, then create_guided_presentation. Pass the input_id of the validation to create_guided_presentation, and to a further validation together with replace_slides holding only the slides you corrected, instead of sending the whole input again. ready means compilable, not factual truth or Office parity. compile_report is a fixed structured-layout shortcut, not the best path for exact recreation.',
 	'For positioned native parts, use PartSpec.layout with show_title=false and an explicit body box (x, y, width, height). For graphs, GraphSpec.show_title=false removes the fixed title band; node.detail, text_align and heading_bold separate heading and detail presentation. Native part fitting enforces a 12px text floor and can reject a box that is too small. Keep layout when updating parts or graphs across APIs. Only batch add_graph accepts a top-level layout (PartLayout or null); batch update_graph has no layout field and preserves the existing PartLayout. Matrix and contrast data accept corner_label, at most 48 Unicode scalars, default empty; core omits empty labels from serialization.',
 	'For cross-document reuse, import_slides takes an authored source_deck_id handle and selected source_slide_ids, reusing matching masters. Source and target must use the same canvas. close_source_deck=true releases the source handle after a successful import; at most 8 decks stay open, so close finished decks with close_deck or this option after exporting them. It does not support arbitrary native cross-package slide import; opening native bytes does not turn them into an authored source or permit origin rewriting.',
 	'Graph node.label_fit defaults to wrap; shrink prefers a single line down to 12px while preserving hard newlines. Node detail_fit defaults to wrap and keeps the detail size; shrink may reduce the detail down to 12px to avoid a short last line. Group header_color accepts RGB/theme colors and defaults to @dk1. Opt into create_graph include_diagnostics=true for {element,diagnostics}; false or omitted retains the bare native Element. Managed graph mutations and diagram parts return optional graphDiagnostics bound to the accepted revision/hash without another core request. Inspect status complete/partial/unavailable and at most 64 findings within 32 KiB: GRAPH_LABEL_BORDER_OVERLAP, GRAPH_LABEL_OVERLAP, GRAPH_NODE_LABEL_WRAPPED (info), GRAPH_NODE_LABEL_SHRUNK (info), GRAPH_NODE_LABEL_SHRINK_LIMIT (warning), GRAPH_NODE_DETAIL_SHRUNK (info), GRAPH_NODE_PADDING (warning). Diagnostics are best-effort, never persisted in the document or history; unavailable does not mean no issues. Warnings do not block mutation, but explicit on_overlap=error remains fatal. Native element geometry remains authoritative; review the resulting slide.',
@@ -1896,11 +2099,25 @@ const authoringWorkflow = [
 	'Apply only the agreed candidate using apply_slide_revision with the candidate_id and exact base revision/hash. Candidates expire after ten minutes, deck closure or any revision change; at most sixteen are retained. Undo reverses one applied batch. Native preservation may reject unsupported edits.',
 	'Review again, then finalize_presentation with deck_id, exact expected_revision/expected_hash and a new plain name under the operator-approved output directory. It always exports the complete PPTX and manifest. Optional PDF/previews/preflight cover selected pages only (at most eight); notes and source_report require explicit opt-in because they may contain sensitive plaintext. The PPTX itself retains notes and may include source data. Individual export_pptx/export_static remain available.',
 	'Finalization stages all files and publishes the manifest last without overwriting existing files. Verify requested picture IDs, images and notes in the actual output; disclose substitutions and unmet requirements, including replacing an image with a reconstructed diagram. Return paths, sizes, SHA-256 hashes and check scopes. Partial failures retain published files; do not blindly retry the same name. Complete means output generation, not a visual or factual approval; Office parity remains unverified.',
-	'Optional response _meta.aislide_timing reports handler_elapsed_ms, core_calls and summed core_roundtrip_ms without content. Core round trips include serialization, process startup, execution and response parsing, including failed attempts; they are not pure compute time. Handler timing begins after SDK input validation and excludes model/service wait. No separate server queue exists. Log these alongside host model-turn intervals; do not attribute all non-tool time to inference or claim a duration speedup from call-count reduction alone.',
+	'Optional response _meta.aislide_timing reports handler_elapsed_ms, core_calls and summed core_roundtrip_ms without content. Requests of one call that ran side by side each count in full, so the sum can exceed handler_elapsed_ms. Core round trips include serialization, process startup, execution and response parsing, including failed attempts; they are not pure compute time. Handler timing begins after SDK input validation and excludes model/service wait. handler_elapsed_ms also includes the time a call waited for its deck or for the core in the FIFO queues; core_roundtrip_ms does not. Log these alongside host model-turn intervals; do not attribute all non-tool time to inference or claim a duration speedup from call-count reduction alone.',
 	'No automatic persistence, restart recovery, source freshness verification or background model generation is provided by this workflow.',
 ].join('\n\n');
 server.registerResource('authoring-workflow', 'aislide://authoring/workflow', { mimeType: 'text/plain', description: 'Choose typed batches, guided decks, positioned parts or authored-slide reuse, then visually review and export.' }, async () => ({ contents: [{ uri: 'aislide://authoring/workflow', mimeType: 'text/plain', text: authoringWorkflow }] }));
 server.registerPrompt('author_presentation', { description: 'Choose an authoring path, create, preview, diagnose, revise and export an editable presentation with AISlide.' }, async () => ({ messages: [{ role: 'user', content: { type: 'text', text: authoringWorkflow } }] }));
+const proposalWorkflow = [
+	'Plan a new deck with the user before anything is built, using the AISlide proposal tools in this connection. Use this when the user wants to decide together what the deck becomes, or when proposal mode is on (set_proposal_mode, or --proposal-mode on at startup).',
+	'Write the brief from the user\'s instruction. Record the instruction verbatim. State only what the instruction or the user\'s material says: the goal, the audience, the purpose, how the deck is delivered, the time or the number of slides. Leave a field out when you do not know it; the proposal then asks. proposal_guide lists the goals, the relations and the visuals each relation leads to.',
+	'List the points the deck has to cover in the order they should appear. Give each point the relation its content has (ordered steps, a comparison on shared criteria, components and connections, values over time, and so on) and the number of related things. Omit the relation when the material does not state one. Set quantities only when the measured values are at hand with unit, period and denominator, and image only when an approved image exists: a chart or an annotated screenshot is proposed only then.',
+	'Call propose_presentation and show the user the result in their language: the recommended outline and why, how the other outlines differ, for every slide the primary visual with its alternatives and the candidates held back with the reason, the information each slide needs, and what is still missing. Ask the questions marked for the user. Answer the questions marked for the author yourself when the instruction tells, and ask the user when it does not. The question and section of a slide are templates: rewrite them for the content.',
+	'Revise with the user. To add, remove, split or reorder points, to set the order the user gave (keep_order), to drop visuals the user does not want (exclusions) or to change the length, change the brief and call propose_presentation again. A point whose items no visual holds on one slide comes with split, the number of slides it needs: offer to divide it into that many points or to reduce its items, because accept_proposal refuses it undivided unless the user chooses "text" or a visual that holds them. With keep_order, a slide the outline adds may name in overlaps_point a point elsewhere that covers the same ground: ask the user whether to keep both.',
+	'When the user has chosen, call accept_proposal with the outline they chose, the slides whose visual they changed and the slides they removed. Set confirmed_by_user to true only after the user chose or approved; the server cannot verify who confirmed. A request to decide for them ("you choose") is their approval of the recommended outline: say which outline and visuals you took. A visual that the brief rules out for its slide is refused with the reason and what to change: tell the user and choose again with them.',
+	'Build from the plan. Keep its slide IDs. inputs holds a synthetic example per part preset that shows the shape only: replace every label, value and image with the real content. Pass plan_id to the tool that creates the deck; while proposal mode is on, create_presentation, create_guided_presentation, compile_report, generate_report, compile_data_report and import_template refuse to start a deck without it. The server checks that the plan exists, not that the deck follows it: following the plan is your part. Opening and editing an existing deck needs no plan.',
+	'For the guided path, pass plan_id to validate_guided_presentation and read plan_alignment: slides the plan has and the input lacks, slides the plan does not have, a different visual, profile or language, and a changed order. A difference is a question to settle with the user, not an error. Guided creation has no text-only page: leave the planned text-led pages out of the input, where plan_alignment lists them in added_after_creation, and add them after creation. Then create from the input_id of the validation.',
+	'Keep every open item of the plan visible as an assumption or an unknown until the user confirms it. Never invent a fact, a number or a source; leave an unknown number as xx.',
+	'A proposal is compiled from fixed rules over the brief. The server calls no model, does not interpret the instruction text and verifies nothing: the relations and counts are your classification, and model_inference, classification_verified and facts_verified are false in every answer. Proposals and plans last until the server restarts.',
+].join('\n\n');
+server.registerResource('proposal-workflow', 'aislide://authoring/proposal-workflow', { mimeType: 'text/plain', description: 'Plan a new deck with the user: brief, proposal with outlines, visuals and information to supply, the user\'s choice, then creation from the plan.' }, async () => ({ contents: [{ uri: 'aislide://authoring/proposal-workflow', mimeType: 'text/plain', text: proposalWorkflow }] }));
+server.registerPrompt('author_with_proposals', { description: 'Plan a new deck with the user before it is built: propose outlines, a visual per slide and the information to include, record the choice, then create from the plan.' }, async () => ({ messages: [{ role: 'user', content: { type: 'text', text: proposalWorkflow } }] }));
 
 server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions.filter(tool => availableTool(tool) && loadedNow(tool.name)).map(tool => publishedTool(tool)) }));
 await server.connect(new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: MAX_REQUEST_BYTES }));

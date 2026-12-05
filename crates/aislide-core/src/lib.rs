@@ -65,6 +65,7 @@ pub mod objects;
 pub mod parts;
 pub mod interactive;
 pub mod guided;
+pub mod proposal;
 mod native;
 mod native_projection;
 mod native_save;

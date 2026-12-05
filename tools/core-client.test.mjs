@@ -1,6 +1,6 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
-import { requestCore, coreTimeout, MAX_REQUEST_BYTES } from './core-client.mjs';
+import { requestCore, coreTimeout, coreLanes, coreConcurrency, MAX_REQUEST_BYTES } from './core-client.mjs';
 import { CAPACITY_PROFILES } from '../packages/client/index.mjs';
 
 test('managed batch timeout scales with bounded work without changing ordinary requests', () => {
@@ -77,7 +77,7 @@ test('an operator can select an isolated local core binary without request-contr
   assert.equal(typeof bridge.coreBinary, 'function');
   const selected = process.platform === 'win32' ? 'C:\\isolated\\aislide.exe' : '/isolated/aislide';
   assert.equal(bridge.coreBinary(selected), selected);
-  assert.match(bridge.coreBinary(''), /target[\\/]debug[\\/]aislide/);
+  assert.match(bridge.coreBinary(''), /target[\\/]dev-opt[\\/]aislide/);
   for (const value of ['relative/aislide', '\\\\server\\share\\aislide.exe', '//server/share/aislide', 'https://example.test/aislide']) {
     assert.throws(() => bridge.coreBinary(value), /absolute local path/i);
   }
@@ -126,4 +126,87 @@ test('phase3 read-only preview has a bounded separate worker without blocking ed
   assert.ok(preview.svg.includes('<path'));
   assert.equal(preview.office_parity_verified, false);
   assert.equal(report.sections.length, 12);
+});
+
+test('the admission rule runs as many editing requests as the concurrency says and gives a request that runs alone the whole lane', async () => {
+  const lanes = coreLanes();
+  const sample = { op: 'sample' };
+  assert.equal(lanes.concurrency(), 1);
+  for (const value of [0, 9, 1.5, '2', null]) assert.throws(() => lanes.concurrency(value), /integer from 1 to 8/);
+  assert.equal(lanes.concurrency(3), 3);
+  const places = [await lanes.enter(sample, 100), await lanes.enter(sample, 100), await lanes.enter(sample, 100)];
+  await assert.rejects(lanes.enter(sample, 100), /Core is busy/);
+  assert.throws(() => lanes.concurrency(2), /while a request runs/);
+  // The two background lanes keep one request each, whatever the concurrency.
+  const recovery = await lanes.enter({ op: 'prepare_recovery' }, 100);
+  await assert.rejects(lanes.enter({ op: 'verify_recovery_record' }, 100), /Core is busy/);
+  const chart = await lanes.enter({ op: 'render_element_preview' }, 100);
+  await assert.rejects(lanes.enter({ op: 'compute_chart_presentation' }, 100), /Core is busy/);
+  recovery();
+  chart();
+  // A place given back twice is free once.
+  places[0]();
+  places[0]();
+  const again = await lanes.enter(sample, 100);
+  await assert.rejects(lanes.enter(sample, 100), /Core is busy/);
+  // A payload above 16 MiB, and a request that calls a model, need every place of the lane.
+  await assert.rejects(lanes.enter(sample, 16 * 1048576 + 1), /Core is busy/);
+  await assert.rejects(lanes.enter({ op: 'segment_image' }, 100), /Core is busy/);
+  again();
+  places[1]();
+  places[2]();
+  for (const [request, bytes] of [[sample, 16 * 1048576 + 1], [{ op: 'segment_image' }, 100], [{ op: 'generate' }, 100], [{ op: 'text_assist' }, 100]]) {
+    const alone = await lanes.enter(request, bytes);
+    await assert.rejects(lanes.enter(sample, 100), /Core is busy/);
+    alone();
+  }
+  const exact = await lanes.enter(sample, 16 * 1048576);
+  const beside = await lanes.enter(sample, 100);
+  exact();
+  beside();
+  assert.equal(lanes.concurrency(1), 1);
+});
+
+test('a caller with a queue of its own is asked for a place first and gets it back in every outcome', async () => {
+  const lanes = coreLanes();
+  lanes.concurrency(2);
+  const asked = [];
+  const returned = [];
+  const admit = async place => { asked.push(place); return () => returned.push(place.units); };
+  const leave = await lanes.enter({ op: 'sample' }, 10, { admit });
+  assert.deepEqual(asked, [{ lane: 'editing', units: 1, capacity: 2 }]);
+  // A queue that admits more than the lane holds: the bridge still refuses, and the place goes back to the queue.
+  await assert.rejects(lanes.enter({ op: 'generate' }, 10, { admit }), /Core is busy/);
+  assert.deepEqual(asked[1], { lane: 'editing', units: 2, capacity: 2 });
+  assert.deepEqual(returned, [2]);
+  leave();
+  assert.deepEqual(returned, [2, 1]);
+  await assert.rejects(lanes.enter({ op: 'sample' }, 10, { admit: async () => { throw new Error('Synthetic queue refusal'); } }), /Synthetic queue refusal/);
+  // Cancelled while it waited in the queue: the request does not start.
+  const controller = new AbortController();
+  await assert.rejects(lanes.enter({ op: 'sample' }, 10, { signal: controller.signal, admit: async place => { controller.abort(); return admit(place); } }), /Operation cancelled/);
+  assert.deepEqual(returned, [2, 1, 1]);
+  const free = [await lanes.enter({ op: 'sample' }, 10), await lanes.enter({ op: 'sample' }, 10)];
+  free.forEach(place => place());
+  assert.deepEqual((await lanes.enter({ op: 'prepare_recovery' }, 10, { admit }), asked.at(-1)), { lane: 'recovery', units: 1, capacity: 1 });
+});
+
+test('with a concurrency of two the bridge runs two core processes side by side and rejects a third request', async () => {
+  assert.equal(coreConcurrency(), 1);
+  coreConcurrency(2);
+  const running = [requestCore({ op: 'sample' }), requestCore({ op: 'capacity_profiles' })];
+  try {
+    await assert.rejects(requestCore({ op: 'sample' }), /Core is busy/);
+    const [report, profiles] = await Promise.all(running);
+    assert.equal(report.sections.length, 12);
+    assert.equal(profiles.default, 'large');
+  } finally {
+    await Promise.allSettled(running);
+    coreConcurrency(1);
+  }
+  // The caller's queue is asked before the process starts and gets the place back when it ends.
+  const order = [];
+  const report = await requestCore({ op: 'sample' }, { admit: async place => { order.push(place); return () => order.push('returned'); } });
+  assert.equal(report.sections.length, 12);
+  assert.deepEqual(order, [{ lane: 'editing', units: 1, capacity: 1 }, 'returned']);
 });

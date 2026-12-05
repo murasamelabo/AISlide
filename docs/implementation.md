@@ -38,6 +38,41 @@ Native style CSP currently permits inline styles because geometry is rendered as
 | Generated objects remain PowerPoint-native | Package structure tests and optional M365 check |
 | GUI and headless clients use one layout result | Shared core integration tests |
 
+## Build Profile And Measured Speed
+
+The MCP server, the SDK bridge and the Node tests start one `aislide` process for every core request, so the speed of that executable is paid on every tool call. `npm run core:build` builds it with the `dev-opt` profile into `target/dev-opt`: the dependencies (font loading, rasterizing, compression, JSON) are fully optimized and the workspace crates lightly, and debug assertions, overflow checks and incremental rebuilds stay as in `dev`. `cargo test` keeps the `dev` profile. With the same settings in `dev`, the test binaries of the workspace took 863 seconds to build instead of 328 with the dependencies already built, and 1,944 seconds the first time.
+
+The numbers below were measured on 2026-12-05 on one Windows 11 machine with 16 logical processors, Rust 1.99.1 and Node 26.13. They are medians of five round trips with synthetic content. A round trip is what a tool call pays for the core: encoding the request, starting the process, running it and parsing the answer. Model time and network time are not part of it. `npm run bench:core` repeats the first table on another machine.
+
+| Core request for a twelve-slide guided deck | `dev` build | `dev-opt` build |
+| --- | --- | --- |
+| `validate_guided_presentation` | 411 ms | 111 ms |
+| `create_guided_presentation` | 434 ms | 114 ms |
+| `apply_operations`, the notes of one slide | 185 ms | 58 ms |
+| `apply_operations`, one part added | 304 ms | 108 ms |
+| `preview_presentation`, eight pages as a 640px sheet | 737 ms | 166 ms |
+| `preflight_presentation`, eight pages | 358 ms | 128 ms |
+| `export_presentation` (PPTX) | 615 ms | 143 ms |
+| The seven requests, summed | 3,044 ms | 827 ms |
+
+A request that touches no document (`capacity_profiles`) takes about 33 ms in either build, which is the cost of starting the process. The profile gives nearly the speed of a release build: measured before the change to the fonts described next, the seven requests took 897 ms with the profile and 852 ms with a `release` build. The other 70 ms of the last row appeared in the requests that prepare fonts, after that change: a process now reads the installed fonts once and shares them between text measurement and rendering, and it reads the family names of the font files on up to four threads.
+
+The profile has a cost. The first `npm run core:build` builds the dependencies a second time, optimized: 8 minutes 13 seconds on that machine. After a change to one core module (`proposal.rs`) the build took 2 minutes 7 seconds. The effect on the duration of the CI job was not measured. A run of that job without a cache builds the dependencies for both profiles, so the limit of the Windows job was raised from 90 to 120 minutes; with a cache the job builds the workspace crates once more, for the profile, and its Node suites start a faster executable.
+
+Core requests also run side by side. The bridge admits a bounded number of processes to its editing lane, and the MCP server sets that number with `--core-concurrency` (default `auto`: half of the processors, four at most). Calls for different decks, calls that name no deck, and the independent requests of one call (the check of a guided input and its comparison with a plan) then overlap. Calls for the same deck still run one at a time. A request above 16 MiB and a `generate`, `text_assist` or `segment_image` request take the whole lane, so that several requests that hold much memory or wait for a model never run together. Four MCP calls sent together for a three-slide guided deck measured:
+
+| Four calls at once | `--core-concurrency 1` | `--core-concurrency auto` (4) |
+| --- | --- | --- |
+| `validate_guided_presentation` | 347 ms | 118 ms |
+| `create_guided_presentation` | 372 ms | 134 ms |
+| `preview_presentation`, four decks | 485 ms | 169 ms |
+| `preflight_presentation`, four decks | 388 ms | 146 ms |
+| Preview, preflight, accessibility check and deck validation, four decks | 293 ms | 135 ms |
+
+Without the MCP server, one preview of eight pages took 180 ms, four at once 226 ms and eight at once 319 ms. The peak memory of the processes that run together was not measured; `--core-concurrency 1` restores one request at a time.
+
+What stays as it was: every request still starts a process and carries the whole document, so the time grows with the deck (validation of 32 slides measured 167 ms against 108 ms for 12), and latency remains workload-dependent. A core process that stays running between requests, concurrent reads of one deck and creation of slides in parallel were considered and not built.
+
 ## Remaining Boundaries
 
 Full arbitrary import/master/theme editing, SmartArt editing, exact Office text/rendering parity, broad cloud-model quality, OS-backed credential storage, persistent history/autosave, automatic scanned-PDF rendering, signed installers and platform expansion remain outside this research checkpoint. Native blocking extractors are bounded but not process-isolated. No installed Office fonts, model binaries or third-party presentations are redistributed with source.

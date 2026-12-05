@@ -12,7 +12,7 @@ import { registerHooks } from 'node:module';
 import { randomUUID, createHash } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { coreLane } from './core-client.mjs';
+import { coreLanes } from './core-client.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -29,11 +29,13 @@ function resolveSchemaRef(root, value) {
 }
 
 async function feedbackMcpFixture(run, args = ['--tool-profile', 'full']) {
+  // These tests were written against a core that runs one request at a time. A test of overlapping core work names its own concurrency.
+  if (!args.includes('--core-concurrency')) args = [...args, '--core-concurrency', '1'];
   const registrations = new Map();
   const resources = new Map();
   const prompts = new Map();
   const calls = [];
-  const occupiedLanes = new Set();
+  const lanes = coreLanes();
   const key = `aislide-feedback-${randomUUID()}`;
   const entry = new URL(`./mcp.mjs?${key}`, import.meta.url).href;
   const fixture = {
@@ -46,15 +48,14 @@ async function feedbackMcpFixture(run, args = ['--tool-profile', 'full']) {
     },
     StdioServerTransport: class {},
     MAX_REQUEST_BYTES: 100663296,
-    coreLane,
-    // Like the real core client, the stand-in core runs one request per lane and rejects a second one instead of queueing it,
-    // so a test cannot pass on overlapping core work that the real server does not have.
+    coreConcurrency: value => lanes.concurrency(value),
+    // The stand-in core applies the admission rule of the real core client (coreLanes): it asks the server's queue for a place, and a
+    // request beyond what its lane runs at once is rejected instead of queued, so a test cannot pass on overlapping core work that the
+    // real server does not have. A request is recorded when it starts.
     requestCore: async (request, options) => {
+      const leave = await lanes.enter(request, Buffer.byteLength(JSON.stringify(request)), options);
       calls.push({ request: structuredClone(request), signal: options?.signal });
-      const lane = coreLane(request);
-      if (occupiedLanes.has(lane)) throw new Error('Core is busy; wait for the current operation to finish and submit requests sequentially. Inspect the current revision/hash before retrying a planned edit.');
-      occupiedLanes.add(lane);
-      try { return await (fixture.onRequest ? fixture.onRequest(request, options) : fixture.answer(request)); } finally { occupiedLanes.delete(lane); }
+      try { return await (fixture.onRequest ? fixture.onRequest(request, options) : fixture.answer(request)); } finally { leave(); }
     },
     // What the stand-in core answers when a test sets no onRequest.
     answer: request => {
@@ -75,7 +76,7 @@ async function feedbackMcpFixture(run, args = ['--tool-profile', 'full']) {
   const replacements = new Map([
     ['@modelcontextprotocol/sdk/server/mcp.js', ['McpServer']],
     ['@modelcontextprotocol/sdk/server/stdio.js', ['StdioServerTransport']],
-    ['./core-client.mjs', ['requestCore', 'coreLane', 'MAX_REQUEST_BYTES']],
+    ['./core-client.mjs', ['requestCore', 'coreConcurrency', 'MAX_REQUEST_BYTES']],
   ]);
   const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
     const names = context.parentURL === entry ? replacements.get(specifier) : undefined;
@@ -5477,4 +5478,221 @@ test('pr121 a tool that returns the deck summary does not report its own call as
     assert.equal(result.busy, false, 'the session is idle again once the call has done its work');
     for (const field of ['active_tool', 'queued_calls']) assert.equal(field in result, false, field);
   });
+});
+
+// Lets the calls already sent run until each one waits for something.
+const settled = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+const syntheticPreview = request => ({ revision: request.document.revision, hash: request.document.hash, images: [], pages: [{ page_index: 0, image_index: 0, width: 10, height: 10 }], warnings: [], office_visual_parity: false });
+
+test('multiplex with a core concurrency of two, calls for different decks run in the core side by side and a third takes the next free place', async () => {
+  await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
+    const invoke = (name, input, signal = new AbortController().signal) => {
+      const tool = registrations.get(name);
+      return tool.callback(tool.config.inputSchema.parse(input), { signal });
+    };
+    const decks = [];
+    for (const title of ['Synthetic A', 'Synthetic B', 'Synthetic C']) decks.push(await call('create_presentation', { title }));
+    const names = new Map(decks.map((deck, index) => [deck.deck_id, 'ABC'[index]]));
+    const gates = Object.fromEntries('ABC'.split('').map(name => [name, Promise.withResolvers()]));
+    const started = Object.fromEntries('ABC'.split('').map(name => [name, Promise.withResolvers()]));
+    const order = [];
+    let running = 0;
+    let most = 0;
+    fixture.onRequest = async request => {
+      const name = names.get(request.document.id);
+      order.push(`start-${name}`);
+      running += 1;
+      most = Math.max(most, running);
+      started[name].resolve();
+      await gates[name].promise;
+      running -= 1;
+      order.push(`end-${name}`);
+      return syntheticPreview(request);
+    };
+    const preview = deck => invoke('preview_presentation', { deck_id: deck.deck_id, include_images: false });
+    const a = preview(decks[0]);
+    const b = preview(decks[1]);
+    await Promise.all([started.A.promise, started.B.promise]);
+    const c = preview(decks[2]);
+    await settled();
+    // Deck C is free, so its call holds the deck; both places of the core are taken, so it waits there.
+    assert.deepEqual(order, ['start-A', 'start-B']);
+    const listed = await call('list_decks');
+    for (const deck of decks) {
+      const status = listed.decks.find(entry => entry.deck_id === deck.deck_id);
+      assert.deepEqual([status.busy, status.active_tool, status.queued_calls], [true, 'preview_presentation', 0]);
+    }
+    gates.A.resolve();
+    await started.C.promise;
+    assert.deepEqual(order, ['start-A', 'start-B', 'end-A', 'start-C']);
+    gates.B.resolve();
+    gates.C.resolve();
+    for (const result of await Promise.all([a, b, c])) assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.equal(most, 2);
+    const idle = await call('list_decks');
+    assert.equal(idle.mutation_in_progress, false);
+    assert.ok(idle.decks.every(deck => deck.busy === false));
+  }, ['--busy-timeout-ms', '5000', '--core-concurrency', '2']);
+});
+
+test('multiplex a request that runs alone waits for the core to empty, holds back the calls behind it, and frees them when it gives up', async () => {
+  await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
+    const invoke = (name, input, signal = new AbortController().signal) => {
+      const tool = registrations.get(name);
+      return tool.callback(tool.config.inputSchema.parse(input), { signal });
+    };
+    const deckA = await call('create_presentation', { title: 'Synthetic A' });
+    const deckB = await call('create_presentation', { title: 'Synthetic B' });
+    let gates;
+    let started;
+    let order;
+    const reset = () => {
+      gates = Object.fromEntries(['A', 'B', 'assist'].map(name => [name, Promise.withResolvers()]));
+      started = Object.fromEntries(['A', 'B', 'assist'].map(name => [name, Promise.withResolvers()]));
+      order = [];
+    };
+    fixture.onRequest = async request => {
+      const name = request.op === 'text_assist' ? 'assist' : request.document.id === deckA.deck_id ? 'A' : 'B';
+      order.push(`start-${name}`);
+      started[name].resolve();
+      await gates[name].promise;
+      order.push(`end-${name}`);
+      return request.op === 'text_assist' ? { ready: true } : syntheticPreview(request);
+    };
+    const preview = deck => invoke('preview_presentation', { deck_id: deck.deck_id, include_images: false });
+    const assistInput = { input: { task: 'proofread', text: 'Synthetic text', language: 'en' } };
+
+    // text_assist calls a model, so it runs alone: it waits for the preview although one place is free, and the deck B preview,
+    // which would fit beside the deck A preview, waits behind it.
+    reset();
+    const a = preview(deckA);
+    await started.A.promise;
+    const assist = invoke('text_assist', assistInput);
+    await settled();
+    const b = preview(deckB);
+    await settled();
+    assert.deepEqual(order, ['start-A']);
+    gates.A.resolve();
+    await started.assist.promise;
+    await settled();
+    assert.deepEqual(order, ['start-A', 'end-A', 'start-assist']);
+    gates.assist.resolve();
+    await started.B.promise;
+    gates.B.resolve();
+    for (const result of await Promise.all([a, assist, b])) assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.deepEqual(order, ['start-A', 'end-A', 'start-assist', 'end-assist', 'start-B', 'end-B']);
+
+    // The waiting text_assist is cancelled: the deck B preview behind it starts beside the deck A preview.
+    reset();
+    const controller = new AbortController();
+    const a2 = preview(deckA);
+    await started.A.promise;
+    const assist2 = invoke('text_assist', assistInput, controller.signal);
+    await settled();
+    const b2 = preview(deckB);
+    await settled();
+    assert.deepEqual(order, ['start-A']);
+    controller.abort();
+    await started.B.promise;
+    assert.deepEqual(order, ['start-A', 'start-B']);
+    const cancelled = await assist2;
+    assert.equal(cancelled.isError, true);
+    assert.match(cancelled.content[0].text, /cancel/i);
+    gates.A.resolve();
+    gates.B.resolve();
+    for (const result of await Promise.all([a2, b2])) assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.equal((await call('list_decks')).mutation_in_progress, false);
+  }, ['--busy-timeout-ms', '5000', '--core-concurrency', '2']);
+});
+
+test('multiplex a waiting call that runs out of time at the head of the queue reports the oldest running call and lets the next one in', async () => {
+  await feedbackMcpFixture(async ({ call, fixture, registrations }) => {
+    const invoke = (name, input) => {
+      const tool = registrations.get(name);
+      return tool.callback(tool.config.inputSchema.parse(input), { signal: new AbortController().signal });
+    };
+    const deckA = await call('create_presentation', { title: 'Synthetic A' });
+    const deckB = await call('create_presentation', { title: 'Synthetic B' });
+    const gate = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const order = [];
+    fixture.onRequest = async request => {
+      order.push(request.op);
+      if (request.document?.id === deckA.deck_id) { started.resolve(); await gate.promise; }
+      return request.op === 'text_assist' ? { ready: true } : syntheticPreview(request);
+    };
+    const a = invoke('preview_presentation', { deck_id: deckA.deck_id, include_images: false });
+    await started.promise;
+    // text_assist needs both places and gets none within the busy timeout.
+    const refused = await invoke('text_assist', { input: { task: 'proofread', text: 'Synthetic text', language: 'en' } });
+    assert.equal(refused.isError, true);
+    const reply = JSON.parse(refused.content[0].text);
+    assert.deepEqual([reply.code, reply.retryable, reply.scope, reply.active_tool, reply.queued_count], ['busy', true, 'core:editing', 'preview_presentation', 0]);
+    assert.match(reply.message, /^Core is busy after waiting \d+ms while 'preview_presentation' is in progress\. Wait for the active call to finish and retry this read-only request\.$/);
+    assert.equal(refused._meta.aislide_timing.core_calls, 0, 'a request that got no place did not reach the core');
+    // The place beside the deck A preview is still free.
+    assert.equal((await invoke('preview_presentation', { deck_id: deckB.deck_id, include_images: false })).isError, undefined);
+    assert.deepEqual(order, ['preview_presentation', 'preview_presentation']);
+    gate.resolve();
+    assert.equal((await a).isError, undefined);
+  }, ['--busy-timeout-ms', '60', '--core-concurrency', '2']);
+});
+
+test('multiplex the check of a guided input and its comparison with the plan run side by side, and one after the other at a concurrency of one', async () => {
+  const input = structuredClone(guidedExamples()[0]);
+  const brief = { version: 1, instruction: 'Synthetic instruction', language: 'en' };
+  for (const concurrency of [2, 1]) await feedbackMcpFixture(async ({ call, fixture }) => {
+    const order = [];
+    let running = 0;
+    let most = 0;
+    fixture.onRequest = async request => {
+      if (request.op === 'propose_presentation') return { brief_hash: '1'.repeat(64), status: 'proposed' };
+      if (request.op === 'accept_proposal') return { plan_hash: '2'.repeat(64), slides: [] };
+      order.push(`start ${request.op}`);
+      running += 1;
+      most = Math.max(most, running);
+      await settled();
+      running -= 1;
+      order.push(`end ${request.op}`);
+      if (request.op === 'proposal_alignment') return { aligned: true };
+      if (request.op === 'create_guided_presentation') return { profile_id: request.input.profile_id, validation: { ready: true }, document: { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Synthetic', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Synthetic', background: 'FFFFFF', elements: [], notes: '' }] } } };
+      return { ready: true, issues: [], diagnostics: [] };
+    };
+    const { proposal_id } = await call('propose_presentation', { brief });
+    const { plan_id } = await call('accept_proposal', { proposal_id, outline_id: 'synthetic', confirmed_by_user: true });
+    const together = ['start validate_guided_presentation', 'start proposal_alignment', 'end validate_guided_presentation', 'end proposal_alignment'];
+    const inTurn = ['start validate_guided_presentation', 'end validate_guided_presentation', 'start proposal_alignment', 'end proposal_alignment'];
+    const review = await call('validate_guided_presentation', { input, plan_id });
+    assert.deepEqual(review.plan_alignment, { aligned: true });
+    assert.match(review.input_id, /^gi-[0-9a-f]{16}$/);
+    assert.deepEqual(order, concurrency === 2 ? together : inTurn);
+    assert.equal(most, concurrency);
+    // Without a plan there is one request and nothing to run beside it.
+    order.length = 0;
+    assert.equal('plan_alignment' in await call('validate_guided_presentation', { input }), false);
+    assert.deepEqual(order, ['start validate_guided_presentation', 'end validate_guided_presentation']);
+    // Creation and the comparison with the plan.
+    order.length = 0;
+    most = 0;
+    const created = await call('create_guided_presentation', { input_id: review.input_id, plan_id });
+    assert.deepEqual(created.plan_alignment, { aligned: true });
+    assert.equal(created.slides, 1);
+    assert.deepEqual(order, concurrency === 2
+      ? ['start create_guided_presentation', 'start proposal_alignment', 'end create_guided_presentation', 'end proposal_alignment']
+      : ['start create_guided_presentation', 'end create_guided_presentation', 'start proposal_alignment', 'end proposal_alignment']);
+    assert.equal(most, concurrency);
+    assert.equal((await call('list_decks')).decks.length, 1);
+  }, ['--tool-profile', 'full', '--core-concurrency', String(concurrency)]);
+});
+
+test('multiplex the core concurrency option is a number from one to eight or auto, and the workflow guide states what the server runs at once', async () => {
+  for (const value of ['0', '9', '2.5', 'many']) await assert.rejects(feedbackMcpFixture(async () => {}, ['--core-concurrency', value]), value);
+  const workflow = async value => {
+    let text;
+    await feedbackMcpFixture(async ({ resources }) => { text = (await resources.get('aislide://authoring/workflow').callback()).contents[0].text; }, ['--core-concurrency', value]);
+    return text;
+  };
+  assert.match(await workflow('1'), /A call does not wait for work on another deck\. The core runs one request at a time \(--core-concurrency 1\), so core requests from different decks take turns in arrival order under the same timeout\. There is no automatic retry/);
+  assert.match(await workflow('3'), /A call does not wait for work on another deck\. The core runs up to 3 requests at a time \(--core-concurrency\), so independent calls can be sent together in one turn: calls for different decks, catalog and guide lookups, and validations of separate inputs\. Requests beyond that number, and requests that run alone \(a model or network call, a payload above 16 MiB\), take turns in arrival order under the same timeout\. There is no automatic retry/);
+  assert.match(await workflow('auto'), /The core runs (one request at a time|up to [2-4] requests at a time)/);
 });

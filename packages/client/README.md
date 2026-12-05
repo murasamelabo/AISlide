@@ -217,6 +217,33 @@ part headings/conditions can be 13px; inspect the target reading environment.
 `layout_checked` is not semantic truth, image-rights or Office visual-parity
 verification. See [recipe contracts](../../docs/api.md#semantic-recipes).
 
+## Proposal Planning
+
+```js
+const guide = await client.proposalGuide();
+const brief = {
+  version: 1,
+  instruction: 'Explain our sign-in flow to new engineers in 20 minutes',
+  language: 'en', goal: 'explanation', delivery: 'live', minutes: 20,
+  points: [
+    { id: 'flow', label: 'Sign-in flow', relation: 'sequence', items: 5, evidence: 'source' },
+    { id: 'mfa', label: 'MFA types', relation: 'comparison', items: 3 },
+  ],
+};
+const proposal = await client.proposePresentation(brief);
+// Show proposal.outlines, proposal.points and proposal.questions to the user, then record their choice.
+const recommended = proposal.outlines.find(outline => outline.recommended);
+const selection = { outline_id: recommended.id, confirmed_by_user: true };
+const plan = await client.acceptProposal(brief, selection);
+const alignment = await client.proposalAlignment(brief, selection, input);
+```
+
+A proposal plans a new deck before it is built: two or three outlines (one when a single slide is asked for at most one point), a visual for each point with alternatives and the candidates held back with the reason, the information to supply, and the questions that remain. A visual is proposed only if it holds the `items` of the point on one slide; a point that no candidate holds comes back with `split`, the number of slides it needs. The caller writes the brief from the user's instruction; the core compiles the candidates from fixed rule tables. It calls no model, does not interpret the instruction text and verifies nothing, and every answer carries `model_inference:false`, `classification_verified:false` and `facts_verified:false`. `guide` lists the goals, delivery forms and relations a brief can use and holds the JSON Schemas of the brief and the selection.
+
+`proposal.status` is `needs_input` while the brief has no `goal`; the proposal then holds the blocking question and no outline. `acceptProposal` returns the plan: the slides with the IDs `s1`, `s2` and so on, the chosen visual of each, the catalog's synthetic input example for every part preset in use, and the open items. `confirmed_by_user` must be `true`; the core records the caller's statement and cannot verify it. `acceptProposal` rejects a selection that the brief rules out, and the message says what to change: for example a preset that draws measured values or shows an image which the brief does not state to be at hand, a preset of an excluded family, a pie chart in a decision deck, a preset that does not hold the items of the point, or a point with `split` that the brief has not divided. `proposalAlignment` compares a `GuidedInput` with every slide of the plan by slide ID, visual, profile and language and returns the differences: `missing` lists the planned slides with a part or a decision table that the input lacks, and `added_after_creation` the planned text-led pages, which guided creation cannot make. It does not compare the content of the slides.
+
+The four calls keep no state: the brief and the selection are passed each time, and `brief_hash` and `plan_hash` identify them. The MCP server adds IDs, a bounded store and the opt-in mode that requires a plan before a new deck. See the [contract](../../docs/api.md#proposal-mode) and the [workflow with an example](../../docs/authoring/README.md#plan-with-the-user-first).
+
 ## Guided Authoring
 
 ```js

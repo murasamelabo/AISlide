@@ -47,25 +47,72 @@ export function coreTimeoutMessage(request, limit, elapsedMs) {
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export function coreBinary(selected = process.env.AISLIDE_CORE_BINARY) {
-  if (!selected) return join(root, 'target', 'debug', process.platform === 'win32' ? 'aislide.exe' : 'aislide');
+  if (!selected) return join(root, 'target', 'dev-opt', process.platform === 'win32' ? 'aislide.exe' : 'aislide');
   if (!isAbsolute(selected) || /^[\\/]{2}/.test(selected) || process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(selected)) throw new Error('AISLIDE_CORE_BINARY requires an absolute local path');
   return selected;
 }
 const binary = coreBinary();
-const active = new Set();
-// One core process runs per lane, and a request for an occupied lane is rejected. A caller that waits for the lane instead names it the same way.
+// Which lane runs a request. A caller that keeps a queue for a lane names it the same way.
 export function coreLane(request) {
   return ['render_element_preview', 'compute_chart_presentation'].includes(request?.op) ? 'chart-preview' : ['prepare_recovery', 'verify_recovery_record', 'verify_session_recovery'].includes(request?.op) ? 'recovery' : 'editing';
 }
 
-export async function requestCore(request, { signal } = {}) {
+export const MAX_CORE_CONCURRENCY = 8;
+const ALONE_BYTES = 16 * 1048576;
+// A request that can hold hundreds of megabytes while it runs (a large document or archive, the segmentation model) or that waits for a
+// model or the network takes its whole lane, so that several of them never run side by side whatever the concurrency.
+function runsAlone(request, bytes) {
+  return bytes > ALONE_BYTES || ['generate', 'text_assist', 'segment_image'].includes(request?.op);
+}
+
+// The admission rule of the bridge, apart from starting a process, so that a stand-in core in tests applies the same rule. One core
+// process runs per request, and a lane runs a bounded number of them at once: the editing lane as many as `concurrency` says (one
+// unless set), the two background lanes one each. A request beyond that is rejected. A caller that would rather wait passes `admit`,
+// its own queue: it is told the lane, the units the request takes and the capacity of the lane, and resolves, once the request may
+// start, to the function that gives the units back.
+export function coreLanes() {
+  const lanes = new Map(['editing', 'chart-preview', 'recovery'].map(name => [name, { capacity: 1, used: 0 }]));
+  return {
+    concurrency(value) {
+      const editing = lanes.get('editing');
+      if (value === undefined) return editing.capacity;
+      if (!Number.isSafeInteger(value) || value < 1 || value > MAX_CORE_CONCURRENCY) throw new Error(`Core concurrency must be an integer from 1 to ${MAX_CORE_CONCURRENCY}`);
+      if (editing.used) throw new Error('Core concurrency cannot change while a request runs');
+      editing.capacity = value;
+      return value;
+    },
+    async enter(request, bytes, { signal, admit } = {}) {
+      const name = coreLane(request);
+      const lane = lanes.get(name);
+      const units = runsAlone(request, bytes) ? lane.capacity : 1;
+      const leaveQueue = admit ? await admit({ lane: name, units, capacity: lane.capacity }) : undefined;
+      if (signal?.aborted || lane.used + units > lane.capacity) {
+        leaveQueue?.();
+        throw new Error(signal?.aborted ? 'Operation cancelled' : 'Core is busy; wait for the current operation to finish and submit requests sequentially. Inspect the current revision/hash before retrying a planned edit.');
+      }
+      lane.used += units;
+      let left = false;
+      return () => {
+        if (left) return;
+        left = true;
+        lane.used -= units;
+        leaveQueue?.();
+      };
+    },
+  };
+}
+const lanes = coreLanes();
+// Sets how many requests the editing lane runs at once, or reads it when called without a value.
+export function coreConcurrency(value) { return lanes.concurrency(value); }
+
+export async function requestCore(request, { signal, admit } = {}) {
   if (signal?.aborted) throw new Error('Operation cancelled');
-  const started = performance.now();
   const payload = encodeCoreRequest(request);
-  const timeout = coreTimeout(request, Buffer.byteLength(payload));
-  const worker = coreLane(request);
-  if (active.has(worker)) throw new Error('Core is busy; wait for the current operation to finish and submit requests sequentially. Inspect the current revision/hash before retrying a planned edit.');
-  active.add(worker);
+  const bytes = Buffer.byteLength(payload);
+  const timeout = coreTimeout(request, bytes);
+  const leave = await lanes.enter(request, bytes, { signal, admit });
+  // The time limit, and the elapsed time a timeout reports, count from here: waiting for a place is the caller's wait, not core work.
+  const started = performance.now();
   try {
     return await new Promise((resolveResponse, reject) => {
       const child = execFile(binary, ['request'], {
@@ -95,6 +142,6 @@ export async function requestCore(request, { signal } = {}) {
       child.stdin?.end(payload);
     });
   } finally {
-    active.delete(worker);
+    leave();
   }
 }

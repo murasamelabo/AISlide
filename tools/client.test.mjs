@@ -1600,6 +1600,124 @@ test('guided SDK profiles create editable documents and reject early or late can
   assert.equal(calls, 1);
 });
 
+test('proposal SDK forwards the brief, the choice and the guided input, and the core answers without a model', async () => {
+  const brief = { version: 1, instruction: '処理境界と異常時の動きを3枚で説明する', language: 'ja', goal: 'explanation', slide_count: 3, keep_order: true, points: [
+    { id: 'boundary', label: '検証の順序', relation: 'sequence', items: 3 },
+    { id: 'ownership', label: '責任の親子関係', relation: 'hierarchy', items: 4 },
+    { id: 'failure', label: '失敗の種類と対応', relation: 'comparison', items: 3 },
+  ] };
+  const example = structuredClone(guidedExamples().find(input => input.profile_id === 'technical-explainer'));
+  const input = { ...example, slides: example.slides.map((slide, index) => ({ ...slide, id: `s${index + 1}` })) };
+  const selection = { outline_id: 'overview-first', visuals: Object.fromEntries(input.slides.map(slide => [slide.id, slide.part.preset])), confirmed_by_user: true };
+
+  // Each method is one request that carries its arguments unchanged, with the caller's options.
+  const sent = [];
+  const recording = new AislideClient(async (request, options) => { sent.push({ request, options }); return { op: request.op }; });
+  const options = { signal: new AbortController().signal };
+  assert.deepEqual(await recording.proposalGuide(options), { op: 'proposal_guide' });
+  await recording.proposePresentation(brief, options);
+  await recording.acceptProposal(brief, selection, options);
+  await recording.proposalAlignment(brief, selection, input, options);
+  assert.deepEqual(sent.map(entry => entry.request), [
+    { op: 'proposal_guide' },
+    { op: 'propose_presentation', brief },
+    { op: 'accept_proposal', brief, selection },
+    { op: 'proposal_alignment', brief, selection, input },
+  ]);
+  assert.ok(sent.every(entry => entry.options === options));
+  const cancelled = new AbortController(); cancelled.abort();
+  await assert.rejects(() => recording.proposePresentation(brief, { signal: cancelled.signal }), /cancelled/i);
+  assert.equal(sent.length, 4, 'a request cancelled before it starts is not sent');
+
+  const client = new AislideClient(requestCore);
+  const guide = await client.proposalGuide();
+  assert.deepEqual([guide.version, guide.goals.length, guide.relations.length, guide.model_inference], [1, 5, 20, false]);
+  assert.ok(guide.goals.find(goal => goal.id === 'explanation').outlines.some(outline => outline.id === selection.outline_id));
+  const proposal = await client.proposePresentation(brief);
+  assert.deepEqual([proposal.status, proposal.profile.id, proposal.model_inference, proposal.classification_verified, proposal.facts_verified], ['ready_for_choice', 'technical-explainer', false, false, false]);
+  assert.deepEqual(proposal.points.map(point => point.id), ['boundary', 'ownership', 'failure']);
+  assert.equal((await client.proposePresentation(brief)).brief_hash, proposal.brief_hash, 'the proposal of a brief is deterministic');
+  const plan = await client.acceptProposal(brief, selection);
+  assert.deepEqual(plan.slides.map(slide => [slide.id, slide.visual.preset]), input.slides.map(slide => [slide.id, slide.part.preset]));
+  assert.deepEqual([plan.brief_hash, plan.confirmed_by_user, plan.facts_verified], [proposal.brief_hash, true, false]);
+  await assert.rejects(() => client.acceptProposal(brief, { ...selection, confirmed_by_user: false }), /confirmed_by_user must be true/);
+  const alignment = await client.proposalAlignment(brief, selection, input);
+  assert.deepEqual([alignment.aligned, alignment.plan_hash, alignment.planned_slides, alignment.supplied_slides], [true, plan.plan_hash, 3, 3]);
+  const reordered = await client.proposalAlignment(brief, selection, { ...input, slides: [input.slides[1], input.slides[0], input.slides[2]] });
+  assert.deepEqual([reordered.aligned, reordered.order_changed], [false, true]);
+  // The plan is what guided creation can build: the input that follows it is ready.
+  assert.equal((await client.validateGuidedPresentation(input)).ready, true);
+});
+
+test('proposal SDK declarations type the brief, the choice and the flags that stay false', async () => {
+  const ts = (await import('typescript')).default;
+  const { fileURLToPath } = await import('node:url');
+  const filename = fileURLToPath(new URL('../packages/client/proposal-sdk-types.mts', import.meta.url)).replaceAll('\\', '/');
+  const preamble = `
+    import type { AislideClient, RequestOptions, GuidedInput, ProposalBrief, ProposalSelection, ProposalGuide, PresentationProposal, PresentationPlan, ProposalAlignment,
+      ProposalRelation, ProposalGoal } from './index.mjs';
+    declare const client: AislideClient;
+    declare const guided: GuidedInput;
+    declare const proposed: PresentationProposal;
+    declare const planned: PresentationPlan;
+    declare const aligned: ProposalAlignment;
+    const minimal: ProposalBrief = { version: 1, instruction: 'Explain sign-in', language: 'ja' };
+    const brief: ProposalBrief = { ...minimal, language: 'en', goal: 'explanation', audience: 'New staff', delivery: 'live', minutes: 20, keep_order: true, exclusions: { charts: true },
+      points: [{ id: 'flow', label: 'The sequence', relation: 'sequence', items: 5, evidence: 'source', quantities: false, image: false }, { id: 'open', label: 'Unclassified' }] };
+    const selection: ProposalSelection = { outline_id: 'overview-first', visuals: { s1: 'text', s2: 'list/rows' }, omit: ['s3'], confirmed_by_user: true };
+    const options: RequestOptions = { signal: new AbortController().signal };
+    const guide: Promise<ProposalGuide> = client.proposalGuide(options);
+    const proposal: Promise<PresentationProposal> = client.proposePresentation(brief, options);
+    const plan: Promise<PresentationPlan> = client.acceptProposal(brief, selection, options);
+    const alignment: Promise<ProposalAlignment> = client.proposalAlignment(brief, selection, guided, options);
+    const flags: [false, false, false, false, false, false, true] = [proposed.model_inference, proposed.classification_verified, proposed.facts_verified,
+      planned.model_inference, planned.classification_verified, planned.facts_verified, planned.confirmed_by_user];
+    const preset: string | undefined = proposed.points[0].visual?.primary.preset;
+    const relation: ProposalRelation | undefined = proposed.points[0].relation;
+    const goal: ProposalGoal = planned.goal;
+    const overlap: string | undefined = proposed.outlines[0].slides[0].overlaps_point;
+    const split: number | undefined = proposed.points[0].visual?.split;
+    const heldBack: string | undefined = proposed.points[0].visual?.withheld?.[0].reason;
+    const later: string[] | undefined = aligned.added_after_creation;
+    void [guide, proposal, plan, alignment, flags, preset, relation, goal, planned.inputs['list/rows'], overlap, split, heldBack, later];
+  `;
+  const check = sourceText => {
+    const compilerOptions = { noEmit: true, strict: true, skipLibCheck: false, target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
+    const host = ts.createCompilerHost(compilerOptions);
+    const getSourceFile = host.getSourceFile.bind(host);
+    host.getSourceFile = (path, languageVersion, onError, shouldCreateNewSourceFile) => path === filename
+      ? ts.createSourceFile(filename, sourceText, languageVersion, true)
+      : getSourceFile(path, languageVersion, onError, shouldCreateNewSourceFile);
+    return ts.getPreEmitDiagnostics(ts.createProgram([filename], compilerOptions, host));
+  };
+  assert.deepEqual(check(preamble).map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')), []);
+  const invalid = [
+    "const invalidGoal: ProposalGoal = 'pitch';",
+    "const invalidRelation: ProposalRelation = 'list';",
+    "const invalidVersion: ProposalBrief = { ...minimal, version: 2 };",
+    "const invalidLanguage: ProposalBrief = { ...minimal, language: 'fr' };",
+    "const missingInstruction: ProposalBrief = { version: 1, language: 'en' };",
+    "const invalidEvidence: ProposalBrief = { ...minimal, points: [{ id: 'a', label: 'A', evidence: 'verified' }] };",
+    "const invalidExclusion: ProposalBrief = { ...minimal, exclusions: { tables: true } };",
+    "const unconfirmed: ProposalSelection = { outline_id: 'overview-first' };",
+    "const invalidVisual: ProposalSelection = { outline_id: 'overview-first', visuals: { s1: 1 }, confirmed_by_user: true };",
+    "const inferred: PresentationProposal['model_inference'] = true;",
+    "const classified: PresentationProposal['classification_verified'] = true;",
+    "const verified: PresentationPlan['facts_verified'] = true;",
+    "const unconfirmedPlan: PresentationPlan['confirmed_by_user'] = false;",
+    "client.proposePresentation('Explain sign-in');",
+    "client.acceptProposal(brief);",
+    "client.proposalAlignment(brief, selection);",
+  ];
+  const diagnostics = check(preamble + invalid.join('\n'));
+  let start = preamble.length;
+  for (const body of invalid) {
+    const end = start + body.length;
+    assert.ok(diagnostics.some(diagnostic => diagnostic.file?.fileName === filename && diagnostic.start >= start && diagnostic.start < end), body);
+    start = end + 1;
+  }
+});
+
 test('design tokens and pattern composition share one preset scale through the SDK', async () => {
   const client = new AislideClient(requestCore);
   const session = await client.createPresentation('tokens', 'Synthetic tokens', { setup: { design_preset: 'trust' } });

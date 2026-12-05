@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { AislideClient, DocumentSession } from '../packages/client/index.mjs';
-import { requestCore, coreTimeout } from './core-client.mjs';
+import { requestCore, coreTimeout, coreBinary } from './core-client.mjs';
 import { model, verifyModel, setup } from './local-image-model-setup.mjs';
 import { startLocalModel } from './local-model-runtime.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -16,7 +16,7 @@ import sharp from 'sharp';
 
 function transport(environment) {
   return (request, { signal } = {}) => new Promise((resolveResult, reject) => {
-    const child = execFile(resolve('target/debug/aislide.exe'), ['request'], { env: { ...process.env, ...environment }, windowsHide: true, timeout: coreTimeout(request), maxBuffer: 16777217, signal }, (error, stdout, stderr) => {
+    const child = execFile(coreBinary(), ['request'], { env: { ...process.env, ...environment }, windowsHide: true, timeout: coreTimeout(request), maxBuffer: 16777217, signal }, (error, stdout, stderr) => {
       if (error) { reject(new Error(error.name === 'AbortError' ? 'Operation cancelled' : stderr || error.message)); return; }
       try { resolveResult(JSON.parse(stdout)); } catch (error) { reject(error); }
     });

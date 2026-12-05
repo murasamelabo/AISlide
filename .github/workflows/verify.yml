@@ -28,8 +28,10 @@ jobs:
         run: node --test tools/copilot-workflows.test.mjs
   windows:
     runs-on: windows-2025
-    # The job runs 40-60 minutes and grows with the test suite; a 60-minute limit has already cancelled one run.
-    timeout-minutes: 90
+    # The job runs 40-60 minutes and grows with the test suite; a 60-minute limit has already cancelled one run. A run without a
+    # cache for the dependencies (after they or the build profiles change) builds them twice, for the tests (dev) and optimized
+    # for the served CLI (dev-opt). That run is estimated at 75-90 minutes; it has not been measured.
+    timeout-minutes: 120
     env:
       AISLIDE_AI_API_KEY: ''
       AISLIDE_AI_ALLOW_REMOTE: '0'
