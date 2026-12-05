@@ -365,7 +365,7 @@ test('a commented element is read where it is now: a group made since names it, 
   } finally { await deck.close(); }
 });
 
-test('a read returns the comments that fit in one response and takes only those; the rest of a sending waits', { timeout: 180000 }, async () => {
+test('a read returns the comments that fit in one response, takes only those and continues after the last one, whatever their status', { timeout: 180000 }, async () => {
   const deck = await reviewedDeck({ outputDirectory: false });
   try {
     const [slide] = (await deck.read('/layout')).slides;
@@ -385,19 +385,30 @@ test('a read returns the comments that fit in one response and takes only those;
     assert.equal(first.submitted, true);
     assert.deepEqual(first.comments.map(comment => [comment.id, comment.thread.length]), ids.slice(0, 8).map(id => [id, REVIEW_LIMITS.entries]));
     assert.ok(Buffer.byteLength(JSON.stringify(first.comments)) <= REVIEW_LIMITS.response_bytes);
-    assert.deepEqual([first.more, first.submission.comment_count, first.submission.remaining], [1, 9, 1]);
-    assert.match(first.next_action, /1 more open comment\(s\) did not fit in this response and are not marked seen/);
-    const seen = new Map((await deck.read('/comments')).comments.map(comment => [comment.id, Boolean(comment.seen_at)]));
-    assert.deepEqual(ids.map(id => seen.get(id)), [...Array(8).fill(true), false], 'only the comments returned are marked seen');
+    assert.deepEqual([first.more, first.next_after, first.submission.comment_count, first.submission.remaining], [1, 8, 9, 1]);
+    assert.match(first.next_action, /1 more comment\(s\) did not fit in this response: read them with list_review_comments and after: 8\./);
+    const seen = async () => {
+      const comments = new Map((await deck.read('/comments')).comments.map(comment => [comment.id, Boolean(comment.seen_at)]));
+      return ids.map(id => comments.get(id));
+    };
+    assert.deepEqual(await seen(), [...Array(8).fill(true), false], 'only the comments returned are marked seen');
     assert.equal((await deck.read('')).pending, true, 'the comment that did not fit still waits');
     const all = await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'all' });
-    assert.deepEqual([all.comments.length, all.more, all.submission.remaining], [8, 1, 1]);
-    assert.match(all.next_action, /1 more comment\(s\) did not fit in this response: read one slide \(slide_id\) or one status at a time/);
+    assert.deepEqual([all.comments.length, all.more, all.next_after, all.submission.remaining], [8, 1, 8, 1], 'the same read returns the same comments');
+    assert.match(all.next_action, /read them with list_review_comments, the same status and slide_id, and after: 8\./);
 
-    await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: first.comments.map(comment => ({ comment_id: comment.id, version: comment.version, status: 'addressed', note: 'Synthetic note' })) });
-    const rest = await deck.call('list_review_comments', { deck_id: deck.deck_id });
-    assert.deepEqual([rest.comments.map(comment => comment.id), rest.more, rest.submission.remaining], [[ids[8]], undefined, 0]);
-    assert.equal((await deck.read('')).pending, false);
+    const rest = await deck.call('list_review_comments', { deck_id: deck.deck_id, after: first.next_after });
+    assert.deepEqual([rest.comments.map(comment => comment.id), rest.more, rest.next_after, rest.submission.remaining], [[ids[8]], undefined, undefined, 0]);
+    assert.deepEqual(await seen(), Array(9).fill(true));
+    assert.equal((await deck.read('')).pending, false, 'the read after the last one took the rest of the sending');
+
+    // Resolved comments cannot be moved out of the way by an answer: the read goes on after the last one returned.
+    for (const id of ids) assert.equal((await deck.post(`/comments/${id}`, { action: 'resolve' })).status, 200);
+    const resolved = await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'resolved', slide_id: slide.id });
+    assert.deepEqual([resolved.comments.length, resolved.more, resolved.next_after], [8, 1, 8]);
+    const after = await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'resolved', slide_id: slide.id, after: resolved.next_after });
+    assert.deepEqual([after.comments.map(comment => [comment.id, comment.status]), after.more], [[[ids[8], 'resolved']], undefined]);
+    assert.equal((await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'resolved', after: 9 })).comments.length, 0);
   } finally { await deck.close(); }
 });
 

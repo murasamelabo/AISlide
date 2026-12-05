@@ -338,13 +338,16 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	// take: the assistant reads the comments now (list_review_comments, wait_for_review). Open ones are then marked seen, and the comments
 	// of a sending from the page that waited for the assistant count as delivered. A read returns the comments in order while they fit in
 	// REVIEW_LIMITS.response_bytes, and at least one: a response over the budget of the tool would fail after the read had taken them.
-	// more counts those that did not fit. A read takes only the comments it returns: the rest of a sending, whether on other slides or
-	// beyond the budget, waits for the next read, and remaining counts it.
-	function listing(review, open, status, slideId, take) {
+	// more counts those that did not fit, and next_after, the number of the last comment returned, continues the read: comments are kept
+	// in the order of their numbers, which are never used again, so the same read after it returns the rest, whatever their status.
+	// A read takes only the comments it returns: the rest of a sending, whether on other slides or beyond the budget, waits for the next
+	// read, and remaining counts it.
+	function listing(review, open, status, slideId, take, after) {
 		const summary = open.summary();
 		const snapshot = snapshotOf(review, open, summary);
 		const slides = new Map(snapshot.layout.slides.map(slide => [slide.id, slide]));
-		const selected = review.comments.filter(comment => (status === 'all' || comment.status === status) && (!slideId || comment.slide_id === slideId));
+		const selected = review.comments.filter(comment => (status === 'all' || comment.status === status) && (!slideId || comment.slide_id === slideId)
+			&& (after === undefined || comment.number > after));
 		const comments = [];
 		let bytes = 0;
 		for (const comment of selected) {
@@ -374,7 +377,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		return {
 			deck_id: review.deck_id, revision: summary.revision, hash: summary.hash, counts: counts(review.comments),
 			...(submission ? { submission } : {}),
-			...(returned.length < selected.length ? { more: selected.length - returned.length } : {}),
+			...(returned.length < selected.length ? { more: selected.length - returned.length, next_after: returned.at(-1).number } : {}),
 			comments,
 		};
 	}
@@ -612,8 +615,8 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			if (created) persist(review);
 			return { deck_id, url: `http://127.0.0.1:${port}/review/${deck_id}#token=${token}`, ...pageState(review, open) };
 		},
-		list(deck_id, { status = 'open', slide_id } = {}) {
-			return listing(reviewOf(deck_id), openDeck(deck_id), status, slide_id, true);
+		list(deck_id, { status = 'open', slide_id, after } = {}) {
+			return listing(reviewOf(deck_id), openDeck(deck_id), status, slide_id, true, after);
 		},
 		update(deck_id, updates) {
 			const review = reviewOf(deck_id);
