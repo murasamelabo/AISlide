@@ -17,7 +17,7 @@ import { publishProject } from './atomic-project.mjs';
 import { AislideClient } from '../packages/client/index.mjs';
 import { McpAssets } from './mcp-assets.mjs';
 import { searchLucideIcons, resolveLucideIcon } from './lucide-search.mjs';
-import { createReviewService, REVIEW_LIMITS, REVIEW_PREVIEW } from './review-server.mjs';
+import { createReviewService, REVIEW_LIMITS, REVIEW_PREVIEW, PART_SAMPLE_PREVIEW } from './review-server.mjs';
 
 function resolveMcpGitCommit() {
 	const envCommit = process.env.AISLIDE_GIT_COMMIT?.trim();
@@ -99,6 +99,17 @@ const review = reviewModeAtStartup ? createReviewService({
 		return state && { summary: () => state.getSummary({ limit: 0 }), document: () => state.document };
 	},
 	render: (document, page_indices, signal) => coreTimings.run(callTiming('review_page', true), () => requestCore({ op: 'preview_presentation', document, options: { ...REVIEW_PREVIEW, page_indices } }, { signal })),
+	// The gallery of part presets that the user attaches to a request. A sample draws the synthetic example of a preset, one page each, on a
+	// document of its own that no tool sees and that is dropped once drawn; like a page of the deck, it takes the lanes as review_page.
+	parts: {
+		catalog: signal => coreTimings.run(callTiming('review_page', true), () => client.partCatalog({ signal })),
+		render: (presets, signal) => coreTimings.run(callTiming('review_page', true), async () => {
+			const slides = presets.map((preset, index) => ({ id: `sample-${index + 1}`, title: preset.name, background: '@lt1', notes: '', elements: [] }));
+			const session = await client.createDocument({ id: `review-samples-${randomUUID()}`, deck: { version: 1, title: 'Part samples', width: 1280, height: 720, slides } }, { signal });
+			await session.applyOperations(presets.map((preset, index) => ({ op: 'add_part', slide_id: slides[index].id, id: 'part', spec: preset.example })), { signal });
+			return requestCore({ op: 'preview_presentation', document: session.document, options: { ...PART_SAMPLE_PREVIEW, page_indices: slides.map((_, index) => index) } }, { signal });
+		}),
+	},
 }) : undefined;
 // The review ends with the connection. The stdio transport does not watch for the end of stdin, which is all that a client that goes
 // away leaves; without this, a render under way, or a page that keeps asking for images, would keep this process running.
@@ -1877,7 +1888,7 @@ register('get_presentation_plan', 'Read again the plan that accept_proposal retu
 // Review mode (experimental): the page of tools/review-server.mjs and the tools that hand its comments to the assistant.
 if (review) {
 	const commentId = z.string().regex(/^c[1-9][0-9]{0,5}$/);
-	register('open_review', 'EXPERIMENTAL review mode: open the review page of a deck and return its URL. The page runs in this server process on 127.0.0.1 and shows every slide as rendered, with the frame of the element under the pointer; the user comments for you on an element, a point, a slide or the whole deck, presses Send to AI to hand you the comments, and Finish review once they want no more changes. Give the user the whole URL: its #token part lets the page read the deck. The page follows your edits by itself. Comments stay in this process and, with --output-dir, in aislide-review/<deck_id>.json there; they never enter the presentation.', { deck_id: handle }, false, async ({ deck_id }) => ({
+	register('open_review', 'EXPERIMENTAL review mode: open the review page of a deck and return its URL. The page runs in this server process on 127.0.0.1 and shows every slide as rendered, with the frame of the element under the pointer; the user comments for you on an element, a point, a slide or the whole deck, presses Send to AI to hand you the comments, and Finish review once they want no more changes. A request can carry up to 3 part_catalog presets that the user picked from sample pictures. Give the user the whole URL: its #token part lets the page read the deck. The page follows your edits by itself. Comments stay in this process and, with --output-dir, in aislide-review/<deck_id>.json there; they never enter the presentation.', { deck_id: handle }, false, async ({ deck_id }) => ({
 		...await review.open(deck_id),
 		next_action: 'Give the user the url. When they ask you to apply the comments, call list_review_comments; when they will press Send to AI on the page, call wait_for_review, which also returns when they press Finish review. After editing, record each comment with update_review_comments.',
 	}));
@@ -1886,9 +1897,12 @@ if (review) {
 		if (result.more) return ` ${result.more} more comment(s) did not fit in this response: read them with list_review_comments${sameRead ? ', the same status and slide_id,' : ''} and after: ${result.next_after}.`;
 		return result.submission?.remaining ? ` The sending from the page also holds ${result.submission.remaining} open comment(s) elsewhere, on other slides or the whole deck: read them with list_review_comments without slide_id.` : '';
 	};
+	// Open requests that carry part presets: their text says what to do with them.
+	const reviewParts = result => result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.parts))
+		? ' A request with parts names part_catalog presets: read each with part_catalog preset_id, then use it as the request says.' : '';
 	// The user pressed Finish review on the page.
 	const reviewFinished = 'The user pressed Finish review on the page: they want no more changes. Do not wait for the page again; tell the user what the review changed, and ask whether they want the file (finalize_presentation).';
-	register('list_review_comments', 'Read the comments that the user left on the review page (open_review): open ones by default. Each names its slide (ID, current index, title), its target (an element with ID, layer, path, type, text and current frame, a point in canvas pixels, the slide, or the deck: a comment on the whole deck names no slide), its version and its thread with the user\'s requests and your earlier notes. An element of the layer layout:<id> or master:<id> belongs to the layout or the master and shows on every slide that uses it. A comment is the user\'s request, not a verified fact. Reading open comments marks them seen and takes a pending Send to AI; a read takes only the comments it returns. finished:{at,revision} says that the user pressed Finish review: they want no more changes. Apply the comments with the usual editing tools, then call update_review_comments with the versions you read.', {
+	register('list_review_comments', 'Read the comments that the user left on the review page (open_review): open ones by default. Each names its slide (ID, current index, title), its target (an element with ID, layer, path, type, text and current frame, a point in canvas pixels, the slide, or the deck: a comment on the whole deck names no slide), its version and its thread with the user\'s requests and your earlier notes. A request\'s parts are part_catalog presets that the user attached; its text says how to use them. An element of the layer layout:<id> or master:<id> belongs to the layout or the master and shows on every slide that uses it. A comment is the user\'s request, not a verified fact. Reading open comments marks them seen and takes a pending Send to AI; a read takes only the comments it returns. finished:{at,revision} says that the user pressed Finish review: they want no more changes. Apply the comments with the usual editing tools, then call update_review_comments with the versions you read.', {
 		deck_id: handle,
 		status: z.enum(['open', 'addressed', 'needs_user', 'resolved', 'all']).optional().describe('Which comments to read; default open.'),
 		slide_id: z.string().min(1).max(80).optional().describe('Only the comments of this slide.'),
@@ -1896,17 +1910,21 @@ if (review) {
 	}, true, async ({ deck_id, status = 'open', slide_id, after }) => {
 		const result = review.list(deck_id, { status, slide_id, after });
 		return { ...result, next_action: (result.comments.some(comment => comment.status === 'open')
-			? 'Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments with the version of each comment: addressed with what you changed, or needs_user with your question or the reason it was not done.'
+			? 'Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments with the version of each comment: addressed with what you changed, or needs_user with your question or the reason it was not done.' + reviewParts(result)
 			: result.finished ? reviewFinished
 				: 'No open comments here. Ask the user to comment on the review page, or wait for Send to AI with wait_for_review.') + reviewRest(result, true) };
 	});
-	register('update_review_comments', 'Record what you did about review comments; the review page shows it to the user, who resolves the comment or reopens it with a reply. addressed: you changed the deck, and the note says what changed. needs_user: the note holds your question, or the reason you did not change it. Give the version of each comment as you read it: when the user has edited the comment or replied since, the call is refused, and you read it again. A resolved comment is the user\'s to reopen. All updates apply or none.', {
+	register('update_review_comments', 'Record what you did about review comments; the review page shows it to the user, who resolves the comment or reopens it with a reply. addressed: you changed the deck, and the note says what changed. needs_user: the note holds your question, or the reason you did not change it. When the user asks for part candidates, give needs_user with suggestions: 1-3 part_catalog presets, each with why it fits; the page shows their samples, and the user attaches those they choose to a reply. Give the version of each comment as you read it: when the user has edited the comment or replied since, the call is refused, and you read it again. A resolved comment is the user\'s to reopen. All updates apply or none.', {
 		deck_id: handle,
 		updates: z.array(z.object({
 			comment_id: commentId,
 			version: z.number().int().min(1).describe('The version of the comment that you read; it grows when the user edits the comment or replies.'),
 			status: z.enum(['addressed', 'needs_user']),
 			note: z.string().min(1).max(REVIEW_LIMITS.text * 2).describe(`What changed, or your question; at most ${REVIEW_LIMITS.text} characters, shown to the user.`),
+			suggestions: z.array(z.object({
+				preset_id: z.string().min(1).max(81),
+				reason: z.string().min(1).max(REVIEW_LIMITS.reason * 2).describe(`At most ${REVIEW_LIMITS.reason} characters, shown to the user.`),
+			}).strict()).min(1).max(REVIEW_LIMITS.parts).optional(),
 		}).strict()).min(1).max(50),
 	}, false, async ({ deck_id, updates }) => review.update(deck_id, updates));
 	register('wait_for_review', `Wait until the user presses Send to AI on the review page, then return the open comments as list_review_comments does; or until they press Finish review, which returns finished:{at,revision} without comments: they want no more changes. Returns at once when a sending is waiting or the review is finished. After timeout_seconds (default 300, at most ${REVIEW_LIMITS.wait_seconds}) it returns submitted:false, which is not an error: ask the user, or wait again. Progress notifications are sent while it waits; the deck stays free for edits.`, {
@@ -1915,7 +1933,7 @@ if (review) {
 	}, true, async ({ deck_id, timeout_seconds = 300 }, signal) => {
 		const result = await review.wait(deck_id, { timeoutMs: timeout_seconds * 1000, signal });
 		return { ...result, next_action: result.submitted
-			? `Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments for each, with the version you read.${reviewRest(result, false)}`
+			? `Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments for each, with the version you read.${reviewParts(result)}${reviewRest(result, false)}`
 			: result.finished ? reviewFinished
 				: 'Nothing was sent from the review page. Ask the user whether they are still commenting, or call wait_for_review again. Once they want no more changes, they press Finish review on the page.' };
 	});

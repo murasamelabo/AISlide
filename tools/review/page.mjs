@@ -53,6 +53,16 @@ const TEXT = japanese ? {
 	savedTo: path => `コメントの保存先: ${path}`, memoryOnly: 'コメントはサーバーのメモリーにだけあります（--output-dir の指定なし）。サーバーを止めると消えます。',
 	saveError: message => `コメントのファイルを保存できませんでした: ${message}`,
 	elementGone: '（この要素は今はありません）', slideGone: '（このスライドは今はありません）', failed: message => `操作できませんでした: ${message}`,
+	pickParts: '図解を選ぶ', askParts: 'AI に図解の候補を聞く', askPartsText: 'ここに合う図解パーツの候補を 2〜3 個、理由を添えて提案してください。',
+	galleryTitle: '図解パーツを選ぶ', gallerySearch: '図解パーツを検索（例: フロー、比較、pyramid）',
+	galleryNote: '見本は、合成した例を描いた画像です。図解の形を示すもので、事実のデータではありません。',
+	sample: '見本', sampleFailed: '見本を表示できません', picked: (n, max) => `選んだ図解 ${n} / ${max}`, attach: '添える',
+	partsMax: max => `図解は ${max} 個まで添えられます。`, removePart: name => `${name} を外す`,
+	partsNeedText: '図解を添えて返信するときは、どう使ってほしいかを書いてください。',
+	partsUnavailable: 'このサーバーでは図解パーツを選べません。', partsLoadFailed: message => `図解パーツの一覧を読み込めませんでした: ${message}`,
+	families: { Charts: 'グラフ', Diagrams: '図解' }, searchResults: n => `検索結果（${n} 件）`, noParts: '条件に合う図解パーツはありません。',
+	attached: '添えた図解', suggested: 'AI が提案した図解', useSuggested: '選んだ図解で返信する', useSuggestedText: 'この図解でお願いします。',
+	pickSuggestion: name => `${name} を選ぶ`,
 } : {
 	app: 'AISlide review', experimental: 'Experimental', slides: 'Slides', previous: '← Previous', next: 'Next →', commentSlide: 'Comment on the whole slide',
 	commentDeck: 'Comment on the whole deck',
@@ -105,6 +115,26 @@ const TEXT = japanese ? {
 	savedTo: path => `Comments are saved to ${path}`, memoryOnly: 'Comments are kept in the server\'s memory only (no --output-dir) and end with it.',
 	saveError: message => `The comment file could not be saved: ${message}`,
 	elementGone: '(this element is gone)', slideGone: '(this slide is gone)', failed: message => `That did not work: ${message}`,
+	pickParts: 'Choose parts', askParts: 'Ask the AI for parts', askPartsText: 'Suggest 2-3 part presets that would fit here, each with the reason.',
+	galleryTitle: 'Choose part presets', gallerySearch: 'Search part presets (for example: flow, comparison, pyramid)',
+	galleryNote: 'The samples draw synthetic examples. They show the form of each part, not factual data.',
+	sample: 'Sample', sampleFailed: 'The sample could not be shown', picked: (n, max) => `Chosen ${n} / ${max}`, attach: 'Attach',
+	partsMax: max => `You can attach up to ${max} parts.`, removePart: name => `Remove ${name}`,
+	partsNeedText: 'A reply with parts says what to do with them: add a few words.',
+	partsUnavailable: 'This server offers no part presets.', partsLoadFailed: message => `The part presets could not be loaded: ${message}`,
+	families: { Charts: 'Charts', Diagrams: 'Diagrams' }, searchResults: n => `Search results (${n})`, noParts: 'No part presets match.',
+	attached: 'Attached parts', suggested: 'Parts the AI suggests', useSuggested: 'Reply with the chosen parts', useSuggestedText: 'Please use these parts.',
+	pickSuggestion: name => `Choose ${name}`,
+};
+// The categories of part_catalog in Japanese. The names and the sample texts of the presets stay in English; the English page uses the
+// category names of the catalog.
+const CATEGORY_JA = {
+	'pie-chart': '円・ドーナツグラフ', 'vertical-bar-graph': '縦棒グラフ', 'add-vertical-bar-graph': '積み上げ縦棒グラフ', '100-add-vertical-bar-graph': '100% 積み上げ縦棒グラフ',
+	'horizontal-bar-graph': '横棒グラフ', 'area-graph': '面グラフ', 'water-fall': 'ウォーターフォール', 'line-graph': '折れ線グラフ', infographic: 'ピクトグラム', scatter: '散布図',
+	tree: 'ツリー', pyramid: 'ピラミッド', flow: '横のフロー', 'vertical-flow': '縦のフロー', cycle: 'サイクル', 'before-after': 'ビフォー・アフター', map: '地図',
+	puzzle: 'パズル・ハニカム', radiation: '放射', correlation: '関係図', matrix: 'マトリクス', venn: 'ベン図', cross: '式', set: '少数のグループ', 'list-set': '多数のグループ',
+	contrast: '項目の比較', 'scale-contrast': '規模の比較', grow: 'TAM / SAM / SOM', layer: 'レイヤー', triangle: '三角形', step: 'ステップ', 'gantt-chart': 'ガントチャート',
+	list: '縦のリスト', 'list-horizontal': '横のリスト', 'list-enumeration': '列挙', ranking: 'ランキング', interactive: 'インタラクティブ（試作）',
 };
 
 const $ = id => document.getElementById(id);
@@ -165,6 +195,28 @@ const IMAGE_TIMEOUT_MS = 120000;
 const HIT_SLOP = 4;
 const images = new Map();
 const thumbnails = new Map();
+// The part presets that the server offers for requests (GET /parts), read once: null until then, false when the server offers none. A read
+// that fails is tried again after PARTS_RETRY_MS, or when the user opens the gallery.
+let partList = null;
+let partListLoading = null;
+let partsAskedAt = 0;
+const PARTS_RETRY_MS = 30000;
+// The sample pictures of the presets, as object URLs. They are few and small, and never change, so they stay for the life of the page.
+const partSamples = new Map();
+// The gallery while it is open: the presets chosen in it, what Attach does with them and the search. The category shown last stays for the
+// next time it opens.
+let gallery = null;
+let galleryCategory = null;
+// The presets that the user ticked among the suggestions of the AI, by comment: they go with the reply.
+const picks = new Map();
+// The samples of the gallery load once their card comes into view.
+const sampleObserver = new IntersectionObserver(entries => {
+	for (const entry of entries) {
+		if (!entry.isIntersecting) continue;
+		sampleObserver.unobserve(entry.target);
+		showSample(entry.target);
+	}
+}, { rootMargin: '160px' });
 
 function element(tag, options = {}, children = []) {
 	const node = document.createElement(tag);
@@ -195,6 +247,7 @@ function fatal(message) {
 	$('main').hidden = true;
 	$('send').disabled = true;
 	$('finish').disabled = true;
+	if ($('gallery').open) $('gallery').close();
 }
 
 async function call(path, { method = 'GET', body, timeout } = {}) {
@@ -538,6 +591,250 @@ function focusComment(id) {
 	card.classList.add('flash');
 }
 
+// Part presets. A request of the user may carry up to partList.max presets of part_catalog, chosen in the gallery from their sample pictures;
+// its text says what to do with them. Asked for candidates, the AI answers with suggestions, which the user ticks and attaches to a reply.
+function loadParts() {
+	if (partList !== null) return Promise.resolve(partList);
+	partListLoading ??= json('/parts').then(list => {
+		partList = { max: list.max_per_request, presets: new Map(list.presets.map(preset => [preset.id, preset])), order: list.presets };
+		return partList;
+	}, error => {
+		partListLoading = null;
+		if (error.code !== 'parts_unavailable') throw error;
+		partList = false;
+		return partList;
+	});
+	return partListLoading;
+}
+// The list is read once the page has the deck, so that the presets of the requests show their names. Until it is read, they show their IDs.
+function preloadParts() {
+	partsAskedAt = Date.now();
+	loadParts().then(() => {
+		renderComposerParts();
+		if (!typingInForm()) renderComments();
+	}, () => { /* Tried again later. */ });
+}
+const partsMax = () => partList?.max ?? 3;
+const categoryOf = preset => (japanese ? CATEGORY_JA[preset.category] : undefined) ?? preset.category_name ?? preset.category;
+function partLabel(id) {
+	const preset = partList ? partList.presets.get(id) : undefined;
+	return { name: preset?.name ?? id, category: preset ? categoryOf(preset) : '' };
+}
+// The presets of the last request of the user, which an edit of the request starts from, as its text does.
+const lastRequestParts = comment => [...comment.thread].reverse().find(entry => entry.author === 'user')?.parts ?? [];
+
+function sampleOf(id) {
+	let loading = partSamples.get(id);
+	if (!loading) {
+		loading = call(`/parts/${id.split('/').map(encodeURIComponent).join('/')}`, { timeout: IMAGE_TIMEOUT_MS })
+			.then(response => response.blob())
+			.then(blob => URL.createObjectURL(blob));
+		partSamples.set(id, loading);
+		// A sample that did not come is asked for again the next time it is shown.
+		loading.catch(() => { if (partSamples.get(id) === loading) partSamples.delete(id); });
+	}
+	return loading;
+}
+// The sample picture of a preset, labelled as a sample. It loads now, or once it comes into view (lazy).
+function sampleFrame(id, lazy = false) {
+	const frame = element('span', { className: 'sample loading', attributes: { 'data-preset': id } }, [
+		element('img', { attributes: { alt: '', draggable: 'false' } }),
+		element('span', { className: 'sample-tag', text: TEXT.sample }),
+	]);
+	if (lazy) sampleObserver.observe(frame); else showSample(frame);
+	return frame;
+}
+function showSample(frame) {
+	sampleOf(frame.dataset.preset).then(url => {
+		frame.querySelector('img').src = url;
+		frame.classList.remove('loading');
+	}, () => {
+		frame.classList.remove('loading');
+		frame.replaceChildren(element('span', { className: 'sample-failed', text: TEXT.sampleFailed }));
+	});
+}
+function partChip(id, remove) {
+	const { name, category } = partLabel(id);
+	const chip = element('li', { className: 'chip', attributes: { title: id } }, [
+		element('span', { className: 'chip-name', text: name }),
+		category ? element('span', { className: 'chip-category', text: category }) : null,
+	]);
+	if (remove) {
+		const button = actionButton('×', remove, 'chip-remove');
+		button.setAttribute('aria-label', TEXT.removePart(name));
+		chip.append(button);
+	}
+	return chip;
+}
+// A preset in a thread: its sample, names and, for a suggestion, the reason of the AI. The suggestions of the latest answer take a tick.
+function partFigure(id, { reason, pickable = false, picked = false, onPick } = {}) {
+	const { name, category } = partLabel(id);
+	const text = element('span', { className: 'figure-text' }, [
+		element('span', { className: 'figure-name', text: name }),
+		category ? element('span', { className: 'figure-category', text: category }) : null,
+		reason ? element('span', { className: 'figure-reason', text: reason }) : null,
+	]);
+	if (!pickable) return element('li', { className: 'part-figure', attributes: { title: id } }, [sampleFrame(id), text]);
+	const box = element('input', { attributes: { type: 'checkbox', 'aria-label': TEXT.pickSuggestion(name) } });
+	box.checked = picked;
+	box.addEventListener('change', () => onPick(box.checked));
+	return element('li', { className: 'part-figure pickable', attributes: { title: id } }, [element('label', {}, [box, sampleFrame(id), text])]);
+}
+// The suggestions of an answer of the AI. Those of the latest answer to a comment that waits for the user can be ticked and sent with a
+// reply; earlier ones, and those of a comment that is open again, are only shown.
+function suggestionsOf(comment, entry, latest) {
+	const pickable = latest && comment.status !== 'open' && !deleting.has(comment.id) && partList !== false;
+	const offered = entry.suggestions.map(item => item.preset_id);
+	const ticked = () => offered.filter(id => picks.get(comment.id)?.has(id));
+	let reply;
+	const list = element('ul', { className: 'part-figures suggestions', attributes: { 'aria-label': TEXT.suggested } }, entry.suggestions.map(({ preset_id, reason }) => partFigure(preset_id, {
+		reason, pickable, picked: Boolean(picks.get(comment.id)?.has(preset_id)),
+		onPick: on => {
+			const set = picks.get(comment.id) ?? new Set();
+			if (on) set.add(preset_id); else set.delete(preset_id);
+			picks.set(comment.id, set);
+			reply.disabled = ticked().length === 0;
+		},
+	})));
+	if (!pickable) return list;
+	reply = actionButton(TEXT.useSuggested, () => replyWithPicks(comment, ticked()), 'primary');
+	reply.disabled = ticked().length === 0;
+	return element('div', { className: 'suggestion-box' }, [list, element('div', { className: 'actions' }, [reply])]);
+}
+// The ticked suggestions go to the reply: a new one, with a few words that the user may change, or the one being written, up to the limit.
+function replyWithPicks(comment, chosen) {
+	if (!chosen.length) return;
+	if (editing?.id === comment.id) {
+		const merged = [...new Set([...(editing.parts ?? []), ...chosen])];
+		if (merged.length > partsMax()) notice(TEXT.partsMax(partsMax()));
+		editing.parts = merged.slice(0, partsMax());
+		editing.fresh = true;
+		redrawCard(comment.id);
+		return;
+	}
+	startEditing(comment, { parts: chosen, text: TEXT.useSuggestedText });
+}
+// What a form of a request offers for presets: those chosen, which the user can take away, the gallery, and a request for candidates, which
+// the text of the form asks for. owner holds the presets (owner.parts); current() says whether the form is still the one of owner, and
+// redraw() draws its presets again.
+function partTools(owner, area, current, redraw) {
+	const chips = owner.parts.length ? element('ul', { className: 'part-chips', attributes: { 'aria-label': TEXT.attached } }, owner.parts.map(id => partChip(id, () => {
+		owner.parts = owner.parts.filter(item => item !== id);
+		redraw();
+	}))) : null;
+	const pick = actionButton(TEXT.pickParts, () => openGallery(owner.parts, chosen => {
+		if (!current()) return;
+		owner.parts = chosen;
+		redraw();
+	}), 'quiet');
+	const ask = actionButton(TEXT.askParts, () => {
+		if (!area.value.includes(TEXT.askPartsText)) {
+			const typed = area.value.trimEnd();
+			area.value = typed ? `${typed}\n${TEXT.askPartsText}` : TEXT.askPartsText;
+			area.dispatchEvent(new Event('input'));
+		}
+		area.focus();
+		area.setSelectionRange(area.value.length, area.value.length);
+	}, 'quiet');
+	return [chips, element('div', { className: 'actions part-actions' }, [pick, ask])].filter(Boolean);
+}
+function renderComposerParts() {
+	const box = $('composer-parts');
+	box.hidden = !draft || partList === false;
+	if (box.hidden) { box.replaceChildren(); return; }
+	const owner = draft;
+	box.replaceChildren(...partTools(owner, $('composer-text'), () => draft === owner, renderComposerParts));
+}
+
+// The gallery: the categories of the catalog by family, the presets of one category or of a search, with their samples, and the presets
+// chosen so far. Attach hands them to the form that opened it; Cancel and Escape change nothing.
+function openGallery(chosen, attach) {
+	loadParts().then(list => {
+		if (!list) {
+			notice(TEXT.partsUnavailable);
+			renderComposerParts();
+			if (!typingInForm()) renderComments();
+			return;
+		}
+		gallery = { chosen: chosen.filter(id => list.presets.has(id)), attach, query: '' };
+		galleryCategory = list.presets.get(gallery.chosen[0])?.category ?? galleryCategory ?? list.order[0]?.category;
+		$('gallery-search').value = '';
+		$('gallery-message').textContent = '';
+		renderGallery();
+		$('gallery').showModal();
+	}, error => notice(TEXT.partsLoadFailed(error.message)));
+}
+function renderGallery() {
+	const families = new Map();
+	for (const preset of partList.order) {
+		if (!families.has(preset.family)) families.set(preset.family, new Map());
+		const categories = families.get(preset.family);
+		if (!categories.has(preset.category)) categories.set(preset.category, { preset, count: 0 });
+		categories.get(preset.category).count += 1;
+	}
+	const nav = $('gallery-nav');
+	nav.replaceChildren();
+	for (const [family, categories] of families) {
+		nav.append(element('h3', { className: 'gallery-family', text: TEXT.families[family] ?? family }));
+		nav.append(element('ul', {}, [...categories].map(([category, { preset, count }]) => {
+			const button = actionButton(categoryOf(preset), () => {
+				galleryCategory = category;
+				gallery.query = '';
+				$('gallery-search').value = '';
+				renderGalleryMain();
+			}, 'gallery-category');
+			button.dataset.category = category;
+			button.append(element('span', { className: 'gallery-category-count', text: String(count) }));
+			return element('li', {}, [button]);
+		})));
+	}
+	renderGalleryMain();
+	renderGalleryChosen();
+}
+function renderGalleryMain() {
+	sampleObserver.disconnect();
+	const terms = gallery.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	const searching = terms.length > 0;
+	const matches = searching
+		? partList.order.filter(preset => {
+			const words = [preset.id, preset.name, preset.category_name, CATEGORY_JA[preset.category] ?? '', TEXT.families[preset.family] ?? ''].join(' ').toLowerCase();
+			return terms.every(term => words.includes(term));
+		})
+		: partList.order.filter(preset => preset.category === galleryCategory);
+	for (const button of $('gallery-nav').querySelectorAll('.gallery-category')) button.setAttribute('aria-pressed', String(!searching && button.dataset.category === galleryCategory));
+	const first = matches[0];
+	$('gallery-heading').textContent = searching ? TEXT.searchResults(matches.length) : !first ? '' : japanese ? `${categoryOf(first)}（${first.category_name}）` : first.category_name;
+	$('gallery-grid').replaceChildren(...matches.map(preset => {
+		const button = element('button', { className: 'part-card', attributes: { type: 'button', 'data-id': preset.id, ...(preset.use_when ? { title: preset.use_when } : {}) } }, [
+			sampleFrame(preset.id, true),
+			element('span', { className: 'part-card-name', text: preset.name }),
+			element('span', { className: 'part-card-meta', text: searching ? `${categoryOf(preset)} · ${preset.id}` : preset.id }),
+		]);
+		button.addEventListener('click', () => togglePart(preset.id));
+		markCard(button);
+		return element('li', {}, [button]);
+	}));
+	$('gallery-empty').hidden = matches.length > 0;
+	$('gallery-main').scrollTop = 0;
+}
+function markCard(button) {
+	const chosen = gallery.chosen.includes(button.dataset.id);
+	button.setAttribute('aria-pressed', String(chosen));
+	button.classList.toggle('full', !chosen && gallery.chosen.length >= partsMax());
+}
+function togglePart(id) {
+	$('gallery-message').textContent = '';
+	if (gallery.chosen.includes(id)) gallery.chosen = gallery.chosen.filter(item => item !== id);
+	else if (gallery.chosen.length >= partsMax()) { $('gallery-message').textContent = TEXT.partsMax(partsMax()); return; }
+	else gallery.chosen = [...gallery.chosen, id];
+	for (const button of $('gallery-grid').querySelectorAll('.part-card')) markCard(button);
+	renderGalleryChosen();
+}
+function renderGalleryChosen() {
+	$('gallery-count').textContent = TEXT.picked(gallery.chosen.length, partsMax());
+	$('gallery-picked').replaceChildren(...gallery.chosen.map(id => partChip(id, () => togglePart(id))));
+}
+
 function actionButton(label, handler, className = '') {
 	const button = element('button', { className, text: label, attributes: { type: 'button' } });
 	button.addEventListener('click', handler);
@@ -553,6 +850,9 @@ async function act(comment, action, text) {
 	const body = text === undefined ? { action } : { action, text };
 	// An edit or a reply names the version of the comment that it changes; the server refuses it when another save came first.
 	if (action === 'edit' || action === 'reopen') body.version = form?.version ?? comment.version;
+	// An edit names the presets of the request as its form holds them, none taking them away; a reply carries those chosen for it.
+	if (action === 'edit') body.parts = form?.parts ?? lastRequestParts(comment);
+	if (action === 'reopen' && form?.parts?.length) body.parts = form.parts;
 	if (form) showSaving(form, true);
 	if (action === 'delete') {
 		deleting.add(comment.id);
@@ -577,6 +877,8 @@ async function act(comment, action, text) {
 		return;
 	}
 	finally { if (form) showSaving(form, false); }
+	// The suggestions ticked for a reply went with it.
+	if (action === 'reopen') picks.delete(comment.id);
 	// The page holds the change at once, so that a form opened on the comment before the next read starts from this version of it, but only
 	// while it knows of nothing newer. A read of the list that took place after the change, by a poll while the answer was on its way, holds
 	// the change already, and may hold newer ones too, such as an answer of the assistant, that the comment as saved here would undo. Of two
@@ -641,7 +943,7 @@ function keepDraft(form, comment, now) {
 	}
 	if (!now) {
 		editing = null;
-		moveToComposer(comment, typed);
+		moveToComposer(comment, typed, form.parts ?? []);
 		return TEXT.commentGoneMoved;
 	}
 	const mode = formMode(now);
@@ -655,19 +957,24 @@ function keepDraft(form, comment, now) {
 }
 // The text of a form whose comment was deleted becomes a new comment on the same slide: on the same element while the slide still has it,
 // otherwise at the same point, or on the whole slide. The user checks the target and adds it, or cancels. When the slide is gone too, a
-// click on a slide gives it a place. A new comment being written already keeps its own target, and this text follows its text.
-function moveToComposer(comment, text) {
+// click on a slide gives it a place. A new comment being written already keeps its own target, and this text follows its text. The presets
+// of the form go with the text, up to the limit.
+function moveToComposer(comment, text, parts) {
 	if (draft) {
 		const area = $('composer-text');
 		area.value = area.value.trim() ? `${area.value.trimEnd()}\n\n${text}` : text;
+		draft.parts = [...new Set([...draft.parts, ...parts])].slice(0, partsMax());
+		renderComposerParts();
 		return;
 	}
 	if (deckWide(comment)) {
 		openDeckComposer();
 		$('composer-text').value = text;
+		draft.parts = parts.slice(0, partsMax());
+		renderComposerParts();
 		return;
 	}
-	draft = { slideId: comment.slide_id, fingerprint: null, point: comment.point ?? null, hits: [] };
+	draft = { slideId: comment.slide_id, fingerprint: null, point: comment.point ?? null, hits: [], parts: parts.slice(0, partsMax()) };
 	$('target').replaceChildren();
 	$('composer').hidden = false;
 	$('composer-text').value = text;
@@ -684,7 +991,8 @@ function unsentTexts() {
 	if (editing?.text?.trim() && editing.text !== editing.original) texts.push(editing.text.trim());
 	return texts;
 }
-function startEditing(comment) {
+// start, for a reply, gives its presets and first words: those of the suggestions that the user ticked.
+function startEditing(comment, start) {
 	// The form changes the comment as the page last read it, which may be newer than its card while the cards waited for the user in another
 	// form: a save of the form names that version, and the form is the kind that fits its status now. A comment deleted meanwhile has no
 	// form; its card goes, and another form stays as it is.
@@ -698,15 +1006,23 @@ function startEditing(comment) {
 	if (deleting.has(now.id)) return;
 	if (editing && !mayDiscard(editing.text ?? '', editing.original)) return;
 	// The form keeps the comment and the version of the list that holds it: a later read without it means that it was deleted.
-	editing = { id: now.id, mode: formMode(now), fresh: true, version: now.version, comment: now, since: commentsVersion };
+	editing = { id: now.id, mode: formMode(now), fresh: true, version: now.version, comment: now, since: commentsVersion,
+		...(start && formMode(now) === 'reopen' ? { parts: start.parts, text: start.text, original: start.text } : {}) };
 	renderComments();
 }
 function inlineForm(comment, mode) {
 	const area = element('textarea', { attributes: { rows: '3', maxlength: '4000', placeholder: mode === 'edit' ? TEXT.placeholder : TEXT.replyPlaceholder } });
 	if (editing.text === undefined) editing.text = editing.original = mode === 'edit' ? lastRequest(comment) : '';
+	if (editing.parts === undefined) editing.parts = mode === 'edit' ? [...lastRequestParts(comment)] : [];
 	area.value = editing.text;
 	area.addEventListener('input', () => { if (editing) editing.text = area.value; });
-	const form = element('form', { className: 'inline' }, [area, element('div', { className: 'actions' }, [
+	const owner = editing;
+	const tools = partList === false ? null : element('div', { className: 'part-tools' }, partTools(owner, area, () => editing === owner, () => {
+		if (editing !== owner) return;
+		owner.fresh = true;
+		redrawCard(owner.id);
+	}));
+	const form = element('form', { className: 'inline' }, [area, tools, element('div', { className: 'actions' }, [
 		element('button', { className: 'primary', text: mode === 'edit' ? TEXT.save : comment.status === 'needs_user' ? TEXT.reply : comment.status === 'resolved' ? TEXT.reopenResolved : TEXT.reopen, attributes: { type: 'submit', ...(editing.saving ? { disabled: '' } : {}) } }),
 		actionButton(TEXT.cancel, () => {
 			if (!mayDiscard(editing.text, editing.original)) return;
@@ -718,6 +1034,8 @@ function inlineForm(comment, mode) {
 		event.preventDefault();
 		const text = area.value.trim();
 		if (mode === 'edit') { if (text) act(comment, 'edit', text); return; }
+		// The server takes presets with a reply that says what to do with them.
+		if (owner.parts.length && !text) { notice(TEXT.partsNeedText); area.focus(); return; }
 		act(comment, 'reopen', text || undefined);
 	});
 	if (editing.fresh) {
@@ -727,9 +1045,12 @@ function inlineForm(comment, mode) {
 	return form;
 }
 function threadOf(comment) {
-	return element('ol', { className: 'thread' }, comment.thread.map(entry => element('li', { className: `entry ${entry.author}` }, [
+	const last = comment.thread.length - 1;
+	return element('ol', { className: 'thread' }, comment.thread.map((entry, index) => element('li', { className: `entry ${entry.author}` }, [
 		element('span', { className: 'who', text: entry.author === 'user' ? TEXT.you : TEXT.assistant }),
 		element('p', { text: entry.text }),
+		entry.parts?.length ? element('ul', { className: 'part-figures', attributes: { 'aria-label': TEXT.attached } }, entry.parts.map(id => partFigure(id))) : null,
+		entry.suggestions?.length ? suggestionsOf(comment, entry, index === last) : null,
 	])));
 }
 function card(comment) {
@@ -820,7 +1141,7 @@ function deckHeading() {
 // A click on a slide while a comment is being written gives that comment a new place; its text stays. The comment takes the fingerprint
 // of the slide as the page shows it now: the server adds it only while the slide is still like that.
 function openComposer(slide, point, hits) {
-	draft = { slideId: slide.id, fingerprint: slide.fingerprint, point, hits };
+	draft = { slideId: slide.id, fingerprint: slide.fingerprint, point, hits, parts: draft?.parts ?? [] };
 	const select = $('target');
 	select.replaceChildren();
 	hits.forEach((item, index) => select.append(element('option', { text: describeElement(item), attributes: { value: `element:${index}` } })));
@@ -829,16 +1150,18 @@ function openComposer(slide, point, hits) {
 	$('composer').hidden = false;
 	showDraftTarget();
 	renderPins();
+	renderComposerParts();
 	$('composer-text').focus();
 }
 // A comment on the whole deck asks for a change of the deck as a whole, such as a slide to add at the end. It has no slide, so it is added
 // whatever the slides show by then. A click on a slide while it is being written gives it that place instead, as for any new comment.
 function openDeckComposer() {
-	draft = { slideId: null, deck: true, fingerprint: null, point: null, hits: [] };
+	draft = { slideId: null, deck: true, fingerprint: null, point: null, hits: [], parts: draft?.parts ?? [] };
 	$('target').replaceChildren(element('option', { text: TEXT.targetDeck, attributes: { value: 'deck' } }));
 	$('composer').hidden = false;
 	showDraftTarget();
 	renderPins();
+	renderComposerParts();
 	$('composer-text').focus();
 }
 // The element that the composer targets, as one of the elements under the click.
@@ -883,6 +1206,7 @@ function closeComposer() {
 	$('composer').hidden = true;
 	$('composer-text').value = '';
 	$('focus-box').hidden = true;
+	renderComposerParts();
 	if (layout) renderPins();
 }
 function cancelComposer() {
@@ -940,8 +1264,10 @@ async function refresh() {
 	if (thumbnailsMissed && !thumbnailsLoading) loadThumbnails();
 }
 async function poll() {
-	try { await refresh(); }
-	catch (error) {
+	try {
+		await refresh();
+		if (partList === null && !partListLoading && Date.now() - partsAskedAt >= PARTS_RETRY_MS) preloadParts();
+	} catch (error) {
 		if (error.status === 404) { fatal(TEXT.closed); return; }
 		if (error.status === 401) { fatal(TEXT.badToken); return; }
 		failures += 1;
@@ -996,6 +1322,23 @@ function wire() {
 	});
 	$('target').addEventListener('change', showDraftTarget);
 	$('composer-cancel').addEventListener('click', cancelComposer);
+	$('gallery-search').placeholder = TEXT.gallerySearch;
+	$('gallery-search').setAttribute('aria-label', TEXT.gallerySearch);
+	$('gallery-search').addEventListener('input', () => {
+		if (!gallery) return;
+		gallery.query = $('gallery-search').value;
+		renderGalleryMain();
+	});
+	$('gallery-apply').addEventListener('click', () => {
+		const shown = gallery;
+		$('gallery').close();
+		shown?.attach(shown.chosen);
+	});
+	$('gallery-cancel').addEventListener('click', () => $('gallery').close());
+	$('gallery').addEventListener('close', () => {
+		gallery = null;
+		sampleObserver.disconnect();
+	});
 	$('composer').addEventListener('submit', async event => {
 		event.preventDefault();
 		if (!draft || (!draft.deck && !slideOf(draft.slideId)) || draft.sending) return;
@@ -1006,6 +1349,7 @@ function wire() {
 		const hit = draftHit();
 		if (hit) Object.assign(body, { element_id: hit.id, element_layer: hit.layer });
 		if (!draft.deck && value !== 'slide' && draft.point) body.point = draft.point;
+		if (draft.parts.length) body.parts = draft.parts;
 		sent.sending = true;
 		let added, listVersion;
 		try { ({ comment: added, version: listVersion } = await json('/comments', { method: 'POST', body })); }
@@ -1026,7 +1370,7 @@ function wire() {
 			notice(TEXT.added);
 		} else if (typed !== undefined && !editing) {
 			// Text typed on while the comment was added stays, as a change to it, as it does when a reply is saved.
-			editing = { id: added.id, mode: 'edit', fresh: true, text: typed, original: added.thread.at(-1).text, version: added.version, comment: added, since: listVersion };
+			editing = { id: added.id, mode: 'edit', fresh: true, text: typed, original: added.thread.at(-1).text, parts: [...(added.thread.at(-1).parts ?? [])], version: added.version, comment: added, since: listVersion };
 			closeComposer();
 			notice(TEXT.keptTyping);
 		} else {
@@ -1073,6 +1417,8 @@ function wire() {
 	document.addEventListener('keydown', event => {
 		// A key that an input method takes, such as Escape that cancels a conversion, is not for the page.
 		if (event.isComposing || event.keyCode === 229) return;
+		// The gallery takes its own keys: Escape closes it and nothing else.
+		if ($('gallery').open) return;
 		if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select')) {
 			if (event.key === 'Escape' && event.target.id === 'composer-text') cancelComposer();
 			return;
