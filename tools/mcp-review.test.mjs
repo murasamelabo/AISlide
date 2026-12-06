@@ -415,13 +415,15 @@ test('comments go from the page to the assistant and back, and are saved apart f
     assert.deepEqual(JSON.parse(reopened.body).comment.thread.map(entry => entry.author), ['user', 'assistant', 'user']);
     assert.equal((await deck.post('/comments/c1', { action: 'resolve' })).status, 200);
     assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'addressed', note: 'x' }] }), /resolved/);
-    assert.equal((await deck.post('/comments/c1', { action: 'edit', text: 'x', version: 1 })).status, 409, 'only an open comment can be edited');
+    const notOpen = await deck.post('/comments/c1', { action: 'edit', text: 'x', version: 1 });
+    assert.deepEqual([notOpen.status, JSON.parse(notOpen.body).code], [409, 'comment_changed'], 'only an open comment can be edited');
     assert.equal((await deck.post('/comments/c2', { action: 'edit', text: 'About twice', version: 2 })).status, 200);
     // The reply made version 2 and the edit version 3: an answer to version 2 would close the new request, so it is refused and nothing
     // is recorded.
     assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c2', version: 2, status: 'addressed', note: 'Added half again' }] }), /c2 has changed since you read it \(version 2, now 3\)/);
     assert.equal((await deck.post('/comments/c2', { action: 'shout' })).status, 400);
-    assert.equal((await deck.post('/comments/c7', { action: 'resolve' })).status, 404);
+    const unknown = await deck.post('/comments/c7', { action: 'resolve' });
+    assert.deepEqual([unknown.status, JSON.parse(unknown.body).code], [404, 'comment_gone']);
     const after = await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'all' });
     assert.deepEqual(after.comments.map(comment => [comment.id, comment.status, comment.version, comment.thread.at(-1).text]), [['c1', 'resolved', 1, '見出しを 18 字に縮めました'], ['c2', 'open', 3, 'About twice']]);
 
@@ -632,6 +634,44 @@ test('a save of a comment that reaches the server after a newer save of it is re
     assert.deepEqual([kept.status, kept.version, kept.thread.map(entry => entry.text)], ['open', 3, ['Edited twice, the newest text', 'Which part?', 'The title']]);
     assert.equal((await deck.post(`/comments/${comment.id}`, { action: 'resolve', version: 3 })).status, 400);
     assert.equal((await deck.post(`/comments/${comment.id}`, { action: 'resolve' })).status, 200);
+  } finally { await deck.close(); }
+});
+
+test('a save that no longer fits what the comment has become is refused with a code that the page acts on, and fits once it is read again', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  const outcome = reply => [reply.status, JSON.parse(reply.body).code];
+  try {
+    const [slide] = (await deck.read('/layout')).slides;
+    // The assistant answers a comment while its edit form is open. The answer makes no new version, and an edit would rewrite a request
+    // that was answered: the save is refused, and the same text goes as a reply.
+    const answered = await deck.comment({ slide_id: slide.id, text: 'Synthetic request A' });
+    await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: answered.id, version: answered.version, status: 'addressed', note: 'Synthetic answer' }] });
+    assert.deepEqual(outcome(await deck.post(`/comments/${answered.id}`, { action: 'edit', text: 'Edited while answered', version: answered.version })), [409, 'comment_changed']);
+    const replied = JSON.parse((await deck.post(`/comments/${answered.id}`, { action: 'reopen', text: 'Edited while answered', version: answered.version })).body).comment;
+    assert.deepEqual([replied.status, replied.version, replied.thread.map(entry => entry.text)], ['open', 2, ['Synthetic request A', 'Synthetic answer', 'Edited while answered']]);
+    // Another tab resolves a comment while its edit form is open; resolving it again is refused the same way.
+    const resolved = await deck.comment({ slide_id: slide.id, text: 'Synthetic request B' });
+    assert.equal((await deck.post(`/comments/${resolved.id}`, { action: 'resolve' })).status, 200);
+    assert.deepEqual(outcome(await deck.post(`/comments/${resolved.id}`, { action: 'edit', text: 'Edited while resolved', version: resolved.version })), [409, 'comment_changed']);
+    assert.deepEqual(outcome(await deck.post(`/comments/${resolved.id}`, { action: 'resolve' })), [409, 'comment_changed']);
+    assert.equal((await deck.post(`/comments/${resolved.id}`, { action: 'reopen', text: 'Edited while resolved', version: resolved.version })).status, 200);
+    // Another tab answers a question first. The reply of this tab names an old version; read again, the comment is open, so a reply does
+    // not fit either, and the text goes as an edit of the request, which replaces the reply of the other tab.
+    const asked = await deck.comment({ slide_id: slide.id, text: 'Synthetic request C' });
+    await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: asked.id, version: asked.version, status: 'needs_user', note: 'Which part?' }] });
+    assert.equal((await deck.post(`/comments/${asked.id}`, { action: 'reopen', text: 'Reply from the other tab', version: asked.version })).status, 200);
+    assert.deepEqual(outcome(await deck.post(`/comments/${asked.id}`, { action: 'reopen', text: 'Reply from this tab', version: asked.version })), [409, 'comment_changed']);
+    const reread = (await deck.read('/comments')).comments.find(comment => comment.id === asked.id);
+    assert.deepEqual([reread.status, reread.version], ['open', 2]);
+    assert.deepEqual(outcome(await deck.post(`/comments/${asked.id}`, { action: 'reopen', text: 'Reply from this tab', version: reread.version })), [409, 'comment_changed']);
+    const edited = JSON.parse((await deck.post(`/comments/${asked.id}`, { action: 'edit', text: 'Reply from this tab', version: reread.version })).body).comment;
+    assert.deepEqual([edited.status, edited.version, edited.thread.map(entry => entry.text)], ['open', 3, ['Synthetic request C', 'Which part?', 'Reply from this tab']]);
+    // Another tab deletes a comment: every action on it is refused with the code comment_gone.
+    const deleted = await deck.comment({ slide_id: slide.id, text: 'Synthetic request D' });
+    assert.equal((await deck.post(`/comments/${deleted.id}`, { action: 'delete' })).status, 200);
+    for (const body of [{ action: 'edit', text: 'Edited while deleted', version: 1 }, { action: 'reopen', version: 1 }, { action: 'resolve' }, { action: 'delete' }]) {
+      assert.deepEqual(outcome(await deck.post(`/comments/${deleted.id}`, body)), [404, 'comment_gone'], body.action);
+    }
   } finally { await deck.close(); }
 });
 

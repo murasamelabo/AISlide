@@ -509,12 +509,16 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	// A save of the user, an edit or a reply, names the version of the comment that it changes: the one that the page showed when the form
 	// was opened, or that the last save of that form made. When the comment has another version now, another save came first, from another
 	// tab or ahead of a save that was sent before it, and the save is refused with 409 and the code comment_changed: an older text that
-	// comes late does not replace a newer one, and the page keeps the text of the refused save.
+	// comes late does not replace a newer one, and the page keeps the text of the refused save. A save that no longer fits the status of the
+	// comment, which the assistant's answer and resolving change without a new version, is refused the same way: the edit of a request that
+	// the assistant answered or that was resolved meanwhile, and the reply to a comment that is open again. The page then keeps the text in
+	// the form that fits the comment now. A comment that is not there was deleted, from another tab for example: 404 with the code
+	// comment_gone, and the page moves the text to a new comment.
 	function userAction(review, open, id, body) {
 		const saves = body?.action === 'edit' || body?.action === 'reopen';
 		only(body, saves ? ['action', 'text', 'version'] : ['action', 'text']);
 		const index = review.comments.findIndex(comment => comment.id === id);
-		if (index < 0) throw new ReviewError(404, 'Unknown comment');
+		if (index < 0) throw new ReviewError(404, 'Unknown comment: it does not exist or was deleted', 'comment_gone');
 		const comment = review.comments[index];
 		if (saves) {
 			if (!Number.isSafeInteger(body.version)) throw new ReviewError(400, 'version is required: the version of the comment that the form was opened on');
@@ -526,7 +530,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		const reset = () => { comment.status = 'open'; comment.sent_at = null; comment.seen_at = null; comment.version += 1; };
 		switch (body.action) {
 			case 'edit': {
-				if (comment.status !== 'open') throw new ReviewError(409, 'Only an open comment can be edited; reopen it with a reply instead');
+				if (comment.status !== 'open') throw new ReviewError(409, `The comment is ${comment.status} now: the assistant answered it, or it was resolved, after its form was opened; send the text as a reply, which opens it again`, 'comment_changed');
 				const entry = { text: reviewText(body.text), at: now, revision: open.summary().revision };
 				const last = comment.thread.at(-1);
 				// The edited request is of this moment, deck revision included; created_revision keeps the revision of the first one.
@@ -536,13 +540,13 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 				break;
 			}
 			case 'reopen': {
-				if (comment.status === 'open') throw new ReviewError(409, 'The comment is already open');
+				if (comment.status === 'open') throw new ReviewError(409, 'The comment is open again: it was reopened after its form was opened, from another tab for example; save the text as a change of the request instead', 'comment_changed');
 				if (body.text !== undefined && body.text !== null && body.text !== '') appendEntry(comment, { author: 'user', text: reviewText(body.text, 'Reply'), at: now, revision: open.summary().revision });
 				reset();
 				break;
 			}
 			case 'resolve':
-				if (comment.status === 'resolved') throw new ReviewError(409, 'The comment is already resolved');
+				if (comment.status === 'resolved') throw new ReviewError(409, 'The comment is already resolved', 'comment_changed');
 				comment.status = 'resolved';
 				break;
 			case 'delete':
