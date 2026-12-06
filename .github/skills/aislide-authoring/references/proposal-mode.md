@@ -116,11 +116,14 @@ five.
 - Show the built deck to the user and settle what to change. With review mode
   on (`--review-mode on` at startup; the server instructions say so), call
   `open_review` and give the user the whole URL. The user comments there on
-  elements, points or whole slides of the rendered deck.
+  elements, points or whole slides of the rendered deck, or on the whole deck,
+  such as a request for a slide to add at the end.
 - When the user asks in the conversation to apply the comments, call
   `list_review_comments`. When they will press Send to AI on the page, call
   `wait_for_review`; `submitted:false` after its timeout is not an error: ask
-  the user, or wait again.
+  the user, or wait again. `finished` means that the user pressed Finish
+  review: they want no more changes, so stop waiting, say what the review
+  changed and ask whether they want the file.
 - Apply each comment with the usual editing tools, look at the changed slides
   with `preview_presentation`, then call `update_review_comments` with the
   `version` of each comment as you read it: `addressed` with what changed, or

@@ -847,7 +847,7 @@ test('wait_for_review returns on Send to AI, at once for a sending nobody waited
     const one = await deck.call('list_review_comments', { deck_id: deck.deck_id, slide_id: slides[3].id });
     assert.equal(one.comments.length, 1);
     assert.deepEqual([one.submission.comment_count, one.submission.remaining], [2, 1]);
-    assert.match(one.next_action, /also holds 1 open comment\(s\) on other slides/);
+    assert.match(one.next_action, /also holds 1 open comment\(s\) elsewhere, on other slides or the whole deck/);
     assert.equal((await deck.read('')).pending, true, 'the comment of the other slide is still to be handed over');
     const rest = await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 60 });
     assert.deepEqual([rest.submitted, rest.submission.remaining, rest.comments.length], [true, 0, 2]);
@@ -865,6 +865,112 @@ test('wait_for_review returns on Send to AI, at once for a sending nobody waited
     controller.abort();
     await assert.rejects(cancelled);
     await until(async () => !(await deck.read('')).ai_waiting, 'the cancelled wait to end');
+  } finally { await deck.close(); }
+});
+
+test('Finish review tells the assistant that the user wants no more changes, until a new request or a change of the deck', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck();
+  try {
+    assert.equal(deck.opened.finished, null);
+    const { slides } = await deck.read('/layout');
+    const first = await deck.comment({ slide_id: slides[1].id, text: 'Synthetic request' });
+    // Open comments go to the AI, or are resolved or deleted, before the review is finished.
+    const early = await deck.post('/finish', {});
+    assert.deepEqual([early.status, JSON.parse(early.body).code], [409, 'open_comments']);
+    assert.equal((await deck.post('/finish', { now: true })).status, 400);
+    assert.equal((await deck.read('')).finished, null);
+
+    // A sending whose comments the user resolves before the assistant reads it leaves nothing to hand over once the review is finished.
+    assert.equal(JSON.parse((await deck.post('/submit', {})).body).delivered, false);
+    assert.equal((await deck.post(`/comments/${first.id}`, { action: 'resolve' })).status, 200);
+    const state = await deck.read('');
+    const finished = JSON.parse((await deck.post('/finish', {})).body);
+    assert.equal(finished.delivered, false);
+    assert.deepEqual(Object.keys(finished.finished).sort(), ['at', 'revision']);
+    assert.equal(finished.finished.revision, state.revision);
+    const page = await deck.read('');
+    assert.deepEqual([page.finished, page.pending], [finished.finished, false]);
+    const started = performance.now();
+    const atOnce = await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 60 });
+    assert.ok(performance.now() - started < 5000, 'a finished review is returned at once');
+    assert.deepEqual([atOnce.submitted, atOnce.finished, atOnce.comments], [false, finished.finished, undefined]);
+    assert.match(atOnce.next_action, /Finish review.*no more changes.*Do not wait/s);
+    const listed = await deck.call('list_review_comments', { deck_id: deck.deck_id });
+    assert.deepEqual([listed.comments.length, listed.finished], [0, finished.finished]);
+    assert.match(listed.next_action, /Finish review/);
+    // Finishing again changes nothing.
+    assert.deepEqual(JSON.parse((await deck.post('/finish', {})).body).finished, finished.finished);
+    await until(async () => {
+      try { return JSON.parse(await readFile(join(deck.directory, 'aislide-review', `${deck.deck_id}.json`), 'utf8')).finished?.at === finished.finished.at; }
+      catch { return false; }
+    }, 'the finish in the comment file');
+
+    // A new request takes the finish back: the assistant waits for the page again.
+    const second = await deck.comment({ slide_id: slides[2].id, text: 'One more synthetic request' });
+    assert.equal((await deck.read('')).finished, null);
+    assert.equal((await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 1 })).timed_out, true);
+    assert.equal((await deck.post(`/comments/${second.id}`, { action: 'delete' })).status, 200);
+
+    // Pressed while the assistant waits, it ends the wait.
+    const waiting = deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 60 });
+    await until(async () => (await deck.read('')).ai_waiting, 'the page to see the waiting assistant');
+    const pressed = JSON.parse((await deck.post('/finish', {})).body);
+    assert.equal(pressed.delivered, true);
+    const ended = await waiting;
+    assert.deepEqual([ended.submitted, ended.finished], [false, pressed.finished]);
+    assert.equal((await deck.read('')).ai_waiting, false);
+
+    // A change of the deck makes the finish lapse: the user looks at the new revision first.
+    const summary = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
+    await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: summary.revision, expected_hash: summary.hash, operations: [{ op: 'set_rich_text', slide_id: slides[2].id, id: 'headline', paragraphs: [{ runs: [{ text: 'Edited after the finish' }] }] }] });
+    assert.equal((await deck.read('')).finished, null);
+    assert.equal((await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 1 })).timed_out, true);
+    // A reply that opens a resolved comment again takes back a finish too.
+    assert.equal(JSON.parse((await deck.post('/finish', {})).body).finished.revision, summary.revision + 1);
+    assert.equal((await deck.post(`/comments/${first.id}`, { action: 'reopen', text: 'Once more', version: first.version })).status, 200);
+    assert.equal((await deck.read('')).finished, null);
+  } finally { await deck.close(); }
+});
+
+test('a comment on the whole deck names no slide, needs no fingerprint and is read with the comments of every slide', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const { slides } = await deck.read('/layout');
+    const added = await deck.post('/comments', { target: 'deck', text: '最後に参考資料のスライドを追加してください' });
+    assert.equal(added.status, 201, added.body.toString());
+    const stored = JSON.parse(added.body).comment;
+    assert.deepEqual([stored.id, stored.slide_id, stored.slide_title, stored.element_id, stored.point], ['c1', null, null, null, null]);
+    for (const [value, pattern] of [
+      [{ target: 'deck', slide_id: slides[0].id, text: 'x' }, /takes no slide_id/],
+      [{ target: 'deck', slide_fingerprint: slides[0].fingerprint, point: { x: 1, y: 1 }, text: 'x' }, /takes no slide_fingerprint, point/],
+      [{ target: 'slide', slide_id: slides[0].id, slide_fingerprint: slides[0].fingerprint, text: 'x' }, /target/],
+      [{ target: 'deck', text: '  ' }, /empty/],
+    ]) {
+      const refused = await deck.post('/comments', value);
+      assert.equal(refused.status, 400, JSON.stringify(value));
+      assert.match(JSON.parse(refused.body).error, pattern);
+    }
+    await deck.comment({ slide_id: slides[2].id, text: 'Synthetic request' });
+    // An edit of the deck refuses no comment on the whole deck: there is no slide that had to stay as the page showed it.
+    const summary = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
+    await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: summary.revision, expected_hash: summary.hash, operations: [{ op: 'set_rich_text', slide_id: slides[0].id, id: 'headline', paragraphs: [{ runs: [{ text: 'A synthetic headline' }] }] }] });
+    assert.equal((await deck.post('/comments', { target: 'deck', text: 'Use one accent color throughout' })).status, 201);
+
+    // A read of one slide leaves the comments on the whole deck in a sending for the next read.
+    await deck.post('/submit', {});
+    const one = await deck.call('list_review_comments', { deck_id: deck.deck_id, slide_id: slides[2].id });
+    assert.deepEqual([one.comments.map(comment => comment.id), one.submission.remaining], [['c2'], 2]);
+    assert.match(one.next_action, /also holds 2 open comment\(s\) elsewhere, on other slides or the whole deck/);
+    const all = await deck.call('list_review_comments', { deck_id: deck.deck_id });
+    assert.deepEqual(all.comments.map(comment => [comment.id, comment.target]), [['c1', 'deck'], ['c2', 'slide'], ['c3', 'deck']]);
+    const [deckWide] = all.comments;
+    assert.deepEqual([deckWide.slide_id, deckWide.slide_index, deckWide.slide_title, deckWide.slide_exists], [null, null, null, null]);
+    assert.ok(!('element' in deckWide) && !('point' in deckWide));
+    assert.equal(deckWide.thread[0].text, '最後に参考資料のスライドを追加してください');
+    assert.equal(all.submission.remaining, 0);
+    const updated = await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'addressed', note: 'Added a references slide at the end' }] });
+    assert.deepEqual(updated.comments.map(comment => [comment.id, comment.status]), [['c1', 'addressed']]);
+    assert.deepEqual((await deck.read('/comments')).comments.map(comment => comment.slide_id), [null, slides[2].id, null]);
   } finally { await deck.close(); }
 });
 
