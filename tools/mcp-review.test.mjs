@@ -870,21 +870,36 @@ test('wait_for_review returns on Send to AI, at once for a sending nobody waited
 
 test('Finish review tells the assistant that the user wants no more changes, until a new request or a change of the deck', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck();
+  // Finish review as the page sends it: with the revision and the hash of the deck whose slides it shows, by default those of now.
+  const finish = async shown => {
+    const { revision, hash } = shown ?? await deck.read('/layout');
+    return deck.post('/finish', { revision, hash });
+  };
+  const outcome = reply => [reply.status, JSON.parse(reply.body).code];
   try {
     assert.equal(deck.opened.finished, null);
     const { slides } = await deck.read('/layout');
+    // An edit of the assistant; returns the summary of the deck before it.
+    const edit = async text => {
+      const summary = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
+      await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: summary.revision, expected_hash: summary.hash, operations: [{ op: 'set_rich_text', slide_id: slides[2].id, id: 'headline', paragraphs: [{ runs: [{ text }] }] }] });
+      return summary;
+    };
     const first = await deck.comment({ slide_id: slides[1].id, text: 'Synthetic request' });
     // Open comments go to the AI, or are resolved or deleted, before the review is finished.
-    const early = await deck.post('/finish', {});
-    assert.deepEqual([early.status, JSON.parse(early.body).code], [409, 'open_comments']);
-    assert.equal((await deck.post('/finish', { now: true })).status, 400);
+    assert.deepEqual(outcome(await finish()), [409, 'open_comments']);
+    // The page names the revision that the user finishes.
+    const { revision, hash } = await deck.read('/layout');
+    for (const value of [{}, { revision }, { hash }, { revision: String(revision), hash }, { revision, hash, now: true }]) {
+      assert.equal((await deck.post('/finish', value)).status, 400, JSON.stringify(value));
+    }
     assert.equal((await deck.read('')).finished, null);
 
     // A sending whose comments the user resolves before the assistant reads it leaves nothing to hand over once the review is finished.
     assert.equal(JSON.parse((await deck.post('/submit', {})).body).delivered, false);
     assert.equal((await deck.post(`/comments/${first.id}`, { action: 'resolve' })).status, 200);
     const state = await deck.read('');
-    const finished = JSON.parse((await deck.post('/finish', {})).body);
+    const finished = JSON.parse((await finish()).body);
     assert.equal(finished.delivered, false);
     assert.deepEqual(Object.keys(finished.finished).sort(), ['at', 'revision']);
     assert.equal(finished.finished.revision, state.revision);
@@ -899,7 +914,7 @@ test('Finish review tells the assistant that the user wants no more changes, unt
     assert.deepEqual([listed.comments.length, listed.finished], [0, finished.finished]);
     assert.match(listed.next_action, /Finish review/);
     // Finishing again changes nothing.
-    assert.deepEqual(JSON.parse((await deck.post('/finish', {})).body).finished, finished.finished);
+    assert.deepEqual(JSON.parse((await finish()).body).finished, finished.finished);
     await until(async () => {
       try { return JSON.parse(await readFile(join(deck.directory, 'aislide-review', `${deck.deck_id}.json`), 'utf8')).finished?.at === finished.finished.at; }
       catch { return false; }
@@ -911,22 +926,30 @@ test('Finish review tells the assistant that the user wants no more changes, unt
     assert.equal((await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 1 })).timed_out, true);
     assert.equal((await deck.post(`/comments/${second.id}`, { action: 'delete' })).status, 200);
 
-    // Pressed while the assistant waits, it ends the wait.
+    // Pressed while the assistant waits, it ends the wait. A page that has not loaded an edit of the assistant yet shows a revision before
+    // the one that the deck shows now, which the user has not seen: that finish is refused and records nothing, and the assistant waits on.
     const waiting = deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 60 });
     await until(async () => (await deck.read('')).ai_waiting, 'the page to see the waiting assistant');
-    const pressed = JSON.parse((await deck.post('/finish', {})).body);
-    assert.equal(pressed.delivered, true);
+    const shown = await deck.read('/layout');
+    await edit('Edited while the assistant waits');
+    assert.deepEqual(outcome(await finish(shown)), [409, 'deck_changed']);
+    const unseen = await deck.read('');
+    assert.deepEqual([unseen.finished, unseen.ai_waiting, unseen.revision], [null, true, shown.revision + 1]);
+    const pressed = JSON.parse((await finish()).body);
+    assert.deepEqual([pressed.delivered, pressed.finished.revision], [true, shown.revision + 1]);
     const ended = await waiting;
     assert.deepEqual([ended.submitted, ended.finished], [false, pressed.finished]);
     assert.equal((await deck.read('')).ai_waiting, false);
 
-    // A change of the deck makes the finish lapse: the user looks at the new revision first.
-    const summary = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
-    await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: summary.revision, expected_hash: summary.hash, operations: [{ op: 'set_rich_text', slide_id: slides[2].id, id: 'headline', paragraphs: [{ runs: [{ text: 'Edited after the finish' }] }] }] });
+    // A change of the deck makes the finish lapse: the user looks at the new revision first, and a page that still shows the revision
+    // before is refused.
+    const summary = await edit('Edited after the finish');
     assert.equal((await deck.read('')).finished, null);
     assert.equal((await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 1 })).timed_out, true);
+    assert.deepEqual(outcome(await finish(summary)), [409, 'deck_changed']);
+    assert.equal((await deck.read('')).finished, null);
     // A reply that opens a resolved comment again takes back a finish too.
-    assert.equal(JSON.parse((await deck.post('/finish', {})).body).finished.revision, summary.revision + 1);
+    assert.equal(JSON.parse((await finish()).body).finished.revision, summary.revision + 1);
     assert.equal((await deck.post(`/comments/${first.id}`, { action: 'reopen', text: 'Once more', version: first.version })).status, 200);
     assert.equal((await deck.read('')).finished, null);
   } finally { await deck.close(); }

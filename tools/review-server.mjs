@@ -642,13 +642,20 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	function finishedResult(review, summary) {
 		return { submitted: false, finished: finishedNow(review, summary), deck_id: review.deck_id, revision: summary.revision, hash: summary.hash, counts: counts(review.comments) };
 	}
-	// Finish review: the user wants no more changes. Open comments are sent, resolved or deleted first, so a sending that still waits holds
-	// nothing left to do, and it is dropped. A waiting wait_for_review returns the finish at once, and so does any later one while the finish
-	// holds (finishedNow). Finishing again changes nothing.
-	function finish(review, open) {
+	// Finish review: the user wants no more changes to the revision that the page shows, and the page names it. A deck that has changed since,
+	// by an edit of the assistant that the page has not loaded yet, shows a revision that the user has not seen: the finish is refused, and the
+	// page loads the new revision before the user finishes again. Open comments are sent, resolved or deleted first, so a sending that still
+	// waits holds nothing left to do, and it is dropped. A waiting wait_for_review returns the finish at once, and so does any later one while
+	// the finish holds (finishedNow). Finishing again changes nothing.
+	function finish(review, open, body) {
+		const { revision, hash } = only(body, ['revision', 'hash']);
+		if (!Number.isSafeInteger(revision) || typeof hash !== 'string') throw new ReviewError(400, 'revision and hash are required: those of the deck that the page shows');
 		const opened = review.comments.filter(comment => comment.status === 'open').length;
 		if (opened) throw new ReviewError(409, `${opened} comment(s) are open: send them to the AI, or resolve or delete them, before you finish the review`, 'open_comments');
 		const summary = open.summary();
+		if (revision !== summary.revision || hash !== summary.hash) {
+			throw new ReviewError(409, 'The deck changed after the page showed it; look at the slides as they are now and finish the review again', 'deck_changed');
+		}
 		const already = finishedNow(review, summary);
 		if (already) return { finished: already, delivered: false };
 		review.finished = { at: new Date().toISOString(), revision: summary.revision, hash: summary.hash };
@@ -727,7 +734,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			const comment = /^\/comments\/([^/]+)$/.exec(route);
 			if (comment && COMMENT_ID.test(comment[1])) { const saved = userAction(review, open, comment[1], body); return sendJson(response, 200, { version: review.version, comment: saved }); }
 			if (route === '/submit') { only(body, []); const sent = submit(review, open); return sendJson(response, 200, { version: review.version, ...sent }); }
-			if (route === '/finish') { only(body, []); const done = finish(review, open); return sendJson(response, 200, { version: review.version, ...done }); }
+			if (route === '/finish') { const done = finish(review, open, body); return sendJson(response, 200, { version: review.version, ...done }); }
 		}
 		throw new ReviewError(request.method === 'GET' || request.method === 'POST' ? 404 : 405, 'Not found');
 	}

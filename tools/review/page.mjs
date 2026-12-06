@@ -31,6 +31,7 @@ const TEXT = japanese ? {
 	finishedWaiting: 'レビューの完了を AI に伝えました。',
 	finishedIdle: 'レビューを完了にしました。AI は今は待機していないので、チャットで「レビューは完了」と伝えてください。',
 	finishOpen: '未対応のコメントがあるため、完了にできませんでした。AI に送るか、完了にするか、削除してから、もう一度押してください。',
+	finishChanged: 'デッキが更新されていたため、完了にできませんでした。新しいリビジョンのスライドを確かめてから、もう一度押してください。',
 	confirmFinishQuestions: n => `AI からの確認が ${n} 件残っています。このままレビューを完了しますか？`,
 	confirmFinishTyping: '入力した文はまだ保存されていません。このままレビューを完了しますか？',
 	keptTyping: '保存しました。そのあとに入力した文は、コメントの編集欄に残っています。もう一度保存すると反映されます。',
@@ -81,6 +82,7 @@ const TEXT = japanese ? {
 	finishedWaiting: 'The assistant knows that the review is finished.',
 	finishedIdle: 'Review finished. The assistant is not waiting now: tell it in the chat that the review is finished.',
 	finishOpen: 'Not finished: some comments are open. Send them to the AI, resolve or delete them, then press it again.',
+	finishChanged: 'Not finished: the deck has been updated. Look at the slides of the new revision, then press it again.',
 	confirmFinishQuestions: n => `${n} question(s) from the AI have no answer. Finish the review anyway?`,
 	confirmFinishTyping: 'The text you typed is not saved. Finish the review anyway?',
 	keptTyping: 'Saved. The text you typed since is in the edit box of the comment; save again to apply it.',
@@ -1034,19 +1036,25 @@ function wire() {
 	$('finish').textContent = TEXT.finish;
 	$('finish').title = TEXT.finishHelp;
 	$('finish').addEventListener('click', async () => {
-		if (finishing) return;
+		if (finishing || !layout) return;
 		if (unsentTexts().length && !confirm(TEXT.confirmFinishTyping)) return;
 		const questions = comments.filter(comment => comment.status === 'needs_user').length;
 		if (questions && !confirm(TEXT.confirmFinishQuestions(questions))) return;
 		finishing = true;
 		renderHeader();
+		// The user finishes the revision whose slides the page shows. The server refuses it once the deck has changed since, by an edit that
+		// the page has not loaded yet; the page then loads the new revision, and the user looks at it before finishing again.
+		const { revision, hash } = layout;
+		let message;
 		try {
-			const result = await json('/finish', { method: 'POST', body: {} });
-			notice(result.delivered ? TEXT.finishedWaiting : TEXT.finishedIdle);
+			const result = await json('/finish', { method: 'POST', body: { revision, hash } });
+			message = result.delivered ? TEXT.finishedWaiting : TEXT.finishedIdle;
 		} catch (error) {
-			notice(error.code === 'open_comments' ? TEXT.finishOpen : TEXT.failed(error.message));
+			message = error.code === 'open_comments' ? TEXT.finishOpen : error.code === 'deck_changed' ? TEXT.finishChanged : TEXT.failed(error.message);
 		} finally { finishing = false; }
 		try { await refresh(); } catch { renderHeader(); }
+		// After the refresh, so that the notice of a new revision does not take the place of this one.
+		notice(message);
 	});
 	document.addEventListener('keydown', event => {
 		// A key that an input method takes, such as Escape that cancels a conversion, is not for the page.
