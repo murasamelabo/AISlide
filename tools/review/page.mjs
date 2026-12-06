@@ -32,6 +32,7 @@ const TEXT = japanese ? {
 	commentChangedNothing: 'このコメントは別の操作で先に変わっていたため、何もしませんでした。今の内容を確かめてください。',
 	commentGone: 'このコメントは、別の画面で削除されていました。',
 	commentGoneMoved: 'このコメントは、別の画面で削除されていました。入力した文は、新しいコメントの欄に移しました。付け先を確かめてから追加してください。',
+	deleting: '削除しています…',
 	slideChanged: 'コメントの付け先を選んだ後に、このスライドが変わりました。今のスライドで付け先を確かめてから、もう一度追加してください。入力した文は残っています。',
 	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
 	retry: 'もう一度読み込む', imageTimeout: '時間内に画像が届きませんでした。',
@@ -73,6 +74,7 @@ const TEXT = japanese ? {
 	commentChangedNothing: 'Nothing was done: this comment had changed first. Check it as it is now.',
 	commentGone: 'This comment was deleted elsewhere.',
 	commentGoneMoved: 'This comment was deleted elsewhere. Your text is in the new comment box now; check where it goes, then add it.',
+	deleting: 'Deleting…',
 	slideChanged: 'This slide changed after you chose where the comment goes. Check the target on the slide as it is now, then add the comment again. Your text is still here.',
 	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
 	retry: 'Try again', imageTimeout: 'The image did not arrive in time.',
@@ -106,6 +108,9 @@ let commentsVersion = -1;
 // The comments that the page holds as changed by a save of its own since the last read of the list, each with the version of the list
 // after that change.
 const heldChanges = new Map();
+// The comments whose deletion the page has sent. Their cards offer nothing more, so that no form opens on a comment that is going away and
+// takes text that the deletion would throw away. A deletion that fails gives the card its buttons back.
+const deleting = new Set();
 let current = 0;
 let currentSlideId = null;
 let scope = 'slide';
@@ -511,10 +516,18 @@ async function act(comment, action, text) {
 	// An edit or a reply names the version of the comment that it changes; the server refuses it when another save came first.
 	if (action === 'edit' || action === 'reopen') body.version = form?.version ?? comment.version;
 	if (form) showSaving(form, true);
+	if (action === 'delete') {
+		deleting.add(comment.id);
+		redrawCard(comment.id);
+	}
 	let saved, listVersion;
 	try { ({ comment: saved, version: listVersion } = await json(`/comments/${comment.id}`, { method: 'POST', body })); }
 	catch (error) {
-		if (error.code !== 'comment_changed' && error.code !== 'comment_gone') { notice(TEXT.failed(error.message)); return; }
+		if (error.code !== 'comment_changed' && error.code !== 'comment_gone') {
+			notice(TEXT.failed(error.message));
+			if (deleting.delete(comment.id)) redrawCard(comment.id);
+			return;
+		}
 		// The comment changed after the page showed it: the assistant answered it, or another tab saved, resolved or deleted it. Nothing was
 		// stored. The page reads the comment as it is now, and a form keeps its text as the save that fits it now (keepDraft).
 		try { await refresh(); } catch { /* The next poll reads it. */ }
@@ -533,10 +546,9 @@ async function act(comment, action, text) {
 	const newer = listVersion > commentsVersion && listVersion > (heldChanges.get(comment.id) ?? -1);
 	if (newer) heldChanges.set(comment.id, listVersion);
 	let reformed = false;
-	if (action === 'delete') {
-		// Nothing can take the text of a removed comment.
-		if (editing?.id === comment.id) editing = null;
-	} else {
+	// No form opens on a comment whose deletion is out (deleting), so a deletion leaves no form behind. Were one there, the next drawing of
+	// the cards would give its text to a new comment, as for any comment that a read finds deleted (renderComments).
+	if (action !== 'delete') {
 		const index = newer ? comments.findIndex(entry => entry.id === saved.id) : -1;
 		if (index >= 0) comments[index] = saved;
 		if (form && editing === form) {
@@ -566,6 +578,11 @@ function redrawAfterSave(id, reformed = false) {
 		const now = comments.find(entry => entry.id === id);
 		if (now) $('comments').querySelector(`li.card[data-id="${CSS.escape(id)}"] .thread`)?.replaceWith(threadOf(now));
 	}
+}
+// Draws the card of one comment again where it is, leaving the other cards, and a form in one of them, as they are.
+function redrawCard(id) {
+	const now = comments.find(entry => entry.id === id);
+	if (now) $('comments').querySelector(`li.card[data-id="${CSS.escape(id)}"]`)?.replaceWith(card(now));
 }
 // The request that an edit of a comment changes: the last text of the user.
 const lastRequest = comment => [...comment.thread].reverse().find(entry => entry.author === 'user')?.text ?? '';
@@ -625,15 +642,17 @@ function unsentTexts() {
 	return texts;
 }
 function startEditing(comment) {
-	// The form changes the comment as the page last read it, which may be newer than its card while another form held the cards back: a
-	// save of the form names that version, and the form is the kind that fits its status now. A comment deleted meanwhile has no form; its
-	// card goes, and another form stays as it is.
+	// The form changes the comment as the page last read it, which may be newer than its card while the cards waited for the user in another
+	// form: a save of the form names that version, and the form is the kind that fits its status now. A comment deleted meanwhile has no
+	// form; its card goes, and another form stays as it is.
 	const now = comments.find(entry => entry.id === comment.id);
 	if (!now) {
 		notice(TEXT.commentGone);
 		renderComments();
 		return;
 	}
+	// A comment whose deletion is out has no form either: the text typed in it would go with it.
+	if (deleting.has(now.id)) return;
 	if (editing && !mayDiscard(editing.text ?? '', editing.original)) return;
 	// The form keeps the comment and the version of the list that holds it: a later read without it means that it was deleted.
 	editing = { id: now.id, mode: formMode(now), fresh: true, version: now.version, comment: now, since: commentsVersion };
@@ -679,7 +698,8 @@ function card(comment) {
 	const meta = [comment.seen_at ? TEXT.seen : comment.sent_at ? TEXT.sent : '', comment.status === 'addressed' && comment.addressed_revision != null ? TEXT.atRevision(comment.addressed_revision) : ''].filter(Boolean).join(' · ');
 	const thread = threadOf(comment);
 	const actions = [];
-	if (editing?.id !== comment.id) {
+	if (deleting.has(comment.id)) actions.push(element('span', { className: 'meta', text: TEXT.deleting }));
+	else if (editing?.id !== comment.id) {
 		if (comment.status === 'open') actions.push(actionButton(TEXT.edit, () => startEditing(comment)));
 		if (comment.status === 'needs_user') actions.push(actionButton(TEXT.reply, () => startEditing(comment), 'primary'));
 		if (comment.status !== 'resolved') actions.push(actionButton(TEXT.resolve, () => act(comment, 'resolve'), comment.status === 'addressed' ? 'primary' : ''));
