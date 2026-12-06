@@ -17,6 +17,7 @@ import { publishProject } from './atomic-project.mjs';
 import { AislideClient } from '../packages/client/index.mjs';
 import { McpAssets } from './mcp-assets.mjs';
 import { searchLucideIcons, resolveLucideIcon } from './lucide-search.mjs';
+import { createReviewService, REVIEW_LIMITS, REVIEW_PREVIEW } from './review-server.mjs';
 
 function resolveMcpGitCommit() {
 	const envCommit = process.env.AISLIDE_GIT_COMMIT?.trim();
@@ -37,7 +38,7 @@ const MAX_EXPOSED_COMPACT_TOOLS = 4;
 // Open decks stay in memory until close_deck; every tool that adds one checks the same limit through assertDeckCapacity.
 const MAX_OPEN_DECKS = 8;
 const serverInfo = { name: 'aislide', version: '0.1.0' };
-const { values: args } = parseArgs({ options: { 'output-dir': { type: 'string' }, 'tool-profile': { type: 'string', default: 'compact' }, 'asset-dir': { type: 'string', multiple: true, default: [] }, 'layout-patterns': { type: 'string', default: 'off' }, 'busy-timeout-ms': { type: 'string', default: '30000' }, 'proposal-mode': { type: 'string', default: 'off' }, 'core-concurrency': { type: 'string', default: 'auto' } }, allowPositionals: false });
+const { values: args } = parseArgs({ options: { 'output-dir': { type: 'string' }, 'tool-profile': { type: 'string', default: 'compact' }, 'asset-dir': { type: 'string', multiple: true, default: [] }, 'layout-patterns': { type: 'string', default: 'off' }, 'busy-timeout-ms': { type: 'string', default: '30000' }, 'proposal-mode': { type: 'string', default: 'off' }, 'core-concurrency': { type: 'string', default: 'auto' }, 'review-mode': { type: 'string', default: 'off' } }, allowPositionals: false });
 const toolProfile = z.enum(['compact', 'full']).parse(args['tool-profile']);
 const busyTimeoutMs = z.coerce.number().int().min(0).max(300000).parse(args['busy-timeout-ms']);
 // How many core processes run at once: calls for different decks, calls that address no deck, and the independent requests of one call.
@@ -53,10 +54,16 @@ const proposalMode = { enabled: proposalModeAtStartup, source: 'startup' };
 const proposalModeInstruction = ' Proposal mode is on: before creating a new deck, write a brief from the user\'s instruction and call propose_presentation; show the user the outlines, the visual of each slide with its alternatives and the information to supply, and ask the questions marked for the user; then call accept_proposal with their choice and pass the plan_id it returns to the tool that creates the deck. Editing an existing deck needs no proposal. The user can turn the mode off.';
 // While the mode is on these are part of the initial tool list, like the ten common tools.
 const proposalModeTools = new Set(['propose_presentation', 'accept_proposal', 'set_proposal_mode']);
+// Review mode (experimental) is set at startup only: it opens a page on 127.0.0.1 (tools/review-server.mjs), which is the operator's
+// decision, not the assistant's.
+const reviewModeAtStartup = z.enum(['on', 'off']).parse(args['review-mode']) === 'on';
+const reviewModeInstruction = ' Review mode is on: after you build a deck or change it substantially, call open_review and give the user its URL; there the user comments on slides, elements or points. When the user asks you to apply the comments, call list_review_comments; when they will press Send to AI on the page instead, call wait_for_review. Edit the deck with the usual tools, then record each comment with update_review_comments.';
+// While the mode is on these are part of the initial tool list. They hold no deck lock: a wait for the page must not hold up edits.
+const reviewModeTools = new Set(['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review']);
 const visualSelectionInstruction = 'Prefer explanatory visuals by default: diagrams, charts, parts and meaningful icons; vary by relation, never force decoration. Explicit user exclusions override this default.';
 // The first words a client shows of the initialization text are the ones an author reads, so the default and its relationship targets come right after the serialization rule.
 const visualDefaultInstruction = 'Prefer explanatory visuals by default; vary by relation, never force decoration. Relations, boundaries, handoffs: diagram/custom, flow/swimlane, correlation/c4-container (part_catalog), not lists. Explicit user exclusions override this default.';
-const server = new McpServer(serverInfo, { instructions: 'Serialize core-backed AISlide calls per deck (FIFO wait; no auto-retry). ' + visualDefaultInstruction + ' Use apply_operations for bounded cross-slide content, notes, table headers and accessibility edits under revision/hash guards. Discover advanced tools as needed. For layers, evidence readings or activity-to-outcome mappings use recommend_recipes, preview_recipe and apply_recipe with returned base/candidate hashes on new empty slides; recipes choose their own layout and do not verify facts. Register assets once; pass asset_id, never model-generated base64. Resume with list_decks/get_deck_summary; at most ' + MAX_OPEN_DECKS + ' decks stay open. Check required images, page scope and exported files; disclose substitutions and unmet requirements. Existing slides and approved ledgers keep their scope.' + (layoutPatternsAtStartup ? layoutPatternInstruction : '') + (proposalModeAtStartup ? proposalModeInstruction : '') });
+const server = new McpServer(serverInfo, { instructions: 'Serialize core-backed AISlide calls per deck (FIFO wait; no auto-retry). ' + visualDefaultInstruction + ' Use apply_operations for bounded cross-slide content, notes, table headers and accessibility edits under revision/hash guards. Discover advanced tools as needed. For layers, evidence readings or activity-to-outcome mappings use recommend_recipes, preview_recipe and apply_recipe with returned base/candidate hashes on new empty slides; recipes choose their own layout and do not verify facts. Register assets once; pass asset_id, never model-generated base64. Resume with list_decks/get_deck_summary; at most ' + MAX_OPEN_DECKS + ' decks stay open. Check required images, page scope and exported files; disclose substitutions and unmet requirements. Existing slides and approved ledgers keep their scope.' + (layoutPatternsAtStartup ? layoutPatternInstruction : '') + (proposalModeAtStartup ? proposalModeInstruction : '') + (reviewModeAtStartup ? reviewModeInstruction : '') });
 const assets = await McpAssets.create(args['asset-dir']);
 let outputDirectory;
 if (args['output-dir']) {
@@ -72,15 +79,33 @@ const publishedTools = new Map();
 const loadedTools = new Set();
 const compactTools = new Set(['discover_tools', 'get_tool_schema', 'list_decks', 'get_deck_summary', 'create_presentation', 'edit_slides', 'apply_operations', 'preview_presentation', 'finalize_presentation', 'register_asset']);
 const availableTool = tool => tool.name !== 'layout_patterns' || layoutPatterns.enabled;
-const alwaysPublished = name => compactTools.has(name) || (name === 'layout_patterns' && layoutPatterns.enabled) || (proposalMode.enabled && proposalModeTools.has(name));
+const alwaysPublished = name => compactTools.has(name) || (name === 'layout_patterns' && layoutPatterns.enabled) || (proposalMode.enabled && proposalModeTools.has(name)) || (reviewModeAtStartup && reviewModeTools.has(name));
 const loadedNow = name => toolProfile === 'full' || alwaysPublished(name) || loadedTools.has(name);
 const nestedAssetTools = new Set(['apply_operations', 'compose_slide', 'create_graph', 'add_graph', 'update_graph', 'transform_graph', 'layout_graph', 'apply_graph', 'create_part', 'add_part', 'update_part', 'create_guided_presentation', 'validate_guided_presentation', 'preview_slide_revision', 'preview_recipe', 'apply_recipe']);
 const candidateLifetimeMs = 10 * 60 * 1000;
 const coreTimings = new AsyncLocalStorage();
+// A tool call, as requestCore knows it: the time it spends in the core, and how its requests are named and ordered in the queues of the
+// core lanes.
+const callTiming = (tool, readOnly) => ({ tool, readOnly, started: performance.now(), core_calls: 0, core_roundtrip_ms: 0, slots: [], in_core: [] });
 const client = new AislideClient(requestCore);
+// The review page renders from a copy of the document through the same core lanes as the tools. It neither takes nor waits for a deck
+// lock, so the assistant's edits never wait for the page; a page that asks during an edit sees the revision before it. Each render takes
+// the lanes as a read-only call of its own, which a busy reply names review_page: it is never a request of the tool call that opened the
+// review, nor waits for the other renders of the page as requests of one call do.
+const review = reviewModeAtStartup ? createReviewService({
+	outputDirectory,
+	deck: deck_id => {
+		const state = decks.get(deck_id);
+		return state && { summary: () => state.getSummary({ limit: 0 }), document: () => state.document };
+	},
+	render: (document, page_indices, signal) => coreTimings.run(callTiming('review_page', true), () => requestCore({ op: 'preview_presentation', document, options: { ...REVIEW_PREVIEW, page_indices } }, { signal })),
+}) : undefined;
+// The review ends with the connection. The stdio transport does not watch for the end of stdin, which is all that a client that goes
+// away leaves; without this, a render under way, or a page that keeps asking for images, would keep this process running.
+if (review) for (const event of ['end', 'close']) process.stdin.once(event, () => review.close());
 const imageResult = Symbol('imageResult');
 const MAX_QUEUED_CALLS = 32;
-const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_deck', 'get_deck_summary', 'list_decks', 'get_session_recovery', 'list_assets', 'discover_tools', 'get_tool_schema', 'capacity_profiles', 'layout_patterns', 'set_layout_patterns', 'set_proposal_mode', 'design_tokens', 'get_graph']);
+const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_deck', 'get_deck_summary', 'list_decks', 'get_session_recovery', 'list_assets', 'discover_tools', 'get_tool_schema', 'capacity_profiles', 'layout_patterns', 'set_layout_patterns', 'set_proposal_mode', 'design_tokens', 'get_graph', ...reviewModeTools]);
 const ASSET_LOCK_TOOLS = new Set(['register_asset', 'register_assets', 'prepare_assets', 'close_asset']);
 
 class BusyTimeoutError extends Error {
@@ -1044,6 +1069,7 @@ function assertDeckCapacity() {
 
 function releaseDeck(deck_id) {
 	decks.delete(deck_id);
+	review?.forget(deck_id);
 	deckActivity.delete(deck_id);
 	expireCandidates();
 }
@@ -1149,7 +1175,7 @@ function publishedTool({ schema, ...definition }, forceFull = false) {
 }
 
 function managedProgress(name, readOnly, extra) {
-	const managed = !readOnly || ['preview_presentation', 'preview_slide_revision', 'preflight_presentation', 'measure_layout', 'check_accessibility', 'validate_deck', 'preview_master_import', 'preview_recipe'].includes(name);
+	const managed = !readOnly || ['preview_presentation', 'preview_slide_revision', 'preflight_presentation', 'measure_layout', 'check_accessibility', 'validate_deck', 'preview_master_import', 'preview_recipe', 'wait_for_review'].includes(name);
 	const token = extra._meta?.progressToken;
 	if (!managed || !(typeof token === 'string' || Number.isSafeInteger(token)) || typeof extra.sendNotification !== 'function') return () => {};
 	const started = performance.now();
@@ -1200,7 +1226,7 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 		inputSchema: lenientSchema ?? schema,
 		annotations,
 	}, async (input, extra) => {
-		const timing = { tool: name, readOnly, started: performance.now(), core_calls: 0, core_roundtrip_ms: 0, slots: [], in_core: [] };
+		const timing = callTiming(name, readOnly);
 		let releaseLocks;
 		let stopProgress;
 		try {
@@ -1219,7 +1245,8 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 			const metadata = result?.[imageResult] ? result.metadata : result;
 			const deck_id = metadata?.deck_id ?? input.deck_id;
 			const state = decks.get(deck_id);
-			if (!readOnly && state) {
+			// The review tools change comments, not the deck: they are not the deck's last operation.
+			if (!readOnly && state && !reviewModeTools.has(name)) {
 				const summary = state.getSummary({ limit: 0 });
 				const activity = { ...deckActivity.get(deck_id), last_operation: { name, revision: summary.revision, at: new Date().toISOString() } };
 				if (name === 'export_pptx' || name === 'finalize_presentation') activity.last_export = { revision: summary.revision, hash: summary.hash,
@@ -1274,7 +1301,11 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 				}), isError: true }, timing);
 			}
 			return timedResponse({ isError: true, content: [{ type: 'text', text: message }] }, timing);
-		} finally { stopProgress?.(); releaseSlots(timing); releaseLocks?.(); }
+		} finally {
+			stopProgress?.(); releaseSlots(timing); releaseLocks?.();
+			// The review page draws nothing more of the revision before a call that may have changed the deck (tools/review-server.mjs).
+			if (review && !readOnly && typeof input?.deck_id === 'string') review.changed(input.deck_id);
+		}
 	});
 }
 
@@ -1843,6 +1874,48 @@ register('accept_proposal', 'Record the user\'s choice on a proposal as the plan
 	return { plan_id, ...plan };
 });
 register('get_presentation_plan', 'Read again the plan that accept_proposal returned, for example when the conversation no longer holds it. The server keeps the 16 plans accepted last, until it restarts. No document or file changes.', { plan_id: planReference }, true, async ({ plan_id }) => ({ plan_id, ...storedPlan(plan_id).plan }));
+// Review mode (experimental): the page of tools/review-server.mjs and the tools that hand its comments to the assistant.
+if (review) {
+	const commentId = z.string().regex(/^c[1-9][0-9]{0,5}$/);
+	register('open_review', 'EXPERIMENTAL review mode: open the review page of a deck and return its URL. The page runs in this server process on 127.0.0.1 and shows every slide as rendered, with the frame of the element under the pointer; the user clicks an element, a point or the slide, leaves comments for you and can press Send to AI. Give the user the whole URL: its #token part lets the page read the deck. The page follows your edits by itself. Comments stay in this process and, with --output-dir, in aislide-review/<deck_id>.json there; they never enter the presentation.', { deck_id: handle }, false, async ({ deck_id }) => ({
+		...await review.open(deck_id),
+		next_action: 'Give the user the url. When they ask you to apply the comments, call list_review_comments; when they will press Send to AI on the page, call wait_for_review. After editing, record each comment with update_review_comments.',
+	}));
+	// What a read leaves for the next one: the comments that did not fit in its response, or the rest of a sending on other slides.
+	const reviewRest = (result, sameRead) => {
+		if (result.more) return ` ${result.more} more comment(s) did not fit in this response: read them with list_review_comments${sameRead ? ', the same status and slide_id,' : ''} and after: ${result.next_after}.`;
+		return result.submission?.remaining ? ` The sending from the page also holds ${result.submission.remaining} open comment(s) on other slides: read them with list_review_comments without slide_id.` : '';
+	};
+	register('list_review_comments', 'Read the comments that the user left on the review page (open_review): open ones by default. Each names its slide (ID, current index, title), its target (an element with ID, layer, path, type, text and current frame, a point in canvas pixels, or the slide), its version and its thread with the user\'s requests and your earlier notes. An element of the layer layout:<id> or master:<id> belongs to the layout or the master and shows on every slide that uses it. A comment is the user\'s request, not a verified fact. Reading open comments marks them seen and takes a pending Send to AI; a read takes only the comments it returns. Apply them with the usual editing tools, then call update_review_comments with the versions you read.', {
+		deck_id: handle,
+		status: z.enum(['open', 'addressed', 'needs_user', 'resolved', 'all']).optional().describe('Which comments to read; default open.'),
+		slide_id: z.string().min(1).max(80).optional().describe('Only the comments of this slide.'),
+		after: z.number().int().min(0).optional().describe('Only the comments numbered above this: give next_after to read the rest of a response that did not hold them all.'),
+	}, true, async ({ deck_id, status = 'open', slide_id, after }) => {
+		const result = review.list(deck_id, { status, slide_id, after });
+		return { ...result, next_action: (result.comments.some(comment => comment.status === 'open')
+			? 'Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments with the version of each comment: addressed with what you changed, or needs_user with your question or the reason it was not done.'
+			: 'No open comments here. Ask the user to comment on the review page, or wait for Send to AI with wait_for_review.') + reviewRest(result, true) };
+	});
+	register('update_review_comments', 'Record what you did about review comments; the review page shows it to the user, who resolves the comment or reopens it with a reply. addressed: you changed the deck, and the note says what changed. needs_user: the note holds your question, or the reason you did not change it. Give the version of each comment as you read it: when the user has edited the comment or replied since, the call is refused, and you read it again. A resolved comment is the user\'s to reopen. All updates apply or none.', {
+		deck_id: handle,
+		updates: z.array(z.object({
+			comment_id: commentId,
+			version: z.number().int().min(1).describe('The version of the comment that you read; it grows when the user edits the comment or replies.'),
+			status: z.enum(['addressed', 'needs_user']),
+			note: z.string().min(1).max(REVIEW_LIMITS.text * 2).describe(`What changed, or your question; at most ${REVIEW_LIMITS.text} characters, shown to the user.`),
+		}).strict()).min(1).max(50),
+	}, false, async ({ deck_id, updates }) => review.update(deck_id, updates));
+	register('wait_for_review', `Wait until the user presses Send to AI on the review page, then return the open comments as list_review_comments does. Returns at once when a sending is waiting. After timeout_seconds (default 300, at most ${REVIEW_LIMITS.wait_seconds}) it returns submitted:false, which is not an error: ask the user, or wait again. Progress notifications are sent while it waits; the deck stays free for edits.`, {
+		deck_id: handle,
+		timeout_seconds: z.number().int().min(1).max(REVIEW_LIMITS.wait_seconds).optional(),
+	}, true, async ({ deck_id, timeout_seconds = 300 }, signal) => {
+		const result = await review.wait(deck_id, { timeoutMs: timeout_seconds * 1000, signal });
+		return { ...result, next_action: result.submitted
+			? `Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments for each, with the version you read.${reviewRest(result, false)}`
+			: 'Nothing was sent from the review page. Ask the user whether they are still commenting, or call wait_for_review again.' };
+	});
+}
 register('best_practice_profiles', 'List four evidence-led authoring profiles: consulting decisions, technical explanations, event talks and reports. English guides are retrieved separately; no file or model access.', {}, true, async (_input, signal) => client.bestPracticeProfiles({ signal }));
 register('best_practice_guide', 'Retrieve the English five-stage workflow, profile-specific guidance and strict creation schema. The consulting catalog retains 48 patterns with honest native-template, composition-required or guidance-only status. Read this before planning; guidance does not verify truth.', { profile_id: authoringProfile }, true, async ({ profile_id }, signal) => withAssetHandleSchema(await client.bestPracticeGuide(profile_id, { signal })));
 register('validate_guided_presentation', 'Dry-run a structured outline, clause-to-body evidence, numeric source declarations and native layout. ready means compilable, not semantically proven or Office-qualified. Returns unmet checks and human-review requirements; no deck handle or file is created. Every slide is compiled and measured as finished: each text that does not fit is listed in issues and diagnostics, so one call shows all of them. A text of a part carries the input slide ID and the part field path (JSON Pointer, e.g. r2 / /data/rows/0/from); a text of the slide itself carries field (section, headline, source, page), and the source line also the evidence_ids it lists. diagnostics codes: PART_TEXT_OVERFLOW and PART_MISSING_GLYPHS (the part alone, at its fixed size), LAYOUT_TEXT_OVERFLOW and LAYOUT_MISSING_GLYPHS (the finished slide, with measured_px and available_px), PART_INVALID (the part cannot be drawn; a diagram frame outside the canvas, a line rule or unpaired comparison panels name the node, group or field by path). warnings list what does not stop creation: SOURCE_LINE_SHORTENED (a source line that does not fit lists only the evidence IDs; give the evidence a short label) and SMALL_TEXT (an edge label, edge badge or group heading below the body floor, with the font size to ask for). The one-line and three-line rules of part texts and the paired item counts of comparison panels are reported as PART_INVALID diagnostics here; create_guided_presentation rejects them. Choose the part of each slide by its relation: relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container rather than a list, and more icons do not replace them; an explicit no-diagram request wins. The response also returns expression, the part mix of the deck (slides per preset, longest runs, relationship diagrams), as information for review, not a quota. The response carries input_id for the input it checked, unless the input is larger than 8 MiB as JSON: such an input is not kept and is sent again. The server keeps the four inputs validated last until it restarts. Pass input_id to create_guided_presentation instead of sending the input again. To check a correction, pass input_id with replace_slides (whole slides, each replacing the slide with the same id) instead of the whole deck; any other change needs the input again. With plan_id the response adds plan_alignment, a structural comparison with the plan from accept_proposal: a difference is a question for the user, not an error, and planned text-led pages, which guided creation cannot build, are listed in added_after_creation.', guidedValidationShape(guidedInput), true, async ({ input, input_id, replace_slides, plan_id }, signal, { documentRules }) => {
@@ -2166,6 +2239,7 @@ const authoringWorkflow = [
 	'Keep card text at least 8 slide pixels from the container edges and clear of rounded corners. Inset or shorten an accent bar so it does not protrude beyond a rounded outline; use a rectangular card when a flush full-height accent is intentional. Reserve separate regions for connector labels, numbered badges and node descriptions instead of shrinking every font. CONTAINER_CORNER_OVERFLOW and CONTAINER_PADDING infer containers and require preview review. CONNECTOR_BADGE_OVERLAP is info for a compact opaque numbered ellipse over a center-crossing line, not a visual approval; retain real label-interference warnings. For an existing native slide, propose guarded edits and inspect before/after previews instead of silently moving objects or suppressing all overlap findings.',
 	'When a correction needs before/after review before mutation, use preview_slide_revision with deck_id, expected_revision, expected_hash, slide_id and typed edits. Inspect before/after images, affected_ids, stale_part_ids and source_bindings_stale. No changes have been applied yet.',
 	'Apply only the agreed candidate using apply_slide_revision with the candidate_id and exact base revision/hash. Candidates expire after ten minutes, deck closure or any revision change; at most sixteen are retained. Undo reverses one applied batch. Native preservation may reject unsupported edits.',
+	'With review mode on (--review-mode on), open_review gives the user a local page that shows each slide as rendered, where they comment on an element, a point or the whole slide. Read the comments with list_review_comments when the user asks, or with wait_for_review when they will press Send to AI there; apply them with the tools above, look at the result, and record each with update_review_comments. The page shows the new revision and your notes, and the user resolves or reopens each comment.',
 	'Review again, then finalize_presentation with deck_id, exact expected_revision/expected_hash and a new plain name under the operator-approved output directory. It always exports the complete PPTX and manifest. Optional PDF/previews/preflight cover selected pages only (at most eight); notes and source_report require explicit opt-in because they may contain sensitive plaintext. The PPTX itself retains notes and may include source data. Individual export_pptx/export_static remain available.',
 	'Finalization stages all files and publishes the manifest last without overwriting existing files. Verify requested picture IDs, images and notes in the actual output; disclose substitutions and unmet requirements, including replacing an image with a reconstructed diagram. Return paths, sizes, SHA-256 hashes and check scopes. Partial failures retain published files; do not blindly retry the same name. Complete means output generation, not a visual or factual approval; Office parity remains unverified.',
 	'Optional response _meta.aislide_timing reports handler_elapsed_ms, core_calls and summed core_roundtrip_ms without content. Requests of one call that ran side by side each count in full, so the sum can exceed handler_elapsed_ms. Core round trips include serialization, process startup, execution and response parsing, including failed attempts; they are not pure compute time. Handler timing begins after SDK input validation and excludes model/service wait. handler_elapsed_ms also includes the time a call waited for its deck or for the core in the FIFO queues; core_roundtrip_ms does not. Log these alongside host model-turn intervals; do not attribute all non-tool time to inference or claim a duration speedup from call-count reduction alone.',
@@ -2182,6 +2256,7 @@ const proposalWorkflow = [
 	'When the user has chosen, call accept_proposal with the outline they chose, the slides whose visual they changed and the slides they removed. Set confirmed_by_user to true only after the user chose or approved; the server cannot verify who confirmed. A request to decide for them ("you choose") is their approval of the recommended outline: say which outline and visuals you took. A visual that the brief rules out for its slide is refused with the reason and what to change: tell the user and choose again with them.',
 	'Build from the plan. Keep its slide IDs. inputs holds a synthetic example per part preset that shows the shape only: replace every label, value and image with the real content. Pass plan_id to the tool that creates the deck; while proposal mode is on, create_presentation, create_guided_presentation, compile_report, generate_report, compile_data_report and import_template refuse to start a deck without it. The server checks that the plan exists, not that the deck follows it: following the plan is your part. Opening and editing an existing deck needs no plan.',
 	'For the guided path, pass plan_id to validate_guided_presentation and read plan_alignment: slides the plan has and the input lacks, slides the plan does not have, a repeated slide ID, a different visual, profile or language, and a changed order. A difference is a question to settle with the user, not an error. Guided creation has no text-only page: leave the planned text-led pages out of the input, where plan_alignment lists them in added_after_creation, and add them after creation. Then create from the input_id of the validation.',
+	'Review the built deck with the user. With review mode on (--review-mode on), call open_review and give the user the URL: they look at every slide there and comment on elements, points or whole slides. Apply the comments as list_review_comments and update_review_comments describe, and keep the slide IDs of the plan while you do. Without review mode, show the slides with preview_presentation and ask.',
 	'Keep every open item of the plan visible as an assumption or an unknown until the user confirms it. Never invent a fact, a number or a source; leave an unknown number as xx.',
 	'A proposal is compiled from fixed rules over the brief. The server calls no model, does not interpret the instruction text and verifies nothing: the relations and counts are your classification, and model_inference, classification_verified and facts_verified are false in every answer. Proposals and plans last until the server restarts.',
 ].join('\n\n');
