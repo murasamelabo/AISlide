@@ -1347,7 +1347,14 @@ accept `generated`, and Undo restores the mark.
 The mark is not saved in the PPTX. `open_presentation` (SDK `openPresentation`,
 MCP `open_pptx`) gives it back to each description of a managed part's groups
 and charts that equals the description that the core writes from the part's
-definition, and the rules above apply from then on.
+definition, and the rules above apply from then on. No other way of opening a
+document gives it back: a project checkpoint (SDK `openProject`, MCP
+`open_project`) and Studio, SDK or MCP recovery keep the marks that the
+document was stored with. A description that an earlier version of AISlide
+stored without the mark is therefore the user's, and `update_part` keeps its
+text. To have the core write such a description again, export the presentation
+and open the PPTX before the next `update_part`; use `set_accessibility` to
+correct a description that `update_part` has already kept.
 
 `authoring.ledger_notes` is `full` (default, byte-for-byte legacy note text),
 `summary` (speaker text first, separator, readable question/claim/evidence
