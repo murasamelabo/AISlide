@@ -9,7 +9,7 @@ import { Agent, request } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { guidedExamples } from './guided-demo.mjs';
-import { REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry } from './review-server.mjs';
+import { DRAWN_SLIDE_FIELDS, REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry } from './review-server.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review'];
@@ -172,10 +172,10 @@ test('review frames follow flipped groups and include what the layout and the ma
 test('a slide fingerprint changes with what the image of the slide shows, and only with that', () => {
   const deck = () => ({
     title: 'Synthetic deck', width: 1280, height: 720,
-    design: { theme: { colors: { accent1: '336699' } }, masters: [{ id: 'm1', elements: [] }], layouts: [{ id: 'l1', master_id: 'm1', elements: [] }] },
+    design: { theme: { colors: { accent1: '336699' } }, masters: [{ id: 'm1', elements: [] }], layouts: [{ id: 'l1', master_id: 'm1', elements: [] }, { id: 'l2', master_id: 'm1', elements: [] }] },
     slides: [
-      { id: 's1', layout_id: 'l1', title: 'One', elements: [{ id: 'headline', type: 'text', x: 0, y: 0, width: 100, height: 40, text: 'Hello' }], notes: 'Say hello' },
-      { id: 's2', layout_id: 'l1', title: 'Two', elements: [] },
+      { id: 's1', layout_id: 'l1', title: 'One', background: 'FFFFFF', elements: [{ id: 'headline', type: 'text', x: 0, y: 0, width: 100, height: 40, text: 'Hello' }], notes: 'Say hello' },
+      { id: 's2', layout_id: 'l1', title: 'Two', background: 'FFFFFF', elements: [] },
     ],
   });
   const fingerprints = (edit = () => {}) => {
@@ -186,13 +186,21 @@ test('a slide fingerprint changes with what the image of the slide shows, and on
   const [first, second] = fingerprints();
   assert.notEqual(first, second);
   assert.deepEqual(fingerprints(value => {
-    value.title = 'Renamed deck';
-    value.slides[0].notes = 'Say it twice';
-    value.slides[0].review = { reading_order: ['headline'] };
-  }), [first, second], 'the deck title, notes and review data are not drawn');
+    Object.assign(value, { version: 2, title: 'Renamed deck', auxiliary_design: { notes_master: { elements: [] } } });
+    Object.assign(value.slides[0], { title: 'Renamed slide', notes: 'Say it twice', notes_paragraphs: [{ runs: [{ text: 'Say it twice' }] }], native_source_id: 'synthetic-source', review: { reading_order: ['headline'] } });
+  }), [first, second], 'titles, notes, review data, the native source and the notes and handout design are not drawn');
   const edited = fingerprints(value => { value.slides[0].elements[0].text = 'Hi'; });
   assert.notEqual(edited[0], first, 'an edit of the slide changes its fingerprint');
   assert.equal(edited[1], second, 'and leaves the other slides as they were');
+  for (const [field, edit] of [
+    ['background', slide => { slide.background = 'F2F2F2'; }],
+    ['inherit_background', slide => { slide.inherit_background = true; }],
+    ['layout_id', slide => { slide.layout_id = 'l2'; }],
+    ['hide_master_graphics', slide => { slide.hide_master_graphics = true; }],
+  ]) {
+    const changed = fingerprints(value => edit(value.slides[0]));
+    assert.ok(changed[0] !== first && changed[1] === second, `${field} is drawn`);
+  }
   for (const [what, edit] of [
     ['the master', value => { value.design.masters[0].elements.push({ id: 'logo', type: 'rect', x: 0, y: 0, width: 10, height: 10 }); }],
     ['the layout', value => { value.design.layouts[0].background = 'F2F2F2'; }],
@@ -250,6 +258,29 @@ test('a slide fingerprint follows the fonts that the core draws text with and th
     ['a hidden page number', value => { value.slides[0].elements.push({ ...number(), visual: { hidden: true } }); }, []],
     ['a page number within a hidden group', value => { value.slides[0].elements.push({ id: 'footer', type: 'group', x: 0, y: 600, width: 1280, height: 120, view_width: 1280, view_height: 120, children: [number()], visual: { hidden: true } }); }, []],
   ]) assert.deepEqual(moved(edit), expected, what);
+});
+
+test('the review follows the deck and slide fields and the element limit of the core', async () => {
+  // Each field of a deck and of a slide in the core is either drawn, and so in the fingerprint, or not drawn. A field that the core adds
+  // fails here until it is placed in one of the two.
+  const model = await readFile(resolve('crates/aislide-core/src/model.rs'), 'utf8');
+  const fields = name => {
+    const body = model.match(new RegExp(`pub struct ${name} \\{([\\s\\S]*?)\\n\\}`))?.[1];
+    assert.ok(body, `struct ${name} in model.rs`);
+    return [...body.matchAll(/pub (\w+):/g)].map(match => match[1]).sort();
+  };
+  assert.deepEqual(fields('Slide'), [...DRAWN_SLIDE_FIELDS, 'id', 'title', 'notes', 'notes_paragraphs', 'native_source_id', 'review'].sort());
+  const drawnDeckFields = ['width', 'height', 'slides', 'design', 'embedded_fonts'];
+  assert.deepEqual(fields('Deck'), [...drawnDeckFields, 'version', 'title', 'auxiliary_design'].sort());
+  // Every element that the core can draw on a slide has a frame: at most so many in the slide, its layout and its master each.
+  const limits = await readFile(resolve('crates/aislide-core/src/limits.rs'), 'utf8');
+  const perSlide = Math.max(...[...limits.matchAll(/elements_per_slide: (\d+)/g)].map(match => Number(match[1])));
+  assert.ok(perSlide > 0 && REVIEW_LIMITS.elements >= 3 * perSlide, `${REVIEW_LIMITS.elements} frames for ${perSlide} elements each`);
+  const rects = (prefix, count) => Array.from({ length: count }, (_unused, index) => ({ id: `${prefix}${index}`, type: 'rect', x: index % 32 * 10, y: Math.floor(index / 32) * 10, width: 8, height: 8 }));
+  const deck = { width: 1280, height: 720, design: { masters: [{ id: 'm1', elements: rects('m', perSlide) }], layouts: [{ id: 'l1', master_id: 'm1', elements: rects('l', perSlide) }] }, slides: [{ id: 's1', layout_id: 'l1', elements: rects('s', perSlide) }] };
+  const { elements, truncated } = slideGeometry(deck, deck.slides[0]);
+  assert.deepEqual([elements.length, truncated], [3 * perSlide, false]);
+  assert.ok(elements.some(item => item.layer === 'master:m1' && item.id === `m${perSlide - 1}`), 'the last element of the master has a frame too');
 });
 
 test('review mode is off by default: no review tools, no page and no instruction', async () => {
@@ -496,6 +527,66 @@ test('a slide that shows its page number has another fingerprint at another plac
     assert.equal(refused.status, 409);
     assert.equal(JSON.parse(refused.body).code, 'slide_changed');
     await deck.comment({ slide_id: plain.id, slide_fingerprint: plain.fingerprint, text: 'Add a picture here' });
+  } finally { await deck.close(); }
+});
+
+test('a new title or new notes of a slide do not refuse a comment whose target was chosen before', { timeout: 120000 }, async () => {
+  const create = async session => {
+    const { deck_id } = await session.call('create_presentation', { title: 'Synthetic notes deck' });
+    const document = await session.call('get_document', { deck_id });
+    document.deck.slides[0].elements = [{ type: 'rect', id: 'box', x: 100, y: 100, width: 300, height: 200, fill: '1976D2' }];
+    await session.call('replace_deck', { deck_id, expected_revision: document.revision, deck: document.deck });
+    return { deck_id };
+  };
+  const deck = await reviewedDeck({ outputDirectory: false, create });
+  try {
+    const [slide] = (await deck.read('/layout')).slides;
+    // The assistant writes notes, then rich ones, and renames the slide while the user writes a comment on its box.
+    let state = await deck.read();
+    await deck.call('update_notes', { deck_id: deck.deck_id, expected_revision: state.revision, slide_id: slide.id, notes: 'Synthetic speaker notes' });
+    state = await deck.read();
+    await deck.call('update_rich_notes', { deck_id: deck.deck_id, expected_revision: state.revision, slide_id: slide.id, paragraphs: [{ runs: [{ text: 'Longer synthetic speaker notes' }] }] });
+    state = await deck.read();
+    await deck.call('edit_slides', { deck_id: deck.deck_id, expected_revision: state.revision, operations: [{ op: 'rename', slide_id: slide.id, title: 'Synthetic new title' }] });
+    const [now] = (await deck.read('/layout')).slides;
+    assert.equal(now.title, 'Synthetic new title');
+    assert.equal(now.fingerprint, slide.fingerprint, 'the title and the notes are not drawn on the slide');
+    const comment = await deck.comment({ slide_id: slide.id, slide_fingerprint: slide.fingerprint, element_id: 'box', element_layer: 'slide', point: { x: 200, y: 200 }, text: 'Make the box smaller' });
+    assert.equal(comment.created_revision, state.revision + 1);
+  } finally { await deck.close(); }
+});
+
+test('the target of a comment is found while the slide shows it, however many elements the slide, its layout and its master hold', { timeout: 120000 }, async () => {
+  const rects = (prefix, count) => Array.from({ length: count }, (_unused, index) => ({ type: 'rect', id: `${prefix}${index}`, x: 20 + index % 32 * 20, y: 20 + Math.floor(index / 32) * 20, width: 12, height: 12, fill: 'B0BEC5' }));
+  // The layout and the master of the slide hold as many elements as the core takes; the slide holds one.
+  const create = async session => {
+    const { deck_id } = await session.call('create_presentation', { title: 'Synthetic crowded deck' });
+    await session.call('update_design', { deck_id, expected_revision: 0, design: await session.call('design_defaults') });
+    const document = await session.call('get_document', { deck_id });
+    const { design, slides: [slide] } = document.deck;
+    const layout = design.layouts.find(item => item.id === slide.layout_id) ?? design.layouts[0];
+    const master = design.masters.find(item => item.id === layout.master_id);
+    layout.elements.push(...rects('band-', 256 - layout.elements.length));
+    master.elements.push(...rects('mark-', 256 - master.elements.length));
+    slide.elements = [{ type: 'rect', id: 'box', x: 700, y: 400, width: 300, height: 200, fill: '1976D2' }];
+    await session.call('replace_deck', { deck_id, expected_revision: document.revision, deck: document.deck });
+    return { deck_id };
+  };
+  const deck = await reviewedDeck({ outputDirectory: false, create });
+  try {
+    const [slide] = (await deck.read('/layout')).slides;
+    const target = slide.elements.filter(item => item.layer.startsWith('master:')).at(-1);
+    assert.match(target.id, /^mark-/, 'the last element that the master shows is one of its marks');
+    const comment = await deck.comment({ slide_id: slide.id, element_id: target.id, element_layer: target.layer, point: { x: target.x + 2, y: target.y + 2 }, text: 'Remove this mark' });
+    // The assistant fills the slide up to what the core takes, while the master still shows the mark.
+    const document = await deck.call('get_document', { deck_id: deck.deck_id });
+    document.deck.slides[0].elements.push(...rects('dot-', 255));
+    await deck.call('replace_deck', { deck_id: deck.deck_id, expected_revision: document.revision, deck: document.deck });
+    const [full] = (await deck.read('/layout')).slides;
+    assert.equal(full.truncated, false, 'every element on the slide has a frame');
+    assert.ok(full.elements.some(item => item.id === target.id && item.layer === target.layer), 'the page still finds the target of the comment');
+    const [listed] = (await deck.call('list_review_comments', { deck_id: deck.deck_id })).comments;
+    assert.deepEqual([listed.id, listed.element.exists, listed.element.frame], [comment.id, true, { x: target.x, y: target.y, width: target.width, height: target.height }]);
   } finally { await deck.close(); }
 });
 

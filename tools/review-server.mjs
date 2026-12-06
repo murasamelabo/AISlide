@@ -14,7 +14,10 @@ import { join } from 'node:path';
 
 // response_bytes: the comments that one read of the assistant returns, as JSON. The tool response that carries them stays below the
 // smallest capacity profile (4 MiB), even if the text of each had to be escaped twice.
-export const REVIEW_LIMITS = Object.freeze({ comments: 200, entries: 20, text: 2000, body_bytes: 64 * 1024, image_cache_bytes: 48 * 1048576, wait_seconds: 600, elements: 600, response_bytes: 1048576 });
+// elements: the frames of one slide. The core takes at most 256 elements, those in groups included, in a slide, a layout and a master
+// each (elements_per_slide in crates/aislide-core/src/limits.rs), so every element that it draws on a slide has a frame, and the target
+// of a comment is found as long as the slide shows it.
+export const REVIEW_LIMITS = Object.freeze({ comments: 200, entries: 20, text: 2000, body_bytes: 64 * 1024, image_cache_bytes: 48 * 1048576, wait_seconds: 600, elements: 3 * 256, response_bytes: 1048576 });
 export const REVIEW_STATUSES = Object.freeze(['open', 'addressed', 'needs_user', 'resolved']);
 // Rendered at the canvas size, as preview_presentation does by default. The core renders a few pages per request; a batch that it cannot
 // render is split until each page goes alone (see renderPages).
@@ -155,12 +158,18 @@ function showsPageNumber(deck, slide) {
 	return slideLayers(deck, slide).some(({ layer, elements }) => shows(elements, layer, 0));
 }
 
+// The fields of a slide that the core draws its image from (render_with_effect_policy and slide_layers in
+// crates/aislide-core/src/render.rs, rendered_background and slide_theme in crates/aislide-core/src/design.rs): its elements, its
+// background and whether it takes that of its layout or master instead, its layout, and whether it hides the graphics of its master. Its
+// ID, title, notes, review data and native source are not drawn.
+export const DRAWN_SLIDE_FIELDS = Object.freeze(['elements', 'background', 'inherit_background', 'layout_id', 'hide_master_graphics']);
+
 // What the image of each slide shows, as a short hash of what the core draws it from (render_with_effect_policy in
 // crates/aislide-core/src/render.rs): the slide size, the theme, the embedded fonts that it draws text with (those whose license is
-// acknowledged, fonts::document_system), the master and the layout under the slide, the slide itself without its notes and its review
-// data (comments of the file, accessibility settings, reading order), and the page number when the slide shows one. An edit of another
-// slide leaves it as it was, unless the slide shows its page number and the edit changes its place in the deck, as adding or removing a
-// slide before it does. A comment is added only to a slide whose fingerprint is still the one that the page showed when the user chose
+// acknowledged, fonts::document_system), the master and the layout under the slide, the fields of the slide that are drawn, and the page
+// number when the slide shows one. An edit of what is not drawn, such as the notes or the title of the slide, leaves it as it was, and so
+// does an edit of another slide, unless the slide shows its page number and the edit changes its place in the deck, as adding or removing
+// a slide before it does. A comment is added only to a slide whose fingerprint is still the one that the page showed when the user chose
 // the comment's target (createComment). Each master and layout is hashed once.
 export function slideFingerprints(deck) {
 	const hash = value => createHash('sha256').update(JSON.stringify(value) ?? 'null').digest('base64url').slice(0, 22);
@@ -174,7 +183,7 @@ export function slideFingerprints(deck) {
 	const shared = hash([deck.width, deck.height, deck.design?.theme ?? null, fonts]);
 	return deck.slides.map((slide, index) => {
 		const { layout, master } = slideDesign(deck, slide);
-		const { notes: _notes, review: _review, ...drawn } = slide;
+		const drawn = DRAWN_SLIDE_FIELDS.map(field => slide[field] ?? null);
 		return hash([shared, part(master), part(layout), drawn, showsPageNumber(deck, slide) ? index + 1 : null]);
 	});
 }
