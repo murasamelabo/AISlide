@@ -26,6 +26,7 @@ const TEXT = japanese ? {
 	sentWaiting: 'AI に送りました。AI が作業を始めます。',
 	sentIdle: 'AI に送りました。AI は今は待機していないので、チャットで「レビューのコメントを反映して」と伝えてください。',
 	keptTyping: '保存しました。そのあとに入力した文は、コメントの編集欄に残っています。もう一度保存すると反映されます。',
+	slideChanged: 'コメントの付け先を選んだ後に、このスライドが変わりました。今のスライドで付け先を確かめてから、もう一度追加してください。入力した文は残っています。',
 	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
 	retry: 'もう一度読み込む', imageTimeout: '時間内に画像が届きませんでした。',
 	closed: 'このデッキはもう開かれていません。AI に新しいレビュー URL を頼んでください。',
@@ -60,6 +61,7 @@ const TEXT = japanese ? {
 	sentWaiting: 'Sent. The assistant starts working on it.',
 	sentIdle: 'Sent. The assistant is not waiting now: tell it in the chat to apply the review comments.',
 	keptTyping: 'Saved. The text you typed since is in the edit box of the comment; save again to apply it.',
+	slideChanged: 'This slide changed after you chose where the comment goes. Check the target on the slide as it is now, then add the comment again. Your text is still here.',
 	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
 	retry: 'Try again', imageTimeout: 'The image did not arrive in time.',
 	closed: 'This deck is no longer open. Ask the assistant for a new review URL.',
@@ -159,8 +161,11 @@ async function call(path, { method = 'GET', body, timeout } = {}) {
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
 	if (!response.ok) {
-		const error = new Error((await response.json().catch(() => ({}))).error ?? response.statusText);
+		const reply = await response.json().catch(() => ({}));
+		const error = new Error(reply.error ?? response.statusText);
 		error.status = response.status;
+		// A word that the page acts on, such as slide_changed.
+		error.code = reply.code;
 		throw error;
 	}
 	return response;
@@ -614,9 +619,10 @@ function renderComments() {
 	$('empty').hidden = shown.length > 0;
 }
 
-// A click on a slide while a comment is being written gives that comment a new place; its text stays.
+// A click on a slide while a comment is being written gives that comment a new place; its text stays. The comment takes the fingerprint
+// of the slide as the page shows it now: the server adds it only while the slide is still like that.
 function openComposer(slide, point, hits) {
-	draft = { slideId: slide.id, point, hits };
+	draft = { slideId: slide.id, fingerprint: slide.fingerprint, point, hits };
 	const select = $('target');
 	select.replaceChildren();
 	hits.forEach((item, index) => select.append(element('option', { text: describeElement(item), attributes: { value: `element:${index}` } })));
@@ -641,6 +647,21 @@ function showDraftTarget() {
 	const hit = draft.slideId === currentSlideId ? draftHit() : undefined;
 	const item = hit ? elementOf(slide, hit.id, hit.layer) : undefined;
 	if (item) place($('focus-box'), item); else $('focus-box').hidden = true;
+}
+// The server did not add a comment because its slide changed after the user chose the target (`chosen`, from the choice `value`). The
+// composer takes the target again from the slide as it is now, at the same place, and keeps the text. The element chosen stays chosen
+// while the slide still has it; otherwise the point is, or the slide for a comment on the whole slide: another element that is now under
+// the point is offered, never chosen for the user. The page shows that slide, so that the user checks the target before adding the
+// comment again.
+function retarget(chosen, value) {
+	const slide = slideOf(draft.slideId);
+	if (!slide) { showDraftTarget(); return; }
+	const kept = chosen ? elementOf(slide, chosen.id, chosen.layer) : undefined;
+	const under = draft.point ? elementsAt(slide, draft.point.x, draft.point.y, slopOf()) : [];
+	openComposer(slide, draft.point, kept ? [kept, ...under.filter(item => item !== kept)] : under);
+	$('target').value = kept ? 'element:0' : value === 'slide' || !draft.point ? 'slide' : 'point';
+	showDraftTarget();
+	if (slide.id !== currentSlideId) void showSlide(slideNumber(slide.id) - 1);
 }
 function closeComposer() {
 	draft = null;
@@ -763,14 +784,22 @@ function wire() {
 		// What is sent: the user may type on, pick another target or click another place while the request is out.
 		const sent = draft;
 		const value = $('target').value;
-		const body = { slide_id: draft.slideId, text: $('composer-text').value };
+		const body = { slide_id: draft.slideId, slide_fingerprint: draft.fingerprint, text: $('composer-text').value };
 		const hit = draftHit();
 		if (hit) Object.assign(body, { element_id: hit.id, element_layer: hit.layer });
 		if (value !== 'slide' && draft.point) body.point = draft.point;
 		sent.sending = true;
 		let added;
 		try { added = (await json('/comments', { method: 'POST', body })).comment; }
-		catch (error) { notice(TEXT.failed(error.message)); return; }
+		catch (error) {
+			if (error.code !== 'slide_changed') { notice(TEXT.failed(error.message)); return; }
+			// The slide changed after the target was chosen. The page reads the slide as it is now; until it has, another try is refused the
+			// same way. A comment that the user gave another place meanwhile keeps it.
+			try { await refresh(); } catch { /* The next poll reads it. */ }
+			if (draft === sent) retarget(draftHit(), $('target').value);
+			notice(TEXT.slideChanged);
+			return;
+		}
 		finally { sent.sending = false; }
 		// The composer closes only on the comment that it sent; one that has another target or place now stays, text and all.
 		const typed = draft === sent && $('target').value === value ? $('composer-text').value : undefined;

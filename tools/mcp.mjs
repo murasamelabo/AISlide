@@ -84,16 +84,21 @@ const loadedNow = name => toolProfile === 'full' || alwaysPublished(name) || loa
 const nestedAssetTools = new Set(['apply_operations', 'compose_slide', 'create_graph', 'add_graph', 'update_graph', 'transform_graph', 'layout_graph', 'apply_graph', 'create_part', 'add_part', 'update_part', 'create_guided_presentation', 'validate_guided_presentation', 'preview_slide_revision', 'preview_recipe', 'apply_recipe']);
 const candidateLifetimeMs = 10 * 60 * 1000;
 const coreTimings = new AsyncLocalStorage();
+// A tool call, as requestCore knows it: the time it spends in the core, and how its requests are named and ordered in the queues of the
+// core lanes.
+const callTiming = (tool, readOnly) => ({ tool, readOnly, started: performance.now(), core_calls: 0, core_roundtrip_ms: 0, slots: [], in_core: [] });
 const client = new AislideClient(requestCore);
 // The review page renders from a copy of the document through the same core lanes as the tools. It neither takes nor waits for a deck
-// lock, so the assistant's edits never wait for the page; a page that asks during an edit sees the revision before it.
+// lock, so the assistant's edits never wait for the page; a page that asks during an edit sees the revision before it. Each render takes
+// the lanes as a read-only call of its own, which a busy reply names review_page: it is never a request of the tool call that opened the
+// review, nor waits for the other renders of the page as requests of one call do.
 const review = reviewModeAtStartup ? createReviewService({
 	outputDirectory,
 	deck: deck_id => {
 		const state = decks.get(deck_id);
 		return state && { summary: () => state.getSummary({ limit: 0 }), document: () => state.document };
 	},
-	render: (document, page_indices, signal) => requestCore({ op: 'preview_presentation', document, options: { ...REVIEW_PREVIEW, page_indices } }, { signal }),
+	render: (document, page_indices, signal) => coreTimings.run(callTiming('review_page', true), () => requestCore({ op: 'preview_presentation', document, options: { ...REVIEW_PREVIEW, page_indices } }, { signal })),
 }) : undefined;
 // The review ends with the connection. The stdio transport does not watch for the end of stdin, which is all that a client that goes
 // away leaves; without this, a render under way, or a page that keeps asking for images, would keep this process running.
@@ -1221,7 +1226,7 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 		inputSchema: lenientSchema ?? schema,
 		annotations,
 	}, async (input, extra) => {
-		const timing = { tool: name, readOnly, started: performance.now(), core_calls: 0, core_roundtrip_ms: 0, slots: [], in_core: [] };
+		const timing = callTiming(name, readOnly);
 		let releaseLocks;
 		let stopProgress;
 		try {

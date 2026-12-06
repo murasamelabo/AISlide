@@ -5410,6 +5410,59 @@ test('pr121 a call that cannot wait for the core is refused with the busy reply 
   }, ['--busy-timeout-ms', '0']);
 });
 
+test('the review page renders as a read-only caller of its own, not as the call that opened the review', async () => {
+  await feedbackMcpFixture(async ({ registrations, call, calls, fixture }) => {
+    const { request } = await import('node:http');
+    const invoke = async (name, input) => {
+      const tool = registrations.get(name);
+      const result = await tool.callback(tool.config.inputSchema.parse(input), { signal: new AbortController().signal });
+      return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
+    };
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jg7EAAAAASUVORK5CYII=';
+    const started = Promise.withResolvers();
+    const gate = Promise.withResolvers();
+    fixture.onRequest = async coreRequest => {
+      if (coreRequest.op === 'create_presentation') {
+        // Five slides, which the page asks for in two renders: four slides and one.
+        const created = fixture.answer(coreRequest);
+        created.deck.slides = Array.from({ length: 5 }, (_, index) => ({ id: `slide-${index + 1}`, title: `Synthetic ${index + 1}`, background: 'FFFFFF', elements: [], notes: '' }));
+        return created;
+      }
+      if (coreRequest.op !== 'preview_presentation') return fixture.answer(coreRequest);
+      started.resolve();
+      await gate.promise;
+      return { revision: coreRequest.document.revision, hash: coreRequest.document.hash, warnings: [], office_visual_parity: false,
+        images: [{ base64: png, mime_type: 'image/png', width: 1, height: 1 }], pages: coreRequest.options.page_indices.map(page_index => ({ page_index, image_index: 0, width: 1, height: 1 })) };
+    };
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic review' });
+    const opened = await call('open_review', { deck_id });
+    const url = new URL(opened.url);
+    // The status of the page's request for the image of a slide.
+    const image = index => new Promise((done, fail) => {
+      const sent = request({ host: '127.0.0.1', port: url.port, path: `/api/decks/${deck_id}/pages/${index}?hash=${opened.hash}`, agent: false,
+        headers: { Host: url.host, 'X-AISlide-Review-Token': url.hash.slice('#token='.length) } }, response => { response.resume(); response.on('end', () => done(response.statusCode)); });
+      sent.on('error', fail);
+      sent.end();
+    });
+    const first = image(0);
+    await started.promise;
+    try {
+      // While a render of the page holds the core, no call changes anything, and a call that cannot wait learns what holds the core.
+      assert.equal((await call('list_decks')).mutation_in_progress, false);
+      const refused = await invoke('preview_presentation', { deck_id, include_images: false });
+      assert.equal(refused.isError, true);
+      assert.equal(refused.payload.active_tool, 'review_page');
+      assert.equal(refused.payload.message, "Core is busy while 'review_page' is in progress. Wait for the active call to finish and retry this read-only request.");
+      // Another render of the page is a request of its own, not one more request of the call that opened the review: on a server that
+      // does not wait, it is refused at once instead of waiting for the first one.
+      const requests = calls.length;
+      assert.equal(await image(4), 503);
+      assert.equal(calls.length, requests, 'the refused render did not reach the core');
+    } finally { gate.resolve(); }
+    assert.equal(await first, 200);
+  }, ['--tool-profile', 'full', '--review-mode', 'on', '--busy-timeout-ms', '0']);
+});
+
 test('pr121 overlapping deck-creating calls each hold a slot, so the open-deck limit also bounds decks still being opened', async () => {
   await feedbackMcpFixture(async ({ registrations, call, calls, fixture }) => {
     const invoke = (name, input) => {

@@ -1,6 +1,7 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve, join } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,7 @@ import { Agent, request } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { guidedExamples } from './guided-demo.mjs';
-import { REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideGeometry } from './review-server.mjs';
+import { REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry } from './review-server.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review'];
@@ -75,8 +76,10 @@ async function reviewedDeck({ outputDirectory = true, args = [], create = guided
       return JSON.parse(response.body);
     };
     const post = (path, value, headers = {}) => api(path, { method: 'POST', body: JSON.stringify(value), headers: { Origin: page.origin, 'Content-Type': 'application/json', ...headers } });
+    // A comment as the page adds it, with the fingerprint of its slide as the page shows it now, unless the test gives one.
     const comment = async value => {
-      const response = await post('/comments', value);
+      const slide_fingerprint = value.slide_fingerprint ?? (await read('/layout')).slides.find(slide => slide.id === value.slide_id)?.fingerprint;
+      const response = await post('/comments', { ...value, slide_fingerprint });
       assert.equal(response.status, 201, response.body.toString());
       return JSON.parse(response.body).comment;
     };
@@ -164,6 +167,41 @@ test('review frames follow flipped groups and include what the layout and the ma
   const limited = slideGeometry(deck, slide, 2);
   assert.deepEqual(limited.elements.map(item => [item.layer, item.id]), [['layout:l1', 'band'], ['slide', 'logo']]);
   assert.equal(limited.truncated, true);
+});
+
+test('a slide fingerprint changes with what the image of the slide shows, and only with that', () => {
+  const deck = () => ({
+    title: 'Synthetic deck', width: 1280, height: 720,
+    design: { theme: { colors: { accent1: '336699' } }, masters: [{ id: 'm1', elements: [] }], layouts: [{ id: 'l1', master_id: 'm1', elements: [] }] },
+    slides: [
+      { id: 's1', layout_id: 'l1', title: 'One', elements: [{ id: 'headline', type: 'text', x: 0, y: 0, width: 100, height: 40, text: 'Hello' }], notes: 'Say hello' },
+      { id: 's2', layout_id: 'l1', title: 'Two', elements: [] },
+    ],
+  });
+  const fingerprints = (edit = () => {}) => {
+    const value = deck();
+    edit(value);
+    return slideFingerprints(value);
+  };
+  const [first, second] = fingerprints();
+  assert.notEqual(first, second);
+  assert.deepEqual(fingerprints(value => {
+    value.title = 'Renamed deck';
+    value.slides[0].notes = 'Say it twice';
+    value.slides[0].review = { reading_order: ['headline'] };
+  }), [first, second], 'the deck title, notes and review data are not drawn');
+  const edited = fingerprints(value => { value.slides[0].elements[0].text = 'Hi'; });
+  assert.notEqual(edited[0], first, 'an edit of the slide changes its fingerprint');
+  assert.equal(edited[1], second, 'and leaves the other slides as they were');
+  for (const [what, edit] of [
+    ['the master', value => { value.design.masters[0].elements.push({ id: 'logo', type: 'rect', x: 0, y: 0, width: 10, height: 10 }); }],
+    ['the layout', value => { value.design.layouts[0].background = 'F2F2F2'; }],
+    ['the theme', value => { value.design.theme.colors.accent1 = '993366'; }],
+    ['the slide size', value => { value.width = 960; }],
+  ]) {
+    const changed = fingerprints(edit);
+    assert.ok(changed[0] !== first && changed[1] !== second, `a change of ${what} changes every slide that shows it`);
+  }
 });
 
 test('review mode is off by default: no review tools, no page and no instruction', async () => {
@@ -259,7 +297,7 @@ test('comments go from the page to the assistant and back, and are saved apart f
       [{ slide_id: slide.id, text: '   ' }, /empty/],
       [{ slide_id: slide.id, text: 'x'.repeat(REVIEW_LIMITS.text + 1) }, /exceeds/],
     ]) {
-      const refused = await deck.post('/comments', value);
+      const refused = await deck.post('/comments', { slide_fingerprint: slide.fingerprint, ...value });
       assert.equal(refused.status, 400, JSON.stringify(value));
       assert.match(JSON.parse(refused.body).error, pattern);
     }
@@ -335,12 +373,41 @@ test('the review page frames what the master draws, and a comment there names it
   try {
     const [slide] = (await deck.read('/layout')).slides;
     assert.deepEqual(slide.elements.map(item => [item.layer, item.id, item.x, item.y, item.width, item.height]), [['master:preset-master', 'preset-corner', 1152, 0, 128, 64]]);
-    const bare = await deck.post('/comments', { slide_id: slide.id, element_id: 'preset-corner', text: 'x' });
+    const bare = await deck.post('/comments', { slide_id: slide.id, slide_fingerprint: slide.fingerprint, element_id: 'preset-corner', text: 'x' });
     assert.equal(bare.status, 400, 'without a layer the ID names an element of the slide itself');
     const created = await deck.comment({ slide_id: slide.id, element_id: 'preset-corner', element_layer: 'master:preset-master', text: 'Make the corner smaller' });
     assert.deepEqual([created.element_layer, created.element_path], ['master:preset-master', ['preset-corner']]);
     const [listed] = (await deck.call('list_review_comments', { deck_id: deck.deck_id })).comments;
     assert.deepEqual(listed.element, { id: 'preset-corner', layer: 'master:preset-master', path: ['preset-corner'], type: 'polygon', label: '', exists: true, frame: { x: 1152, y: 0, width: 128, height: 64 } });
+  } finally { await deck.close(); }
+});
+
+test('a comment is not added to a slide that changed after the user chose its target', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const seen = await deck.read('/layout');
+    const [first, second] = seen.slides;
+    assert.equal(new Set(seen.slides.map(slide => slide.fingerprint)).size, seen.slides.length, 'each slide has a fingerprint of its own');
+    // The assistant edits the second slide while the user writes a comment on its headline.
+    const state = await deck.read();
+    await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: state.revision, expected_hash: state.hash, operations: [{ op: 'set_rich_text', slide_id: second.id, id: 'headline', paragraphs: [{ runs: [{ text: 'Changed while the user wrote' }] }] }] });
+    const now = await deck.read('/layout');
+    assert.equal(now.slides[0].fingerprint, first.fingerprint, 'an edit of another slide leaves the fingerprint as it was');
+    assert.notEqual(now.slides[1].fingerprint, second.fingerprint);
+    const request = { slide_id: second.id, element_id: 'headline', point: { x: 100, y: 100 }, text: 'Shorten this headline' };
+    const refused = await deck.post('/comments', { ...request, slide_fingerprint: second.fingerprint });
+    assert.equal(refused.status, 409);
+    assert.deepEqual(Object.keys(JSON.parse(refused.body)), ['error', 'code']);
+    assert.equal(JSON.parse(refused.body).code, 'slide_changed');
+    const bare = await deck.post('/comments', request);
+    assert.equal(bare.status, 400, 'without the fingerprint the server cannot know what the user saw');
+    assert.match(JSON.parse(bare.body).error, /slide_fingerprint/);
+    assert.equal((await deck.read('/comments')).comments.length, 0, 'nothing refused was stored');
+    // A comment on a slide that did not change goes in, and so does one whose target the user chose again on the slide as it is now.
+    const kept = await deck.comment({ slide_id: first.id, slide_fingerprint: first.fingerprint, text: 'Use more white space' });
+    const again = await deck.comment({ ...request, slide_fingerprint: now.slides[1].fingerprint });
+    assert.deepEqual([kept.created_revision, again.created_revision], [state.revision + 1, state.revision + 1]);
+    assert.match(again.element_label, /Changed while the user wrote/);
   } finally { await deck.close(); }
 });
 
@@ -534,21 +601,40 @@ test('a slide that the core cannot draw leaves the other slides of its batch vis
   } finally { await deck.close(); }
 });
 
-// A review service without the MCP server, for a synthetic deck of one empty slide whose renders wait until they are aborted.
-function stubReview() {
+// A review service without the MCP server, for a synthetic deck of one empty slide whose renders wait until they are aborted, unless the
+// test gives its own render.
+function stubReview(render) {
   const summary = { title: 'Synthetic deck', revision: 1, hash: 'a'.repeat(64), width: 1280, height: 720, slide_count: 1 };
   const document = { revision: 1, hash: summary.hash, deck: { title: summary.title, width: 1280, height: 720, slides: [{ id: 'page-1', title: 'Synthetic page', elements: [] }] } };
   const state = { closed: new Set(), renders: [] };
   const service = createReviewService({
     deck: deck_id => (state.closed.has(deck_id) ? undefined : { summary: () => summary, document: () => structuredClone(document) }),
-    render: (_document, _pages, signal) => new Promise((_resolve, reject) => {
+    render: render ?? ((_document, _pages, signal) => new Promise((_resolve, reject) => {
       state.renders.push(signal);
       signal.addEventListener('abort', () => reject(new Error('Operation cancelled')), { once: true });
-    }),
+    })),
   });
   const headers = url => ({ Host: url.host, 'X-AISlide-Review-Token': url.hash.slice('#token='.length) });
   return { service, state, summary, headers };
 }
+
+test('the review page does not run in the async context of the call that opened the review', { timeout: 30000 }, async () => {
+  // The MCP server tells its tool calls apart by such a context; a render of the page that ran in the context of the call that opened the
+  // review would count as a request of that call (requestCore in tools/mcp.mjs).
+  const calls = new AsyncLocalStorage();
+  const seen = [];
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jg7EAAAAASUVORK5CYII=';
+  const { service, summary, headers } = stubReview(async (_document, pages) => {
+    seen.push(calls.getStore());
+    return { images: [{ base64: png, mime_type: 'image/png', width: 1, height: 1 }], pages: pages.map(page_index => ({ page_index, image_index: 0, width: 1, height: 1 })) };
+  });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await calls.run({ tool: 'open_review' }, () => service.open(deck_id))).url);
+    assert.equal((await http(`${url.origin}/api/decks/${deck_id}/pages/0?hash=${summary.hash}`, { headers: headers(url) })).status, 200);
+    assert.deepEqual(seen, [undefined]);
+  } finally { service.close(); }
+});
 
 test('closing the review service stops its page server and cancels the renders under way', { timeout: 30000 }, async () => {
   const { service, state, summary, headers } = stubReview();

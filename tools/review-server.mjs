@@ -6,8 +6,9 @@
 // Only this machine reaches the page and its data. The server listens on 127.0.0.1 and answers only requests whose Host names that
 // address and its port, so that a page elsewhere cannot rebind a name of its own to it. Data goes only to requests that carry the token of
 // the review URL, which a page of another origin cannot read, and a request that changes comments must also come from the page (Origin).
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createServer } from 'node:http';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -37,11 +38,13 @@ const SECURITY_HEADERS = {
 	'Cache-Control': 'no-store',
 };
 
+// `code`, when given, is a word that the page acts on; the message is for people.
 export class ReviewError extends Error {
-	constructor(status, message) {
+	constructor(status, message, code) {
 		super(message);
 		this.name = 'ReviewError';
 		this.status = status;
+		if (code) this.code = code;
 	}
 }
 
@@ -105,12 +108,18 @@ export function slideElements(elements, limit = REVIEW_LIMITS.elements, layer = 
 	return { elements: flat, truncated };
 }
 
-// The layers that the core paints on a slide, in order: the master unless the slide hides its graphics, the layout, then the slide
-// itself (slide_layers in crates/aislide-core/src/render.rs).
-export function slideLayers(deck, slide) {
+// The layout and the master under a slide.
+function slideDesign(deck, slide) {
 	const design = deck.design;
 	const layout = design ? (slide.layout_id != null ? design.layouts.find(item => item.id === slide.layout_id) : undefined) ?? design.layouts[0] : undefined;
 	const master = layout ? design.masters.find(item => item.id === layout.master_id) : undefined;
+	return { layout, master };
+}
+
+// The layers that the core paints on a slide, in order: the master unless the slide hides its graphics, the layout, then the slide
+// itself (slide_layers in crates/aislide-core/src/render.rs).
+export function slideLayers(deck, slide) {
+	const { layout, master } = slideDesign(deck, slide);
 	return [
 		...(master && !slide.hide_master_graphics ? [{ layer: `master:${master.id}`, elements: master.elements }] : []),
 		...(layout ? [{ layer: `layout:${layout.id}`, elements: layout.elements }] : []),
@@ -132,11 +141,32 @@ export function slideGeometry(deck, slide, limit = REVIEW_LIMITS.elements) {
 	return { elements: layers.reverse().flat(), truncated };
 }
 
+// What the image of each slide shows, as a short hash of what the core draws it from: the slide size, the theme, the master and the
+// layout under the slide, and the slide itself without its notes and its review data (comments of the file, accessibility settings,
+// reading order). An edit elsewhere in the deck leaves it as it was. A comment is added only to a slide whose fingerprint is still the
+// one that the page showed when the user chose the comment's target (createComment). Each master and layout is hashed once.
+export function slideFingerprints(deck) {
+	const hash = value => createHash('sha256').update(JSON.stringify(value) ?? 'null').digest('base64url').slice(0, 22);
+	const parts = new Map();
+	const part = item => {
+		if (!item) return null;
+		if (!parts.has(item)) parts.set(item, hash(item));
+		return parts.get(item);
+	};
+	const shared = hash([deck.width, deck.height, deck.design?.theme ?? null]);
+	return deck.slides.map(slide => {
+		const { layout, master } = slideDesign(deck, slide);
+		const { notes: _notes, review: _review, ...drawn } = slide;
+		return hash([shared, part(master), part(layout), drawn]);
+	});
+}
+
 function deckLayout(document) {
 	const { deck } = document;
+	const fingerprints = slideFingerprints(deck);
 	return {
 		revision: document.revision, hash: document.hash, title: deck.title, width: deck.width, height: deck.height,
-		slides: deck.slides.map((slide, index) => ({ index, id: slide.id, title: slide.title, ...slideGeometry(deck, slide) })),
+		slides: deck.slides.map((slide, index) => ({ index, id: slide.id, title: slide.title, fingerprint: fingerprints[index], ...slideGeometry(deck, slide) })),
 	};
 }
 
@@ -196,6 +226,10 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	const assetCache = new Map();
 	const folder = outputDirectory ? join(outputDirectory, 'aislide-review') : undefined;
 	const stopping = new AbortController();
+	// The page server runs in the async context in which the service was made. Started from the call that opens the first review, it would
+	// otherwise run every request of the page in the context of that call, long after it ended: the MCP server would count the renders of
+	// the page as requests of that call (requestCore in tools/mcp.mjs).
+	const outside = AsyncLocalStorage.snapshot();
 	let listening;
 	let port;
 	let server;
@@ -405,13 +439,20 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	}
 
 	function createComment(review, open, body) {
-		only(body, ['slide_id', 'element_id', 'element_layer', 'point', 'text']);
+		only(body, ['slide_id', 'slide_fingerprint', 'element_id', 'element_layer', 'point', 'text']);
 		if (review.comments.length >= REVIEW_LIMITS.comments) throw new ReviewError(409, `At most ${REVIEW_LIMITS.comments} comments per deck; delete finished ones first`);
 		const text = reviewText(body.text);
+		if (typeof body.slide_fingerprint !== 'string') throw new ReviewError(400, 'slide_fingerprint is required: the fingerprint of the slide in the layout that the page showed when the target was chosen');
 		const summary = open.summary();
 		const snapshot = snapshotOf(review, open, summary);
 		const slide = snapshot.layout.slides.find(item => item.id === body.slide_id);
 		if (!slide) throw new ReviewError(400, 'Unknown slide; reload the page');
+		// The user chose the target on the slide as the page showed it then. A slide that has changed since may no longer show what the
+		// comment is about, and its element may be another one or gone: the comment is not added, and the page lets the user check the
+		// target on the slide as it is now before adding it again.
+		if (body.slide_fingerprint !== slide.fingerprint) {
+			throw new ReviewError(409, 'The slide changed after the target of the comment was chosen; check the target on the slide as it is now and add the comment again', 'slide_changed');
+		}
 		let element = null;
 		if (body.element_id !== undefined && body.element_id !== null) {
 			element = elementIn(slide, body.element_id, body.element_layer ?? 'slide');
@@ -588,7 +629,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		} catch (error) {
 			const status = error instanceof ReviewError ? error.status : error?.name === 'BusyTimeoutError' ? 503 : 500;
 			const message = error instanceof Error ? error.message : 'The request failed';
-			if (!response.headersSent) sendJson(response, status, { error: message });
+			if (!response.headersSent) sendJson(response, status, { error: message, ...(error instanceof ReviewError && error.code ? { code: error.code } : {}) });
 			else response.destroy();
 		}
 	}
@@ -596,7 +637,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	const stoppedError = () => new ReviewError(503, 'The review server has stopped: its MCP connection ended');
 	function listen() {
 		if (stopping.signal.aborted) return Promise.reject(stoppedError());
-		listening ??= new Promise((resolve, reject) => {
+		listening ??= new Promise((resolve, reject) => outside(() => {
 			const created = createServer((request, response) => { void handle(request, response); });
 			server = created;
 			created.requestTimeout = 60000;
@@ -612,7 +653,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 				port = created.address().port;
 				resolve(port);
 			});
-		});
+		}));
 		return listening;
 	}
 
