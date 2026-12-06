@@ -93,8 +93,11 @@ const review = reviewModeAtStartup ? createReviewService({
 		const state = decks.get(deck_id);
 		return state && { summary: () => state.getSummary({ limit: 0 }), document: () => state.document };
 	},
-	render: (document, page_indices) => requestCore({ op: 'preview_presentation', document, options: { ...REVIEW_PREVIEW, page_indices } }),
+	render: (document, page_indices, signal) => requestCore({ op: 'preview_presentation', document, options: { ...REVIEW_PREVIEW, page_indices } }, { signal }),
 }) : undefined;
+// The review ends with the connection. The stdio transport does not watch for the end of stdin, which is all that a client that goes
+// away leaves; without this, a render under way, or a page that keeps asking for images, would keep this process running.
+if (review) for (const event of ['end', 'close']) process.stdin.once(event, () => review.close());
 const imageResult = Symbol('imageResult');
 const MAX_QUEUED_CALLS = 32;
 const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_deck', 'get_deck_summary', 'list_decks', 'get_session_recovery', 'list_assets', 'discover_tools', 'get_tool_schema', 'capacity_profiles', 'layout_patterns', 'set_layout_patterns', 'set_proposal_mode', 'design_tokens', 'get_graph', ...reviewModeTools]);

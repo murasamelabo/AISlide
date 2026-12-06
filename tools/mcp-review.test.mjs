@@ -8,7 +8,7 @@ import { Agent, request } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { guidedExamples } from './guided-demo.mjs';
-import { REVIEW_LIMITS, reviewText, slideElements, slideGeometry } from './review-server.mjs';
+import { REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideGeometry } from './review-server.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review'];
@@ -534,17 +534,76 @@ test('a slide that the core cannot draw leaves the other slides of its batch vis
   } finally { await deck.close(); }
 });
 
-test('an open review page does not keep the server running after its connection ends', { timeout: 120000 }, async () => {
+// A review service without the MCP server, for a synthetic deck of one empty slide whose renders wait until they are aborted.
+function stubReview() {
+  const summary = { title: 'Synthetic deck', revision: 1, hash: 'a'.repeat(64), width: 1280, height: 720, slide_count: 1 };
+  const document = { revision: 1, hash: summary.hash, deck: { title: summary.title, width: 1280, height: 720, slides: [{ id: 'page-1', title: 'Synthetic page', elements: [] }] } };
+  const state = { closed: new Set(), renders: [] };
+  const service = createReviewService({
+    deck: deck_id => (state.closed.has(deck_id) ? undefined : { summary: () => summary, document: () => structuredClone(document) }),
+    render: (_document, _pages, signal) => new Promise((_resolve, reject) => {
+      state.renders.push(signal);
+      signal.addEventListener('abort', () => reject(new Error('Operation cancelled')), { once: true });
+    }),
+  });
+  const headers = url => ({ Host: url.host, 'X-AISlide-Review-Token': url.hash.slice('#token='.length) });
+  return { service, state, summary, headers };
+}
+
+test('closing the review service stops its page server and cancels the renders under way', { timeout: 30000 }, async () => {
+  const { service, state, summary, headers } = stubReview();
+  const deck_id = randomUUID();
+  const url = new URL((await service.open(deck_id)).url);
+  const image = http(`${url.origin}/api/decks/${deck_id}/pages/0?hash=${summary.hash}`, { headers: headers(url) }).then(response => response.status, error => error.code);
+  await until(() => state.renders.length === 1, 'the render');
+  service.close();
+  assert.equal(state.renders[0].aborted, true, 'the render under way is cancelled');
+  assert.ok([500, 'ECONNRESET'].includes(await image), 'the request for the image ends');
+  await assert.rejects(http(`${url.origin}/api/decks/${deck_id}`, { headers: headers(url) }), /ECONNREFUSED/);
+  await assert.rejects(service.open(deck_id), /stopped/);
+  // A service closed while its page server starts does not leave the call waiting.
+  const starting = stubReview().service;
+  const opening = starting.open(randomUUID());
+  starting.close();
+  await assert.rejects(opening, /stopped/);
+});
+
+test('open_review gives no URL for a deck that closes while the page server starts', { timeout: 30000 }, async () => {
+  const { service, state, headers } = stubReview();
+  try {
+    // The first review starts the page server; the deck closes meanwhile.
+    const closing = randomUUID();
+    const opening = service.open(closing);
+    state.closed.add(closing);
+    service.forget(closing);
+    await assert.rejects(opening, /Unknown deck handle/);
+    // No review was left behind for it.
+    const url = new URL((await service.open(randomUUID())).url);
+    const response = await http(`${url.origin}/api/decks/${closing}`, { headers: headers(url) });
+    assert.equal(response.status, 404);
+    assert.match(JSON.parse(response.body).error, /No review is open/);
+  } finally { service.close(); }
+});
+
+test('an open review page or a waiting wait_for_review does not keep the server running after its connection ends', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck({ outputDirectory: false });
   const agent = new Agent({ keepAlive: true });
   try {
+    const state = await deck.read('');
     assert.equal((await deck.api('', { agent })).status, 200);
+    // The assistant still waits for the page, and the page asks for an image, when the client goes.
+    const waiting = deck.client.callTool({ name: 'wait_for_review', arguments: { deck_id: deck.deck_id, timeout_seconds: 60 } }).catch(() => {});
+    await until(async () => (await deck.read('')).ai_waiting, 'the wait');
+    const image = deck.api(`/pages/0?hash=${state.hash}`).then(response => response.status, error => error.code);
     const pid = deck.transport.pid;
     const started = performance.now();
     await deck.client.close();
     // The client waits two seconds for the server to end by itself before it signals the process.
     assert.ok(performance.now() - started < 1900, `the server ended by itself (${Math.round(performance.now() - started)}ms)`);
     assert.throws(() => process.kill(pid, 0), /ESRCH/);
+    // The image came before the end, or its render was cancelled with the connection.
+    assert.ok([200, 'ECONNRESET', 'ECONNREFUSED'].includes(await image), 'the request for the image ends');
+    await waiting;
   } finally {
     agent.destroy();
     await deck.client.close().catch(() => {});

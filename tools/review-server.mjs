@@ -186,15 +186,19 @@ async function writeReviewFile(directory, name, value) {
 }
 
 // deck(deck_id) returns { summary(), document() } for an open deck and undefined otherwise; summary() is cheap, document() a copy.
-// render(document, page_indices) renders pages with REVIEW_PREVIEW through the core.
+// render(document, page_indices, signal) renders pages with REVIEW_PREVIEW through the core; the signal aborts the render when the service
+// closes. close() ends the service with the MCP connection: the page server stops and the renders under way end, so that nothing of
+// the review keeps the process running after its client has gone.
 export function createReviewService({ outputDirectory, deck, render, assetDirectory = new URL('./review/', import.meta.url) }) {
 	const token = randomBytes(24).toString('base64url');
 	const tokenBytes = Buffer.from(token);
 	const reviews = new Map();
 	const assetCache = new Map();
 	const folder = outputDirectory ? join(outputDirectory, 'aislide-review') : undefined;
+	const stopping = new AbortController();
 	let listening;
 	let port;
+	let server;
 
 	const openDeck = deck_id => {
 		const value = deck(deck_id);
@@ -274,7 +278,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	// may not repeat ends the rendering instead (a busy core, a cancelled request, a request out of time): the page asks again later.
 	async function renderPages(review, snapshot, document, pages, failures = new Map()) {
 		let result;
-		try { result = await render(document, pages); }
+		try { result = await render(document, pages, stopping.signal); }
 		catch (error) {
 			if (transient(error)) throw error;
 			if (pages.length === 1) {
@@ -589,17 +593,23 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		}
 	}
 
+	const stoppedError = () => new ReviewError(503, 'The review server has stopped: its MCP connection ended');
 	function listen() {
+		if (stopping.signal.aborted) return Promise.reject(stoppedError());
 		listening ??= new Promise((resolve, reject) => {
-			const server = createServer((request, response) => { void handle(request, response); });
-			server.requestTimeout = 60000;
-			server.headersTimeout = 10000;
+			const created = createServer((request, response) => { void handle(request, response); });
+			server = created;
+			created.requestTimeout = 60000;
+			created.headersTimeout = 10000;
 			// The page never keeps this process alive: it ends with its MCP connection.
-			server.on('connection', socket => socket.unref());
-			server.once('error', error => { listening = undefined; reject(error); });
-			server.listen(0, '127.0.0.1', () => {
-				server.unref();
-				port = server.address().port;
+			created.on('connection', socket => socket.unref());
+			created.once('error', error => { listening = undefined; reject(error); });
+			// A close while the server starts ends the wait for it; close() closes the server.
+			stopping.signal.addEventListener('abort', () => reject(stoppedError()), { once: true });
+			created.listen(0, '127.0.0.1', () => {
+				created.unref();
+				if (stopping.signal.aborted) return;
+				port = created.address().port;
 				resolve(port);
 			});
 		});
@@ -618,8 +628,13 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 
 	return {
 		async open(deck_id) {
-			const open = openDeck(deck_id);
+			// This answers the assistant, as other tools do for a deck that is not open.
+			const unknown = () => new ReviewError(404, 'Unknown deck handle; use list_decks to find an open deck, or create one');
+			if (!deck(deck_id)) throw unknown();
 			await listen();
+			// The deck may have been closed while the page server started: a review and its URL are only made for a deck that is open now.
+			const open = deck(deck_id);
+			if (!open) throw unknown();
 			const created = !reviews.has(deck_id);
 			const review = ensure(deck_id);
 			const summary = open.summary();
@@ -686,6 +701,8 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 					if (!summary) { waiter.fail(new Error('The deck was closed')); return; }
 					waiter.done({ submitted: false, timed_out: true, waited_seconds: Math.round((performance.now() - started) / 1000), deck_id, revision: summary.revision, hash: summary.hash, counts: counts(review.comments) });
 				}, timeoutMs);
+				// The connection keeps the process running while it lasts; a wait left when it ends does not.
+				timer.unref?.();
 				signal?.addEventListener('abort', onAbort, { once: true });
 				review.waiters.add(waiter);
 			});
@@ -696,6 +713,13 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			reviews.delete(deck_id);
 			if (review.snapshot) clearTimeout(review.snapshot.idle);
 			for (const waiter of [...review.waiters]) waiter.fail(new Error('The deck was closed'));
+		},
+		// Ends the page server, its connections and the renders under way. Comment files being written are finished.
+		close() {
+			if (stopping.signal.aborted) return;
+			stopping.abort();
+			server?.close();
+			server?.closeAllConnections();
 		},
 	};
 }
