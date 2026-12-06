@@ -260,6 +260,33 @@ test('a slide fingerprint follows the fonts that the core draws text with and th
   ]) assert.deepEqual(moved(edit), expected, what);
 });
 
+test('an element label gives the page number that the core draws on the slide, not the cached text of a slide number field', () => {
+  // The page names elements by their labels, and a comment keeps the label of its element as what the user saw.
+  const run = (text, kind) => ({ text, ...(kind ? { field: { id: '{00112233-4455-6677-8899-AABBCCDDEEFF}', kind } } : {}) });
+  const text = (id, ...runs) => ({ id, type: 'text', x: 0, y: 0, width: 100, height: 20, text: runs.map(item => item.text).join(''), format: { paragraphs: [{ runs }] } });
+  const deck = {
+    width: 1280, height: 720,
+    design: {
+      masters: [{ id: 'm1', elements: [text('master-number', run('9', 'slidenum'))] }],
+      layouts: [{ id: 'l1', master_id: 'm1', elements: [text('layout-footer', run('Page '), run('9', 'slidenum'), run(' of 12'))] }],
+    },
+    slides: [{ id: 's1', layout_id: 'l1', elements: [
+      text('number', run('9', 'slidenum')),
+      { ...text('shape-number', run('9', 'slidenum')), type: 'shape', preset: 'rect' },
+      { id: 'footer', type: 'group', x: 0, y: 600, width: 1280, height: 120, view_width: 1280, view_height: 120, children: [text('grouped-number', run('No. '), run('9', 'slidenum'))] },
+      text('date', run('June 1, 2026', 'datetime1')),
+      { id: 'lines', type: 'text', x: 0, y: 0, width: 100, height: 40, text: 'Slide 9\nnext', format: { paragraphs: [{ runs: [run('Slide '), run('9', 'slidenum')] }, { runs: [run('next')] }] } },
+    ] }],
+  };
+  const labels = number => Object.fromEntries(slideGeometry(deck, deck.slides[0], REVIEW_LIMITS.elements, number).elements.map(item => [`${item.layer}/${item.id}`, item.label]));
+  assert.deepEqual(labels(3), {
+    'master:m1/master-number': '3', 'layout:l1/layout-footer': 'Page 3 of 12', 'slide/number': '3', 'slide/shape-number': '3',
+    'slide/footer': '', 'slide/grouped-number': 'No. 3', 'slide/date': 'June 1, 2026', 'slide/lines': 'Slide 3 next',
+  });
+  // Without the position of the slide, a label keeps the text as the document holds it.
+  assert.equal(labels(undefined)['slide/number'], '9');
+});
+
 test('the review follows the deck and slide fields and the element limit of the core', async () => {
   // Each field of a deck and of a slide in the core is either drawn, and so in the fingerprint, or not drawn. A field that the core adds
   // fails here until it is placed in one of the two.
@@ -492,7 +519,7 @@ test('a comment is not added to a slide that changed after the user chose its ta
   } finally { await deck.close(); }
 });
 
-test('a slide that shows its page number has another fingerprint at another place, and a comment chosen before the move is refused', { timeout: 120000 }, async () => {
+test('a slide that shows its page number has another fingerprint and label at another place, and a comment chosen before the move is refused', { timeout: 120000 }, async () => {
   // The first slide shows its page number through the slide number field of the design; the second shows none.
   const create = async session => {
     const { deck_id } = await session.call('create_presentation', { title: 'Synthetic numbered deck' });
@@ -517,6 +544,9 @@ test('a slide that shows its page number has another fingerprint at another plac
     // The assistant moves the numbered slide to the end while the user writes a comment on it. The slide is the same in the document,
     // with the same cached text in its field, but its image shows another page number.
     const document = await deck.call('get_document', { deck_id: deck.deck_id });
+    const numberId = document.deck.slides[0].elements.find(element => (element.format?.paragraphs ?? []).some(paragraph => paragraph.runs.some(run => run.field?.kind === 'slidenum'))).id;
+    const label = layout => layout.slides.find(slide => slide.id === numbered.id).elements.find(item => item.layer === 'slide' && item.id === numberId).label;
+    assert.equal(label(before), '1');
     document.deck.slides.reverse();
     await deck.call('replace_deck', { deck_id: deck.deck_id, expected_revision: document.revision, deck: document.deck });
     const after = await deck.read('/layout');
@@ -525,9 +555,16 @@ test('a slide that shows its page number has another fingerprint at another plac
     assert.equal(after.slides[0].fingerprint, plain.fingerprint, 'and keeps its fingerprint');
     assert.ok(!(await image(after, 1)).equals(shown[0]), 'the slide that shows its page number looks different at its new place');
     assert.notEqual(after.slides[1].fingerprint, numbered.fingerprint, 'and has another fingerprint');
+    // The cached text of the field is still 1: the label is the number that the image shows.
+    assert.equal(label(after), '2', 'and its page number is named by the number that it shows');
     const refused = await deck.post('/comments', { slide_id: numbered.id, slide_fingerprint: numbered.fingerprint, text: 'Make the page number larger' });
     assert.equal(refused.status, 409);
     assert.equal(JSON.parse(refused.body).code, 'slide_changed');
+    // Chosen again on the slide as it is now, the comment keeps that number as what the user saw.
+    const kept = await deck.comment({ slide_id: numbered.id, element_id: numberId, element_layer: 'slide', text: 'Make the page number larger' });
+    assert.equal(kept.element_label, '2');
+    const listed = await deck.call('list_review_comments', { deck_id: deck.deck_id });
+    assert.equal(listed.comments.find(comment => comment.id === kept.id).element.label, '2');
     await deck.comment({ slide_id: plain.id, slide_fingerprint: plain.fingerprint, text: 'Add a picture here' });
   } finally { await deck.close(); }
 });

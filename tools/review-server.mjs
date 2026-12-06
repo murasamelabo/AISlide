@@ -66,8 +66,22 @@ function clipped(value, limit) {
 	return scalars.length > limit ? `${scalars.slice(0, limit - 1).join('')}…` : scalars.join('');
 }
 
-function elementLabel(element) {
-	if (element.type === 'text' || element.type === 'shape') return clipped(element.text, 60);
+const slideNumberRun = run => run?.field?.kind === 'slidenum';
+const hasSlideNumber = element => (element.type === 'text' || element.type === 'shape')
+	&& (element.format?.paragraphs ?? []).some(paragraph => (paragraph?.runs ?? []).some(slideNumberRun));
+
+// The text of a text or a shape as the core draws it on the slide at `number`, its 1-based position in the deck: a slide number field
+// shows that number in place of its cached text (fields::display_element and rich_text::plain_text in crates/aislide-core). Without
+// a number, the text as the document holds it.
+function drawnText(element, number) {
+	if (number === undefined || !hasSlideNumber(element)) return element.text;
+	return element.format.paragraphs.map(paragraph => (paragraph?.runs ?? []).map(run => (slideNumberRun(run) ? String(number) : run?.text ?? '')).join('')).join('\n');
+}
+
+// What the page names an element by, and what a comment keeps of it: the start of the text that the core draws, the first row of a
+// table, the alternative text of a picture, or a title.
+function elementLabel(element, number) {
+	if (element.type === 'text' || element.type === 'shape') return clipped(drawnText(element, number), 60);
 	if (element.type === 'table') return clipped((element.rows?.[0] ?? []).join(' / '), 60);
 	if (element.type === 'picture') return clipped(element.alt, 60);
 	return typeof element.title === 'string' ? clipped(element.title, 60) : '';
@@ -78,8 +92,9 @@ const round = value => Math.round(value * 100) / 100;
 // The elements of one layer in drawing order with frames in canvas pixels. The layer is 'slide', or 'layout:<id>' or 'master:<id>' for
 // what a slide shows of its layout and master. A group draws its children in its own view, scaled to its frame and mirrored with it when
 // it is flipped, as the core renders them; frames are not rotated. Hidden elements are left out, and so are the placeholders of a layout
-// or a master, which the core does not draw on a slide.
-export function slideElements(elements, limit = REVIEW_LIMITS.elements, layer = 'slide') {
+// or a master, which the core does not draw on a slide. `number`, the 1-based position of the slide in the deck, is the page number that
+// labels show for a slide number field, as the core draws it.
+export function slideElements(elements, limit = REVIEW_LIMITS.elements, layer = 'slide', number = undefined) {
 	const flat = [];
 	let truncated = false;
 	const visit = (list, parent_id, origin, depth) => {
@@ -93,7 +108,7 @@ export function slideElements(elements, limit = REVIEW_LIMITS.elements, layer = 
 			const top = origin.y + element.y * origin.sy;
 			const bottom = origin.y + (element.y + element.height) * origin.sy;
 			flat.push({ id: element.id, layer, type: element.type, parent_id, depth, x: round(Math.min(left, right)), y: round(Math.min(top, bottom)),
-				width: round(Math.abs(right - left)), height: round(Math.abs(bottom - top)), label: elementLabel(element) });
+				width: round(Math.abs(right - left)), height: round(Math.abs(bottom - top)), label: elementLabel(element, number) });
 			if (element.type === 'group' && element.view_width > 0 && element.view_height > 0) {
 				// The core scales the view of a group to its frame, then flips it about the centre of the frame.
 				const flipH = element.visual?.flip_h === true;
@@ -131,12 +146,12 @@ export function slideLayers(deck, slide) {
 }
 
 // Every element that a slide shows, in drawing order. The limit takes the slide's own elements first, then those of the layout and the
-// master.
-export function slideGeometry(deck, slide, limit = REVIEW_LIMITS.elements) {
+// master. `number` is the position of the slide in the deck, as in slideElements.
+export function slideGeometry(deck, slide, limit = REVIEW_LIMITS.elements, number = undefined) {
 	let room = limit;
 	let truncated = false;
 	const layers = slideLayers(deck, slide).reverse().map(({ layer, elements }) => {
-		const part = slideElements(elements, room, layer);
+		const part = slideElements(elements, room, layer, number);
 		room -= part.elements.length;
 		truncated ||= part.truncated;
 		return part.elements;
@@ -148,12 +163,10 @@ export function slideGeometry(deck, slide, limit = REVIEW_LIMITS.elements) {
 // in the deck (fields::display_element), in a text or a shape that it draws on the slide from the slide, its layout or its master,
 // within groups too; hidden elements and the placeholders of a layout or a master are not drawn.
 function showsPageNumber(deck, slide) {
-	const numbered = element => (element.type === 'text' || element.type === 'shape')
-		&& (element.format?.paragraphs ?? []).some(paragraph => (paragraph?.runs ?? []).some(run => run?.field?.kind === 'slidenum'));
 	const shows = (list, layer, depth) => (list ?? []).some(element => {
 		if (!element || element.visual?.hidden) return false;
 		if (layer !== 'slide' && depth === 0 && element.type === 'text' && element.format?.placeholder != null) return false;
-		return element.type === 'group' ? shows(element.children, layer, depth + 1) : numbered(element);
+		return element.type === 'group' ? shows(element.children, layer, depth + 1) : hasSlideNumber(element);
 	});
 	return slideLayers(deck, slide).some(({ layer, elements }) => shows(elements, layer, 0));
 }
@@ -193,7 +206,7 @@ function deckLayout(document) {
 	const fingerprints = slideFingerprints(deck);
 	return {
 		revision: document.revision, hash: document.hash, title: deck.title, width: deck.width, height: deck.height,
-		slides: deck.slides.map((slide, index) => ({ index, id: slide.id, title: slide.title, fingerprint: fingerprints[index], ...slideGeometry(deck, slide) })),
+		slides: deck.slides.map((slide, index) => ({ index, id: slide.id, title: slide.title, fingerprint: fingerprints[index], ...slideGeometry(deck, slide, REVIEW_LIMITS.elements, index + 1) })),
 	};
 }
 
