@@ -26,6 +26,7 @@ const TEXT = japanese ? {
 	sentWaiting: 'AI に送りました。AI が作業を始めます。',
 	sentIdle: 'AI に送りました。AI は今は待機していないので、チャットで「レビューのコメントを反映して」と伝えてください。',
 	keptTyping: '保存しました。そのあとに入力した文は、コメントの編集欄に残っています。もう一度保存すると反映されます。',
+	commentChanged: 'このコメントは、編集欄を開いた後に別の保存で変わっていたため、保存しませんでした。今の内容を確かめてから、もう一度保存してください。入力した文は残っています。',
 	slideChanged: 'コメントの付け先を選んだ後に、このスライドが変わりました。今のスライドで付け先を確かめてから、もう一度追加してください。入力した文は残っています。',
 	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
 	retry: 'もう一度読み込む', imageTimeout: '時間内に画像が届きませんでした。',
@@ -61,6 +62,7 @@ const TEXT = japanese ? {
 	sentWaiting: 'Sent. The assistant starts working on it.',
 	sentIdle: 'Sent. The assistant is not waiting now: tell it in the chat to apply the review comments.',
 	keptTyping: 'Saved. The text you typed since is in the edit box of the comment; save again to apply it.',
+	commentChanged: 'Not saved: another save changed this comment after its edit box was opened. Check the comment as it is now, then save again. Your text is still here.',
 	slideChanged: 'This slide changed after you chose where the comment goes. Check the target on the slide as it is now, then add the comment again. Your text is still here.',
 	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
 	retry: 'Try again', imageTimeout: 'The image did not arrive in time.',
@@ -488,31 +490,61 @@ function actionButton(label, handler, className = '') {
 async function act(comment, action, text) {
 	// The form that sends this, and its text as sent: the user may type on, or close the form and open another, while the request is out.
 	const form = editing?.id === comment.id ? editing : null;
+	// A form sends one save at a time. The server applies saves in the order that they reach it, and of two saves sent together the
+	// second, with the newer text, could reach it first.
+	if (form?.saving) return;
 	const sent = form?.text;
-	try {
-		await json(`/comments/${comment.id}`, { method: 'POST', body: text === undefined ? { action } : { action, text } });
-	} catch (error) { notice(TEXT.failed(error.message)); return; }
+	const body = text === undefined ? { action } : { action, text };
+	// An edit or a reply names the version of the comment that it changes; the server refuses it when another save came first.
+	if (action === 'edit' || action === 'reopen') body.version = form?.version ?? comment.version;
+	if (form) showSaving(form, true);
+	let saved;
+	try { saved = (await json(`/comments/${comment.id}`, { method: 'POST', body })).comment; }
+	catch (error) {
+		if (error.code !== 'comment_changed') { notice(TEXT.failed(error.message)); return; }
+		// Another save changed the comment after the form was opened, from another tab for example. Nothing was stored: the text stays in
+		// the form, unsaved, the page reads the comment as it is now, and the next save of the form is a change to that.
+		try { await refresh(); } catch { /* The next poll reads it. */ }
+		if (form && editing === form) form.version = comments.find(entry => entry.id === comment.id)?.version ?? form.version;
+		notice(TEXT.commentChanged);
+		redrawAfterSave(comment.id);
+		return;
+	}
+	finally { if (form) showSaving(form, false); }
 	let reformed = false;
 	if (action === 'delete') {
 		// Nothing can take the text of a removed comment.
 		if (editing?.id === comment.id) editing = null;
-	} else if (form && editing === form) {
-		if (form.text === sent) editing = null;
-		else {
-			// Text typed on while the form was saved stays in it, as a change to what was just saved: a reply has made the comment open,
-			// so its form becomes the one that edits the reply.
-			reformed = form.mode !== 'edit';
-			Object.assign(form, { mode: 'edit', original: text ?? '', fresh: reformed });
-			notice(TEXT.keptTyping);
+	} else {
+		// The page holds the comment as saved at once, so that a form opened on it before the next read changes this version.
+		const index = comments.findIndex(entry => entry.id === saved.id);
+		if (index >= 0) comments[index] = saved;
+		if (form && editing === form) {
+			if (form.text === sent) editing = null;
+			else {
+				// Text typed on while the form was saved stays in it, as a change to what was just saved: a reply has made the comment open,
+				// so its form becomes the one that edits the reply.
+				reformed = form.mode !== 'edit';
+				Object.assign(form, { mode: 'edit', original: text ?? '', fresh: reformed, version: saved.version });
+				notice(TEXT.keptTyping);
+			}
 		}
 	}
 	try { await refresh(); } catch { /* The next poll reads the change. */ }
-	// A poll that ran while the form was open may have read this change already without drawing the cards, so they are drawn here. While
-	// the user types in a form that stays open, which would lose its caret, only the thread of this comment is drawn again.
+	redrawAfterSave(comment.id, reformed);
+}
+// While a form is being saved, its save button takes no clicks.
+function showSaving(form, saving) {
+	form.saving = saving;
+	if (editing === form) $('comments').querySelector(`li.card[data-id="${CSS.escape(form.id)}"] form.inline button[type="submit"]`)?.toggleAttribute('disabled', saving);
+}
+// A poll that ran while a form was being saved may have read the change already without drawing the cards, so they are drawn after the
+// save. While the user types in a form that stays open, which would lose its caret, only the thread of the comment is drawn again.
+function redrawAfterSave(id, reformed = false) {
 	if (reformed || !typingInForm()) renderComments();
 	else {
-		const now = comments.find(entry => entry.id === comment.id);
-		if (now) $('comments').querySelector(`li.card[data-id="${CSS.escape(comment.id)}"] .thread`)?.replaceWith(threadOf(now));
+		const now = comments.find(entry => entry.id === id);
+		if (now) $('comments').querySelector(`li.card[data-id="${CSS.escape(id)}"] .thread`)?.replaceWith(threadOf(now));
 	}
 }
 // Cancel, Escape and a form opened on another comment ask before they throw away text that the user typed.
@@ -527,7 +559,8 @@ function unsentTexts() {
 }
 function startEditing(comment, mode) {
 	if (editing && !mayDiscard(editing.text ?? '', editing.original)) return;
-	editing = { id: comment.id, mode, fresh: true };
+	// The form changes the comment as the page shows it now: a save of it names this version.
+	editing = { id: comment.id, mode, fresh: true, version: comment.version };
 	renderComments();
 }
 function inlineForm(comment, mode) {
@@ -536,7 +569,7 @@ function inlineForm(comment, mode) {
 	area.value = editing.text;
 	area.addEventListener('input', () => { if (editing) editing.text = area.value; });
 	const form = element('form', { className: 'inline' }, [area, element('div', { className: 'actions' }, [
-		element('button', { className: 'primary', text: mode === 'edit' ? TEXT.save : comment.status === 'needs_user' ? TEXT.reply : comment.status === 'resolved' ? TEXT.reopenResolved : TEXT.reopen, attributes: { type: 'submit' } }),
+		element('button', { className: 'primary', text: mode === 'edit' ? TEXT.save : comment.status === 'needs_user' ? TEXT.reply : comment.status === 'resolved' ? TEXT.reopenResolved : TEXT.reopen, attributes: { type: 'submit', ...(editing.saving ? { disabled: '' } : {}) } }),
 		actionButton(TEXT.cancel, () => {
 			if (!mayDiscard(editing.text, editing.original)) return;
 			editing = null;
@@ -808,7 +841,7 @@ function wire() {
 			notice(TEXT.added);
 		} else if (typed !== undefined && !editing) {
 			// Text typed on while the comment was added stays, as a change to it, as it does when a reply is saved.
-			editing = { id: added.id, mode: 'edit', fresh: true, text: typed, original: added.thread.at(-1).text };
+			editing = { id: added.id, mode: 'edit', fresh: true, text: typed, original: added.thread.at(-1).text, version: added.version };
 			closeComposer();
 			notice(TEXT.keptTyping);
 		} else {

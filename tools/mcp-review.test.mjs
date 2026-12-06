@@ -410,13 +410,13 @@ test('comments go from the page to the assistant and back, and are saved apart f
     assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', status: 'addressed', note: 'x' }] }), /version|Invalid/, 'an update names the version it answers');
 
     // The user answers the question, which opens the comment again with the reply, and accepts the other one.
-    const reopened = await deck.post('/comments/c2', { action: 'reopen', text: 'About half again' });
+    const reopened = await deck.post('/comments/c2', { action: 'reopen', text: 'About half again', version: 1 });
     assert.equal(JSON.parse(reopened.body).comment.status, 'open');
     assert.deepEqual(JSON.parse(reopened.body).comment.thread.map(entry => entry.author), ['user', 'assistant', 'user']);
     assert.equal((await deck.post('/comments/c1', { action: 'resolve' })).status, 200);
     assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'addressed', note: 'x' }] }), /resolved/);
-    assert.equal((await deck.post('/comments/c1', { action: 'edit', text: 'x' })).status, 409, 'only an open comment can be edited');
-    assert.equal((await deck.post('/comments/c2', { action: 'edit', text: 'About twice' })).status, 200);
+    assert.equal((await deck.post('/comments/c1', { action: 'edit', text: 'x', version: 1 })).status, 409, 'only an open comment can be edited');
+    assert.equal((await deck.post('/comments/c2', { action: 'edit', text: 'About twice', version: 2 })).status, 200);
     // The reply made version 2 and the edit version 3: an answer to version 2 would close the new request, so it is refused and nothing
     // is recorded.
     assert.match(await deck.refusal('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c2', version: 2, status: 'addressed', note: 'Added half again' }] }), /c2 has changed since you read it \(version 2, now 3\)/);
@@ -590,6 +590,51 @@ test('the target of a comment is found while the slide shows it, however many el
   } finally { await deck.close(); }
 });
 
+test('a save of a comment that reaches the server after a newer save of it is refused, and the newer text stays', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  // A request of the page whose body stops after its first bytes until finish is called, as a request that is slow to arrive.
+  const held = (path, value) => {
+    const text = JSON.stringify(value);
+    let release;
+    const reply = new Promise((done, fail) => {
+      const sent = request({ host: '127.0.0.1', port: deck.page.port, path: `/api/decks/${deck.deck_id}${path}`, method: 'POST', agent: false,
+        headers: { Host: deck.page.host, Origin: deck.page.origin, 'X-AISlide-Review-Token': deck.page.token, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) } }, response => {
+        const chunks = [];
+        response.on('data', chunk => chunks.push(chunk));
+        response.on('end', () => done({ status: response.statusCode, body: Buffer.concat(chunks) }));
+      });
+      sent.on('error', fail);
+      sent.write(text.slice(0, 5));
+      release = () => sent.end(text.slice(5));
+    });
+    return { finish: () => { release(); return reply; } };
+  };
+  try {
+    const [slide] = (await deck.read('/layout')).slides;
+    const comment = await deck.comment({ slide_id: slide.id, text: 'Synthetic request' });
+    // Two saves of one form, both of version 1: the first is slow and reaches the server after the second, with the newer text.
+    const late = held(`/comments/${comment.id}`, { action: 'edit', text: 'Edited once', version: comment.version });
+    const newer = await deck.post(`/comments/${comment.id}`, { action: 'edit', text: 'Edited twice, the newest text', version: comment.version });
+    assert.equal(newer.status, 200);
+    const refused = await late.finish();
+    assert.equal(refused.status, 409);
+    assert.deepEqual(Object.keys(JSON.parse(refused.body)), ['error', 'code']);
+    assert.equal(JSON.parse(refused.body).code, 'comment_changed');
+    let [kept] = (await deck.read('/comments')).comments;
+    assert.deepEqual([kept.thread.at(-1).text, kept.version], ['Edited twice, the newest text', 2], 'the older text does not replace the newer one');
+    assert.equal((await deck.post(`/comments/${comment.id}`, { action: 'edit', text: 'Without a version' })).status, 400, 'a save names the version that it changes');
+    // A reply is checked the same way; resolving and deleting change no text and take no version.
+    await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: comment.id, version: 2, status: 'needs_user', note: 'Which part?' }] });
+    const stale = await deck.post(`/comments/${comment.id}`, { action: 'reopen', text: 'The title', version: 1 });
+    assert.deepEqual([stale.status, JSON.parse(stale.body).code], [409, 'comment_changed']);
+    assert.equal((await deck.post(`/comments/${comment.id}`, { action: 'reopen', text: 'The title', version: 2 })).status, 200);
+    [kept] = (await deck.read('/comments')).comments;
+    assert.deepEqual([kept.status, kept.version, kept.thread.map(entry => entry.text)], ['open', 3, ['Edited twice, the newest text', 'Which part?', 'The title']]);
+    assert.equal((await deck.post(`/comments/${comment.id}`, { action: 'resolve', version: 3 })).status, 400);
+    assert.equal((await deck.post(`/comments/${comment.id}`, { action: 'resolve' })).status, 200);
+  } finally { await deck.close(); }
+});
+
 test('a commented element is read where it is now: a group made since names it, and a removed one keeps the path it had', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck({ outputDirectory: false });
   try {
@@ -623,7 +668,7 @@ test('a read returns the comments that fit in one response, takes only those and
     for (let round = 0; round < 10; round += 1) {
       const answered = await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: ids.map(id => ({ comment_id: id, version: round + 1, status: 'needs_user', note: long('問') })) });
       assert.deepEqual(answered.comments.map(comment => [comment.id, comment.status, comment.version, 'thread' in comment]), ids.map(id => [id, 'needs_user', round + 1, false]), 'the answer to an update leaves the threads out');
-      for (const id of ids) assert.equal((await deck.post(`/comments/${id}`, { action: 'reopen', text: long('答') })).status, 200);
+      for (const id of ids) assert.equal((await deck.post(`/comments/${id}`, { action: 'reopen', text: long('答'), version: round + 1 })).status, 200);
     }
     assert.equal(JSON.parse((await deck.post('/submit', {})).body).submission.comment_count, 9);
 
@@ -736,7 +781,7 @@ test('page images follow the revision of the deck, and a closed deck ends its re
     assert.equal(next.revision, state.revision + 1);
     assert.notEqual(next.hash, state.hash);
     // A request edited after the deck changed is of the new revision; the comment still says when it was first made.
-    const edited = JSON.parse((await deck.post(`/comments/${early.id}`, { action: 'edit', text: 'Synthetic request, edited' })).body).comment;
+    const edited = JSON.parse((await deck.post(`/comments/${early.id}`, { action: 'edit', text: 'Synthetic request, edited', version: early.version })).body).comment;
     assert.deepEqual([edited.thread.length, edited.thread[0].text, edited.thread[0].revision, edited.created_revision], [1, 'Synthetic request, edited', next.revision, state.revision]);
     assert.equal((await deck.api(`/pages/0?hash=${state.hash}`)).status, 409, 'an image of the old revision is not served');
     const second = await deck.api(`/pages/0?hash=${next.hash}`);

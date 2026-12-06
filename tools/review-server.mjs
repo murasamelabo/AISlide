@@ -506,11 +506,20 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		return comment;
 	}
 
+	// A save of the user, an edit or a reply, names the version of the comment that it changes: the one that the page showed when the form
+	// was opened, or that the last save of that form made. When the comment has another version now, another save came first, from another
+	// tab or ahead of a save that was sent before it, and the save is refused with 409 and the code comment_changed: an older text that
+	// comes late does not replace a newer one, and the page keeps the text of the refused save.
 	function userAction(review, open, id, body) {
-		only(body, ['action', 'text']);
+		const saves = body?.action === 'edit' || body?.action === 'reopen';
+		only(body, saves ? ['action', 'text', 'version'] : ['action', 'text']);
 		const index = review.comments.findIndex(comment => comment.id === id);
 		if (index < 0) throw new ReviewError(404, 'Unknown comment');
 		const comment = review.comments[index];
+		if (saves) {
+			if (!Number.isSafeInteger(body.version)) throw new ReviewError(400, 'version is required: the version of the comment that the form was opened on');
+			if (body.version !== comment.version) throw new ReviewError(409, `The comment was saved again after its form was opened (version ${body.version}, now ${comment.version}); check it as it is now and save again`, 'comment_changed');
+		}
 		const now = new Date().toISOString();
 		// An edit or a reply makes a new request: open, neither sent nor seen, and of a new version, so that an answer to the old request
 		// does not close it.
