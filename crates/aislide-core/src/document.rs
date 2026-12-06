@@ -250,6 +250,7 @@ pub fn open_presentation_with_profile(id: String, bytes: Vec<u8>, capacity_profi
     let mut imported = crate::native::read(&package)?;
     let (sources, bindings, parts, references, guided_record) = imported.metadata.map(|metadata| (metadata.sources, metadata.bindings, metadata.parts, metadata.references, metadata.guided_record)).unwrap_or_default();
     let parts = crate::parts::state::imported_parts(parts, &mut imported.warnings)?;
+    crate::parts::state::restore_generated_accessibility(&mut imported.deck, &parts);
     let budget = crate::preflight::check_deck(&imported.deck, capacity_profile, true)?;
     imported.warnings.extend(budget.warnings);
     let mut document = Document { capacity_profile, version: 1, id, revision: 0, hash: String::new(), deck: imported.deck, sources, bindings, references, parts, report: None, guided_record,

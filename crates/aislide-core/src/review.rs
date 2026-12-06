@@ -20,7 +20,8 @@ pub struct ElementAccessibility {
     #[serde(skip_serializing_if = "Option::is_none")] pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub decorative: Option<bool>,
-    /// Set by the core on a description that it wrote itself (guided creation, `update_part`); see `settle_generated`.
+    /// Set by the core on a description that it wrote itself (guided creation, `update_part`), and given back to such a description
+    /// when a presentation is opened (`parts::state::restore_generated_accessibility`); see `settle_generated`.
     #[serde(default, skip_serializing_if = "is_false")] pub generated: bool,
 }
 

@@ -705,8 +705,9 @@ gives them new IDs. `update_part` and `update_graph` are one core step, and it m
   still reported as `image_alt_missing`; nothing treats an empty `alt` as a decoration.
 - Guided creation describes the groups and charts that it draws, and `update_part` writes the descriptions of the part's root group
   and charts again from the new definition. They carry `generated: true`, which `get_deck` returns and `replace_deck` takes back
-  unchanged. A description changed with `replace_deck` or `set_accessibility` is the user's: the mark goes, and `update_part` keeps
-  that text.
+  unchanged. A description changed with `replace_deck` or `set_accessibility` is the user's, even one changed back to the core's
+  text: the mark goes, and `update_part` keeps that text. The PPTX does not store the mark. Opening a presentation gives it back to
+  each description that is still exactly what the core writes from the part's definition.
 - A setting that names a missing element is rejected with the element and the slide, `accessibility target missing: <id> is not an
   element of slide <slide>`; `set_accessibility` with `metadata:null` for that `element_id` removes it.
 - The update is one transaction, so a failed update leaves the document unchanged. In a batch, a `set_accessibility` placed before

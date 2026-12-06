@@ -1340,11 +1340,14 @@ keep `generated` only on a description that they leave exactly as it was, at
 the same element of the same slide. A deck read with MCP `get_deck` therefore
 goes back through `replace_deck` unchanged, while a changed title, description
 or `decorative` drops the mark, so `update_part` keeps the user's text; a
-client cannot mark its own text as generated. MCP `set_accessibility` does not
+client cannot mark its own text as generated. This holds for a description
+written back to the core's text, too: once a client has changed a description,
+`update_part` does not tell it by its text. MCP `set_accessibility` does not
 accept `generated`, and Undo restores the mark.
-The mark is not saved in the PPTX: after reopening, `update_part` treats a
-description as generated while it equals the description that the core writes
-from the part's current definition.
+The mark is not saved in the PPTX. `open_presentation` (SDK `openPresentation`,
+MCP `open_pptx`) gives it back to each description of a managed part's groups
+and charts that equals the description that the core writes from the part's
+definition, and the rules above apply from then on.
 
 `authoring.ledger_notes` is `full` (default, byte-for-byte legacy note text),
 `summary` (speaker text first, separator, readable question/claim/evidence

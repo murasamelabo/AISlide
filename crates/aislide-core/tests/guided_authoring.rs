@@ -2737,3 +2737,63 @@ fn issue125_a_client_write_keeps_generated_only_on_the_descriptions_that_it_leav
     assert_eq!(rebuilt["generated"], true, "{rebuilt}");
     assert!(rebuilt["description"].as_str().unwrap().contains("新しい説明 A"), "{rebuilt}");
 }
+
+/// PR #126 review: a description that a client writes back to the core's text is still the user's, so `update_part` keeps it. Only
+/// opening a presentation, whose PPTX does not store the mark, tells the core's descriptions by their text.
+#[test]
+fn pr126_a_description_written_back_to_the_core_text_stays_the_users_and_opening_restores_the_mark_of_the_core_text() {
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"pr126","input":issue109_input()})).unwrap();
+    let doc = created["document"].clone();
+    let entry = |document: &Value, slide: usize, id: &str| document["deck"]["slides"][slide]["review"]["accessibility"][id].clone();
+    let chart_of = |document: &Value| document["deck"]["slides"][1]["elements"].as_array().unwrap().iter().find(|element| element["id"] == "guided-part-2").unwrap()["children"]
+        .as_array().unwrap().iter().find(|child| child["type"] == "chart").unwrap()["id"].as_str().unwrap().to_owned();
+    let chart_id = chart_of(&doc);
+    let (root, chart) = (entry(&doc, 0, "guided-part-1"), entry(&doc, 1, &chart_id));
+    assert_eq!((&root["generated"], &chart["generated"]), (&json!(true), &json!(true)));
+    let unmarked = |metadata: &Value| { let mut metadata = metadata.clone(); metadata.as_object_mut().unwrap().remove("generated"); metadata };
+    let set = |document: &Value, metadata: Value| execute_request(json!({"op":"set_accessibility","document":document,"expected_revision":document["revision"],"slide_id":"s1","element_id":"guided-part-1","metadata":metadata})).unwrap()["document"].clone();
+    let path = format!("/deck/slides/1/review/accessibility/{chart_id}/description");
+    let transaction = |document: &Value, value: &Value| execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":path,"value":value}]}})).unwrap()["document"].clone();
+    let update = |document: &Value, slide: &str, id: &str, spec: &Value| execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":slide,"id":id,"spec":spec})).unwrap();
+    let codes = |result: &Value| result["render_warnings"].as_array().into_iter().flatten().map(|warning| warning["code"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let mut s1_spec = doc["parts"][0]["spec"].clone();
+    s1_spec["data"]["rows"][0]["detail"] = json!("新しい説明 A");
+    let mut s2_spec = doc["parts"][1]["spec"].clone();
+    s2_spec["data"]["series"][0]["values"] = json!([40, 50, 60]);
+
+    // 1. The user changes both descriptions and then writes the core's text back, without the mark as MCP set_accessibility sends it:
+    // set_accessibility for the root, a transaction for the chart. Both are the user's now.
+    let changed = transaction(&set(&doc, json!({"title":root["title"],"description":"利用者が書いた説明"})), &json!("利用者が書いたグラフの説明"));
+    let reverted = transaction(&set(&changed, unmarked(&root)), &chart["description"]);
+    assert_eq!((entry(&reverted, 0, "guided-part-1"), entry(&reverted, 1, &chart_id)), (unmarked(&root), unmarked(&chart)));
+
+    // 2. update_part keeps both: the root's text stays, and the chart's moves to the chart drawn again.
+    let u1 = update(&reverted, "s1", "guided-part-1", &s1_spec);
+    assert_eq!(entry(&u1["document"], 0, "guided-part-1"), unmarked(&root));
+    assert!(!codes(&u1).contains(&"PART_ACCESSIBILITY_REBUILT".to_owned()), "{u1}");
+    let u2 = update(&u1["document"], "s2", "guided-part-2", &s2_spec);
+    let rehomed = chart_of(&u2["document"]);
+    assert_ne!(rehomed, chart_id);
+    assert_eq!(entry(&u2["document"], 1, &rehomed), unmarked(&chart));
+    assert!(codes(&u2).contains(&"PART_ACCESSIBILITY_REHOMED".to_owned()) && !codes(&u2).contains(&"PART_ACCESSIBILITY_REBUILT".to_owned()), "{u2}");
+
+    // 3. Opening a PPTX gives the mark back to each description that is the core's text, and not to the user's text.
+    let reopen = |document: &Value, id: &str| {
+        let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+        execute_request(json!({"op":"open_presentation","id":id,"base64":exported["base64"]})).unwrap()["document"].clone()
+    };
+    let core = reopen(&doc, "pr126-core");
+    assert_eq!((entry(&core, 0, "guided-part-1"), entry(&core, 1, &chart_of(&core))), (root.clone(), chart.clone()));
+    let user = reopen(&changed, "pr126-user");
+    assert_eq!(entry(&user, 0, "guided-part-1"), json!({"title":root["title"],"description":"利用者が書いた説明"}));
+    assert_eq!(entry(&user, 1, &chart_of(&user)), json!({"title":chart["title"],"description":"利用者が書いたグラフの説明"}));
+
+    // 4. After opening, update_part writes the core's descriptions again and keeps the user's.
+    let rebuilt = update(&core, "s2", "guided-part-2", &s2_spec);
+    let chart_rebuilt = entry(&rebuilt["document"], 1, &chart_of(&rebuilt["document"]));
+    assert_eq!(chart_rebuilt["generated"], true, "{chart_rebuilt}");
+    assert!(chart_rebuilt["description"].as_str().unwrap().contains("甲 = 40"), "{chart_rebuilt}");
+    let kept = update(&update(&user, "s1", "guided-part-1", &s1_spec)["document"], "s2", "guided-part-2", &s2_spec);
+    assert_eq!(entry(&kept["document"], 0, "guided-part-1")["description"], "利用者が書いた説明");
+    assert_eq!(entry(&kept["document"], 1, &chart_of(&kept["document"]))["description"], "利用者が書いたグラフの説明");
+}
