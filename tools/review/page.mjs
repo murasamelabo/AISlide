@@ -384,9 +384,9 @@ async function showSlide(index) {
 	$('focus-box').hidden = true;
 	if (draft) showDraftTarget();
 	renderPins();
-	// The same slide again, as after a new revision, leaves the form of a comment being edited as it is, so that the typing goes on; the
-	// cards are drawn again when the form closes.
-	if (moved || !editingShown()) renderComments();
+	// The same slide again, as after a new revision, leaves the cards as they are while the user is in the form of a comment, so that the
+	// typing goes on; they are drawn again when the form closes.
+	if (moved || !typingInForm()) renderComments();
 	await loadSlideImage();
 }
 // Brings the thumbnail of the current slide into view within the slide list only. scrollIntoView would scroll the page too, which on a
@@ -572,11 +572,12 @@ const lastRequest = comment => [...comment.thread].reverse().find(entry => entry
 // The form of a comment is the one that fits its status: an edit of the request while the comment is open, and otherwise a reply, which
 // opens it again.
 const formMode = comment => (comment.status === 'open' ? 'edit' : 'reopen');
-// The server stored nothing of the save of a form because the comment had changed: `now` is the comment as the page has read it since,
-// undefined when it was deleted. The form keeps the text that the user typed, as the save that fits the comment now: with the version that
-// it has now, and as a reply once the assistant has answered the comment or it was resolved, or as an edit once it is open again. The text
-// of a deleted comment goes to the composer, as a new comment on the same target. A form whose text the user has not changed holds nothing
-// to keep, and closes. Returns what the page tells the user.
+// The comment of a form changed after the form opened: the server refused a save of the form and stored nothing, or a read of the list found
+// the comment deleted (renderComments). `now` is the comment as the page has read it since, undefined when it was deleted. The form keeps
+// the text that the user typed, as the save that fits the comment now: with the version that it has now, and as a reply once the assistant
+// has answered the comment or it was resolved, or as an edit once it is open again. The text of a deleted comment goes to the composer, as a
+// new comment on the same target. A form whose text the user has not changed holds nothing to keep, and closes. Returns what the page tells
+// the user.
 function keepDraft(form, comment, now) {
 	const typed = form.text ?? '';
 	if (!typed.trim() || typed === form.original) {
@@ -634,7 +635,8 @@ function startEditing(comment) {
 		return;
 	}
 	if (editing && !mayDiscard(editing.text ?? '', editing.original)) return;
-	editing = { id: now.id, mode: formMode(now), fresh: true, version: now.version };
+	// The form keeps the comment and the version of the list that holds it: a later read without it means that it was deleted.
+	editing = { id: now.id, mode: formMode(now), fresh: true, version: now.version, comment: now, since: commentsVersion };
 	renderComments();
 }
 function inlineForm(comment, mode) {
@@ -700,9 +702,16 @@ function card(comment) {
 	return node;
 }
 function renderComments() {
+	// A form whose comment a read of the list no longer holds, though the list held it when the form opened, lost its comment: it was
+	// deleted, from another tab for example. With no card left to stay in, the text goes to the form of a new comment on the same target, as
+	// when a save of the form is refused for that reason; a form whose text the user has not changed closes. A form being saved leaves this to
+	// the answer to its save.
+	if (editing && !editing.saving && commentsVersion >= editing.since && !comments.some(entry => entry.id === editing.id)) notice(keepDraft(editing, editing.comment));
 	const list = $('comments');
 	list.replaceChildren();
-	const shown = comments.filter(comment => visible(comment) && (scope === 'all' || comment.slide_id === currentSlideId)).sort((left, right) => left.number - right.number);
+	const listed = comment => visible(comment) && (scope === 'all' || comment.slide_id === currentSlideId);
+	// The comment being edited keeps its card whatever the slide shown and the filter, so that its form and the text in it stay in reach.
+	const shown = comments.filter(comment => comment.id === editing?.id || listed(comment)).sort((left, right) => left.number - right.number);
 	if (scope === 'all') {
 		const groups = new Map();
 		for (const comment of shown) {
@@ -713,17 +722,24 @@ function renderComments() {
 		}
 		for (const key of [...groups.keys()].sort((left, right) => left - right)) {
 			const first = groups.get(key)[0];
-			const heading = key === Number.MAX_SAFE_INTEGER ? TEXT.removedSlide : TEXT.slideHeading(key, slideOf(first.slide_id)?.title ?? first.slide_title);
-			const button = actionButton(heading, () => showSlide(key - 1), 'group-heading');
-			if (key === Number.MAX_SAFE_INTEGER) button.disabled = true;
-			list.append(element('li', { className: 'group' }, [button]));
+			list.append(groupHeading(first.slide_id, first.slide_title));
 			for (const comment of groups.get(key)) list.append(card(comment));
 		}
 	} else {
-		for (const comment of shown) list.append(card(comment));
+		// One of another slide comes first, under the heading of its slide, and the comments of this slide follow under theirs.
+		const away = shown.find(comment => comment.slide_id !== currentSlideId);
+		if (away) list.append(groupHeading(away.slide_id, away.slide_title), card(away), groupHeading(currentSlideId));
+		for (const comment of shown) if (comment !== away) list.append(card(comment));
 	}
 	$('empty').textContent = scope === 'slide' && statusFilter === 'active' ? TEXT.none : TEXT.noneAll;
-	$('empty').hidden = shown.length > 0;
+	$('empty').hidden = shown.some(comment => scope === 'all' || comment.slide_id === currentSlideId);
+}
+// The heading of the comments of a slide: a button that shows the slide. Removed slides have nowhere to go.
+function groupHeading(slideId, title) {
+	const number = slideNumber(slideId);
+	const button = actionButton(number > 0 ? TEXT.slideHeading(number, slideOf(slideId)?.title ?? title) : TEXT.removedSlide, () => showSlide(number - 1), 'group-heading');
+	if (number <= 0) button.disabled = true;
+	return element('li', { className: 'group' }, [button]);
 }
 
 // A click on a slide while a comment is being written gives that comment a new place; its text stays. The comment takes the fingerprint
@@ -781,10 +797,10 @@ function cancelComposer() {
 	if (draft && mayDiscard($('composer-text').value)) closeComposer();
 }
 
-// Whether the form of the comment being edited is on the page. While it is, a poll leaves the cards as they are, so that the typing, the
-// caret and an input method's composition go on undisturbed. A form that is not shown (another slide, scope or filter) holds nothing back.
+// Whether the form of the comment being edited is on the page: it is while the comment is there, on any slide and with any filter.
 const editingShown = () => Boolean(editing) && Boolean($('comments').querySelector(`li.card[data-id="${CSS.escape(editing.id)}"] form.inline`));
-// Whether the user is in that form: drawing the cards again would take the caret away from them.
+// Whether the user is in that form. While they are, a poll leaves the cards as they are, so that the typing, the caret and an input method's
+// composition go on undisturbed. A form that the user is not in holds nothing back: it is drawn again, with its text.
 const typingInForm = () => editingShown() && $('comments').querySelector('form.inline').contains(document.activeElement);
 
 // Nothing is kept until every read has succeeded: a read that fails leaves the page as it was, and the next poll tries the whole refresh
@@ -825,7 +841,7 @@ async function refresh() {
 	if (listed) {
 		updateCounts();
 		renderPins();
-		if (!editingShown()) renderComments();
+		if (!typingInForm()) renderComments();
 	}
 	// An image that did not come because the deck changed meanwhile is asked for again, now that the revision of the page holds.
 	if (stageState === 'stale') loadSlideImage();
@@ -898,8 +914,8 @@ function wire() {
 		if (hit) Object.assign(body, { element_id: hit.id, element_layer: hit.layer });
 		if (value !== 'slide' && draft.point) body.point = draft.point;
 		sent.sending = true;
-		let added;
-		try { added = (await json('/comments', { method: 'POST', body })).comment; }
+		let added, listVersion;
+		try { ({ comment: added, version: listVersion } = await json('/comments', { method: 'POST', body })); }
 		catch (error) {
 			if (error.code !== 'slide_changed') { notice(TEXT.failed(error.message)); return; }
 			// The slide changed after the target was chosen. The page reads the slide as it is now; until it has, another try is refused the
@@ -917,7 +933,7 @@ function wire() {
 			notice(TEXT.added);
 		} else if (typed !== undefined && !editing) {
 			// Text typed on while the comment was added stays, as a change to it, as it does when a reply is saved.
-			editing = { id: added.id, mode: 'edit', fresh: true, text: typed, original: added.thread.at(-1).text, version: added.version };
+			editing = { id: added.id, mode: 'edit', fresh: true, text: typed, original: added.thread.at(-1).text, version: added.version, comment: added, since: listVersion };
 			closeComposer();
 			notice(TEXT.keptTyping);
 		} else {
