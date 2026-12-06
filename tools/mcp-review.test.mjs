@@ -675,6 +675,36 @@ test('a save that no longer fits what the comment has become is refused with a c
   } finally { await deck.close(); }
 });
 
+test('a change from the page answers with the version of the list that holds it, which a read of the list after a later change passes', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  const listVersion = async () => (await deck.read('/comments')).version;
+  // The version in the answer to a change is the one that a read of the list right after it returns, newer than any read before it.
+  const change = async (path, body, status = 200) => {
+    const before = await listVersion();
+    const reply = await deck.post(path, body);
+    assert.equal(reply.status, status, path);
+    const answer = JSON.parse(reply.body);
+    assert.ok(answer.version > before, `${path} ${body.action ?? ''}: ${answer.version} > ${before}`);
+    assert.equal(answer.version, await listVersion(), `${path} ${body.action ?? ''}`);
+    return answer;
+  };
+  try {
+    const [slide] = (await deck.read('/layout')).slides;
+    const { comment: created } = await change('/comments', { slide_id: slide.id, slide_fingerprint: slide.fingerprint, text: 'Synthetic request' }, 201);
+    const { comment: edited, version: savedIn } = await change(`/comments/${created.id}`, { action: 'edit', text: 'Synthetic request, edited', version: created.version });
+    await change('/submit', {});
+    // The assistant answers after the edit was stored. A page that has read the list since holds the answer, in a version newer than the
+    // one that the edit answered with, so the comment as edited, whose answer may reach the page after that read, does not undo it.
+    await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: created.id, version: edited.version, status: 'addressed', note: 'Synthetic answer' }] });
+    const listed = await deck.read('/comments');
+    assert.ok(listed.version > savedIn);
+    assert.deepEqual(listed.comments.map(comment => [comment.status, comment.thread.map(entry => entry.text)]), [['addressed', ['Synthetic request, edited', 'Synthetic answer']]]);
+    await change(`/comments/${created.id}`, { action: 'reopen', text: 'Synthetic reply', version: edited.version });
+    await change(`/comments/${created.id}`, { action: 'resolve' });
+    await change(`/comments/${created.id}`, { action: 'delete' });
+  } finally { await deck.close(); }
+});
+
 test('a commented element is read where it is now: a group made since names it, and a removed one keeps the path it had', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck({ outputDirectory: false });
   try {

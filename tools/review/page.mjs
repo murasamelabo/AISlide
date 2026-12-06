@@ -103,6 +103,9 @@ let deckState = null;
 let layout = null;
 let comments = [];
 let commentsVersion = -1;
+// The comments that the page holds as changed by a save of its own since the last read of the list, each with the version of the list
+// after that change.
+const heldChanges = new Map();
 let current = 0;
 let currentSlideId = null;
 let scope = 'slide';
@@ -508,8 +511,8 @@ async function act(comment, action, text) {
 	// An edit or a reply names the version of the comment that it changes; the server refuses it when another save came first.
 	if (action === 'edit' || action === 'reopen') body.version = form?.version ?? comment.version;
 	if (form) showSaving(form, true);
-	let saved;
-	try { saved = (await json(`/comments/${comment.id}`, { method: 'POST', body })).comment; }
+	let saved, listVersion;
+	try { ({ comment: saved, version: listVersion } = await json(`/comments/${comment.id}`, { method: 'POST', body })); }
 	catch (error) {
 		if (error.code !== 'comment_changed' && error.code !== 'comment_gone') { notice(TEXT.failed(error.message)); return; }
 		// The comment changed after the page showed it: the assistant answered it, or another tab saved, resolved or deleted it. Nothing was
@@ -523,13 +526,18 @@ async function act(comment, action, text) {
 		return;
 	}
 	finally { if (form) showSaving(form, false); }
+	// The page holds the change at once, so that a form opened on the comment before the next read starts from this version of it, but only
+	// while it knows of nothing newer. A read of the list that took place after the change, by a poll while the answer was on its way, holds
+	// the change already, and may hold newer ones too, such as an answer of the assistant, that the comment as saved here would undo. Of two
+	// changes of one comment whose answers come back in the other order, the later one stays. The next read of the list replaces them all.
+	const newer = listVersion > commentsVersion && listVersion > (heldChanges.get(comment.id) ?? -1);
+	if (newer) heldChanges.set(comment.id, listVersion);
 	let reformed = false;
 	if (action === 'delete') {
 		// Nothing can take the text of a removed comment.
 		if (editing?.id === comment.id) editing = null;
 	} else {
-		// The page holds the comment as saved at once, so that a form opened on it before the next read changes this version.
-		const index = comments.findIndex(entry => entry.id === saved.id);
+		const index = newer ? comments.findIndex(entry => entry.id === saved.id) : -1;
 		if (index >= 0) comments[index] = saved;
 		if (form && editing === form) {
 			if (form.text === sent) editing = null;
@@ -795,6 +803,8 @@ async function refresh() {
 	if (listed) {
 		comments = listed.comments;
 		commentsVersion = listed.version;
+		// This read started after every change that the page holds, so it holds them, or newer states of their comments.
+		heldChanges.clear();
 	}
 	if (changed) {
 		const first = !layout;

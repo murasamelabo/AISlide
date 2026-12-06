@@ -642,10 +642,12 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		if (request.method === 'POST') {
 			const body = await readBody(request);
 			const open = openDeck(deck_id);
-			if (route === '/comments') return sendJson(response, 201, { version: review.version, comment: createComment(review, open, body) });
+			// An answer carries the version of the list after its change, read once the change is made: the page holds what it saved only while
+			// its own read of the list is older than that.
+			if (route === '/comments') { const added = createComment(review, open, body); return sendJson(response, 201, { version: review.version, comment: added }); }
 			const comment = /^\/comments\/([^/]+)$/.exec(route);
-			if (comment && COMMENT_ID.test(comment[1])) return sendJson(response, 200, { version: review.version, comment: userAction(review, open, comment[1], body) });
-			if (route === '/submit') { only(body, []); return sendJson(response, 200, { version: review.version, ...submit(review, open) }); }
+			if (comment && COMMENT_ID.test(comment[1])) { const saved = userAction(review, open, comment[1], body); return sendJson(response, 200, { version: review.version, comment: saved }); }
+			if (route === '/submit') { only(body, []); const sent = submit(review, open); return sendJson(response, 200, { version: review.version, ...sent }); }
 		}
 		throw new ReviewError(request.method === 'GET' || request.method === 'POST' ? 404 : 405, 'Not found');
 	}
