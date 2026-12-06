@@ -1301,7 +1301,11 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 				}), isError: true }, timing);
 			}
 			return timedResponse({ isError: true, content: [{ type: 'text', text: message }] }, timing);
-		} finally { stopProgress?.(); releaseSlots(timing); releaseLocks?.(); }
+		} finally {
+			stopProgress?.(); releaseSlots(timing); releaseLocks?.();
+			// The review page draws nothing more of the revision before a call that may have changed the deck (tools/review-server.mjs).
+			if (review && !readOnly && typeof input?.deck_id === 'string') review.changed(input.deck_id);
+		}
 	});
 }
 

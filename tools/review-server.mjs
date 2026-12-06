@@ -244,8 +244,8 @@ async function writeReviewFile(directory, name, value) {
 
 // deck(deck_id) returns { summary(), document() } for an open deck and undefined otherwise; summary() is cheap, document() a copy.
 // render(document, page_indices, signal) renders pages with REVIEW_PREVIEW through the core; the signal aborts the render when the service
-// closes. close() ends the service with the MCP connection: the page server stops and the renders under way end, so that nothing of
-// the review keeps the process running after its client has gone.
+// closes, and when the deck no longer shows the revision that it draws. close() ends the service with the MCP connection: the page server
+// stops and the renders under way end, so that nothing of the review keeps the process running after its client has gone.
 export function createReviewService({ outputDirectory, deck, render, assetDirectory = new URL('./review/', import.meta.url) }) {
 	const token = randomBytes(24).toString('base64url');
 	const tokenBytes = Buffer.from(token);
@@ -302,14 +302,28 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		snapshot.idle = setTimeout(() => { if (!review.renders.size && review.snapshot === snapshot) snapshot.document = null; }, SNAPSHOT_IDLE_MS);
 		snapshot.idle.unref?.();
 	}
-	// The frames and the renders of one revision come from one copy of the document. A new revision drops the images of the old one.
+	// A snapshot is stale once the deck no longer shows its revision: the assistant has changed the deck or closed it. Its renders are then
+	// cancelled. Each holds a place in a core lane that the assistant's edits and previews need too, for an image that nobody will see.
+	function stale(review, snapshot) {
+		if (snapshot.cancel.signal.aborted) return true;
+		const summary = deck(review.deck_id)?.summary();
+		if (summary && `${summary.revision}:${summary.hash}` === snapshot.key) return false;
+		snapshot.cancel.abort();
+		return true;
+	}
+	// The frames and the renders of one revision come from one copy of the document. A new revision drops the images of the old one and
+	// cancels its renders.
 	function snapshotOf(review, open, summary) {
 		const key = `${summary.revision}:${summary.hash}`;
 		let snapshot = review.snapshot;
-		if (snapshot?.key !== key) {
-			if (snapshot) clearTimeout(snapshot.idle);
+		if (snapshot?.key !== key || snapshot.cancel.signal.aborted) {
+			if (snapshot) {
+				clearTimeout(snapshot.idle);
+				snapshot.cancel.abort();
+			}
 			const document = open.document();
-			snapshot = review.snapshot = { key, document, layout: deckLayout(document) };
+			const cancel = new AbortController();
+			snapshot = review.snapshot = { key, document, layout: deckLayout(document), cancel, signal: AbortSignal.any([stopping.signal, cancel.signal]) };
 			review.title = snapshot.layout.title;
 			for (const [cacheKey, image] of review.images) {
 				if (cacheKey.startsWith(`${key}|`)) continue;
@@ -337,10 +351,13 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	// when its images do not fit the output limit or when one of its pages cannot be drawn (a chart whose labels do not fit), so a batch
 	// that fails is split until each page goes alone: a page that cannot be drawn leaves the others visible. A failure that another try
 	// may not repeat ends the rendering instead (a busy core, a cancelled request, a request out of time): the page asks again later.
+	// Nothing more is drawn for a stale snapshot: its render under way is cancelled, and no part of its batch is tried again.
 	async function renderPages(review, snapshot, document, pages, failures = new Map()) {
+		if (stale(review, snapshot)) return failures;
 		let result;
-		try { result = await render(document, pages, stopping.signal); }
+		try { result = await render(document, pages, snapshot.signal); }
 		catch (error) {
+			if (stale(review, snapshot)) return failures;
 			if (transient(error)) throw error;
 			if (pages.length === 1) {
 				failures.set(pages[0], error);
@@ -351,7 +368,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			await renderPages(review, snapshot, document, pages.slice(half), failures);
 			return failures;
 		}
-		if (review.snapshot !== snapshot) return failures;
+		if (stale(review, snapshot)) return failures;
 		for (const page of result.pages) {
 			const image = result.images[page.image_index];
 			keepImage(review, `${snapshot.key}|${page.page_index}`, { bytes: Buffer.from(image.base64, 'base64'), mime_type: image.mime_type, width: image.width, height: image.height });
@@ -377,8 +394,9 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 				rendering = renderPages(review, snapshot, snapshot.document, pages).finally(() => { review.renders.delete(batch); touch(review, snapshot); });
 				review.renders.set(batch, rendering);
 			}
+			// A page of a stale snapshot has no image: the page reloads the state of the deck.
 			const failure = (await rendering).get(index);
-			if (failure && review.snapshot === snapshot) throw failure;
+			if (failure && !stale(review, snapshot)) throw failure;
 		}
 		const image = review.images.get(key);
 		if (!image) throw new ReviewError(409, 'The deck has changed; reload its state');
@@ -794,8 +812,17 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			const review = reviews.get(deck_id);
 			if (!review) return;
 			reviews.delete(deck_id);
-			if (review.snapshot) clearTimeout(review.snapshot.idle);
+			if (review.snapshot) {
+				clearTimeout(review.snapshot.idle);
+				review.snapshot.cancel.abort();
+			}
 			for (const waiter of [...review.waiters]) waiter.fail(new Error('The deck was closed'));
+		},
+		// Called after each call that may have changed the deck: the renders of a revision that it no longer shows are cancelled now, not
+		// when the page asks for the new revision.
+		changed(deck_id) {
+			const review = reviews.get(deck_id);
+			if (review?.snapshot) stale(review, review.snapshot);
 		},
 		// Ends the page server, its connections and the renders under way. Comment files being written are finished.
 		close() {

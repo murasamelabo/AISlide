@@ -895,11 +895,17 @@ test('a slide that the core cannot draw leaves the other slides of its batch vis
   } finally { await deck.close(); }
 });
 
-// A review service without the MCP server, for a synthetic deck of one empty slide whose renders wait until they are aborted, unless the
-// test gives its own render.
-function stubReview(render) {
-  const summary = { title: 'Synthetic deck', revision: 1, hash: 'a'.repeat(64), width: 1280, height: 720, slide_count: 1 };
-  const document = { revision: 1, hash: summary.hash, deck: { title: summary.title, width: 1280, height: 720, slides: [{ id: 'page-1', title: 'Synthetic page', elements: [] }] } };
+// A review service without the MCP server, for a synthetic deck of empty slides (one unless the test asks for more) whose renders wait
+// until they are aborted, unless the test gives its own render. change() stands for an edit of the assistant: a new revision and hash.
+function stubReview(render, { slides = 1 } = {}) {
+  const summary = { title: 'Synthetic deck', revision: 1, hash: 'a'.repeat(64), width: 1280, height: 720, slide_count: slides };
+  const document = { revision: 1, hash: summary.hash, deck: { title: summary.title, width: 1280, height: 720,
+    slides: Array.from({ length: slides }, (_unused, index) => ({ id: `page-${index + 1}`, title: 'Synthetic page', elements: [] })) } };
+  const change = () => {
+    summary.revision += 1;
+    summary.hash = summary.revision.toString(16).padStart(64, '0');
+    Object.assign(document, { revision: summary.revision, hash: summary.hash });
+  };
   const state = { closed: new Set(), renders: [] };
   const service = createReviewService({
     deck: deck_id => (state.closed.has(deck_id) ? undefined : { summary: () => summary, document: () => structuredClone(document) }),
@@ -909,7 +915,7 @@ function stubReview(render) {
     })),
   });
   const headers = url => ({ Host: url.host, 'X-AISlide-Review-Token': url.hash.slice('#token='.length) });
-  return { service, state, summary, headers };
+  return { service, state, summary, headers, change };
 }
 
 test('the review page does not run in the async context of the call that opened the review', { timeout: 30000 }, async () => {
@@ -946,6 +952,78 @@ test('closing the review service stops its page server and cancels the renders u
   const opening = starting.open(randomUUID());
   starting.close();
   await assert.rejects(opening, /stopped/);
+});
+
+test('the renders of a revision that the deck no longer shows stop and give their place in the core lane back', { timeout: 30000 }, async () => {
+  // A render of the page takes a place in the core lane that the assistant's edits and previews take too (tools/mcp.mjs), and a batch
+  // that the core refuses is tried again in parts. None of that goes on for a revision that the deck no longer shows.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jg7EAAAAASUVORK5CYII=';
+  const calls = [];
+  let during;
+  const { service, state, summary, headers, change } = stubReview((document, pages, signal) => new Promise((resolve, reject) => {
+    const call = { revision: document.revision, pages, signal, resolve, reject };
+    calls.push(call);
+    signal.addEventListener('abort', () => reject(new Error('Operation cancelled')), { once: true });
+    during?.(call);
+  }), { slides: 4 });
+  const refused = () => new Error('The core cannot draw these slides');
+  const drawn = pages => ({ images: [{ base64: png, mime_type: 'image/png', width: 1, height: 1 }], pages: pages.map(page_index => ({ page_index, image_index: 0, width: 1, height: 1 })) });
+  const of = revision => calls.filter(call => call.revision === revision).map(call => call.pages);
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const image = index => http(`${url.origin}/api/decks/${deck_id}/pages/${index}?hash=${summary.hash}`, { headers: headers(url) }).then(response => response.status, error => error.code);
+
+    // The core refuses the batch of revision 1, and its first half is under way when the assistant changes the deck and the page asks for
+    // the new revision: that render is cancelled, and the rest of the batch is not tried.
+    const first = image(0);
+    await until(() => calls.length === 1, 'the batch');
+    calls[0].reject(refused());
+    await until(() => calls.length === 2, 'the first half of the batch');
+    assert.deepEqual(calls[1].pages, [0, 1]);
+    change();
+    const second = image(0);
+    await until(() => calls.length === 3, 'the batch of the new revision');
+    assert.equal(calls[1].signal.aborted, true, 'the render of the old revision is cancelled');
+    assert.equal(await first, 409, 'the page reloads the state of the deck');
+    assert.equal(calls[2].revision, 2);
+    calls[2].resolve(drawn(calls[2].pages));
+    assert.equal(await second, 200);
+    assert.deepEqual(of(1), [[0, 1, 2, 3], [0, 1]]);
+
+    // The deck changes while the core draws a half of a refused batch, before the page asks for the new revision: once the core refuses
+    // that half too, nothing more of the old revision is drawn.
+    change();
+    let changed = false;
+    during = call => {
+      if (call.pages.length < 4 && !changed) { changed = true; change(); }
+      call.reject(refused());
+    };
+    assert.equal(await image(0), 409);
+    assert.deepEqual(of(3), [[0, 1, 2, 3], [0, 1]]);
+
+    // A call of the assistant that may have changed the deck (tools/mcp.mjs) cancels the render under way for the revision before it at
+    // once, before the page asks again; a call that left the deck as it was does not.
+    during = undefined;
+    let before = calls.length;
+    const pending = image(0);
+    await until(() => calls.length === before + 1, 'the batch of the next revision');
+    service.changed(deck_id);
+    assert.equal(calls.at(-1).signal.aborted, false, 'the deck is as it was');
+    change();
+    service.changed(deck_id);
+    assert.equal(calls.at(-1).signal.aborted, true, 'the render of the old revision is cancelled at once');
+    assert.equal(await pending, 409);
+
+    // A deck that closes cancels the render under way for its page.
+    before = calls.length;
+    const last = image(0);
+    await until(() => calls.length === before + 1, 'the batch of the last revision');
+    state.closed.add(deck_id);
+    service.forget(deck_id);
+    assert.equal(calls.at(-1).signal.aborted, true, 'the render for the closed deck is cancelled');
+    assert.equal(await last, 409);
+  } finally { service.close(); }
 });
 
 test('open_review gives no URL for a deck that closes while the page server starts', { timeout: 30000 }, async () => {
