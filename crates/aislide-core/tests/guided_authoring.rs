@@ -2597,8 +2597,8 @@ fn issue108_replace_text_reports_changes_overflow_and_stale_parts_and_supports_s
     assert!(rtc["render_warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MANAGED_PART_STALE"), "{rtc}");
 }
 
-#[test]
-fn issue109_update_part_rebuilds_guided_alt_text_and_chart_alt_while_preserving_user_alt() {
+/// A guided deck whose first slide draws a list part and whose second draws a chart part; the core describes both (`generated`).
+fn issue109_input() -> Value {
     let mut input = issue75_input();
     input["language"] = json!("ja");
     input["authoring"] = json!({"headline_style":"keyword","ledger_notes":"none"});
@@ -2615,7 +2615,12 @@ fn issue109_update_part_rebuilds_guided_alt_text_and_chart_alt_while_preserving_
             ],
             "part":{"version":1,"preset":"line-graph/balanced","title":"古いグラフの題","data":{"kind":"chart","categories":["甲","乙","丙"],"series":[{"name":"系列","values":[10,20,30]}],"x_axis":"区分","y_axis":"値"}}}
     ]);
-    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue109","input":input})).unwrap();
+    input
+}
+
+#[test]
+fn issue109_update_part_rebuilds_guided_alt_text_and_chart_alt_while_preserving_user_alt() {
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue109","input":issue109_input()})).unwrap();
     let doc = &created["document"];
 
     // Initial check_accessibility has no chart_alt_missing.
@@ -2668,4 +2673,67 @@ fn issue109_update_part_rebuilds_guided_alt_text_and_chart_alt_while_preserving_
     let u5 = execute_request(json!({"op":"update_part","document":reopened["document"],"expected_revision":0,"slide_id":"s1","id":"guided-part-1","spec":s1_spec})).unwrap();
     let reopened_alt = u5["document"]["deck"]["slides"][0]["review"]["accessibility"]["guided-part-1"]["description"].as_str().unwrap();
     assert!(reopened_alt.contains("再読込後の説明 A") && !reopened_alt.contains("新しい説明 A"), "{reopened_alt}");
+}
+
+#[test]
+fn issue125_a_client_write_keeps_generated_only_on_the_descriptions_that_it_leaves_as_they_were() {
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue125","input":issue109_input()})).unwrap();
+    let doc = created["document"].clone();
+    let entry = |document: &Value, slide: usize, id: &str| document["deck"]["slides"][slide]["review"]["accessibility"][id].clone();
+    let chart_id = doc["deck"]["slides"][1]["elements"][4]["children"].as_array().unwrap()
+        .iter().find(|c| c["type"] == "chart").unwrap()["id"].as_str().unwrap().to_owned();
+    let root = entry(&doc, 0, "guided-part-1");
+    assert_eq!(root["generated"], true, "{root}");
+    assert_eq!(entry(&doc, 1, &chart_id)["generated"], true);
+    let transaction = |document: &Value, operations: Value| execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}})).unwrap();
+
+    // 1. The deck as the document holds it (what MCP get_deck returns), sent back unchanged: nothing changes.
+    let same = transaction(&doc, json!([{"op":"replace","path":"/deck","value":doc["deck"]}]));
+    assert_eq!((&same["document"]["revision"], &same["document"]["hash"]), (&doc["revision"], &doc["hash"]));
+
+    // 2. One description changed in the whole deck is the user's; the descriptions that the write left as they were stay the core's.
+    let mut deck = doc["deck"].clone();
+    deck["slides"][0]["review"]["accessibility"]["guided-part-1"]["description"] = json!("利用者が書いた説明");
+    let edited = transaction(&doc, json!([{"op":"replace","path":"/deck","value":deck}]));
+    assert_eq!(entry(&edited["document"], 0, "guided-part-1"), json!({"title":root["title"],"description":"利用者が書いた説明"}));
+    assert_eq!(entry(&edited["document"], 1, &chart_id), entry(&doc, 1, &chart_id));
+
+    // 3. update_part keeps the user's description instead of writing it again; Undo gives the core's description back with its mark.
+    let mut spec = doc["parts"][0]["spec"].clone();
+    spec["data"]["rows"][0]["detail"] = json!("新しい説明 A");
+    let updated = execute_request(json!({"op":"update_part","document":edited["document"],"expected_revision":edited["document"]["revision"],"slide_id":"s1","id":"guided-part-1","spec":spec})).unwrap();
+    assert_eq!(entry(&updated["document"], 0, "guided-part-1")["description"], "利用者が書いた説明");
+    let undone = execute_request(json!({"op":"undo_transaction","document":edited["document"],"expected_revision":edited["document"]["revision"],"receipt":edited["receipt"]})).unwrap();
+    assert_eq!(entry(&undone["document"], 0, "guided-part-1"), root);
+
+    // 4. A patch of one field, and a new entry that the client marks as the core's: both are the user's.
+    let plain = doc["deck"]["slides"][0]["elements"].as_array().unwrap().iter().map(|element| element["id"].as_str().unwrap().to_owned())
+        .find(|id| entry(&doc, 0, id).is_null()).unwrap();
+    let patched = transaction(&doc, json!([
+        {"op":"replace","path":format!("/deck/slides/1/review/accessibility/{chart_id}/description"),"value":"利用者が書いたグラフの説明"},
+        {"op":"add","path":format!("/deck/slides/0/review/accessibility/{plain}"),"value":{"description":"利用者が書いた見出しの説明","generated":true}}
+    ]));
+    assert_eq!(entry(&patched["document"], 1, &chart_id).get("generated"), None);
+    assert_eq!(entry(&patched["document"], 0, &plain), json!({"description":"利用者が書いた見出しの説明"}));
+    assert_eq!(entry(&patched["document"], 0, "guided-part-1"), root);
+
+    // 5. set_accessibility and its apply_operations variant: the core's description sent back as it is changes nothing; changed, it is the user's.
+    let chart = entry(&doc, 1, &chart_id);
+    let unchanged = execute_request(json!({"op":"set_accessibility","document":doc,"expected_revision":doc["revision"],"slide_id":"s2","element_id":chart_id,"metadata":chart})).unwrap();
+    assert_eq!(unchanged["document"]["hash"], doc["hash"]);
+    let mut renamed = chart.clone();
+    renamed["title"] = json!("利用者が書いたグラフの題");
+    let set = execute_request(json!({"op":"set_accessibility","document":doc,"expected_revision":doc["revision"],"slide_id":"s2","element_id":chart_id,"metadata":renamed})).unwrap();
+    let batch = execute_request(json!({"op":"apply_operations","document":doc,"expected_revision":doc["revision"],"expected_hash":doc["hash"],"operations":[{"op":"set_accessibility","slide_id":"s2","element_id":chart_id,"metadata":renamed}]})).unwrap();
+    for result in [&set, &batch] {
+        assert_eq!(entry(&result["document"], 1, &chart_id), json!({"title":"利用者が書いたグラフの題","description":chart["description"]}));
+    }
+
+    // 6. The core's own steps keep what their part updates write: a slide revision that updates the part rebuilds the core's description.
+    let edits = json!([{"op":"update_part","id":"guided-part-1","spec":spec}]);
+    let preview = execute_request(json!({"op":"preview_slide_revision","document":doc,"expected_revision":doc["revision"],"expected_hash":doc["hash"],"slide_id":"s1","edits":edits})).unwrap();
+    let revised = execute_request(json!({"op":"apply_slide_revision","document":doc,"expected_revision":doc["revision"],"expected_hash":doc["hash"],"slide_id":"s1","edits":edits,"candidate_hash":preview["candidate_hash"]})).unwrap();
+    let rebuilt = entry(&revised["document"], 0, "guided-part-1");
+    assert_eq!(rebuilt["generated"], true, "{rebuilt}");
+    assert!(rebuilt["description"].as_str().unwrap().contains("新しい説明 A"), "{rebuilt}");
 }

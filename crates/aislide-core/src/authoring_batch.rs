@@ -305,7 +305,7 @@ fn apply(
             slide.notes = notes.clone();
         }
         Operation::SetTableHeaders { element_id, policy, .. } => crate::review::set_table_headers_on_slide(slide, element_id, *policy)?,
-        Operation::SetAccessibility { element_id, metadata, .. } => crate::review::set_accessibility_on_slide(slide, element_id, metadata.clone())?,
+        Operation::SetAccessibility { element_id, metadata, .. } => crate::review::set_client_accessibility_on_slide(slide, element_id, metadata.clone())?,
         Operation::SetConnector { id, connector, frame: destination, .. } => {
             let element = target(&mut slide.elements, id)?;
             let Element::Connector { color, stroke_width, arrow, flip_v, start, end, routing, .. } = element else { return Err(Error::Unsupported("set_connector requires a connector".into())); };

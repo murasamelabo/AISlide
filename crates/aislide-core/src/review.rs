@@ -20,6 +20,7 @@ pub struct ElementAccessibility {
     #[serde(skip_serializing_if = "Option::is_none")] pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub decorative: Option<bool>,
+    /// Set by the core on a description that it wrote itself (guided creation, `update_part`); see `settle_generated`.
     #[serde(default, skip_serializing_if = "is_false")] pub generated: bool,
 }
 
@@ -228,10 +229,35 @@ pub(crate) fn set_accessibility_on_slide(slide: &mut crate::model::Slide, elemen
     validate_slide(slide)
 }
 
+/// A description that a client writes is the user's. `generated` marks a description that the core wrote itself, which an update of
+/// its part may write again from the new definition (`update_part`). A client may send the mark back, as in a deck read with `get_deck`,
+/// but it stays only on a description that the write leaves exactly as it was, at the same element of the same slide. So a description
+/// that a client writes or changes keeps its text through `update_part`, and a client cannot mark its own text as the core's.
+fn settle_generated(current: Option<&ElementAccessibility>, metadata: &mut ElementAccessibility) {
+    if metadata.generated && current != Some(&*metadata) { metadata.generated = false; }
+}
+
+/// `set_accessibility` from a client: the request and its `apply_operations` variant (see `settle_generated`).
+pub(crate) fn set_client_accessibility_on_slide(slide: &mut crate::model::Slide, element_id: &str, mut metadata: Option<ElementAccessibility>) -> Result<()> {
+    if let Some(metadata) = metadata.as_mut() { settle_generated(slide.review.as_ref().and_then(|review| review.accessibility.get(element_id)), metadata); }
+    set_accessibility_on_slide(slide, element_id, metadata)
+}
+
+/// The descriptions in a deck that a client transaction wrote (the `transaction` request: Studio, the SDK, and MCP `replace_deck` and
+/// `apply_transaction`), against the deck before it (see `settle_generated`).
+pub(crate) fn settle_client_accessibility(previous: &crate::model::Deck, next: &mut crate::model::Deck) {
+    let before: BTreeMap<&str, &SlideReview> = previous.slides.iter().filter_map(|slide| Some((slide.id.as_str(), slide.review.as_ref()?))).collect();
+    for slide in &mut next.slides {
+        let review = before.get(slide.id.as_str()).copied();
+        let Some(review_next) = slide.review.as_mut() else { continue; };
+        for (id, metadata) in &mut review_next.accessibility { settle_generated(review.and_then(|review| review.accessibility.get(id)), metadata); }
+    }
+}
+
 pub fn set_accessibility(deck: &crate::model::Deck, slide_id: &str, element_id: &str, metadata: Option<ElementAccessibility>) -> Result<crate::model::Deck> {
     let mut next = deck.clone();
     let slide = next.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide missing".into()))?;
-    set_accessibility_on_slide(slide, element_id, metadata)?;
+    set_client_accessibility_on_slide(slide, element_id, metadata)?;
     crate::model::validate_deck(&next)?; Ok(next)
 }
 

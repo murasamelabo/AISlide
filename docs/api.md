@@ -1330,6 +1330,22 @@ Unicode scalars and descriptions to 4000; overlong descriptions carry an explici
 truncation marker and do not alter source data. This metadata is a starting
 point for human accessibility review, not model inference or certification.
 
+Such a description carries `generated: true` in the slide's
+`review.accessibility`, and `update_part` writes the descriptions of a part's
+root group and charts again from its new definition. A description that a
+client writes or changes is the user's: a
+`transaction` (SDK `transact` and `replaceDeck`, MCP `replace_deck` and
+`apply_transaction`), `set_accessibility` and its `apply_operations` variant
+keep `generated` only on a description that they leave exactly as it was, at
+the same element of the same slide. A deck read with MCP `get_deck` therefore
+goes back through `replace_deck` unchanged, while a changed title, description
+or `decorative` drops the mark, so `update_part` keeps the user's text; a
+client cannot mark its own text as generated. MCP `set_accessibility` does not
+accept `generated`, and Undo restores the mark.
+The mark is not saved in the PPTX: after reopening, `update_part` treats a
+description as generated while it equals the description that the core writes
+from the part's current definition.
+
 `authoring.ledger_notes` is `full` (default, byte-for-byte legacy note text),
 `summary` (speaker text first, separator, readable question/claim/evidence
 references), or `none` (speaker text only, empty when not supplied).
