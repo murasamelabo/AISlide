@@ -24,7 +24,8 @@ const TEXT = japanese ? {
 	confirmDiscard: '入力した文はまだ保存されていません。破棄しますか？',
 	draftSlideGone: 'このコメントのスライドは削除されました。付け先のスライドをクリックしてください。',
 	unsent: '保存されていない文です。コピーして、新しいレビュー URL のページで使えます。',
-	none: 'このスライドにはまだコメントがありません。スライドをクリックして追加できます。', noneAll: '条件に合うコメントはありません。',
+	none: 'このスライドにはまだコメントがありません。スライドをクリックして追加できます。', noneSlide: 'このスライドには、条件に合うコメントはありません。',
+	noneAll: '条件に合うコメントはありません。',
 	removedSlide: '削除されたスライド', slideHeading: (n, title) => `スライド ${n}: ${title}`, slideImage: n => `スライド ${n} のプレビュー`,
 	sentWaiting: 'AI に送りました。AI が作業を始めます。',
 	sentIdle: 'AI に送りました。AI は今は待機していないので、チャットで「レビューのコメントを反映して」と伝えてください。',
@@ -75,7 +76,8 @@ const TEXT = japanese ? {
 	confirmDiscard: 'The text you typed is not saved. Discard it?',
 	draftSlideGone: 'The slide of this comment was removed. Click a slide to choose where the comment goes.',
 	unsent: 'Text that was not saved. Copy it to use on the page of a new review URL.',
-	none: 'No comments on this slide yet. Click the slide to add one.', noneAll: 'No comments match.',
+	none: 'No comments on this slide yet. Click the slide to add one.', noneSlide: 'No comments on this slide match.',
+	noneAll: 'No comments match.',
 	removedSlide: 'Removed slides', slideHeading: (n, title) => `Slide ${n}: ${title}`, slideImage: n => `Preview of slide ${n}`,
 	sentWaiting: 'Sent. The assistant starts working on it.',
 	sentIdle: 'Sent. The assistant is not waiting now: tell it in the chat to apply the review comments.',
@@ -798,7 +800,9 @@ function renderComments() {
 		if (away || onDeck.length) list.append(groupHeading(currentSlideId));
 		for (const comment of shown) if (comment !== away && !deckWide(comment)) list.append(card(comment));
 	}
-	$('empty').textContent = scope === 'slide' && statusFilter === 'active' ? TEXT.none : TEXT.noneAll;
+	// With one slide shown, the note speaks of that slide only: the comments on the whole deck, and one of another slide, may be listed above
+	// it under their own headings, and they may match the filter.
+	$('empty').textContent = scope === 'all' ? TEXT.noneAll : statusFilter === 'active' ? TEXT.none : TEXT.noneSlide;
 	$('empty').hidden = shown.some(comment => scope === 'all' || comment.slide_id === currentSlideId);
 }
 // The heading of the comments of a slide: a button that shows the slide. Removed slides have nowhere to go.
