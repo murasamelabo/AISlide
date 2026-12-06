@@ -2797,3 +2797,35 @@ fn pr126_a_description_written_back_to_the_core_text_stays_the_users_and_opening
     assert_eq!(entry(&kept["document"], 0, "guided-part-1")["description"], "利用者が書いた説明");
     assert_eq!(entry(&kept["document"], 1, &chart_of(&kept["document"]))["description"], "利用者が書いたグラフの説明");
 }
+
+/// PR #126 review: the PPTX does not store the marks that opening gives back, so they are not an edit of the file. A signed or
+/// edit-protected guided PPTX opens with them and exports its own bytes unchanged, while a changed description is still refused.
+#[test]
+fn pr126_restored_marks_are_not_an_edit_of_a_signed_or_protected_guided_pptx() {
+    use aislide_core::package::Package;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"pr126-protected","input":issue109_input()})).unwrap();
+    let root = created["document"]["deck"]["slides"][0]["review"]["accessibility"]["guided-part-1"].clone();
+    assert_eq!(root["generated"], true, "{root}");
+    let exported = execute_request(json!({"op":"export_presentation","document":created["document"]})).unwrap();
+    let package = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+    for (kind, content_type, payload) in [
+        ("signature", "application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml", "<ds:Signature xmlns:ds='http://www.w3.org/2000/09/xmldsig#'/>"),
+        ("edit-protection", "application/xml", "<p:modifyVerifier xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main'/>"),
+    ] {
+        let mut parts = package.parts().clone();
+        parts.insert("docProps/guard.xml".into(), payload.as_bytes().to_vec());
+        let types = package.text("[Content_Types].xml").unwrap().replace("</Types>", &format!("<Override PartName='/docProps/guard.xml' ContentType='{content_type}'/></Types>"));
+        parts.insert("[Content_Types].xml".into(), types.into_bytes());
+        let bytes = Package::from_parts(parts).unwrap().save().unwrap();
+        let opened = execute_request(json!({"op":"open_presentation","id":"pr126-protected-native","base64":STANDARD.encode(&bytes)}))
+            .unwrap_or_else(|error| panic!("{kind}: an unchanged protected guided PPTX must open: {error}"))["document"].clone();
+        assert_eq!(opened["deck"]["slides"][0]["review"]["accessibility"]["guided-part-1"], root, "{kind}");
+        let saved = execute_request(json!({"op":"export_presentation","document":opened})).unwrap_or_else(|error| panic!("{kind}: {error}"));
+        assert_eq!(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap(), bytes, "{kind}");
+        let changed = execute_request(json!({"op":"set_accessibility","document":opened,"expected_revision":opened["revision"],"slide_id":"s1","element_id":"guided-part-1","metadata":{"title":root["title"],"description":"利用者が書いた説明"}}))
+            .and_then(|changed| execute_request(json!({"op":"export_presentation","document":changed["document"]})));
+        let error = match changed { Ok(_) => panic!("{kind}: a changed description of a protected PPTX was written"), Err(error) => error.to_string() };
+        assert!(error.contains("native editing rejected"), "{kind}: {error}");
+    }
+}

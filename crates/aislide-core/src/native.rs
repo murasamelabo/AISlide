@@ -894,6 +894,8 @@ pub(crate) fn save(bytes: Vec<u8>, deck: &Deck) -> Result<Vec<u8>> {
         if let Some(before) = original.deck.slides.iter().find(|before| before.id == source) {
             if slide.notes_paragraphs.is_empty() && slide.notes == before.notes { slide.notes_paragraphs = before.notes_paragraphs.clone(); }
         }
+        // The PPTX does not store `generated` (see `review::ElementAccessibility`), so the mark alone is no edit of the file.
+        if let Some(review) = slide.review.as_mut() { for metadata in review.accessibility.values_mut() { metadata.generated = false; } }
     }
     if crate::canonical::bytes(&original.deck)? == crate::canonical::bytes(&compatible)? { return Ok(bytes); }
     for name in package.part_names().iter().filter(|name|name.starts_with("ppt/slides/") && name.ends_with(".xml")) {
