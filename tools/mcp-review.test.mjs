@@ -204,6 +204,54 @@ test('a slide fingerprint changes with what the image of the slide shows, and on
   }
 });
 
+test('a slide fingerprint follows the fonts that the core draws text with and the page number that the slide shows', () => {
+  const deck = (edit = () => {}) => {
+    const value = {
+      title: 'Synthetic deck', width: 1280, height: 720,
+      design: { theme: { colors: { accent1: '336699' } }, masters: [{ id: 'm1', elements: [] }], layouts: [{ id: 'l1', master_id: 'm1', elements: [] }] },
+      slides: [
+        { id: 's1', layout_id: 'l1', title: 'One', elements: [{ id: 'headline', type: 'text', x: 0, y: 0, width: 100, height: 40, text: 'Hello' }] },
+        { id: 's2', layout_id: 'l1', title: 'Two', elements: [] },
+      ],
+    };
+    edit(value);
+    return value;
+  };
+  const byId = value => Object.fromEntries(slideFingerprints(value).map((fingerprint, index) => [value.slides[index].id, fingerprint]));
+  const font = license_acknowledged => ({ family: 'Synthetic Sans', style: 'regular', base64: 'AAEAAAAKAIAAAwAgT1MvMg==', license_acknowledged });
+  const plain = byId(deck());
+  assert.deepEqual(byId(deck(value => { value.embedded_fonts = [font(false)]; })), plain, 'a font whose license is not acknowledged is not drawn with');
+  const used = byId(deck(value => { value.embedded_fonts = [font(true)]; }));
+  assert.ok(used.s1 !== plain.s1 && used.s2 !== plain.s2, 'a font that the core draws text with changes every slide');
+  const other = byId(deck(value => { value.embedded_fonts = [{ ...font(true), base64: 'AAEAAAALAIAAAwAwT1MvMg==' }]; }));
+  assert.ok(other.s1 !== used.s1 && other.s2 !== used.s2, 'and so does another font in its place');
+
+  // The slides whose fingerprints change when the two slides swap places. The core draws the position of a slide in place of the cached
+  // text of a slide number field; other fields are drawn from their cached text, which is part of the slide.
+  const field = (id, kind, text) => ({ id, type: 'text', x: 1180, y: 680, width: 80, height: 30, text, format: { paragraphs: [{ runs: [{ text, field: { id: '{00112233-4455-6677-8899-AABBCCDDEEFF}', kind } }] }] } });
+  const number = (id = 'number') => field(id, 'slidenum', '1');
+  const moved = edit => {
+    const value = deck(edit);
+    const before = byId(value);
+    const after = byId({ ...value, slides: [...value.slides].reverse() });
+    return Object.keys(before).filter(id => before[id] !== after[id]);
+  };
+  const placeholder = { index: 3, kind: 'slide_number' };
+  for (const [what, edit, expected] of [
+    ['no page number', () => {}, []],
+    ['a date field', value => { value.slides[0].elements.push(field('date', 'datetime1', 'June 1, 2026')); }, []],
+    ['a page number on the slide', value => { value.slides[0].elements.push(number()); }, ['s1']],
+    ['a page number in a shape', value => { value.slides[0].elements.push({ ...number(), type: 'shape', preset: 'rect' }); }, ['s1']],
+    ['a page number within a group', value => { value.slides[0].elements.push({ id: 'footer', type: 'group', x: 0, y: 600, width: 1280, height: 120, view_width: 1280, view_height: 120, children: [number()] }); }, ['s1']],
+    ['a page number on the master', value => { value.design.masters[0].elements.push(number()); }, ['s1', 's2']],
+    ['a page number on the layout', value => { value.design.layouts[0].elements.push(number()); }, ['s1', 's2']],
+    ['a page number on the master, under a slide that hides the graphics of its master', value => { value.design.masters[0].elements.push(number()); value.slides[1].hide_master_graphics = true; }, ['s1']],
+    ['the page number placeholder of the layout, which is not drawn on a slide', value => { value.design.layouts[0].elements.push({ ...number(), format: { ...number().format, placeholder } }); }, []],
+    ['a hidden page number', value => { value.slides[0].elements.push({ ...number(), visual: { hidden: true } }); }, []],
+    ['a page number within a hidden group', value => { value.slides[0].elements.push({ id: 'footer', type: 'group', x: 0, y: 600, width: 1280, height: 120, view_width: 1280, view_height: 120, children: [number()], visual: { hidden: true } }); }, []],
+  ]) assert.deepEqual(moved(edit), expected, what);
+});
+
 test('review mode is off by default: no review tools, no page and no instruction', async () => {
   const { client, call } = await connect(['--tool-profile', 'full']);
   try {
@@ -408,6 +456,46 @@ test('a comment is not added to a slide that changed after the user chose its ta
     const again = await deck.comment({ ...request, slide_fingerprint: now.slides[1].fingerprint });
     assert.deepEqual([kept.created_revision, again.created_revision], [state.revision + 1, state.revision + 1]);
     assert.match(again.element_label, /Changed while the user wrote/);
+  } finally { await deck.close(); }
+});
+
+test('a slide that shows its page number has another fingerprint at another place, and a comment chosen before the move is refused', { timeout: 120000 }, async () => {
+  // The first slide shows its page number through the slide number field of the design; the second shows none.
+  const create = async session => {
+    const { deck_id } = await session.call('create_presentation', { title: 'Synthetic numbered deck' });
+    await session.call('update_design', { deck_id, expected_revision: 0, design: await session.call('design_defaults') });
+    const { revision } = await session.call('get_document', { deck_id });
+    await session.call('set_design_field', { deck_id, expected_revision: revision, field: { master_id: 'master-1', kind: 'slide_number', reference_date: '2026-09-18' } });
+    const document = await session.call('get_document', { deck_id });
+    document.deck.slides.push({ ...structuredClone(document.deck.slides[0]), id: 'slide-plain', title: 'Synthetic plain slide', elements: [] });
+    await session.call('replace_deck', { deck_id, expected_revision: document.revision, deck: document.deck });
+    return { deck_id };
+  };
+  const deck = await reviewedDeck({ outputDirectory: false, create });
+  try {
+    const before = await deck.read('/layout');
+    const [numbered, plain] = before.slides;
+    const image = async (layout, index) => {
+      const response = await deck.api(`/pages/${index}?hash=${layout.hash}`);
+      assert.equal(response.status, 200, response.body.toString());
+      return response.body;
+    };
+    const shown = [await image(before, 0), await image(before, 1)];
+    // The assistant moves the numbered slide to the end while the user writes a comment on it. The slide is the same in the document,
+    // with the same cached text in its field, but its image shows another page number.
+    const document = await deck.call('get_document', { deck_id: deck.deck_id });
+    document.deck.slides.reverse();
+    await deck.call('replace_deck', { deck_id: deck.deck_id, expected_revision: document.revision, deck: document.deck });
+    const after = await deck.read('/layout');
+    assert.deepEqual(after.slides.map(slide => slide.id), [plain.id, numbered.id]);
+    assert.ok((await image(after, 0)).equals(shown[1]), 'the slide that shows no page number looks the same at its new place');
+    assert.equal(after.slides[0].fingerprint, plain.fingerprint, 'and keeps its fingerprint');
+    assert.ok(!(await image(after, 1)).equals(shown[0]), 'the slide that shows its page number looks different at its new place');
+    assert.notEqual(after.slides[1].fingerprint, numbered.fingerprint, 'and has another fingerprint');
+    const refused = await deck.post('/comments', { slide_id: numbered.id, slide_fingerprint: numbered.fingerprint, text: 'Make the page number larger' });
+    assert.equal(refused.status, 409);
+    assert.equal(JSON.parse(refused.body).code, 'slide_changed');
+    await deck.comment({ slide_id: plain.id, slide_fingerprint: plain.fingerprint, text: 'Add a picture here' });
   } finally { await deck.close(); }
 });
 

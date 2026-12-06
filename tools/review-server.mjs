@@ -141,10 +141,27 @@ export function slideGeometry(deck, slide, limit = REVIEW_LIMITS.elements) {
 	return { elements: layers.reverse().flat(), truncated };
 }
 
-// What the image of each slide shows, as a short hash of what the core draws it from: the slide size, the theme, the master and the
-// layout under the slide, and the slide itself without its notes and its review data (comments of the file, accessibility settings,
-// reading order). An edit elsewhere in the deck leaves it as it was. A comment is added only to a slide whose fingerprint is still the
-// one that the page showed when the user chose the comment's target (createComment). Each master and layout is hashed once.
+// Whether a slide shows its page number. In place of the cached text of a slide number field, the core draws the position of the slide
+// in the deck (fields::display_element), in a text or a shape that it draws on the slide from the slide, its layout or its master,
+// within groups too; hidden elements and the placeholders of a layout or a master are not drawn.
+function showsPageNumber(deck, slide) {
+	const numbered = element => (element.type === 'text' || element.type === 'shape')
+		&& (element.format?.paragraphs ?? []).some(paragraph => (paragraph?.runs ?? []).some(run => run?.field?.kind === 'slidenum'));
+	const shows = (list, layer, depth) => (list ?? []).some(element => {
+		if (!element || element.visual?.hidden) return false;
+		if (layer !== 'slide' && depth === 0 && element.type === 'text' && element.format?.placeholder != null) return false;
+		return element.type === 'group' ? shows(element.children, layer, depth + 1) : numbered(element);
+	});
+	return slideLayers(deck, slide).some(({ layer, elements }) => shows(elements, layer, 0));
+}
+
+// What the image of each slide shows, as a short hash of what the core draws it from (render_with_effect_policy in
+// crates/aislide-core/src/render.rs): the slide size, the theme, the embedded fonts that it draws text with (those whose license is
+// acknowledged, fonts::document_system), the master and the layout under the slide, the slide itself without its notes and its review
+// data (comments of the file, accessibility settings, reading order), and the page number when the slide shows one. An edit of another
+// slide leaves it as it was, unless the slide shows its page number and the edit changes its place in the deck, as adding or removing a
+// slide before it does. A comment is added only to a slide whose fingerprint is still the one that the page showed when the user chose
+// the comment's target (createComment). Each master and layout is hashed once.
 export function slideFingerprints(deck) {
 	const hash = value => createHash('sha256').update(JSON.stringify(value) ?? 'null').digest('base64url').slice(0, 22);
 	const parts = new Map();
@@ -153,11 +170,12 @@ export function slideFingerprints(deck) {
 		if (!parts.has(item)) parts.set(item, hash(item));
 		return parts.get(item);
 	};
-	const shared = hash([deck.width, deck.height, deck.design?.theme ?? null]);
-	return deck.slides.map(slide => {
+	const fonts = (deck.embedded_fonts ?? []).filter(font => font?.license_acknowledged === true);
+	const shared = hash([deck.width, deck.height, deck.design?.theme ?? null, fonts]);
+	return deck.slides.map((slide, index) => {
 		const { layout, master } = slideDesign(deck, slide);
 		const { notes: _notes, review: _review, ...drawn } = slide;
-		return hash([shared, part(master), part(layout), drawn]);
+		return hash([shared, part(master), part(layout), drawn, showsPageNumber(deck, slide) ? index + 1 : null]);
 	});
 }
 
