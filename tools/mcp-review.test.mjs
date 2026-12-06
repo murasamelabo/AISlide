@@ -955,6 +955,26 @@ test('Finish review tells the assistant that the user wants no more changes, unt
   } finally { await deck.close(); }
 });
 
+test('after an edit and its undo, a new revision of the same content, Finish review holds with the revision that the page last polled', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  const outcome = reply => [reply.status, JSON.parse(reply.body).code];
+  try {
+    // The slides as the page loaded them.
+    const loaded = await deck.read('/layout');
+    const summary = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
+    await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: summary.revision, expected_hash: summary.hash, operations: [{ op: 'set_rich_text', slide_id: loaded.slides[2].id, id: 'headline', paragraphs: [{ runs: [{ text: 'Edited and undone' }] }] }] });
+    await deck.call('undo', { deck_id: deck.deck_id });
+    // A poll finds the content of the slides that the page shows, at a new revision: the page keeps its slides and their images, and names
+    // the revision of the poll. The revision that the page loaded the slides at is not the deck's any more.
+    const polled = await deck.read('');
+    assert.deepEqual([polled.hash, polled.revision], [loaded.hash, loaded.revision + 2]);
+    assert.deepEqual(outcome(await deck.post('/finish', { revision: loaded.revision, hash: loaded.hash })), [409, 'deck_changed']);
+    const finished = JSON.parse((await deck.post('/finish', { revision: polled.revision, hash: polled.hash })).body);
+    assert.equal(finished.finished.revision, polled.revision);
+    assert.deepEqual((await deck.read('')).finished, finished.finished);
+  } finally { await deck.close(); }
+});
+
 test('a comment on the whole deck names no slide, needs no fingerprint and is read with the comments of every slide', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck({ outputDirectory: false });
   try {

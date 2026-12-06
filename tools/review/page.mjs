@@ -7,7 +7,7 @@ const TEXT = japanese ? {
 	position: (n, total) => `${n} / ${total}`, revision: value => `リビジョン ${value}`,
 	aiWaiting: 'AI が送信を待っています', aiIdle: 'AI は待機していません', reviewFinished: 'レビュー完了',
 	send: count => (count ? `AI に送る（未対応 ${count} 件）` : 'AI に送る'),
-	finish: 'レビューを完了', finishHelp: 'これ以上の変更はないと AI に伝えます。未対応のコメントは、AI に送るか、完了にするか、削除してから使えます。',
+	finish: 'レビューを完了', finishHelp: 'これ以上の変更はないと AI に伝えます。未対応のコメントは、AI に送るか、完了にするか、削除してから使えます。表示中のスライドの画像が出るまでは使えません。',
 	hint: 'スライドをクリックすると、その場所の要素にコメントを付けられます。← → キーでスライドを移動できます。',
 	newComment: n => `新しいコメント（スライド ${n}）`, newDeckComment: '新しいコメント（デッキ全体）', target: '対象', request: '直してほしいこと',
 	placeholder: '例: この見出しをもう少し短くしてください', placeholderDeck: '例: 最後に参考資料のスライドを追加してください',
@@ -58,7 +58,7 @@ const TEXT = japanese ? {
 	position: (n, total) => `${n} / ${total}`, revision: value => `Revision ${value}`,
 	aiWaiting: 'The assistant is waiting for you', aiIdle: 'The assistant is not waiting', reviewFinished: 'Review finished',
 	send: count => (count ? `Send to AI (${count} open)` : 'Send to AI'),
-	finish: 'Finish review', finishHelp: 'Tell the assistant that you want no more changes. With open comments, send them to the AI, resolve or delete them first.',
+	finish: 'Finish review', finishHelp: 'Tell the assistant that you want no more changes. With open comments, send them to the AI, resolve or delete them first. It waits until the image of the slide shown has loaded.',
 	hint: 'Click the slide to comment on the element at that spot. Use the ← → keys to move between slides.',
 	newComment: n => `New comment (slide ${n})`, newDeckComment: 'New comment (whole deck)', target: 'Target', request: 'What to change',
 	placeholder: 'For example: make this heading shorter', placeholderDeck: 'For example: add a references slide at the end',
@@ -335,10 +335,16 @@ function renderHeader() {
 	const open = comments.filter(comment => comment.status === 'open').length;
 	$('send').textContent = TEXT.send(open);
 	$('send').disabled = open === 0;
-	// Finish review is for when nothing is left to send: open comments go to the AI, or are resolved or deleted, first.
-	$('finish').disabled = open > 0 || finished || finishing;
+	renderFinish();
 	$('storage').textContent = deckState.save_error ? TEXT.saveError(deckState.save_error) : deckState.saved_to ? TEXT.savedTo(deckState.saved_to) : TEXT.memoryOnly;
 	$('storage').classList.toggle('error', Boolean(deckState.save_error));
+}
+// Finish review is for when nothing is left to send: open comments go to the AI, or are resolved or deleted, first. It also waits until the
+// stage shows the image of the current slide in the revision of the page: the user finishes what they have looked at, not a revision whose
+// image is still loading or could not be drawn.
+function renderFinish() {
+	const open = comments.some(comment => comment.status === 'open');
+	$('finish').disabled = !deckState || open || Boolean(deckState.finished) || finishing || !targetable();
 }
 
 function renderSlides() {
@@ -448,6 +454,7 @@ async function loadSlideImage() {
 	const stage = $('stage');
 	shownImage = null;
 	stageState = 'loading';
+	renderFinish();
 	image.hidden = true;
 	stage.classList.remove('failed');
 	stage.classList.add('waiting');
@@ -461,6 +468,7 @@ async function loadSlideImage() {
 		image.hidden = false;
 		shownImage = key;
 		stageState = 'shown';
+		renderFinish();
 		stage.classList.remove('waiting');
 		stageNote(null);
 	} catch (error) {
@@ -1036,15 +1044,17 @@ function wire() {
 	$('finish').textContent = TEXT.finish;
 	$('finish').title = TEXT.finishHelp;
 	$('finish').addEventListener('click', async () => {
-		if (finishing || !layout) return;
+		if (finishing || !targetable()) return;
 		if (unsentTexts().length && !confirm(TEXT.confirmFinishTyping)) return;
 		const questions = comments.filter(comment => comment.status === 'needs_user').length;
 		if (questions && !confirm(TEXT.confirmFinishQuestions(questions))) return;
 		finishing = true;
 		renderHeader();
-		// The user finishes the revision whose slides the page shows. The server refuses it once the deck has changed since, by an edit that
-		// the page has not loaded yet; the page then loads the new revision, and the user looks at it before finishing again.
-		const { revision, hash } = layout;
+		// The user finishes the revision whose slides the page shows. An edit and its undo make a new revision of the same content, which a
+		// poll finds without loading the slides again: when the last poll found the content of the slides, its revision is the one shown. The
+		// server refuses the finish once the deck has changed since, by an edit that the page has not loaded yet; the page then loads the new
+		// revision, and the user looks at it before finishing again.
+		const { revision, hash } = deckState.hash === layout.hash ? deckState : layout;
 		let message;
 		try {
 			const result = await json('/finish', { method: 'POST', body: { revision, hash } });
