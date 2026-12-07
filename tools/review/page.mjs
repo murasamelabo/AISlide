@@ -42,6 +42,7 @@ const TEXT = japanese ? {
 	commentChangedNothing: 'このコメントは別の操作で先に変わっていたため、何もしませんでした。今の内容を確かめてください。',
 	commentGone: 'このコメントは、別の画面で削除されていました。',
 	commentGoneMoved: 'このコメントは、別の画面で削除されていました。入力した文や選んだ図解は、新しいコメントの欄に移しました。付け先を確かめてから追加してください。',
+	commentGoneMovedOverflow: max => `このコメントは、別の画面で削除されていました。入力した文や選んだ図解は、新しいコメントの欄に移しました。図解は ${max} 個までしか添えられないため、添えきれなかった図解の ID は本文の最後に書き足しました。付け先を確かめてから追加してください。`,
 	deleting: '削除しています…',
 	slideChanged: 'コメントの付け先を選んだ後に、このスライドが変わりました。今のスライドで付け先を確かめてから、もう一度追加してください。入力した文は残っています。',
 	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
@@ -58,7 +59,8 @@ const TEXT = japanese ? {
 	galleryNote: '見本は、合成した例を描いた画像です。図解の形を示すもので、事実のデータではありません。',
 	sample: '見本', sampleFailed: '見本を表示できません', picked: (n, max) => `選んだ図解 ${n} / ${max}`, attach: '添える',
 	partsMax: max => `図解は ${max} 個まで添えられます。`, removePart: name => `${name} を外す`,
-	partsNeedText: '図解を添えて返信するときは、どう使ってほしいかを書いてください。',
+	partsNeedText: '図解を添えて返信するときは、どう使ってほしいかを書いてください。', partsNotAttached: '選んだ図解を添える欄がもうないため、添えませんでした。',
+	partsOverflow: max => `図解は ${max} 個までしか添えられないため、添えきれなかった図解の ID を本文の最後に書き足しました。`,
 	partsUnavailable: 'このサーバーでは図解パーツを選べません。', partsLoadFailed: message => `図解パーツの一覧を読み込めませんでした: ${message}`,
 	families: { Charts: 'グラフ', Diagrams: '図解' }, searchResults: n => `検索結果（${n} 件）`, noParts: '条件に合う図解パーツはありません。',
 	attached: '添えた図解', suggested: 'AI が提案した図解', useSuggested: '選んだ図解で返信する', useSuggestedText: 'この図解でお願いします。',
@@ -104,6 +106,7 @@ const TEXT = japanese ? {
 	commentChangedNothing: 'Nothing was done: this comment had changed first. Check it as it is now.',
 	commentGone: 'This comment was deleted elsewhere.',
 	commentGoneMoved: 'This comment was deleted elsewhere. What you typed or chose is in the new comment box now; check where it goes, then add it.',
+	commentGoneMovedOverflow: max => `This comment was deleted elsewhere. What you typed or chose is in the new comment box now; only ${max} parts can be attached, so the IDs of those that did not fit are at the end of the text. Check where it goes, then add it.`,
 	deleting: 'Deleting…',
 	slideChanged: 'This slide changed after you chose where the comment goes. Check the target on the slide as it is now, then add the comment again. Your text is still here.',
 	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
@@ -120,7 +123,8 @@ const TEXT = japanese ? {
 	galleryNote: 'The samples draw synthetic examples. They show the form of each part, not factual data.',
 	sample: 'Sample', sampleFailed: 'The sample could not be shown', picked: (n, max) => `Chosen ${n} / ${max}`, attach: 'Attach',
 	partsMax: max => `You can attach up to ${max} parts.`, removePart: name => `Remove ${name}`,
-	partsNeedText: 'A reply with parts says what to do with them: add a few words.',
+	partsNeedText: 'A reply with parts says what to do with them: add a few words.', partsNotAttached: 'The chosen parts were not attached: their form is gone.',
+	partsOverflow: max => `Only ${max} parts can be attached: the IDs of those that did not fit are at the end of the text.`,
 	partsUnavailable: 'This server offers no part presets.', partsLoadFailed: message => `The part presets could not be loaded: ${message}`,
 	families: { Charts: 'Charts', Diagrams: 'Diagrams' }, searchResults: n => `Search results (${n})`, noParts: 'No part presets match.',
 	attached: 'Attached parts', suggested: 'Parts the AI suggests', useSuggested: 'Reply with the chosen parts', useSuggestedText: 'Please use these parts.',
@@ -203,8 +207,11 @@ let partsAskedAt = 0;
 const PARTS_RETRY_MS = 30000;
 // The sample pictures of the presets, as object URLs. They are few and small, and never change, so they stay for the life of the page.
 const partSamples = new Map();
-// The gallery while it is open: the presets chosen in it, what Attach does with them and the search. The category shown last stays for the
-// next time it opens.
+// The gallery while it is open: the form that opened it (owner, the new comment or the form of a comment), the presets that the form held
+// then (base), the presets chosen in it and the search. Attach changes the presets of the owner as the user changed them in the gallery
+// (attachParts). The owner stays while the gallery is open: a save that comes back meanwhile, or a read that finds its comment deleted, does
+// not close it, and a form that takes its place, such as the edit of a comment just added, takes the gallery too (handGallery). The
+// category shown last stays for the next time it opens.
 let gallery = null;
 let galleryCategory = null;
 // The presets that the user ticked among the suggestions of the AI, by comment: they go with the reply.
@@ -717,18 +724,13 @@ function replyWithPicks(comment, chosen) {
 	startEditing(comment, { parts: chosen, text: TEXT.useSuggestedText });
 }
 // What a form of a request offers for presets: those chosen, which the user can take away, the gallery, and a request for candidates, which
-// the text of the form asks for. owner holds the presets (owner.parts); current() says whether the form is still the one of owner, and
-// redraw() draws its presets again.
-function partTools(owner, area, current, redraw) {
+// the text of the form asks for. owner is the form, which holds the presets (owner.parts); redraw() draws its presets again.
+function partTools(owner, area, redraw) {
 	const chips = owner.parts.length ? element('ul', { className: 'part-chips', attributes: { 'aria-label': TEXT.attached } }, owner.parts.map(id => partChip(id, () => {
 		owner.parts = owner.parts.filter(item => item !== id);
 		redraw();
 	}))) : null;
-	const pick = actionButton(TEXT.pickParts, () => openGallery(owner.parts, chosen => {
-		if (!current()) return;
-		owner.parts = chosen;
-		redraw();
-	}), 'quiet');
+	const pick = actionButton(TEXT.pickParts, () => openGallery(owner), 'quiet');
 	const ask = actionButton(TEXT.askParts, () => {
 		if (!area.value.includes(TEXT.askPartsText)) {
 			const typed = area.value.trimEnd();
@@ -744,13 +746,12 @@ function renderComposerParts() {
 	const box = $('composer-parts');
 	box.hidden = !draft || partList === false;
 	if (box.hidden) { box.replaceChildren(); return; }
-	const owner = draft;
-	box.replaceChildren(...partTools(owner, $('composer-text'), () => draft === owner, renderComposerParts));
+	box.replaceChildren(...partTools(draft, $('composer-text'), renderComposerParts));
 }
 
 // The gallery: the categories of the catalog by family, the presets of one category or of a search, with their samples, and the presets
-// chosen so far. Attach hands them to the form that opened it; Cancel and Escape change nothing.
-function openGallery(chosen, attach) {
+// chosen so far. Attach hands them to the form that holds the gallery (see gallery); Cancel and Escape change nothing.
+function openGallery(owner) {
 	loadParts().then(list => {
 		if (!list) {
 			notice(TEXT.partsUnavailable);
@@ -758,13 +759,58 @@ function openGallery(chosen, attach) {
 			if (!typingInForm()) renderComments();
 			return;
 		}
-		gallery = { chosen: chosen.filter(id => list.presets.has(id)), attach, query: '' };
+		gallery = { owner, base: [...owner.parts], chosen: owner.parts.filter(id => list.presets.has(id)), query: '' };
 		galleryCategory = list.presets.get(gallery.chosen[0])?.category ?? galleryCategory ?? list.order[0]?.category;
 		$('gallery-search').value = '';
 		$('gallery-message').textContent = '';
 		renderGallery();
 		$('gallery').showModal();
 	}, error => notice(TEXT.partsLoadFailed(error.message)));
+}
+// Whether the gallery is open on a form: the form stays until the presets are attached or the gallery is cancelled.
+const galleryHeldBy = form => Boolean(form) && gallery?.owner === form;
+// Attach, Cancel and Escape close the gallery at once: the close event of the dialog comes later, and a save that comes back meanwhile is
+// to find the gallery closed. Returns the gallery as it was.
+function closeGallery() {
+	const shown = gallery;
+	gallery = null;
+	sampleObserver.disconnect();
+	if ($('gallery').open) $('gallery').close();
+	return shown;
+}
+// The form `to` took the place of the form `from` while the gallery was open on it: the gallery goes to `to`.
+function handGallery(from, to) {
+	if (galleryHeldBy(from) && to) gallery.owner = to;
+}
+// Attach: the presets that the user chose and took away in the gallery change those of the form that holds it. Presets that the form took
+// in after the gallery opened stay: those of the new comment that the form of a deleted comment moved to, or of a request asked again
+// without a reply. The IDs of those beyond the limit are written in the text (listOverflow). Presets go nowhere unsaid: when no form holds
+// the gallery any more, the page says so.
+function attachParts({ owner, base, chosen }) {
+	if (owner !== draft && owner !== editing) {
+		notice(TEXT.partsNotAttached);
+		return;
+	}
+	const kept = (owner.parts ?? []).filter(id => !base.includes(id) || chosen.includes(id));
+	const merged = [...new Set([...kept, ...chosen.filter(id => !base.includes(id))])];
+	const overflow = merged.slice(partsMax());
+	owner.parts = merged.slice(0, partsMax());
+	if (owner === draft) {
+		if (overflow.length) $('composer-text').value = listOverflow($('composer-text').value, overflow);
+		renderComposerParts();
+	} else {
+		if (overflow.length) owner.text = listOverflow(owner.text ?? '', overflow);
+		owner.fresh = true;
+		redrawCard(owner.id);
+	}
+	if (overflow.length) notice(TEXT.partsOverflow(partsMax()));
+}
+// Presets beyond the limit are not dropped: the IDs of those that do not fit are written at the end of the text, where the user sees them
+// and can choose them again. An ID that the text names already is not written again.
+function listOverflow(text, ids) {
+	const unlisted = ids.filter(id => !text.includes(id));
+	if (!unlisted.length) return text;
+	return text.trim() ? `${text.trimEnd()}\n${TEXT.partsList(unlisted)}` : TEXT.partsList(unlisted);
 }
 function renderGallery() {
 	const families = new Map();
@@ -896,12 +942,14 @@ async function act(comment, action, text) {
 		const index = newer ? comments.findIndex(entry => entry.id === saved.id) : -1;
 		if (index >= 0) comments[index] = saved;
 		if (form && editing === form) {
+			const typedOn = form.text !== sent;
 			const pickedOn = !sameParts(form.parts, sentParts);
-			if (form.text === sent && !pickedOn) editing = null;
+			if (!typedOn && !pickedOn && !galleryHeldBy(form)) editing = null;
 			else {
 				// Text typed on and presets changed while the form was saved stay in it, as a change to the request just saved: a reply has
 				// made the comment open, so its form becomes the one that edits the request. What the user left as it was is the request as
-				// saved: after a reply without words, the request asked again, with its text and presets.
+				// saved: after a reply without words, the request asked again, with its text and presets. A form that the gallery is open on
+				// stays the same way, so that Attach has it to go to.
 				reformed = form.mode !== 'edit';
 				const request = lastRequest(saved);
 				const requestParts = lastRequestParts(saved);
@@ -910,7 +958,7 @@ async function act(comment, action, text) {
 					...(reformed && !form.text?.trim() ? { text: request } : {}),
 					...(pickedOn ? {} : { parts: [...requestParts] }),
 				});
-				notice(TEXT.keptTyping);
+				if (typedOn || pickedOn) notice(TEXT.keptTyping);
 			}
 		}
 	}
@@ -945,19 +993,30 @@ const formMode = comment => (comment.status === 'open' ? 'edit' : 'reopen');
 // the comment deleted (renderComments). `now` is the comment as the page has read it since, undefined when it was deleted. The form keeps
 // the text that the user typed and the presets that they chose, as the save that fits the comment now: with the version that it has now, and
 // as a reply once the assistant has answered the comment or it was resolved, or as an edit once it is open again. The text and the presets
-// of a deleted comment go to the composer, as a new comment on the same target. A form whose text and presets the user has not changed
-// holds nothing to keep, and closes. Returns what the page tells the user.
+// of a deleted comment go to the composer, as a new comment on the same target, and so does the gallery when it is open on the form. A
+// form whose text and presets the user has not changed holds nothing to keep, and closes, unless the gallery is open on it. Returns what
+// the page tells the user.
 function keepDraft(form, comment, now) {
-	if (!changedForm(form)) {
+	const changed = changedForm(form);
+	if (!changed && !galleryHeldBy(form)) {
 		editing = null;
 		return now ? TEXT.commentChangedNothing : TEXT.commentGone;
 	}
 	if (!now) {
 		editing = null;
-		moveToComposer(comment, form.text ?? '', form.parts ?? []);
-		return TEXT.commentGoneMoved;
+		const overflow = moveToComposer(comment, form.text ?? '', form.parts ?? []);
+		handGallery(form, draft);
+		return overflow ? TEXT.commentGoneMovedOverflow(partsMax()) : TEXT.commentGoneMoved;
 	}
 	const mode = formMode(now);
+	if (!changed) {
+		// The gallery is open on a form that holds nothing of the user yet: the form starts again from the comment as it is now, as a form
+		// opened on it does, and the presets attached from the gallery go to it.
+		const original = mode === 'edit' ? lastRequest(now) : '';
+		const parts = mode === 'edit' ? [...lastRequestParts(now)] : [];
+		Object.assign(form, { mode, version: now.version, text: original, original, parts, originalParts: [...parts], fresh: true });
+		return TEXT.commentChangedNothing;
+	}
 	if (mode === form.mode) {
 		form.version = now.version;
 		return TEXT.commentChanged;
@@ -970,28 +1029,31 @@ function keepDraft(form, comment, now) {
 // The text of a form whose comment was deleted becomes a new comment on the same slide: on the same element while the slide still has it,
 // otherwise at the same point, or on the whole slide. The user checks the target and adds it, or cancels. When the slide is gone too, a
 // click on a slide gives it a place. A new comment being written already keeps its own target, and this text follows its text. The presets
-// of the form go with the text, up to the limit.
+// of the form go with the text, up to the limit with those of the new comment; the IDs of those that do not fit are written at the end of
+// the text, where the user sees them and can choose them again. Returns whether any did not fit.
 function moveToComposer(comment, text, parts) {
+	const area = $('composer-text');
+	const merged = [...new Set([...(draft?.parts ?? []), ...parts])];
+	const fit = merged.slice(0, partsMax());
+	const overflow = merged.slice(partsMax());
 	if (draft) {
-		const area = $('composer-text');
 		if (text.trim()) area.value = area.value.trim() ? `${area.value.trimEnd()}\n\n${text}` : text;
-		draft.parts = [...new Set([...draft.parts, ...parts])].slice(0, partsMax());
-		renderComposerParts();
-		return;
-	}
-	if (deckWide(comment)) {
+		draft.parts = fit;
+	} else if (deckWide(comment)) {
 		openDeckComposer();
-		$('composer-text').value = text;
-		draft.parts = parts.slice(0, partsMax());
-		renderComposerParts();
-		return;
+		area.value = text;
+		draft.parts = fit;
+	} else {
+		draft = { slideId: comment.slide_id, fingerprint: null, point: comment.point ?? null, hits: [], parts: fit };
+		$('target').replaceChildren();
+		$('composer').hidden = false;
+		area.value = text;
+		retarget(comment.element_id ? { id: comment.element_id, layer: comment.element_layer } : undefined, comment.point ? 'point' : 'slide');
+		area.focus();
 	}
-	draft = { slideId: comment.slide_id, fingerprint: null, point: comment.point ?? null, hits: [], parts: parts.slice(0, partsMax()) };
-	$('target').replaceChildren();
-	$('composer').hidden = false;
-	$('composer-text').value = text;
-	retarget(comment.element_id ? { id: comment.element_id, layer: comment.element_layer } : undefined, comment.point ? 'point' : 'slide');
-	$('composer-text').focus();
+	if (overflow.length) area.value = listOverflow(area.value, overflow);
+	renderComposerParts();
+	return overflow.length > 0;
 }
 // Whether a form holds what no comment holds yet: text that the user typed, other than what the form started with (original), or presets
 // other than those it started with (originalParts). An edit starts from the request, and a new comment and a reply from nothing, so a reply
@@ -1037,7 +1099,7 @@ function inlineForm(comment, mode) {
 	area.value = editing.text;
 	area.addEventListener('input', () => { if (editing) editing.text = area.value; });
 	const owner = editing;
-	const tools = partList === false ? null : element('div', { className: 'part-tools' }, partTools(owner, area, () => editing === owner, () => {
+	const tools = partList === false ? null : element('div', { className: 'part-tools' }, partTools(owner, area, () => {
 		if (editing !== owner) return;
 		owner.fresh = true;
 		redrawCard(owner.id);
@@ -1350,14 +1412,15 @@ function wire() {
 		renderGalleryMain();
 	});
 	$('gallery-apply').addEventListener('click', () => {
-		const shown = gallery;
-		$('gallery').close();
-		shown?.attach(shown.chosen);
+		const shown = closeGallery();
+		if (shown) attachParts(shown);
 	});
-	$('gallery-cancel').addEventListener('click', () => $('gallery').close());
+	$('gallery-cancel').addEventListener('click', closeGallery);
+	// Escape closes the gallery at once too, through the cancel event of the dialog. The close event covers a closing without one; a close event
+	// that comes after the gallery opened again leaves it open.
+	$('gallery').addEventListener('cancel', closeGallery);
 	$('gallery').addEventListener('close', () => {
-		gallery = null;
-		sampleObserver.disconnect();
+		if (!$('gallery').open) closeGallery();
 	});
 	$('composer').addEventListener('submit', async event => {
 		event.preventDefault();
@@ -1380,6 +1443,7 @@ function wire() {
 			// same way. A comment that the user gave another place meanwhile keeps it.
 			try { await refresh(); } catch { /* The next poll reads it. */ }
 			if (draft === sent) retarget(draftHit(), $('target').value);
+			handGallery(sent, draft);
 			notice(TEXT.slideChanged);
 			return;
 		}
@@ -1389,7 +1453,9 @@ function wire() {
 		const typed = same ? $('composer-text').value : '';
 		const typedOn = typed !== body.text && typed.trim() !== '';
 		const pickedOn = same && !sameParts(draft.parts, sentParts);
-		if (same && !typedOn && !pickedOn) {
+		// A composer that the gallery is open on stays the same way, as the edit of the comment just added, so that Attach has a form to go to.
+		const choosing = galleryHeldBy(sent);
+		if (same && !typedOn && !pickedOn && !choosing) {
 			closeComposer();
 			notice(TEXT.added);
 		} else if (same && !editing) {
@@ -1402,7 +1468,8 @@ function wire() {
 				parts: pickedOn ? [...draft.parts] : [...requestParts], originalParts: [...requestParts], version: added.version, comment: added, since: listVersion,
 			};
 			closeComposer();
-			notice(TEXT.keptTyping);
+			handGallery(sent, editing);
+			notice(typedOn || pickedOn ? TEXT.keptTyping : TEXT.added);
 		} else {
 			notice(TEXT.added);
 		}
