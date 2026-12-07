@@ -1250,6 +1250,38 @@ test('a part sample that the core cannot draw leaves the others of its category,
   } finally { service.close(); }
 });
 
+test('a part sample drawn before a later batch of its category runs out of time is served, and the rest is drawn on the next request', { timeout: 30000 }, async () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jg7EAAAAASUVORK5CYII=';
+  const presets = ['demo/a', 'demo/b', 'demo/c', 'demo/d', 'demo/e']
+    .map(id => ({ id, name: id, category: 'demo', category_name: 'Synthetic', family: 'Diagrams', example: {} }));
+  const drawn = [];
+  let late = true;
+  const { service, headers } = stubReview(undefined, { parts: {
+    catalog: async () => ({ presets }),
+    render: async batch => {
+      drawn.push(batch.map(preset => preset.id));
+      if (late && batch[0].id === 'demo/e') throw Object.assign(new Error('The core stayed busy and timed out'), { name: 'BusyTimeoutError' });
+      return { images: batch.map(() => ({ base64: png, mime_type: 'image/png', width: 1, height: 1 })), pages: batch.map((_preset, page_index) => ({ page_index, image_index: page_index })) };
+    },
+  } });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const get = path => http(`${url.origin}/api/decks/${deck_id}${path}`, { headers: headers(url) });
+    // The request draws the whole category, four presets to a batch: the first batch holds the preset asked for, and the second runs out of
+    // time after it.
+    assert.equal((await get('/parts/demo/a')).status, 200, 'the sample drawn before the batch that failed is served');
+    assert.deepEqual(drawn, [['demo/a', 'demo/b', 'demo/c', 'demo/d'], ['demo/e']]);
+    for (const id of ['demo/b', 'demo/c', 'demo/d']) assert.equal((await get(`/parts/${id}`)).status, 200, id);
+    assert.equal(drawn.length, 2, 'the samples drawn are kept');
+    // The preset of the batch that ran out of time has not failed: it is answered 503, and drawn alone on a later request.
+    assert.equal((await get('/parts/demo/e')).status, 503);
+    late = false;
+    assert.equal((await get('/parts/demo/e')).status, 200);
+    assert.deepEqual(drawn.slice(2), [['demo/e'], ['demo/e']]);
+  } finally { service.close(); }
+});
+
 test('an answer whose call is cancelled while the catalog is read records nothing, and the read goes on for the page', { timeout: 30000 }, async () => {
   const presets = ['flow/balanced', 'cycle/balanced'].map(id => ({ id, name: id, category: id.split('/')[0], category_name: 'Synthetic', family: 'Diagrams', example: {} }));
   let reads = 0;

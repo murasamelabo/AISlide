@@ -538,7 +538,10 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 				partQueue = drawing.catch(() => {});
 				partDraws.set(preset.category, drawing);
 			}
-			await drawing;
+			// The drawing of the category ends at the first batch that fails, such as one that ran out of time: a picture that an earlier batch
+			// drew is served all the same.
+			try { await drawing; }
+			catch (error) { if (!partImages.has(id)) throw error; }
 		}
 		if (partFailures.has(id)) throw partFailures.get(id);
 		const image = partImages.get(id);

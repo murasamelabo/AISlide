@@ -260,7 +260,9 @@ function fatal(message) {
 	$('main').hidden = true;
 	$('send').disabled = true;
 	$('finish').disabled = true;
-	if ($('gallery').open) $('gallery').close();
+	// The gallery goes with the page: an open one closes, and one that waits for the catalog does not open.
+	galleryLoading = null;
+	closeGallery();
 }
 
 async function call(path, { method = 'GET', body, timeout } = {}) {
