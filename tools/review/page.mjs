@@ -61,6 +61,7 @@ const TEXT = japanese ? {
 	partsMax: max => `図解は ${max} 個まで添えられます。`, removePart: name => `${name} を外す`,
 	partsNeedText: '図解を添えて返信するときは、どう使ってほしいかを書いてください。', partsNotAttached: '選んだ図解を添える欄がもうないため、添えませんでした。',
 	partsOverflow: max => `図解は ${max} 個までしか添えられないため、添えきれなかった図解の ID を本文の最後に書き足しました。`,
+	suggestionsReopened: 'このコメントは別の画面で再依頼されていたため、返信欄を開きませんでした。AI が提案した図解は、編集欄の「図解を選ぶ」から選べます。',
 	partsUnavailable: 'このサーバーでは図解パーツを選べません。', partsLoadFailed: message => `図解パーツの一覧を読み込めませんでした: ${message}`,
 	families: { Charts: 'グラフ', Diagrams: '図解' }, searchResults: n => `検索結果（${n} 件）`, noParts: '条件に合う図解パーツはありません。',
 	attached: '添えた図解', suggested: 'AI が提案した図解', useSuggested: '選んだ図解で返信する', useSuggestedText: 'この図解でお願いします。',
@@ -125,6 +126,7 @@ const TEXT = japanese ? {
 	partsMax: max => `You can attach up to ${max} parts.`, removePart: name => `Remove ${name}`,
 	partsNeedText: 'A reply with parts says what to do with them: add a few words.', partsNotAttached: 'The chosen parts were not attached: their form is gone.',
 	partsOverflow: max => `Only ${max} parts can be attached: the IDs of those that did not fit are at the end of the text.`,
+	suggestionsReopened: 'No reply box was opened: this comment was opened again elsewhere. The parts that the AI suggested can be chosen with Choose parts in its edit box.',
 	partsUnavailable: 'This server offers no part presets.', partsLoadFailed: message => `The part presets could not be loaded: ${message}`,
 	families: { Charts: 'Charts', Diagrams: 'Diagrams' }, searchResults: n => `Search results (${n})`, noParts: 'No part presets match.',
 	attached: 'Attached parts', suggested: 'Parts the AI suggests', useSuggested: 'Reply with the chosen parts', useSuggestedText: 'Please use these parts.',
@@ -715,8 +717,18 @@ function suggestionsOf(comment, entry, latest) {
 	return element('div', { className: 'suggestion-box' }, [list, element('div', { className: 'actions' }, [reply])]);
 }
 // The ticked suggestions go to the reply: a new one, with a few words that the user may change, or the one being written, up to the limit.
+// The card may be older than the comment, as the cards wait while the user types in another form: a comment that was asked again
+// meanwhile, from another tab, takes no reply. Rather than open its edit without the presets, the page draws its card as it is now and
+// tells the user.
 function replyWithPicks(comment, chosen) {
 	if (!chosen.length) return;
+	const now = comments.find(entry => entry.id === comment.id);
+	if (now && formMode(now) !== 'reopen' && editing?.id !== comment.id) {
+		picks.delete(comment.id);
+		redrawCard(comment.id);
+		notice(TEXT.suggestionsReopened);
+		return;
+	}
 	if (editing?.id === comment.id) {
 		const merged = [...new Set([...(editing.parts ?? []), ...chosen])];
 		if (merged.length > partsMax()) notice(TEXT.partsMax(partsMax()));
@@ -800,17 +812,18 @@ function handGallery(from, to) {
 	if (gallery?.owner === from) gallery.owner = to;
 	if (galleryLoading?.owner === from) galleryLoading.owner = to;
 }
-// Attach: the presets that the user chose and took away in the gallery change those of the form that holds it. Presets that the form took
-// in after the gallery opened stay: those of the new comment that the form of a deleted comment moved to, or of a request asked again
-// without a reply. The IDs of those beyond the limit are written in the text (listOverflow). Presets go nowhere unsaid: when no form holds
-// the gallery any more, the page says so.
+// Attach: the form that holds the gallery gets the presets chosen in it and loses those that the user took away in it. A preset that the
+// gallery shows chosen goes to the form even when the form lost it after the gallery opened, as when a refused save started the form again
+// from the comment as it is now (keepDraft). Presets that the form took in after the gallery opened stay: those of the new comment that
+// the form of a deleted comment moved to, or of a request asked again without a reply. The IDs of those beyond the limit are written in
+// the text (listOverflow). Presets go nowhere unsaid: when no form holds the gallery any more, the page says so.
 function attachParts({ owner, base, chosen }) {
 	if (owner !== draft && owner !== editing) {
 		notice(TEXT.partsNotAttached);
 		return;
 	}
 	const kept = (owner.parts ?? []).filter(id => !base.includes(id) || chosen.includes(id));
-	const merged = [...new Set([...kept, ...chosen.filter(id => !base.includes(id))])];
+	const merged = [...new Set([...kept, ...chosen])];
 	const overflow = merged.slice(partsMax());
 	owner.parts = merged.slice(0, partsMax());
 	if (owner === draft) {
@@ -1029,7 +1042,7 @@ function keepDraft(form, comment, now) {
 	const mode = formMode(now);
 	if (!changed) {
 		// The gallery is open on a form that holds nothing of the user yet: the form starts again from the comment as it is now, as a form
-		// opened on it does, and the presets attached from the gallery go to it.
+		// opened on it does, and Attach gives it the presets that the gallery shows chosen (attachParts).
 		const original = mode === 'edit' ? lastRequest(now) : '';
 		const parts = mode === 'edit' ? [...lastRequestParts(now)] : [];
 		Object.assign(form, { mode, version: now.version, text: original, original, parts, originalParts: [...parts], fresh: true });
