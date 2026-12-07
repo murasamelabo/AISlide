@@ -212,8 +212,8 @@ const partSamples = new Map();
 // The gallery while it is open: the form that opened it (owner, the new comment or the form of a comment), the presets that the form held
 // then (base), the presets chosen in it and the search. Attach changes the presets of the owner as the user changed them in the gallery
 // (attachParts). The owner stays while the gallery is open: a save that comes back meanwhile, or a read that finds its comment deleted, does
-// not close it, and a form that takes its place, such as the edit of a comment just added, takes the gallery too (handGallery). The
-// category shown last stays for the next time it opens.
+// not close it, and a form that takes its place, such as the edit of a comment just added or a new comment given another place, takes the
+// gallery too (handGallery). The category shown last stays for the next time it opens.
 let gallery = null;
 // The gallery while the catalog that it shows is read, from the click on Choose parts: the form that it is to open on (owner). The form
 // stays, and is handed on, as it does while the gallery is open, so that the gallery opens on the form that holds it once the catalog
@@ -1251,10 +1251,13 @@ function deckHeading() {
 	return element('li', { className: 'group' }, [element('span', { className: 'group-heading', text: TEXT.deckHeading })]);
 }
 
-// A click on a slide while a comment is being written gives that comment a new place; its text stays. The comment takes the fingerprint
-// of the slide as the page shows it now: the server adds it only while the slide is still like that.
+// A click on a slide while a comment is being written gives that comment a new place; its text and presets stay, and so does the gallery
+// that is open, or is to open once the catalog is read, on it (handGallery). The comment takes the fingerprint of the slide as the page
+// shows it now: the server adds it only while the slide is still like that.
 function openComposer(slide, point, hits) {
+	const previous = draft;
 	draft = { slideId: slide.id, fingerprint: slide.fingerprint, point, hits, parts: draft?.parts ?? [] };
+	handGallery(previous, draft);
 	const select = $('target');
 	select.replaceChildren();
 	hits.forEach((item, index) => select.append(element('option', { text: describeElement(item), attributes: { value: `element:${index}` } })));
@@ -1267,9 +1270,12 @@ function openComposer(slide, point, hits) {
 	$('composer-text').focus();
 }
 // A comment on the whole deck asks for a change of the deck as a whole, such as a slide to add at the end. It has no slide, so it is added
-// whatever the slides show by then. A click on a slide while it is being written gives it that place instead, as for any new comment.
+// whatever the slides show by then. A click on a slide while it is being written gives it that place instead, as for any new comment. A
+// comment being written that is given the whole deck as its place keeps its text, its presets and the gallery, as in openComposer.
 function openDeckComposer() {
+	const previous = draft;
 	draft = { slideId: null, deck: true, fingerprint: null, point: null, hits: [], parts: draft?.parts ?? [] };
+	handGallery(previous, draft);
 	$('target').replaceChildren(element('option', { text: TEXT.targetDeck, attributes: { value: 'deck' } }));
 	$('composer').hidden = false;
 	showDraftTarget();
