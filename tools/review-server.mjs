@@ -973,11 +973,13 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			return listing(reviewOf(deck_id), openDeck(deck_id), status, slide_id, true, after);
 		},
 		// An answer may suggest part presets (suggestions); they are checked against the catalog, which is read first, before anything is
-		// checked or recorded.
-		async update(deck_id, updates) {
+		// checked or recorded. A call cancelled meanwhile (signal) records nothing, so that a retry records its answers once; the read of the
+		// catalog, which the page may wait for too, goes on.
+		async update(deck_id, updates, { signal } = {}) {
 			reviewOf(deck_id);
 			openDeck(deck_id);
 			if (updates.some(update => update.suggestions !== undefined)) await partCatalog();
+			if (signal?.aborted) throw new Error('Operation cancelled');
 			const review = reviewOf(deck_id);
 			const open = openDeck(deck_id);
 			const ids = new Set();

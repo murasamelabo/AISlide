@@ -1250,6 +1250,40 @@ test('a part sample that the core cannot draw leaves the others of its category,
   } finally { service.close(); }
 });
 
+test('an answer whose call is cancelled while the catalog is read records nothing, and the read goes on for the page', { timeout: 30000 }, async () => {
+  const presets = ['flow/balanced', 'cycle/balanced'].map(id => ({ id, name: id, category: id.split('/')[0], category_name: 'Synthetic', family: 'Diagrams', example: {} }));
+  let reads = 0;
+  let release;
+  const { service, headers } = stubReview(undefined, { parts: {
+    catalog: () => { reads += 1; return new Promise(resolve => { release = () => resolve({ presets }); }); },
+    render: async () => { throw new Error('No sample is drawn here'); },
+  } });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const post = value => http(`${url.origin}/api/decks/${deck_id}/comments`, { method: 'POST', body: JSON.stringify(value), headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
+    assert.equal((await post({ target: 'deck', text: 'Suggest parts' })).status, 201);
+    const answer = { comment_id: 'c1', version: 1, status: 'needs_user', note: 'Two candidates', suggestions: [{ preset_id: 'flow/balanced', reason: 'Ordered steps' }] };
+    // The call is cancelled while it waits for the catalog, which the page waits for too.
+    const call = new AbortController();
+    const cancelled = service.update(deck_id, [answer], { signal: call.signal });
+    const listing = http(`${url.origin}/api/decks/${deck_id}/parts`, { headers: headers(url) });
+    await until(() => release, 'the read of the catalog');
+    call.abort();
+    release();
+    await assert.rejects(cancelled, /cancelled/);
+    assert.equal((await listing).status, 200, 'the read goes on for the page');
+    let [comment] = service.list(deck_id, { status: 'all' }).comments;
+    assert.deepEqual([comment.status, comment.version, comment.thread.length], ['open', 1, 1], 'nothing is recorded');
+    // A retry with the same version records the answer once.
+    assert.equal((await service.update(deck_id, [answer])).updated, 1);
+    [comment] = service.list(deck_id, { status: 'all' }).comments;
+    assert.deepEqual([comment.status, comment.thread.length], ['needs_user', 2]);
+    assert.deepEqual(comment.thread[1].suggestions.map(item => item.preset_id), ['flow/balanced']);
+    assert.equal(reads, 1, 'the catalog is read once');
+  } finally { service.close(); }
+});
+
 test('without part presets the page is told so, and requests and answers that carry presets are refused', { timeout: 30000 }, async () => {
   const { service, headers } = stubReview();
   try {

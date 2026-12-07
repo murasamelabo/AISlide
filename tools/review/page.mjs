@@ -213,6 +213,10 @@ const partSamples = new Map();
 // not close it, and a form that takes its place, such as the edit of a comment just added, takes the gallery too (handGallery). The
 // category shown last stays for the next time it opens.
 let gallery = null;
+// The gallery while the catalog that it shows is read, from the click on Choose parts: the form that it is to open on (owner). The form
+// stays, and is handed on, as it does while the gallery is open, so that the gallery opens on the form that holds it once the catalog
+// is read. A later click takes its place.
+let galleryLoading = null;
 let galleryCategory = null;
 // The presets that the user ticked among the suggestions of the AI, by comment: they go with the reply.
 const picks = new Map();
@@ -752,23 +756,35 @@ function renderComposerParts() {
 // The gallery: the categories of the catalog by family, the presets of one category or of a search, with their samples, and the presets
 // chosen so far. Attach hands them to the form that holds the gallery (see gallery); Cancel and Escape change nothing.
 function openGallery(owner) {
+	const loading = { owner };
+	galleryLoading = loading;
 	loadParts().then(list => {
+		if (galleryLoading !== loading) return;
+		galleryLoading = null;
 		if (!list) {
 			notice(TEXT.partsUnavailable);
 			renderComposerParts();
 			if (!typingInForm()) renderComments();
 			return;
 		}
-		gallery = { owner, base: [...owner.parts], chosen: owner.parts.filter(id => list.presets.has(id)), query: '' };
+		// A form that the user closed meanwhile has no gallery.
+		const { owner: holder } = loading;
+		if (holder !== draft && holder !== editing) return;
+		gallery = { owner: holder, base: [...holder.parts], chosen: holder.parts.filter(id => list.presets.has(id)), query: '' };
 		galleryCategory = list.presets.get(gallery.chosen[0])?.category ?? galleryCategory ?? list.order[0]?.category;
 		$('gallery-search').value = '';
 		$('gallery-message').textContent = '';
 		renderGallery();
 		$('gallery').showModal();
-	}, error => notice(TEXT.partsLoadFailed(error.message)));
+	}, error => {
+		if (galleryLoading !== loading) return;
+		galleryLoading = null;
+		notice(TEXT.partsLoadFailed(error.message));
+	});
 }
-// Whether the gallery is open on a form: the form stays until the presets are attached or the gallery is cancelled.
-const galleryHeldBy = form => Boolean(form) && gallery?.owner === form;
+// Whether the gallery is open on a form, or is to open on it once the catalog is read: the form stays until the presets are attached or
+// the gallery is cancelled.
+const galleryHeldBy = form => Boolean(form) && (gallery?.owner === form || galleryLoading?.owner === form);
 // Attach, Cancel and Escape close the gallery at once: the close event of the dialog comes later, and a save that comes back meanwhile is
 // to find the gallery closed. Returns the gallery as it was.
 function closeGallery() {
@@ -778,9 +794,11 @@ function closeGallery() {
 	if ($('gallery').open) $('gallery').close();
 	return shown;
 }
-// The form `to` took the place of the form `from` while the gallery was open on it: the gallery goes to `to`.
+// The form `to` took the place of the form `from` while the gallery was open on it, or was to open on it: the gallery goes to `to`.
 function handGallery(from, to) {
-	if (galleryHeldBy(from) && to) gallery.owner = to;
+	if (!from || !to) return;
+	if (gallery?.owner === from) gallery.owner = to;
+	if (galleryLoading?.owner === from) galleryLoading.owner = to;
 }
 // Attach: the presets that the user chose and took away in the gallery change those of the form that holds it. Presets that the form took
 // in after the gallery opened stay: those of the new comment that the form of a deleted comment moved to, or of a request asked again

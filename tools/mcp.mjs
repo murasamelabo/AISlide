@@ -1926,7 +1926,7 @@ if (review) {
 				reason: z.string().min(1).max(REVIEW_LIMITS.reason * 2).describe(`At most ${REVIEW_LIMITS.reason} characters, shown to the user.`),
 			}).strict()).min(1).max(REVIEW_LIMITS.parts).optional(),
 		}).strict()).min(1).max(50),
-	}, false, async ({ deck_id, updates }) => review.update(deck_id, updates));
+	}, false, async ({ deck_id, updates }, signal) => review.update(deck_id, updates, { signal }));
 	register('wait_for_review', `Wait until the user presses Send to AI on the review page, then return the open comments as list_review_comments does; or until they press Finish review, which returns finished:{at,revision} without comments: they want no more changes. Returns at once when a sending is waiting or the review is finished. After timeout_seconds (default 300, at most ${REVIEW_LIMITS.wait_seconds}) it returns submitted:false, which is not an error: ask the user, or wait again. Progress notifications are sent while it waits; the deck stays free for edits.`, {
 		deck_id: handle,
 		timeout_seconds: z.number().int().min(1).max(REVIEW_LIMITS.wait_seconds).optional(),
