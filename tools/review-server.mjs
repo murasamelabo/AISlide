@@ -733,7 +733,12 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 					Object.assign(last, entry);
 					if (chosen?.length) last.parts = chosen;
 					else if (chosen) delete last.parts;
-				} else appendEntry(comment, { author: 'user', ...entry, ...(chosen?.length ? { parts: chosen } : {}) });
+				} else {
+					// A comment asked again without a reply ends with the answer of the assistant, which stays in the thread. The edit adds the
+					// request anew after it, with the presets of the last request of the user unless it names others.
+					const parts = chosen ?? [...comment.thread].reverse().find(item => item.author === 'user')?.parts ?? [];
+					appendEntry(comment, { author: 'user', ...entry, ...(parts.length ? { parts: [...parts] } : {}) });
+				}
 				reset();
 				break;
 			}

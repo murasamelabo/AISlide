@@ -1096,6 +1096,20 @@ test('a request carries up to three part presets picked from their samples, and 
     const cleared = JSON.parse((await deck.post(`/comments/${asking.id}`, { action: 'edit', version: 4, text: '左の表を図解にしてください。', parts: [] })).body).comment;
     assert.equal(cleared.thread.at(-1).parts, undefined);
     assert.equal((await deck.post(`/comments/${first.id}`, { action: 'resolve', parts: ['flow/balanced'] })).status, 400, 'only a request carries presets');
+    // A comment asked again without a reply ends with the answer of the assistant. An edit adds the request anew after it, with the presets of
+    // the last request unless it names others; none takes them away.
+    const addressFirst = version => deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: first.id, version, status: 'addressed', note: '描き直しました' }] });
+    await addressFirst(1);
+    const askedAgain = JSON.parse((await deck.post(`/comments/${first.id}`, { action: 'reopen', version: 1 })).body).comment;
+    assert.deepEqual([askedAgain.status, askedAgain.version, askedAgain.thread.at(-1).author], ['open', 2, 'assistant']);
+    const renewed = JSON.parse((await deck.post(`/comments/${first.id}`, { action: 'edit', version: 2, text: '左寄せで描き直してください' })).body).comment;
+    assert.deepEqual(renewed.thread.map(entry => [entry.author, entry.parts]), [
+      ['user', ['flow/balanced', 'cycle/balanced']], ['assistant', undefined], ['user', ['flow/balanced', 'cycle/balanced']],
+    ]);
+    await addressFirst(3);
+    assert.equal((await deck.post(`/comments/${first.id}`, { action: 'reopen', version: 3 })).status, 200);
+    const renewedBare = JSON.parse((await deck.post(`/comments/${first.id}`, { action: 'edit', version: 4, text: '図解を使わずに描き直してください', parts: [] })).body).comment;
+    assert.deepEqual(renewedBare.thread.slice(-2).map(entry => [entry.author, entry.parts]), [['assistant', undefined], ['user', undefined]]);
 
     // The comment file keeps the IDs.
     await until(async () => {

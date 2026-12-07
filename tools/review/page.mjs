@@ -21,9 +21,9 @@ const TEXT = japanese ? {
 	you: 'あなた', assistant: 'AI', sent: '送信済み', seen: 'AI が確認済み', atRevision: value => `リビジョン ${value} で対応`,
 	edit: '編集', save: '保存', resolve: '完了にする', reopen: '再依頼する', reply: '返信して再依頼', reopenResolved: '開き直す', remove: '削除',
 	replyPlaceholder: '追加で伝えたいこと（省略できます）', confirmRemove: 'このコメントを削除しますか？',
-	confirmDiscard: '入力した文はまだ保存されていません。破棄しますか？',
+	confirmDiscard: '入力した文や選んだ図解は、まだ保存されていません。破棄しますか？',
 	draftSlideGone: 'このコメントのスライドは削除されました。付け先のスライドをクリックしてください。',
-	unsent: '保存されていない文です。コピーして、新しいレビュー URL のページで使えます。',
+	unsent: '保存されていない内容です。図解は ID で示しています。コピーして、新しいレビュー URL のページで使えます。', partsList: ids => `図解: ${ids.join(', ')}`,
 	none: 'このスライドにはまだコメントがありません。スライドをクリックして追加できます。', noneSlide: 'このスライドには、条件に合うコメントはありません。',
 	noneAll: '条件に合うコメントはありません。',
 	removedSlide: '削除されたスライド', slideHeading: (n, title) => `スライド ${n}: ${title}`, slideImage: n => `スライド ${n} のプレビュー`,
@@ -34,14 +34,14 @@ const TEXT = japanese ? {
 	finishOpen: '未対応のコメントがあるため、完了にできませんでした。AI に送るか、完了にするか、削除してから、もう一度押してください。',
 	finishChanged: 'デッキが更新されていたため、完了にできませんでした。新しいリビジョンのスライドを確かめてから、もう一度押してください。',
 	confirmFinishQuestions: n => `AI からの確認が ${n} 件残っています。このままレビューを完了しますか？`,
-	confirmFinishTyping: '入力した文はまだ保存されていません。このままレビューを完了しますか？',
-	keptTyping: '保存しました。そのあとに入力した文は、コメントの編集欄に残っています。もう一度保存すると反映されます。',
-	commentChanged: 'このコメントは、編集欄を開いた後に別の保存で変わっていたため、保存しませんでした。今の内容を確かめてから、もう一度保存してください。入力した文は残っています。',
-	commentAnswered: 'このコメントは、編集欄を開いた後に AI が回答したか、完了になったため、保存しませんでした。入力した文は残っています。今の内容を確かめてから、返信として送ってください。',
-	commentReopened: 'このコメントは、返信欄を開いた後に別の画面で再依頼されたため、送りませんでした。入力した文は編集欄に残っています。保存すると、今の依頼がこの文に置き換わります。',
+	confirmFinishTyping: '入力した文や選んだ図解は、まだ保存されていません。このままレビューを完了しますか？',
+	keptTyping: '保存しました。そのあとに入力した文や選んだ図解は、コメントの編集欄に残っています。もう一度保存すると反映されます。',
+	commentChanged: 'このコメントは、編集欄を開いた後に別の保存で変わっていたため、保存しませんでした。今の内容を確かめてから、もう一度保存してください。入力した文や選んだ図解は残っています。',
+	commentAnswered: 'このコメントは、編集欄を開いた後に AI が回答したか、完了になったため、保存しませんでした。入力した文や選んだ図解は残っています。今の内容を確かめてから、返信として送ってください。',
+	commentReopened: 'このコメントは、返信欄を開いた後に別の画面で再依頼されたため、送りませんでした。入力した文や選んだ図解は編集欄に残っています。保存すると、今の依頼がこの内容に置き換わります。',
 	commentChangedNothing: 'このコメントは別の操作で先に変わっていたため、何もしませんでした。今の内容を確かめてください。',
 	commentGone: 'このコメントは、別の画面で削除されていました。',
-	commentGoneMoved: 'このコメントは、別の画面で削除されていました。入力した文は、新しいコメントの欄に移しました。付け先を確かめてから追加してください。',
+	commentGoneMoved: 'このコメントは、別の画面で削除されていました。入力した文や選んだ図解は、新しいコメントの欄に移しました。付け先を確かめてから追加してください。',
 	deleting: '削除しています…',
 	slideChanged: 'コメントの付け先を選んだ後に、このスライドが変わりました。今のスライドで付け先を確かめてから、もう一度追加してください。入力した文は残っています。',
 	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
@@ -83,9 +83,9 @@ const TEXT = japanese ? {
 	you: 'You', assistant: 'AI', sent: 'Sent', seen: 'Seen by AI', atRevision: value => `addressed in revision ${value}`,
 	edit: 'Edit', save: 'Save', resolve: 'Resolve', reopen: 'Ask again', reply: 'Reply and ask again', reopenResolved: 'Reopen', remove: 'Delete',
 	replyPlaceholder: 'Anything to add (optional)', confirmRemove: 'Delete this comment?',
-	confirmDiscard: 'The text you typed is not saved. Discard it?',
+	confirmDiscard: 'What you typed or chose is not saved. Discard it?',
 	draftSlideGone: 'The slide of this comment was removed. Click a slide to choose where the comment goes.',
-	unsent: 'Text that was not saved. Copy it to use on the page of a new review URL.',
+	unsent: 'What was not saved, with parts named by their IDs. Copy it to use on the page of a new review URL.', partsList: ids => `Parts: ${ids.join(', ')}`,
 	none: 'No comments on this slide yet. Click the slide to add one.', noneSlide: 'No comments on this slide match.',
 	noneAll: 'No comments match.',
 	removedSlide: 'Removed slides', slideHeading: (n, title) => `Slide ${n}: ${title}`, slideImage: n => `Preview of slide ${n}`,
@@ -96,14 +96,14 @@ const TEXT = japanese ? {
 	finishOpen: 'Not finished: some comments are open. Send them to the AI, resolve or delete them, then press it again.',
 	finishChanged: 'Not finished: the deck has been updated. Look at the slides of the new revision, then press it again.',
 	confirmFinishQuestions: n => `${n} question(s) from the AI have no answer. Finish the review anyway?`,
-	confirmFinishTyping: 'The text you typed is not saved. Finish the review anyway?',
-	keptTyping: 'Saved. The text you typed since is in the edit box of the comment; save again to apply it.',
-	commentChanged: 'Not saved: another save changed this comment after its edit box was opened. Check the comment as it is now, then save again. Your text is still here.',
-	commentAnswered: 'Not saved: after the edit box was opened, the AI answered this comment or it was resolved. Your text is still here. Check the comment as it is now, then send the text as a reply.',
-	commentReopened: 'Not sent: after the reply box was opened, this comment was opened again elsewhere. Your text is in its edit box now; saving it replaces the current request.',
+	confirmFinishTyping: 'What you typed or chose is not saved. Finish the review anyway?',
+	keptTyping: 'Saved. What you typed or chose since is in the edit box of the comment; save again to apply it.',
+	commentChanged: 'Not saved: another save changed this comment after its edit box was opened. Check the comment as it is now, then save again. What you typed or chose is still here.',
+	commentAnswered: 'Not saved: after the edit box was opened, the AI answered this comment or it was resolved. What you typed or chose is still here. Check the comment as it is now, then send it as a reply.',
+	commentReopened: 'Not sent: after the reply box was opened, this comment was opened again elsewhere. What you typed or chose is in its edit box now; saving it replaces the current request.',
 	commentChangedNothing: 'Nothing was done: this comment had changed first. Check it as it is now.',
 	commentGone: 'This comment was deleted elsewhere.',
-	commentGoneMoved: 'This comment was deleted elsewhere. Your text is in the new comment box now; check where it goes, then add it.',
+	commentGoneMoved: 'This comment was deleted elsewhere. What you typed or chose is in the new comment box now; check where it goes, then add it.',
 	deleting: 'Deleting…',
 	slideChanged: 'This slide changed after you chose where the comment goes. Check the target on the slide as it is now, then add the comment again. Your text is still here.',
 	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
@@ -238,7 +238,7 @@ function notice(message) {
 function fatal(message) {
 	const box = $('fatal');
 	box.replaceChildren(element('p', { text: message }));
-	// The page goes with the deck, but text that the user typed and did not save stays here to copy.
+	// The page goes with the deck, but text that the user typed and did not save stays here to copy, with the IDs of the presets chosen.
 	const texts = unsentTexts();
 	if (texts.length) {
 		box.append(element('p', { text: TEXT.unsent }), element('textarea', { text: texts.join('\n\n'), attributes: { readonly: '', rows: '6', 'aria-label': TEXT.unsent } }));
@@ -622,6 +622,8 @@ function partLabel(id) {
 }
 // The presets of the last request of the user, which an edit of the request starts from, as its text does.
 const lastRequestParts = comment => [...comment.thread].reverse().find(entry => entry.author === 'user')?.parts ?? [];
+// Two lists of presets are the same when they name the same presets in the same order, the order that a request keeps.
+const sameParts = (left = [], right = []) => left.length === right.length && left.every((id, index) => id === right[index]);
 
 function sampleOf(id) {
 	let loading = partSamples.get(id);
@@ -841,18 +843,20 @@ function actionButton(label, handler, className = '') {
 	return button;
 }
 async function act(comment, action, text) {
-	// The form that sends this, and its text as sent: the user may type on, or close the form and open another, while the request is out.
+	// The form that sends this, and its text and presets as sent: the user may type on, choose other presets, or close the form and open
+	// another, while the request is out.
 	const form = editing?.id === comment.id ? editing : null;
 	// A form sends one save at a time. The server applies saves in the order that they reach it, and of two saves sent together the
 	// second, with the newer text, could reach it first.
 	if (form?.saving) return;
 	const sent = form?.text;
+	const sentParts = [...(form?.parts ?? (action === 'edit' ? lastRequestParts(comment) : []))];
 	const body = text === undefined ? { action } : { action, text };
 	// An edit or a reply names the version of the comment that it changes; the server refuses it when another save came first.
 	if (action === 'edit' || action === 'reopen') body.version = form?.version ?? comment.version;
 	// An edit names the presets of the request as its form holds them, none taking them away; a reply carries those chosen for it.
-	if (action === 'edit') body.parts = form?.parts ?? lastRequestParts(comment);
-	if (action === 'reopen' && form?.parts?.length) body.parts = form.parts;
+	if (action === 'edit') body.parts = sentParts;
+	if (action === 'reopen' && sentParts.length) body.parts = sentParts;
 	if (form) showSaving(form, true);
 	if (action === 'delete') {
 		deleting.add(comment.id);
@@ -892,12 +896,20 @@ async function act(comment, action, text) {
 		const index = newer ? comments.findIndex(entry => entry.id === saved.id) : -1;
 		if (index >= 0) comments[index] = saved;
 		if (form && editing === form) {
-			if (form.text === sent) editing = null;
+			const pickedOn = !sameParts(form.parts, sentParts);
+			if (form.text === sent && !pickedOn) editing = null;
 			else {
-				// Text typed on while the form was saved stays in it, as a change to what was just saved: a reply has made the comment open,
-				// so its form becomes the one that edits the reply.
+				// Text typed on and presets changed while the form was saved stay in it, as a change to the request just saved: a reply has
+				// made the comment open, so its form becomes the one that edits the request. What the user left as it was is the request as
+				// saved: after a reply without words, the request asked again, with its text and presets.
 				reformed = form.mode !== 'edit';
-				Object.assign(form, { mode: 'edit', original: text ?? '', fresh: reformed, version: saved.version });
+				const request = lastRequest(saved);
+				const requestParts = lastRequestParts(saved);
+				Object.assign(form, {
+					mode: 'edit', original: request, originalParts: [...requestParts], fresh: reformed, version: saved.version,
+					...(reformed && !form.text?.trim() ? { text: request } : {}),
+					...(pickedOn ? {} : { parts: [...requestParts] }),
+				});
 				notice(TEXT.keptTyping);
 			}
 		}
@@ -931,19 +943,18 @@ const lastRequest = comment => [...comment.thread].reverse().find(entry => entry
 const formMode = comment => (comment.status === 'open' ? 'edit' : 'reopen');
 // The comment of a form changed after the form opened: the server refused a save of the form and stored nothing, or a read of the list found
 // the comment deleted (renderComments). `now` is the comment as the page has read it since, undefined when it was deleted. The form keeps
-// the text that the user typed, as the save that fits the comment now: with the version that it has now, and as a reply once the assistant
-// has answered the comment or it was resolved, or as an edit once it is open again. The text of a deleted comment goes to the composer, as a
-// new comment on the same target. A form whose text the user has not changed holds nothing to keep, and closes. Returns what the page tells
-// the user.
+// the text that the user typed and the presets that they chose, as the save that fits the comment now: with the version that it has now, and
+// as a reply once the assistant has answered the comment or it was resolved, or as an edit once it is open again. The text and the presets
+// of a deleted comment go to the composer, as a new comment on the same target. A form whose text and presets the user has not changed
+// holds nothing to keep, and closes. Returns what the page tells the user.
 function keepDraft(form, comment, now) {
-	const typed = form.text ?? '';
-	if (!typed.trim() || typed === form.original) {
+	if (!changedForm(form)) {
 		editing = null;
 		return now ? TEXT.commentChangedNothing : TEXT.commentGone;
 	}
 	if (!now) {
 		editing = null;
-		moveToComposer(comment, typed, form.parts ?? []);
+		moveToComposer(comment, form.text ?? '', form.parts ?? []);
 		return TEXT.commentGoneMoved;
 	}
 	const mode = formMode(now);
@@ -951,8 +962,9 @@ function keepDraft(form, comment, now) {
 		form.version = now.version;
 		return TEXT.commentChanged;
 	}
-	// The form is drawn again as the other kind, with the text and the caret at its end.
-	Object.assign(form, { mode, version: now.version, original: mode === 'edit' ? lastRequest(now) : '', fresh: true });
+	// The form is drawn again as the other kind, with the text, the presets and the caret at the end of the text. It starts from what that
+	// kind starts from: the request for an edit, nothing for a reply.
+	Object.assign(form, { mode, version: now.version, original: mode === 'edit' ? lastRequest(now) : '', originalParts: mode === 'edit' ? [...lastRequestParts(now)] : [], fresh: true });
 	return mode === 'edit' ? TEXT.commentReopened : TEXT.commentAnswered;
 }
 // The text of a form whose comment was deleted becomes a new comment on the same slide: on the same element while the slide still has it,
@@ -962,7 +974,7 @@ function keepDraft(form, comment, now) {
 function moveToComposer(comment, text, parts) {
 	if (draft) {
 		const area = $('composer-text');
-		area.value = area.value.trim() ? `${area.value.trimEnd()}\n\n${text}` : text;
+		if (text.trim()) area.value = area.value.trim() ? `${area.value.trimEnd()}\n\n${text}` : text;
 		draft.parts = [...new Set([...draft.parts, ...parts])].slice(0, partsMax());
 		renderComposerParts();
 		return;
@@ -981,15 +993,19 @@ function moveToComposer(comment, text, parts) {
 	retarget(comment.element_id ? { id: comment.element_id, layer: comment.element_layer } : undefined, comment.point ? 'point' : 'slide');
 	$('composer-text').focus();
 }
-// Cancel, Escape and a form opened on another comment ask before they throw away text that the user typed.
-const mayDiscard = (text, original = '') => !text.trim() || text === original || confirm(TEXT.confirmDiscard);
-// Text typed on the page that no comment holds yet: a new comment, and the change to a comment or the reply being written.
+// Whether a form holds what no comment holds yet: text that the user typed, other than what the form started with (original), or presets
+// other than those it started with (originalParts). An edit starts from the request, and a new comment and a reply from nothing, so a reply
+// that the page fills in from the suggestions of the AI holds them from the start.
+const changedForm = form => (Boolean(form.text?.trim()) && form.text !== (form.original ?? '')) || !sameParts(form.parts, form.originalParts);
+// The new comment being written, as a form.
+const composerForm = () => ({ text: $('composer-text').value, parts: draft.parts });
+// Cancel, Escape and a form opened on another comment ask before they throw away what the user typed or chose.
+const mayDiscard = form => !changedForm(form) || confirm(TEXT.confirmDiscard);
+// What the page holds that no comment holds yet: a new comment, and the change to a comment or the reply being written, each as its text
+// and the IDs of its presets.
 function unsentTexts() {
-	const texts = [];
-	const typed = draft ? $('composer-text').value.trim() : '';
-	if (typed) texts.push(typed);
-	if (editing?.text?.trim() && editing.text !== editing.original) texts.push(editing.text.trim());
-	return texts;
+	return [draft ? composerForm() : null, editing].filter(form => form && changedForm(form))
+		.map(form => [(form.text ?? '').trim(), form.parts?.length ? TEXT.partsList(form.parts) : ''].filter(Boolean).join('\n'));
 }
 // start, for a reply, gives its presets and first words: those of the suggestions that the user ticked.
 function startEditing(comment, start) {
@@ -1004,16 +1020,20 @@ function startEditing(comment, start) {
 	}
 	// A comment whose deletion is out has no form either: the text typed in it would go with it.
 	if (deleting.has(now.id)) return;
-	if (editing && !mayDiscard(editing.text ?? '', editing.original)) return;
-	// The form keeps the comment and the version of the list that holds it: a later read without it means that it was deleted.
+	if (editing && !mayDiscard(editing)) return;
+	// The form keeps the comment and the version of the list that holds it: a later read without it means that it was deleted. A reply
+	// filled in from the suggestions starts from nothing, as any reply does: its words and presets are not saved until it is sent.
 	editing = { id: now.id, mode: formMode(now), fresh: true, version: now.version, comment: now, since: commentsVersion,
-		...(start && formMode(now) === 'reopen' ? { parts: start.parts, text: start.text, original: start.text } : {}) };
+		...(start && formMode(now) === 'reopen' ? { parts: [...start.parts], originalParts: [], text: start.text, original: '' } : {}) };
 	renderComments();
 }
 function inlineForm(comment, mode) {
 	const area = element('textarea', { attributes: { rows: '3', maxlength: '4000', placeholder: mode === 'edit' ? TEXT.placeholder : TEXT.replyPlaceholder } });
 	if (editing.text === undefined) editing.text = editing.original = mode === 'edit' ? lastRequest(comment) : '';
-	if (editing.parts === undefined) editing.parts = mode === 'edit' ? [...lastRequestParts(comment)] : [];
+	if (editing.parts === undefined) {
+		editing.parts = mode === 'edit' ? [...lastRequestParts(comment)] : [];
+		editing.originalParts = [...editing.parts];
+	}
 	area.value = editing.text;
 	area.addEventListener('input', () => { if (editing) editing.text = area.value; });
 	const owner = editing;
@@ -1025,7 +1045,7 @@ function inlineForm(comment, mode) {
 	const form = element('form', { className: 'inline' }, [area, tools, element('div', { className: 'actions' }, [
 		element('button', { className: 'primary', text: mode === 'edit' ? TEXT.save : comment.status === 'needs_user' ? TEXT.reply : comment.status === 'resolved' ? TEXT.reopenResolved : TEXT.reopen, attributes: { type: 'submit', ...(editing.saving ? { disabled: '' } : {}) } }),
 		actionButton(TEXT.cancel, () => {
-			if (!mayDiscard(editing.text, editing.original)) return;
+			if (!mayDiscard(editing)) return;
 			editing = null;
 			renderComments();
 		}),
@@ -1210,7 +1230,7 @@ function closeComposer() {
 	if (layout) renderPins();
 }
 function cancelComposer() {
-	if (draft && mayDiscard($('composer-text').value)) closeComposer();
+	if (draft && mayDiscard(composerForm())) closeComposer();
 }
 
 // Whether the form of the comment being edited is on the page: it is while the comment is there, on any slide and with any filter.
@@ -1349,7 +1369,8 @@ function wire() {
 		const hit = draftHit();
 		if (hit) Object.assign(body, { element_id: hit.id, element_layer: hit.layer });
 		if (!draft.deck && value !== 'slide' && draft.point) body.point = draft.point;
-		if (draft.parts.length) body.parts = draft.parts;
+		const sentParts = [...draft.parts];
+		if (sentParts.length) body.parts = sentParts;
 		sent.sending = true;
 		let added, listVersion;
 		try { ({ comment: added, version: listVersion } = await json('/comments', { method: 'POST', body })); }
@@ -1364,13 +1385,22 @@ function wire() {
 		}
 		finally { sent.sending = false; }
 		// The composer closes only on the comment that it sent; one that has another target or place now stays, text and all.
-		const typed = draft === sent && $('target').value === value ? $('composer-text').value : undefined;
-		if (typed === body.text || typed?.trim() === '') {
+		const same = draft === sent && $('target').value === value;
+		const typed = same ? $('composer-text').value : '';
+		const typedOn = typed !== body.text && typed.trim() !== '';
+		const pickedOn = same && !sameParts(draft.parts, sentParts);
+		if (same && !typedOn && !pickedOn) {
 			closeComposer();
 			notice(TEXT.added);
-		} else if (typed !== undefined && !editing) {
-			// Text typed on while the comment was added stays, as a change to it, as it does when a reply is saved.
-			editing = { id: added.id, mode: 'edit', fresh: true, text: typed, original: added.thread.at(-1).text, parts: [...(added.thread.at(-1).parts ?? [])], version: added.version, comment: added, since: listVersion };
+		} else if (same && !editing) {
+			// Text typed on and presets changed while the comment was added stay, as a change to it, as they do when a reply is saved. What
+			// the user left as it was is the comment as added.
+			const request = lastRequest(added);
+			const requestParts = lastRequestParts(added);
+			editing = {
+				id: added.id, mode: 'edit', fresh: true, text: typedOn ? typed : request, original: request,
+				parts: pickedOn ? [...draft.parts] : [...requestParts], originalParts: [...requestParts], version: added.version, comment: added, since: listVersion,
+			};
 			closeComposer();
 			notice(TEXT.keptTyping);
 		} else {
@@ -1387,8 +1417,8 @@ function wire() {
 			await refresh();
 		} catch (error) { notice(TEXT.failed(error.message)); }
 	});
-	// Finish review tells the assistant that the user wants no more changes. Text typed on the page that no comment holds yet, and questions
-	// of the AI that have no answer, are the user's to leave: the page asks first.
+	// Finish review tells the assistant that the user wants no more changes. Text typed and presets chosen on the page that no comment holds
+	// yet, and questions of the AI that have no answer, are the user's to leave: the page asks first.
 	$('finish').textContent = TEXT.finish;
 	$('finish').title = TEXT.finishHelp;
 	$('finish').addEventListener('click', async () => {
@@ -1427,7 +1457,7 @@ function wire() {
 		else if (event.key === 'ArrowLeft' || event.key === 'PageUp') showSlide(current - 1);
 		else if (event.key === 'ArrowRight' || event.key === 'PageDown') showSlide(current + 1);
 	});
-	// Closing or reloading the tab with typed text that no comment holds yet asks first.
+	// Closing or reloading the tab with typed text or chosen presets that no comment holds yet asks first.
 	window.addEventListener('beforeunload', event => {
 		if (!unsentTexts().length) return;
 		event.preventDefault();
