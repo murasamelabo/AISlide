@@ -5978,3 +5978,47 @@ test('multiplex the core concurrency option is a number from one to eight or aut
   assert.match(await workflow('3'), /A call does not wait for work on another deck\. The core runs up to 3 requests at a time \(--core-concurrency\), so independent calls can be sent together in one turn: calls for different decks, catalog and guide lookups, and validations of separate inputs\. Requests beyond that number, and requests that run alone \(a model or network call, a payload above 16 MiB\), take turns in arrival order under the same timeout\. There is no automatic retry/);
   assert.match(await workflow('auto'), /The core runs (one request at a time|up to [2-4] requests at a time)/);
 });
+
+test('a guided deck that get_deck returned goes back through replace_deck, and a description that the assistant changes becomes its own (issue 125)', { timeout: 120000 }, async () => {
+  const client = new Client({ name: 'generated-accessibility-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, `${name}: ${JSON.stringify(result.content)}`);
+    return JSON.parse(result.content[0].text);
+  };
+  const marked = deck => deck.slides.flatMap(slide => Object.entries(slide.review?.accessibility ?? {}).filter(([, entry]) => entry.generated).map(([id]) => [slide.id, id]));
+  try {
+    await client.connect(transport);
+    const { deck_id } = await call('create_guided_presentation', { input: guidedExamples().find(input => input.profile_id === 'consulting-decision') });
+    const deck = await call('get_deck', { deck_id });
+    const generated = marked(deck);
+    assert.ok(generated.length >= 2, JSON.stringify(generated));
+    const { revision } = await call('get_deck_summary', { deck_id });
+    // The deck back unchanged changes nothing, and the core's descriptions keep their mark.
+    assert.equal((await call('replace_deck', { deck_id, expected_revision: revision, deck })).revision, revision);
+    assert.deepEqual(marked(await call('get_deck', { deck_id })), generated);
+    // A description that the assistant changes is its own; the others stay the core's.
+    const [[slide_id, element_id]] = generated;
+    const edited = structuredClone(deck);
+    const entry = edited.slides.find(slide => slide.id === slide_id).review.accessibility[element_id];
+    entry.description = 'Synthetic description written by the assistant.';
+    const changed = await call('replace_deck', { deck_id, expected_revision: revision, deck: edited });
+    assert.equal(changed.revision, revision + 1);
+    const after = await call('get_deck', { deck_id });
+    assert.deepEqual(after.slides.find(slide => slide.id === slide_id).review.accessibility[element_id], { title: entry.title, description: entry.description });
+    assert.deepEqual(marked(after), generated.slice(1));
+    // set_accessibility writes the user's description, alone or in apply_operations, so it takes no generated.
+    const metadata = { description: 'Synthetic.', generated: true };
+    for (const [name, args] of [
+      ['set_accessibility', { deck_id, expected_revision: changed.revision, slide_id, element_id, metadata }],
+      ['apply_operations', { deck_id, expected_revision: changed.revision, expected_hash: changed.hash, operations: [{ op: 'set_accessibility', slide_id, element_id, metadata }] }],
+    ]) {
+      const refused = await client.callTool({ name, arguments: args });
+      assert.ok(refused.isError, name);
+      assert.match(refused.content[0].text, /Unrecognized key: "generated"/, name);
+    }
+  } finally {
+    await client.close();
+  }
+});

@@ -148,6 +148,23 @@ pub(crate) fn imported_parts(parts:Vec<PartInstance>,warnings:&mut Vec<String>)-
     Ok(retained)
 }
 
+/// A PPTX does not store `generated`, so the descriptions of a reopened deck have lost it. Opening a presentation gives the mark back
+/// to each description of a managed part's groups and charts that is exactly what the core writes from the part's definition. From then
+/// on, client writes decide the mark like any other (`review::settle_generated`): a description that a client writes, even back to the
+/// core's text, is the user's, and `update_part` keeps it.
+pub(crate) fn restore_generated_accessibility(deck: &mut Deck, parts: &[PartInstance]) {
+    for part in parts {
+        let Some(slide) = deck.slides.iter_mut().find(|slide| slide.id == part.slide_id) else { continue; };
+        let Some(root) = slide.elements.iter().find(|element| element.bounds().0 == part.element_id) else { continue; };
+        let expected = crate::guided::part_visual_descriptions(root, &part.spec);
+        let Some(review) = slide.review.as_mut() else { continue; };
+        for (id, core) in expected {
+            let Some(existing) = review.accessibility.get_mut(&id) else { continue; };
+            if existing.decorative.is_none() && existing.title == core.title && existing.description == core.description { existing.generated = true; }
+        }
+    }
+}
+
 pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&ImportedOrigin>)->Result<()> {
     validate_instances(parts)?;
     let original=if !parts.is_empty() {origin.filter(|origin|origin.native).map(|origin|->Result<_>{let package=Package::open(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?)?;let native=crate::native::read(&package)?;Ok((package,native))}).transpose()?} else {None};
@@ -253,12 +270,8 @@ fn picture_alt_mut<'a>(element: &'a mut Element, id: &str) -> Option<&'a mut Str
 /// its own spec, so a child whose role and entity (the node, edge or group it belongs to) are still drawn keeps its accessibility
 /// settings under its new ID, and a picture keeps a description set with `set_accessibility` unless the definition's own `alt` changed.
 /// Tables drawn in the same slot of a same-kind part carry over their `table_headers` policy under the new table ID. Settings of
-/// children or tables that are gone are dropped and returned so the caller can disclose them.
-fn is_auto_accessibility(existing: &crate::review::ElementAccessibility, expected: Option<&crate::review::ElementAccessibility>) -> bool {
-    if existing.generated { return true; }
-    expected.is_some_and(|auto| existing.decorative.is_none() && existing.title == auto.title && existing.description == auto.description)
-}
-
+/// children or tables that are gone are dropped and returned so the caller can disclose them. Of the descriptions of the root group and
+/// charts, only those marked `generated` are written again from the new definition; the others are the user's and are kept.
 fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: usize, slide_id: &str, root: &str, old: &PartSpec, new: &PartSpec, previous: &Element, next: &mut Element) -> (Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>) {
     let mut dropped = Vec::new();
     let mut warnings = Vec::new();
@@ -278,14 +291,13 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: us
             _ => None,
         }).collect()
     };
-    let old_auto = crate::guided::part_visual_descriptions(previous, old);
     let new_auto = crate::guided::part_visual_descriptions(next, new);
 
     // 1. Rebuild auto-generated accessibility on the part root group while keeping user-authored descriptions intact.
     if let Some(existing_root) = review_ref.accessibility.get(root).cloned() {
-        if is_auto_accessibility(&existing_root, old_auto.get(root)) {
+        if existing_root.generated {
             if let Some(rebuilt) = new_auto.get(root) {
-                if existing_root.title != rebuilt.title || existing_root.description != rebuilt.description || !existing_root.generated {
+                if existing_root.title != rebuilt.title || existing_root.description != rebuilt.description {
                     review_ref.accessibility.insert(root.to_owned(), rebuilt.clone());
                     warnings.push(crate::export_static::RenderWarning {
                         code: "PART_ACCESSIBILITY_REBUILT".into(),
@@ -305,7 +317,7 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: us
     if !old_charts.is_empty() && old_charts.len() == new_charts.len() {
         for (old_id, new_id) in old_charts.iter().zip(&new_charts) {
             let Some(existing_chart) = review_ref.accessibility.remove(old_id) else { continue; };
-            if is_auto_accessibility(&existing_chart, old_auto.get(old_id)) {
+            if existing_chart.generated {
                 if let Some(rebuilt) = new_auto.get(new_id) {
                     review_ref.accessibility.insert(new_id.clone(), rebuilt.clone());
                     warnings.push(crate::export_static::RenderWarning {

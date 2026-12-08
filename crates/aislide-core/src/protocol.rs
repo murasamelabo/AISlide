@@ -389,7 +389,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::SegmentImage { base64, mime_type } => Ok(serde_json::to_value(crate::segmentation::segment(&base64, &mime_type, CancellationToken::new())?)?),
         Request::ApplyImageEdit { document, expected_revision, slide_id, id, image } => Ok(serde_json::to_value(crate::authoring_ops::apply_image_edit(&document, expected_revision, &slide_id, &id, image)?)?),
         Request::EditTable { document, expected_revision, slide_id, id, operations } => Ok(serde_json::to_value(crate::authoring_ops::edit_table(&document, expected_revision, &slide_id, &id, operations)?)?),
-        Request::Transaction { document, transaction } => Ok(serde_json::to_value(crate::authoring_ops::review_transaction(&document, transaction)?)?),
+        Request::Transaction { document, transaction } => Ok(serde_json::to_value(crate::authoring_ops::client_transaction(&document, transaction)?)?),
         Request::UndoTransaction { document, expected_revision, receipt } => Ok(serde_json::to_value(crate::document::undo(&document, expected_revision, receipt)?)?),
         Request::ExportProject { document } => crate::document::export(&document),
         Request::OpenProject { base64, checkpoint } => Ok(serde_json::to_value(crate::document::open(&base64, checkpoint)?)?),

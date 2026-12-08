@@ -250,6 +250,7 @@ pub fn open_presentation_with_profile(id: String, bytes: Vec<u8>, capacity_profi
     let mut imported = crate::native::read(&package)?;
     let (sources, bindings, parts, references, guided_record) = imported.metadata.map(|metadata| (metadata.sources, metadata.bindings, metadata.parts, metadata.references, metadata.guided_record)).unwrap_or_default();
     let parts = crate::parts::state::imported_parts(parts, &mut imported.warnings)?;
+    crate::parts::state::restore_generated_accessibility(&mut imported.deck, &parts);
     let budget = crate::preflight::check_deck(&imported.deck, capacity_profile, true)?;
     imported.warnings.extend(budget.warnings);
     let mut document = Document { capacity_profile, version: 1, id, revision: 0, hash: String::new(), deck: imported.deck, sources, bindings, references, parts, report: None, guided_record,
@@ -259,6 +260,11 @@ pub fn open_presentation_with_profile(id: String, bytes: Vec<u8>, capacity_profi
 }
 
 pub fn transact(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
+    transact_settled(document, transaction, |_, _| {})
+}
+
+/// `transact` with one more step over the edited deck before it is checked and sealed: `settle(previous, next)`.
+pub(crate) fn transact_settled(document: &Document, transaction: Transaction, settle: impl FnOnce(&Deck, &mut Deck)) -> Result<TransactionResult> {
     verify(document)?;
     if document.revision != transaction.expected_revision || document.hash != transaction.expected_hash { return Err(Error::Conflict("stale document revision or content hash".into())); }
     if transaction.operations.0.is_empty() || transaction.operations.0.len() > 128 { return Err(Error::Limit("transaction requires 1-128 operations".into())); }
@@ -284,6 +290,7 @@ pub fn transact(document: &Document, transaction: Transaction) -> Result<Transac
         crate::fields::refresh_pagination(&mut updated.deck, Some(&document.deck));
     }
     crate::guided::sync_slide_titles(&document.deck, &mut updated.deck);
+    settle(&document.deck, &mut updated.deck);
     crate::references::refresh(&mut updated)?;
     seal_with_previous(&mut updated, Some(&document.deck))?;
     if updated.hash == document.hash { return Ok(TransactionResult { document: document.clone(), receipt: None, changes: Vec::new(), diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None }); }
