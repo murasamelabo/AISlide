@@ -21,7 +21,18 @@ pub fn update_review(document: &Document, expected_revision: u64, update: impl F
     replace_deck(document, expected_revision, next)
 }
 
-pub fn review_transaction(document: &Document, mut transaction: Transaction) -> Result<TransactionResult> {
+pub fn review_transaction(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
+    settled_review_transaction(document, transaction, |_, _| {})
+}
+
+/// A transaction that a client sends: the `transaction` request of Studio, the SDK, and MCP `replace_deck` and `apply_transaction`.
+/// A description that it writes is the user's (`review::settle_client_accessibility`). The core's own steps that write a slide through
+/// `review_transaction` (slide revisions) keep the descriptions that their part updates write.
+pub fn client_transaction(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
+    settled_review_transaction(document, transaction, crate::review::settle_client_accessibility)
+}
+
+fn settled_review_transaction(document: &Document, mut transaction: Transaction, settle: impl FnOnce(&Deck, &mut Deck)) -> Result<TransactionResult> {
     check(document, transaction.expected_revision)?;
     if document.hash != transaction.expected_hash { return Err(Error::Conflict("stale document content hash".into())); }
     if transaction.operations.0.is_empty() || transaction.operations.0.len() > 128 { return Err(Error::Limit("transaction requires 1-128 operations".into())); }
@@ -70,7 +81,7 @@ pub fn review_transaction(document: &Document, mut transaction: Transaction) -> 
     }
     let next: Deck = serde_json::from_value(working["deck"].clone())?;
     crate::comments::modern::validate_transition(&document.deck, &next)?;
-    document::transact(document, transaction)
+    document::transact_settled(document, transaction, settle)
 }
 
 pub fn refresh_fields(document: &Document, expected_revision: u64, reference_date: &str) -> Result<TransactionResult> {

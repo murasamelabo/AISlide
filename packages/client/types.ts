@@ -207,7 +207,9 @@ export type ModernCommentOperation =
   | { type: 'remove'; comment_id: string }
 export type TableHeaders = 'unknown' | 'none' | 'first_row' | 'first_column' | 'both'
 export type ElementAccessibility = { title?: string | null; description?: string | null; decorative?: boolean | null }
-export type SlideReview = { comments?: Comment[]; modern_threads?: ModernThread[] | null; table_headers?: Record<string, TableHeaders>; accessibility?: Record<string, ElementAccessibility>; reading_order?: string[] }
+/** A description as a document stores it. `generated` marks one that the core wrote (guided creation, `updatePart`). The core keeps the mark only on a description that a write leaves as it was, so a description that a client writes or changes is the user's. */
+export type StoredElementAccessibility = ElementAccessibility & { generated?: boolean }
+export type SlideReview = { comments?: Comment[]; modern_threads?: ModernThread[] | null; table_headers?: Record<string, TableHeaders>; accessibility?: Record<string, StoredElementAccessibility>; reading_order?: string[] }
 export type AccessibilityIssue = { code: string; slide_id: string; element_id: string | null; status: string; contrast_ratio: number | null; required_ratio: number | null; repair_target: 'alternative_text' | 'table_headers' | null; reason?: 'background_not_solid' | 'partial_cover' | 'unsupported_backdrop' | 'transformed_text' | 'text_highlight_or_baseline' }
 /** `contrast_checked` / `contrast_unsupported` count text elements (not runs); low contrast counts as checked. `checked_features` lists what the checker can evaluate, not what it did in this deck. */
 export type AccessibilityReport = { issues: AccessibilityIssue[]; checked_features: string[]; contrast_checked: number; contrast_unsupported: number; limitations: string[]; wcag_certified: false }

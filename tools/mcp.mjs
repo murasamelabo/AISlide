@@ -443,7 +443,11 @@ const recipeInput = z.object({ version: z.literal(1), title: recipeText(120), so
 const recipeSelection = { deck_id: handle, slide_id: slideId, id: recipeId, input: recipeInput, variant: z.enum(['diagram-table', 'annotated-layers', 'visual-left', 'visual-right', 'visual-top', 'shift-rows', 'definition-instances', 'position-callouts']) };
 const commentSchema = z.object({ id: slideId, author: z.string().min(1).max(256), initials: z.string().max(64), timestamp: z.string().min(19).max(35), text: z.string().max(8000), x: z.number().int().min(-2147483648).max(2147483647).optional(), y: z.number().int().min(-2147483648).max(2147483647).optional(), parent_id: optional(slideId), resolved: z.boolean().optional(), native_author_id: optional(z.number().int().min(0).max(4294967295)), native_index: optional(z.number().int().min(0).max(4294967295)) }).strict();
 const localCommentSchema = commentSchema.omit({ parent_id: true, native_author_id: true, native_index: true }).strict();
-const accessibilitySchema = z.object({ title: optional(z.string().max(500)), description: optional(z.string().max(4000)), decorative: optional(z.boolean()) }).strict();
+const accessibilityFields = { title: optional(z.string().max(500)), description: optional(z.string().max(4000)), decorative: optional(z.boolean()) };
+// What set_accessibility writes, alone or in apply_operations: the user's description, so it takes no generated.
+const accessibilitySchema = z.object(accessibilityFields).strict();
+// A description as get_deck returns it, for replace_deck. The core keeps generated only on a description that the call leaves as it was (crates/aislide-core/src/review.rs).
+const storedAccessibilitySchema = z.object({ ...accessibilityFields, generated: z.boolean().optional().describe('Set by the core on a description that it wrote. Send it back unchanged; the core drops it from a description that the call changes.') }).strict();
 const readingOrderSchema = z.array(slideId).max(256);
 const modernGuid = z.string().regex(/^\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}$/);
 const modernStatus = z.enum(['active', 'resolved', 'closed']);
@@ -460,7 +464,7 @@ const modernOperation = z.discriminatedUnion('type', [
 	z.object({ type: z.literal('update_body'), comment_id: modernGuid, body: paragraphsSchema }).strict(),
 	z.object({ type: z.literal('remove'), comment_id: modernGuid }).strict(),
 ]);
-const reviewSchema = z.object({ comments: z.array(commentSchema).max(512).optional(), modern_threads: optional(z.array(modernThread).max(512)), table_headers: z.record(slideId, tableHeaders).optional(), accessibility: z.record(slideId, accessibilitySchema).optional(), reading_order: readingOrderSchema.optional() }).strict();
+const reviewSchema = z.object({ comments: z.array(commentSchema).max(512).optional(), modern_threads: optional(z.array(modernThread).max(512)), table_headers: z.record(slideId, tableHeaders).optional(), accessibility: z.record(slideId, storedAccessibilitySchema).optional(), reading_order: readingOrderSchema.optional() }).strict();
 const slideSchema = z.object({ id: slideId, title: z.string().max(120), background: colorSchema, elements: designElements, notes: z.string().max(16000).refine(value => Array.from(value).length <= 8000), notes_paragraphs: notesParagraphsSchema.optional(), layout_id: optional(slideId), inherit_background: z.boolean().optional(), hide_master_graphics: z.boolean().optional(), native_source_id: optional(slideId), review: optional(reviewSchema) }).strict();
 const embeddedFontSchema = z.object({ family: z.string().min(1).max(128), style: z.enum(['regular', 'bold', 'italic', 'bold_italic']), base64: fontBase64, license_acknowledged: z.boolean() }).strict();
 const deckSchema = z.object({ version: z.literal(1), title: shortText, width: z.number().int().min(320).max(4096), height: z.number().int().min(320).max(4096), slides: z.array(slideSchema).min(1).max(CAPACITY_PROFILES.large.slides), design: optional(designSchema), auxiliary_design: optional(auxiliaryDesignSchema), embedded_fonts: z.array(embeddedFontSchema).max(8).optional() }).strict();
