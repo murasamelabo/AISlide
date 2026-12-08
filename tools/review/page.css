@@ -61,6 +61,8 @@ button.danger { color: var(--danger); }
 .ai-state::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: #b8bec9; vertical-align: 1px; }
 .ai-state.waiting { color: #116b3a; }
 .ai-state.waiting::before { background: #1f9d55; }
+.ai-state.finished { color: var(--accent); font-weight: 600; }
+.ai-state.finished::before { background: var(--accent); }
 
 .fatal { margin: 48px auto; max-width: 640px; padding: 16px 20px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--danger); border-radius: 8px; }
 .fatal p { margin: 0; }
@@ -145,6 +147,7 @@ textarea { resize: vertical; }
 
 .comments { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .group-heading { width: 100%; text-align: left; font-weight: 600; padding: 6px 10px; }
+span.group-heading { display: block; }
 .card { padding: 10px 12px; border-left-width: 4px; display: grid; gap: 6px; }
 .card.status-open { border-left-color: var(--open); }
 .card.status-addressed { border-left-color: var(--addressed); }

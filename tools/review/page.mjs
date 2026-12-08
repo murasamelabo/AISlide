@@ -3,16 +3,19 @@
 const japanese = (navigator.language ?? '').toLowerCase().startsWith('ja');
 const TEXT = japanese ? {
 	app: 'AISlide レビュー', experimental: '試験運用', slides: 'スライド一覧', previous: '← 前へ', next: '次へ →', commentSlide: 'スライド全体にコメント',
+	commentDeck: 'デッキ全体にコメント',
 	position: (n, total) => `${n} / ${total}`, revision: value => `リビジョン ${value}`,
-	aiWaiting: 'AI が送信を待っています', aiIdle: 'AI は待機していません',
+	aiWaiting: 'AI が送信を待っています', aiIdle: 'AI は待機していません', reviewFinished: 'レビュー完了',
 	send: count => (count ? `AI に送る（未対応 ${count} 件）` : 'AI に送る'),
+	finish: 'レビューを完了', finishHelp: 'これ以上の変更はないと AI に伝えます。未対応のコメントは、AI に送るか、完了にするか、削除してから使えます。表示中のスライドの画像が出るまでは使えません。',
 	hint: 'スライドをクリックすると、その場所の要素にコメントを付けられます。← → キーでスライドを移動できます。',
-	newComment: n => `新しいコメント（スライド ${n}）`, target: '対象', request: '直してほしいこと', placeholder: '例: この見出しをもう少し短くしてください',
+	newComment: n => `新しいコメント（スライド ${n}）`, newDeckComment: '新しいコメント（デッキ全体）', target: '対象', request: '直してほしいこと',
+	placeholder: '例: この見出しをもう少し短くしてください', placeholderDeck: '例: 最後に参考資料のスライドを追加してください',
 	add: 'コメントを追加', cancel: 'キャンセル', thisSlide: 'このスライド', allSlides: 'すべてのスライド',
 	scopeLabel: 'コメントを表示するスライド', statusLabel: '表示するコメントの状態',
 	filters: { active: '完了以外', all: 'すべての状態', open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '完了' },
 	statuses: { open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '完了' },
-	targetPoint: 'この位置（要素を指定しない）', targetSlide: 'スライド全体',
+	targetPoint: 'この位置（要素を指定しない）', targetSlide: 'スライド全体', targetDeck: 'デッキ全体', deckHeading: 'デッキ全体へのコメント',
 	types: { text: 'テキスト', rect: '四角形', polygon: '多角形', shape: '図形', table: '表', chart: 'グラフ', picture: '画像', connector: '線', group: 'グループ' },
 	layers: { master: 'マスター', layout: 'レイアウト' },
 	you: 'あなた', assistant: 'AI', sent: '送信済み', seen: 'AI が確認済み', atRevision: value => `リビジョン ${value} で対応`,
@@ -21,10 +24,17 @@ const TEXT = japanese ? {
 	confirmDiscard: '入力した文はまだ保存されていません。破棄しますか？',
 	draftSlideGone: 'このコメントのスライドは削除されました。付け先のスライドをクリックしてください。',
 	unsent: '保存されていない文です。コピーして、新しいレビュー URL のページで使えます。',
-	none: 'このスライドにはまだコメントがありません。スライドをクリックして追加できます。', noneAll: '条件に合うコメントはありません。',
+	none: 'このスライドにはまだコメントがありません。スライドをクリックして追加できます。', noneSlide: 'このスライドには、条件に合うコメントはありません。',
+	noneAll: '条件に合うコメントはありません。',
 	removedSlide: '削除されたスライド', slideHeading: (n, title) => `スライド ${n}: ${title}`, slideImage: n => `スライド ${n} のプレビュー`,
 	sentWaiting: 'AI に送りました。AI が作業を始めます。',
 	sentIdle: 'AI に送りました。AI は今は待機していないので、チャットで「レビューのコメントを反映して」と伝えてください。',
+	finishedWaiting: 'レビューの完了を AI に伝えました。',
+	finishedIdle: 'レビューを完了にしました。AI は今は待機していないので、チャットで「レビューは完了」と伝えてください。',
+	finishOpen: '未対応のコメントがあるため、完了にできませんでした。AI に送るか、完了にするか、削除してから、もう一度押してください。',
+	finishChanged: 'デッキが更新されていたため、完了にできませんでした。新しいリビジョンのスライドを確かめてから、もう一度押してください。',
+	confirmFinishQuestions: n => `AI からの確認が ${n} 件残っています。このままレビューを完了しますか？`,
+	confirmFinishTyping: '入力した文はまだ保存されていません。このままレビューを完了しますか？',
 	keptTyping: '保存しました。そのあとに入力した文は、コメントの編集欄に残っています。もう一度保存すると反映されます。',
 	commentChanged: 'このコメントは、編集欄を開いた後に別の保存で変わっていたため、保存しませんでした。今の内容を確かめてから、もう一度保存してください。入力した文は残っています。',
 	commentAnswered: 'このコメントは、編集欄を開いた後に AI が回答したか、完了になったため、保存しませんでした。入力した文は残っています。今の内容を確かめてから、返信として送ってください。',
@@ -45,16 +55,19 @@ const TEXT = japanese ? {
 	elementGone: '（この要素は今はありません）', slideGone: '（このスライドは今はありません）', failed: message => `操作できませんでした: ${message}`,
 } : {
 	app: 'AISlide review', experimental: 'Experimental', slides: 'Slides', previous: '← Previous', next: 'Next →', commentSlide: 'Comment on the whole slide',
+	commentDeck: 'Comment on the whole deck',
 	position: (n, total) => `${n} / ${total}`, revision: value => `Revision ${value}`,
-	aiWaiting: 'The assistant is waiting for you', aiIdle: 'The assistant is not waiting',
+	aiWaiting: 'The assistant is waiting for you', aiIdle: 'The assistant is not waiting', reviewFinished: 'Review finished',
 	send: count => (count ? `Send to AI (${count} open)` : 'Send to AI'),
+	finish: 'Finish review', finishHelp: 'Tell the assistant that you want no more changes. With open comments, send them to the AI, resolve or delete them first. It waits until the image of the slide shown has loaded.',
 	hint: 'Click the slide to comment on the element at that spot. Use the ← → keys to move between slides.',
-	newComment: n => `New comment (slide ${n})`, target: 'Target', request: 'What to change', placeholder: 'For example: make this heading shorter',
+	newComment: n => `New comment (slide ${n})`, newDeckComment: 'New comment (whole deck)', target: 'Target', request: 'What to change',
+	placeholder: 'For example: make this heading shorter', placeholderDeck: 'For example: add a references slide at the end',
 	add: 'Add comment', cancel: 'Cancel', thisSlide: 'This slide', allSlides: 'All slides',
 	scopeLabel: 'Slides to show comments for', statusLabel: 'Status of comments to show',
 	filters: { active: 'Not resolved', all: 'All', open: 'Open', addressed: 'Addressed by AI', needs_user: 'Question from AI', resolved: 'Resolved' },
 	statuses: { open: 'Open', addressed: 'Addressed by AI', needs_user: 'Question from AI', resolved: 'Resolved' },
-	targetPoint: 'This spot (no element)', targetSlide: 'The whole slide',
+	targetPoint: 'This spot (no element)', targetSlide: 'The whole slide', targetDeck: 'The whole deck', deckHeading: 'Comments on the whole deck',
 	types: { text: 'Text', rect: 'Rectangle', polygon: 'Polygon', shape: 'Shape', table: 'Table', chart: 'Chart', picture: 'Picture', connector: 'Line', group: 'Group' },
 	layers: { master: 'master', layout: 'layout' },
 	you: 'You', assistant: 'AI', sent: 'Sent', seen: 'Seen by AI', atRevision: value => `addressed in revision ${value}`,
@@ -63,10 +76,17 @@ const TEXT = japanese ? {
 	confirmDiscard: 'The text you typed is not saved. Discard it?',
 	draftSlideGone: 'The slide of this comment was removed. Click a slide to choose where the comment goes.',
 	unsent: 'Text that was not saved. Copy it to use on the page of a new review URL.',
-	none: 'No comments on this slide yet. Click the slide to add one.', noneAll: 'No comments match.',
+	none: 'No comments on this slide yet. Click the slide to add one.', noneSlide: 'No comments on this slide match.',
+	noneAll: 'No comments match.',
 	removedSlide: 'Removed slides', slideHeading: (n, title) => `Slide ${n}: ${title}`, slideImage: n => `Preview of slide ${n}`,
 	sentWaiting: 'Sent. The assistant starts working on it.',
 	sentIdle: 'Sent. The assistant is not waiting now: tell it in the chat to apply the review comments.',
+	finishedWaiting: 'The assistant knows that the review is finished.',
+	finishedIdle: 'Review finished. The assistant is not waiting now: tell it in the chat that the review is finished.',
+	finishOpen: 'Not finished: some comments are open. Send them to the AI, resolve or delete them, then press it again.',
+	finishChanged: 'Not finished: the deck has been updated. Look at the slides of the new revision, then press it again.',
+	confirmFinishQuestions: n => `${n} question(s) from the AI have no answer. Finish the review anyway?`,
+	confirmFinishTyping: 'The text you typed is not saved. Finish the review anyway?',
 	keptTyping: 'Saved. The text you typed since is in the edit box of the comment; save again to apply it.',
 	commentChanged: 'Not saved: another save changed this comment after its edit box was opened. Check the comment as it is now, then save again. Your text is still here.',
 	commentAnswered: 'Not saved: after the edit box was opened, the AI answered this comment or it was resolved. Your text is still here. Check the comment as it is now, then send the text as a reply.',
@@ -117,6 +137,8 @@ let scope = 'slide';
 let statusFilter = 'active';
 let draft = null;
 let editing = null;
+// Whether Finish review is on its way to the server: the button takes no second click meanwhile.
+let finishing = false;
 let failures = 0;
 let thumbnailRun = 0;
 let refreshRun = 0;
@@ -172,6 +194,7 @@ function fatal(message) {
 	box.hidden = false;
 	$('main').hidden = true;
 	$('send').disabled = true;
+	$('finish').disabled = true;
 }
 
 async function call(path, { method = 'GET', body, timeout } = {}) {
@@ -260,6 +283,8 @@ async function thumbnailOf(blob) {
 
 const slideNumber = slideId => (layout?.slides.findIndex(slide => slide.id === slideId) ?? -1) + 1;
 const slideOf = slideId => layout?.slides.find(slide => slide.id === slideId);
+// A comment on the whole deck has no slide.
+const deckWide = comment => comment.slide_id === null;
 const typeName = type => TEXT.types[type] ?? type;
 // IDs are unique within a layer only: the slide and its master may both hold a "logo".
 const elementOf = (slide, id, layer) => slide?.elements.find(entry => entry.id === id && entry.layer === (layer ?? 'slide'));
@@ -304,13 +329,24 @@ function renderHeader() {
 	document.title = `${deckState.title || 'AISlide'} – ${TEXT.app}`;
 	$('deck-title').textContent = deckState.title;
 	$('revision').textContent = TEXT.revision(deckState.revision);
-	$('ai-state').textContent = deckState.ai_waiting ? TEXT.aiWaiting : TEXT.aiIdle;
-	$('ai-state').classList.toggle('waiting', deckState.ai_waiting);
+	// A finished review stays finished while the deck shows the revision that the user finished it on and no new request came.
+	const finished = Boolean(deckState.finished);
+	$('ai-state').textContent = finished ? TEXT.reviewFinished : deckState.ai_waiting ? TEXT.aiWaiting : TEXT.aiIdle;
+	$('ai-state').classList.toggle('waiting', !finished && deckState.ai_waiting);
+	$('ai-state').classList.toggle('finished', finished);
 	const open = comments.filter(comment => comment.status === 'open').length;
 	$('send').textContent = TEXT.send(open);
 	$('send').disabled = open === 0;
+	renderFinish();
 	$('storage').textContent = deckState.save_error ? TEXT.saveError(deckState.save_error) : deckState.saved_to ? TEXT.savedTo(deckState.saved_to) : TEXT.memoryOnly;
 	$('storage').classList.toggle('error', Boolean(deckState.save_error));
+}
+// Finish review is for when nothing is left to send: open comments go to the AI, or are resolved or deleted, first. It also waits until the
+// stage shows the image of the current slide in the revision of the page: the user finishes what they have looked at, not a revision whose
+// image is still loading or could not be drawn.
+function renderFinish() {
+	const open = comments.some(comment => comment.status === 'open');
+	$('finish').disabled = !deckState || open || Boolean(deckState.finished) || finishing || !targetable();
 }
 
 function renderSlides() {
@@ -420,6 +456,7 @@ async function loadSlideImage() {
 	const stage = $('stage');
 	shownImage = null;
 	stageState = 'loading';
+	renderFinish();
 	image.hidden = true;
 	stage.classList.remove('failed');
 	stage.classList.add('waiting');
@@ -433,6 +470,7 @@ async function loadSlideImage() {
 		image.hidden = false;
 		shownImage = key;
 		stageState = 'shown';
+		renderFinish();
 		stage.classList.remove('waiting');
 		stageNote(null);
 	} catch (error) {
@@ -624,6 +662,11 @@ function moveToComposer(comment, text) {
 		area.value = area.value.trim() ? `${area.value.trimEnd()}\n\n${text}` : text;
 		return;
 	}
+	if (deckWide(comment)) {
+		openDeckComposer();
+		$('composer-text').value = text;
+		return;
+	}
 	draft = { slideId: comment.slide_id, fingerprint: null, point: comment.point ?? null, hits: [] };
 	$('target').replaceChildren();
 	$('composer').hidden = false;
@@ -692,7 +735,7 @@ function threadOf(comment) {
 function card(comment) {
 	const slide = slideOf(comment.slide_id);
 	const item = slide && comment.element_id ? elementOf(slide, comment.element_id, comment.element_layer) : undefined;
-	const target = comment.element_id
+	const target = deckWide(comment) ? TEXT.targetDeck : comment.element_id
 		? `${describeElement({ type: comment.element_type, label: comment.element_label, layer: comment.element_layer })}${item ? '' : ` ${TEXT.elementGone}`}`
 		: comment.point ? TEXT.targetPoint : TEXT.targetSlide;
 	const meta = [comment.seen_at ? TEXT.seen : comment.sent_at ? TEXT.sent : '', comment.status === 'addressed' && comment.addressed_revision != null ? TEXT.atRevision(comment.addressed_revision) : ''].filter(Boolean).join(' · ');
@@ -729,29 +772,37 @@ function renderComments() {
 	if (editing && !editing.saving && commentsVersion >= editing.since && !comments.some(entry => entry.id === editing.id)) notice(keepDraft(editing, editing.comment));
 	const list = $('comments');
 	list.replaceChildren();
-	const listed = comment => visible(comment) && (scope === 'all' || comment.slide_id === currentSlideId);
+	// The comments on the whole deck are listed with every slide.
+	const listed = comment => visible(comment) && (scope === 'all' || deckWide(comment) || comment.slide_id === currentSlideId);
 	// The comment being edited keeps its card whatever the slide shown and the filter, so that its form and the text in it stay in reach.
 	const shown = comments.filter(comment => comment.id === editing?.id || listed(comment)).sort((left, right) => left.number - right.number);
 	if (scope === 'all') {
 		const groups = new Map();
 		for (const comment of shown) {
 			const index = slideNumber(comment.slide_id);
-			const key = index > 0 ? index : Number.MAX_SAFE_INTEGER;
+			// The comments on the whole deck come first, and those of removed slides last.
+			const key = deckWide(comment) ? 0 : index > 0 ? index : Number.MAX_SAFE_INTEGER;
 			if (!groups.has(key)) groups.set(key, []);
 			groups.get(key).push(comment);
 		}
 		for (const key of [...groups.keys()].sort((left, right) => left - right)) {
 			const first = groups.get(key)[0];
-			list.append(groupHeading(first.slide_id, first.slide_title));
+			list.append(key === 0 ? deckHeading() : groupHeading(first.slide_id, first.slide_title));
 			for (const comment of groups.get(key)) list.append(card(comment));
 		}
 	} else {
-		// One of another slide comes first, under the heading of its slide, and the comments of this slide follow under theirs.
-		const away = shown.find(comment => comment.slide_id !== currentSlideId);
-		if (away) list.append(groupHeading(away.slide_id, away.slide_title), card(away), groupHeading(currentSlideId));
-		for (const comment of shown) if (comment !== away) list.append(card(comment));
+		// One of another slide comes first, under the heading of its slide, then the comments on the whole deck under theirs, and the
+		// comments of this slide follow under theirs.
+		const away = shown.find(comment => !deckWide(comment) && comment.slide_id !== currentSlideId);
+		const onDeck = shown.filter(deckWide);
+		if (away) list.append(groupHeading(away.slide_id, away.slide_title), card(away));
+		if (onDeck.length) list.append(deckHeading(), ...onDeck.map(comment => card(comment)));
+		if (away || onDeck.length) list.append(groupHeading(currentSlideId));
+		for (const comment of shown) if (comment !== away && !deckWide(comment)) list.append(card(comment));
 	}
-	$('empty').textContent = scope === 'slide' && statusFilter === 'active' ? TEXT.none : TEXT.noneAll;
+	// With one slide shown, the note speaks of that slide only: the comments on the whole deck, and one of another slide, may be listed above
+	// it under their own headings, and they may match the filter.
+	$('empty').textContent = scope === 'all' ? TEXT.noneAll : statusFilter === 'active' ? TEXT.none : TEXT.noneSlide;
 	$('empty').hidden = shown.some(comment => scope === 'all' || comment.slide_id === currentSlideId);
 }
 // The heading of the comments of a slide: a button that shows the slide. Removed slides have nowhere to go.
@@ -760,6 +811,10 @@ function groupHeading(slideId, title) {
 	const button = actionButton(number > 0 ? TEXT.slideHeading(number, slideOf(slideId)?.title ?? title) : TEXT.removedSlide, () => showSlide(number - 1), 'group-heading');
 	if (number <= 0) button.disabled = true;
 	return element('li', { className: 'group' }, [button]);
+}
+// The heading of the comments on the whole deck. They belong to no slide, so it shows none.
+function deckHeading() {
+	return element('li', { className: 'group' }, [element('span', { className: 'group-heading', text: TEXT.deckHeading })]);
 }
 
 // A click on a slide while a comment is being written gives that comment a new place; its text stays. The comment takes the fingerprint
@@ -776,6 +831,16 @@ function openComposer(slide, point, hits) {
 	renderPins();
 	$('composer-text').focus();
 }
+// A comment on the whole deck asks for a change of the deck as a whole, such as a slide to add at the end. It has no slide, so it is added
+// whatever the slides show by then. A click on a slide while it is being written gives it that place instead, as for any new comment.
+function openDeckComposer() {
+	draft = { slideId: null, deck: true, fingerprint: null, point: null, hits: [] };
+	$('target').replaceChildren(element('option', { text: TEXT.targetDeck, attributes: { value: 'deck' } }));
+	$('composer').hidden = false;
+	showDraftTarget();
+	renderPins();
+	$('composer-text').focus();
+}
 // The element that the composer targets, as one of the elements under the click.
 function draftHit() {
 	const value = $('target').value;
@@ -784,6 +849,13 @@ function draftHit() {
 // The composer names the slide of the new comment and stays while the user looks at other slides; the target is drawn on its own slide
 // only. A comment whose slide a new revision removed cannot be added until a click on a slide gives it a new place.
 function showDraftTarget() {
+	$('composer-text').placeholder = draft.deck ? TEXT.placeholderDeck : TEXT.placeholder;
+	if (draft.deck) {
+		$('composer-title').textContent = TEXT.newDeckComment;
+		$('composer-add').disabled = false;
+		$('focus-box').hidden = true;
+		return;
+	}
 	const slide = slideOf(draft.slideId);
 	$('composer-title').textContent = slide ? TEXT.newComment(slideNumber(draft.slideId)) : TEXT.draftSlideGone;
 	$('composer-add').disabled = !slide;
@@ -902,6 +974,7 @@ function wire() {
 	$('previous').addEventListener('click', () => showSlide(current - 1));
 	$('next').addEventListener('click', () => showSlide(current + 1));
 	$('comment-slide').addEventListener('click', () => { if (layout) openComposer(layout.slides[current], null, []); });
+	$('comment-deck').addEventListener('click', () => { if (layout) openDeckComposer(); });
 	const stage = $('stage');
 	stage.addEventListener('mousemove', event => {
 		if (!targetable()) { $('hover-box').hidden = true; return; }
@@ -925,14 +998,14 @@ function wire() {
 	$('composer-cancel').addEventListener('click', cancelComposer);
 	$('composer').addEventListener('submit', async event => {
 		event.preventDefault();
-		if (!draft || !slideOf(draft.slideId) || draft.sending) return;
+		if (!draft || (!draft.deck && !slideOf(draft.slideId)) || draft.sending) return;
 		// What is sent: the user may type on, pick another target or click another place while the request is out.
 		const sent = draft;
 		const value = $('target').value;
-		const body = { slide_id: draft.slideId, slide_fingerprint: draft.fingerprint, text: $('composer-text').value };
+		const body = draft.deck ? { target: 'deck', text: $('composer-text').value } : { slide_id: draft.slideId, slide_fingerprint: draft.fingerprint, text: $('composer-text').value };
 		const hit = draftHit();
 		if (hit) Object.assign(body, { element_id: hit.id, element_layer: hit.layer });
-		if (value !== 'slide' && draft.point) body.point = draft.point;
+		if (!draft.deck && value !== 'slide' && draft.point) body.point = draft.point;
 		sent.sending = true;
 		let added, listVersion;
 		try { ({ comment: added, version: listVersion } = await json('/comments', { method: 'POST', body })); }
@@ -969,6 +1042,33 @@ function wire() {
 			notice(result.delivered ? TEXT.sentWaiting : TEXT.sentIdle);
 			await refresh();
 		} catch (error) { notice(TEXT.failed(error.message)); }
+	});
+	// Finish review tells the assistant that the user wants no more changes. Text typed on the page that no comment holds yet, and questions
+	// of the AI that have no answer, are the user's to leave: the page asks first.
+	$('finish').textContent = TEXT.finish;
+	$('finish').title = TEXT.finishHelp;
+	$('finish').addEventListener('click', async () => {
+		if (finishing || !targetable()) return;
+		if (unsentTexts().length && !confirm(TEXT.confirmFinishTyping)) return;
+		const questions = comments.filter(comment => comment.status === 'needs_user').length;
+		if (questions && !confirm(TEXT.confirmFinishQuestions(questions))) return;
+		finishing = true;
+		renderHeader();
+		// The user finishes the revision whose slides the page shows. An edit and its undo make a new revision of the same content, which a
+		// poll finds without loading the slides again: when the last poll found the content of the slides, its revision is the one shown. The
+		// server refuses the finish once the deck has changed since, by an edit that the page has not loaded yet; the page then loads the new
+		// revision, and the user looks at it before finishing again.
+		const { revision, hash } = deckState.hash === layout.hash ? deckState : layout;
+		let message;
+		try {
+			const result = await json('/finish', { method: 'POST', body: { revision, hash } });
+			message = result.delivered ? TEXT.finishedWaiting : TEXT.finishedIdle;
+		} catch (error) {
+			message = error.code === 'open_comments' ? TEXT.finishOpen : error.code === 'deck_changed' ? TEXT.finishChanged : TEXT.failed(error.message);
+		} finally { finishing = false; }
+		try { await refresh(); } catch { renderHeader(); }
+		// After the refresh, so that the notice of a new revision does not take the place of this one.
+		notice(message);
 	});
 	document.addEventListener('keydown', event => {
 		// A key that an input method takes, such as Escape that cancels a conversion, is not for the page.

@@ -1,7 +1,8 @@
 ﻿// Review mode (experimental). A page on 127.0.0.1 shows each slide of an open deck as the core renders it, outlines the element under the
-// pointer, and keeps the comments the user leaves on a slide, an element or a point for the assistant: list_review_comments and
-// wait_for_review hand them over, update_review_comments records what the assistant did. Comments live in this process and, with
-// --output-dir, in one JSON file per deck under aislide-review/; they never enter the presentation.
+// pointer, and keeps the comments the user leaves on the whole deck, a slide, an element or a point for the assistant: list_review_comments
+// and wait_for_review hand them over, update_review_comments records what the assistant did, and Finish review on the page tells the
+// assistant that the user wants no more changes. Comments live in this process and, with --output-dir, in one JSON file per deck under
+// aislide-review/; they never enter the presentation.
 //
 // Only this machine reaches the page and its data. The server listens on 127.0.0.1 and answers only requests whose Host names that
 // address and its port, so that a page elsewhere cannot rebind a name of its own to it. Data goes only to requests that carry the token of
@@ -293,8 +294,10 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			try {
 				while (review.dirty) {
 					review.dirty = false;
+					// finished records the last Finish review until a new request takes it back; the deck may have changed since.
+					const finished = review.finished ? { at: review.finished.at, revision: review.finished.revision } : null;
 					const value = { format: 'aislide.review', version: 1, deck_id: review.deck_id, title: review.title, updated_at: new Date().toISOString(),
-						note: 'Comments left on the AISlide review page and the assistant\'s replies. They are not part of the presentation.', comments: review.comments };
+						note: 'Comments left on the AISlide review page and the assistant\'s replies. They are not part of the presentation.', finished, comments: review.comments };
 					try {
 						await writeReviewFile(folder, `${review.deck_id}.json`, value);
 						review.save_error = null;
@@ -416,25 +419,35 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		return image;
 	}
 
+	// The user finished the review on the page (Finish review): they want no more changes. The finish holds while the deck shows the revision
+	// that they finished it on. A new request takes it back (createComment, userAction), and any change of the deck makes it lapse, so that a
+	// wait for the page waits again for the user to look at the new revision. Returns { at, revision }, or null.
+	function finishedNow(review, summary) {
+		const { finished } = review;
+		return finished && finished.revision === summary.revision && finished.hash === summary.hash ? { at: finished.at, revision: finished.revision } : null;
+	}
+
 	function pageState(review, open) {
 		const summary = open.summary();
 		return {
 			deck_id: review.deck_id, title: summary.title, revision: summary.revision, hash: summary.hash, width: summary.width, height: summary.height,
 			slide_count: summary.slide_count, comments_version: review.version, counts: counts(review.comments), ai_waiting: review.waiters.size > 0,
-			pending: Boolean(review.pending), saved_to: folder ? join(folder, `${review.deck_id}.json`) : null, save_error: review.save_error,
+			pending: Boolean(review.pending), finished: finishedNow(review, summary), saved_to: folder ? join(folder, `${review.deck_id}.json`) : null, save_error: review.save_error,
 		};
 	}
 
 	// What the assistant reads about a comment: where it is now, and the thread. The version names the request that an answer is for.
 	// The path and the frame of an element are those of now, so that a group made since names it; an element that is gone keeps the path
-	// it had when the user commented. Its type and label stay those that the user saw.
+	// it had when the user commented. Its type and label stay those that the user saw. A comment on the whole deck names no slide.
 	function forAssistant(comment, slides) {
-		const slide = slides.get(comment.slide_id);
+		const deckWide = comment.slide_id === null;
+		const slide = deckWide ? undefined : slides.get(comment.slide_id);
 		const element = comment.element_id && slide ? elementIn(slide, comment.element_id, comment.element_layer) : undefined;
 		return {
 			id: comment.id, number: comment.number, status: comment.status, version: comment.version,
-			slide_id: comment.slide_id, slide_index: slide ? slide.index : null, slide_title: slide ? slide.title : comment.slide_title, slide_exists: Boolean(slide),
-			target: comment.element_id ? 'element' : comment.point ? 'point' : 'slide',
+			slide_id: comment.slide_id, slide_index: slide ? slide.index : null, slide_title: deckWide ? null : slide ? slide.title : comment.slide_title,
+			slide_exists: deckWide ? null : Boolean(slide),
+			target: deckWide ? 'deck' : comment.element_id ? 'element' : comment.point ? 'point' : 'slide',
 			...(comment.element_id ? { element: { id: comment.element_id, layer: comment.element_layer, path: element ? elementPath(slide, element) : comment.element_path, type: comment.element_type, label: comment.element_label,
 				exists: Boolean(element), frame: element ? { x: element.x, y: element.y, width: element.width, height: element.height } : null } } : {}),
 			...(comment.point ? { point: comment.point } : {}),
@@ -482,9 +495,11 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			else if (remaining.length < pending.comment_ids.length) { pending.comment_ids = remaining; seen = true; }
 		}
 		if (seen) changed(review);
+		const finished = finishedNow(review, summary);
 		return {
 			deck_id: review.deck_id, revision: summary.revision, hash: summary.hash, counts: counts(review.comments),
 			...(submission ? { submission } : {}),
+			...(finished ? { finished } : {}),
 			...(returned.length < selected.length ? { more: selected.length - returned.length, next_after: returned.at(-1).number } : {}),
 			comments,
 		};
@@ -496,43 +511,55 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		while (comment.thread.length > REVIEW_LIMITS.entries) comment.thread.splice(1, 1);
 	}
 
+	// A comment is on the whole deck (target "deck"), or on a slide: on one of its elements, at a point or on the slide as a whole.
 	function createComment(review, open, body) {
-		only(body, ['slide_id', 'slide_fingerprint', 'element_id', 'element_layer', 'point', 'text']);
+		only(body, ['target', 'slide_id', 'slide_fingerprint', 'element_id', 'element_layer', 'point', 'text']);
 		if (review.comments.length >= REVIEW_LIMITS.comments) throw new ReviewError(409, `At most ${REVIEW_LIMITS.comments} comments per deck; delete finished ones first`);
 		const text = reviewText(body.text);
-		if (typeof body.slide_fingerprint !== 'string') throw new ReviewError(400, 'slide_fingerprint is required: the fingerprint of the slide in the layout that the page showed when the target was chosen');
+		if (body.target !== undefined && body.target !== 'deck') throw new ReviewError(400, 'target is "deck" for a comment on the whole deck, and left out for a comment on a slide');
 		const summary = open.summary();
-		const snapshot = snapshotOf(review, open, summary);
-		const slide = snapshot.layout.slides.find(item => item.id === body.slide_id);
-		if (!slide) throw new ReviewError(400, 'Unknown slide; reload the page');
-		// The user chose the target on the slide as the page showed it then. A slide that has changed since may no longer show what the
-		// comment is about, and its element may be another one or gone: the comment is not added, and the page lets the user check the
-		// target on the slide as it is now before adding it again.
-		if (body.slide_fingerprint !== slide.fingerprint) {
-			throw new ReviewError(409, 'The slide changed after the target of the comment was chosen; check the target on the slide as it is now and add the comment again', 'slide_changed');
-		}
+		let slide = null;
 		let element = null;
-		if (body.element_id !== undefined && body.element_id !== null) {
-			element = elementIn(slide, body.element_id, body.element_layer ?? 'slide');
-			if (!element) throw new ReviewError(400, 'Unknown element; reload the page');
-		}
 		let point = null;
-		if (body.point !== undefined && body.point !== null) {
-			const { x, y } = only(body.point, ['x', 'y']);
-			if (![x, y].every(Number.isFinite) || x < 0 || y < 0 || x > snapshot.layout.width || y > snapshot.layout.height) throw new ReviewError(400, 'The point is outside the slide');
-			point = { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
+		if (body.target === 'deck') {
+			// A comment on the whole deck asks for a change of the deck as a whole, such as a slide to add at the end. It names no slide, element
+			// or point, so no slide has to be as the page showed it.
+			const extra = ['slide_id', 'slide_fingerprint', 'element_id', 'element_layer', 'point'].filter(key => body[key] !== undefined && body[key] !== null);
+			if (extra.length) throw new ReviewError(400, `A comment on the whole deck takes no ${extra.join(', ')}`);
+		} else {
+			if (typeof body.slide_fingerprint !== 'string') throw new ReviewError(400, 'slide_fingerprint is required: the fingerprint of the slide in the layout that the page showed when the target was chosen');
+			const snapshot = snapshotOf(review, open, summary);
+			slide = snapshot.layout.slides.find(item => item.id === body.slide_id);
+			if (!slide) throw new ReviewError(400, 'Unknown slide; reload the page');
+			// The user chose the target on the slide as the page showed it then. A slide that has changed since may no longer show what the
+			// comment is about, and its element may be another one or gone: the comment is not added, and the page lets the user check the
+			// target on the slide as it is now before adding it again.
+			if (body.slide_fingerprint !== slide.fingerprint) {
+				throw new ReviewError(409, 'The slide changed after the target of the comment was chosen; check the target on the slide as it is now and add the comment again', 'slide_changed');
+			}
+			if (body.element_id !== undefined && body.element_id !== null) {
+				element = elementIn(slide, body.element_id, body.element_layer ?? 'slide');
+				if (!element) throw new ReviewError(400, 'Unknown element; reload the page');
+			}
+			if (body.point !== undefined && body.point !== null) {
+				const { x, y } = only(body.point, ['x', 'y']);
+				if (![x, y].every(Number.isFinite) || x < 0 || y < 0 || x > snapshot.layout.width || y > snapshot.layout.height) throw new ReviewError(400, 'The point is outside the slide');
+				point = { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
+			}
 		}
 		const now = new Date().toISOString();
 		const number = review.next_number;
 		review.next_number += 1;
 		const comment = {
-			id: `c${number}`, number, status: 'open', version: 1, slide_id: slide.id, slide_title: slide.title,
+			id: `c${number}`, number, status: 'open', version: 1, slide_id: slide?.id ?? null, slide_title: slide?.title ?? null,
 			element_id: element?.id ?? null, element_layer: element?.layer ?? null, element_path: element ? elementPath(slide, element) : [], element_type: element?.type ?? null,
 			element_label: element?.label ?? null,
 			point, thread: [{ author: 'user', text, at: now, revision: summary.revision }],
 			created_at: now, updated_at: now, created_revision: summary.revision, sent_at: null, seen_at: null, addressed_revision: null,
 		};
 		review.comments.push(comment);
+		// A new request takes back a finish of the review.
+		review.finished = null;
 		changed(review);
 		return comment;
 	}
@@ -557,8 +584,8 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		}
 		const now = new Date().toISOString();
 		// An edit or a reply makes a new request: open, neither sent nor seen, and of a new version, so that an answer to the old request
-		// does not close it.
-		const reset = () => { comment.status = 'open'; comment.sent_at = null; comment.seen_at = null; comment.version += 1; };
+		// does not close it. It takes back a finish of the review, as a new comment does.
+		const reset = () => { comment.status = 'open'; comment.sent_at = null; comment.seen_at = null; comment.version += 1; review.finished = null; };
 		switch (body.action) {
 			case 'edit': {
 				if (comment.status !== 'open') throw new ReviewError(409, `The comment is ${comment.status} now: the assistant answered it, or it was resolved, after its form was opened; send the text as a reply, which opens it again`, 'comment_changed');
@@ -610,6 +637,34 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			for (const waiter of [...review.waiters]) waiter.done(result);
 		}
 		return { submission: { id: review.submissions, at: now, comment_count: opened.length }, delivered: waiting };
+	}
+	// What a wait for the page returns once the user has finished the review.
+	function finishedResult(review, summary) {
+		return { submitted: false, finished: finishedNow(review, summary), deck_id: review.deck_id, revision: summary.revision, hash: summary.hash, counts: counts(review.comments) };
+	}
+	// Finish review: the user wants no more changes to the revision that the page shows, and the page names it. A deck that has changed since,
+	// by an edit of the assistant that the page has not loaded yet, shows a revision that the user has not seen: the finish is refused, and the
+	// page loads the new revision before the user finishes again. Open comments are sent, resolved or deleted first, so a sending that still
+	// waits holds nothing left to do, and it is dropped. A waiting wait_for_review returns the finish at once, and so does any later one while
+	// the finish holds (finishedNow). Finishing again changes nothing.
+	function finish(review, open, body) {
+		const { revision, hash } = only(body, ['revision', 'hash']);
+		if (!Number.isSafeInteger(revision) || typeof hash !== 'string') throw new ReviewError(400, 'revision and hash are required: those of the deck that the page shows');
+		const opened = review.comments.filter(comment => comment.status === 'open').length;
+		if (opened) throw new ReviewError(409, `${opened} comment(s) are open: send them to the AI, or resolve or delete them, before you finish the review`, 'open_comments');
+		const summary = open.summary();
+		if (revision !== summary.revision || hash !== summary.hash) {
+			throw new ReviewError(409, 'The deck changed after the page showed it; look at the slides as they are now and finish the review again', 'deck_changed');
+		}
+		const already = finishedNow(review, summary);
+		if (already) return { finished: already, delivered: false };
+		review.finished = { at: new Date().toISOString(), revision: summary.revision, hash: summary.hash };
+		review.pending = null;
+		persist(review);
+		const result = finishedResult(review, summary);
+		const waiting = review.waiters.size > 0;
+		for (const waiter of [...review.waiters]) waiter.done(result);
+		return { finished: result.finished, delivered: waiting };
 	}
 
 	// A body over the limit is read to its end and dropped before the refusal goes out: a connection closed on unread data can lose the
@@ -679,6 +734,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			const comment = /^\/comments\/([^/]+)$/.exec(route);
 			if (comment && COMMENT_ID.test(comment[1])) { const saved = userAction(review, open, comment[1], body); return sendJson(response, 200, { version: review.version, comment: saved }); }
 			if (route === '/submit') { only(body, []); const sent = submit(review, open); return sendJson(response, 200, { version: review.version, ...sent }); }
+			if (route === '/finish') { const done = finish(review, open, body); return sendJson(response, 200, { version: review.version, ...done }); }
 		}
 		throw new ReviewError(request.method === 'GET' || request.method === 'POST' ? 404 : 405, 'Not found');
 	}
@@ -733,7 +789,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	function ensure(deck_id) {
 		let review = reviews.get(deck_id);
 		if (!review) {
-			review = { deck_id, title: '', comments: [], version: 0, next_number: 1, submissions: 0, pending: null, waiters: new Set(),
+			review = { deck_id, title: '', comments: [], version: 0, next_number: 1, submissions: 0, pending: null, finished: null, waiters: new Set(),
 				snapshot: null, images: new Map(), image_bytes: 0, renders: new Map(), saving: null, dirty: false, save_error: null };
 			reviews.set(deck_id, review);
 		}
@@ -795,6 +851,9 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			const review = reviewOf(deck_id);
 			const open = openDeck(deck_id);
 			if (review.pending) return Promise.resolve(deliver(review, open));
+			// A finished review has nothing more to send: the wait returns the finish at once.
+			const summary = open.summary();
+			if (finishedNow(review, summary)) return Promise.resolve(finishedResult(review, summary));
 			if (signal?.aborted) return Promise.reject(new Error('Operation cancelled'));
 			const started = performance.now();
 			return new Promise((resolve, reject) => {
@@ -811,9 +870,9 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 				};
 				// Nothing in a timer may throw: an exception there would end the server.
 				timer = setTimeout(() => {
-					const summary = deck(deck_id)?.summary();
-					if (!summary) { waiter.fail(new Error('The deck was closed')); return; }
-					waiter.done({ submitted: false, timed_out: true, waited_seconds: Math.round((performance.now() - started) / 1000), deck_id, revision: summary.revision, hash: summary.hash, counts: counts(review.comments) });
+					const current = deck(deck_id)?.summary();
+					if (!current) { waiter.fail(new Error('The deck was closed')); return; }
+					waiter.done({ submitted: false, timed_out: true, waited_seconds: Math.round((performance.now() - started) / 1000), deck_id, revision: current.revision, hash: current.hash, counts: counts(review.comments) });
 				}, timeoutMs);
 				// The connection keeps the process running while it lasts; a wait left when it ends does not.
 				timer.unref?.();
