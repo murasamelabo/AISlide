@@ -4,6 +4,9 @@
 // assistant that the user wants no more changes. Comments live in this process and, with --output-dir, in one JSON file per deck under
 // aislide-review/; they never enter the presentation.
 //
+// A request can carry part presets of part_catalog that the user picked from a gallery of sample pictures, and an answer of the assistant
+// can suggest presets for the user to pick. The core draws the samples from the synthetic examples of the catalog, never from the deck.
+//
 // Only this machine reaches the page and its data. The server listens on 127.0.0.1 and answers only requests whose Host names that
 // address and its port, so that a page elsewhere cannot rebind a name of its own to it. Data goes only to requests that carry the token of
 // the review URL, which a page of another origin cannot read, and a request that changes comments must also come from the page (Origin).
@@ -18,12 +21,18 @@ import { join } from 'node:path';
 // elements: the frames of one slide. The core takes at most 256 elements, those in groups included, in a slide, a layout and a master
 // each (elements_per_slide in crates/aislide-core/src/limits.rs), so every element that it draws on a slide has a frame, and the target
 // of a comment is found as long as the slide shows it.
-export const REVIEW_LIMITS = Object.freeze({ comments: 200, entries: 20, text: 2000, body_bytes: 64 * 1024, image_cache_bytes: 48 * 1048576, wait_seconds: 600, elements: 3 * 256, response_bytes: 1048576 });
+// parts: the part presets that one request carries, and that one answer suggests. reason: the length of the reason for a suggestion.
+export const REVIEW_LIMITS = Object.freeze({ comments: 200, entries: 20, text: 2000, body_bytes: 64 * 1024, image_cache_bytes: 48 * 1048576, wait_seconds: 600, elements: 3 * 256, response_bytes: 1048576,
+	parts: 3, reason: 240, part_image_cache_bytes: 24 * 1048576 });
 export const REVIEW_STATUSES = Object.freeze(['open', 'addressed', 'needs_user', 'resolved']);
 // Rendered at the canvas size, as preview_presentation does by default. The core renders a few pages per request; a batch that it cannot
 // render is split until each page goes alone (see renderPages).
 export const REVIEW_PREVIEW = Object.freeze({ layout: 'pages', format: 'png', max_dimension: 1280, max_output_bytes: 2 * 1048576 });
+// The sample pictures of part presets: small, PART_BATCH presets to a document (see drawSamples).
+export const PART_SAMPLE_PREVIEW = Object.freeze({ layout: 'pages', format: 'png', max_dimension: 640, max_output_bytes: 2 * 1048576 });
 const PAGE_BATCH = 4;
+const PART_BATCH = 4;
+const PART_ID = /^[a-z0-9-]{1,40}\/[a-z0-9-]{1,40}$/;
 // A render failure that another try may not repeat: the core stayed busy, or the request was cancelled or ran out of time.
 const transient = error => error?.name === 'BusyTimeoutError' || error?.name === 'AbortError' || /cancelled|timed out/i.test(error instanceof Error ? error.message : '');
 // The copy of the document that renders and frames come from is let go after this long without use; the frames stay.
@@ -52,13 +61,13 @@ export class ReviewError extends Error {
 	}
 }
 
-// One to REVIEW_LIMITS.text Unicode scalars, without control characters other than line breaks and tabs.
-export function reviewText(value, what = 'Comment text') {
+// One to `limit` (REVIEW_LIMITS.text) Unicode scalars, without control characters other than line breaks and tabs.
+export function reviewText(value, what = 'Comment text', limit = REVIEW_LIMITS.text) {
 	if (typeof value !== 'string') throw new ReviewError(400, `${what} is required`);
 	const text = value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, '').trim();
 	const length = Array.from(text).length;
 	if (!length) throw new ReviewError(400, `${what} is empty`);
-	if (length > REVIEW_LIMITS.text) throw new ReviewError(400, `${what} exceeds ${REVIEW_LIMITS.text} characters`);
+	if (length > limit) throw new ReviewError(400, `${what} exceeds ${limit} characters`);
 	return text;
 }
 
@@ -260,11 +269,21 @@ async function writeReviewFile(directory, name, value) {
 // render(document, page_indices, signal) renders pages with REVIEW_PREVIEW through the core; the signal aborts the render when the service
 // closes, and when the deck no longer shows the revision that it draws. close() ends the service with the MCP connection: the page server
 // stops and the renders under way end, so that nothing of the review keeps the process running after its client has gone.
-export function createReviewService({ outputDirectory, deck, render, assetDirectory = new URL('./review/', import.meta.url) }) {
+// parts, when given, offers the presets of part_catalog: parts.catalog(signal) reads the catalog, and parts.render(presets, signal) draws
+// one page per preset from its synthetic example with PART_SAMPLE_PREVIEW. Without it, a request carries no presets.
+export function createReviewService({ outputDirectory, deck, render, parts, assetDirectory = new URL('./review/', import.meta.url) }) {
 	const token = randomBytes(24).toString('base64url');
 	const tokenBytes = Buffer.from(token);
 	const reviews = new Map();
 	const assetCache = new Map();
+	// The catalog as read from the core (a promise), the presets by ID once it is read, and the sample pictures drawn so far.
+	let catalog;
+	let presets;
+	const partImages = new Map();
+	let partImageBytes = 0;
+	const partFailures = new Map();
+	const partDraws = new Map();
+	let partQueue = Promise.resolve();
 	const folder = outputDirectory ? join(outputDirectory, 'aislide-review') : undefined;
 	const stopping = new AbortController();
 	// The page server runs in the async context in which the service was made. Started from the call that opens the first review, it would
@@ -419,6 +438,118 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		return image;
 	}
 
+	// The presets of part_catalog by ID, read from the core once. A read that fails is tried again at the next use.
+	function partCatalog() {
+		if (!parts) return Promise.reject(new ReviewError(404, 'Part presets are not offered on this server', 'parts_unavailable'));
+		if (!catalog) {
+			const reading = parts.catalog(stopping.signal).then(value => {
+				presets = new Map((value?.presets ?? []).map(preset => [preset.id, preset]));
+				return presets;
+			});
+			catalog = reading;
+			reading.catch(() => { if (catalog === reading) catalog = undefined; });
+		}
+		return catalog;
+	}
+	// What the page lists of each preset, in the order of the catalog: no example, no schema.
+	async function partList() {
+		const known = await partCatalog();
+		return {
+			note: 'The sample pictures draw the synthetic examples of the catalog; they show the form of each part, not facts.',
+			max_per_request: REVIEW_LIMITS.parts,
+			presets: [...known.values()].map(({ id, name, category, category_name, family, use_when, avoid_when }) => ({ id, name, category, category_name, family, use_when, avoid_when })),
+		};
+	}
+	// The presets that a request of the user carries: IDs of part_catalog, at most REVIEW_LIMITS.parts, each once. Undefined when the request
+	// names none. The catalog has been read before (see api).
+	function chosenParts(value) {
+		if (value === undefined || value === null) return undefined;
+		if (!Array.isArray(value) || value.length > REVIEW_LIMITS.parts) throw new ReviewError(400, `parts lists at most ${REVIEW_LIMITS.parts} part presets`);
+		const ids = [];
+		for (const id of value) {
+			if (typeof id !== 'string' || !presets?.has(id)) throw new ReviewError(400, `Unknown part preset: ${clipped(id, 80)}`);
+			if (!ids.includes(id)) ids.push(id);
+		}
+		return ids;
+	}
+	// The presets that an answer of the assistant suggests: 1 to REVIEW_LIMITS.parts of part_catalog, each once, each with the reason that it
+	// fits. The catalog has been read before (see update).
+	function suggestedParts(value) {
+		if (!Array.isArray(value) || !value.length || value.length > REVIEW_LIMITS.parts) throw new ReviewError(400, `suggestions lists 1 to ${REVIEW_LIMITS.parts} part presets`);
+		const seen = new Set();
+		return value.map(item => {
+			const { preset_id, reason } = only(item, ['preset_id', 'reason']);
+			if (typeof preset_id !== 'string' || !presets?.has(preset_id)) throw new ReviewError(400, `Unknown part preset: ${clipped(preset_id, 80)}`);
+			if (seen.has(preset_id)) throw new ReviewError(400, `Part preset ${preset_id} is suggested twice`);
+			seen.add(preset_id);
+			return { preset_id, reason: reviewText(reason, 'reason', REVIEW_LIMITS.reason) };
+		});
+	}
+	// A preset as the assistant reads it in a thread: its ID and the names that the catalog gives it.
+	const partSummary = id => {
+		const preset = presets?.get(id);
+		return { preset_id: id, name: preset?.name ?? null, category: preset?.category ?? null, category_name: preset?.category_name ?? null };
+	};
+	function keepPartImage(id, image) {
+		const previous = partImages.get(id);
+		if (previous) partImageBytes -= previous.bytes.length;
+		partImages.set(id, image);
+		partImageBytes += image.bytes.length;
+		for (const [key, cached] of partImages) {
+			if (partImageBytes <= REVIEW_LIMITS.part_image_cache_bytes || key === id) break;
+			partImages.delete(key);
+			partImageBytes -= cached.bytes.length;
+		}
+	}
+	// Draws the samples of the presets, PART_BATCH to a document. The core refuses a whole document when one of its parts cannot be drawn, so a
+	// batch that fails is split until each preset goes alone: a preset that cannot be drawn is recorded, and the others stay. A failure that
+	// another try may not repeat (a busy core, a cancelled request) ends the drawing: the page asks again later.
+	async function drawSamples(group) {
+		for (let start = 0; start < group.length; start += PART_BATCH) await drawBatch(group.slice(start, start + PART_BATCH));
+	}
+	async function drawBatch(batch) {
+		let result;
+		try { result = await parts.render(batch, stopping.signal); }
+		catch (error) {
+			if (transient(error) || stopping.signal.aborted) throw error;
+			if (batch.length === 1) { partFailures.set(batch[0].id, error); return; }
+			const half = Math.ceil(batch.length / 2);
+			await drawBatch(batch.slice(0, half));
+			await drawBatch(batch.slice(half));
+			return;
+		}
+		for (const page of result.pages ?? []) {
+			const image = result.images?.[page.image_index];
+			const preset = batch[page.page_index];
+			if (preset && image) keepPartImage(preset.id, { bytes: Buffer.from(image.base64, 'base64'), mime_type: image.mime_type, width: image.width, height: image.height });
+		}
+	}
+	// The sample picture of a preset. The presets of its category are drawn together, one category at a time: the gallery shows a category at
+	// a time, and the core lanes stay free for the edits of the assistant, which wait for one batch at most.
+	async function partImage(id) {
+		const known = await partCatalog();
+		const preset = known.get(id);
+		if (!preset) throw new ReviewError(404, 'Unknown part preset');
+		if (!partImages.has(id) && !partFailures.has(id)) {
+			let drawing = partDraws.get(preset.category);
+			if (!drawing) {
+				drawing = partQueue.then(() => drawSamples([...known.values()].filter(item => item.category === preset.category && !partImages.has(item.id) && !partFailures.has(item.id))))
+					.finally(() => partDraws.delete(preset.category));
+				partQueue = drawing.catch(() => {});
+				partDraws.set(preset.category, drawing);
+			}
+			// The drawing of the category ends at the first batch that fails, such as one that ran out of time: a picture that an earlier batch
+			// drew is served all the same.
+			try { await drawing; }
+			catch (error) { if (!partImages.has(id)) throw error; }
+		}
+		if (partFailures.has(id)) throw partFailures.get(id);
+		const image = partImages.get(id);
+		// Drawn, then dropped for the pictures drawn after it: the next request draws it again.
+		if (!image) throw new ReviewError(503, 'The sample is not ready; ask again');
+		return image;
+	}
+
 	// The user finished the review on the page (Finish review): they want no more changes. The finish holds while the deck shows the revision
 	// that they finished it on. A new request takes it back (createComment, userAction), and any change of the deck makes it lapse, so that a
 	// wait for the page waits again for the user to look at the new revision. Returns { at, revision }, or null.
@@ -451,7 +582,12 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			...(comment.element_id ? { element: { id: comment.element_id, layer: comment.element_layer, path: element ? elementPath(slide, element) : comment.element_path, type: comment.element_type, label: comment.element_label,
 				exists: Boolean(element), frame: element ? { x: element.x, y: element.y, width: element.width, height: element.height } : null } } : {}),
 			...(comment.point ? { point: comment.point } : {}),
-			thread: comment.thread,
+			// The presets of an entry name the part with the names that the catalog gives it.
+			thread: comment.thread.map(entry => (entry.parts || entry.suggestions ? {
+				...entry,
+				...(entry.parts ? { parts: entry.parts.map(partSummary) } : {}),
+				...(entry.suggestions ? { suggestions: entry.suggestions.map(({ preset_id, reason }) => ({ ...partSummary(preset_id), reason })) } : {}),
+			} : entry)),
 			created_revision: comment.created_revision,
 			...(comment.addressed_revision === null ? {} : { addressed_revision: comment.addressed_revision }),
 		};
@@ -511,11 +647,13 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		while (comment.thread.length > REVIEW_LIMITS.entries) comment.thread.splice(1, 1);
 	}
 
-	// A comment is on the whole deck (target "deck"), or on a slide: on one of its elements, at a point or on the slide as a whole.
+	// A comment is on the whole deck (target "deck"), or on a slide: on one of its elements, at a point or on the slide as a whole. Its request
+	// may carry part presets that the user picked (parts); the text says what to do with them.
 	function createComment(review, open, body) {
-		only(body, ['target', 'slide_id', 'slide_fingerprint', 'element_id', 'element_layer', 'point', 'text']);
+		only(body, ['target', 'slide_id', 'slide_fingerprint', 'element_id', 'element_layer', 'point', 'text', 'parts']);
 		if (review.comments.length >= REVIEW_LIMITS.comments) throw new ReviewError(409, `At most ${REVIEW_LIMITS.comments} comments per deck; delete finished ones first`);
 		const text = reviewText(body.text);
+		const chosen = chosenParts(body.parts);
 		if (body.target !== undefined && body.target !== 'deck') throw new ReviewError(400, 'target is "deck" for a comment on the whole deck, and left out for a comment on a slide');
 		const summary = open.summary();
 		let slide = null;
@@ -554,7 +692,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			id: `c${number}`, number, status: 'open', version: 1, slide_id: slide?.id ?? null, slide_title: slide?.title ?? null,
 			element_id: element?.id ?? null, element_layer: element?.layer ?? null, element_path: element ? elementPath(slide, element) : [], element_type: element?.type ?? null,
 			element_label: element?.label ?? null,
-			point, thread: [{ author: 'user', text, at: now, revision: summary.revision }],
+			point, thread: [{ author: 'user', text, at: now, revision: summary.revision, ...(chosen?.length ? { parts: chosen } : {}) }],
 			created_at: now, updated_at: now, created_revision: summary.revision, sent_at: null, seen_at: null, addressed_revision: null,
 		};
 		review.comments.push(comment);
@@ -574,7 +712,7 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 	// comment_gone, and the page moves the text to a new comment.
 	function userAction(review, open, id, body) {
 		const saves = body?.action === 'edit' || body?.action === 'reopen';
-		only(body, saves ? ['action', 'text', 'version'] : ['action', 'text']);
+		only(body, saves ? ['action', 'text', 'version', 'parts'] : ['action', 'text']);
 		const index = review.comments.findIndex(comment => comment.id === id);
 		if (index < 0) throw new ReviewError(404, 'Unknown comment: it does not exist or was deleted', 'comment_gone');
 		const comment = review.comments[index];
@@ -590,16 +728,30 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 			case 'edit': {
 				if (comment.status !== 'open') throw new ReviewError(409, `The comment is ${comment.status} now: the assistant answered it, or it was resolved, after its form was opened; send the text as a reply, which opens it again`, 'comment_changed');
 				const entry = { text: reviewText(body.text), at: now, revision: open.summary().revision };
+				// parts, when given, replaces the presets of the request ([] takes them away); left out, they stay.
+				const chosen = chosenParts(body.parts);
 				const last = comment.thread.at(-1);
 				// The edited request is of this moment, deck revision included; created_revision keeps the revision of the first one.
-				if (last.author === 'user') Object.assign(last, entry);
-				else appendEntry(comment, { author: 'user', ...entry });
+				if (last.author === 'user') {
+					Object.assign(last, entry);
+					if (chosen?.length) last.parts = chosen;
+					else if (chosen) delete last.parts;
+				} else {
+					// A comment asked again without a reply ends with the answer of the assistant, which stays in the thread. The edit adds the
+					// request anew after it, with the presets of the last request of the user unless it names others.
+					const parts = chosen ?? [...comment.thread].reverse().find(item => item.author === 'user')?.parts ?? [];
+					appendEntry(comment, { author: 'user', ...entry, ...(parts.length ? { parts: [...parts] } : {}) });
+				}
 				reset();
 				break;
 			}
 			case 'reopen': {
 				if (comment.status === 'open') throw new ReviewError(409, 'The comment is open again: it was reopened after its form was opened, from another tab for example; save the text as a change of the request instead', 'comment_changed');
-				if (body.text !== undefined && body.text !== null && body.text !== '') appendEntry(comment, { author: 'user', text: reviewText(body.text, 'Reply'), at: now, revision: open.summary().revision });
+				const chosen = chosenParts(body.parts);
+				const replied = body.text !== undefined && body.text !== null && body.text !== '';
+				// Presets come with a reply that says what to do with them.
+				if (chosen?.length && !replied) throw new ReviewError(400, 'A reply that carries parts needs text: say what to do with them');
+				if (replied) appendEntry(comment, { author: 'user', text: reviewText(body.text, 'Reply'), at: now, revision: open.summary().revision, ...(chosen?.length ? { parts: chosen } : {}) });
 				reset();
 				break;
 			}
@@ -724,9 +876,17 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 				const image = await pageImage(deck_id, Number(page[1]), url.searchParams.get('hash'));
 				return send(response, 200, image.bytes, image.mime_type);
 			}
+			if (route === '/parts') return sendJson(response, 200, await partList());
+			const sample = /^\/parts\/(.+)$/.exec(route);
+			if (sample && PART_ID.test(sample[1])) {
+				const image = await partImage(sample[1]);
+				return send(response, 200, image.bytes, image.mime_type);
+			}
 		}
 		if (request.method === 'POST') {
 			const body = await readBody(request);
+			// A request that carries part presets is checked against the catalog, which is read first.
+			if (Array.isArray(body?.parts) && body.parts.length) await partCatalog();
 			const open = openDeck(deck_id);
 			// An answer carries the version of the list after its change, read once the change is made: the page holds what it saved only while
 			// its own read of the list is older than that.
@@ -815,7 +975,14 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 		list(deck_id, { status = 'open', slide_id, after } = {}) {
 			return listing(reviewOf(deck_id), openDeck(deck_id), status, slide_id, true, after);
 		},
-		update(deck_id, updates) {
+		// An answer may suggest part presets (suggestions); they are checked against the catalog, which is read first, before anything is
+		// checked or recorded. A call cancelled meanwhile (signal) records nothing, so that a retry records its answers once; the read of the
+		// catalog, which the page may wait for too, goes on.
+		async update(deck_id, updates, { signal } = {}) {
+			reviewOf(deck_id);
+			openDeck(deck_id);
+			if (updates.some(update => update.suggestions !== undefined)) await partCatalog();
+			if (signal?.aborted) throw new Error('Operation cancelled');
 			const review = reviewOf(deck_id);
 			const open = openDeck(deck_id);
 			const ids = new Set();
@@ -829,12 +996,12 @@ export function createReviewService({ outputDirectory, deck, render, assetDirect
 					throw new ReviewError(409, `Comment ${update.comment_id} has changed since you read it (version ${update.version}, now ${comment.version}): the user edited it or replied. Read it again with list_review_comments; nothing was recorded`);
 				}
 				if (!['addressed', 'needs_user'].includes(update.status)) throw new ReviewError(400, 'status is addressed or needs_user');
-				return { comment, status: update.status, note: reviewText(update.note, 'note') };
+				return { comment, status: update.status, note: reviewText(update.note, 'note'), suggestions: update.suggestions === undefined ? undefined : suggestedParts(update.suggestions) };
 			});
 			const { revision } = open.summary();
 			const now = new Date().toISOString();
-			for (const { comment, status, note } of targets) {
-				appendEntry(comment, { author: 'assistant', text: note, at: now, revision });
+			for (const { comment, status, note, suggestions } of targets) {
+				appendEntry(comment, { author: 'assistant', text: note, at: now, revision, ...(suggestions ? { suggestions } : {}) });
 				comment.status = status;
 				if (status === 'addressed') comment.addressed_revision = revision;
 				comment.updated_at = now;

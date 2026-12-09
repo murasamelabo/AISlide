@@ -48,6 +48,7 @@
 			<h2 id="composer-title"></h2>
 			<label class="field"><span data-text="target"></span><select id="target"></select></label>
 			<label class="field"><span data-text="request"></span><textarea id="composer-text" rows="4" maxlength="4000" required></textarea></label>
+			<div id="composer-parts" class="part-tools" hidden></div>
 			<div class="actions">
 				<button type="submit" id="composer-add" class="primary" data-text="add"></button>
 				<button type="button" id="composer-cancel" data-text="cancel"></button>
@@ -66,5 +67,29 @@
 	</aside>
 </main>
 <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+<dialog id="gallery" class="gallery" aria-labelledby="gallery-title">
+	<div class="gallery-head">
+		<h2 id="gallery-title" data-text="galleryTitle"></h2>
+		<input id="gallery-search" type="search" autocomplete="off" spellcheck="false">
+	</div>
+	<p id="gallery-note" class="gallery-note" data-text="galleryNote"></p>
+	<div class="gallery-body">
+		<nav id="gallery-nav" class="gallery-nav"></nav>
+		<section id="gallery-main" class="gallery-main">
+			<h3 id="gallery-heading" class="gallery-heading"></h3>
+			<ul id="gallery-grid" class="gallery-grid"></ul>
+			<p id="gallery-empty" class="empty" data-text="noParts" hidden></p>
+		</section>
+	</div>
+	<div class="gallery-foot">
+		<span id="gallery-count" class="gallery-count"></span>
+		<ul id="gallery-picked" class="part-chips"></ul>
+		<span id="gallery-message" class="gallery-message" role="status" aria-live="polite"></span>
+		<div class="actions">
+			<button type="button" id="gallery-apply" class="primary" data-text="attach"></button>
+			<button type="button" id="gallery-cancel" data-text="cancel"></button>
+		</div>
+	</div>
+</dialog>
 </body>
 </html>

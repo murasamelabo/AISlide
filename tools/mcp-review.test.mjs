@@ -1017,6 +1017,111 @@ test('a comment on the whole deck names no slide, needs no fingerprint and is re
   } finally { await deck.close(); }
 });
 
+test('a request carries up to three part presets picked from their samples, and an answer can suggest presets with reasons', { timeout: 180000 }, async () => {
+  const deck = await reviewedDeck();
+  try {
+    // The page lists the presets of part_catalog without their examples, and draws the sample of a preset from its synthetic example.
+    const catalog = await deck.call('part_catalog', { limit: 1 });
+    const list = await deck.read('/parts');
+    assert.equal(list.max_per_request, REVIEW_LIMITS.parts);
+    assert.match(list.note, /synthetic/);
+    assert.equal(list.presets.length, catalog.total);
+    const flow = list.presets.find(preset => preset.id === 'flow/balanced');
+    for (const key of ['id', 'name', 'category', 'category_name', 'family']) assert.equal(typeof flow[key], 'string', key);
+    assert.ok(list.presets.every(preset => !('example' in preset)));
+    const sample = await deck.api('/parts/flow/balanced');
+    assert.equal(sample.status, 200, sample.body.toString());
+    assert.equal(sample.headers['content-type'], 'image/png');
+    assert.deepEqual([...sample.body.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+    // The other presets of its category were drawn with it.
+    const started = performance.now();
+    const sibling = await deck.api('/parts/flow/focus');
+    assert.equal(sibling.status, 200);
+    assert.ok(performance.now() - started < 2000, 'a preset of a category drawn already comes from the cache');
+    assert.equal((await http(`${deck.page.origin}/api/decks/${deck.deck_id}/parts/flow/balanced`, { headers: { Host: deck.page.host } })).status, 401);
+    assert.equal((await deck.api('/parts/flow/missing')).status, 404);
+    assert.equal((await deck.api('/parts/flow')).status, 404);
+
+    // A request names presets by ID, each once, at most three; the text says what to do with them.
+    const layout = await deck.read('/layout');
+    const slide = layout.slides[1];
+    const first = await deck.comment({ slide_id: slide.id, text: 'この図解で描き直してください', parts: ['flow/balanced', 'cycle/balanced', 'flow/balanced'] });
+    assert.deepEqual(first.thread[0].parts, ['flow/balanced', 'cycle/balanced']);
+    for (const [parts, pattern] of [
+      [['flow/missing'], /Unknown part preset/],
+      [['flow/balanced', 'flow/focus', 'flow/labeled', 'cycle/balanced'], /at most 3/],
+      ['flow/balanced', /at most 3/],
+      [[42], /Unknown part preset/],
+    ]) {
+      const refused = await deck.post('/comments', { slide_id: slide.id, slide_fingerprint: slide.fingerprint, text: 'x', parts });
+      assert.equal(refused.status, 400, JSON.stringify(parts));
+      assert.match(JSON.parse(refused.body).error, pattern);
+    }
+    const asking = await deck.comment({ slide_id: slide.id, text: 'ここに合う図解パーツの候補を 2〜3 個、理由を添えて提案してください。' });
+
+    // The assistant reads the presets with the names that the catalog gives them, and is told how to read them.
+    const listed = await deck.call('list_review_comments', { deck_id: deck.deck_id });
+    assert.deepEqual(listed.comments[0].thread[0].parts, [
+      { preset_id: 'flow/balanced', name: flow.name, category: 'flow', category_name: flow.category_name },
+      { preset_id: 'cycle/balanced', ...(({ name, category, category_name }) => ({ name, category, category_name }))(list.presets.find(preset => preset.id === 'cycle/balanced')) },
+    ]);
+    assert.equal(listed.comments[1].thread[0].parts, undefined);
+    assert.match(listed.next_action, /part_catalog preset_id/);
+
+    // An answer suggests presets with the reason that each fits: known ones, each once, one to three, each reason within the limit.
+    const suggestion = (preset_id, reason = '2 つの軸で比べるため') => ({ preset_id, reason });
+    const answer = suggestions => ({ deck_id: deck.deck_id, updates: [{ comment_id: asking.id, version: 1, status: 'needs_user', note: '候補を 2 つ挙げます', suggestions }] });
+    assert.match(await deck.refusal('update_review_comments', answer([suggestion('matrix/missing')])), /Unknown part preset/);
+    assert.match(await deck.refusal('update_review_comments', answer([suggestion('matrix/balanced'), suggestion('matrix/balanced')])), /suggested twice/);
+    assert.match(await deck.refusal('update_review_comments', answer(['matrix/balanced', 'venn/balanced', 'flow/balanced', 'cycle/balanced'].map(id => suggestion(id)))), /Invalid|too_big|at most|3/);
+    assert.match(await deck.refusal('update_review_comments', answer([suggestion('matrix/balanced', 'x'.repeat(REVIEW_LIMITS.reason + 1))])), /exceeds/);
+    assert.equal((await deck.call('update_review_comments', answer([suggestion('matrix/balanced'), suggestion('venn/balanced', '重なりを示すため')]))).updated, 1);
+    const answered = (await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'needs_user' })).comments[0];
+    assert.deepEqual(answered.thread[1].suggestions.map(item => [item.preset_id, item.category, item.reason]), [['matrix/balanced', 'matrix', '2 つの軸で比べるため'], ['venn/balanced', 'venn', '重なりを示すため']]);
+    assert.equal(typeof answered.thread[1].suggestions[0].name, 'string');
+    // The page reads the IDs and the reasons; it has the names from the list of presets.
+    assert.deepEqual((await deck.read('/comments')).comments[1].thread[1].suggestions, [suggestion('matrix/balanced'), suggestion('venn/balanced', '重なりを示すため')]);
+
+    // The user attaches a suggestion to a reply, which says what to do with it.
+    const silent = await deck.post(`/comments/${asking.id}`, { action: 'reopen', version: 1, parts: ['matrix/balanced'] });
+    assert.equal(silent.status, 400);
+    assert.match(JSON.parse(silent.body).error, /needs text/);
+    const replied = JSON.parse((await deck.post(`/comments/${asking.id}`, { action: 'reopen', version: 1, text: 'この図解でお願いします。', parts: ['matrix/balanced'] })).body).comment;
+    assert.deepEqual([replied.status, replied.thread.at(-1).parts], ['open', ['matrix/balanced']]);
+    // An edit keeps the presets of the request unless it names others; none takes them away.
+    const kept = JSON.parse((await deck.post(`/comments/${asking.id}`, { action: 'edit', version: 2, text: '左の表をこの図解にしてください。' })).body).comment;
+    assert.deepEqual(kept.thread.at(-1).parts, ['matrix/balanced']);
+    const changed = JSON.parse((await deck.post(`/comments/${asking.id}`, { action: 'edit', version: 3, text: '左の表をこの図解にしてください。', parts: ['venn/balanced'] })).body).comment;
+    assert.deepEqual(changed.thread.at(-1).parts, ['venn/balanced']);
+    const cleared = JSON.parse((await deck.post(`/comments/${asking.id}`, { action: 'edit', version: 4, text: '左の表を図解にしてください。', parts: [] })).body).comment;
+    assert.equal(cleared.thread.at(-1).parts, undefined);
+    assert.equal((await deck.post(`/comments/${first.id}`, { action: 'resolve', parts: ['flow/balanced'] })).status, 400, 'only a request carries presets');
+    // A comment asked again without a reply ends with the answer of the assistant. An edit adds the request anew after it, with the presets of
+    // the last request unless it names others; none takes them away.
+    const addressFirst = version => deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: first.id, version, status: 'addressed', note: '描き直しました' }] });
+    await addressFirst(1);
+    const askedAgain = JSON.parse((await deck.post(`/comments/${first.id}`, { action: 'reopen', version: 1 })).body).comment;
+    assert.deepEqual([askedAgain.status, askedAgain.version, askedAgain.thread.at(-1).author], ['open', 2, 'assistant']);
+    const renewed = JSON.parse((await deck.post(`/comments/${first.id}`, { action: 'edit', version: 2, text: '左寄せで描き直してください' })).body).comment;
+    assert.deepEqual(renewed.thread.map(entry => [entry.author, entry.parts]), [
+      ['user', ['flow/balanced', 'cycle/balanced']], ['assistant', undefined], ['user', ['flow/balanced', 'cycle/balanced']],
+    ]);
+    await addressFirst(3);
+    assert.equal((await deck.post(`/comments/${first.id}`, { action: 'reopen', version: 3 })).status, 200);
+    const renewedBare = JSON.parse((await deck.post(`/comments/${first.id}`, { action: 'edit', version: 4, text: '図解を使わずに描き直してください', parts: [] })).body).comment;
+    assert.deepEqual(renewedBare.thread.slice(-2).map(entry => [entry.author, entry.parts]), [['assistant', undefined], ['user', undefined]]);
+
+    // The comment file keeps the IDs.
+    await until(async () => {
+      try { return JSON.parse(await readFile(join(deck.directory, 'aislide-review', `${deck.deck_id}.json`), 'utf8')).comments[1]?.version === 5; }
+      catch { return false; }
+    }, 'the comment file');
+    const saved = JSON.parse(await readFile(join(deck.directory, 'aislide-review', `${deck.deck_id}.json`), 'utf8'));
+    assert.deepEqual(saved.comments[0].thread[0].parts, ['flow/balanced', 'cycle/balanced']);
+    assert.deepEqual(saved.comments[1].thread[1].suggestions.map(item => item.preset_id), ['matrix/balanced', 'venn/balanced']);
+  } finally { await deck.close(); }
+});
+
 test('page images follow the revision of the deck, and a closed deck ends its review', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck();
   try {
@@ -1083,7 +1188,8 @@ test('a slide that the core cannot draw leaves the other slides of its batch vis
 
 // A review service without the MCP server, for a synthetic deck of empty slides (one unless the test asks for more) whose renders wait
 // until they are aborted, unless the test gives its own render. change() stands for an edit of the assistant: a new revision and hash.
-function stubReview(render, { slides = 1 } = {}) {
+// parts, when given, offers part presets as tools/mcp.mjs does.
+function stubReview(render, { slides = 1, parts } = {}) {
   const summary = { title: 'Synthetic deck', revision: 1, hash: 'a'.repeat(64), width: 1280, height: 720, slide_count: slides };
   const document = { revision: 1, hash: summary.hash, deck: { title: summary.title, width: 1280, height: 720,
     slides: Array.from({ length: slides }, (_unused, index) => ({ id: `page-${index + 1}`, title: 'Synthetic page', elements: [] })) } };
@@ -1099,10 +1205,131 @@ function stubReview(render, { slides = 1 } = {}) {
       state.renders.push(signal);
       signal.addEventListener('abort', () => reject(new Error('Operation cancelled')), { once: true });
     })),
+    parts,
   });
   const headers = url => ({ Host: url.host, 'X-AISlide-Review-Token': url.hash.slice('#token='.length) });
   return { service, state, summary, headers, change };
 }
+
+test('a part sample that the core cannot draw leaves the others of its category, and a busy core is asked again later', { timeout: 30000 }, async () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jg7EAAAAASUVORK5CYII=';
+  const presets = ['demo/one', 'demo/broken', 'demo/two', 'demo/three', 'demo/four', 'other/one']
+    .map(id => ({ id, name: id, category: id.split('/')[0], category_name: 'Synthetic', family: 'Diagrams', example: {} }));
+  const drawn = [];
+  let reads = 0;
+  let busy = false;
+  const { service, headers } = stubReview(undefined, { parts: {
+    catalog: async () => { reads += 1; return { presets }; },
+    render: async batch => {
+      drawn.push(batch.map(preset => preset.id));
+      if (busy) throw Object.assign(new Error('Core is busy'), { name: 'BusyTimeoutError' });
+      if (batch.some(preset => preset.id === 'demo/broken')) throw new Error('PART_INVALID: this part cannot be drawn');
+      return { images: batch.map(() => ({ base64: png, mime_type: 'image/png', width: 1, height: 1 })), pages: batch.map((_preset, page_index) => ({ page_index, image_index: page_index })) };
+    },
+  } });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const get = path => http(`${url.origin}/api/decks/${deck_id}${path}`, { headers: headers(url) });
+    assert.equal((await get('/parts/demo/two')).status, 200);
+    // The category is drawn in batches of four. The core refuses a batch with a preset that it cannot draw, so the batch is split until that
+    // preset goes alone.
+    assert.deepEqual(drawn, [['demo/one', 'demo/broken', 'demo/two', 'demo/three'], ['demo/one', 'demo/broken'], ['demo/one'], ['demo/broken'], ['demo/two', 'demo/three'], ['demo/four']]);
+    const broken = await get('/parts/demo/broken');
+    assert.equal(broken.status, 500);
+    assert.match(JSON.parse(broken.body).error, /cannot be drawn/);
+    for (const id of ['demo/one', 'demo/three', 'demo/four']) assert.equal((await get(`/parts/${id}`)).status, 200, id);
+    assert.equal(drawn.length, 6, 'the samples and the failure are kept');
+    assert.equal(reads, 1, 'the catalog is read once');
+    // A busy core is no failure of the preset: the request is answered 503, and the next one draws it again.
+    busy = true;
+    assert.equal((await get('/parts/other/one')).status, 503);
+    busy = false;
+    assert.equal((await get('/parts/other/one')).status, 200);
+    assert.deepEqual(drawn.slice(6), [['other/one'], ['other/one']]);
+  } finally { service.close(); }
+});
+
+test('a part sample drawn before a later batch of its category runs out of time is served, and the rest is drawn on the next request', { timeout: 30000 }, async () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jg7EAAAAASUVORK5CYII=';
+  const presets = ['demo/a', 'demo/b', 'demo/c', 'demo/d', 'demo/e']
+    .map(id => ({ id, name: id, category: 'demo', category_name: 'Synthetic', family: 'Diagrams', example: {} }));
+  const drawn = [];
+  let late = true;
+  const { service, headers } = stubReview(undefined, { parts: {
+    catalog: async () => ({ presets }),
+    render: async batch => {
+      drawn.push(batch.map(preset => preset.id));
+      if (late && batch[0].id === 'demo/e') throw Object.assign(new Error('The core stayed busy and timed out'), { name: 'BusyTimeoutError' });
+      return { images: batch.map(() => ({ base64: png, mime_type: 'image/png', width: 1, height: 1 })), pages: batch.map((_preset, page_index) => ({ page_index, image_index: page_index })) };
+    },
+  } });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const get = path => http(`${url.origin}/api/decks/${deck_id}${path}`, { headers: headers(url) });
+    // The request draws the whole category, four presets to a batch: the first batch holds the preset asked for, and the second runs out of
+    // time after it.
+    assert.equal((await get('/parts/demo/a')).status, 200, 'the sample drawn before the batch that failed is served');
+    assert.deepEqual(drawn, [['demo/a', 'demo/b', 'demo/c', 'demo/d'], ['demo/e']]);
+    for (const id of ['demo/b', 'demo/c', 'demo/d']) assert.equal((await get(`/parts/${id}`)).status, 200, id);
+    assert.equal(drawn.length, 2, 'the samples drawn are kept');
+    // The preset of the batch that ran out of time has not failed: it is answered 503, and drawn alone on a later request.
+    assert.equal((await get('/parts/demo/e')).status, 503);
+    late = false;
+    assert.equal((await get('/parts/demo/e')).status, 200);
+    assert.deepEqual(drawn.slice(2), [['demo/e'], ['demo/e']]);
+  } finally { service.close(); }
+});
+
+test('an answer whose call is cancelled while the catalog is read records nothing, and the read goes on for the page', { timeout: 30000 }, async () => {
+  const presets = ['flow/balanced', 'cycle/balanced'].map(id => ({ id, name: id, category: id.split('/')[0], category_name: 'Synthetic', family: 'Diagrams', example: {} }));
+  let reads = 0;
+  let release;
+  const { service, headers } = stubReview(undefined, { parts: {
+    catalog: () => { reads += 1; return new Promise(resolve => { release = () => resolve({ presets }); }); },
+    render: async () => { throw new Error('No sample is drawn here'); },
+  } });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const post = value => http(`${url.origin}/api/decks/${deck_id}/comments`, { method: 'POST', body: JSON.stringify(value), headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
+    assert.equal((await post({ target: 'deck', text: 'Suggest parts' })).status, 201);
+    const answer = { comment_id: 'c1', version: 1, status: 'needs_user', note: 'Two candidates', suggestions: [{ preset_id: 'flow/balanced', reason: 'Ordered steps' }] };
+    // The call is cancelled while it waits for the catalog, which the page waits for too.
+    const call = new AbortController();
+    const cancelled = service.update(deck_id, [answer], { signal: call.signal });
+    const listing = http(`${url.origin}/api/decks/${deck_id}/parts`, { headers: headers(url) });
+    await until(() => release, 'the read of the catalog');
+    call.abort();
+    release();
+    await assert.rejects(cancelled, /cancelled/);
+    assert.equal((await listing).status, 200, 'the read goes on for the page');
+    let [comment] = service.list(deck_id, { status: 'all' }).comments;
+    assert.deepEqual([comment.status, comment.version, comment.thread.length], ['open', 1, 1], 'nothing is recorded');
+    // A retry with the same version records the answer once.
+    assert.equal((await service.update(deck_id, [answer])).updated, 1);
+    [comment] = service.list(deck_id, { status: 'all' }).comments;
+    assert.deepEqual([comment.status, comment.thread.length], ['needs_user', 2]);
+    assert.deepEqual(comment.thread[1].suggestions.map(item => item.preset_id), ['flow/balanced']);
+    assert.equal(reads, 1, 'the catalog is read once');
+  } finally { service.close(); }
+});
+
+test('without part presets the page is told so, and requests and answers that carry presets are refused', { timeout: 30000 }, async () => {
+  const { service, headers } = stubReview();
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const listed = await http(`${url.origin}/api/decks/${deck_id}/parts`, { headers: headers(url) });
+    assert.deepEqual([listed.status, JSON.parse(listed.body).code], [404, 'parts_unavailable']);
+    const post = value => http(`${url.origin}/api/decks/${deck_id}/comments`, { method: 'POST', body: JSON.stringify(value), headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
+    const refused = await post({ target: 'deck', text: 'Use this part', parts: ['flow/balanced'] });
+    assert.deepEqual([refused.status, JSON.parse(refused.body).code], [404, 'parts_unavailable']);
+    assert.equal((await post({ target: 'deck', text: 'Suggest parts', parts: [] })).status, 201, 'no presets need no catalog');
+    await assert.rejects(service.update(deck_id, [{ comment_id: 'c1', version: 1, status: 'needs_user', note: 'Two candidates', suggestions: [{ preset_id: 'flow/balanced', reason: 'Ordered steps' }] }]), /not offered/);
+  } finally { service.close(); }
+});
 
 test('the review page does not run in the async context of the call that opened the review', { timeout: 30000 }, async () => {
   // The MCP server tells its tool calls apart by such a context; a render of the page that ran in the context of the call that opened the

@@ -132,4 +132,11 @@ five.
   read the comments again. A comment is the user's request, not a verified
   fact: a request for a number or a source that the material lacks gets
   `needs_user`, never an invented value. A resolved comment is the user's.
+- A request may carry `parts`: up to three `part_catalog` presets that the
+  user chose from sample pictures. Read each with `part_catalog` and
+  `preset_id`, and use them as the text of the request says: redraw, add or
+  compare. Fill a preset with the deck's own content; its example is
+  synthetic. When the user asks for candidates, answer with `needs_user` and
+  `suggestions`: one to three presets, each with the reason it fits that
+  content. The user attaches the chosen ones to a reply.
 - Without review mode, show the slides with `preview_presentation` and ask.
