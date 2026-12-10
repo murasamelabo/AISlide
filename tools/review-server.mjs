@@ -398,9 +398,11 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			} finally { review.saving = null; }
 		})();
 	}
+	// A change of the comments is written to the comment file, and tries again the image files that earlier runs could not write or remove.
 	function changed(review) {
 		review.version += 1;
 		persist(review);
+		syncImageFiles(review);
 	}
 
 	function touch(review, snapshot) {
@@ -625,33 +627,58 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	// is added or saved: it then belongs to that comment (comment_id), and with --output-dir its file is written. A record holds the image
 	// as uploaded: a PNG or JPEG image, or an SVG image with its PNG preview, which the page and the assistant see in its place.
 	const attachmentSize = record => record.bytes.length + (record.preview?.bytes.length ?? 0);
-	const attachmentFiles = record => [`${record.id}${ATTACHMENT_EXTENSIONS.get(record.mime_type)}`, ...(record.preview ? [`${record.id}.preview.png`] : [])];
+	// The files of an image, each [name, bytes]: the image as uploaded, and the PNG preview of an SVG image.
+	const attachmentFiles = record => [[`${record.id}${ATTACHMENT_EXTENSIONS.get(record.mime_type)}`, record.bytes], ...(record.preview ? [[`${record.id}.preview.png`, record.preview.bytes]] : [])];
 	// What a request holds of an image, and what the page and the comment file show of it.
 	const attachmentSummary = record => ({ id: record.id, name: record.name, mime_type: record.mime_type, width: record.width, height: record.height, byte_length: record.bytes.length });
 	const attachmentsOf = (review, comment) => [...review.attachments.values()].filter(record => record.comment_id === comment.id);
-	// The image files of a review are written and deleted one after another, in the order of the changes, in aislide-review/<deck_id>/.
-	function imageFiles(review, task) {
-		if (!folder) return;
+	// The image files of a review follow its images in aislide-review/<deck_id>/: the files of an image that a comment holds are written, and
+	// those of an image deleted since are removed. What is to be done waits in unwritten (the records) and unremoved (the names of the files,
+	// by attachment ID) until a run does it; runs go one after another. A file that a run cannot write or remove waits for the next run, which
+	// the next change of the comments or of their images starts, and image_error holds the failure until no file is left waiting.
+	function syncImageFiles(review) {
+		if (!folder || review.files_queued || (!review.unwritten.size && !review.unremoved.size)) return;
+		review.files_queued = true;
 		review.files = review.files.then(async () => {
-			await mkdir(folder, { recursive: true });
-			const directory = join(folder, review.deck_id);
-			await mkdir(directory, { recursive: true });
-			for (const path of [folder, directory]) {
-				const entry = await lstat(path);
-				if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('The image folder of the review is not a plain folder');
-			}
-			await task(directory);
-			review.image_error = null;
-		}).catch(error => { review.image_error = error instanceof Error ? error.message : 'An image file could not be saved'; });
+			review.files_queued = false;
+			let failure;
+			try {
+				await mkdir(folder, { recursive: true });
+				const directory = join(folder, review.deck_id);
+				await mkdir(directory, { recursive: true });
+				for (const path of [folder, directory]) {
+					const entry = await lstat(path);
+					if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('The image folder of the review is not a plain folder');
+				}
+				const remove = name => unlink(join(directory, name)).catch(error => { if (error?.code !== 'ENOENT') throw error; });
+				for (const [id, names] of review.unremoved) {
+					try {
+						for (const name of names) await remove(name);
+						review.unremoved.delete(id);
+					} catch (error) { failure ??= error; }
+				}
+				for (const record of review.unwritten.values()) {
+					try {
+						// What an earlier run left of a file goes first: each file is created anew, never written through.
+						for (const [name, bytes] of attachmentFiles(record)) {
+							await remove(name);
+							await writeFile(join(directory, name), bytes, { flag: 'wx', mode: 0o600 });
+						}
+						review.unwritten.delete(record.id);
+					} catch (error) { failure ??= error; }
+				}
+			} catch (error) { failure ??= error; }
+			review.image_error = failure === undefined ? null : failure instanceof Error ? failure.message : 'An image file could not be saved';
+		});
 	}
 	function forgetAttachment(review, record) {
 		if (!review.attachments.delete(record.id)) return;
 		review.attachment_bytes -= attachmentSize(record);
-		if (record.comment_id !== null) {
-			imageFiles(review, async directory => {
-				for (const name of attachmentFiles(record)) await unlink(join(directory, name)).catch(error => { if (error?.code !== 'ENOENT') throw error; });
-			});
-		}
+		if (record.comment_id === null || !folder) return;
+		// A file of the image may be there, or on its way: it is removed either way.
+		review.unwritten.delete(record.id);
+		review.unremoved.set(record.id, attachmentFiles(record).map(([name]) => name));
+		syncImageFiles(review);
 	}
 	// The bytes of an upload, given as base64: at most `limit` of them.
 	function decodedImage(type, data, limit) {
@@ -730,17 +757,16 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	}
 	// The images that a request carries now belong to its comment, in the order given; with --output-dir their files are written.
 	function bindAttachments(review, comment, ids) {
-		return ids.map(id => {
+		const images = ids.map(id => {
 			const record = review.attachments.get(id);
 			if (record.comment_id === null) {
 				record.comment_id = comment.id;
-				imageFiles(review, async directory => {
-					await writeFile(join(directory, attachmentFiles(record)[0]), record.bytes, { flag: 'wx', mode: 0o600 });
-					if (record.preview) await writeFile(join(directory, attachmentFiles(record)[1]), record.preview.bytes, { flag: 'wx', mode: 0o600 });
-				});
+				if (folder) review.unwritten.set(record.id, record);
 			}
 			return attachmentSummary(record);
 		});
+		syncImageFiles(review);
+		return images;
 	}
 	// An image of a request, for the assistant: one that a comment holds. Those that the page uploaded for a comment not yet added are not
 	// the assistant's.
@@ -1243,7 +1269,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		if (!review) {
 			review = { deck_id, title: '', comments: [], version: 0, next_number: 1, submissions: 0, pending: null, finished: null, waiters: new Set(),
 				snapshot: null, images: new Map(), image_bytes: 0, renders: new Map(), saving: null, dirty: false, save_error: null,
-				attachments: new Map(), attachment_bytes: 0, files: Promise.resolve(), image_error: null };
+				attachments: new Map(), attachment_bytes: 0, files: Promise.resolve(), files_queued: false, unwritten: new Map(), unremoved: new Map(), image_error: null };
 			reviews.set(deck_id, review);
 		}
 		return review;

@@ -68,7 +68,7 @@ const TEXT = japanese ? {
 	families: { Charts: 'グラフ', Diagrams: '図解' }, searchResults: n => `検索結果（${n} 件）`, noParts: '条件に合う図解パーツはありません。',
 	attached: '添えた図解', suggested: 'AI が提案した図解', useSuggested: '選んだ図解で返信する', useSuggestedText: 'この図解でお願いします。',
 	pickSuggestion: name => `${name} を選ぶ`,
-	attach: '画像を添付', attachHint: max => `貼り付け、ドロップ、本文に書いたファイルのパスでも添付できます（${max} 枚まで）。`,
+	pickImages: '画像を添付', attachHint: max => `貼り付け、ドロップ、本文に書いたファイルのパスでも添付できます（${max} 枚まで）。`,
 	attachedImages: '添えた画像', removeImage: name => `${name} を外す`, imageLoading: name => `${name} を読み込み中…`,
 	imagesMax: max => `画像は ${max} 枚まで添えられます。`,
 	imageFailed: (name, message) => `${name} を添付できませんでした: ${message}`,
@@ -146,7 +146,7 @@ const TEXT = japanese ? {
 	families: { Charts: 'Charts', Diagrams: 'Diagrams' }, searchResults: n => `Search results (${n})`, noParts: 'No part presets match.',
 	attached: 'Attached parts', suggested: 'Parts the AI suggests', useSuggested: 'Reply with the chosen parts', useSuggestedText: 'Please use these parts.',
 	pickSuggestion: name => `Choose ${name}`,
-	attach: 'Attach images', attachHint: max => `You can also paste or drop images, or write the path of an image file in the text (up to ${max}).`,
+	pickImages: 'Attach images', attachHint: max => `You can also paste or drop images, or write the path of an image file in the text (up to ${max}).`,
 	attachedImages: 'Attached images', removeImage: name => `Remove ${name}`, imageLoading: name => `Loading ${name}…`,
 	imagesMax: max => `You can attach up to ${max} images.`,
 	imageFailed: (name, message) => `${name} could not be attached: ${message}`,
@@ -257,7 +257,9 @@ const picks = new Map();
 const uploads = new Set();
 const forwarded = new WeakMap();
 // The pictures of images, as promises of object URLs by attachment ID: those uploaded from this page, and those of requests loaded since.
+// Each keeps its image in memory until no comment, form or the viewer holds the image any more (pruneAttachmentUrls).
 const attachmentUrls = new Map();
+let pruneTimer = 0;
 // The form that the file picker was opened for, and the timers that read paths written in a form once the typing pauses.
 let pickerOwner = null;
 const pathTimers = new WeakMap();
@@ -981,11 +983,12 @@ const takesImages = form => form === draft || (form === editing && form.mode ===
 // Images uploaded for a form that lets them go unsaved are dropped from the server; it would drop them later anyway.
 function discardImages(images) {
 	for (const image of images) call(`/attachments/${image.id}`, { method: 'POST', body: { action: 'discard' } }).catch(() => {});
+	pruneAttachmentUrls();
 }
 
-// Full paths of image files written in a text: C:\...\name.png (or with /) and /.../name.png. A path with spaces is written in quotes, as
-// Copy as path gives it, or in 「」. The extension ends a path unless a letter, a digit or another extension follows it.
-const IMAGE_PATH = /["「]([A-Za-z]:[\\/][^"」\r\n]*?\.(?:png|jpe?g|gif|webp|svg))["」]|(?<![\w\\/:])([A-Za-z]:[\\/][^\s"「」<>|?*]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])|(?<![\w\\/:.~-])(\/[^\s"「」<>|?*:]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/gi;
+// Full paths of image files written in a text: C:\...\name.png (or with /) and /.../name.png. A path with spaces, of either kind, is written
+// in quotes, as Copy as path gives it, or in 「」. The extension ends a path unless a letter, a digit or another extension follows it.
+const IMAGE_PATH = /["「]((?:[A-Za-z]:[\\/]|\/)[^"」\r\n]*?\.(?:png|jpe?g|gif|webp|svg))["」]|(?<![\w\\/:])([A-Za-z]:[\\/][^\s"「」<>|?*]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])|(?<![\w\\/:.~-])(\/[^\s"「」<>|?*:]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/gi;
 function imagePaths(text) {
 	const found = [];
 	for (const match of text.matchAll(IMAGE_PATH)) {
@@ -1135,6 +1138,22 @@ function attachmentUrl(id) {
 	}
 	return loading;
 }
+// Lets go of the pictures of images that the page holds no more, with their object URLs: an image that the user took away from a form or
+// that went with a form closed unsaved, and the images of a request edited or a comment deleted. The comments of the last read, the open
+// forms and the viewer hold images. It runs once the change that asked for it is done, as when a form lets go of its images and closes.
+function pruneAttachmentUrls() {
+	clearTimeout(pruneTimer);
+	pruneTimer = setTimeout(() => {
+		const held = new Set(comments.flatMap(comment => comment.thread.flatMap(entry => (entry.attachments ?? []).map(image => image.id))));
+		for (const form of [draft, editing]) for (const image of [...(form?.attachments ?? []), ...(form?.originalAttachments ?? [])]) held.add(image.id);
+		if ($('viewer').open && $('viewer-image').dataset.attachment) held.add($('viewer-image').dataset.attachment);
+		for (const [id, loading] of attachmentUrls) {
+			if (held.has(id)) continue;
+			attachmentUrls.delete(id);
+			loading.then(url => URL.revokeObjectURL(url), () => {});
+		}
+	}, 0);
+}
 function imageFrame(id) {
 	const picture = element('img', { attributes: { alt: '', draggable: 'false' } });
 	const frame = element('span', { className: 'image-frame loading' }, [picture]);
@@ -1161,7 +1180,7 @@ function imageItems(owner, hint = false) {
 			element('span', { className: 'image-name', text: TEXT.imageLoading(upload.name) }),
 		])),
 	];
-	const pick = actionButton(TEXT.attach, () => {
+	const pick = actionButton(TEXT.pickImages, () => {
 		pickerOwner = owner;
 		$('image-picker').value = '';
 		$('image-picker').click();
@@ -1192,7 +1211,9 @@ function imageFigures(images) {
 			const picture = $('viewer-image');
 			picture.removeAttribute('src');
 			picture.alt = image.name;
-			attachmentUrl(image.id).then(url => { picture.src = url; }, error => notice(TEXT.failed(error.message)));
+			// The viewer holds the image that it shows (pruneAttachmentUrls).
+			picture.dataset.attachment = image.id;
+			attachmentUrl(image.id).then(url => { if (picture.dataset.attachment === image.id) picture.src = url; }, error => notice(TEXT.failed(error.message)));
 			$('viewer').showModal();
 		});
 		return element('li', {}, [button, element('span', { className: 'image-name', text: image.name })]);
@@ -1521,10 +1542,13 @@ function inlineForm(comment, mode) {
 		const text = area.value.trim();
 		if (mode === 'edit') {
 			if (!text || owner.settling) return;
-			// Paths written in the text are read, and the images on their way are waited for, before the save: they go with it.
+			// Paths written in the text are read, and the images on their way are waited for, before the save: they go with it. The card may be
+			// drawn again meanwhile, as when the user takes a part away, with the text in a new box: what is saved is the text of the form
+			// (owner.text), which the box that the user types in keeps up to date, not that of this box.
 			owner.settling = true;
 			try { await settleImages(owner, area.value); } finally { owner.settling = false; }
-			if (editing === owner && area.value.trim()) act(comment, 'edit', area.value.trim());
+			const typed = (owner.text ?? area.value).trim();
+			if (editing === owner && typed) act(comment, 'edit', typed);
 			return;
 		}
 		// The server takes presets with a reply that says what to do with them.
@@ -1553,6 +1577,20 @@ function mayResolve(comment) {
 	if (comment.status !== 'open' || comment.seen_at) return true;
 	return confirm(comment.sent_at ? TEXT.confirmResolveUnread : TEXT.confirmResolveUnsent);
 }
+// Resolve asks about the comment as the page last read it, which may be newer than its card: while the user is in another form, a poll
+// leaves the cards as they are, and another tab may have edited the request or reopened the comment since, as a request that the AI has not
+// read. A comment deleted meanwhile has nothing to resolve, and its card goes, as when a form is opened on it (startEditing); a card whose
+// resolve the user called off shows the comment as it is now.
+function resolveComment(comment) {
+	const now = comments.find(entry => entry.id === comment.id);
+	if (!now) {
+		notice(TEXT.commentGone);
+		renderComments();
+		return;
+	}
+	if (mayResolve(now)) act(now, 'resolve');
+	else redrawCard(now.id);
+}
 function card(comment) {
 	const slide = slideOf(comment.slide_id);
 	const item = slide && comment.element_id ? elementOf(slide, comment.element_id, comment.element_layer) : undefined;
@@ -1569,7 +1607,7 @@ function card(comment) {
 	else if (editing?.id !== comment.id) {
 		if (comment.status === 'open') actions.push(actionButton(TEXT.edit, () => startEditing(comment)));
 		if (comment.status === 'needs_user') actions.push(actionButton(TEXT.reply, () => startEditing(comment), 'primary'));
-		if (comment.status !== 'resolved') actions.push(actionButton(TEXT.resolve, () => { if (mayResolve(comment)) act(comment, 'resolve'); }, comment.status === 'addressed' ? 'primary' : ''));
+		if (comment.status !== 'resolved') actions.push(actionButton(TEXT.resolve, () => resolveComment(comment), comment.status === 'addressed' ? 'primary' : ''));
 		if (comment.status === 'addressed') actions.push(actionButton(TEXT.reopen, () => startEditing(comment)));
 		if (comment.status === 'resolved') actions.push(actionButton(TEXT.reopenResolved, () => startEditing(comment)));
 		actions.push(actionButton(TEXT.remove, () => { if (confirm(TEXT.confirmRemove)) act(comment, 'delete'); }, 'danger'));
@@ -1629,6 +1667,8 @@ function renderComments() {
 	// it under their own headings, and they may match the filter.
 	$('empty').textContent = scope === 'all' ? TEXT.noneAll : statusFilter === 'active' ? TEXT.none : TEXT.noneSlide;
 	$('empty').hidden = shown.some(comment => scope === 'all' || comment.slide_id === currentSlideId);
+	// The images of comments deleted or edited since go.
+	pruneAttachmentUrls();
 }
 // The heading of the comments of a slide: a button that shows the slide. Removed slides have nowhere to go.
 function groupHeading(slideId, title) {
@@ -1856,6 +1896,13 @@ function wire() {
 	document.addEventListener('drop', event => { if (hasFiles(event)) event.preventDefault(); });
 	$('viewer-close').addEventListener('click', () => $('viewer').close());
 	$('viewer').addEventListener('click', event => { if (event.target === $('viewer')) $('viewer').close(); });
+	// Closed, the viewer holds its image no more. A close event that comes after the viewer opened again on another image leaves it.
+	$('viewer').addEventListener('close', () => {
+		if ($('viewer').open) return;
+		delete $('viewer-image').dataset.attachment;
+		$('viewer-image').removeAttribute('src');
+		pruneAttachmentUrls();
+	});
 	$('gallery-search').placeholder = TEXT.gallerySearch;
 	$('gallery-search').setAttribute('aria-label', TEXT.gallerySearch);
 	$('gallery-search').addEventListener('input', () => {

@@ -1169,10 +1169,12 @@ function expireCandidates() {
 	}
 }
 
+// The full profile repeats the metadata of a response as structuredContent while its text is at most this many bytes.
+const STRUCTURED_CONTENT_BYTES = 65536;
 function toolResponse(result) {
 	const metadata = result?.[imageResult] ? result.metadata : result;
 	const text = JSON.stringify(metadata);
-	return { content: [{ type: 'text', text }, ...(result?.[imageResult] ? result.images : [])], ...(toolProfile === 'full' && Buffer.byteLength(text) <= 65536 ? { structuredContent: metadata } : {}) };
+	return { content: [{ type: 'text', text }, ...(result?.[imageResult] ? result.images : [])], ...(toolProfile === 'full' && Buffer.byteLength(text) <= STRUCTURED_CONTENT_BYTES ? { structuredContent: metadata } : {}) };
 }
 
 function timedResponse(response, timing, limit = MAX_REQUEST_BYTES, encodedBytes) {
@@ -1912,16 +1914,25 @@ if (review) {
 	// images stays within 4 MiB, the text of the comments included. images names the attachment of each image in the order of the content;
 	// those that did not fit are named in attachments_not_shown, for get_review_attachments. The result of a read names the images by a
 	// symbol (REVIEW_ATTACHMENTS), which stays out of the response.
+	// An image takes the room of its content, base64 in JSON, and of its entry in images, which the text holds escaped once more and
+	// structuredContent holds again while the text is small enough for it: with a long name, the entry weighs as much as a small image. The
+	// 64 KiB set aside hold attachments_not_shown and the sentence about it.
 	const reviewImages = (result, deck_id, ids) => {
 		const metadata = Object.fromEntries(Object.entries(result));
 		if (!ids?.length) return metadata;
 		const shown = [];
 		const notShown = [];
 		let room = 4 * 1048576 - Buffer.byteLength(JSON.stringify(toolResponse(metadata))) - 64 * 1024;
+		let text = Buffer.byteLength(JSON.stringify(metadata));
 		for (const image of review.attachmentImages(deck_id, ids)) {
-			const size = Math.ceil(image.bytes.length / 3) * 4 + 512;
+			const { bytes, ...entry } = image;
+			const plain = Buffer.byteLength(JSON.stringify(entry)) + 1;
+			const content = Buffer.byteLength(JSON.stringify({ type: 'image', data: '', mimeType: image.mime_type })) + Math.ceil(bytes.length / 3) * 4 + 1;
+			const structured = toolProfile === 'full' && text + plain <= STRUCTURED_CONTENT_BYTES ? plain : 0;
+			const size = content + Buffer.byteLength(JSON.stringify(JSON.stringify(entry))) - 1 + structured;
 			if (size > room) { notShown.push(image.attachment_id); continue; }
 			room -= size;
+			text += plain;
 			shown.push(image);
 		}
 		return {

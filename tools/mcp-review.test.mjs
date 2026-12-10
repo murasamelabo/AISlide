@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { resolve, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { Agent, request } from 'node:http';
 import { crc32, deflateSync } from 'node:zlib';
@@ -1237,6 +1237,35 @@ test('the assistant sees the images of a request once, again on request, and reg
   } finally { await deck.close(); }
 });
 
+test('a read of many small images with long names stays within 4 MiB, the entries that name them counted', { timeout: 180000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    // 200 requests with three small images each, every name 120 emoji: the entry of each image in images weighs about a tenth of the image.
+    const name = `${'😀'.repeat(REVIEW_LIMITS.attachment_name - 4)}.png`;
+    const ids = [];
+    for (let index = 0; index < REVIEW_LIMITS.comments; index += 1) {
+      const uploaded = await Promise.all([0, 1, 2].map(async () => {
+        const response = await deck.post('/attachments', { name, mime_type: 'image/png', data: pngImage(37, 38, true).toString('base64') });
+        assert.equal(response.status, 201, response.body.toString());
+        return JSON.parse(response.body).attachment.id;
+      }));
+      ids.push(...uploaded);
+      const added = await deck.post('/comments', { target: 'deck', text: `Synthetic request ${index + 1}`, attachments: uploaded });
+      assert.equal(added.status, 201, added.body.toString());
+    }
+    const read = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
+    assert.ok(!read.isError, JSON.stringify(read.content).slice(0, 300));
+    const listed = JSON.parse(read.content[0].text);
+    assert.equal(listed.comments.length, REVIEW_LIMITS.comments);
+    // As many as fit are shown, and the rest are named, to see with get_review_attachments.
+    assert.ok(listed.images.length > 400 && listed.attachments_not_shown.length > 0, `${listed.images.length} shown, ${listed.attachments_not_shown?.length} not`);
+    assert.deepEqual([...listed.images.map(image => image.attachment_id), ...listed.attachments_not_shown].sort(), [...ids].sort());
+    assert.equal(listed.images[0].name, name);
+    assert.equal(read.content.length, 1 + listed.images.length);
+    assert.ok(Buffer.byteLength(JSON.stringify(read.content)) <= 4 * 1048576);
+  } finally { await deck.close(); }
+});
+
 test('page images follow the revision of the deck, and a closed deck ends its review', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck();
   try {
@@ -1564,6 +1593,48 @@ test('a first request carries up to three images, uploaded as PNG, JPEG or SVG w
     for (let index = 0; index <= REVIEW_LIMITS.pending_attachments; index += 1) pending.push(await upload({ name: `p${index}.png`, mime_type: 'image/png', data: png.toString('base64') }));
     assert.deepEqual(await outcome(api(`/attachments/${pending[0].id}`)), [404, 'attachment_gone']);
     assert.equal((await api(`/attachments/${pending[1].id}`)).status, 200);
+  } finally {
+    service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('an image file that cannot be written is tried again at the next change, and its error stays until it is written', { timeout: 30000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'aislide-review-')));
+  const { service, headers } = stubReview(undefined, { outputDirectory: directory });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const api = (path, options = {}) => http(`${url.origin}/api/decks/${deck_id}${path}`, { ...options, headers: { ...headers(url), ...options.headers } });
+    const post = (path, value) => api(path, { method: 'POST', body: JSON.stringify(value), headers: { Origin: url.origin, 'Content-Type': 'application/json' } });
+    const png = pngImage(40, 30);
+    const added = async (text, name) => {
+      const uploaded = await post('/attachments', { name, mime_type: 'image/png', data: png.toString('base64') });
+      assert.equal(uploaded.status, 201, uploaded.body.toString());
+      const { attachment } = JSON.parse(uploaded.body);
+      return { attachment, place: join(directory, 'aislide-review', deck_id, `${attachment.id}.png`), add: async () => {
+        const response = await post('/comments', { target: 'deck', text, attachments: [attachment.id] });
+        assert.equal(response.status, 201, response.body.toString());
+        return JSON.parse(response.body).comment;
+      } };
+    };
+    const saveError = async () => JSON.parse((await api('')).body).save_error;
+    const file = path => readFile(path).catch(() => undefined);
+    // A folder in the place of the file of an image keeps the file from being written.
+    const blocked = await added('Use the first image', 'first.png');
+    await mkdir(blocked.place, { recursive: true });
+    await blocked.add();
+    await until(async () => (await saveError()) !== null, 'the error of the first image');
+    // The file of a later image is written, and the error stays: the first file is still missing.
+    const later = await added('Use the second image', 'second.png');
+    const second = await later.add();
+    await until(async () => (await file(later.place)) !== undefined, 'the file of the second image');
+    assert.notEqual(await saveError(), null, 'the first file is still missing');
+    // Once its place is free, the next change of the comments writes it, and the error goes.
+    await rm(blocked.place, { recursive: true });
+    assert.equal((await post(`/comments/${second.id}`, { action: 'resolve' })).status, 200);
+    await until(async () => (await saveError()) === null, 'the error to go');
+    assert.ok((await file(blocked.place)).equals(png));
   } finally {
     service.close();
     await rm(directory, { recursive: true, force: true });
