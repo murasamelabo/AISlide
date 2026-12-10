@@ -7,23 +7,25 @@ const TEXT = japanese ? {
 	position: (n, total) => `${n} / ${total}`, revision: value => `リビジョン ${value}`,
 	aiWaiting: 'AI が送信を待っています', aiIdle: 'AI は待機していません', reviewFinished: 'レビュー完了',
 	send: count => (count ? `AI に送る（未対応 ${count} 件）` : 'AI に送る'),
-	finish: 'レビューを完了', finishHelp: 'これ以上の変更はないと AI に伝えます。未対応のコメントは、AI に送るか、完了にするか、削除してから使えます。表示中のスライドの画像が出るまでは使えません。',
+	finish: 'レビューを完了', finishHelp: 'これ以上の変更はないと AI に伝えます。未対応のコメントは、AI に送るか、解決済みにするか、削除してから使えます。表示中のスライドの画像が出るまでは使えません。',
 	hint: 'スライドをクリックすると、その場所の要素にコメントを付けられます。← → キーでスライドを移動できます。',
 	newComment: n => `新しいコメント（スライド ${n}）`, newDeckComment: '新しいコメント（デッキ全体）', target: '対象', request: '直してほしいこと',
 	placeholder: '例: この見出しをもう少し短くしてください', placeholderDeck: '例: 最後に参考資料のスライドを追加してください',
 	add: 'コメントを追加', cancel: 'キャンセル', thisSlide: 'このスライド', allSlides: 'すべてのスライド',
 	scopeLabel: 'コメントを表示するスライド', statusLabel: '表示するコメントの状態',
-	filters: { active: '完了以外', all: 'すべての状態', open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '完了' },
-	statuses: { open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '完了' },
+	filters: { active: '解決済み以外', all: 'すべての状態', open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '解決済み' },
+	statuses: { open: '未対応', addressed: 'AI が対応済み', needs_user: 'AI からの確認', resolved: '解決済み' },
 	targetPoint: 'この位置（要素を指定しない）', targetSlide: 'スライド全体', targetDeck: 'デッキ全体', deckHeading: 'デッキ全体へのコメント',
 	types: { text: 'テキスト', rect: '四角形', polygon: '多角形', shape: '図形', table: '表', chart: 'グラフ', picture: '画像', connector: '線', group: 'グループ' },
 	layers: { master: 'マスター', layout: 'レイアウト' },
-	you: 'あなた', assistant: 'AI', sent: '送信済み', seen: 'AI が確認済み', atRevision: value => `リビジョン ${value} で対応`,
-	edit: '編集', save: '保存', resolve: '完了にする', reopen: '再依頼する', reply: '返信して再依頼', reopenResolved: '開き直す', remove: '削除',
+	you: 'あなた', assistant: 'AI', sent: '送信済み', seen: 'AI が確認済み', notSent: '未送信', resolvedUnsent: '送らずに解決済み', atRevision: value => `リビジョン ${value} で対応`,
+	edit: '編集', save: '保存', resolve: '解決済みにする', reopen: '再依頼する', reply: '返信して再依頼', reopenResolved: '開き直す', remove: '削除',
 	replyPlaceholder: '追加で伝えたいこと（省略できます）', confirmRemove: 'このコメントを削除しますか？',
-	confirmDiscard: '入力した文や選んだ図解は、まだ保存されていません。破棄しますか？',
+	confirmResolveUnsent: 'この依頼は、まだ AI に送っていません。送らずに解決済みにしますか？',
+	confirmResolveUnread: 'この依頼は、AI がまだ読んでいません。解決済みにすると、AI には届きません。解決済みにしますか？',
+	confirmDiscard: '入力した文や、選んだ図解・画像は、まだ保存されていません。破棄しますか？',
 	draftSlideGone: 'このコメントのスライドは削除されました。付け先のスライドをクリックしてください。',
-	unsent: '保存されていない内容です。図解は ID で示しています。コピーして、新しいレビュー URL のページで使えます。', partsList: ids => `図解: ${ids.join(', ')}`,
+	unsent: '保存されていない内容です。図解は ID で、画像は名前で示しています。コピーして、新しいレビュー URL のページで使えます。', partsList: ids => `図解: ${ids.join(', ')}`,
 	none: 'このスライドにはまだコメントがありません。スライドをクリックして追加できます。', noneSlide: 'このスライドには、条件に合うコメントはありません。',
 	noneAll: '条件に合うコメントはありません。',
 	removedSlide: '削除されたスライド', slideHeading: (n, title) => `スライド ${n}: ${title}`, slideImage: n => `スライド ${n} のプレビュー`,
@@ -31,13 +33,13 @@ const TEXT = japanese ? {
 	sentIdle: 'AI に送りました。AI は今は待機していないので、チャットで「レビューのコメントを反映して」と伝えてください。',
 	finishedWaiting: 'レビューの完了を AI に伝えました。',
 	finishedIdle: 'レビューを完了にしました。AI は今は待機していないので、チャットで「レビューは完了」と伝えてください。',
-	finishOpen: '未対応のコメントがあるため、完了にできませんでした。AI に送るか、完了にするか、削除してから、もう一度押してください。',
-	finishChanged: 'デッキが更新されていたため、完了にできませんでした。新しいリビジョンのスライドを確かめてから、もう一度押してください。',
+	finishOpen: '未対応のコメントがあるため、レビューを完了できませんでした。直してほしいコメントは「AI に送る」で送ってください。送らないコメントは、解決済みにするか削除してから、もう一度押してください。',
+	finishChanged: 'デッキが更新されていたため、レビューを完了できませんでした。新しいリビジョンのスライドを確かめてから、もう一度押してください。',
 	confirmFinishQuestions: n => `AI からの確認が ${n} 件残っています。このままレビューを完了しますか？`,
-	confirmFinishTyping: '入力した文や選んだ図解は、まだ保存されていません。このままレビューを完了しますか？',
-	keptTyping: '保存しました。そのあとに入力した文や選んだ図解は、コメントの編集欄に残っています。もう一度保存すると反映されます。',
+	confirmFinishTyping: '入力した文や、選んだ図解・画像は、まだ保存されていません。このままレビューを完了しますか？',
+	keptTyping: '保存しました。そのあとに入力した文や、選んだ図解・画像は、コメントの編集欄に残っています。もう一度保存すると反映されます。',
 	commentChanged: 'このコメントは、編集欄を開いた後に別の保存で変わっていたため、保存しませんでした。今の内容を確かめてから、もう一度保存してください。入力した文や選んだ図解は残っています。',
-	commentAnswered: 'このコメントは、編集欄を開いた後に AI が回答したか、完了になったため、保存しませんでした。入力した文や選んだ図解は残っています。今の内容を確かめてから、返信として送ってください。',
+	commentAnswered: 'このコメントは、編集欄を開いた後に AI が回答したか、解決済みになったため、保存しませんでした。入力した文や選んだ図解は残っています。今の内容を確かめてから、返信として送ってください。',
 	commentReopened: 'このコメントは、返信欄を開いた後に別の画面で再依頼されたため、送りませんでした。入力した文や選んだ図解は編集欄に残っています。保存すると、今の依頼がこの内容に置き換わります。',
 	commentChangedNothing: 'このコメントは別の操作で先に変わっていたため、何もしませんでした。今の内容を確かめてください。',
 	commentGone: 'このコメントは、別の画面で削除されていました。',
@@ -66,6 +68,17 @@ const TEXT = japanese ? {
 	families: { Charts: 'グラフ', Diagrams: '図解' }, searchResults: n => `検索結果（${n} 件）`, noParts: '条件に合う図解パーツはありません。',
 	attached: '添えた図解', suggested: 'AI が提案した図解', useSuggested: '選んだ図解で返信する', useSuggestedText: 'この図解でお願いします。',
 	pickSuggestion: name => `${name} を選ぶ`,
+	attach: '画像を添付', attachHint: max => `貼り付け、ドロップ、本文に書いたファイルのパスでも添付できます（${max} 枚まで）。`,
+	attachedImages: '添えた画像', removeImage: name => `${name} を外す`, imageLoading: name => `${name} を読み込み中…`,
+	imagesMax: max => `画像は ${max} 枚まで添えられます。`,
+	imageFailed: (name, message) => `${name} を添付できませんでした: ${message}`,
+	pathFailed: (path, message) => `${path} の画像を添付できませんでした: ${message}`,
+	imageUnsupported: 'この画像は読み込めません。PNG、JPEG、WebP、GIF、SVG の画像を添付してください。',
+	imageTooLarge: '画像を小さくしても、送れる大きさに収まりませんでした。', svgTooLarge: kib => `SVG 画像は ${kib} KiB までです。`,
+	imagesGone: n => `${n} 枚の画像がサーバーに残っていなかったため、外しました。もう一度添付してください。`,
+	imagesClosed: '画像は、AI が回答する前の最初の依頼にだけ添えられます。この欄で添えた画像は外しました。必要なら新しいコメントに添えてください。',
+	imagesNotAttached: '画像を添える欄がもうないため、添えませんでした。', imagesList: names => `画像: ${names.join(', ')}（画像そのものは残りません）`,
+	imageView: name => `${name} を大きく表示`, closeViewer: '閉じる',
 } : {
 	app: 'AISlide review', experimental: 'Experimental', slides: 'Slides', previous: '← Previous', next: 'Next →', commentSlide: 'Comment on the whole slide',
 	commentDeck: 'Comment on the whole deck',
@@ -83,12 +96,14 @@ const TEXT = japanese ? {
 	targetPoint: 'This spot (no element)', targetSlide: 'The whole slide', targetDeck: 'The whole deck', deckHeading: 'Comments on the whole deck',
 	types: { text: 'Text', rect: 'Rectangle', polygon: 'Polygon', shape: 'Shape', table: 'Table', chart: 'Chart', picture: 'Picture', connector: 'Line', group: 'Group' },
 	layers: { master: 'master', layout: 'layout' },
-	you: 'You', assistant: 'AI', sent: 'Sent', seen: 'Seen by AI', atRevision: value => `addressed in revision ${value}`,
+	you: 'You', assistant: 'AI', sent: 'Sent', seen: 'Seen by AI', notSent: 'Not sent', resolvedUnsent: 'Resolved without sending', atRevision: value => `addressed in revision ${value}`,
 	edit: 'Edit', save: 'Save', resolve: 'Resolve', reopen: 'Ask again', reply: 'Reply and ask again', reopenResolved: 'Reopen', remove: 'Delete',
 	replyPlaceholder: 'Anything to add (optional)', confirmRemove: 'Delete this comment?',
+	confirmResolveUnsent: 'This request has not been sent to the AI. Resolve it without sending?',
+	confirmResolveUnread: 'The AI has not read this request yet. Once resolved, it does not reach the AI. Resolve it?',
 	confirmDiscard: 'What you typed or chose is not saved. Discard it?',
 	draftSlideGone: 'The slide of this comment was removed. Click a slide to choose where the comment goes.',
-	unsent: 'What was not saved, with parts named by their IDs. Copy it to use on the page of a new review URL.', partsList: ids => `Parts: ${ids.join(', ')}`,
+	unsent: 'What was not saved, with parts named by their IDs and images by their names. Copy it to use on the page of a new review URL.', partsList: ids => `Parts: ${ids.join(', ')}`,
 	none: 'No comments on this slide yet. Click the slide to add one.', noneSlide: 'No comments on this slide match.',
 	noneAll: 'No comments match.',
 	removedSlide: 'Removed slides', slideHeading: (n, title) => `Slide ${n}: ${title}`, slideImage: n => `Preview of slide ${n}`,
@@ -96,7 +111,7 @@ const TEXT = japanese ? {
 	sentIdle: 'Sent. The assistant is not waiting now: tell it in the chat to apply the review comments.',
 	finishedWaiting: 'The assistant knows that the review is finished.',
 	finishedIdle: 'Review finished. The assistant is not waiting now: tell it in the chat that the review is finished.',
-	finishOpen: 'Not finished: some comments are open. Send them to the AI, resolve or delete them, then press it again.',
+	finishOpen: 'Not finished: some comments are open. Send the ones that you want done with Send to AI; resolve or delete the others, then press it again.',
 	finishChanged: 'Not finished: the deck has been updated. Look at the slides of the new revision, then press it again.',
 	confirmFinishQuestions: n => `${n} question(s) from the AI have no answer. Finish the review anyway?`,
 	confirmFinishTyping: 'What you typed or chose is not saved. Finish the review anyway?',
@@ -131,6 +146,17 @@ const TEXT = japanese ? {
 	families: { Charts: 'Charts', Diagrams: 'Diagrams' }, searchResults: n => `Search results (${n})`, noParts: 'No part presets match.',
 	attached: 'Attached parts', suggested: 'Parts the AI suggests', useSuggested: 'Reply with the chosen parts', useSuggestedText: 'Please use these parts.',
 	pickSuggestion: name => `Choose ${name}`,
+	attach: 'Attach images', attachHint: max => `You can also paste or drop images, or write the path of an image file in the text (up to ${max}).`,
+	attachedImages: 'Attached images', removeImage: name => `Remove ${name}`, imageLoading: name => `Loading ${name}…`,
+	imagesMax: max => `You can attach up to ${max} images.`,
+	imageFailed: (name, message) => `${name} could not be attached: ${message}`,
+	pathFailed: (path, message) => `The image at ${path} could not be attached: ${message}`,
+	imageUnsupported: 'This image cannot be read. Attach a PNG, JPEG, WebP, GIF or SVG image.',
+	imageTooLarge: 'The image does not fit the size that can be sent, even scaled down.', svgTooLarge: kib => `An SVG image can be at most ${kib} KiB.`,
+	imagesGone: n => `${n} image(s) were no longer kept by the server and were removed. Attach them again.`,
+	imagesClosed: 'Images go with the first request of a comment only, before the AI answers it. The images attached here were removed; attach them to a new comment if you need them.',
+	imagesNotAttached: 'The images were not attached: their form is gone.', imagesList: names => `Images: ${names.join(', ')} (the images themselves are not kept)`,
+	imageView: name => `Show ${name} larger`, closeViewer: 'Close',
 };
 // The categories of part_catalog in Japanese. The names and the sample texts of the presets stay in English; the English page uses the
 // category names of the catalog.
@@ -222,6 +248,19 @@ let galleryLoading = null;
 let galleryCategory = null;
 // The presets that the user ticked among the suggestions of the AI, by comment: they go with the reply.
 const picks = new Map();
+// Images. The first request of a comment carries up to attachment_limits.max images, which the user pastes, drops, chooses with the file
+// picker, or names by the path of a file written in the text. Each is converted and uploaded as soon as it is attached (attachImages): a
+// form holds the images uploaded for it (form.attachments, of which originalAttachments are those that it started with), and the save of
+// the form gives them to its comment. uploads holds the images on their way, each with the form that it was attached to (owner). A form
+// that takes the place of another, such as the composer given another place, takes the images on their way to it too: handGallery records
+// the change in forwarded, and holderOf follows it.
+const uploads = new Set();
+const forwarded = new WeakMap();
+// The pictures of images, as promises of object URLs by attachment ID: those uploaded from this page, and those of requests loaded since.
+const attachmentUrls = new Map();
+// The form that the file picker was opened for, and the timers that read paths written in a form once the typing pauses.
+let pickerOwner = null;
+const pathTimers = new WeakMap();
 // The samples of the gallery load once their card comes into view.
 const sampleObserver = new IntersectionObserver(entries => {
 	for (const entry of entries) {
@@ -260,9 +299,10 @@ function fatal(message) {
 	$('main').hidden = true;
 	$('send').disabled = true;
 	$('finish').disabled = true;
-	// The gallery goes with the page: an open one closes, and one that waits for the catalog does not open.
+	// The gallery goes with the page: an open one closes, and one that waits for the catalog does not open. So does a picture shown large.
 	galleryLoading = null;
 	closeGallery();
+	if ($('viewer').open) $('viewer').close();
 }
 
 async function call(path, { method = 'GET', body, timeout } = {}) {
@@ -275,8 +315,9 @@ async function call(path, { method = 'GET', body, timeout } = {}) {
 		const reply = await response.json().catch(() => ({}));
 		const error = new Error(reply.error ?? response.statusText);
 		error.status = response.status;
-		// A word that the page acts on, such as slide_changed.
+		// A word that the page acts on, such as slide_changed, and the images that a save named and the server no longer keeps.
 		error.code = reply.code;
+		error.missing = reply.missing;
 		throw error;
 	}
 	return response;
@@ -808,11 +849,13 @@ function closeGallery() {
 	if ($('gallery').open) $('gallery').close();
 	return shown;
 }
-// The form `to` took the place of the form `from` while the gallery was open on it, or was to open on it: the gallery goes to `to`.
+// The form `to` took the place of the form `from` while the gallery was open on it, or was to open on it: the gallery goes to `to`. So do
+// the images on their way to `from` (holderOf).
 function handGallery(from, to) {
 	if (!from || !to) return;
 	if (gallery?.owner === from) gallery.owner = to;
 	if (galleryLoading?.owner === from) galleryLoading.owner = to;
+	if (from !== to) forwarded.set(from, to);
 }
 // Attach: the form that holds the gallery gets the presets chosen in it and loses those that the user took away in it. A preset that the
 // gallery shows chosen goes to the form even when the form lost it after the gallery opened, as when a refused save started the form again
@@ -916,6 +959,276 @@ function renderGalleryChosen() {
 	$('gallery-picked').replaceChildren(...gallery.chosen.map(id => partChip(id, () => togglePart(id))));
 }
 
+// Images (see uploads). What the server takes, from the state of the deck.
+const attachmentLimits = () => deckState?.attachment_limits ?? { max: 3, bytes: 1048576, svg_bytes: 262144, dimension: 1568, file_bytes: 20971520 };
+const imagesMax = () => attachmentLimits().max;
+// Images go with the first request of a comment, while the AI has not answered it: an edit of that request changes them. A later request,
+// a reply, carries none.
+const acceptsImages = comment => comment.status === 'open' && comment.thread.length === 1;
+const requestImages = comment => (comment.thread.length === 1 ? comment.thread[0].attachments ?? [] : []);
+const sameImages = (left = [], right = []) => left.length === right.length && left.every((image, index) => image.id === right[index]?.id);
+// The images that a form took in and no comment holds yet: those that it did not start with.
+const newImages = form => (form?.attachments ?? []).filter(image => !(form.originalAttachments ?? []).some(item => item.id === image.id));
+// The form that holds the images attached to `owner` now: owner, or the form that took its place, while it is open.
+function holderOf(owner) {
+	let form = owner;
+	for (let next = forwarded.get(form); next; next = forwarded.get(form)) form = next;
+	return form && (form === draft || form === editing) ? form : undefined;
+}
+const uploadsOf = form => [...uploads].filter(upload => holderOf(upload.owner) === form);
+// Whether a form takes images now: the composer, and the edit of a first request.
+const takesImages = form => form === draft || (form === editing && form.mode === 'edit' && acceptsImages(comments.find(entry => entry.id === form.id) ?? form.comment));
+// Images uploaded for a form that lets them go unsaved are dropped from the server; it would drop them later anyway.
+function discardImages(images) {
+	for (const image of images) call(`/attachments/${image.id}`, { method: 'POST', body: { action: 'discard' } }).catch(() => {});
+}
+
+// Full paths of image files written in a text: C:\...\name.png (or with /) and /.../name.png. A path with spaces is written in quotes, as
+// Copy as path gives it, or in 「」. The extension ends a path unless a letter, a digit or another extension follows it.
+const IMAGE_PATH = /["「]([A-Za-z]:[\\/][^"」\r\n]*?\.(?:png|jpe?g|gif|webp|svg))["」]|(?<![\w\\/:])([A-Za-z]:[\\/][^\s"「」<>|?*]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])|(?<![\w\\/:.~-])(\/[^\s"「」<>|?*:]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/gi;
+function imagePaths(text) {
+	const found = [];
+	for (const match of text.matchAll(IMAGE_PATH)) {
+		const path = match[1] ?? match[2] ?? match[3];
+		if (!found.includes(path)) found.push(path);
+	}
+	return found;
+}
+// The paths of images that the user writes in the text of a form are read once the typing pauses, and at the latest when the form is
+// sent. Those that the text of the form started with are not, as an edit starts from the text of the request (their images are attached
+// already, or were taken away), nor are those tried before in the form.
+function schedulePaths(owner, area) {
+	clearTimeout(pathTimers.get(owner));
+	pathTimers.set(owner, setTimeout(() => attachPaths(owner, area.value), 600));
+}
+function attachPaths(owner, text) {
+	clearTimeout(pathTimers.get(owner));
+	const form = holderOf(owner);
+	if (!form || !takesImages(form)) return;
+	form.triedPaths ??= new Set();
+	const known = new Set(imagePaths(form.original ?? ''));
+	const fresh = imagePaths(text).filter(path => !known.has(path) && !form.triedPaths.has(path));
+	for (const path of fresh) form.triedPaths.add(path);
+	if (fresh.length) attachImages(form, fresh.map(path => ({ name: path.split(/[\\/]/).at(-1), path })));
+}
+// Before a form is sent, the paths written in its text are read and the images on their way are waited for: they go with it.
+async function settleImages(form, text) {
+	attachPaths(form, text);
+	await Promise.allSettled(uploadsOf(form).map(upload => upload.promise));
+}
+
+// Attaches images to a form, each converted and uploaded on its own, up to the room left in the form. sources are { name, blob } for a file
+// that the page has, and { name, path } for a file that the server reads from a path written in the text.
+function attachImages(owner, sources) {
+	const form = holderOf(owner);
+	if (!form || !takesImages(form)) { notice(TEXT.imagesNotAttached); return; }
+	const room = imagesMax() - form.attachments.length - uploadsOf(form).length;
+	if (sources.length > room) notice(TEXT.imagesMax(imagesMax()));
+	for (const source of sources.slice(0, Math.max(0, room))) {
+		const upload = { owner: form, name: source.name };
+		upload.promise = uploadImage(upload, source).finally(() => {
+			uploads.delete(upload);
+			redrawImages(upload.owner);
+		});
+		uploads.add(upload);
+	}
+	redrawImages(form);
+}
+async function uploadImage(upload, source) {
+	try {
+		const blob = source.blob ?? await (await call('/files', { method: 'POST', body: { path: source.path }, timeout: IMAGE_TIMEOUT_MS })).blob();
+		const prepared = await prepareImage(blob, source.name);
+		const { attachment } = await json('/attachments', { method: 'POST', body: prepared.body, timeout: IMAGE_TIMEOUT_MS });
+		attachmentUrls.set(attachment.id, Promise.resolve(URL.createObjectURL(prepared.shown)));
+		// The form may have closed, or stopped taking images, while the image was on its way.
+		const form = holderOf(upload.owner);
+		if (!form || !takesImages(form)) { discardImages([attachment]); notice(form ? TEXT.imagesClosed : TEXT.imagesNotAttached); return; }
+		if (form.attachments.length >= imagesMax()) { discardImages([attachment]); notice(TEXT.imagesMax(imagesMax())); return; }
+		form.attachments = [...form.attachments, attachment];
+	} catch (error) {
+		const message = error.name === 'TimeoutError' ? TEXT.imageTimeout : error.message;
+		notice(source.path ? TEXT.pathFailed(source.path, message) : TEXT.imageFailed(source.name, message));
+	}
+}
+// An attached image as the server takes it (attachment_limits): PNG or JPEG of at most `bytes`, scaled down to `dimension` pixels on its
+// longest side, or an SVG image as it is, with a PNG preview. A photo becomes JPEG; another image (a WebP image, the first frame of a GIF
+// image) becomes PNG, or JPEG on white when the PNG is too large. Drawing the image anew leaves out the metadata of the file too, such as
+// where a photo was taken. Returns the body of the upload and the picture that the page shows (shown).
+async function prepareImage(blob, name) {
+	const limits = attachmentLimits();
+	const head = new Uint8Array(await blob.slice(0, 512).arrayBuffer());
+	if (blob.type === 'image/svg+xml' || /\.svg$/i.test(name) || new TextDecoder().decode(head).replace(/^\uFEFF/, '').trimStart().startsWith('<')) {
+		if (blob.size > limits.svg_bytes) throw new Error(TEXT.svgTooLarge(Math.round(limits.svg_bytes / 1024)));
+		const svg = await blob.text();
+		const preview = await svgPreview(svg, limits);
+		return { body: { name, mime_type: 'image/svg+xml', data: await base64Of(new Blob([svg])), preview: { mime_type: 'image/png', data: await base64Of(preview) } }, shown: preview };
+	}
+	let bitmap;
+	try { bitmap = await createImageBitmap(blob); }
+	catch { throw new Error(TEXT.imageUnsupported); }
+	try {
+		const encoded = await encodeImage(bitmap, bitmap.width, bitmap.height, limits, { photo: head[0] === 0xff && head[1] === 0xd8 });
+		return { body: { name, mime_type: encoded.type, data: await base64Of(encoded) }, shown: encoded };
+	} finally { bitmap.close(); }
+}
+// The PNG preview of an SVG image. One without a size of its own is drawn 1024 pixels wide; a small one, such as an icon, is drawn larger,
+// so that the preview can be read.
+async function svgPreview(svg, limits) {
+	const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+	try {
+		const picture = new Image();
+		picture.src = url;
+		try { await picture.decode(); } catch { throw new Error(TEXT.imageUnsupported); }
+		const width = picture.naturalWidth || 1024;
+		const height = picture.naturalHeight || Math.round(width * 0.75);
+		const longest = Math.max(width, height);
+		const target = Math.min(limits.dimension, Math.max(longest, 512));
+		return await encodeImage(picture, (width * target) / longest, (height * target) / longest, limits, { pngOnly: true });
+	} finally { URL.revokeObjectURL(url); }
+}
+// Draws `source` at width × height within the limits: as PNG, or as JPEG for a photo or a PNG that is too large. An image that still does
+// not fit is drawn smaller. pngOnly keeps PNG, as the preview of an SVG image is.
+async function encodeImage(source, width, height, limits, { photo = false, pngOnly = false } = {}) {
+	let scale = Math.min(1, limits.dimension / Math.max(width, height));
+	for (let attempt = 0; attempt < 8; attempt += 1, scale *= 0.8) {
+		const canvas = element('canvas');
+		canvas.width = Math.max(1, Math.round(width * scale));
+		canvas.height = Math.max(1, Math.round(height * scale));
+		const context = canvas.getContext('2d');
+		context.imageSmoothingQuality = 'high';
+		if (!photo) {
+			context.drawImage(source, 0, 0, canvas.width, canvas.height);
+			const png = await canvasBlob(canvas, 'image/png');
+			if (png.size <= limits.bytes) return png;
+			if (pngOnly) continue;
+		}
+		// JPEG has no transparency: what is transparent becomes white.
+		context.fillStyle = '#fff';
+		context.fillRect(0, 0, canvas.width, canvas.height);
+		context.drawImage(source, 0, 0, canvas.width, canvas.height);
+		for (const quality of [0.9, 0.8, 0.7]) {
+			const jpeg = await canvasBlob(canvas, 'image/jpeg', quality);
+			if (jpeg.size <= limits.bytes) return jpeg;
+		}
+	}
+	throw new Error(TEXT.imageTooLarge);
+}
+const canvasBlob = (canvas, type, quality) => new Promise((resolve, reject) => {
+	canvas.toBlob(value => (value ? resolve(value) : reject(new Error(TEXT.imageUnsupported))), type, quality);
+});
+function base64Of(blob) {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => resolve(String(reader.result).slice(String(reader.result).indexOf(',') + 1));
+		reader.onerror = () => reject(reader.error ?? new Error(TEXT.imageUnsupported));
+		reader.readAsDataURL(blob);
+	});
+}
+
+// The picture of an image: one that this page uploaded, or one of a request, loaded once.
+function attachmentUrl(id) {
+	let loading = attachmentUrls.get(id);
+	if (!loading) {
+		loading = call(`/attachments/${id}`, { timeout: IMAGE_TIMEOUT_MS }).then(response => response.blob()).then(blob => URL.createObjectURL(blob));
+		attachmentUrls.set(id, loading);
+		loading.catch(() => { if (attachmentUrls.get(id) === loading) attachmentUrls.delete(id); });
+	}
+	return loading;
+}
+function imageFrame(id) {
+	const picture = element('img', { attributes: { alt: '', draggable: 'false' } });
+	const frame = element('span', { className: 'image-frame loading' }, [picture]);
+	attachmentUrl(id).then(url => { picture.src = url; frame.classList.remove('loading'); }, () => { frame.classList.remove('loading'); frame.classList.add('failed'); });
+	return frame;
+}
+// What a form offers for images: those attached, each with its picture and a button that takes it away, those on their way, and the file
+// picker. They are drawn again on their own (redrawImages), so that the text of the form keeps its caret while an image arrives. hint, in
+// the composer, says how else images are attached.
+function imageItems(owner, hint = false) {
+	const loading = uploadsOf(owner);
+	const chips = [
+		...owner.attachments.map(image => {
+			const remove = actionButton('×', () => {
+				owner.attachments = owner.attachments.filter(item => item.id !== image.id);
+				if (!(owner.originalAttachments ?? []).some(item => item.id === image.id)) discardImages([image]);
+				redrawImages(owner);
+			}, 'chip-remove');
+			remove.setAttribute('aria-label', TEXT.removeImage(image.name));
+			return element('li', { className: 'image-chip', attributes: { title: image.name } }, [imageFrame(image.id), element('span', { className: 'image-name', text: image.name }), remove]);
+		}),
+		...loading.map(upload => element('li', { className: 'image-chip', attributes: { title: upload.name } }, [
+			element('span', { className: 'image-frame loading' }),
+			element('span', { className: 'image-name', text: TEXT.imageLoading(upload.name) }),
+		])),
+	];
+	const pick = actionButton(TEXT.attach, () => {
+		pickerOwner = owner;
+		$('image-picker').value = '';
+		$('image-picker').click();
+	}, 'quiet');
+	pick.title = TEXT.attachHint(imagesMax());
+	pick.disabled = owner.attachments.length + loading.length >= imagesMax();
+	return [
+		chips.length ? element('ul', { className: 'image-chips', attributes: { 'aria-label': TEXT.attachedImages } }, chips) : null,
+		element('div', { className: 'actions image-actions' }, [pick, hint ? element('span', { className: 'image-hint', text: TEXT.attachHint(imagesMax()) }) : null]),
+	].filter(Boolean);
+}
+function redrawImages(owner) {
+	const form = holderOf(owner);
+	if (form && form === draft) renderComposerImages();
+	else if (form && form === editing) $('comments').querySelector(`li.card[data-id="${CSS.escape(form.id)}"] form.inline .image-tools`)?.replaceChildren(...imageItems(form));
+}
+function renderComposerImages() {
+	const box = $('composer-images');
+	box.hidden = !draft;
+	box.replaceChildren(...(draft ? imageItems(draft, true) : []));
+}
+// The images of a request in its thread, each shown large on a click.
+function imageFigures(images) {
+	return element('ul', { className: 'image-thumbs', attributes: { 'aria-label': TEXT.attachedImages } }, images.map(image => {
+		const button = element('button', { className: 'image-thumb', attributes: { type: 'button', title: image.name, 'aria-label': TEXT.imageView(image.name) } }, [imageFrame(image.id)]);
+		button.addEventListener('click', () => {
+			$('viewer-name').textContent = image.name;
+			const picture = $('viewer-image');
+			picture.removeAttribute('src');
+			picture.alt = image.name;
+			attachmentUrl(image.id).then(url => { picture.src = url; }, error => notice(TEXT.failed(error.message)));
+			$('viewer').showModal();
+		});
+		return element('li', {}, [button, element('span', { className: 'image-name', text: image.name })]);
+	}));
+}
+// Images pasted into the text of a form when the clipboard holds no text: a screenshot, or a copied image file. A paste that holds text,
+// such as cells that a spreadsheet copies with a picture of them, pastes the text.
+function pasteImages(owner, event) {
+	const data = event.clipboardData;
+	if (!data || data.getData('text/plain')) return;
+	const files = [...data.files].filter(file => file.type.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|svg)$/i.test(file.name));
+	if (!files.length) return;
+	event.preventDefault();
+	attachImages(owner, files.map(file => ({ name: file.name || 'image.png', blob: file })));
+}
+// Files dropped on a form are attached to it; ownerOf names the form while it takes them. A file dropped anywhere else does nothing, rather
+// than open in place of the page.
+const hasFiles = event => [...(event.dataTransfer?.types ?? [])].includes('Files');
+function dropZone(node, ownerOf) {
+	node.addEventListener('dragover', event => {
+		if (!hasFiles(event) || !ownerOf()) return;
+		event.preventDefault();
+		event.dataTransfer.dropEffect = 'copy';
+		node.classList.add('dropping');
+	});
+	node.addEventListener('dragleave', event => { if (!node.contains(event.relatedTarget)) node.classList.remove('dropping'); });
+	node.addEventListener('drop', event => {
+		node.classList.remove('dropping');
+		const owner = ownerOf();
+		if (!hasFiles(event) || !owner) return;
+		event.preventDefault();
+		const files = [...event.dataTransfer.files];
+		if (files.length) attachImages(owner, files.map(file => ({ name: file.name || 'image', blob: file })));
+	});
+}
+
 function actionButton(label, handler, className = '') {
 	const button = element('button', { className, text: label, attributes: { type: 'button' } });
 	button.addEventListener('click', handler);
@@ -930,12 +1243,16 @@ async function act(comment, action, text) {
 	if (form?.saving) return;
 	const sent = form?.text;
 	const sentParts = [...(form?.parts ?? (action === 'edit' ? lastRequestParts(comment) : []))];
+	const sentImages = [...(form?.attachments ?? (action === 'edit' ? requestImages(comment) : []))];
 	const body = text === undefined ? { action } : { action, text };
 	// An edit or a reply names the version of the comment that it changes; the server refuses it when another save came first.
 	if (action === 'edit' || action === 'reopen') body.version = form?.version ?? comment.version;
 	// An edit names the presets of the request as its form holds them, none taking them away; a reply carries those chosen for it.
 	if (action === 'edit') body.parts = sentParts;
 	if (action === 'reopen' && sentParts.length) body.parts = sentParts;
+	// An edit of a first request names its images the same way. A form that holds images names them even when the comment no longer takes
+	// any, as far as the page knows: the server says so, and the page lets them go (attachments_closed).
+	if (action === 'edit' && (sentImages.length || acceptsImages(comments.find(entry => entry.id === comment.id) ?? comment))) body.attachments = sentImages.map(image => image.id);
 	if (form) showSaving(form, true);
 	if (action === 'delete') {
 		deleting.add(comment.id);
@@ -944,6 +1261,26 @@ async function act(comment, action, text) {
 	let saved, listVersion;
 	try { ({ comment: saved, version: listVersion } = await json(`/comments/${comment.id}`, { method: 'POST', body })); }
 	catch (error) {
+		// Images that the server no longer keeps leave the form, which keeps the rest: the user saves again, or attaches them again.
+		if (error.code === 'attachment_gone' && form) {
+			const missing = new Set(error.missing ?? []);
+			form.attachments = (form.attachments ?? []).filter(image => !missing.has(image.id));
+			form.originalAttachments = (form.originalAttachments ?? []).filter(image => !missing.has(image.id));
+			redrawImages(form);
+			notice(TEXT.imagesGone(missing.size));
+			return;
+		}
+		// The AI answered the comment, and its request takes no images any more: the form lets go of those it took, and keeps its text.
+		if (error.code === 'attachments_closed' && form) {
+			discardImages(newImages(form));
+			form.attachments = [];
+			form.originalAttachments = [];
+			try { await refresh(); } catch { /* The next poll reads it. */ }
+			if (editing === form) form.fresh = true;
+			redrawAfterSave(comment.id, true);
+			notice(TEXT.imagesClosed);
+			return;
+		}
 		if (error.code !== 'comment_changed' && error.code !== 'comment_gone') {
 			notice(TEXT.failed(error.message));
 			if (deleting.delete(comment.id)) redrawCard(comment.id);
@@ -977,21 +1314,24 @@ async function act(comment, action, text) {
 		if (form && editing === form) {
 			const typedOn = form.text !== sent;
 			const pickedOn = !sameParts(form.parts, sentParts);
-			if (!typedOn && !pickedOn && !galleryHeldBy(form)) editing = null;
+			const attachedOn = !sameImages(form.attachments, sentImages) || uploadsOf(form).length > 0;
+			if (!typedOn && !pickedOn && !attachedOn && !galleryHeldBy(form)) editing = null;
 			else {
-				// Text typed on and presets changed while the form was saved stay in it, as a change to the request just saved: a reply has
-				// made the comment open, so its form becomes the one that edits the request. What the user left as it was is the request as
-				// saved: after a reply without words, the request asked again, with its text and presets. A form that the gallery is open on
-				// stays the same way, so that Attach has it to go to.
+				// Text typed on, presets changed and images attached while the form was saved stay in it, as a change to the request just
+				// saved: a reply has made the comment open, so its form becomes the one that edits the request. What the user left as it was is
+				// the request as saved: after a reply without words, the request asked again, with its text and presets. A form that the
+				// gallery is open on stays the same way, so that Attach has it to go to.
 				reformed = form.mode !== 'edit';
 				const request = lastRequest(saved);
 				const requestParts = lastRequestParts(saved);
+				const savedImages = requestImages(saved);
 				Object.assign(form, {
-					mode: 'edit', original: request, originalParts: [...requestParts], fresh: reformed, version: saved.version,
+					mode: 'edit', original: request, originalParts: [...requestParts], originalAttachments: [...savedImages], fresh: reformed, version: saved.version,
 					...(reformed && !form.text?.trim() ? { text: request } : {}),
 					...(pickedOn ? {} : { parts: [...requestParts] }),
+					...(attachedOn ? {} : { attachments: [...savedImages] }),
 				});
-				if (typedOn || pickedOn) notice(TEXT.keptTyping);
+				if (typedOn || pickedOn || attachedOn) notice(TEXT.keptTyping);
 			}
 		}
 	}
@@ -1037,38 +1377,51 @@ function keepDraft(form, comment, now) {
 	}
 	if (!now) {
 		editing = null;
-		const overflow = moveToComposer(comment, form.text ?? '', form.parts ?? []);
+		// The images of the deleted comment went with it; those that the form took in go to the new comment.
+		const overflow = moveToComposer(comment, form.text ?? '', form.parts ?? [], newImages(form));
 		handGallery(form, draft);
 		return overflow ? TEXT.commentGoneMovedOverflow(partsMax()) : TEXT.commentGoneMoved;
 	}
 	const mode = formMode(now);
+	// Images go with the first request only: once the AI has answered the comment, the form lets go of the images that it took in.
+	const closed = !acceptsImages(now) && newImages(form).length > 0;
+	if (closed) discardImages(newImages(form));
+	const images = mode === 'edit' ? [...requestImages(now)] : [];
 	if (!changed) {
 		// The gallery is open on a form that holds nothing of the user yet: the form starts again from the comment as it is now, as a form
 		// opened on it does, and Attach gives it the presets that the gallery shows chosen (attachParts).
 		const original = mode === 'edit' ? lastRequest(now) : '';
 		const parts = mode === 'edit' ? [...lastRequestParts(now)] : [];
-		Object.assign(form, { mode, version: now.version, text: original, original, parts, originalParts: [...parts], fresh: true });
+		Object.assign(form, { mode, version: now.version, text: original, original, parts, originalParts: [...parts], attachments: images, originalAttachments: [...images], fresh: true });
 		return TEXT.commentChangedNothing;
 	}
+	if (closed) Object.assign(form, { attachments: [], fresh: true });
 	if (mode === form.mode) {
 		form.version = now.version;
-		return TEXT.commentChanged;
+		// The images that another save gave the request are those that the form started from; those that it took in stay.
+		form.originalAttachments = acceptsImages(now) ? images : [];
+		return closed ? `${TEXT.commentChanged} ${TEXT.imagesClosed}` : TEXT.commentChanged;
 	}
 	// The form is drawn again as the other kind, with the text, the presets and the caret at the end of the text. It starts from what that
 	// kind starts from: the request for an edit, nothing for a reply.
-	Object.assign(form, { mode, version: now.version, original: mode === 'edit' ? lastRequest(now) : '', originalParts: mode === 'edit' ? [...lastRequestParts(now)] : [], fresh: true });
-	return mode === 'edit' ? TEXT.commentReopened : TEXT.commentAnswered;
+	Object.assign(form, { mode, version: now.version, original: mode === 'edit' ? lastRequest(now) : '', originalParts: mode === 'edit' ? [...lastRequestParts(now)] : [],
+		originalAttachments: images, ...(acceptsImages(now) ? {} : { attachments: [...images] }), fresh: true });
+	const message = mode === 'edit' ? TEXT.commentReopened : TEXT.commentAnswered;
+	return closed ? `${message} ${TEXT.imagesClosed}` : message;
 }
 // The text of a form whose comment was deleted becomes a new comment on the same slide: on the same element while the slide still has it,
 // otherwise at the same point, or on the whole slide. The user checks the target and adds it, or cancels. When the slide is gone too, a
 // click on a slide gives it a place. A new comment being written already keeps its own target, and this text follows its text. The presets
 // of the form go with the text, up to the limit with those of the new comment; the IDs of those that do not fit are written at the end of
-// the text, where the user sees them and can choose them again. Returns whether any did not fit.
-function moveToComposer(comment, text, parts) {
+// the text, where the user sees them and can choose them again. Returns whether any did not fit. The images that the form took in go with
+// the text too, up to the limit with those of the new comment.
+function moveToComposer(comment, text, parts, images = []) {
 	const area = $('composer-text');
 	const merged = [...new Set([...(draft?.parts ?? []), ...parts])];
 	const fit = merged.slice(0, partsMax());
 	const overflow = merged.slice(partsMax());
+	const held = draft?.attachments ?? [];
+	const pictures = [...held, ...images.filter(image => !held.some(item => item.id === image.id))];
 	if (draft) {
 		if (text.trim()) area.value = area.value.trim() ? `${area.value.trimEnd()}\n\n${text}` : text;
 		draft.parts = fit;
@@ -1077,30 +1430,35 @@ function moveToComposer(comment, text, parts) {
 		area.value = text;
 		draft.parts = fit;
 	} else {
-		draft = { slideId: comment.slide_id, fingerprint: null, point: comment.point ?? null, hits: [], parts: fit };
+		draft = { slideId: comment.slide_id, fingerprint: null, point: comment.point ?? null, hits: [], parts: fit, attachments: [] };
 		$('target').replaceChildren();
 		$('composer').hidden = false;
 		area.value = text;
 		retarget(comment.element_id ? { id: comment.element_id, layer: comment.element_layer } : undefined, comment.point ? 'point' : 'slide');
 		area.focus();
 	}
+	draft.attachments = pictures.slice(0, imagesMax());
+	discardImages(pictures.slice(imagesMax()));
 	if (overflow.length) area.value = listOverflow(area.value, overflow);
 	renderComposerParts();
+	renderComposerImages();
 	return overflow.length > 0;
 }
 // Whether a form holds what no comment holds yet: text that the user typed, other than what the form started with (original), or presets
 // other than those it started with (originalParts). An edit starts from the request, and a new comment and a reply from nothing, so a reply
 // that the page fills in from the suggestions of the AI holds them from the start.
-const changedForm = form => (Boolean(form.text?.trim()) && form.text !== (form.original ?? '')) || !sameParts(form.parts, form.originalParts);
-// The new comment being written, as a form.
-const composerForm = () => ({ text: $('composer-text').value, parts: draft.parts });
+const changedForm = form => (Boolean(form.text?.trim()) && form.text !== (form.original ?? '')) || !sameParts(form.parts, form.originalParts)
+	|| !sameImages(form.attachments, form.originalAttachments) || (form.uploading ?? uploadsOf(form).length) > 0;
+// The new comment being written, as a form, with the images on their way to it.
+const composerForm = () => ({ text: $('composer-text').value, parts: draft.parts, attachments: draft.attachments, originalAttachments: [], uploading: uploadsOf(draft).length });
 // Cancel, Escape and a form opened on another comment ask before they throw away what the user typed or chose.
 const mayDiscard = form => !changedForm(form) || confirm(TEXT.confirmDiscard);
-// What the page holds that no comment holds yet: a new comment, and the change to a comment or the reply being written, each as its text
-// and the IDs of its presets.
+// What the page holds that no comment holds yet: a new comment, and the change to a comment or the reply being written, each as its text,
+// the IDs of its presets and the names of the images that it took in.
 function unsentTexts() {
 	return [draft ? composerForm() : null, editing].filter(form => form && changedForm(form))
-		.map(form => [(form.text ?? '').trim(), form.parts?.length ? TEXT.partsList(form.parts) : ''].filter(Boolean).join('\n'));
+		.map(form => [(form.text ?? '').trim(), form.parts?.length ? TEXT.partsList(form.parts) : '',
+			newImages(form).length ? TEXT.imagesList(newImages(form).map(image => image.name)) : ''].filter(Boolean).join('\n'));
 }
 // start, for a reply, gives its presets and first words: those of the suggestions that the user ticked.
 function startEditing(comment, start) {
@@ -1116,6 +1474,7 @@ function startEditing(comment, start) {
 	// A comment whose deletion is out has no form either: the text typed in it would go with it.
 	if (deleting.has(now.id)) return;
 	if (editing && !mayDiscard(editing)) return;
+	if (editing) discardImages(newImages(editing));
 	// The form keeps the comment and the version of the list that holds it: a later read without it means that it was deleted. A reply
 	// filled in from the suggestions starts from nothing, as any reply does: its words and presets are not saved until it is sent.
 	editing = { id: now.id, mode: formMode(now), fresh: true, version: now.version, comment: now, since: commentsVersion,
@@ -1129,26 +1488,45 @@ function inlineForm(comment, mode) {
 		editing.parts = mode === 'edit' ? [...lastRequestParts(comment)] : [];
 		editing.originalParts = [...editing.parts];
 	}
-	area.value = editing.text;
-	area.addEventListener('input', () => { if (editing) editing.text = area.value; });
+	if (editing.attachments === undefined) {
+		editing.attachments = mode === 'edit' ? [...requestImages(comment)] : [];
+		editing.originalAttachments = [...editing.attachments];
+	}
 	const owner = editing;
+	// The edit of a first request takes images, by the file picker, a paste, a drop, or a path written in the text.
+	const images = mode === 'edit' && acceptsImages(comment) ? element('div', { className: 'image-tools' }, imageItems(owner)) : null;
+	area.value = editing.text;
+	area.addEventListener('input', () => {
+		if (editing) editing.text = area.value;
+		if (images && editing === owner) schedulePaths(owner, area);
+	});
+	if (images) area.addEventListener('paste', event => { if (editing === owner) pasteImages(owner, event); });
 	const tools = partList === false ? null : element('div', { className: 'part-tools' }, partTools(owner, area, () => {
 		if (editing !== owner) return;
 		owner.fresh = true;
 		redrawCard(owner.id);
 	}));
-	const form = element('form', { className: 'inline' }, [area, tools, element('div', { className: 'actions' }, [
+	const form = element('form', { className: 'inline' }, [area, images, tools, element('div', { className: 'actions' }, [
 		element('button', { className: 'primary', text: mode === 'edit' ? TEXT.save : comment.status === 'needs_user' ? TEXT.reply : comment.status === 'resolved' ? TEXT.reopenResolved : TEXT.reopen, attributes: { type: 'submit', ...(editing.saving ? { disabled: '' } : {}) } }),
 		actionButton(TEXT.cancel, () => {
 			if (!mayDiscard(editing)) return;
+			discardImages(newImages(editing));
 			editing = null;
 			renderComments();
 		}),
 	])]);
-	form.addEventListener('submit', event => {
+	if (images) dropZone(form, () => (editing === owner ? owner : null));
+	form.addEventListener('submit', async event => {
 		event.preventDefault();
 		const text = area.value.trim();
-		if (mode === 'edit') { if (text) act(comment, 'edit', text); return; }
+		if (mode === 'edit') {
+			if (!text || owner.settling) return;
+			// Paths written in the text are read, and the images on their way are waited for, before the save: they go with it.
+			owner.settling = true;
+			try { await settleImages(owner, area.value); } finally { owner.settling = false; }
+			if (editing === owner && area.value.trim()) act(comment, 'edit', area.value.trim());
+			return;
+		}
 		// The server takes presets with a reply that says what to do with them.
 		if (owner.parts.length && !text) { notice(TEXT.partsNeedText); area.focus(); return; }
 		act(comment, 'reopen', text || undefined);
@@ -1164,9 +1542,16 @@ function threadOf(comment) {
 	return element('ol', { className: 'thread' }, comment.thread.map((entry, index) => element('li', { className: `entry ${entry.author}` }, [
 		element('span', { className: 'who', text: entry.author === 'user' ? TEXT.you : TEXT.assistant }),
 		element('p', { text: entry.text }),
+		entry.attachments?.length ? imageFigures(entry.attachments) : null,
 		entry.parts?.length ? element('ul', { className: 'part-figures', attributes: { 'aria-label': TEXT.attached } }, entry.parts.map(id => partFigure(id))) : null,
 		entry.suggestions?.length ? suggestionsOf(comment, entry, index === last) : null,
 	])));
+}
+// Resolving an open request that the AI has not read leaves it undone: it is not sent, or it was sent and the AI has not read it, and a
+// resolved comment is not sent. The page asks first. The finish of the review names such comments to the AI (unsent_resolved).
+function mayResolve(comment) {
+	if (comment.status !== 'open' || comment.seen_at) return true;
+	return confirm(comment.sent_at ? TEXT.confirmResolveUnread : TEXT.confirmResolveUnsent);
 }
 function card(comment) {
 	const slide = slideOf(comment.slide_id);
@@ -1174,14 +1559,17 @@ function card(comment) {
 	const target = deckWide(comment) ? TEXT.targetDeck : comment.element_id
 		? `${describeElement({ type: comment.element_type, label: comment.element_label, layer: comment.element_layer })}${item ? '' : ` ${TEXT.elementGone}`}`
 		: comment.point ? TEXT.targetPoint : TEXT.targetSlide;
-	const meta = [comment.seen_at ? TEXT.seen : comment.sent_at ? TEXT.sent : '', comment.status === 'addressed' && comment.addressed_revision != null ? TEXT.atRevision(comment.addressed_revision) : ''].filter(Boolean).join(' · ');
+	const meta = [comment.seen_at ? TEXT.seen : comment.sent_at ? TEXT.sent : '', comment.status === 'addressed' && comment.addressed_revision != null ? TEXT.atRevision(comment.addressed_revision) : '',
+		comment.status === 'resolved' && comment.unsent_resolved ? TEXT.resolvedUnsent : ''].filter(Boolean).join(' · ');
+	// A request that is open and not sent has not reached the AI: Send to AI sends it. The mark tells it from one that was sent.
+	const unsentMark = comment.status === 'open' && !comment.sent_at ? element('span', { className: 'badge unsent', text: TEXT.notSent }) : null;
 	const thread = threadOf(comment);
 	const actions = [];
 	if (deleting.has(comment.id)) actions.push(element('span', { className: 'meta', text: TEXT.deleting }));
 	else if (editing?.id !== comment.id) {
 		if (comment.status === 'open') actions.push(actionButton(TEXT.edit, () => startEditing(comment)));
 		if (comment.status === 'needs_user') actions.push(actionButton(TEXT.reply, () => startEditing(comment), 'primary'));
-		if (comment.status !== 'resolved') actions.push(actionButton(TEXT.resolve, () => act(comment, 'resolve'), comment.status === 'addressed' ? 'primary' : ''));
+		if (comment.status !== 'resolved') actions.push(actionButton(TEXT.resolve, () => { if (mayResolve(comment)) act(comment, 'resolve'); }, comment.status === 'addressed' ? 'primary' : ''));
 		if (comment.status === 'addressed') actions.push(actionButton(TEXT.reopen, () => startEditing(comment)));
 		if (comment.status === 'resolved') actions.push(actionButton(TEXT.reopenResolved, () => startEditing(comment)));
 		actions.push(actionButton(TEXT.remove, () => { if (confirm(TEXT.confirmRemove)) act(comment, 'delete'); }, 'danger'));
@@ -1190,6 +1578,7 @@ function card(comment) {
 		element('div', { className: 'card-head' }, [
 			element('span', { className: 'number', text: `#${comment.number}` }),
 			element('span', { className: 'badge', text: TEXT.statuses[comment.status] }),
+			unsentMark,
 			meta ? element('span', { className: 'meta', text: meta }) : null,
 		]),
 		element('p', { className: 'target', text: target }),
@@ -1258,7 +1647,7 @@ function deckHeading() {
 // shows it now: the server adds it only while the slide is still like that.
 function openComposer(slide, point, hits) {
 	const previous = draft;
-	draft = { slideId: slide.id, fingerprint: slide.fingerprint, point, hits, parts: draft?.parts ?? [] };
+	draft = { slideId: slide.id, fingerprint: slide.fingerprint, point, hits, parts: draft?.parts ?? [], attachments: draft?.attachments ?? [], triedPaths: draft?.triedPaths ?? new Set() };
 	handGallery(previous, draft);
 	const select = $('target');
 	select.replaceChildren();
@@ -1269,6 +1658,7 @@ function openComposer(slide, point, hits) {
 	showDraftTarget();
 	renderPins();
 	renderComposerParts();
+	renderComposerImages();
 	$('composer-text').focus();
 }
 // A comment on the whole deck asks for a change of the deck as a whole, such as a slide to add at the end. It has no slide, so it is added
@@ -1276,13 +1666,14 @@ function openComposer(slide, point, hits) {
 // comment being written that is given the whole deck as its place keeps its text, its presets and the gallery, as in openComposer.
 function openDeckComposer() {
 	const previous = draft;
-	draft = { slideId: null, deck: true, fingerprint: null, point: null, hits: [], parts: draft?.parts ?? [] };
+	draft = { slideId: null, deck: true, fingerprint: null, point: null, hits: [], parts: draft?.parts ?? [], attachments: draft?.attachments ?? [], triedPaths: draft?.triedPaths ?? new Set() };
 	handGallery(previous, draft);
 	$('target').replaceChildren(element('option', { text: TEXT.targetDeck, attributes: { value: 'deck' } }));
 	$('composer').hidden = false;
 	showDraftTarget();
 	renderPins();
 	renderComposerParts();
+	renderComposerImages();
 	$('composer-text').focus();
 }
 // The element that the composer targets, as one of the elements under the click.
@@ -1328,10 +1719,13 @@ function closeComposer() {
 	$('composer-text').value = '';
 	$('focus-box').hidden = true;
 	renderComposerParts();
+	renderComposerImages();
 	if (layout) renderPins();
 }
 function cancelComposer() {
-	if (draft && mayDiscard(composerForm())) closeComposer();
+	if (!draft || !mayDiscard(composerForm())) return;
+	discardImages(draft.attachments);
+	closeComposer();
 }
 
 // Whether the form of the comment being edited is on the page: it is while the comment is there, on any slide and with any filter.
@@ -1443,6 +1837,25 @@ function wire() {
 	});
 	$('target').addEventListener('change', showDraftTarget);
 	$('composer-cancel').addEventListener('click', cancelComposer);
+	// Images: the file picker attaches to the form that opened it; the composer takes a paste into its text, a drop, and paths written in
+	// its text. A picture of a request shows large in the viewer.
+	$('image-picker').addEventListener('change', () => {
+		const files = [...$('image-picker').files];
+		const owner = pickerOwner;
+		pickerOwner = null;
+		if (files.length && owner) attachImages(owner, files.map(file => ({ name: file.name, blob: file })));
+	});
+	$('composer-text').addEventListener('input', () => { if (draft) schedulePaths(draft, $('composer-text')); });
+	$('composer-text').addEventListener('paste', event => { if (draft) pasteImages(draft, event); });
+	dropZone($('composer'), () => draft);
+	document.addEventListener('dragover', event => {
+		if (!hasFiles(event) || event.defaultPrevented) return;
+		event.preventDefault();
+		event.dataTransfer.dropEffect = 'none';
+	});
+	document.addEventListener('drop', event => { if (hasFiles(event)) event.preventDefault(); });
+	$('viewer-close').addEventListener('click', () => $('viewer').close());
+	$('viewer').addEventListener('click', event => { if (event.target === $('viewer')) $('viewer').close(); });
 	$('gallery-search').placeholder = TEXT.gallerySearch;
 	$('gallery-search').setAttribute('aria-label', TEXT.gallerySearch);
 	$('gallery-search').addEventListener('input', () => {
@@ -1464,8 +1877,13 @@ function wire() {
 	$('composer').addEventListener('submit', async event => {
 		event.preventDefault();
 		if (!draft || (!draft.deck && !slideOf(draft.slideId)) || draft.sending) return;
-		// What is sent: the user may type on, pick another target or click another place while the request is out.
+		// What is sent: the user may type on, pick another target or click another place while the request is out. Paths of images written in
+		// the text are read first, and the images on their way are waited for: they go with the comment. A composer given another place or
+		// closed meanwhile is added again from there.
 		const sent = draft;
+		sent.sending = true;
+		try { await settleImages(sent, $('composer-text').value); } catch { /* An image that did not come says so itself. */ }
+		if (draft !== sent) { sent.sending = false; return; }
 		const value = $('target').value;
 		const body = draft.deck ? { target: 'deck', text: $('composer-text').value } : { slide_id: draft.slideId, slide_fingerprint: draft.fingerprint, text: $('composer-text').value };
 		const hit = draftHit();
@@ -1473,10 +1891,22 @@ function wire() {
 		if (!draft.deck && value !== 'slide' && draft.point) body.point = draft.point;
 		const sentParts = [...draft.parts];
 		if (sentParts.length) body.parts = sentParts;
-		sent.sending = true;
+		const sentImages = [...draft.attachments];
+		if (sentImages.length) body.attachments = sentImages.map(image => image.id);
 		let added, listVersion;
 		try { ({ comment: added, version: listVersion } = await json('/comments', { method: 'POST', body })); }
 		catch (error) {
+			// Images that the server no longer keeps leave the composer, which keeps the rest: the user adds the comment again.
+			if (error.code === 'attachment_gone') {
+				const missing = new Set(error.missing ?? []);
+				const form = holderOf(sent);
+				if (form) {
+					form.attachments = form.attachments.filter(image => !missing.has(image.id));
+					redrawImages(form);
+				}
+				notice(TEXT.imagesGone(missing.size));
+				return;
+			}
 			if (error.code !== 'slide_changed') { notice(TEXT.failed(error.message)); return; }
 			// The slide changed after the target was chosen. The page reads the slide as it is now; until it has, another try is refused the
 			// same way. A comment that the user gave another place meanwhile keeps it.
@@ -1492,24 +1922,33 @@ function wire() {
 		const typed = same ? $('composer-text').value : '';
 		const typedOn = typed !== body.text && typed.trim() !== '';
 		const pickedOn = same && !sameParts(draft.parts, sentParts);
+		const attachedOn = same && (!sameImages(draft.attachments, sentImages) || uploadsOf(draft).length > 0);
 		// A composer that the gallery is open on stays the same way, as the edit of the comment just added, so that Attach has a form to go to.
 		const choosing = galleryHeldBy(sent);
-		if (same && !typedOn && !pickedOn && !choosing) {
+		if (same && !typedOn && !pickedOn && !attachedOn && !choosing) {
 			closeComposer();
 			notice(TEXT.added);
 		} else if (same && !editing) {
-			// Text typed on and presets changed while the comment was added stay, as a change to it, as they do when a reply is saved. What
-			// the user left as it was is the comment as added.
+			// Text typed on, presets changed and images attached while the comment was added stay, as a change to it, as they do when a reply
+			// is saved. What the user left as it was is the comment as added.
 			const request = lastRequest(added);
 			const requestParts = lastRequestParts(added);
+			const addedImages = requestImages(added);
 			editing = {
 				id: added.id, mode: 'edit', fresh: true, text: typedOn ? typed : request, original: request,
-				parts: pickedOn ? [...draft.parts] : [...requestParts], originalParts: [...requestParts], version: added.version, comment: added, since: listVersion,
+				parts: pickedOn ? [...draft.parts] : [...requestParts], originalParts: [...requestParts],
+				attachments: attachedOn ? [...draft.attachments] : [...addedImages], originalAttachments: [...addedImages], triedPaths: draft.triedPaths,
+				version: added.version, comment: added, since: listVersion,
 			};
 			closeComposer();
 			handGallery(sent, editing);
-			notice(typedOn || pickedOn ? TEXT.keptTyping : TEXT.added);
+			notice(typedOn || pickedOn || attachedOn ? TEXT.keptTyping : TEXT.added);
 		} else {
+			// The images that went with the comment are its own now; a composer that stays open keeps the others.
+			if (draft) {
+				draft.attachments = draft.attachments.filter(image => !sentImages.some(item => item.id === image.id));
+				renderComposerImages();
+			}
 			notice(TEXT.added);
 		}
 		try { await refresh(); } catch { /* The next poll reads the change. */ }
@@ -1553,8 +1992,8 @@ function wire() {
 	document.addEventListener('keydown', event => {
 		// A key that an input method takes, such as Escape that cancels a conversion, is not for the page.
 		if (event.isComposing || event.keyCode === 229) return;
-		// The gallery takes its own keys: Escape closes it and nothing else.
-		if ($('gallery').open) return;
+		// The gallery and the viewer take their own keys: Escape closes them and nothing else.
+		if ($('gallery').open || $('viewer').open) return;
 		if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select')) {
 			if (event.key === 'Escape' && event.target.id === 'composer-text') cancelComposer();
 			return;

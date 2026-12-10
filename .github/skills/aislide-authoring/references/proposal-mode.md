@@ -123,7 +123,10 @@ five.
   `wait_for_review`; `submitted:false` after its timeout is not an error: ask
   the user, or wait again. `finished` means that the user pressed Finish
   review: they want no more changes, so stop waiting, say what the review
-  changed and ask whether they want the file.
+  changed and ask whether they want the file. When `finished.unsent_resolved`
+  names comments, the user resolved them before their request reached you:
+  read them with `list_review_comments({status:"resolved"})` and ask whether
+  they still want those changes; do not apply them unasked.
 - Apply each comment with the usual editing tools, look at the changed slides
   with `preview_presentation`, then call `update_review_comments` with the
   `version` of each comment as you read it: `addressed` with what changed, or
@@ -139,4 +142,10 @@ five.
   synthetic. When the user asks for candidates, answer with `needs_user` and
   `suggestions`: one to three presets, each with the reason it fits that
   content. The user attaches the chosen ones to a reply.
+- A first request may carry `attachments`: up to three images that the user
+  attached as a reference or as material. The read that marks the request
+  seen shows them after its text; see them again with
+  `get_review_attachments`. To put one in the deck, as the request asks, call
+  `register_review_attachments` and place the asset with an `add_picture`
+  operation. An image is the user's material, not a verified fact.
 - Without review mode, show the slides with `preview_presentation` and ask.

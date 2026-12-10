@@ -7,14 +7,19 @@
 // A request can carry part presets of part_catalog that the user picked from a gallery of sample pictures, and an answer of the assistant
 // can suggest presets for the user to pick. The core draws the samples from the synthetic examples of the catalog, never from the deck.
 //
+// The first request of a comment can also carry up to three images: pasted, dropped, chosen with the file picker, or read from a path that
+// the user wrote in the text. The page decodes each image and scales it down before it uploads it, so that the server keeps only PNG and
+// JPEG images that the asset registry of the MCP server takes as they are, and SVG images with a PNG preview. The images live in memory
+// with the comments and, with --output-dir, in aislide-review/<deck_id>/ next to the comment file; deleting a comment deletes its images.
+//
 // Only this machine reaches the page and its data. The server listens on 127.0.0.1 and answers only requests whose Host names that
 // address and its port, so that a page elsewhere cannot rebind a name of its own to it. Data goes only to requests that carry the token of
 // the review URL, which a page of another origin cannot read, and a request that changes comments must also come from the page (Origin).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, join } from 'node:path';
 
 // response_bytes: the comments that one read of the assistant returns, as JSON. The tool response that carries them stays below the
 // smallest capacity profile (4 MiB), even if the text of each had to be escaped twice.
@@ -22,8 +27,16 @@ import { join } from 'node:path';
 // each (elements_per_slide in crates/aislide-core/src/limits.rs), so every element that it draws on a slide has a frame, and the target
 // of a comment is found as long as the slide shows it.
 // parts: the part presets that one request carries, and that one answer suggests. reason: the length of the reason for a suggestion.
+// attachments: the images that the first request of a comment carries. attachment_bytes: a PNG or JPEG image as the page uploads it, the
+// most that the asset registry of the MCP server takes (register_review_attachments); attachment_svg_bytes: an SVG image, whose PNG
+// preview, of attachment_bytes at most, comes with it. attachment_dimension: the longest side of an image or a preview in pixels, about
+// what a model looks at without scaling it down. attachment_body_bytes: an upload, as base64 in JSON. pending_attachments: the images
+// uploaded for comments that are not added or saved yet, the oldest dropped first. attachment_store_bytes: the images of one review in
+// memory, pending ones included. file_bytes: a file that the page reads from a path that the user wrote in a request.
 export const REVIEW_LIMITS = Object.freeze({ comments: 200, entries: 20, text: 2000, body_bytes: 64 * 1024, image_cache_bytes: 48 * 1048576, wait_seconds: 600, elements: 3 * 256, response_bytes: 1048576,
-	parts: 3, reason: 240, part_image_cache_bytes: 24 * 1048576 });
+	parts: 3, reason: 240, part_image_cache_bytes: 24 * 1048576,
+	attachments: 3, attachment_bytes: 1048576, attachment_svg_bytes: 256 * 1024, attachment_dimension: 1568, attachment_body_bytes: 2 * 1048576,
+	pending_attachments: 12, attachment_store_bytes: 128 * 1048576, attachment_name: 120, file_bytes: 20 * 1048576, path: 1024 });
 export const REVIEW_STATUSES = Object.freeze(['open', 'addressed', 'needs_user', 'resolved']);
 // Rendered at the canvas size, as preview_presentation does by default. The core renders a few pages per request; a batch that it cannot
 // render is split until each page goes alone (see renderPages).
@@ -39,6 +52,11 @@ const transient = error => error?.name === 'BusyTimeoutError' || error?.name ===
 const SNAPSHOT_IDLE_MS = 30000;
 const DECK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COMMENT_ID = /^c[1-9][0-9]{0,5}$/;
+export const ATTACHMENT_ID = /^a[0-9a-f]{16}$/;
+// The images of the requests that a read of the assistant takes first (listing), by attachment ID: the MCP server shows them to the
+// assistant with the comments. The key is a symbol, so that the images never enter the JSON of the comments.
+export const REVIEW_ATTACHMENTS = Symbol('reviewAttachments');
+const ATTACHMENT_EXTENSIONS = new Map([['image/png', '.png'], ['image/jpeg', '.jpg'], ['image/svg+xml', '.svg']]);
 const TOKEN_HEADER = 'x-aislide-review-token';
 const ASSETS = new Map([['page.mjs', 'text/javascript; charset=utf-8'], ['page.css', 'text/css; charset=utf-8']]);
 const SECURITY_HEADERS = {
@@ -51,15 +69,68 @@ const SECURITY_HEADERS = {
 	'Cache-Control': 'no-store',
 };
 
-// `code`, when given, is a word that the page acts on; the message is for people.
+// `code`, when given, is a word that the page acts on; the message is for people. `details` go into the answer with them, such as the
+// images that a save names and the server no longer holds.
 export class ReviewError extends Error {
-	constructor(status, message, code) {
+	constructor(status, message, code, details) {
 		super(message);
 		this.name = 'ReviewError';
 		this.status = status;
 		if (code) this.code = code;
+		if (details) this.details = details;
 	}
 }
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// The format and the size in pixels of a PNG or JPEG image, as its header gives them; undefined for anything else. A JPEG image gives its
+// size in its first frame header (SOF0-SOF15 but DHT, JPG and DAC), after the segments before it.
+export function imageInfo(bytes) {
+	if (bytes.length >= 24 && bytes.subarray(0, 8).equals(PNG_SIGNATURE) && bytes.toString('latin1', 12, 16) === 'IHDR') {
+		return { mime_type: 'image/png', width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+	}
+	if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return undefined;
+	let offset = 2;
+	while (offset + 4 <= bytes.length) {
+		if (bytes[offset] !== 0xff) return undefined;
+		const marker = bytes[offset + 1];
+		// Fill bytes, and markers without a length.
+		if (marker === 0xff) { offset += 1; continue; }
+		if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { offset += 2; continue; }
+		const length = bytes.readUInt16BE(offset + 2);
+		if (length < 2) return undefined;
+		if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+			if (offset + 9 > bytes.length) return undefined;
+			return { mime_type: 'image/jpeg', height: bytes.readUInt16BE(offset + 5), width: bytes.readUInt16BE(offset + 7) };
+		}
+		offset += 2 + length;
+	}
+	return undefined;
+}
+// The text of an SVG image: UTF-8 whose root element is svg, after an XML declaration, comments, processing instructions or a document
+// type without an internal subset. Entity declarations are refused: they let a small file expand without end in what reads it.
+export function svgText(bytes) {
+	let text;
+	try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return undefined; }
+	text = text.replace(/^\uFEFF/, '');
+	if (/<!ENTITY/i.test(text)) return undefined;
+	return /^\s*(?:(?:<\?[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*>)\s*)*<svg[\s>/]/i.test(text) ? text : undefined;
+}
+// The format of an image file that the page reads from a path, from its content, not its name: PNG, JPEG, GIF, WebP or SVG. The page
+// decodes it and converts it to what an upload takes.
+export function sniffImage(bytes) {
+	if (bytes.length >= 8 && bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return 'image/png';
+	if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+	if (bytes.length >= 6 && ['GIF87a', 'GIF89a'].includes(bytes.toString('latin1', 0, 6))) return 'image/gif';
+	if (bytes.length >= 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+	return svgText(bytes) === undefined ? undefined : 'image/svg+xml';
+}
+// The name of an image as the page gives it: the last part of a path, without control characters, of at most attachment_name scalars.
+function attachmentName(value, fallback) {
+	const name = typeof value === 'string' ? value.replace(/[\u0000-\u001F\u007F-\u009F]/g, '').split(/[\\/]/).at(-1).trim() : '';
+	return Array.from(name).slice(0, REVIEW_LIMITS.attachment_name).join('') || fallback;
+}
+// A path that names a network share or a device, which the page does not read: \\server\share, \\?\..., \\.\... and //server.
+const networkPath = path => /^[\\/]{2}/.test(path);
 
 // One to `limit` (REVIEW_LIMITS.text) Unicode scalars, without control characters other than line breaks and tabs.
 export function reviewText(value, what = 'Comment text', limit = REVIEW_LIMITS.text) {
@@ -550,12 +621,178 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		return image;
 	}
 
+	// Images. The page uploads each image as soon as the user attaches it, and the server keeps it as pending until a comment that names it
+	// is added or saved: it then belongs to that comment (comment_id), and with --output-dir its file is written. A record holds the image
+	// as uploaded: a PNG or JPEG image, or an SVG image with its PNG preview, which the page and the assistant see in its place.
+	const attachmentSize = record => record.bytes.length + (record.preview?.bytes.length ?? 0);
+	const attachmentFiles = record => [`${record.id}${ATTACHMENT_EXTENSIONS.get(record.mime_type)}`, ...(record.preview ? [`${record.id}.preview.png`] : [])];
+	// What a request holds of an image, and what the page and the comment file show of it.
+	const attachmentSummary = record => ({ id: record.id, name: record.name, mime_type: record.mime_type, width: record.width, height: record.height, byte_length: record.bytes.length });
+	const attachmentsOf = (review, comment) => [...review.attachments.values()].filter(record => record.comment_id === comment.id);
+	// The image files of a review are written and deleted one after another, in the order of the changes, in aislide-review/<deck_id>/.
+	function imageFiles(review, task) {
+		if (!folder) return;
+		review.files = review.files.then(async () => {
+			await mkdir(folder, { recursive: true });
+			const directory = join(folder, review.deck_id);
+			await mkdir(directory, { recursive: true });
+			for (const path of [folder, directory]) {
+				const entry = await lstat(path);
+				if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('The image folder of the review is not a plain folder');
+			}
+			await task(directory);
+			review.image_error = null;
+		}).catch(error => { review.image_error = error instanceof Error ? error.message : 'An image file could not be saved'; });
+	}
+	function forgetAttachment(review, record) {
+		if (!review.attachments.delete(record.id)) return;
+		review.attachment_bytes -= attachmentSize(record);
+		if (record.comment_id !== null) {
+			imageFiles(review, async directory => {
+				for (const name of attachmentFiles(record)) await unlink(join(directory, name)).catch(error => { if (error?.code !== 'ENOENT') throw error; });
+			});
+		}
+	}
+	// The bytes of an upload, given as base64: at most `limit` of them.
+	function decodedImage(type, data, limit) {
+		if (!ATTACHMENT_EXTENSIONS.has(type)) throw new ReviewError(415, 'An image is uploaded as PNG, JPEG or SVG; the page converts other formats', 'attachment_invalid');
+		if (typeof data !== 'string' || !data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new ReviewError(400, 'data is the image as base64', 'attachment_invalid');
+		const bytes = data.length > Math.ceil(limit / 3) * 4 ? undefined : Buffer.from(data, 'base64');
+		if (!bytes || bytes.length > limit) throw new ReviewError(413, `The image is larger than ${Math.round(limit / 1024)} KiB`, 'attachment_invalid');
+		return bytes;
+	}
+	// The size of a PNG or JPEG image of the type that the upload names, within attachment_dimension.
+	function rasterSize(bytes, type) {
+		const info = imageInfo(bytes);
+		if (!info || info.mime_type !== type) throw new ReviewError(400, `The data is not a ${type === 'image/png' ? 'PNG' : 'JPEG'} image`, 'attachment_invalid');
+		if (!(info.width >= 1 && info.height >= 1 && Math.max(info.width, info.height) <= REVIEW_LIMITS.attachment_dimension)) {
+			throw new ReviewError(400, `An image is at most ${REVIEW_LIMITS.attachment_dimension} pixels on its longest side`, 'attachment_invalid');
+		}
+		return { width: info.width, height: info.height };
+	}
+	// An upload of the page: { name, mime_type, data } with the image as base64, and for an SVG image preview: { mime_type: 'image/png', data }.
+	// The oldest pending images give way to it beyond pending_attachments; an upload that the images of the review leave no room for is refused.
+	function addAttachment(review, body) {
+		const { name, mime_type: type, data, preview } = only(body, ['name', 'mime_type', 'data', 'preview']);
+		const svg = type === 'image/svg+xml';
+		const bytes = decodedImage(type, data, svg ? REVIEW_LIMITS.attachment_svg_bytes : REVIEW_LIMITS.attachment_bytes);
+		let size;
+		let shown = null;
+		if (svg) {
+			if (svgText(bytes) === undefined) throw new ReviewError(400, 'The data is not an SVG image: UTF-8 text whose root element is svg, without entity declarations', 'attachment_invalid');
+			if (!preview) throw new ReviewError(400, 'An SVG image comes with its PNG preview', 'attachment_invalid');
+			const given = only(preview, ['mime_type', 'data']);
+			if (given.mime_type !== 'image/png') throw new ReviewError(400, 'The preview of an SVG image is a PNG image', 'attachment_invalid');
+			const previewBytes = decodedImage('image/png', given.data, REVIEW_LIMITS.attachment_bytes);
+			size = rasterSize(previewBytes, 'image/png');
+			shown = { mime_type: 'image/png', bytes: previewBytes, ...size };
+		} else {
+			if (preview !== undefined) throw new ReviewError(400, 'Only an SVG image comes with a preview', 'attachment_invalid');
+			size = rasterSize(bytes, type);
+		}
+		const record = { id: `a${randomBytes(8).toString('hex')}`, comment_id: null, name: attachmentName(name, `image${ATTACHMENT_EXTENSIONS.get(type)}`), mime_type: type, ...size, bytes, preview: shown };
+		const pending = [...review.attachments.values()].filter(item => item.comment_id === null);
+		while (pending.length >= REVIEW_LIMITS.pending_attachments) forgetAttachment(review, pending.shift());
+		if (review.attachment_bytes + attachmentSize(record) > REVIEW_LIMITS.attachment_store_bytes) {
+			throw new ReviewError(413, `The images of this review take the ${REVIEW_LIMITS.attachment_store_bytes / 1048576} MiB kept for them; delete comments whose images are no longer needed`, 'attachments_full');
+		}
+		review.attachments.set(record.id, record);
+		review.attachment_bytes += attachmentSize(record);
+		return attachmentSummary(record);
+	}
+	// The page drops an image that the user took away before the comment was added or saved. An image of a comment goes with an edit of it.
+	function discardAttachment(review, id, body) {
+		const { action } = only(body, ['action']);
+		if (action !== 'discard') throw new ReviewError(400, 'Unknown action');
+		const record = review.attachments.get(id);
+		if (!record) return { discarded: false };
+		if (record.comment_id !== null) throw new ReviewError(409, 'The image belongs to a comment; edit the comment to take it away', 'attachment_bound');
+		forgetAttachment(review, record);
+		return { discarded: true };
+	}
+	// The images that a request carries: IDs of images that the page uploaded for it, or that the comment holds already (kept by an edit), at
+	// most REVIEW_LIMITS.attachments, each once. Undefined when the request names none. An image that is neither, such as a pending one that
+	// gave way to later uploads, is refused with the code attachment_gone and the IDs (missing), which the page takes away from the form.
+	function chosenAttachments(review, value, comment) {
+		if (value === undefined || value === null) return undefined;
+		if (!Array.isArray(value) || value.length > REVIEW_LIMITS.attachments) throw new ReviewError(400, `attachments lists at most ${REVIEW_LIMITS.attachments} images`);
+		const ids = [];
+		const missing = [];
+		for (const id of value) {
+			if (typeof id !== 'string' || !ATTACHMENT_ID.test(id)) throw new ReviewError(400, 'attachments lists the IDs of uploaded images');
+			if (ids.includes(id)) continue;
+			ids.push(id);
+			const record = review.attachments.get(id);
+			if (!record || (record.comment_id !== null && record.comment_id !== comment?.id)) missing.push(id);
+		}
+		if (missing.length) throw new ReviewError(409, `${missing.length} image(s) are no longer kept: attach them again`, 'attachment_gone', { missing });
+		return ids;
+	}
+	// The images that a request carries now belong to its comment, in the order given; with --output-dir their files are written.
+	function bindAttachments(review, comment, ids) {
+		return ids.map(id => {
+			const record = review.attachments.get(id);
+			if (record.comment_id === null) {
+				record.comment_id = comment.id;
+				imageFiles(review, async directory => {
+					await writeFile(join(directory, attachmentFiles(record)[0]), record.bytes, { flag: 'wx', mode: 0o600 });
+					if (record.preview) await writeFile(join(directory, attachmentFiles(record)[1]), record.preview.bytes, { flag: 'wx', mode: 0o600 });
+				});
+			}
+			return attachmentSummary(record);
+		});
+	}
+	// An image of a request, for the assistant: one that a comment holds. Those that the page uploaded for a comment not yet added are not
+	// the assistant's.
+	function heldAttachment(review, id) {
+		const record = typeof id === 'string' ? review.attachments.get(id) : undefined;
+		if (!record || record.comment_id === null) throw new ReviewError(404, `Unknown image ${clipped(id, 40)}; read the comments with list_review_comments`);
+		return record;
+	}
+	// An image file whose path the user wrote in a request: a full path on this machine, never a network share, of at most file_bytes, that
+	// holds a PNG, JPEG, GIF, WebP or SVG image by its content. The page decodes it and uploads it as it does a dropped file.
+	async function readImageFile(value) {
+		if (typeof value !== 'string' || !value.trim() || value.length > REVIEW_LIMITS.path || value.includes('\0')) throw new ReviewError(400, 'path is the full path of an image file', 'file_unreadable');
+		const path = value.trim().replace(/^"(.*)"$/, '$1');
+		if (networkPath(path)) throw new ReviewError(403, 'Files on network shares are not read; copy the image to this machine', 'file_unreadable');
+		if (!isAbsolute(path) || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(path))) {
+			throw new ReviewError(400, 'The path is not a full path: write it from the drive, as in C:\\Pictures\\logo.png', 'file_unreadable');
+		}
+		const failed = error => {
+			if (error instanceof ReviewError) return error;
+			if (['ENOENT', 'ENOTDIR'].includes(error?.code)) return new ReviewError(404, 'There is no file at this path', 'file_unreadable');
+			if (['EACCES', 'EPERM'].includes(error?.code)) return new ReviewError(403, 'The file cannot be read: access is denied', 'file_unreadable');
+			return new ReviewError(400, 'The file cannot be read', 'file_unreadable');
+		};
+		try {
+			// A link that leads to a network share is not followed there.
+			const real = await realpath(path);
+			if (networkPath(real)) throw new ReviewError(403, 'Files on network shares are not read; copy the image to this machine', 'file_unreadable');
+			const entry = await stat(real);
+			if (!entry.isFile()) throw new ReviewError(400, 'The path does not name a file', 'file_unreadable');
+			const tooLarge = () => new ReviewError(413, `The file is larger than ${REVIEW_LIMITS.file_bytes / 1048576} MB`, 'file_unreadable');
+			if (entry.size > REVIEW_LIMITS.file_bytes) throw tooLarge();
+			const bytes = await readFile(real);
+			if (bytes.length > REVIEW_LIMITS.file_bytes) throw tooLarge();
+			const type = sniffImage(bytes);
+			if (!type) throw new ReviewError(415, 'The file is not a PNG, JPEG, WebP, GIF or SVG image', 'file_unreadable');
+			if (type === 'image/svg+xml' && bytes.length > REVIEW_LIMITS.attachment_svg_bytes) {
+				throw new ReviewError(413, `An SVG image is at most ${REVIEW_LIMITS.attachment_svg_bytes / 1024} KiB`, 'file_unreadable');
+			}
+			return { bytes, mime_type: type, name: basename(real) };
+		} catch (error) { throw failed(error); }
+	}
+
 	// The user finished the review on the page (Finish review): they want no more changes. The finish holds while the deck shows the revision
 	// that they finished it on. A new request takes it back (createComment, userAction), and any change of the deck makes it lapse, so that a
-	// wait for the page waits again for the user to look at the new revision. Returns { at, revision }, or null.
+	// wait for the page waits again for the user to look at the new revision. Returns { at, revision }, or null. unsent_resolved names the
+	// comments that the user resolved before their last request reached the assistant, unsent or sent and not read yet: the finish is not
+	// the whole answer about them, and the assistant asks the user whether they still want those changes.
 	function finishedNow(review, summary) {
 		const { finished } = review;
-		return finished && finished.revision === summary.revision && finished.hash === summary.hash ? { at: finished.at, revision: finished.revision } : null;
+		if (!finished || finished.revision !== summary.revision || finished.hash !== summary.hash) return null;
+		const unsent = review.comments.filter(comment => comment.status === 'resolved' && comment.unsent_resolved).map(comment => comment.id);
+		return { at: finished.at, revision: finished.revision, ...(unsent.length ? { unsent_resolved: unsent } : {}) };
 	}
 
 	function pageState(review, open) {
@@ -563,7 +800,11 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		return {
 			deck_id: review.deck_id, title: summary.title, revision: summary.revision, hash: summary.hash, width: summary.width, height: summary.height,
 			slide_count: summary.slide_count, comments_version: review.version, counts: counts(review.comments), ai_waiting: review.waiters.size > 0,
-			pending: Boolean(review.pending), finished: finishedNow(review, summary), saved_to: folder ? join(folder, `${review.deck_id}.json`) : null, save_error: review.save_error,
+			pending: Boolean(review.pending), finished: finishedNow(review, summary), saved_to: folder ? join(folder, `${review.deck_id}.json`) : null,
+			save_error: review.save_error ?? review.image_error,
+			// What the page scales and converts an image to before it uploads it.
+			attachment_limits: { max: REVIEW_LIMITS.attachments, bytes: REVIEW_LIMITS.attachment_bytes, svg_bytes: REVIEW_LIMITS.attachment_svg_bytes,
+				dimension: REVIEW_LIMITS.attachment_dimension, file_bytes: REVIEW_LIMITS.file_bytes },
 		};
 	}
 
@@ -576,17 +817,20 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		const element = comment.element_id && slide ? elementIn(slide, comment.element_id, comment.element_layer) : undefined;
 		return {
 			id: comment.id, number: comment.number, status: comment.status, version: comment.version,
+			// A comment that the user resolved before its last request reached the assistant (finishedNow).
+			...(comment.unsent_resolved ? { unsent_resolved: true } : {}),
 			slide_id: comment.slide_id, slide_index: slide ? slide.index : null, slide_title: deckWide ? null : slide ? slide.title : comment.slide_title,
 			slide_exists: deckWide ? null : Boolean(slide),
 			target: deckWide ? 'deck' : comment.element_id ? 'element' : comment.point ? 'point' : 'slide',
 			...(comment.element_id ? { element: { id: comment.element_id, layer: comment.element_layer, path: element ? elementPath(slide, element) : comment.element_path, type: comment.element_type, label: comment.element_label,
 				exists: Boolean(element), frame: element ? { x: element.x, y: element.y, width: element.width, height: element.height } : null } } : {}),
 			...(comment.point ? { point: comment.point } : {}),
-			// The presets of an entry name the part with the names that the catalog gives it.
-			thread: comment.thread.map(entry => (entry.parts || entry.suggestions ? {
+			// The presets of an entry name the part with the names that the catalog gives it; its images are named by attachment ID.
+			thread: comment.thread.map(entry => (entry.parts || entry.suggestions || entry.attachments ? {
 				...entry,
 				...(entry.parts ? { parts: entry.parts.map(partSummary) } : {}),
 				...(entry.suggestions ? { suggestions: entry.suggestions.map(({ preset_id, reason }) => ({ ...partSummary(preset_id), reason })) } : {}),
+				...(entry.attachments ? { attachments: entry.attachments.map(({ id, ...image }) => ({ attachment_id: id, ...image })) } : {}),
 			} : entry)),
 			created_revision: comment.created_revision,
 			...(comment.addressed_revision === null ? {} : { addressed_revision: comment.addressed_revision }),
@@ -598,7 +842,8 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	// more counts those that did not fit, and next_after, the number of the last comment returned, continues the read: comments are kept
 	// in the order of their numbers, which are never used again, so the same read after it returns the rest, whatever their status.
 	// A read takes only the comments it returns: the rest of a sending, whether on other slides or beyond the budget, waits for the next
-	// read, and remaining counts it.
+	// read, and remaining counts it. The images of a first request that the read marks seen are named under REVIEW_ATTACHMENTS, for the
+	// assistant to see with it once; an edit of the request makes it unseen again.
 	function listing(review, open, status, slideId, take, after) {
 		const summary = open.summary();
 		const snapshot = snapshotOf(review, open, summary);
@@ -617,8 +862,13 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		const returned = selected.slice(0, comments.length);
 		const now = new Date().toISOString();
 		let seen = false;
+		const fresh = [];
 		for (const comment of take ? returned : []) {
-			if (comment.status === 'open' && !comment.seen_at) { comment.seen_at = now; seen = true; }
+			if (comment.status === 'open' && !comment.seen_at) {
+				comment.seen_at = now;
+				seen = true;
+				if (comment.thread.length === 1) fresh.push(...(comment.thread[0].attachments ?? []).map(image => image.id));
+			}
 		}
 		let submission = null;
 		const { pending } = review;
@@ -638,6 +888,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			...(finished ? { finished } : {}),
 			...(returned.length < selected.length ? { more: selected.length - returned.length, next_after: returned.at(-1).number } : {}),
 			comments,
+			...(fresh.length ? { [REVIEW_ATTACHMENTS]: fresh } : {}),
 		};
 	}
 
@@ -648,12 +899,13 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	}
 
 	// A comment is on the whole deck (target "deck"), or on a slide: on one of its elements, at a point or on the slide as a whole. Its request
-	// may carry part presets that the user picked (parts); the text says what to do with them.
+	// may carry part presets that the user picked (parts) and images that the page uploaded (attachments); the text says what to do with them.
 	function createComment(review, open, body) {
-		only(body, ['target', 'slide_id', 'slide_fingerprint', 'element_id', 'element_layer', 'point', 'text', 'parts']);
+		only(body, ['target', 'slide_id', 'slide_fingerprint', 'element_id', 'element_layer', 'point', 'text', 'parts', 'attachments']);
 		if (review.comments.length >= REVIEW_LIMITS.comments) throw new ReviewError(409, `At most ${REVIEW_LIMITS.comments} comments per deck; delete finished ones first`);
 		const text = reviewText(body.text);
 		const chosen = chosenParts(body.parts);
+		const images = chosenAttachments(review, body.attachments, null);
 		if (body.target !== undefined && body.target !== 'deck') throw new ReviewError(400, 'target is "deck" for a comment on the whole deck, and left out for a comment on a slide');
 		const summary = open.summary();
 		let slide = null;
@@ -695,6 +947,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			point, thread: [{ author: 'user', text, at: now, revision: summary.revision, ...(chosen?.length ? { parts: chosen } : {}) }],
 			created_at: now, updated_at: now, created_revision: summary.revision, sent_at: null, seen_at: null, addressed_revision: null,
 		};
+		if (images?.length) comment.thread[0].attachments = bindAttachments(review, comment, images);
 		review.comments.push(comment);
 		// A new request takes back a finish of the review.
 		review.finished = null;
@@ -710,9 +963,11 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	// the assistant answered or that was resolved meanwhile, and the reply to a comment that is open again. The page then keeps the text in
 	// the form that fits the comment now. A comment that is not there was deleted, from another tab for example: 404 with the code
 	// comment_gone, and the page moves the text to a new comment.
+	// Images go with the first request of a comment only: an edit changes them while the assistant has not answered the comment, and a reply
+	// carries none. Deleting a comment deletes its images.
 	function userAction(review, open, id, body) {
 		const saves = body?.action === 'edit' || body?.action === 'reopen';
-		only(body, saves ? ['action', 'text', 'version', 'parts'] : ['action', 'text']);
+		only(body, saves ? ['action', 'text', 'version', 'parts', 'attachments'] : ['action', 'text']);
 		const index = review.comments.findIndex(comment => comment.id === id);
 		if (index < 0) throw new ReviewError(404, 'Unknown comment: it does not exist or was deleted', 'comment_gone');
 		const comment = review.comments[index];
@@ -723,19 +978,31 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		const now = new Date().toISOString();
 		// An edit or a reply makes a new request: open, neither sent nor seen, and of a new version, so that an answer to the old request
 		// does not close it. It takes back a finish of the review, as a new comment does.
-		const reset = () => { comment.status = 'open'; comment.sent_at = null; comment.seen_at = null; comment.version += 1; review.finished = null; };
+		const reset = () => {
+			comment.status = 'open'; comment.sent_at = null; comment.seen_at = null; comment.version += 1; review.finished = null;
+			delete comment.unsent_resolved;
+		};
 		switch (body.action) {
 			case 'edit': {
 				if (comment.status !== 'open') throw new ReviewError(409, `The comment is ${comment.status} now: the assistant answered it, or it was resolved, after its form was opened; send the text as a reply, which opens it again`, 'comment_changed');
 				const entry = { text: reviewText(body.text), at: now, revision: open.summary().revision };
-				// parts, when given, replaces the presets of the request ([] takes them away); left out, they stay.
+				// parts, when given, replaces the presets of the request ([] takes them away); left out, they stay. attachments does the same for
+				// the images of a first request; a later request has none to change.
 				const chosen = chosenParts(body.parts);
+				const images = chosenAttachments(review, body.attachments, comment);
+				const first = comment.thread.length === 1;
+				if (images?.length && !first) throw new ReviewError(400, 'Images go with the first request of a comment, before the assistant answers it; a later request carries none', 'attachments_closed');
 				const last = comment.thread.at(-1);
 				// The edited request is of this moment, deck revision included; created_revision keeps the revision of the first one.
 				if (last.author === 'user') {
 					Object.assign(last, entry);
 					if (chosen?.length) last.parts = chosen;
 					else if (chosen) delete last.parts;
+					if (images && first) {
+						for (const record of attachmentsOf(review, comment)) if (!images.includes(record.id)) forgetAttachment(review, record);
+						if (images.length) last.attachments = bindAttachments(review, comment, images);
+						else delete last.attachments;
+					}
 				} else {
 					// A comment asked again without a reply ends with the answer of the assistant, which stays in the thread. The edit adds the
 					// request anew after it, with the presets of the last request of the user unless it names others.
@@ -747,6 +1014,9 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			}
 			case 'reopen': {
 				if (comment.status === 'open') throw new ReviewError(409, 'The comment is open again: it was reopened after its form was opened, from another tab for example; save the text as a change of the request instead', 'comment_changed');
+				if (Array.isArray(body.attachments) ? body.attachments.length : body.attachments != null) {
+					throw new ReviewError(400, 'A reply carries no images: images go with the first request of a comment', 'attachments_closed');
+				}
 				const chosen = chosenParts(body.parts);
 				const replied = body.text !== undefined && body.text !== null && body.text !== '';
 				// Presets come with a reply that says what to do with them.
@@ -757,10 +1027,14 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			}
 			case 'resolve':
 				if (comment.status === 'resolved') throw new ReviewError(409, 'The comment is already resolved', 'comment_changed');
+				// An open request that the assistant has not read, whether it was sent or not, does not reach it once resolved: a read lists
+				// open comments, and a finish drops a sending that waits. The comment says so (unsent_resolved) until a new request reopens it.
+				if (comment.status === 'open' && !comment.seen_at) comment.unsent_resolved = true;
 				comment.status = 'resolved';
 				break;
 			case 'delete':
 				review.comments.splice(index, 1);
+				for (const record of attachmentsOf(review, comment)) forgetAttachment(review, record);
 				changed(review);
 				return null;
 			default:
@@ -820,18 +1094,18 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	}
 
 	// A body over the limit is read to its end and dropped before the refusal goes out: a connection closed on unread data can lose the
-	// answer. One far beyond the limit ends the connection.
-	function readBody(request) {
+	// answer. One far beyond the limit ends the connection. An upload of an image has a limit of its own.
+	function readBody(request, limit = REVIEW_LIMITS.body_bytes) {
 		return new Promise((resolve, reject) => {
 			const chunks = [];
 			let size = 0;
 			request.on('data', chunk => {
 				size += chunk.length;
-				if (size > REVIEW_LIMITS.body_bytes * 16) { request.destroy(); return; }
-				if (size <= REVIEW_LIMITS.body_bytes) chunks.push(chunk);
+				if (size > Math.max(limit * 2, REVIEW_LIMITS.body_bytes * 16)) { request.destroy(); return; }
+				if (size <= limit) chunks.push(chunk);
 			});
 			request.on('end', () => {
-				if (size > REVIEW_LIMITS.body_bytes) { reject(new ReviewError(413, 'The request is too large')); return; }
+				if (size > limit) { reject(new ReviewError(413, 'The request is too large')); return; }
 				try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
 				catch { reject(new ReviewError(400, 'The request is not valid JSON')); }
 			});
@@ -882,9 +1156,18 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 				const image = await partImage(sample[1]);
 				return send(response, 200, image.bytes, image.mime_type);
 			}
+			// An image of a request, or one uploaded for a comment not yet added: a PNG or JPEG image, or the PNG preview of an SVG image. The
+			// SVG image itself is never served to the page.
+			const attachment = /^\/attachments\/([^/]+)$/.exec(route);
+			if (attachment && ATTACHMENT_ID.test(attachment[1])) {
+				const record = review.attachments.get(attachment[1]);
+				if (!record) throw new ReviewError(404, 'Unknown image', 'attachment_gone');
+				const image = record.preview ?? record;
+				return send(response, 200, image.bytes, image.mime_type);
+			}
 		}
 		if (request.method === 'POST') {
-			const body = await readBody(request);
+			const body = await readBody(request, route === '/attachments' ? REVIEW_LIMITS.attachment_body_bytes : REVIEW_LIMITS.body_bytes);
 			// A request that carries part presets is checked against the catalog, which is read first.
 			if (Array.isArray(body?.parts) && body.parts.length) await partCatalog();
 			const open = openDeck(deck_id);
@@ -895,6 +1178,15 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			if (comment && COMMENT_ID.test(comment[1])) { const saved = userAction(review, open, comment[1], body); return sendJson(response, 200, { version: review.version, comment: saved }); }
 			if (route === '/submit') { only(body, []); const sent = submit(review, open); return sendJson(response, 200, { version: review.version, ...sent }); }
 			if (route === '/finish') { const done = finish(review, open, body); return sendJson(response, 200, { version: review.version, ...done }); }
+			if (route === '/attachments') return sendJson(response, 201, { attachment: addAttachment(review, body) });
+			const attachment = /^\/attachments\/([^/]+)$/.exec(route);
+			if (attachment && ATTACHMENT_ID.test(attachment[1])) return sendJson(response, 200, discardAttachment(review, attachment[1], body));
+			// The bytes of an image file whose path the user wrote; the page converts them and uploads them as an image.
+			if (route === '/files') {
+				const { path } = only(body, ['path']);
+				const file = await readImageFile(path);
+				return send(response, 200, file.bytes, file.mime_type);
+			}
 		}
 		throw new ReviewError(request.method === 'GET' || request.method === 'POST' ? 404 : 405, 'Not found');
 	}
@@ -918,7 +1210,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		} catch (error) {
 			const status = error instanceof ReviewError ? error.status : error?.name === 'BusyTimeoutError' ? 503 : 500;
 			const message = error instanceof Error ? error.message : 'The request failed';
-			if (!response.headersSent) sendJson(response, status, { error: message, ...(error instanceof ReviewError && error.code ? { code: error.code } : {}) });
+			if (!response.headersSent) sendJson(response, status, { error: message, ...(error instanceof ReviewError ? { ...(error.code ? { code: error.code } : {}), ...error.details } : {}) });
 			else response.destroy();
 		}
 	}
@@ -950,7 +1242,8 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		let review = reviews.get(deck_id);
 		if (!review) {
 			review = { deck_id, title: '', comments: [], version: 0, next_number: 1, submissions: 0, pending: null, finished: null, waiters: new Set(),
-				snapshot: null, images: new Map(), image_bytes: 0, renders: new Map(), saving: null, dirty: false, save_error: null };
+				snapshot: null, images: new Map(), image_bytes: 0, renders: new Map(), saving: null, dirty: false, save_error: null,
+				attachments: new Map(), attachment_bytes: 0, files: Promise.resolve(), image_error: null };
 			reviews.set(deck_id, review);
 		}
 		return review;
@@ -974,6 +1267,27 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		},
 		list(deck_id, { status = 'open', slide_id, after } = {}) {
 			return listing(reviewOf(deck_id), openDeck(deck_id), status, slide_id, true, after);
+		},
+		// The images of requests as the assistant sees them: a PNG or JPEG image each, and for an SVG image its PNG preview
+		// (source_mime_type names the SVG image).
+		attachmentImages(deck_id, ids) {
+			const review = reviewOf(deck_id);
+			openDeck(deck_id);
+			return ids.map(id => {
+				const record = heldAttachment(review, id);
+				const shown = record.preview ?? record;
+				return { attachment_id: record.id, comment_id: record.comment_id, name: record.name, mime_type: shown.mime_type, width: shown.width, height: shown.height,
+					bytes: shown.bytes, ...(record.preview ? { source_mime_type: record.mime_type } : {}) };
+			});
+		},
+		// The images of requests as uploaded, to register as assets: a PNG or JPEG image, or an SVG image itself.
+		attachmentSources(deck_id, ids) {
+			const review = reviewOf(deck_id);
+			openDeck(deck_id);
+			return ids.map(id => {
+				const record = heldAttachment(review, id);
+				return { attachment_id: record.id, comment_id: record.comment_id, name: record.name, mime_type: record.mime_type, width: record.width, height: record.height, bytes: record.bytes };
+			});
 		},
 		// An answer may suggest part presets (suggestions); they are checked against the catalog, which is read first, before anything is
 		// checked or recorded. A call cancelled meanwhile (signal) records nothing, so that a retry records its answers once; the read of the

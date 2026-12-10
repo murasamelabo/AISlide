@@ -48,6 +48,7 @@
 			<h2 id="composer-title"></h2>
 			<label class="field"><span data-text="target"></span><select id="target"></select></label>
 			<label class="field"><span data-text="request"></span><textarea id="composer-text" rows="4" maxlength="4000" required></textarea></label>
+			<div id="composer-images" class="image-tools" hidden></div>
 			<div id="composer-parts" class="part-tools" hidden></div>
 			<div class="actions">
 				<button type="submit" id="composer-add" class="primary" data-text="add"></button>
@@ -67,6 +68,14 @@
 	</aside>
 </main>
 <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+<input id="image-picker" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.svg" multiple hidden>
+<dialog id="viewer" class="viewer-dialog" aria-labelledby="viewer-name">
+	<figure>
+		<img id="viewer-image" alt="">
+		<figcaption id="viewer-name"></figcaption>
+	</figure>
+	<div class="actions"><button type="button" id="viewer-close" data-text="closeViewer"></button></div>
+</dialog>
 <dialog id="gallery" class="gallery" aria-labelledby="gallery-title">
 	<div class="gallery-head">
 		<h2 id="gallery-title" data-text="galleryTitle"></h2>
