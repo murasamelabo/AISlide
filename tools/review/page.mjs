@@ -73,6 +73,7 @@ const TEXT = japanese ? {
 	imagesMax: max => `画像は ${max} 枚まで添えられます。`,
 	imageFailed: (name, message) => `${name} を添付できませんでした: ${message}`,
 	pathFailed: (path, message) => `${path} の画像を添付できませんでした: ${message}`,
+	imagesMissed: (reasons, adding) => `${reasons.map(reason => reason.replace(/[。.]$/, '')).join('。')}。${adding ? 'コメントはまだ追加していません。添付できなかった画像を除いて追加するときは、もう一度「コメントを追加」を押してください。' : '変更はまだ保存していません。添付できなかった画像を除いて保存するときは、もう一度「保存」を押してください。'}`,
 	imageUnsupported: 'この画像は読み込めません。PNG、JPEG、WebP、GIF、SVG の画像を添付してください。',
 	imageTooLarge: '画像を小さくしても、送れる大きさに収まりませんでした。', svgTooLarge: kib => `SVG 画像は ${kib} KiB までです。`,
 	imagesGone: n => `${n} 枚の画像がサーバーに残っていなかったため、外しました。もう一度添付してください。`,
@@ -151,6 +152,7 @@ const TEXT = japanese ? {
 	imagesMax: max => `You can attach up to ${max} images.`,
 	imageFailed: (name, message) => `${name} could not be attached: ${message}`,
 	pathFailed: (path, message) => `The image at ${path} could not be attached: ${message}`,
+	imagesMissed: (reasons, adding) => `${reasons.map(reason => reason.replace(/[。.]$/, '')).join('. ')}. ${adding ? 'The comment is not added yet. To add it without the images that could not be attached, press Add comment again.' : 'The change is not saved yet. To save it without the images that could not be attached, press Save again.'}`,
 	imageUnsupported: 'This image cannot be read. Attach a PNG, JPEG, WebP, GIF or SVG image.',
 	imageTooLarge: 'The image does not fit the size that can be sent, even scaled down.', svgTooLarge: kib => `An SVG image can be at most ${kib} KiB.`,
 	imagesGone: n => `${n} image(s) were no longer kept by the server and were removed. Attach them again.`,
@@ -1014,10 +1016,26 @@ function attachPaths(owner, text) {
 	for (const path of fresh) form.triedPaths.add(path);
 	if (fresh.length) attachImages(form, fresh.map(path => ({ name: path.split(/[\\/]/).at(-1), path })));
 }
-// Before a form is sent, the paths written in its text are read and the images on their way are waited for: they go with it.
+// Before a form is sent, the paths written in the text that it sends are read and the images on their way are waited for: they go with it.
+// text() gives that text as it is now, so that the paths that the user writes meanwhile are read too: the wait ends when the text names no
+// path not tried yet and no image is on its way. Returns why the images that did not come meanwhile did not (form.missed, see imageMissed):
+// the save stops on them once, as its own notice would take the place of theirs at once, and the user sends again without them. An image
+// that failed before the save was shown failing while the user could still act on it.
 async function settleImages(form, text) {
-	attachPaths(form, text);
-	await Promise.allSettled(uploadsOf(form).map(upload => upload.promise));
+	form.missed = [];
+	try {
+		for (;;) {
+			attachPaths(form, text());
+			const waiting = uploadsOf(form);
+			if (!waiting.length) return form.missed;
+			await Promise.allSettled(waiting.map(upload => upload.promise));
+		}
+	} finally { delete form.missed; }
+}
+// Says why an image did not come. A form that waits to be sent keeps the reason too (settleImages).
+function imageMissed(form, reason) {
+	notice(reason);
+	form?.missed?.push(reason);
 }
 
 // Attaches images to a form, each converted and uploaded on its own, up to the room left in the form. sources are { name, blob } for a file
@@ -1026,7 +1044,7 @@ function attachImages(owner, sources) {
 	const form = holderOf(owner);
 	if (!form || !takesImages(form)) { notice(TEXT.imagesNotAttached); return; }
 	const room = imagesMax() - form.attachments.length - uploadsOf(form).length;
-	if (sources.length > room) notice(TEXT.imagesMax(imagesMax()));
+	if (sources.length > room) imageMissed(form, TEXT.imagesMax(imagesMax()));
 	for (const source of sources.slice(0, Math.max(0, room))) {
 		const upload = { owner: form, name: source.name };
 		upload.promise = uploadImage(upload, source).finally(() => {
@@ -1046,11 +1064,11 @@ async function uploadImage(upload, source) {
 		// The form may have closed, or stopped taking images, while the image was on its way.
 		const form = holderOf(upload.owner);
 		if (!form || !takesImages(form)) { discardImages([attachment]); notice(form ? TEXT.imagesClosed : TEXT.imagesNotAttached); return; }
-		if (form.attachments.length >= imagesMax()) { discardImages([attachment]); notice(TEXT.imagesMax(imagesMax())); return; }
+		if (form.attachments.length >= imagesMax()) { discardImages([attachment]); imageMissed(form, TEXT.imagesMax(imagesMax())); return; }
 		form.attachments = [...form.attachments, attachment];
 	} catch (error) {
 		const message = error.name === 'TimeoutError' ? TEXT.imageTimeout : error.message;
-		notice(source.path ? TEXT.pathFailed(source.path, message) : TEXT.imageFailed(source.name, message));
+		imageMissed(holderOf(upload.owner), source.path ? TEXT.pathFailed(source.path, message) : TEXT.imageFailed(source.name, message));
 	}
 }
 // An attached image as the server takes it (attachment_limits): PNG or JPEG of at most `bytes`, scaled down to `dimension` pixels on its
@@ -1542,13 +1560,17 @@ function inlineForm(comment, mode) {
 		const text = area.value.trim();
 		if (mode === 'edit') {
 			if (!text || owner.settling) return;
-			// Paths written in the text are read, and the images on their way are waited for, before the save: they go with it. The card may be
-			// drawn again meanwhile, as when the user takes a part away, with the text in a new box: what is saved is the text of the form
-			// (owner.text), which the box that the user types in keeps up to date, not that of this box.
+			// Paths written in the text are read, and the images on their way are waited for, before the save: they go with it, and an image that
+			// did not come meanwhile stops the save once (settleImages). The card may be drawn again meanwhile, as when the user takes a part away,
+			// with the text in a new box: the text read and saved is that of the form (owner.text), which the box that the user types in keeps up
+			// to date, not that of this box.
 			owner.settling = true;
-			try { await settleImages(owner, area.value); } finally { owner.settling = false; }
+			let missed = [];
+			try { missed = await settleImages(owner, () => owner.text ?? area.value); } finally { owner.settling = false; }
+			if (editing !== owner) return;
+			if (missed.length) { notice(TEXT.imagesMissed(missed, false)); return; }
 			const typed = (owner.text ?? area.value).trim();
-			if (editing === owner && typed) act(comment, 'edit', typed);
+			if (typed) act(comment, 'edit', typed);
 			return;
 		}
 		// The server takes presets with a reply that says what to do with them.
@@ -1925,12 +1947,17 @@ function wire() {
 		event.preventDefault();
 		if (!draft || (!draft.deck && !slideOf(draft.slideId)) || draft.sending) return;
 		// What is sent: the user may type on, pick another target or click another place while the request is out. Paths of images written in
-		// the text are read first, and the images on their way are waited for: they go with the comment. A composer given another place or
-		// closed meanwhile is added again from there.
+		// the text are read first, and the images on their way are waited for: they go with the comment, and an image that did not come
+		// meanwhile stops it once (settleImages). A composer given another place or closed meanwhile is added again from there.
 		const sent = draft;
 		sent.sending = true;
-		try { await settleImages(sent, $('composer-text').value); } catch { /* An image that did not come says so itself. */ }
+		const missed = await settleImages(sent, () => $('composer-text').value).catch(() => []);
 		if (draft !== sent) { sent.sending = false; return; }
+		if (missed.length) {
+			sent.sending = false;
+			notice(TEXT.imagesMissed(missed, true));
+			return;
+		}
 		const value = $('target').value;
 		const body = draft.deck ? { target: 'deck', text: $('composer-text').value } : { slide_id: draft.slideId, slide_fingerprint: draft.fingerprint, text: $('composer-text').value };
 		const hit = draftHit();
