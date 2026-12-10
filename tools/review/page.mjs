@@ -43,8 +43,8 @@ const TEXT = japanese ? {
 	commentReopened: 'このコメントは、返信欄を開いた後に別の画面で再依頼されたため、送りませんでした。入力した文や選んだ図解は編集欄に残っています。保存すると、今の依頼がこの内容に置き換わります。',
 	commentChangedNothing: 'このコメントは別の操作で先に変わっていたため、何もしませんでした。今の内容を確かめてください。',
 	commentGone: 'このコメントは、別の画面で削除されていました。',
-	commentGoneMoved: 'このコメントは、別の画面で削除されていました。入力した文や選んだ図解は、新しいコメントの欄に移しました。付け先を確かめてから追加してください。',
-	commentGoneMovedOverflow: max => `このコメントは、別の画面で削除されていました。入力した文や選んだ図解は、新しいコメントの欄に移しました。図解は ${max} 個までしか添えられないため、添えきれなかった図解の ID は本文の最後に書き足しました。付け先を確かめてから追加してください。`,
+	commentGoneMoved: 'このコメントは、別の画面で削除されていました。入力した文や、選んだ図解・添えた画像は、新しいコメントの欄に移しました。付け先を確かめてから追加してください。',
+	commentGoneMovedOverflow: max => `このコメントは、別の画面で削除されていました。入力した文や、選んだ図解・添えた画像は、新しいコメントの欄に移しました。図解は ${max} 個までしか添えられないため、添えきれなかった図解の ID は本文の最後に書き足しました。付け先を確かめてから追加してください。`,
 	deleting: '削除しています…',
 	slideChanged: 'コメントの付け先を選んだ後に、このスライドが変わりました。今のスライドで付け先を確かめてから、もう一度追加してください。入力した文は残っています。',
 	added: 'コメントを追加しました。', updated: 'デッキが更新されました。', loading: '読み込み中…', renderFailed: 'このスライドを表示できませんでした。',
@@ -78,6 +78,7 @@ const TEXT = japanese ? {
 	imageTooLarge: '画像を小さくしても、送れる大きさに収まりませんでした。', svgTooLarge: kib => `SVG 画像は ${kib} KiB までです。`,
 	imagesGone: n => `${n} 枚の画像がサーバーに残っていなかったため、外しました。もう一度添付してください。`,
 	imagesClosed: '画像は、AI が回答する前の最初の依頼にだけ添えられます。この欄で添えた画像は外しました。必要なら新しいコメントに添えてください。',
+	imagesDropped: (names, max) => `画像は ${max} 枚までしか添えられないため、${names.join('、')} は外しました。必要なら、ほかの画像を外してから添付し直してください。`,
 	imagesNotAttached: '画像を添える欄がもうないため、添えませんでした。', imagesList: names => `画像: ${names.join(', ')}（画像そのものは残りません）`,
 	imageView: name => `${name} を大きく表示`, closeViewer: '閉じる',
 } : {
@@ -122,8 +123,8 @@ const TEXT = japanese ? {
 	commentReopened: 'Not sent: after the reply box was opened, this comment was opened again elsewhere. What you typed or chose is in its edit box now; saving it replaces the current request.',
 	commentChangedNothing: 'Nothing was done: this comment had changed first. Check it as it is now.',
 	commentGone: 'This comment was deleted elsewhere.',
-	commentGoneMoved: 'This comment was deleted elsewhere. What you typed or chose is in the new comment box now; check where it goes, then add it.',
-	commentGoneMovedOverflow: max => `This comment was deleted elsewhere. What you typed or chose is in the new comment box now; only ${max} parts can be attached, so the IDs of those that did not fit are at the end of the text. Check where it goes, then add it.`,
+	commentGoneMoved: 'This comment was deleted elsewhere. What you typed, chose or attached is in the new comment box now; check where it goes, then add it.',
+	commentGoneMovedOverflow: max => `This comment was deleted elsewhere. What you typed, chose or attached is in the new comment box now; only ${max} parts can be attached, so the IDs of those that did not fit are at the end of the text. Check where it goes, then add it.`,
 	deleting: 'Deleting…',
 	slideChanged: 'This slide changed after you chose where the comment goes. Check the target on the slide as it is now, then add the comment again. Your text is still here.',
 	added: 'Comment added.', updated: 'The deck has been updated.', loading: 'Loading…', renderFailed: 'This slide could not be shown.',
@@ -157,6 +158,7 @@ const TEXT = japanese ? {
 	imageTooLarge: 'The image does not fit the size that can be sent, even scaled down.', svgTooLarge: kib => `An SVG image can be at most ${kib} KiB.`,
 	imagesGone: n => `${n} image(s) were no longer kept by the server and were removed. Attach them again.`,
 	imagesClosed: 'Images go with the first request of a comment only, before the AI answers it. The images attached here were removed; attach them to a new comment if you need them.',
+	imagesDropped: (names, max) => `Only ${max} images can be attached, so ${names.join(', ')} ${names.length === 1 ? 'was' : 'were'} removed; to keep ${names.length === 1 ? 'it' : 'them'}, remove another image and attach ${names.length === 1 ? 'it' : 'them'} again.`,
 	imagesNotAttached: 'The images were not attached: their form is gone.', imagesList: names => `Images: ${names.join(', ')} (the images themselves are not kept)`,
 	imageView: name => `Show ${name} larger`, closeViewer: 'Close',
 };
@@ -1417,9 +1419,10 @@ function keepDraft(form, comment, now) {
 	if (!now) {
 		editing = null;
 		// The images of the deleted comment went with it; those that the form took in go to the new comment.
-		const overflow = moveToComposer(comment, form.text ?? '', form.parts ?? [], newImages(form));
+		const moved = moveToComposer(comment, form.text ?? '', form.parts ?? [], newImages(form));
 		handGallery(form, draft);
-		return overflow ? TEXT.commentGoneMovedOverflow(partsMax()) : TEXT.commentGoneMoved;
+		const message = moved.overflow ? TEXT.commentGoneMovedOverflow(partsMax()) : TEXT.commentGoneMoved;
+		return moved.dropped.length ? `${message} ${TEXT.imagesDropped(moved.dropped, imagesMax())}` : message;
 	}
 	const mode = formMode(now);
 	// Images go with the first request only: once the AI has answered the comment, the form lets go of the images that it took in.
@@ -1452,8 +1455,9 @@ function keepDraft(form, comment, now) {
 // otherwise at the same point, or on the whole slide. The user checks the target and adds it, or cancels. When the slide is gone too, a
 // click on a slide gives it a place. A new comment being written already keeps its own target, and this text follows its text. The presets
 // of the form go with the text, up to the limit with those of the new comment; the IDs of those that do not fit are written at the end of
-// the text, where the user sees them and can choose them again. Returns whether any did not fit. The images that the form took in go with
-// the text too, up to the limit with those of the new comment.
+// the text, where the user sees them and can choose them again. The images that the form took in go with the text too, up to the limit
+// with those of the new comment; those that do not fit are dropped, and named for the user, who can attach them again. Returns whether
+// presets did not fit (overflow) and the names of the images that did not (dropped).
 function moveToComposer(comment, text, parts, images = []) {
 	const area = $('composer-text');
 	const merged = [...new Set([...(draft?.parts ?? []), ...parts])];
@@ -1477,11 +1481,12 @@ function moveToComposer(comment, text, parts, images = []) {
 		area.focus();
 	}
 	draft.attachments = pictures.slice(0, imagesMax());
-	discardImages(pictures.slice(imagesMax()));
+	const dropped = pictures.slice(imagesMax());
+	discardImages(dropped);
 	if (overflow.length) area.value = listOverflow(area.value, overflow);
 	renderComposerParts();
 	renderComposerImages();
-	return overflow.length > 0;
+	return { overflow: overflow.length > 0, dropped: dropped.map(image => image.name) };
 }
 // Whether a form holds what no comment holds yet: text that the user typed, other than what the form started with (original), or presets
 // other than those it started with (originalParts). An edit starts from the request, and a new comment and a reply from nothing, so a reply
