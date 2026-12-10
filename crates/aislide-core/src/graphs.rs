@@ -784,12 +784,25 @@ fn offset_endpoint(node: &GraphNode, port: Port, other: &GraphNode, offset: Opti
         Port::Top => [0.5 + offset, inset], Port::Bottom => [0.5 + offset, 1.0 - inset],
         Port::Left => [inset, 0.5 + offset], Port::Right | Port::Auto => [1.0 - inset, 0.5 + offset],
     };
-    (node.x + (point[0] * 1e6).round() / 1e6 * node.width, node.y + (point[1] * 1e6).round() / 1e6 * node.height, original.2)
+    // The position along the side is scaled unrounded: rounding it first moved a point by up to half a millionth of the side, so a point
+    // offset to face another node's center (issue 127) missed it by a fraction of a pixel. Connection sites keep their own rounding.
+    (node.x + point[0] * node.width, node.y + point[1] * node.height, original.2)
 }
+
+/// The smallest width or height of a connector frame. A straight or elbow route keeps to the frame's corners and edges only when the
+/// endpoints are this far apart on each axis or exactly aligned on it, so `edge_points` aligns endpoints that are closer than this.
+const MIN_CONNECTOR_EXTENT: f64 = 0.01;
 
 pub fn edge_points(source: &GraphNode, target: &GraphNode, edge: &GraphEdge) -> Vec<[f64; 2]> {
     let start = offset_endpoint(source, edge.source_port, target, edge.source_offset);
-    let end = offset_endpoint(target, edge.target_port, source, edge.target_offset);
+    let mut end = offset_endpoint(target, edge.target_port, source, edge.target_offset);
+    // Endpoints less than the frame floor apart on an axis are aligned on it (issue 127): the gap is floating-point or rounding residue of
+    // an offset meant to face the other node, and widening the frame to the floor would leave the route off its corners, which no
+    // straight or bent DrawingML connector draws. A manual route is drawn as a freeform line and keeps its endpoints.
+    if edge.route != Route::Manual {
+        if (end.0 - start.0).abs() < MIN_CONNECTOR_EXTENT { end.0 = start.0; }
+        if (end.1 - start.1).abs() < MIN_CONNECTOR_EXTENT { end.1 = start.1; }
+    }
     let mut points = vec![[start.0, start.1]];
     if edge.route == Route::Manual { points.extend(edge.waypoints.iter().copied()); }
     if edge.route == Route::Elbow && start.0 != end.0 && start.1 != end.1 {
@@ -1835,7 +1848,7 @@ pub(crate) fn create_with_label_boxes_unfitted(id: &str, spec: &GraphSpec, theme
         let end = offset_endpoint(target, edge.target_port, source, edge.target_offset);
         let points = edge_points(source, target, edge);
         let left = points.iter().map(|point| point[0]).fold(f64::INFINITY, f64::min); let top = points.iter().map(|point| point[1]).fold(f64::INFINITY, f64::min);
-        let width = (points.iter().map(|point| point[0]).fold(f64::NEG_INFINITY, f64::max) - left).max(0.01); let height = (points.iter().map(|point| point[1]).fold(f64::NEG_INFINITY, f64::max) - top).max(0.01);
+        let width = (points.iter().map(|point| point[0]).fold(f64::NEG_INFINITY, f64::max) - left).max(MIN_CONNECTOR_EXTENT); let height = (points.iter().map(|point| point[1]).fold(f64::NEG_INFINITY, f64::max) - top).max(MIN_CONNECTOR_EXTENT);
         let points = points.into_iter().map(|point| [((point[0] - left) / width * 1e6).round() / 1e6, ((point[1] - top) / height * 1e6).round() / 1e6]).collect();
         children.push(Element::Connector { visual: None, id: format!("{prefix}-e-{}", edge.id), x: left, y: top, width, height, color: edge.color.clone(), stroke_width: edge.stroke_width.unwrap_or(2.0), arrow: edge.arrow, flip_v: false,
             start: Some(Connection { element_id: format!("{prefix}-n-{}", source.id), site: site_indices.get(&(source.id.as_str(), edge.id.as_str())).copied().unwrap_or(start.2) }), end: Some(Connection { element_id: format!("{prefix}-n-{}", target.id), site: site_indices.get(&(target.id.as_str(), edge.id.as_str())).copied().unwrap_or(end.2) }), routing: Some(crate::model::ConnectorRouting { points, custom: edge.route == Route::Manual, start_arrow: edge.start_arrow, dashed: edge.dashed }) });

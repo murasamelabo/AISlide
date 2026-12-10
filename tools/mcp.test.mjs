@@ -619,6 +619,31 @@ test('issue61 every GraphIcon site accepts a prepared asset handle through MCP a
   }
 });
 
+test('issue127 an offset endpoint level with the other node center draws a straight connector through MCP', async () => {
+  const client = new Client({ name: 'aislide-issue127', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, `${name}: ${JSON.stringify(result.content)}`);
+    return JSON.parse(result.content[0].text);
+  };
+  try {
+    await client.connect(transport);
+    // The hub's right-side point at offset -0.4140625 lies at y = (0.5 - 0.4140625) * 512 = 44, level with the center of the card's left
+    // side. Rounding it first left the route 0.0256 off the frame's corner, which the core rejected as no DrawingML connector preset.
+    for (const route of ['straight', 'elbow']) {
+      const spec = { version: 1, title: 'Repro', show_title: false, groups: [],
+        nodes: [{ id: 'hub', label: 'Hub', kind: 'rectangle', x: 0, y: 0, width: 240, height: 512 }, { id: 'card', label: 'Card', kind: 'rectangle', x: 400, y: 0, width: 752, height: 88 }],
+        edges: [{ id: 'e', source: 'hub', target: 'card', source_port: 'right', target_port: 'left', source_offset: -0.4140625, route }] };
+      const graph = await call('create_graph', { id: 'repro', spec });
+      const edge = graph.children.find(child => child.type === 'connector');
+      assert.deepEqual(edge.routing.points, [[0, 0], [1, 0]], route);
+    }
+  } finally {
+    await client.close();
+  }
+});
+
 // Keywords of JSON Schema that bound what a caller may send; the MCP zod schema and the core schema must agree on each of them.
 const boundKeywords = ['minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minItems', 'maxItems'];
 // zod publishes the safe integer range for an unbounded `.int()`, which is not a bound that anyone chose.

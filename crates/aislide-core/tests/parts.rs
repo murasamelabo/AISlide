@@ -1662,3 +1662,137 @@ fn issue111_chart_parts_accept_up_to_32_categories_preserve_all_points_and_rende
     let err_m = execute_request(json!({"op":"create_part","id":"cm","spec":mismatch})).unwrap_err().to_string();
     assert!(err_m.contains("2") && err_m.contains("3"), "{err_m}");
 }
+
+/// A square PNG of noise, which does not compress: at 536 px a side it is about 860 KB, so two inline copies pass 2 MiB.
+fn issue123_noise_png(seed: u32, side: u32) -> String {
+    let mut state = seed;
+    let pixels = (0..side * side * 3).map(|_| { state ^= state << 13; state ^= state >> 17; state ^= state << 5; state as u8 }).collect();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_raw(side, side, pixels).unwrap().write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    STANDARD.encode(bytes.into_inner())
+}
+
+fn issue123_screenshot(base64: &str, label: &str) -> Value {
+    json!({"version":1,"preset":"list-enumeration/screenshot-callouts","title":"Settings","data":{"kind":"screenshot_callouts",
+        "image":{"base64":base64,"mime_type":"image/png","alt":"Synthetic settings screen"},
+        "callouts":[{"x":0.25,"y":0.2,"label":label,"detail":"Turn the synthetic feature on."},{"x":0.7,"y":0.6,"label":"Save","detail":"Keep the change."}]}})
+}
+
+/// One slide per image, each with a screenshot part `shot-N` on slide `slide-N`.
+fn issue123_document(images: &[String]) -> Value {
+    let slides: Vec<Value> = (0..images.len()).map(|index| json!({"id":format!("slide-{index}"),"title":"Screens","background":"FFFFFF","notes":"Synthetic examples","elements":[]})).collect();
+    let mut document = execute_request(json!({"op":"new_document","id":"screens","deck":{"version":1,"title":"Screens","width":1280,"height":720,"slides":slides}})).unwrap();
+    for (index, image) in images.iter().enumerate() {
+        let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":index,"slide_id":format!("slide-{index}"),"id":format!("shot-{index}"),"spec":issue123_screenshot(image, "Enable")})).unwrap();
+        document = inserted["document"].clone();
+    }
+    document
+}
+
+fn issue123_provenance(base64: &Value) -> (Package, String, String) {
+    let package = Package::open(STANDARD.decode(base64.as_str().unwrap()).unwrap()).unwrap();
+    let path = package.parts().keys().find(|path| path.starts_with("customXml/aislide-provenance") && path.ends_with(".xml")).unwrap().clone();
+    let xml = package.text(&path).unwrap().to_owned();
+    (package, path, xml)
+}
+
+fn issue123_reference(base64: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("aislide-media:sha256:{:x}", Sha256::digest(STANDARD.decode(base64).unwrap()))
+}
+
+#[test]
+fn issue123_part_images_that_slides_draw_are_stored_by_reference_and_reopen_managed() {
+    let images = [issue123_noise_png(1, 536), issue123_noise_png(2, 536)];
+    assert!(images.iter().all(|image| image.len() > 1_100_000));
+    let document = issue123_document(&images);
+    // Inline, the record held both screenshots a second time and the export failed with "provenance XML > 2 MiB".
+    let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+    let (_, path, xml) = issue123_provenance(&exported["base64"]);
+    assert!(xml.len() < 64 * 1024, "{path}: {} bytes", xml.len());
+    for image in &images { assert!(xml.contains(&issue123_reference(image)) && !xml.contains(&image[..64])); }
+    // Reopened, each definition has its image back, byte for byte, and both parts are still managed.
+    let opened = execute_request(json!({"op":"open_presentation","id":"screens-open","base64":exported["base64"]})).unwrap();
+    let reopened = &opened["document"];
+    assert!(!opened["warnings"].to_string().contains("PART_METADATA_UNMANAGED"), "{}", opened["warnings"]);
+    assert_eq!(reopened["parts"].as_array().unwrap().len(), 2);
+    for (index, image) in images.iter().enumerate() {
+        assert_eq!(reopened["parts"][index]["stale"], false);
+        assert_eq!(reopened["parts"][index]["spec"]["data"]["image"]["base64"].as_str().unwrap(), image.as_str());
+    }
+    assert_eq!(execute_request(json!({"op":"export_presentation","document":reopened})).unwrap()["base64"], exported["base64"]);
+    // update_part draws the part again from the restored image, and the new record refers to it again.
+    let updated = execute_request(json!({"op":"update_part","document":reopened,"expected_revision":0,"slide_id":"slide-1","id":"shot-1","spec":issue123_screenshot(&images[1], "Turn on")})).unwrap();
+    let saved = execute_request(json!({"op":"export_presentation","document":updated["document"]})).unwrap();
+    let (_, _, xml) = issue123_provenance(&saved["base64"]);
+    assert!(xml.contains("Turn on") && xml.contains(&issue123_reference(&images[1])) && xml.len() < 64 * 1024);
+}
+
+#[test]
+fn issue123_inline_records_still_open_and_unmatched_references_leave_the_part_unmanaged() {
+    let image = issue123_noise_png(3, 160);
+    let exported = execute_request(json!({"op":"export_presentation","document":issue123_document(std::slice::from_ref(&image))})).unwrap();
+    let (package, path, xml) = issue123_provenance(&exported["base64"]);
+    let reference = issue123_reference(&image);
+    assert!(xml.contains(&reference));
+    let with_record = |record: String| {
+        let mut entries = package.parts().clone();
+        entries.insert(path.clone(), record.into_bytes());
+        json!(STANDARD.encode(Package::from_parts(entries).unwrap().save().unwrap()))
+    };
+    // Files written before references keep the image inline; they open, export unchanged and update as before.
+    let inline = with_record(xml.replace(&reference, &image));
+    let opened = execute_request(json!({"op":"open_presentation","id":"inline-open","base64":inline})).unwrap();
+    assert!(!opened["warnings"].to_string().contains("PART_METADATA_UNMANAGED"), "{}", opened["warnings"]);
+    assert_eq!(opened["document"]["parts"][0]["stale"], false);
+    assert_eq!(opened["document"]["parts"][0]["spec"]["data"]["image"]["base64"].as_str().unwrap(), image);
+    assert_eq!(execute_request(json!({"op":"export_presentation","document":opened["document"]})).unwrap()["base64"], inline);
+    let updated = execute_request(json!({"op":"update_part","document":opened["document"],"expected_revision":0,"slide_id":"slide-0","id":"shot-0","spec":issue123_screenshot(&image, "Turn on")})).unwrap();
+    let saved = execute_request(json!({"op":"export_presentation","document":updated["document"]})).unwrap();
+    let (_, _, rewritten) = issue123_provenance(&saved["base64"]);
+    assert!(rewritten.contains("Turn on") && rewritten.contains(&reference) && !rewritten.contains(&image[..64]));
+    // A reference that no image on the slides matches any more (the picture was replaced or recompressed in another editor) cannot be
+    // drawn again: the part becomes unmanaged, its native geometry stays, and an unchanged export keeps the record as it was.
+    let unmatched = with_record(xml.replace(&reference, &format!("aislide-media:sha256:{}", "0".repeat(64))));
+    let opened = execute_request(json!({"op":"open_presentation","id":"unmatched-open","base64":unmatched})).unwrap();
+    assert_eq!(opened["document"]["parts"].as_array().map_or(0, Vec::len), 0);
+    assert_eq!(opened["document"]["deck"]["slides"][0]["elements"][0]["id"], "shot-0");
+    let warnings = opened["warnings"].to_string();
+    for detail in ["PART_METADATA_UNMANAGED", "parts[0]", "slide_id=slide-0", "element_id=shot-0", "spec.data.image.base64", "embedded media"] {
+        assert!(warnings.contains(detail), "missing {detail}: {warnings}");
+    }
+    assert_eq!(execute_request(json!({"op":"export_presentation","document":opened["document"]})).unwrap()["base64"], unmatched);
+}
+
+#[test]
+fn issue123_oversized_records_name_the_largest_parts_and_clean_copies_do_not_stop_at_them() {
+    let images = [issue123_noise_png(4, 536), issue123_noise_png(5, 536)];
+    let document = issue123_document(&images);
+    // Replacing each screenshot on its slide leaves the definitions stale, holding images that no slide draws, so they stay inline.
+    let replacement = issue123_noise_png(6, 16);
+    let operations: Vec<Value> = (0..2).map(|index| {
+        let children = document["deck"]["slides"][index]["elements"][0]["children"].as_array().unwrap();
+        let picture = children.iter().position(|child| child["type"] == "picture").unwrap();
+        json!({"op":"replace","path":format!("/deck/slides/{index}/elements/0/children/{picture}/base64"),"value":replacement})
+    }).collect();
+    let changed = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":2,"expected_hash":document["hash"],"operations":operations}})).unwrap();
+    let changed = &changed["document"];
+    assert!(changed["parts"].as_array().unwrap().iter().all(|part| part["stale"] == true), "{}", changed["parts"]);
+    let error = execute_request(json!({"op":"export_presentation","document":changed})).unwrap_err().to_string();
+    for detail in ["provenance XML > 2 MiB", "limit 2097152", "largest of 2 part definitions", "slide_id=slide-0, element_id=shot-0, preset=list-enumeration/screenshot-callouts: ", "slide_id=slide-1, element_id=shot-1", "detach_part", "export_clean_copy"] {
+        assert!(error.contains(detail), "missing {detail}: {error}");
+    }
+    // A clean copy never keeps stale definitions, and removing custom XML drops every definition, so neither stops at the record that
+    // the document itself cannot write.
+    for (category, warning) in [("custom_xml", "removed"), ("comments", "2 stale managed part definition(s) were detached")] {
+        let clean = execute_request(json!({"op":"export_clean_copy","document":changed,"options":{"new_document_id":"screens-clean","categories":[category],"confirmed":true}}))
+            .unwrap_or_else(|error| panic!("{category}: {error}"));
+        assert_eq!(clean["document"]["parts"].as_array().map_or(0, Vec::len), 0, "{category}");
+        assert!(clean["warnings"].to_string().contains(warning), "{category}: {}", clean["warnings"]);
+        let reopened = execute_request(json!({"op":"open_presentation","id":"screens-clean-open","base64":clean["base64"]})).unwrap();
+        assert_eq!(reopened["document"]["deck"]["slides"][1]["elements"][0]["id"], "shot-1", "{category}");
+    }
+    // Detaching the largest definitions, as the error suggests, lets the presentation export.
+    let detached = execute_request(json!({"op":"detach_part","document":changed,"expected_revision":3,"slide_id":"slide-0","id":"shot-0"})).unwrap();
+    assert!(execute_request(json!({"op":"export_presentation","document":detached["document"]})).is_ok());
+}

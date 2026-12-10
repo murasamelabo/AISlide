@@ -973,7 +973,18 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     crate::document::verify(document)?;
     valid_text(&options.new_document_id, 80)?;
     if !options.confirmed || options.new_document_id.is_empty() || options.new_document_id == document.id || options.categories.is_empty() { return Err(Error::Invalid("clean-copy export requires confirmation, explicit categories and a new document ID".into())); }
-    let mut package = current_package(document)?;
+    // The first export already leaves out the metadata that the selected categories remove, and the stale part definitions that a clean
+    // copy always detaches, so a record too large to write (issue 123) does not stop the clean copy that removes it.
+    let mut exported = document.clone();
+    exported.parts.retain(|part| !part.stale);
+    if options.categories.contains(&Sources) { exported.sources.clear(); exported.bindings.clear(); }
+    if options.categories.contains(&Sources) || options.categories.contains(&Notes) { exported.guided_record = None; }
+    if options.categories.contains(&CustomXml) {
+        exported.parts.clear();
+        exported.references = None;
+        if let Some(record) = exported.guided_record.as_mut() { for slide in &mut record.input.slides { slide.part = None; } }
+    }
+    let mut package = current_package(&exported)?;
     let custom_xml_only = options.categories.len() == 1 && options.categories.contains(&CustomXml);
     if custom_xml_only {
         ensure_native_write(&package, "clean-copy custom_xml export")?;

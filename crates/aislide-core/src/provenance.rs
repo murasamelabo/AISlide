@@ -1,4 +1,5 @@
 ﻿use crate::{data_report::SourceBinding, document::Document, native::{REL, relations_path}, native_save::{apply, insert_child}, package::Package, pptx::{empty, parse, relationship_targets}, sources::SourceDocument, Error, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,6 +11,110 @@ const NS: &str = "urn:aislide:provenance:1";
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 // Each JSON level adds a value element and a field element below the root, so 30 levels fit the 64-level XML reader limit.
 pub(crate) const MAX_VALUE_DEPTH: usize = 30;
+/// A part definition stores each image that a slide of the package already draws as this prefix and the SHA-256 of the image's bytes,
+/// in the place of the bytes' base64: inline base64 kept every screenshot a second time and counted it against the 2 MiB limit (issue
+/// 123). The value stays a string, so a reader that predates references still opens the file; it only cannot draw the part again from
+/// that image. `read` puts the base64 of the drawn image back, within `MAX_RESTORED_BASE64`; a reference that no drawn image matches, or
+/// that would pass that budget, is left as written, and opening the presentation then leaves that record unmanaged
+/// (`PART_METADATA_UNMANAGED`).
+pub(crate) const MEDIA_REFERENCE: &str = "aislide-media:sha256:";
+
+/// The most base64 that `read` puts back for references: the largest complete document that a capacity profile allows. The parts of a
+/// document that AISlide wrote never restore more, and a small record that names one large picture many times cannot make reading it
+/// allocate without bound.
+pub(crate) const MAX_RESTORED_BASE64: usize = crate::limits::LARGE.document_bytes;
+
+/// The images that the slides of `package` draw, by the SHA-256 of their bytes. Unreadable relationships are skipped, so an image is
+/// then kept inline or left unresolved rather than misread.
+fn drawn_media(package: &Package) -> BTreeMap<String, &[u8]> {
+    let image = crate::pptx::relationship_type("image");
+    let mut media = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for slide in crate::pptx::slide_paths(package).unwrap_or_default() {
+        let Ok(parsed) = package.text(&relations_path(&slide)).and_then(parse) else { continue; };
+        for relation in parsed.root_element().children().filter(|node| node.has_tag_name((REL, "Relationship")) && node.attribute("Type") == Some(image.as_str()) && node.attribute("TargetMode").is_none_or(|mode| mode == "Internal")) {
+            let Some(target) = relation.attribute("Target").and_then(|target| crate::pptx::resolve(&slide, target).ok()) else { continue; };
+            if !seen.insert(target.clone()) { continue; }
+            if let Ok(bytes) = package.part(&target) { media.entry(format!("{:x}", Sha256::digest(bytes))).or_insert(bytes); }
+        }
+    }
+    media
+}
+
+/// Calls `visit` with every image of a serialized part definition: an object with string `base64` and `mime_type`, as `GraphIcon` is.
+fn visit_images(value: &mut Value, visit: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
+    match value {
+        Value::Object(object) if object.get("base64").is_some_and(Value::is_string) && object.get("mime_type").is_some_and(Value::is_string) => visit(object),
+        Value::Object(object) => object.values_mut().for_each(|child| visit_images(child, visit)),
+        Value::Array(items) => items.iter_mut().for_each(|item| visit_images(item, visit)),
+        _ => {}
+    }
+}
+
+fn part_specs(metadata: &mut Value) -> impl Iterator<Item = &mut Value> {
+    metadata.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten().filter_map(|part| part.get_mut("spec"))
+}
+
+/// Replaces the base64 of each part image that a slide of `package` draws with a `MEDIA_REFERENCE` to it.
+fn reference_media(metadata: &mut Value, package: &Package) {
+    let mut media = None;
+    for spec in part_specs(metadata) {
+        visit_images(spec, &mut |image| {
+            let Some(Ok(bytes)) = image.get("base64").and_then(Value::as_str).map(|data| STANDARD.decode(data)) else { return; };
+            let hash = format!("{:x}", Sha256::digest(&bytes));
+            if media.get_or_insert_with(|| drawn_media(package)).contains_key(&hash) { image.insert("base64".into(), Value::String(format!("{MEDIA_REFERENCE}{hash}"))); }
+        });
+    }
+}
+
+/// Puts back the base64 of each `MEDIA_REFERENCE` that an image drawn by a slide of `package` matches, while the base64 put back stays
+/// within `budget` bytes.
+fn resolve_media(metadata: &mut Value, package: &Package, budget: usize) {
+    let mut media = None;
+    let mut left = budget;
+    for spec in part_specs(metadata) {
+        visit_images(spec, &mut |image| {
+            let Some(hash) = image.get("base64").and_then(Value::as_str).and_then(|data| data.strip_prefix(MEDIA_REFERENCE)).map(str::to_owned) else { return; };
+            let Some(bytes) = media.get_or_insert_with(|| drawn_media(package)).get(&hash) else { return; };
+            let Some(rest) = left.checked_sub(bytes.len().div_ceil(3) * 4) else { return; };
+            left = rest;
+            image.insert("base64".into(), Value::String(STANDARD.encode(bytes)));
+        });
+    }
+}
+
+/// The path, below `value` and written like `.data.items[2].image.base64`, of the first image whose base64 is still a `MEDIA_REFERENCE`
+/// that `read` could not resolve.
+pub(crate) fn unresolved_media(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(object) if object.get("base64").and_then(Value::as_str).is_some_and(|data| data.starts_with(MEDIA_REFERENCE)) => Some(".base64".into()),
+        Value::Object(object) => object.iter().find_map(|(key, child)| unresolved_media(child).map(|path| format!(".{key}{path}"))),
+        Value::Array(items) => items.iter().enumerate().find_map(|(index, item)| unresolved_media(item).map(|path| format!("[{index}]{path}"))),
+        _ => None,
+    }
+}
+
+fn xml_bytes(value: &Value) -> usize {
+    let mut writer = XmlWriter::new(Options { indent: xmlwriter::Indent::None, ..Options::default() });
+    write_value(&mut writer, value);
+    writer.end_document().len()
+}
+
+/// The limit error for a record of `total` bytes: the largest part definitions and the other sections with their XML sizes, and what
+/// removes them.
+fn size_error(metadata: &Value, total: usize) -> Error {
+    let mut parts: Vec<(usize, String)> = metadata.get("parts").and_then(Value::as_array).into_iter().flatten().map(|part| {
+        let field = |name: &str| part.get(name).and_then(Value::as_str).unwrap_or("?").to_owned();
+        let preset = part.get("spec").and_then(|spec| spec.get("preset")).and_then(Value::as_str).unwrap_or("?");
+        (xml_bytes(part), format!("slide_id={}, element_id={}, preset={preset}", field("slide_id"), field("element_id")))
+    }).collect();
+    parts.sort_by(|left, right| right.0.cmp(&left.0));
+    let largest: Vec<String> = parts.iter().take(5).map(|(bytes, part)| format!("{part}: {bytes} bytes")).collect();
+    let sections: Vec<String> = ["guided_record", "sources", "bindings", "identities", "references"].into_iter()
+        .filter_map(|name| metadata.get(name).map(|section| format!("{name} {} bytes", xml_bytes(section)))).collect();
+    Error::Limit(format!("provenance XML > 2 MiB ({total} bytes, limit {MAX_BYTES}); largest of {} part definitions: {}; other metadata: {}. Images that a slide draws are stored by reference and do not count. detach_part on the largest parts keeps them as native shapes, which update_part can then no longer regenerate; export_clean_copy with categories [\"custom_xml\"] removes all part definitions",
+        parts.len(), if largest.is_empty() { "none".into() } else { largest.join("; ") }, if sections.is_empty() { "none".into() } else { sections.join(", ") }))
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,14 +193,15 @@ fn validate_resources(metadata: &Metadata) -> Result<()> {
     Ok(())
 }
 
-fn encode(metadata: &Metadata) -> Result<Vec<u8>> {
+fn encode(metadata: &Metadata, package: &Package) -> Result<Vec<u8>> {
     validate_resources(metadata)?;
-    let value = serde_json::to_value(metadata)?;
+    let mut value = serde_json::to_value(metadata)?;
+    reference_media(&mut value, package);
     check_storable(&value, 0)?;
     let mut writer = XmlWriter::new(Options { indent: xmlwriter::Indent::None, ..Options::default() });
     writer.start_element("m:provenance"); writer.write_attribute("xmlns:m", NS); write_value(&mut writer, &value); writer.end_element();
     let xml = writer.end_document();
-    if xml.len() > MAX_BYTES { return Err(Error::Limit("provenance XML > 2 MiB".into())); }
+    if xml.len() > MAX_BYTES { return Err(size_error(&value, xml.len())); }
     let document = parse(&xml).map_err(|error| Error::Limit(format!("provenance XML would not reopen: {error}")))?;
     let children: Vec<_> = document.root_element().children().filter(|node| node.is_element()).collect();
     if children.len() != 1 || read_value(children[0], 0)? != value { return Err(Error::Invalid("provenance XML does not preserve metadata exactly".into())); }
@@ -151,7 +257,9 @@ pub(crate) fn read(package: &Package) -> Result<Option<(String, Metadata)>> {
         if found.is_some() { return Err(Error::Invalid("multiple AISlide provenance parts".into())); }
         let children: Vec<_> = document.root_element().children().filter(|node| node.is_element()).collect();
         if children.len() != 1 { return Err(Error::Invalid("provenance root must contain one object".into())); }
-        let value: Metadata = serde_json::from_value(read_value(children[0], 0)?)?;
+        let mut value = read_value(children[0], 0)?;
+        resolve_media(&mut value, package, MAX_RESTORED_BASE64);
+        let value: Metadata = serde_json::from_value(value)?;
         if value.version != 1 { return Err(Error::Unsupported("provenance version".into())); }
         validate_resources(&value)?;
         found = Some((path.clone(), value));
@@ -194,7 +302,7 @@ pub(crate) fn attach(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
         }
     }
     crate::review::ensure_native_write(&package, "provenance update")?;
-    let encoded = encode(&metadata)?;
+    let encoded = encode(&metadata, &package)?;
     if let Some((path, _)) = existing { package.replace_part(&path, encoded)?; return package.save(); }
     let mut index = 1;
     let path = loop { let path = format!("customXml/aislide-provenance{index}.xml"); if !package.part_names().iter().any(|name| name.eq_ignore_ascii_case(&path)) { break path; } index += 1; };
@@ -209,4 +317,31 @@ pub(crate) fn attach(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
     let entry = format!("<Override xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\" PartName=\"/{path}\" ContentType=\"application/xml\"/>");
     let mut edits = Vec::new(); insert_child(&xml, parsed.root_element(), &entry, None, &mut edits)?; package.replace_part("[Content_Types].xml", apply(xml, edits)?)?;
     package.save()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn restoring_media_references_stops_at_the_budget() {
+        // A hand-made record may name one drawn picture many times: what reading puts back stays within the budget, and the references
+        // past it stay as written, so the record leaves management instead of growing without bound.
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 128, 255, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        let encoded = STANDARD.encode(&png);
+        let picture = json!({"type":"picture","id":"shot","x":0,"y":0,"width":64,"height":64,"base64":encoded,"mime_type":"image/png","alt":"Synthetic picture"});
+        let slide = json!({"id":"slide-1","title":"Budget","background":"FFFFFF","notes":"Synthetic","elements":[picture]});
+        let document = crate::execute_request(json!({"op":"new_document","id":"budget","deck":{"version":1,"title":"Budget","width":1280,"height":720,"slides":[slide]}})).unwrap();
+        let exported = crate::execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+        let package = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let image = json!({"base64":format!("{MEDIA_REFERENCE}{:x}", Sha256::digest(&png)),"mime_type":"image/png"});
+        let mut metadata = json!({"parts":[{"spec":{"data":{"items":[image.clone(), image.clone(), image]}}}]});
+        resolve_media(&mut metadata, &package, encoded.len() * 5 / 2);
+        let restored: Vec<bool> = metadata["parts"][0]["spec"]["data"]["items"].as_array().unwrap().iter().map(|item| item["base64"] == encoded.as_str()).collect();
+        assert_eq!(restored, [true, true, false]);
+        assert_eq!(unresolved_media(&metadata["parts"][0]["spec"]).as_deref(), Some(".data.items[2].base64"));
+    }
 }

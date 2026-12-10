@@ -1619,14 +1619,16 @@ fn vector_path(path: &crate::vector::VectorPath, width: f64, height: f64) -> Str
 }
 
 fn shape_path(preset: &str, width: f64, height: f64, visual: &VisualStyle) -> Result<String> {
-    if !visual.connection_sites.is_empty() && preset == "roundRect" {
-        let radius = f64::from(visual.adjustments.first().map_or(16667, |adjustment| adjustment.value)) / 100000.0 * width.min(height);
+    if preset == "roundRect" {
+        // ECMA-376 roundRect: circular corners whose radius is adj (default 16667, pinned to 0..=50000) per 100000 of the shorter side,
+        // with or without an adj, so a wide or tall frame (a shape or a picture mask) keeps round corners instead of stretched ones.
+        let adjustment = visual.adjustments.first().map_or(16667, |adjustment| adjustment.value).clamp(0, 50000);
+        let radius = f64::from(adjustment) / 100000.0 * width.min(height);
         let right = width - radius; let bottom = height - radius;
         return Ok(format!("M{radius} 0H{right}A{radius} {radius} 0 0 1 {width} {radius}V{bottom}A{radius} {radius} 0 0 1 {right} {height}H{radius}A{radius} {radius} 0 0 1 0 {bottom}V{radius}A{radius} {radius} 0 0 1 {radius} 0Z"));
     }
     let normalized=match preset {
         "rect"|"flowChartProcess"|"flowChartPredefinedProcess"|"flowChartInternalStorage"=>"M0 0H100V100H0Z",
-        "roundRect"=>"M17 0H83Q100 0 100 17V83Q100 100 83 100H17Q0 100 0 83V17Q0 0 17 0Z",
         "ellipse"|"flowChartConnector"=>"M0 50A50 50 0 1 0 100 50A50 50 0 1 0 0 50Z",
         "triangle"=>"M50 0L100 100H0Z","rtTriangle"=>"M0 0L100 100H0Z","diamond"|"flowChartDecision"=>"M50 0L100 50 50 100 0 50Z",
         "can"=>"M0 15A50 15 0 0 1 100 15V85A50 15 0 0 1 0 85Z",
@@ -1693,11 +1695,6 @@ fn shape_path(preset: &str, width: f64, height: f64, visual: &VisualStyle) -> Re
                     100.0 - inset,
                     100.0 - inset
                 );
-            }
-            "roundRect" => {
-                let horizontal = value / 100000.0 * width.min(height) / width * 100.0;
-                let vertical = value / 100000.0 * width.min(height) / height * 100.0;
-                path=format!("M{horizontal} 0H{}Q100 0 100 {vertical}V{}Q100 100 {} 100H{horizontal}Q0 100 0 {}V{vertical}Q0 0 {horizontal} 0Z",100.0-horizontal,100.0-vertical,100.0-horizontal,100.0-vertical);
             }
             _ => return Err(Error::Unsupported("static shape adjustment".into())),
         }
