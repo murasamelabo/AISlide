@@ -833,6 +833,9 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			// What the page scales and converts an image to before it uploads it.
 			attachment_limits: { max: REVIEW_LIMITS.attachments, bytes: REVIEW_LIMITS.attachment_bytes, svg_bytes: REVIEW_LIMITS.attachment_svg_bytes,
 				dimension: REVIEW_LIMITS.attachment_dimension, file_bytes: REVIEW_LIMITS.file_bytes },
+			// The paths of image files that the server reads (readImageFile), and so the paths that the page reads in the text of a request: from
+			// the drive on Windows, from the root elsewhere.
+			path_style: process.platform === 'win32' ? 'windows' : 'posix',
 		};
 	}
 

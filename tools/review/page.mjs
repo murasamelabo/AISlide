@@ -996,13 +996,19 @@ function discardImages(images) {
 	pruneAttachmentUrls();
 }
 
-// Full paths of image files written in a text: C:\...\name.png (or with /) and /.../name.png. A path with spaces, of either kind, is written
-// in quotes, as Copy as path gives it, or in 「」. The extension ends a path unless a letter, a digit or another extension follows it.
-const IMAGE_PATH = /["「]((?:[A-Za-z]:[\\/]|\/)[^"」\r\n]*?\.(?:png|jpe?g|gif|webp|svg))["」]|(?<![\w\\/:])([A-Za-z]:[\\/][^\s"「」<>|?*]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])|(?<![\w\\/:.~-])(\/[^\s"「」<>|?*:]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/gi;
+// Full paths of image files written in a text: C:\...\name.png (or with /) and /folder/.../name.png. A path with spaces, of either kind, is
+// written in quotes, as Copy as path gives it, or in 「」. The extension ends a path unless a letter, a digit or another extension follows
+// it. A path from the root names a folder before the file, so that the end of a relative path after a word of another script than Latin,
+// as in 素材/logo.png, or of a path that a space cuts, as in /Users/me/写真 フォルダ/ロゴ.png, is not read as /logo.png or /ロゴ.png.
+const IMAGE_PATH = /["「]((?:[A-Za-z]:[\\/]|\/)[^"」\r\n]*?\.(?:png|jpe?g|gif|webp|svg))["」]|(?<![\w\\/:])([A-Za-z]:[\\/][^\s"「」<>|?*]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])|(?<![\w\\/:.~-])(\/[^\s"「」<>|?*:/]+\/[^\s"「」<>|?*:]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/gi;
+// The paths of the kind that the server reads (path_style): from the drive on Windows and from the root elsewhere, as no other can be read
+// there. Until the page knows it, both kinds.
 function imagePaths(text) {
+	const style = deckState?.path_style;
 	const found = [];
 	for (const match of text.matchAll(IMAGE_PATH)) {
 		const path = match[1] ?? match[2] ?? match[3];
+		if (style && (style === 'windows') !== /^[A-Za-z]:/.test(path)) continue;
 		if (!found.includes(path)) found.push(path);
 	}
 	return found;
@@ -1103,20 +1109,57 @@ async function prepareImage(blob, name) {
 		return { body: { name, mime_type: encoded.type, data: await base64Of(encoded) }, shown: encoded };
 	} finally { bitmap.close(); }
 }
-// The PNG preview of an SVG image. One without a size of its own is drawn 1024 pixels wide; a small one, such as an icon, is drawn larger,
-// so that the preview can be read.
+// The PNG preview of an SVG image, drawn from a copy that gives the drawing its size in pixels and a view box (svgSized): browsers differ in
+// the size that they give an SVG image without one of its own, and the drawing of an image without a view box does not scale with the
+// image. A small image, such as an icon, is drawn larger, at 512 pixels on its longest side, so that the preview can be read.
 async function svgPreview(svg, limits) {
-	const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+	const sized = svgSized(svg);
+	const longest = Math.max(sized.width, sized.height);
+	const target = Math.min(limits.dimension, Math.max(longest, 512));
+	const width = Math.max(1, Math.round((sized.width * target) / longest));
+	const height = Math.max(1, Math.round((sized.height * target) / longest));
+	const url = URL.createObjectURL(new Blob([sized.text(width, height)], { type: 'image/svg+xml' }));
 	try {
 		const picture = new Image();
 		picture.src = url;
 		try { await picture.decode(); } catch { throw new Error(TEXT.imageUnsupported); }
-		const width = picture.naturalWidth || 1024;
-		const height = picture.naturalHeight || Math.round(width * 0.75);
-		const longest = Math.max(width, height);
-		const target = Math.min(limits.dimension, Math.max(longest, 512));
-		return await encodeImage(picture, (width * target) / longest, (height * target) / longest, limits, { pngOnly: true });
+		return await encodeImage(picture, width, height, limits, { pngOnly: true });
 	} finally { URL.revokeObjectURL(url); }
+}
+// The size of an SVG image as its root element gives it, in pixels: width and height in absolute units, or one of them and the shape of the
+// view box; with a view box alone, 1024 pixels on its longest side; without a view box, 300 × 150 pixels for what it does not give, as a
+// browser shows it. text(width, height) gives the image drawn at that size: the root with that width and height and, without a view box,
+// the box of what it shows at its own size, so that the drawing scales evenly. A text that is not an SVG image cannot be read.
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const SVG_UNITS = new Map([['', 1], ['px', 1], ['pt', 4 / 3], ['pc', 16], ['in', 96], ['cm', 96 / 2.54], ['mm', 96 / 25.4], ['q', 96 / 101.6]]);
+function svgLength(value) {
+	const match = /^\s*\+?((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z]*)\s*$/i.exec(value ?? '');
+	const length = match ? Number(match[1]) * (SVG_UNITS.get(match[2].toLowerCase()) ?? Number.NaN) : Number.NaN;
+	return length > 0 && Number.isFinite(length) ? length : undefined;
+}
+function svgSized(svg) {
+	const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+	const root = parsed.documentElement;
+	if (root?.namespaceURI !== SVG_NAMESPACE || root.localName !== 'svg' || parsed.getElementsByTagName('parsererror').length) throw new Error(TEXT.imageUnsupported);
+	const box = (root.getAttribute('viewBox') ?? '').trim().split(/[\s,]+/).map(Number);
+	const ratio = box.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0 ? box[2] / box[3] : undefined;
+	let width = svgLength(root.getAttribute('width'));
+	let height = svgLength(root.getAttribute('height'));
+	if (ratio && !width && !height) [width, height] = ratio >= 1 ? [1024, 1024 / ratio] : [1024 * ratio, 1024];
+	else if (ratio) { width ??= height * ratio; height ??= width / ratio; }
+	else { width ??= 300; height ??= 150; }
+	// A view box of numbers beyond what a size can be gives none.
+	if (![width, height].every(value => Number.isFinite(value) && value > 0)) throw new Error(TEXT.imageUnsupported);
+	return {
+		width,
+		height,
+		text(drawnWidth, drawnHeight) {
+			root.setAttribute('width', String(drawnWidth));
+			root.setAttribute('height', String(drawnHeight));
+			if (!ratio) root.setAttribute('viewBox', `0 0 ${width} ${height}`);
+			return new XMLSerializer().serializeToString(parsed);
+		},
+	};
 }
 // Draws `source` at width × height within the limits: as PNG, or as JPEG for a photo or a PNG that is too large. An image that still does
 // not fit is drawn smaller. pngOnly keeps PNG, as the preview of an SVG image is.

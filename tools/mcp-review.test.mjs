@@ -1725,7 +1725,8 @@ test('the page reads an image file whose full path the user wrote, on this machi
   const { service, headers } = stubReview();
   try {
     const deck_id = randomUUID();
-    const url = new URL((await service.open(deck_id)).url);
+    const opened = await service.open(deck_id);
+    const url = new URL(opened.url);
     const read = path => http(`${url.origin}/api/decks/${deck_id}/files`, { method: 'POST', body: JSON.stringify({ path }), headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
     const outcome = async path => {
       const response = await read(path);
@@ -1752,6 +1753,11 @@ test('the page reads an image file whose full path the user wrote, on this machi
     assert.deepEqual(await outcome(directory), [400, 'file_unreadable']);
     assert.deepEqual(await outcome('logo.png'), [400, 'file_unreadable']);
     assert.deepEqual(await outcome(''), [400, 'file_unreadable']);
+    // The page reads in a request only the paths of the kind that the server reads, which the state of the page names: from the drive on
+    // Windows, from the root elsewhere. A path of the other kind is not a full path here.
+    const windows = process.platform === 'win32';
+    assert.equal(opened.path_style, windows ? 'windows' : 'posix');
+    assert.deepEqual(await outcome(windows ? '/Users/me/logo.png' : 'C:\\Pictures\\logo.png'), [400, 'file_unreadable']);
     // Network shares are not read.
     assert.deepEqual(await outcome('\\\\server\\share\\logo.png'), [403, 'file_unreadable']);
     assert.deepEqual(await outcome('//server/share/logo.png'), [403, 'file_unreadable']);
