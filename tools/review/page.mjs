@@ -1034,7 +1034,8 @@ async function settleImages(form, text) {
 		}
 	} finally { delete form.missed; }
 }
-// Says why an image did not come. A form that waits to be sent keeps the reason too (settleImages).
+// Says why an image did not come: it failed, did not fit, or came to a form that takes no images any more, as when a poll reads the answer
+// of the AI meanwhile. A form that waits to be sent keeps the reason too (settleImages).
 function imageMissed(form, reason) {
 	notice(reason);
 	form?.missed?.push(reason);
@@ -1044,7 +1045,7 @@ function imageMissed(form, reason) {
 // that the page has, and { name, path } for a file that the server reads from a path written in the text.
 function attachImages(owner, sources) {
 	const form = holderOf(owner);
-	if (!form || !takesImages(form)) { notice(TEXT.imagesNotAttached); return; }
+	if (!form || !takesImages(form)) { imageMissed(form, form ? TEXT.imagesClosed : TEXT.imagesNotAttached); return; }
 	const room = imagesMax() - form.attachments.length - uploadsOf(form).length;
 	if (sources.length > room) imageMissed(form, TEXT.imagesMax(imagesMax()));
 	for (const source of sources.slice(0, Math.max(0, room))) {
@@ -1065,7 +1066,7 @@ async function uploadImage(upload, source) {
 		attachmentUrls.set(attachment.id, Promise.resolve(URL.createObjectURL(prepared.shown)));
 		// The form may have closed, or stopped taking images, while the image was on its way.
 		const form = holderOf(upload.owner);
-		if (!form || !takesImages(form)) { discardImages([attachment]); notice(form ? TEXT.imagesClosed : TEXT.imagesNotAttached); return; }
+		if (!form || !takesImages(form)) { discardImages([attachment]); imageMissed(form, form ? TEXT.imagesClosed : TEXT.imagesNotAttached); return; }
 		if (form.attachments.length >= imagesMax()) { discardImages([attachment]); imageMissed(form, TEXT.imagesMax(imagesMax())); return; }
 		form.attachments = [...form.attachments, attachment];
 	} catch (error) {
