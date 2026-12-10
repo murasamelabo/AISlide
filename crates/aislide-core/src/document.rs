@@ -248,8 +248,16 @@ pub fn open_presentation_with_profile(id: String, bytes: Vec<u8>, capacity_profi
     if bytes.len() > capacity_profile.limits().archive_bytes { return Err(Error::Limit("selected profile archive budget".into())); }
     let package = crate::package::Package::open(bytes.clone())?;
     let mut imported = crate::native::read(&package)?;
-    let (sources, bindings, parts, references, guided_record) = imported.metadata.map(|metadata| (metadata.sources, metadata.bindings, metadata.parts, metadata.references, metadata.guided_record)).unwrap_or_default();
+    let mut metadata = imported.metadata.take();
+    if let Some(metadata) = metadata.as_mut() {
+        // Part images come back only within what the profile leaves of the complete document (issue 123): a definition past it leaves
+        // management below, rather than the presentation failing to open.
+        let budget = crate::provenance::opening_budget(capacity_profile, &imported.deck, metadata, bytes.len())?;
+        crate::provenance::restore_media(metadata, &package, budget)?;
+    }
+    let (sources, bindings, parts, references, guided_record) = metadata.map(|metadata| (metadata.sources, metadata.bindings, metadata.parts, metadata.references, metadata.guided_record)).unwrap_or_default();
     let parts = crate::parts::state::imported_parts(parts, &mut imported.warnings)?;
+    let guided_record = crate::guided::imported_record(guided_record, &mut imported.warnings);
     crate::parts::state::restore_generated_accessibility(&mut imported.deck, &parts);
     let budget = crate::preflight::check_deck(&imported.deck, capacity_profile, true)?;
     imported.warnings.extend(budget.warnings);

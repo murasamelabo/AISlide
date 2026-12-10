@@ -1796,3 +1796,143 @@ fn issue123_oversized_records_name_the_largest_parts_and_clean_copies_do_not_sto
     let detached = execute_request(json!({"op":"detach_part","document":changed,"expected_revision":3,"slide_id":"slide-0","id":"shot-0"})).unwrap();
     assert!(execute_request(json!({"op":"export_presentation","document":detached["document"]})).is_ok());
 }
+
+/// The base64 of the pictures that the element `id` on the first slide of `document` draws.
+fn issue123_pictures(document: &Value, id: &str) -> Vec<Value> {
+    let element = document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["id"] == id).unwrap();
+    element["children"].as_array().unwrap().iter().filter(|child| child["type"] == "picture").map(|child| child["base64"].clone()).collect()
+}
+
+/// The presentation `base64` with `edit` applied to its package parts, as another editor might change it.
+fn issue123_edited(base64: &Value, edit: impl FnOnce(&mut std::collections::BTreeMap<String, Vec<u8>>)) -> Value {
+    let mut entries = Package::open(STANDARD.decode(base64.as_str().unwrap()).unwrap()).unwrap().parts().clone();
+    edit(&mut entries);
+    json!(STANDARD.encode(Package::from_parts(entries).unwrap().save().unwrap()))
+}
+
+/// A guided presentation that keeps its creation record (notes `summary`): one slide `screen`, whose screenshot part is `guided-part-1`.
+fn issue123_guided(image: &str) -> Value {
+    let headline = "Review the evidence before proceeding.";
+    let input = json!({"version":1,"profile_id":"status-report","title":"Source-bound briefing","audience":"Decision owners","purpose":"Choose the first remediation step","governing_message":"We should prioritize the highest measured exposure.","language":"en","authoring":{"ledger_notes":"summary"},
+        "evidence":[{"id":"source-a","kind":"source","reference":"Provided synthetic test fixture, not factual business data","statement":"The fixture values are 12 and 24."}],
+        "slides":[{"id":"screen","section":"Exposure","headline":headline,"sentence_form":"causal","pattern_id":"native-part","question":"Which exposure should be addressed first?","parent_message":"governing","transition":"because","parallel_basis":"exposure",
+            "part":issue123_screenshot(image, "Enable"),"support":[{"clause":headline,"body_paths":["/data"],"evidence_ids":["source-a"]}],"numbers":[]}]});
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"guided-screens","input":input})).unwrap();
+    assert!(created["document"].is_object(), "{}", created["review"]);
+    created["document"].clone()
+}
+
+#[test]
+fn issue123_references_match_only_pictures_that_a_slide_embeds() {
+    let image = issue123_noise_png(7, 160);
+    let exported = execute_request(json!({"op":"export_presentation","document":issue123_document(std::slice::from_ref(&image))})).unwrap();
+    let (package, _, xml) = issue123_provenance(&exported["base64"]);
+    assert!(xml.contains(&issue123_reference(&image)));
+    // Another editor points the slide's picture at new media and leaves the old relationship and media in the package. The slide no longer
+    // draws the old picture, so the reference does not match it, and the part leaves management as when the media is gone.
+    let slide = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    assert_eq!(slide.matches("r:embed=\"").count(), 1, "{slide}");
+    let id = slide.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
+    let relations = package.text("ppt/slides/_rels/slide1.xml.rels").unwrap().to_owned();
+    assert!(relations.contains(&format!("Id=\"{id}\"")), "{relations}");
+    let replacement = issue123_noise_png(8, 16);
+    let replaced = issue123_edited(&exported["base64"], |entries| {
+        entries.insert("ppt/slides/slide1.xml".into(), slide.replace(&format!("r:embed=\"{id}\""), "r:embed=\"rIdReplaced\"").into_bytes());
+        entries.insert("ppt/slides/_rels/slide1.xml.rels".into(), relations.replace("</Relationships>", "<Relationship Id=\"rIdReplaced\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/replaced.png\"/></Relationships>").into_bytes());
+        entries.insert("ppt/media/replaced.png".into(), STANDARD.decode(&replacement).unwrap());
+    });
+    let opened = execute_request(json!({"op":"open_presentation","id":"replaced-open","base64":replaced})).unwrap();
+    assert_eq!(opened["document"]["parts"].as_array().map_or(0, Vec::len), 0, "{}", opened["document"]["parts"]);
+    let warnings = opened["warnings"].to_string();
+    assert!(warnings.contains("PART_METADATA_UNMANAGED parts[0]") && warnings.contains("spec.data.image.base64"), "{warnings}");
+    assert_eq!(issue123_pictures(&opened["document"], "shot-0"), [json!(replacement)]);
+}
+
+#[test]
+fn issue123_guided_record_slide_parts_store_images_by_reference_and_drop_unmatched_ones() {
+    let image = issue123_noise_png(9, 360);
+    let document = issue123_guided(&image);
+    assert_eq!(document["guided_record"]["input"]["slides"][0]["part"]["data"]["image"]["base64"].as_str().unwrap(), image);
+    // The creation record's copy of the part definition refers to the picture that the slide draws, as the definition does, instead of
+    // holding the screenshot inline a second time.
+    let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+    let (package, _, xml) = issue123_provenance(&exported["base64"]);
+    assert!(xml.len() < 64 * 1024, "{} bytes", xml.len());
+    assert_eq!(xml.matches(&issue123_reference(&image)).count(), 2);
+    assert!(!xml.contains(&image[..64]));
+    // Reopened, the record has the image back and equals the record that creation stored; an unchanged export writes the same bytes.
+    let opened = execute_request(json!({"op":"open_presentation","id":"guided-open","base64":exported["base64"]})).unwrap();
+    assert!(!opened["warnings"].to_string().contains("PART_METADATA_UNMANAGED"), "{}", opened["warnings"]);
+    assert_eq!(opened["document"]["guided_record"], document["guided_record"]);
+    assert_eq!(opened["document"]["parts"][0]["stale"], false);
+    assert_eq!(execute_request(json!({"op":"export_presentation","document":opened["document"]})).unwrap()["base64"], exported["base64"]);
+    // Once another editor replaces the picture, neither copy can be drawn again: the definition leaves management and the record keeps the
+    // slide without its part, each with a warning, while an unchanged export keeps the file as it was.
+    let drawn = STANDARD.decode(&image).unwrap();
+    let media = package.parts().iter().find(|(name, bytes)| name.starts_with("ppt/media/") && **bytes == drawn).unwrap().0.clone();
+    let replacement = issue123_noise_png(10, 16);
+    let replaced = issue123_edited(&exported["base64"], |entries| { entries.insert(media, STANDARD.decode(&replacement).unwrap()); });
+    let opened = execute_request(json!({"op":"open_presentation","id":"guided-replaced","base64":replaced})).unwrap();
+    let reopened = &opened["document"];
+    assert_eq!(reopened["parts"].as_array().map_or(0, Vec::len), 0);
+    assert!(reopened["guided_record"]["input"]["slides"][0]["part"].is_null(), "{}", reopened["guided_record"]);
+    assert_eq!(reopened["guided_record"]["input"]["evidence"], document["guided_record"]["input"]["evidence"]);
+    let warnings = opened["warnings"].to_string();
+    for detail in ["PART_METADATA_UNMANAGED parts[0]", "PART_METADATA_UNMANAGED guided_record.input.slides[0] (slide_id=screen): part.data.image.base64", "the creation record keeps this slide without its part definition"] {
+        assert!(warnings.contains(detail), "missing {detail}: {warnings}");
+    }
+    assert_eq!(issue123_pictures(reopened, "guided-part-1"), [json!(replacement)]);
+    assert_eq!(execute_request(json!({"op":"export_presentation","document":reopened})).unwrap()["base64"], replaced);
+}
+
+#[test]
+fn issue123_opening_puts_part_images_back_only_within_what_the_capacity_profile_leaves() {
+    // The legacy profile allows a 2 MiB document. The deck holds this screenshot twice (on the slide and in the definition) within it, but
+    // reopened, the archive kept as origin holds it a third time. The definition leaves management instead of the presentation failing to
+    // open; the default profile has room and keeps it managed.
+    let image = issue123_noise_png(11, 440);
+    let document = issue123_document(std::slice::from_ref(&image));
+    let exported = execute_request(json!({"op":"export_presentation","document":document,"capacity_profile":"legacy"})).unwrap();
+    let opened = execute_request(json!({"op":"open_presentation","id":"legacy-open","base64":exported["base64"],"capacity_profile":"legacy"})).unwrap();
+    assert_eq!(opened["document"]["parts"].as_array().map_or(0, Vec::len), 0);
+    let warnings = opened["warnings"].to_string();
+    for detail in ["PART_METADATA_UNMANAGED parts[0]", "spec.data.image.base64", "capacity profile"] { assert!(warnings.contains(detail), "missing {detail}: {warnings}"); }
+    assert_eq!(issue123_pictures(&opened["document"], "shot-0"), [json!(image)]);
+    // An unchanged export in the same profile keeps the file as it was.
+    assert_eq!(execute_request(json!({"op":"export_presentation","document":opened["document"],"capacity_profile":"legacy"})).unwrap()["base64"], exported["base64"]);
+    let opened = execute_request(json!({"op":"open_presentation","id":"large-open","base64":exported["base64"]})).unwrap();
+    assert!(!opened["warnings"].to_string().contains("PART_METADATA_UNMANAGED"), "{}", opened["warnings"]);
+    assert_eq!(opened["document"]["parts"][0]["stale"], false);
+    assert_eq!(opened["document"]["parts"][0]["spec"]["data"]["image"]["base64"].as_str().unwrap(), image);
+}
+
+#[test]
+fn issue123_clean_copies_leave_out_the_creation_record_parts_of_stale_slides_from_the_start() {
+    let image = issue123_noise_png(12, 450);
+    let document = issue123_guided(&image);
+    // A large table source, and another picture on the slide: the definition is stale, and the screenshot that no slide draws any more is
+    // inline again in the definition and in the creation record, so the presentation cannot write its record.
+    let row = vec!["x".repeat(137); 32].join(",");
+    let csv = std::iter::once((0..32).map(|column| format!("c{column}")).collect::<Vec<_>>().join(",")).chain(std::iter::repeat(row).take(250)).collect::<Vec<_>>().join("\n");
+    let source = execute_request(json!({"op":"ingest","input":{"name":"synthetic.csv","format":"csv","base64":STANDARD.encode(csv)}})).unwrap();
+    let elements = document["deck"]["slides"][0]["elements"].as_array().unwrap();
+    let part = elements.iter().position(|element| element["id"] == "guided-part-1").unwrap();
+    let picture = elements[part]["children"].as_array().unwrap().iter().position(|child| child["type"] == "picture").unwrap();
+    let operations = json!([{"op":"add","path":"/sources/-","value":source},{"op":"replace","path":format!("/deck/slides/0/elements/{part}/children/{picture}/base64"),"value":issue123_noise_png(13, 16)}]);
+    let changed = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}})).unwrap();
+    let changed = &changed["document"];
+    assert_eq!(changed["parts"][0]["stale"], true);
+    let error = execute_request(json!({"op":"export_presentation","document":changed})).unwrap_err().to_string();
+    assert!(error.contains("provenance XML > 2 MiB"), "{error}");
+    // Leaving out the stale definition alone is not enough: the creation record keeps its own inline copy of the screenshot.
+    let detached = execute_request(json!({"op":"detach_part","document":changed,"expected_revision":changed["revision"],"slide_id":"screen","id":"guided-part-1"})).unwrap();
+    let error = execute_request(json!({"op":"export_presentation","document":detached["document"]})).unwrap_err().to_string();
+    for detail in ["provenance XML > 2 MiB", "largest of 0 part definitions: none", "other metadata: guided_record "] { assert!(error.contains(detail), "missing {detail}: {error}"); }
+    // A clean copy that keeps the source and the record detaches the stale definition and the record's part of its slide. The export that
+    // it starts from already leaves both out, so the record that the document cannot write does not stop it.
+    let clean = execute_request(json!({"op":"export_clean_copy","document":changed,"options":{"new_document_id":"guided-clean","categories":["comments"],"confirmed":true}})).unwrap();
+    assert_eq!(clean["document"]["parts"].as_array().map_or(0, Vec::len), 0);
+    assert!(clean["document"]["guided_record"]["input"]["slides"][0]["part"].is_null(), "{}", clean["document"]["guided_record"]);
+    assert_eq!(clean["document"]["sources"].as_array().map_or(0, Vec::len), 1);
+    assert!(clean["warnings"].to_string().contains("1 stale managed part definition(s) were detached"), "{}", clean["warnings"]);
+}

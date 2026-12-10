@@ -757,7 +757,8 @@ pub(crate) fn read_theme(package: &Package, path: &str) -> Result<Theme> {
 }
 
 pub(crate) fn read(package: &Package) -> Result<NativeDeck> {
-    let metadata = crate::provenance::read(package)?.map(|(_, value)| value);
+    // As stored: the record names slides and objects here, and opening puts part images back within its own budget.
+    let metadata = crate::provenance::read_stored(package)?.map(|(_, value)| value);
     let main = relationship_targets(package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
     let design_identities = crate::native_design::read_identities(package, &main)?;
     let identity = |path: &str, fallback: String| {

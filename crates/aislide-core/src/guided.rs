@@ -50,6 +50,19 @@ pub(crate) fn validate_record(record:&GuidedRecord)->Result<()> {
     Ok(())
 }
 
+/// The creation record that opening a presentation keeps: a slide part whose image opening could not put back (it is still a
+/// `provenance::MEDIA_REFERENCE`, issue 123) is left out of the record with a warning, so a document never holds a reference in the place of
+/// an image.
+pub(crate) fn imported_record(record:Option<GuidedRecord>,warnings:&mut Vec<String>)->Option<GuidedRecord> {
+    let mut record=record?;
+    for (index,slide) in record.input.slides.iter_mut().enumerate() {
+        let Some(path)=slide.part.as_ref().and_then(|part|serde_json::to_value(part).ok()).as_ref().and_then(crate::provenance::unresolved_media) else {continue;};
+        warnings.push(format!("PART_METADATA_UNMANAGED guided_record.input.slides[{index}] (slide_id={}): part{path}: {}; the creation record keeps this slide without its part definition",slide.id,crate::provenance::UNRESOLVED_MEDIA));
+        slide.part=None;
+    }
+    Some(record)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Evidence {

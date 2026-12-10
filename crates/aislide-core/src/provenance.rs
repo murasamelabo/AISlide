@@ -1,38 +1,41 @@
-﻿use crate::{data_report::SourceBinding, document::Document, native::{REL, relations_path}, native_save::{apply, insert_child}, package::Package, pptx::{empty, parse, relationship_targets}, sources::SourceDocument, Error, Result};
+﻿use crate::{data_report::SourceBinding, document::Document, native::{R, REL, relations_path}, native_save::{apply, insert_child}, package::Package, pptx::{empty, parse, relationship_targets}, sources::SourceDocument, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use xmlwriter::{Options, XmlWriter};
 
 const NS: &str = "urn:aislide:provenance:1";
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 // Each JSON level adds a value element and a field element below the root, so 30 levels fit the 64-level XML reader limit.
 pub(crate) const MAX_VALUE_DEPTH: usize = 30;
-/// A part definition stores each image that a slide of the package already draws as this prefix and the SHA-256 of the image's bytes,
-/// in the place of the bytes' base64: inline base64 kept every screenshot a second time and counted it against the 2 MiB limit (issue
-/// 123). The value stays a string, so a reader that predates references still opens the file; it only cannot draw the part again from
-/// that image. `read` puts the base64 of the drawn image back, within `MAX_RESTORED_BASE64`; a reference that no drawn image matches, or
-/// that would pass that budget, is left as written, and opening the presentation then leaves that record unmanaged
-/// (`PART_METADATA_UNMANAGED`).
+/// A part definition stores each image that a slide of the package draws as this prefix and the SHA-256 of the image's bytes, in the place
+/// of the bytes' base64: inline base64 kept every screenshot a second time and counted it against the 2 MiB limit (issue 123). The part
+/// definitions of `parts` and the slide parts of a guided creation record are stored this way. The value stays a string, so a reader that
+/// predates references still opens the file; it only cannot draw the part again from that image. `restore_media` puts the base64 back, one
+/// definition at a time and within a budget; a definition with a reference that no drawn image matches, or past the budget, is left as
+/// written, and opening the presentation then leaves it out of the document (`PART_METADATA_UNMANAGED`).
 pub(crate) const MEDIA_REFERENCE: &str = "aislide-media:sha256:";
 
-/// The most base64 that `read` puts back for references: the largest complete document that a capacity profile allows. The parts of a
-/// document that AISlide wrote never restore more, and a small record that names one large picture many times cannot make reading it
-/// allocate without bound.
+/// The most that `read` lets putting back references add to the metadata: the largest complete document that a capacity profile allows.
+/// Opening a presentation allows only what its profile leaves (`opening_budget`), and a small record that names one large picture many
+/// times cannot make reading it allocate without bound.
 pub(crate) const MAX_RESTORED_BASE64: usize = crate::limits::LARGE.document_bytes;
 
-/// The images that the slides of `package` draw, by the SHA-256 of their bytes. Unreadable relationships are skipped, so an image is
-/// then kept inline or left unresolved rather than misread.
+/// The images that the slides of `package` draw, by the SHA-256 of their bytes: the targets of the image relationships that a slide's XML
+/// embeds (`r:embed`). A replaced picture can leave its old relationship and media behind, and a relationship that nothing embeds draws
+/// nothing. Unreadable parts are skipped, so an image is then kept inline or left unresolved rather than misread.
 fn drawn_media(package: &Package) -> BTreeMap<String, &[u8]> {
     let image = crate::pptx::relationship_type("image");
     let mut media = BTreeMap::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for slide in crate::pptx::slide_paths(package).unwrap_or_default() {
+        let Ok(xml) = package.text(&slide).and_then(parse) else { continue; };
+        let embedded: BTreeSet<&str> = xml.descendants().filter_map(|node| node.attribute((R, "embed"))).collect();
         let Ok(parsed) = package.text(&relations_path(&slide)).and_then(parse) else { continue; };
-        for relation in parsed.root_element().children().filter(|node| node.has_tag_name((REL, "Relationship")) && node.attribute("Type") == Some(image.as_str()) && node.attribute("TargetMode").is_none_or(|mode| mode == "Internal")) {
+        for relation in parsed.root_element().children().filter(|node| node.has_tag_name((REL, "Relationship")) && node.attribute("Type") == Some(image.as_str()) && node.attribute("TargetMode").is_none_or(|mode| mode == "Internal") && node.attribute("Id").is_some_and(|id| embedded.contains(id))) {
             let Some(target) = relation.attribute("Target").and_then(|target| crate::pptx::resolve(&slide, target).ok()) else { continue; };
             if !seen.insert(target.clone()) { continue; }
             if let Ok(bytes) = package.part(&target) { media.entry(format!("{:x}", Sha256::digest(bytes))).or_insert(bytes); }
@@ -55,36 +58,92 @@ fn part_specs(metadata: &mut Value) -> impl Iterator<Item = &mut Value> {
     metadata.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten().filter_map(|part| part.get_mut("spec"))
 }
 
-/// Replaces the base64 of each part image that a slide of `package` draws with a `MEDIA_REFERENCE` to it.
+/// The part definitions that a serialized guided creation record keeps for its slides (`input.slides[].part`).
+fn snapshot_specs(record: &mut Value) -> impl Iterator<Item = &mut Value> {
+    record.pointer_mut("/input/slides").and_then(Value::as_array_mut).into_iter().flatten().filter_map(|slide| slide.get_mut("part")).filter(|part| part.is_object())
+}
+
+/// Replaces the base64 of each image of a part definition, in `parts` and in the guided creation record, that a slide of `package` draws
+/// with a `MEDIA_REFERENCE` to it.
 fn reference_media(metadata: &mut Value, package: &Package) {
     let mut media = None;
-    for spec in part_specs(metadata) {
-        visit_images(spec, &mut |image| {
-            let Some(Ok(bytes)) = image.get("base64").and_then(Value::as_str).map(|data| STANDARD.decode(data)) else { return; };
-            let hash = format!("{:x}", Sha256::digest(&bytes));
-            if media.get_or_insert_with(|| drawn_media(package)).contains_key(&hash) { image.insert("base64".into(), Value::String(format!("{MEDIA_REFERENCE}{hash}"))); }
-        });
-    }
+    let mut reference = |spec: &mut Value| visit_images(spec, &mut |image| {
+        let Some(Ok(bytes)) = image.get("base64").and_then(Value::as_str).map(|data| STANDARD.decode(data)) else { return; };
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        if media.get_or_insert_with(|| drawn_media(package)).contains_key(&hash) { image.insert("base64".into(), Value::String(format!("{MEDIA_REFERENCE}{hash}"))); }
+    });
+    for spec in part_specs(metadata) { reference(spec); }
+    if let Some(record) = metadata.get_mut("guided_record") { for spec in snapshot_specs(record) { reference(spec); } }
 }
 
-/// Puts back the base64 of each `MEDIA_REFERENCE` that an image drawn by a slide of `package` matches, while the base64 put back stays
-/// within `budget` bytes.
-fn resolve_media(metadata: &mut Value, package: &Package, budget: usize) {
+/// What putting back one image adds to a serialized definition: the base64 of `bytes` in the place of its reference.
+fn growth(bytes: &[u8]) -> usize {
+    (bytes.len().div_ceil(3) * 4).saturating_sub(MEDIA_REFERENCE.len() + 64)
+}
+
+/// Puts back every reference of one serialized part definition, or none of them: a definition with a reference that no drawn image
+/// matches, or whose images would add more than `allowance` bytes, is left as written, since it leaves management either way. Returns
+/// what it added.
+fn restore_definition<'a>(spec: &mut Value, package: &'a Package, media: &mut Option<BTreeMap<String, &'a [u8]>>, allowance: usize) -> usize {
+    let mut hashes = Vec::new();
+    visit_images(spec, &mut |image| if let Some(hash) = image.get("base64").and_then(Value::as_str).and_then(|data| data.strip_prefix(MEDIA_REFERENCE)) { hashes.push(hash.to_owned()); });
+    if hashes.is_empty() { return 0; }
+    let media = media.get_or_insert_with(|| drawn_media(package));
+    let Some(added) = hashes.iter().try_fold(0usize, |total, hash| media.get(hash).map(|bytes| total.saturating_add(growth(bytes)))) else { return 0; };
+    if added > allowance { return 0; }
+    visit_images(spec, &mut |image| {
+        let Some(bytes) = image.get("base64").and_then(Value::as_str).and_then(|data| data.strip_prefix(MEDIA_REFERENCE)).and_then(|hash| media.get(hash).copied()) else { return; };
+        image.insert("base64".into(), Value::String(STANDARD.encode(bytes)));
+    });
+    added
+}
+
+/// Puts back the base64 of the `MEDIA_REFERENCE`s of the serialized `metadata` that images drawn by a slide of `package` match, one
+/// definition at a time: the part definitions first, then the slide parts of the guided creation record, while what they add stays within
+/// `budget` bytes and the record within its own budget, which validation checks.
+fn resolve_media(metadata: &mut Value, package: &Package, budget: usize) -> Result<()> {
     let mut media = None;
     let mut left = budget;
-    for spec in part_specs(metadata) {
-        visit_images(spec, &mut |image| {
-            let Some(hash) = image.get("base64").and_then(Value::as_str).and_then(|data| data.strip_prefix(MEDIA_REFERENCE)).map(str::to_owned) else { return; };
-            let Some(bytes) = media.get_or_insert_with(|| drawn_media(package)).get(&hash) else { return; };
-            let Some(rest) = left.checked_sub(bytes.len().div_ceil(3) * 4) else { return; };
-            left = rest;
-            image.insert("base64".into(), Value::String(STANDARD.encode(bytes)));
-        });
+    for spec in part_specs(metadata) { left -= restore_definition(spec, package, &mut media, left); }
+    if let Some(record) = metadata.get_mut("guided_record").filter(|record| record.is_object()) {
+        let mut room = crate::guided::MAX_RECORD_BYTES.saturating_sub(crate::preflight::serialized_bytes(&*record, usize::MAX, "guided creation record")?);
+        for spec in snapshot_specs(record) {
+            let added = restore_definition(spec, package, &mut media, left.min(room));
+            left -= added;
+            room -= added;
+        }
     }
+    Ok(())
 }
 
+/// Puts back the part images of `metadata`, as `read_stored` gives it, that the slides of `package` draw, within `budget` bytes; see
+/// `resolve_media`.
+pub(crate) fn restore_media(metadata: &mut Metadata, package: &Package, budget: usize) -> Result<()> {
+    let mut value = serde_json::to_value(&*metadata)?;
+    resolve_media(&mut value, package, budget)?;
+    *metadata = serde_json::from_value(value)?;
+    Ok(())
+}
+
+/// What opening a presentation of `archive_bytes` bytes may add to its document by putting back part images: what `profile` leaves of the
+/// complete document after the deck, the metadata as stored and the archive kept as the immutable origin, less a reserve for the
+/// document's own fields and for what opening and sealing may add (the mark on each generated description, the stale flags). A definition
+/// past it leaves management instead of the whole presentation failing to open. Opening and `attach` compute it from the same package and
+/// profile, so an unchanged presentation still exports byte for byte.
+pub(crate) fn opening_budget(profile: crate::limits::CapacityProfile, deck: &crate::model::Deck, metadata: &Metadata, archive_bytes: usize) -> Result<usize> {
+    use crate::preflight::serialized_bytes;
+    let stored = serialized_bytes(deck, usize::MAX, "deck")? + serialized_bytes(&metadata.sources, usize::MAX, "sources")? + serialized_bytes(&metadata.bindings, usize::MAX, "bindings")?
+        + serialized_bytes(&metadata.references, usize::MAX, "references")? + serialized_bytes(&metadata.parts, usize::MAX, "parts")? + serialized_bytes(&metadata.guided_record, usize::MAX, "guided creation record")?;
+    let marks = deck.slides.iter().filter_map(|slide| slide.review.as_ref()).map(|review| review.accessibility.len()).sum::<usize>() * ",\"generated\":true".len();
+    let reserve = 4096 + marks + metadata.parts.len() + metadata.bindings.len();
+    Ok(profile.limits().document_bytes.saturating_sub(stored + archive_bytes.div_ceil(3) * 4 + reserve).min(MAX_RESTORED_BASE64))
+}
+
+/// Why a definition whose image is still a `MEDIA_REFERENCE` after opening cannot be drawn again, for `PART_METADATA_UNMANAGED`.
+pub(crate) const UNRESOLVED_MEDIA: &str = "the image refers to embedded media that no slide of the presentation draws, or that the capacity profile leaves no room to put back";
+
 /// The path, below `value` and written like `.data.items[2].image.base64`, of the first image whose base64 is still a `MEDIA_REFERENCE`
-/// that `read` could not resolve.
+/// that could not be put back.
 pub(crate) fn unresolved_media(value: &Value) -> Option<String> {
     match value {
         Value::Object(object) if object.get("base64").and_then(Value::as_str).is_some_and(|data| data.starts_with(MEDIA_REFERENCE)) => Some(".base64".into()),
@@ -209,7 +268,7 @@ fn encode(metadata: &Metadata, package: &Package) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn has_guided_record(bytes: &[u8]) -> Result<bool> {
-    Ok(read(&Package::open(bytes.to_vec())?)?.is_some_and(|(_, metadata)| metadata.guided_record.is_some()))
+    Ok(read_stored(&Package::open(bytes.to_vec())?)?.is_some_and(|(_, metadata)| metadata.guided_record.is_some()))
 }
 
 // Finds the root element namespace without loading the whole part, so unrelated Custom XML stays opaque regardless of size.
@@ -243,7 +302,15 @@ fn is_aislide_part(path: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// The record of `package` with its part images put back within `MAX_RESTORED_BASE64`; see `restore_media`.
 pub(crate) fn read(package: &Package) -> Result<Option<(String, Metadata)>> {
+    let mut found = read_stored(package)?;
+    if let Some((_, metadata)) = found.as_mut() { restore_media(metadata, package, MAX_RESTORED_BASE64)?; }
+    Ok(found)
+}
+
+/// The record of `package` as written: part images that a slide draws are still `MEDIA_REFERENCE`s.
+pub(crate) fn read_stored(package: &Package) -> Result<Option<(String, Metadata)>> {
     let roots = relationship_targets(package, "", "officeDocument")?;
     let main = roots.values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
     let targets = relationship_targets(package, main, "customXml")?;
@@ -257,9 +324,7 @@ pub(crate) fn read(package: &Package) -> Result<Option<(String, Metadata)>> {
         if found.is_some() { return Err(Error::Invalid("multiple AISlide provenance parts".into())); }
         let children: Vec<_> = document.root_element().children().filter(|node| node.is_element()).collect();
         if children.len() != 1 { return Err(Error::Invalid("provenance root must contain one object".into())); }
-        let mut value = read_value(children[0], 0)?;
-        resolve_media(&mut value, package, MAX_RESTORED_BASE64);
-        let value: Metadata = serde_json::from_value(value)?;
+        let value: Metadata = serde_json::from_value(read_value(children[0], 0)?)?;
         if value.version != 1 { return Err(Error::Unsupported("provenance version".into())); }
         validate_resources(&value)?;
         found = Some((path.clone(), value));
@@ -269,7 +334,8 @@ pub(crate) fn read(package: &Package) -> Result<Option<(String, Metadata)>> {
 
 pub(crate) fn attach(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
     let mut package = Package::open(bytes.clone())?;
-    let existing = read(&package)?;
+    let stored = read_stored(&package)?;
+    let existing = stored.clone().map(|(path, mut metadata)| restore_media(&mut metadata, &package, MAX_RESTORED_BASE64).map(|()| (path, metadata))).transpose()?;
     let native = crate::native::read(&package)?;
     let different_ids = native.deck.slides.iter().map(|slide| &slide.id).ne(document.deck.slides.iter().map(|slide| &slide.id))
         || document.deck.design.as_ref().is_some_and(|design| native.masters.iter().map(|master| &master.id).ne(design.masters.iter().map(|master| &master.id)) || native.layouts.iter().map(|layout| &layout.id).ne(design.layouts.iter().map(|layout| &layout.id)));
@@ -294,11 +360,14 @@ pub(crate) fn attach(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
     let metadata = Metadata { version: 1, sources: document.sources.clone(), bindings: document.bindings.clone(), identities, parts, references, guided_record: document.guided_record.clone() };
     if existing.as_ref().is_some_and(|(_, old)| crate::canonical::bytes(old).ok() == crate::canonical::bytes(&metadata).ok()) { return Ok(bytes); }
     if document.origin.as_ref().is_some_and(|origin| origin.native && origin.sha256 == format!("{:x}", Sha256::digest(&bytes))) {
-        if let Some((_, old)) = &existing {
+        if let Some((_, old)) = &stored {
+            // The unchanged presentation keeps its record when the document differs from it only by what opening left out: definitions
+            // that it could not read, or whose images it could not put back within the same budget.
             let mut readable = old.clone();
-            let count = readable.parts.len();
+            restore_media(&mut readable, &package, opening_budget(document.capacity_profile, &native.deck, old, bytes.len())?)?;
             readable.parts = crate::parts::state::imported_parts(readable.parts, &mut Vec::new())?;
-            if readable.parts.len() < count && crate::canonical::bytes(&readable)? == crate::canonical::bytes(&metadata)? { return Ok(bytes); }
+            readable.guided_record = crate::guided::imported_record(readable.guided_record, &mut Vec::new());
+            if crate::canonical::bytes(&readable)? == crate::canonical::bytes(&metadata)? { return Ok(bytes); }
         }
     }
     crate::review::ensure_native_write(&package, "provenance update")?;
@@ -325,11 +394,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn restoring_media_references_stops_at_the_budget() {
-        // A hand-made record may name one drawn picture many times: what reading puts back stays within the budget, and the references
-        // past it stay as written, so the record leaves management instead of growing without bound.
+    fn restoring_media_references_stops_at_the_budget_one_definition_at_a_time() {
+        // A hand-made record may name one drawn picture many times: what reading puts back stays within the budget, and a definition past
+        // it stays as written, so it leaves management instead of growing without bound. A definition comes back whole or not at all: half
+        // of one would leave management anyway and only take budget from the definitions after it.
         let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 128, 255, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        image::RgbaImage::from_fn(16, 16, |x, y| image::Rgba([(x * 37 ^ y * 91) as u8, (x * y * 13) as u8, (x + y * 7) as u8, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
         let png = png.into_inner();
         let encoded = STANDARD.encode(&png);
         let picture = json!({"type":"picture","id":"shot","x":0,"y":0,"width":64,"height":64,"base64":encoded,"mime_type":"image/png","alt":"Synthetic picture"});
@@ -337,11 +407,36 @@ mod tests {
         let document = crate::execute_request(json!({"op":"new_document","id":"budget","deck":{"version":1,"title":"Budget","width":1280,"height":720,"slides":[slide]}})).unwrap();
         let exported = crate::execute_request(json!({"op":"export_presentation","document":document})).unwrap();
         let package = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
-        let image = json!({"base64":format!("{MEDIA_REFERENCE}{:x}", Sha256::digest(&png)),"mime_type":"image/png"});
-        let mut metadata = json!({"parts":[{"spec":{"data":{"items":[image.clone(), image.clone(), image]}}}]});
-        resolve_media(&mut metadata, &package, encoded.len() * 5 / 2);
-        let restored: Vec<bool> = metadata["parts"][0]["spec"]["data"]["items"].as_array().unwrap().iter().map(|item| item["base64"] == encoded.as_str()).collect();
-        assert_eq!(restored, [true, true, false]);
-        assert_eq!(unresolved_media(&metadata["parts"][0]["spec"]).as_deref(), Some(".data.items[2].base64"));
+        let reference = format!("{MEDIA_REFERENCE}{:x}", Sha256::digest(&png));
+        let added = growth(&png);
+        assert_eq!(added, encoded.len() - reference.len());
+        let spec = |count: usize| json!({"data":{"items":vec![json!({"base64":reference,"mime_type":"image/png"}); count]}});
+        let restored = |spec: &Value| spec["data"]["items"].as_array().unwrap().iter().map(|item| item["base64"] == encoded.as_str()).collect::<Vec<bool>>();
+        // Room for four images: the first definition (two) and the last (one) come back, and the second (three) does not fit what is left.
+        let mut metadata = json!({"parts":[{"spec":spec(2)},{"spec":spec(3)},{"spec":spec(1)}]});
+        resolve_media(&mut metadata, &package, added * 4).unwrap();
+        let parts: Vec<Vec<bool>> = metadata["parts"].as_array().unwrap().iter().map(|part| restored(&part["spec"])).collect();
+        assert_eq!(parts, [vec![true, true], vec![false, false, false], vec![true]]);
+        assert_eq!(unresolved_media(&metadata["parts"][1]["spec"]).as_deref(), Some(".data.items[0].base64"));
+        // The slide parts of a guided creation record come back after the part definitions, from the same budget.
+        let mut metadata = json!({"parts":[{"spec":spec(1)}],"guided_record":{"version":1,"input":{"title":"","slides":[{"id":"a","part":spec(1)},{"id":"b","part":null},{"id":"c","part":spec(1)}]}}});
+        resolve_media(&mut metadata, &package, added * 2).unwrap();
+        let slides = &metadata["guided_record"]["input"]["slides"];
+        assert_eq!([restored(&metadata["parts"][0]["spec"]), restored(&slides[0]["part"]), restored(&slides[2]["part"])], [vec![true], vec![true], vec![false]]);
+        assert!(slides[1]["part"].is_null());
+        // The record also keeps to its own budget, which validation checks, whatever the budget of the document.
+        for (spare, expected) in [(0, true), (1, false)] {
+            let mut record = json!({"version":1,"input":{"title":"","slides":[{"id":"a","part":spec(1)}]}});
+            let size = serde_json::to_vec(&record).unwrap().len();
+            record["input"]["title"] = json!("x".repeat(crate::guided::MAX_RECORD_BYTES - size - added + spare));
+            let mut metadata = json!({"guided_record":record});
+            resolve_media(&mut metadata, &package, MAX_RESTORED_BASE64).unwrap();
+            assert_eq!(restored(&metadata["guided_record"]["input"]["slides"][0]["part"]), [expected], "spare {spare}");
+            if expected { assert_eq!(serde_json::to_vec(&metadata["guided_record"]).unwrap().len(), crate::guided::MAX_RECORD_BYTES); }
+        }
+        // A picture that no slide draws never comes back.
+        let mut metadata = json!({"parts":[{"spec":{"data":{"image":{"base64":format!("{MEDIA_REFERENCE}{}", "0".repeat(64)),"mime_type":"image/png"}}}}]});
+        resolve_media(&mut metadata, &package, MAX_RESTORED_BASE64).unwrap();
+        assert_eq!(unresolved_media(&metadata["parts"][0]["spec"]).as_deref(), Some(".data.image.base64"));
     }
 }

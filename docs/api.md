@@ -42,24 +42,32 @@ retained. A renamed Custom XML part is recognized by its namespace, not its file
 Part images that a slide of the PPTX draws (screenshots, cover and column images,
 icons, graph icons) are not stored a second time in the record: it keeps
 `aislide-media:sha256:<hex>`, the SHA-256 of the embedded picture's bytes, in place
-of the base64, and opening the presentation puts the base64 back. `document.parts`,
-project checkpoints, `update_part` and `update_graph` see the same image as before,
-and records that earlier versions wrote with inline base64 still open. When no
-picture on the slides matches a reference any more, for example after another editor
-replaced or recompressed it, `PART_METADATA_UNMANAGED` names the image path (such as
-`spec.data.image.base64`) and the record leaves management; native geometry stays.
-Opening puts back at most 32 MiB of base64, the largest complete document, so a
-hand-made record that names one picture many times cannot grow without bound; a
-reference past that budget leaves its record unmanaged the same way. Earlier
-AISlide versions open these files but cannot draw a part again from a referenced
-image.
+of the base64, and opening the presentation puts the base64 back. A picture counts as
+drawn when the slide's XML embeds it (`r:embed`); a relationship or media part that a
+replaced picture left behind does not. The slide parts of a guided creation record
+(`ledger_notes` `summary` or `none`) are stored the same way. `document.parts`,
+`document.guided_record`, project checkpoints, `update_part` and `update_graph` see
+the same image as before, and records that earlier versions wrote with inline base64
+still open. When no picture on the slides matches a reference any more, for example
+after another editor replaced or recompressed it, `PART_METADATA_UNMANAGED` names the
+image path (such as `spec.data.image.base64`) and the record leaves management;
+native geometry stays. For the creation record, the warning names
+`guided_record.input.slides[N]`, and the record keeps that slide without its part.
+Opening puts the images back one definition at a time, and only within what the
+selected capacity profile leaves of the complete document after the deck, the rest
+of the metadata and the archive kept as origin. A definition past that budget leaves
+management the same way, so the presentation opens instead of failing the profile's
+document limit; an unchanged export in the same profile keeps the file as it was.
+Earlier AISlide versions open these files but cannot draw a part again from a
+referenced image.
 
 The record stays capped at 2 MiB of XML. An export over the cap fails with its size,
 the largest part definitions (slide, element, preset and bytes) and the size of the
 other sections; `detach_part` on the largest parts, or a clean copy with `custom_xml`,
 writes a smaller record. `export_clean_copy` leaves the metadata that its categories
-remove, and stale part definitions, out of the record from the start, so a record
-too large to write does not stop the clean copy that removes it.
+remove, and stale part definitions together with the creation record's parts of
+their slides, out of the record from the start, so a record too large to write does
+not stop the clean copy that removes it.
 
 ### Native Edge Frames
 
