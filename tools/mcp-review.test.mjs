@@ -10,7 +10,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { guidedExamples } from './guided-demo.mjs';
-import { DRAWN_SLIDE_FIELDS, REVIEW_ATTACHMENTS, REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry } from './review-server.mjs';
+import { DRAWN_SLIDE_FIELDS, REVIEW_ATTACHMENTS, REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry, sniffImage, svgText } from './review-server.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review', 'get_review_attachments', 'register_review_attachments'];
@@ -123,6 +123,21 @@ test('review text keeps line breaks, drops control characters and counts Unicode
   assert.throws(() => reviewText(42), /required/);
   assert.equal(Array.from(reviewText('😀'.repeat(REVIEW_LIMITS.text))).length, REVIEW_LIMITS.text);
   assert.throws(() => reviewText('😀'.repeat(REVIEW_LIMITS.text + 1)), /exceeds/);
+});
+
+test('an SVG image is told from other text after its comments at once, however many comments come before another root', () => {
+  const svg = text => svgText(Buffer.from(text));
+  // An svg root after a declaration, comments, processing instructions or a document type; a comment ends at its first -->.
+  assert.equal(typeof svg('<?xml version="1.0"?>\n<!-- drawn by hand -- with dashes -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg width="1"/>'), 'string');
+  assert.equal(typeof svg('﻿<!----><!-- two --><svg>'), 'string');
+  for (const text of ['<!-- --><html>', '<!-- not closed <svg>', '<html><svg>', '<!DOCTYPE svg [<!ENTITY a "x">]><svg/>']) assert.equal(svg(text), undefined, text);
+  // Comments before another root, as in a small file whose path the user wrote: a matcher whose comments could run on into the next ones
+  // took time that doubled with each comment, seconds at thirty and hours at forty, while the server answered nothing else.
+  const started = performance.now();
+  assert.equal(sniffImage(Buffer.from(`${'<!---->'.repeat(30)}<x/>`)), undefined);
+  assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms for 30 comments`);
+  assert.equal(sniffImage(Buffer.from(`${'<!-- a -- b -->\n'.repeat(10000)}<html/>`)), undefined);
+  assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms for 10000 comments`);
 });
 
 test('review frames place group children in canvas pixels and leave hidden elements out', () => {

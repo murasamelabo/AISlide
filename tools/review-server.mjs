@@ -107,13 +107,15 @@ export function imageInfo(bytes) {
 	return undefined;
 }
 // The text of an SVG image: UTF-8 whose root element is svg, after an XML declaration, comments, processing instructions or a document
-// type without an internal subset. Entity declarations are refused: they let a small file expand without end in what reads it.
+// type without an internal subset. Entity declarations are refused: they let a small file expand without end in what reads it. Each part
+// before the root ends where its end first comes, as a comment does at its first -->: a part that could run on into the next would let a
+// file of a few comments before another root take the matcher time that doubles with each comment, while the server waits.
 export function svgText(bytes) {
 	let text;
 	try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return undefined; }
 	text = text.replace(/^\uFEFF/, '');
 	if (/<!ENTITY/i.test(text)) return undefined;
-	return /^\s*(?:(?:<\?[^>]*\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*>)\s*)*<svg[\s>/]/i.test(text) ? text : undefined;
+	return /^\s*(?:(?:<\?[^>]*\?>|<!--(?:[^-]|-(?!->))*-->|<!DOCTYPE[^>[]*>)\s*)*<svg[\s>/]/i.test(text) ? text : undefined;
 }
 // The format of an image file that the page reads from a path, from its content, not its name: PNG, JPEG, GIF, WebP or SVG. The page
 // decodes it and converts it to what an upload takes.
