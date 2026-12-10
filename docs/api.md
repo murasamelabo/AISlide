@@ -67,7 +67,9 @@ other sections; `detach_part` on the largest parts, or a clean copy with `custom
 writes a smaller record. `export_clean_copy` leaves the metadata that its categories
 remove, and stale part definitions together with the creation record's parts of
 their slides, out of the record from the start, so a record too large to write does
-not stop the clean copy that removes it.
+not stop the clean copy that removes it. An unchanged export keeps a record whose
+definitions opening left out, but a clean copy always writes the record again with
+only what its document holds, even when it removes nothing else from the package.
 
 ### Native Edge Frames
 

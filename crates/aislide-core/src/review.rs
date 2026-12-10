@@ -1059,7 +1059,8 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     remove_unused_hyperlinks(&mut package)?;
     let native = crate::native::read(&package)?;
     sanitized.deck = native.deck;
-    let bytes = crate::provenance::attach(package.save()?, &sanitized)?;
+    // The record holds exactly what the clean copy keeps: an unchanged package would otherwise keep definitions that opening left out.
+    let bytes = crate::provenance::attach_exact(package.save()?, &sanitized)?;
     let verified = crate::package::Package::open(bytes.clone())?;
     for relation in relationships(&verified, true)? { if let Some(target) = relation.target { if !verified.part_names().contains(target.as_str()) { return Err(Error::Invalid("clean copy would contain a dangling OPC relationship".into())); } } }
     let clean: crate::document::Document = serde_json::from_value(crate::document::open_presentation(options.new_document_id.clone(), bytes.clone())?["document"].clone())?;

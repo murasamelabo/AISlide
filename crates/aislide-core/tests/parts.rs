@@ -1936,3 +1936,33 @@ fn issue123_clean_copies_leave_out_the_creation_record_parts_of_stale_slides_fro
     assert_eq!(clean["document"]["sources"].as_array().map_or(0, Vec::len), 1);
     assert!(clean["warnings"].to_string().contains("1 stale managed part definition(s) were detached"), "{}", clean["warnings"]);
 }
+
+#[test]
+fn issue123_clean_copies_do_not_keep_definitions_that_opening_left_out() {
+    // Another editor replaced the screenshot, so opening leaves the definition, and the creation record's part, out of the document. An
+    // unchanged export keeps the file as it was, record included. A clean copy writes the record again, without that pre-edit text, even
+    // when it removes nothing else: comments when there are none, or custom XML while the creation record keeps the provenance part.
+    let replaced = |document: Value, replacement: &str| {
+        let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+        let (package, _, xml) = issue123_provenance(&exported["base64"]);
+        assert!(xml.contains("list-enumeration/screenshot-callouts") && xml.contains("aislide-media:sha256:"));
+        let picture = package.parts().iter().find(|(name, _)| name.starts_with("ppt/media/")).unwrap().0.clone();
+        issue123_edited(&exported["base64"], |entries| { entries.insert(picture, STANDARD.decode(replacement).unwrap()); })
+    };
+    let cases = [
+        ("comments", replaced(issue123_document(&[issue123_noise_png(14, 120)]), &issue123_noise_png(15, 16))),
+        ("custom_xml", replaced(issue123_guided(&issue123_noise_png(16, 120)), &issue123_noise_png(17, 16))),
+    ];
+    for (category, base64) in cases {
+        let opened = execute_request(json!({"op":"open_presentation","id":"replaced-open","base64":base64})).unwrap();
+        assert_eq!(opened["document"]["parts"].as_array().map_or(0, Vec::len), 0, "{category}");
+        assert!(opened["warnings"].to_string().contains("PART_METADATA_UNMANAGED parts[0]"), "{category}: {}", opened["warnings"]);
+        assert_eq!(execute_request(json!({"op":"export_presentation","document":opened["document"]})).unwrap()["base64"], base64, "{category}");
+        let clean = execute_request(json!({"op":"export_clean_copy","document":opened["document"],"options":{"new_document_id":"replaced-clean","categories":[category],"confirmed":true}})).unwrap();
+        let (_, _, xml) = issue123_provenance(&clean["base64"]);
+        assert!(!xml.contains("list-enumeration/screenshot-callouts") && !xml.contains("aislide-media:sha256:") && !xml.contains("Turn the synthetic feature on."), "{category}: {xml}");
+        assert_eq!(xml.contains("Source-bound briefing"), category == "custom_xml", "{category}: {xml}");
+        let reopened = execute_request(json!({"op":"open_presentation","id":"replaced-clean-open","base64":clean["base64"]})).unwrap();
+        assert!(!reopened["warnings"].to_string().contains("PART_METADATA_UNMANAGED"), "{category}: {}", reopened["warnings"]);
+    }
+}

@@ -333,6 +333,17 @@ pub(crate) fn read_stored(package: &Package) -> Result<Option<(String, Metadata)
 }
 
 pub(crate) fn attach(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
+    attach_record(bytes, document, true)
+}
+
+/// `attach` whose record always holds exactly what `document` holds. An unchanged presentation otherwise keeps its record when the document
+/// differs from it only by what opening left out, such as a definition whose image another editor replaced: that is pre-edit text that a
+/// clean copy must not keep, even when it removes nothing else from the package.
+pub(crate) fn attach_exact(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
+    attach_record(bytes, document, false)
+}
+
+fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> Result<Vec<u8>> {
     let mut package = Package::open(bytes.clone())?;
     let stored = read_stored(&package)?;
     let existing = stored.clone().map(|(path, mut metadata)| restore_media(&mut metadata, &package, MAX_RESTORED_BASE64).map(|()| (path, metadata))).transpose()?;
@@ -359,7 +370,7 @@ pub(crate) fn attach(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
     let references = document.references.as_ref().map(|state| crate::references::exported_state(state, &document.deck, &native.deck)).transpose()?;
     let metadata = Metadata { version: 1, sources: document.sources.clone(), bindings: document.bindings.clone(), identities, parts, references, guided_record: document.guided_record.clone() };
     if existing.as_ref().is_some_and(|(_, old)| crate::canonical::bytes(old).ok() == crate::canonical::bytes(&metadata).ok()) { return Ok(bytes); }
-    if document.origin.as_ref().is_some_and(|origin| origin.native && origin.sha256 == format!("{:x}", Sha256::digest(&bytes))) {
+    if keep_unchanged && document.origin.as_ref().is_some_and(|origin| origin.native && origin.sha256 == format!("{:x}", Sha256::digest(&bytes))) {
         if let Some((_, old)) = &stored {
             // The unchanged presentation keeps its record when the document differs from it only by what opening left out: definitions
             // that it could not read, or whose images it could not put back within the same budget.
