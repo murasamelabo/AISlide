@@ -1269,6 +1269,38 @@ test('a reply that reopens a request that the assistant has not answered shows t
   } finally { await deck.close(); }
 });
 
+test('an SVG image is registered for add_asset when the core keeps it as a vector, and as its PNG preview for add_picture otherwise', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const preview = pngImage(64, 48);
+    const upload = async (name, svg) => {
+      const response = await deck.post('/attachments', { name, mime_type: 'image/svg+xml', data: Buffer.from(svg).toString('base64'), preview: { mime_type: 'image/png', data: preview.toString('base64') } });
+      assert.equal(response.status, 201, response.body.toString());
+      return JSON.parse(response.body).attachment;
+    };
+    // The core keeps a bounded set of SVG elements: a rect, but not a style element.
+    const plain = await upload('plain.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><rect width="64" height="48" fill="#2266aa"/></svg>');
+    const styled = await upload('styled.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><style>rect{fill:#2266aa}</style><rect width="64" height="48"/></svg>');
+    const png = await deck.post('/attachments', { name: 'shot.png', mime_type: 'image/png', data: pngImage(40, 30).toString('base64') });
+    assert.equal(png.status, 201, png.body.toString());
+    const shot = JSON.parse(png.body).attachment;
+    assert.equal((await deck.post('/comments', { target: 'deck', text: 'Put these on the last slide', attachments: [plain.id, styled.id, shot.id] })).status, 201);
+    const registered = await deck.call('register_review_attachments', { deck_id: deck.deck_id, attachment_ids: [plain.id, styled.id, shot.id] });
+    assert.deepEqual(registered.assets.map(asset => [asset.attachment_id, asset.format, asset.place_with, asset.source_mime_type]),
+      [[plain.id, 'svg', 'add_asset', undefined], [styled.id, 'png', 'add_picture', 'image/svg+xml'], [shot.id, 'png', 'add_picture', undefined]]);
+    assert.deepEqual([registered.assets[1].width, registered.assets[1].height], [64, 48]);
+    assert.match(registered.next_action, /place_with/);
+    // Each asset goes in the deck with the tool that its place_with names.
+    const slide_id = (await deck.read('/layout')).slides.at(-1).id;
+    const { revision } = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
+    const vector = await deck.call('add_asset', { deck_id: deck.deck_id, expected_revision: revision, slide_id, id: 'review-plain', alt: 'Plain drawing', size: 120, asset_id: registered.assets[0].asset_id });
+    const raster = await deck.call('add_picture', { deck_id: deck.deck_id, expected_revision: vector.revision, slide_id, id: 'review-styled', alt: 'Styled drawing', asset_id: registered.assets[1].asset_id, frame: { x: 400, y: 200, width: 128, height: 96 }, fit: 'contain' });
+    assert.equal(raster.revision, vector.revision + 1);
+    // add_picture takes PNG and JPEG only: an SVG asset is refused there.
+    assert.match(await deck.refusal('add_picture', { deck_id: deck.deck_id, expected_revision: raster.revision, slide_id, id: 'review-wrong', alt: 'Wrong tool', asset_id: registered.assets[0].asset_id }), /image\/png|PNG/);
+  } finally { await deck.close(); }
+});
+
 test('a read of many small images with long names stays within 4 MiB, the entries that name them counted', { timeout: 180000 }, async () => {
   const deck = await reviewedDeck({ outputDirectory: false });
   try {

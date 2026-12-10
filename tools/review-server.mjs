@@ -1308,13 +1308,15 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 					bytes: shown.bytes, ...(record.preview ? { source_mime_type: record.mime_type } : {}) };
 			});
 		},
-		// The images of requests as uploaded, to register as assets: a PNG or JPEG image, or an SVG image itself.
+		// The images of requests as uploaded, to register as assets: a PNG or JPEG image, or an SVG image itself, with its PNG preview, which
+		// takes its place where the deck cannot keep the SVG image (register_review_attachments).
 		attachmentSources(deck_id, ids) {
 			const review = reviewOf(deck_id);
 			openDeck(deck_id);
 			return ids.map(id => {
 				const record = heldAttachment(review, id);
-				return { attachment_id: record.id, comment_id: record.comment_id, name: record.name, mime_type: record.mime_type, width: record.width, height: record.height, bytes: record.bytes };
+				return { attachment_id: record.id, comment_id: record.comment_id, name: record.name, mime_type: record.mime_type, width: record.width, height: record.height, bytes: record.bytes,
+					...(record.preview ? { preview: { mime_type: record.preview.mime_type, width: record.preview.width, height: record.preview.height, bytes: record.preview.bytes } } : {}) };
 			});
 		},
 		// An answer may suggest part presets (suggestions); they are checked against the catalog, which is read first, before anything is

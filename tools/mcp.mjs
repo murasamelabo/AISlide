@@ -1171,6 +1171,9 @@ function expireCandidates() {
 
 // The full profile repeats the metadata of a response as structuredContent while its text is at most this many bytes.
 const STRUCTURED_CONTENT_BYTES = 65536;
+// The message of a core error that refuses the input itself (Error::Invalid, Unsupported and Limit in crates/aislide-core/src/lib.rs), as
+// opposed to a cancellation, a busy core or a failure of its process.
+const CORE_REFUSAL = /^(?:Invalid input|Unsupported|Resource limit exceeded): /;
 function toolResponse(result) {
 	const metadata = result?.[imageResult] ? result.metadata : result;
 	const text = JSON.stringify(metadata);
@@ -1908,7 +1911,7 @@ if (review) {
 	const reviewParts = result => (result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.parts))
 		? ' A request with parts names part_catalog presets: read each with part_catalog preset_id, then use it as the request says.' : '')
 		+ (result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.attachments))
-			? ' A request with attachments carries images that the user attached: follow one as a reference, or put it in the deck with register_review_attachments and add_picture, as the request says; see an image again with get_review_attachments.' : '');
+			? ' A request with attachments carries images that the user attached: follow one as a reference, or put it in the deck with register_review_attachments and the tool that its place_with names, as the request says; see an image again with get_review_attachments.' : '');
 	const attachmentId = z.string().regex(ATTACHMENT_ID);
 	// The images of review requests go with the comments as image content, as many as the response has room for: a tool response that holds
 	// images stays within 4 MiB, the text of the comments included. images names the attachment of each image in the order of the content;
@@ -1988,25 +1991,40 @@ if (review) {
 		attachment_ids: z.array(attachmentId).min(1).max(9),
 	}, true, async ({ deck_id, attachment_ids }) => {
 		const ids = [...new Set(attachment_ids)];
-		return reviewImages({ deck_id, next_action: 'Use each image as its request says. To put one in the deck, call register_review_attachments, then add_picture with the asset_id.' }, deck_id, ids);
+		return reviewImages({ deck_id, next_action: 'Use each image as its request says. To put one in the deck, call register_review_attachments, then the tool that its place_with names with the asset_id.' }, deck_id, ids);
 	});
-	register('register_review_attachments', 'Register images that the user attached to review requests as assets, to place in the deck with add_picture when the request asks for that: a PNG or JPEG image as uploaded, with core-validated width/height, and an SVG image as SVG. Returns an asset_id per image, never base64. Uses the asset registry of this process like register_asset (32 assets / 64 MiB); all or none are registered, and equal content reuses its asset.', {
+	register('register_review_attachments', 'Register images that the user attached to review requests as assets, to place in the deck when the request asks for that, with the tool that place_with names: a PNG or JPEG image as uploaded, with core-validated width/height, for add_picture, which takes PNG and JPEG only; an SVG image as SVG for add_asset, which keeps it as a vector with a PNG fallback, or as its PNG preview for add_picture when the SVG holds content that the core does not keep (add_asset takes a bounded set of SVG elements). Returns an asset_id per image, never base64. Uses the asset registry of this process like register_asset (32 assets / 64 MiB); all or none are registered, and equal content reuses its asset.', {
 		deck_id: handle,
 		attachment_ids: z.array(attachmentId).min(1).max(9),
 	}, false, async ({ deck_id, attachment_ids }, signal) => {
 		const sources = review.attachmentSources(deck_id, [...new Set(attachment_ids)]);
 		const inputs = [];
+		const placements = [];
 		for (const source of sources) {
-			const format = source.mime_type === 'image/svg+xml' ? 'svg' : source.mime_type === 'image/png' ? 'png' : 'jpeg';
-			if (format === 'svg') { inputs.push({ bytes: source.bytes, format, name: source.name }); continue; }
-			const info = await inspectAssetRaster({ base64: source.bytes.toString('base64'), mime_type: source.mime_type }, signal);
+			// add_asset keeps an SVG image as a vector when the core takes its content, as create_asset checks it; an SVG image that the core
+			// refuses goes as the PNG preview that a read shows in its place, since add_picture takes PNG and JPEG only. Any other failure stops
+			// the registration. The ID, the text and the size of the check are fixed, so that a refusal can only be of the SVG image.
+			if (source.mime_type === 'image/svg+xml') {
+				const vector = await client.createAsset({ id: 'review-attachment', base64: source.bytes.toString('base64'), mime_type: source.mime_type, alt: 'Review attachment', size: 640 }, { signal })
+					.then(() => true, error => { if (signal?.aborted || !CORE_REFUSAL.test(error?.message ?? '')) throw error; return false; });
+				signal?.throwIfAborted();
+				if (vector) {
+					inputs.push({ bytes: source.bytes, format: 'svg', name: source.name });
+					placements.push({ place_with: 'add_asset' });
+					continue;
+				}
+			}
+			const image = source.mime_type === 'image/svg+xml' ? source.preview : source;
+			const format = image.mime_type === 'image/png' ? 'png' : 'jpeg';
+			const info = await inspectAssetRaster({ base64: image.bytes.toString('base64'), mime_type: image.mime_type }, signal);
 			signal?.throwIfAborted();
-			if (!info || info.mime_type !== source.mime_type || ![info.width, info.height].every(value => Number.isInteger(value) && value > 0 && value <= 4096)) throw new Error(`Image ${source.attachment_id} is not a valid ${format.toUpperCase()} image`);
-			inputs.push({ bytes: source.bytes, format, name: source.name, width: info.width, height: info.height });
+			if (!info || info.mime_type !== image.mime_type || ![info.width, info.height].every(value => Number.isInteger(value) && value > 0 && value <= 4096)) throw new Error(`Image ${source.attachment_id} is not a valid ${format.toUpperCase()} image`);
+			inputs.push({ bytes: image.bytes, format, name: source.name, width: info.width, height: info.height });
+			placements.push({ place_with: 'add_picture', ...(image === source ? {} : { source_mime_type: source.mime_type }) });
 		}
 		const retained = assets.retainMany(inputs);
-		return { deck_id, assets: retained.map((asset, index) => ({ attachment_id: sources[index].attachment_id, comment_id: sources[index].comment_id, ...asset })), usage: assets.usage(),
-			next_action: 'Place each image with add_picture and its asset_id (fit contain or cover), where its request asks, then record the comment with update_review_comments.' };
+		return { deck_id, assets: retained.map((asset, index) => ({ attachment_id: sources[index].attachment_id, comment_id: sources[index].comment_id, ...asset, ...placements[index] })), usage: assets.usage(),
+			next_action: 'Place each image where its request asks, with the tool that its place_with names and its asset_id: add_picture with fit contain or cover, or add_asset, then set_frame to size and move it. Then record the comment with update_review_comments.' };
 	});
 }
 register('best_practice_profiles', 'List four evidence-led authoring profiles: consulting decisions, technical explanations, event talks and reports. English guides are retrieved separately; no file or model access.', {}, true, async (_input, signal) => client.bestPracticeProfiles({ signal }));
