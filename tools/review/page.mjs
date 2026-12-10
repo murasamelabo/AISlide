@@ -264,7 +264,8 @@ const forwarded = new WeakMap();
 // Each keeps its image in memory until no comment, form or the viewer holds the image any more (pruneAttachmentUrls).
 const attachmentUrls = new Map();
 let pruneTimer = 0;
-// The form that the file picker was opened for, and the timers that read paths written in a form once the typing pauses.
+// The form that the file picker is open on, from the click that opens it until it gives its files or is dismissed (pickerHeldBy), and the
+// timers that read paths written in a form once the typing pauses.
 let pickerOwner = null;
 const pathTimers = new WeakMap();
 // The samples of the gallery load once their card comes into view.
@@ -846,6 +847,10 @@ function openGallery(owner) {
 // Whether the gallery is open on a form, or is to open on it once the catalog is read: the form stays until the presets are attached or
 // the gallery is cancelled.
 const galleryHeldBy = form => Boolean(form) && (gallery?.owner === form || galleryLoading?.owner === form);
+// The file picker holds the form that it is open on as the gallery does: a save, a deletion or a refusal that would close a form that holds
+// nothing of the user leaves it open, or gives its place to another form, so that the files chosen meanwhile have a form to go to.
+const pickerHeldBy = form => Boolean(form) && pickerOwner === form;
+const heldOpen = form => galleryHeldBy(form) || pickerHeldBy(form);
 // Attach, Cancel and Escape close the gallery at once: the close event of the dialog comes later, and a save that comes back meanwhile is
 // to find the gallery closed. Returns the gallery as it was.
 function closeGallery() {
@@ -856,11 +861,12 @@ function closeGallery() {
 	return shown;
 }
 // The form `to` took the place of the form `from` while the gallery was open on it, or was to open on it: the gallery goes to `to`. So do
-// the images on their way to `from` (holderOf).
+// the file picker and the images on their way to `from` (holderOf).
 function handGallery(from, to) {
 	if (!from || !to) return;
 	if (gallery?.owner === from) gallery.owner = to;
 	if (galleryLoading?.owner === from) galleryLoading.owner = to;
+	if (pickerOwner === from) pickerOwner = to;
 	if (from !== to) forwarded.set(from, to);
 }
 // Attach: the form that holds the gallery gets the presets chosen in it and loses those that the user took away in it. A preset that the
@@ -1081,7 +1087,9 @@ async function uploadImage(upload, source) {
 async function prepareImage(blob, name) {
 	const limits = attachmentLimits();
 	const head = new Uint8Array(await blob.slice(0, 512).arrayBuffer());
-	if (blob.type === 'image/svg+xml' || /\.svg$/i.test(name) || new TextDecoder().decode(head).replace(/^\uFEFF/, '').trimStart().startsWith('<')) {
+	// What the file holds tells an SVG image, which is text, from a picture, as the server tells them apart when it reads a path: not its
+	// name or its type, which the name gives. A PNG image named .svg is a picture, and an SVG image named .png is SVG.
+	if (new TextDecoder().decode(head).replace(/^\uFEFF/, '').trimStart().startsWith('<')) {
 		if (blob.size > limits.svg_bytes) throw new Error(TEXT.svgTooLarge(Math.round(limits.svg_bytes / 1024)));
 		const svg = await blob.text();
 		const preview = await svgPreview(svg, limits);
@@ -1357,12 +1365,12 @@ async function act(comment, action, text) {
 			const typedOn = form.text !== sent;
 			const pickedOn = !sameParts(form.parts, sentParts);
 			const attachedOn = !sameImages(form.attachments, sentImages) || uploadsOf(form).length > 0;
-			if (!typedOn && !pickedOn && !attachedOn && !galleryHeldBy(form)) editing = null;
+			if (!typedOn && !pickedOn && !attachedOn && !heldOpen(form)) editing = null;
 			else {
 				// Text typed on, presets changed and images attached while the form was saved stay in it, as a change to the request just
 				// saved: a reply has made the comment open, so its form becomes the one that edits the request. What the user left as it was is
 				// the request as saved: after a reply without words, the request asked again, with its text and presets. A form that the
-				// gallery is open on stays the same way, so that Attach has it to go to.
+				// gallery or the file picker is open on stays the same way, so that Attach and the files chosen have it to go to.
 				reformed = form.mode !== 'edit';
 				const request = lastRequest(saved);
 				const requestParts = lastRequestParts(saved);
@@ -1408,12 +1416,12 @@ const formMode = comment => (comment.status === 'open' ? 'edit' : 'reopen');
 // the comment deleted (renderComments). `now` is the comment as the page has read it since, undefined when it was deleted. The form keeps
 // the text that the user typed and the presets that they chose, as the save that fits the comment now: with the version that it has now, and
 // as a reply once the assistant has answered the comment or it was resolved, or as an edit once it is open again. The text and the presets
-// of a deleted comment go to the composer, as a new comment on the same target, and so does the gallery when it is open on the form. A
-// form whose text and presets the user has not changed holds nothing to keep, and closes, unless the gallery is open on it. Returns what
-// the page tells the user.
+// of a deleted comment go to the composer, as a new comment on the same target, and so do the gallery and the file picker when they are
+// open on the form. A form whose text and presets the user has not changed holds nothing to keep, and closes, unless the gallery or the
+// file picker is open on it. Returns what the page tells the user.
 function keepDraft(form, comment, now) {
 	const changed = changedForm(form);
-	if (!changed && !galleryHeldBy(form)) {
+	if (!changed && !heldOpen(form)) {
 		editing = null;
 		return now ? TEXT.commentChangedNothing : TEXT.commentGone;
 	}
@@ -1431,8 +1439,9 @@ function keepDraft(form, comment, now) {
 	if (closed) discardImages(newImages(form));
 	const images = mode === 'edit' ? [...requestImages(now)] : [];
 	if (!changed) {
-		// The gallery is open on a form that holds nothing of the user yet: the form starts again from the comment as it is now, as a form
-		// opened on it does, and Attach gives it the presets that the gallery shows chosen (attachParts).
+		// The gallery or the file picker is open on a form that holds nothing of the user yet: the form starts again from the comment as it is
+		// now, as a form opened on it does, and Attach gives it the presets that the gallery shows chosen (attachParts); the files chosen go
+		// to it while it takes images.
 		const original = mode === 'edit' ? lastRequest(now) : '';
 		const parts = mode === 'edit' ? [...lastRequestParts(now)] : [];
 		Object.assign(form, { mode, version: now.version, text: original, original, parts, originalParts: [...parts], attachments: images, originalAttachments: [...images], fresh: true });
@@ -1923,14 +1932,16 @@ function wire() {
 	});
 	$('target').addEventListener('change', showDraftTarget);
 	$('composer-cancel').addEventListener('click', cancelComposer);
-	// Images: the file picker attaches to the form that opened it; the composer takes a paste into its text, a drop, and paths written in
-	// its text. A picture of a request shows large in the viewer.
+	// Images: the file picker attaches to the form that opened it, or to the form that took its place meanwhile; the composer takes a paste
+	// into its text, a drop, and paths written in its text. A picture of a request shows large in the viewer. Dismissed, the picker holds no
+	// form any more.
 	$('image-picker').addEventListener('change', () => {
 		const files = [...$('image-picker').files];
 		const owner = pickerOwner;
 		pickerOwner = null;
 		if (files.length && owner) attachImages(owner, files.map(file => ({ name: file.name, blob: file })));
 	});
+	$('image-picker').addEventListener('cancel', () => { pickerOwner = null; });
 	$('composer-text').addEventListener('input', () => { if (draft) schedulePaths(draft, $('composer-text')); });
 	$('composer-text').addEventListener('paste', event => { if (draft) pasteImages(draft, event); });
 	dropZone($('composer'), () => draft);
@@ -2021,8 +2032,9 @@ function wire() {
 		const typedOn = typed !== body.text && typed.trim() !== '';
 		const pickedOn = same && !sameParts(draft.parts, sentParts);
 		const attachedOn = same && (!sameImages(draft.attachments, sentImages) || uploadsOf(draft).length > 0);
-		// A composer that the gallery is open on stays the same way, as the edit of the comment just added, so that Attach has a form to go to.
-		const choosing = galleryHeldBy(sent);
+		// A composer that the gallery or the file picker is open on stays the same way, as the edit of the comment just added, so that Attach
+		// and the files chosen have a form to go to.
+		const choosing = heldOpen(sent);
 		if (same && !typedOn && !pickedOn && !attachedOn && !choosing) {
 			closeComposer();
 			notice(TEXT.added);
