@@ -1237,6 +1237,38 @@ test('the assistant sees the images of a request once, again on request, and reg
   } finally { await deck.close(); }
 });
 
+test('a reply that reopens a request that the assistant has not answered shows the images of the request with the next read', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const png = pngImage(40, 30);
+    const uploaded = await deck.post('/attachments', { name: 'reference.png', mime_type: 'image/png', data: png.toString('base64') });
+    assert.equal(uploaded.status, 201, uploaded.body.toString());
+    const { attachment } = JSON.parse(uploaded.body);
+    const added = await deck.post('/comments', { target: 'deck', text: 'Put this screenshot on the last slide', attachments: [attachment.id] });
+    assert.equal(added.status, 201, added.body.toString());
+    const comment = JSON.parse(added.body).comment;
+    // The user resolves the request before the assistant reads it, then reopens it with a reply: the assistant has seen neither.
+    const resolved = await deck.post(`/comments/${comment.id}`, { action: 'resolve' });
+    assert.equal(resolved.status, 200, resolved.body.toString());
+    const reopened = await deck.post(`/comments/${comment.id}`, { action: 'reopen', text: 'Use it after all', version: comment.version });
+    assert.equal(reopened.status, 200, reopened.body.toString());
+    const read = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
+    assert.ok(!read.isError, JSON.stringify(read.content).slice(0, 300));
+    const listed = JSON.parse(read.content[0].text);
+    assert.deepEqual(listed.comments.map(item => item.thread.length), [2]);
+    assert.deepEqual(listed.images?.map(image => image.attachment_id), [attachment.id]);
+    assert.deepEqual(read.content.slice(1).map(item => [item.type, Buffer.from(item.data, 'base64').equals(png)]), [['image', true]]);
+    // Once the assistant has answered the comment, it saw the image with the request: a reply that reopens the comment does not show it again.
+    await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: comment.id, version: listed.comments[0].version, status: 'addressed', note: 'Placed it on the last slide' }] });
+    const answered = (await deck.read('/comments')).comments.find(item => item.id === comment.id);
+    const replied = await deck.post(`/comments/${comment.id}`, { action: 'reopen', text: 'Make it larger', version: answered.version });
+    assert.equal(replied.status, 200, replied.body.toString());
+    const later = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
+    const laterListed = JSON.parse(later.content[0].text);
+    assert.deepEqual([laterListed.comments.map(item => item.thread.length), laterListed.images, later.content.length], [[4], undefined, 1]);
+  } finally { await deck.close(); }
+});
+
 test('a read of many small images with long names stays within 4 MiB, the entries that name them counted', { timeout: 180000 }, async () => {
   const deck = await reviewedDeck({ outputDirectory: false });
   try {

@@ -1441,14 +1441,32 @@ function keepDraft(form, comment, now) {
 	if (closed) Object.assign(form, { attachments: [], fresh: true });
 	if (mode === form.mode) {
 		form.version = now.version;
-		// The images that another save gave the request are those that the form started from; those that it took in stay.
+		// Another save may have changed the images of the request too. A save of the form names the images that the request keeps, and
+		// deletes the others, so the form holds the images of the request as they are now, less those that the user took away in it, with
+		// those that it took in, up to the limit: an image that the other save added stays, and one that it took away is gone. Those that the
+		// form took in and that do not fit are dropped, and named. The images of the request as they are now are those that it starts from.
+		let dropped = [];
+		if (acceptsImages(now)) {
+			const before = form.originalAttachments ?? [];
+			const has = (list, image) => list.some(item => item.id === image.id);
+			const added = form.attachments.filter(image => !has(before, image) && !has(images, image));
+			const kept = [...images.filter(image => !has(before, image) || has(form.attachments, image)), ...added];
+			dropped = kept.slice(imagesMax());
+			discardImages(dropped);
+			if (!sameImages(form.attachments, kept.slice(0, imagesMax()))) {
+				form.attachments = kept.slice(0, imagesMax());
+				redrawImages(form);
+			}
+		}
 		form.originalAttachments = acceptsImages(now) ? images : [];
-		return closed ? `${TEXT.commentChanged} ${TEXT.imagesClosed}` : TEXT.commentChanged;
+		const message = closed ? `${TEXT.commentChanged} ${TEXT.imagesClosed}` : TEXT.commentChanged;
+		return dropped.length ? `${message} ${TEXT.imagesDropped(dropped.map(image => image.name), imagesMax())}` : message;
 	}
 	// The form is drawn again as the other kind, with the text, the presets and the caret at the end of the text. It starts from what that
-	// kind starts from: the request for an edit, nothing for a reply.
+	// kind starts from: the request, with its images, for an edit, and nothing for a reply. A reply holds no images, so the edit of a request
+	// that a reply form turns into holds those of the request: a save of it keeps them, rather than deleting them.
 	Object.assign(form, { mode, version: now.version, original: mode === 'edit' ? lastRequest(now) : '', originalParts: mode === 'edit' ? [...lastRequestParts(now)] : [],
-		originalAttachments: images, ...(acceptsImages(now) ? {} : { attachments: [...images] }), fresh: true });
+		attachments: [...images], originalAttachments: images, fresh: true });
 	const message = mode === 'edit' ? TEXT.commentReopened : TEXT.commentAnswered;
 	return closed ? `${message} ${TEXT.imagesClosed}` : message;
 }

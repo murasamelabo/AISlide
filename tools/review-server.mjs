@@ -868,8 +868,10 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	// more counts those that did not fit, and next_after, the number of the last comment returned, continues the read: comments are kept
 	// in the order of their numbers, which are never used again, so the same read after it returns the rest, whatever their status.
 	// A read takes only the comments it returns: the rest of a sending, whether on other slides or beyond the budget, waits for the next
-	// read, and remaining counts it. The images of a first request that the read marks seen are named under REVIEW_ATTACHMENTS, for the
-	// assistant to see with it once; an edit of the request makes it unseen again.
+	// read, and remaining counts it. The images of the first request of a comment that the read marks seen are named under
+	// REVIEW_ATTACHMENTS, for the assistant to see with it, while the assistant has not answered the comment: an edit of the request makes it
+	// unseen again, and so does a reply that reopens a comment that the assistant has not answered, such as one that the user resolved
+	// before the assistant read it, whose images the assistant has not seen. Once it has answered, it saw them with the request.
 	function listing(review, open, status, slideId, take, after) {
 		const summary = open.summary();
 		const snapshot = snapshotOf(review, open, summary);
@@ -893,7 +895,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			if (comment.status === 'open' && !comment.seen_at) {
 				comment.seen_at = now;
 				seen = true;
-				if (comment.thread.length === 1) fresh.push(...(comment.thread[0].attachments ?? []).map(image => image.id));
+				if (!comment.thread.some(entry => entry.author === 'assistant')) fresh.push(...(comment.thread[0].attachments ?? []).map(image => image.id));
 			}
 		}
 		let submission = null;
