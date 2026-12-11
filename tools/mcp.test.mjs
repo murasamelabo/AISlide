@@ -2337,6 +2337,20 @@ test('scoped asset batch verifies unchanged bytes after a metadata-only ctime up
   const { McpAssets } = await import('./mcp-assets.mjs');
   const directory = await mkdtemp(join(tmpdir(), 'aislide-ctime-snapshot-'));
   const path = join(directory, 'first.txt');
+  // Changes only the file's metadata and returns its stat once the change time has moved. The change time comes from the system clock,
+  // which on Windows can stay on one tick for about 16 ms, so a single mode change right after the write can leave it as it was
+  // (issue 135). The mode goes back and forth, a few milliseconds apart, until the change time moves.
+  async function changeMetadataOnly() {
+    const start = await stat(path, { bigint: true });
+    const deadline = Date.now() + 2000;
+    for (let attempt = 0; Date.now() < deadline; attempt += 1) {
+      await chmod(path, attempt % 2 === 0 ? 0o444 : 0o644);
+      const current = await stat(path, { bigint: true });
+      if (current.ctimeNs !== start.ctimeNs) return current;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.fail('The change time did not move after metadata-only updates');
+  }
   try {
     const content = Buffer.from('Unchanged content');
     const raster = Buffer.from('Synthetic raster fixture');
@@ -2344,8 +2358,7 @@ test('scoped asset batch verifies unchanged bytes after a metadata-only ctime up
     const assets = await McpAssets.create([directory]);
     const before = await stat(path, { bigint: true });
     const result = await assets.registerFiles([{ path: 'first.txt' }, { path: 'second.png' }], undefined, async () => {
-      await chmod(path, 0o444);
-      const current = await stat(path, { bigint: true });
+      const current = await changeMetadataOnly();
       assert.equal(current.mtimeNs, before.mtimeNs); assert.equal(current.ino, before.ino);
       assert.notEqual(current.ctimeNs, before.ctimeNs);
       return { width: 1, height: 1, mime_type: 'image/png', sha256: createHash('sha256').update(raster).digest('hex'), byte_length: raster.length };
