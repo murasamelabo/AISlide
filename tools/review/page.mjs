@@ -997,10 +997,13 @@ function discardImages(images) {
 }
 
 // Full paths of image files written in a text: C:\...\name.png (or with /) and /folder/.../name.png. A path with spaces, of either kind, is
-// written in quotes, as Copy as path gives it, or in 「」. The extension ends a path unless a letter, a digit or another extension follows
-// it. A path from the root names a folder before the file, so that the end of a relative path after a word of another script than Latin,
-// as in 素材/logo.png, or of a path that a space cuts, as in /Users/me/写真 フォルダ/ロゴ.png, is not read as /logo.png or /ロゴ.png.
-const IMAGE_PATH = /["「]((?:[A-Za-z]:[\\/]|\/)[^"」\r\n]*?\.(?:png|jpe?g|gif|webp|svg))["」]|(?<![\w\\/:])([A-Za-z]:[\\/][^\s"「」<>|?*]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])|(?<![\w\\/:.~-])(\/[^\s"「」<>|?*:/]+\/[^\s"「」<>|?*:]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/gi;
+// written in quotes, as Copy as path gives it, or in 「」. A drive starts a path wherever it stands, as in 画像はC:\logo.png; a path from the
+// root starts after a space, a mark or a bracket, never within a word of any script, and names a folder before the file, as a / within a
+// word belongs to a relative path or to a path that a space cuts (素材/logo.png, /Users/me/写真 フォルダ/ロゴ.png), and /logo.png or
+// /ロゴ.png read from them could be another image of this machine. The extension ends a path unless a Latin letter, a digit or another
+// extension follows it, or the word goes on to a / or a \ as the name of a folder does (C:\pics\logo.png版\new.png); a letter of another
+// script ends it, as a particle does.
+const IMAGE_PATH = /["「]((?:[A-Za-z]:[\\/]|\/)[^"」\r\n]*?\.(?:png|jpe?g|gif|webp|svg))["」]|(?<![\w\\/:])([A-Za-z]:[\\/][^\s"「」<>|?*]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9]|[\p{L}\p{M}\p{N}_.~-]*[\\/])|(?<![\p{L}\p{M}\p{N}_\\/:.~-])(\/[^\s"「」<>|?*:/]+\/[^\s"「」<>|?*:]*?\.(?:png|jpe?g|gif|webp|svg))(?![A-Za-z0-9_-]|\.[A-Za-z0-9]|[\p{L}\p{M}\p{N}_.~-]*\/)/giu;
 // The paths of the kind that the server reads (path_style): from the drive on Windows and from the root elsewhere, as no other can be read
 // there. Until the page knows it, both kinds.
 function imagePaths(text) {
