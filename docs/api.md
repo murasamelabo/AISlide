@@ -39,6 +39,38 @@ archive including quarantined metadata. A later edited export may omit incompati
 records from newly written provenance; the immutable origin and native figures stay
 retained. A renamed Custom XML part is recognized by its namespace, not its filename.
 
+Part images that a slide of the PPTX draws (screenshots, cover and column images,
+icons, graph icons) are not stored a second time in the record: it keeps
+`aislide-media:sha256:<hex>`, the SHA-256 of the embedded picture's bytes, in place
+of the base64, and opening the presentation puts the base64 back. A picture counts as
+drawn when the slide's XML embeds it (`r:embed`); a relationship or media part that a
+replaced picture left behind does not. The slide parts of a guided creation record
+(`ledger_notes` `summary` or `none`) are stored the same way. `document.parts`,
+`document.guided_record`, project checkpoints, `update_part` and `update_graph` see
+the same image as before, and records that earlier versions wrote with inline base64
+still open. When no picture on the slides matches a reference any more, for example
+after another editor replaced or recompressed it, `PART_METADATA_UNMANAGED` names the
+image path (such as `spec.data.image.base64`) and the record leaves management;
+native geometry stays. For the creation record, the warning names
+`guided_record.input.slides[N]`, and the record keeps that slide without its part.
+Opening puts the images back one definition at a time, and only within what the
+selected capacity profile leaves of the complete document after the deck, the rest
+of the metadata and the archive kept as origin. A definition past that budget leaves
+management the same way, so the presentation opens instead of failing the profile's
+document limit; an unchanged export in the same profile keeps the file as it was.
+Earlier AISlide versions open these files but cannot draw a part again from a
+referenced image.
+
+The record stays capped at 2 MiB of XML. An export over the cap fails with its size,
+the largest part definitions (slide, element, preset and bytes) and the size of the
+other sections; `detach_part` on the largest parts, or a clean copy with `custom_xml`,
+writes a smaller record. `export_clean_copy` leaves the metadata that its categories
+remove, and stale part definitions together with the creation record's parts of
+their slides, out of the record from the start, so a record too large to write does
+not stop the clean copy that removes it. An unchanged export keeps a record whose
+definitions opening left out, but a clean copy always writes the record again with
+only what its document holds, even when it removes nothing else from the package.
+
 ### Native Edge Frames
 
 Native import uses the same less-than-1px frame-overflow tolerance on all four
@@ -666,7 +698,10 @@ authored text; use the supported rich-range/paragraph APIs where appropriate.
 Partial inherited native transforms and other unsafe updates still reject.
 Shape adjustments support only `{name:"adj",value}` for `roundRect` (0-50000),
 `chevron` and `triangle` (0-100000). Multiple named guides and arc adjustments
-are not supported.
+are not supported. Static previews draw `roundRect`, and the `round_rect` picture
+mask, as PowerPoint does: circular corners whose radius is `adj` (16667 when
+omitted) per 100000 of the frame's shorter side, so wide and tall frames keep
+round corners.
 
 SDK: `session.applyOperations(operations,options?)`,
 `addElements(slideId,elements,options?)`,
@@ -1779,7 +1814,7 @@ Omitted presentation preserves legacy card output, including the aspect-fitted p
 
 Operation batches contain 1-128 entries. `put_node`, `put_edge`, `put_group` carry a complete typed `node`, `edge` or `group`. `move` takes `{ids,dx,dy}`; `remove` takes `{ids}`; `align` takes `{ids,alignment}` with left/center/right/top/middle/bottom; `layout` takes `{columns}` in 1-8. Selection is 1-120 unique existing IDs. Alignment requires at least two nodes. Moving an ancestor moves every descendant once, including multi-selection. Removing a node removes incident edges; removing boundaries promotes direct children to the nearest remaining parent without changing absolute bounds. Grid preserves sizes and fails when they do not fit; with boundaries, all nodes must belong to a group. Grid is disabled/rejected for nested boundaries. Validation is atomic.
 
-Native output uses ordinary shapes with embedded node and boundary text and attached `p:cxnSp` objects with `straightConnector1` or `bentConnector2/3/4`. Manual routes and other `routing.custom` polylines are written as open freeform `p:sp` shapes (`a:custGeom`, no fill) marked with the `urn:aislide:connector:v1` extension that keeps endpoint bindings, because PowerPoint refuses packages whose `p:cxnSp` uses custom geometry; Office edits them as freeform lines without glue, and AISlide reopens them as connectors. Editing a route that an earlier export stored in `p:cxnSp` rewrites it in the freeform form. Shape-specific connection indices are independent of logical port direction. Standard adjustment values/flips retain reverse and vertical routes. Raw connector `routing` accepts only representable 2-4 normalized points plus `start_arrow`/`dashed`; arbitrary waypoints, curves and unsupported formulas fail closed. Routing is deterministic midpoint routing, not obstacle avoidance. In Office, moving a node shape moves its embedded text; edge labels, badges and node icon pictures stay where they are.
+Native output uses ordinary shapes with embedded node and boundary text and attached `p:cxnSp` objects with `straightConnector1` or `bentConnector2/3/4`. Manual routes and other `routing.custom` polylines are written as open freeform `p:sp` shapes (`a:custGeom`, no fill) marked with the `urn:aislide:connector:v1` extension that keeps endpoint bindings, because PowerPoint refuses packages whose `p:cxnSp` uses custom geometry; Office edits them as freeform lines without glue, and AISlide reopens them as connectors. Editing a route that an earlier export stored in `p:cxnSp` rewrites it in the freeform form. Shape-specific connection indices are independent of logical port direction. Standard adjustment values/flips retain reverse and vertical routes. Raw connector `routing` accepts only representable 2-4 normalized points plus `start_arrow`/`dashed`; arbitrary waypoints, curves and unsupported formulas fail closed. Routing is deterministic midpoint routing, not obstacle avoidance. Straight and elbow edges align endpoints that are less than 0.01 px apart on an axis, the smallest connector frame, so an offset endpoint that faces the center of the other node's side draws a straight or bent preset. In Office, moving a node shape moves its embedded text; edge labels, badges and node icon pictures stay where they are.
 
 For native routes (`custom` omitted/false), normalize the frame to the route's
 bounding box. After horizontal/vertical flips, the start must be `[0,0]` and the

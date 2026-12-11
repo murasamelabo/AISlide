@@ -1416,6 +1416,59 @@ fn gradients_curves_connectors_and_picture_masks_have_visible_geometry() {
 }
 
 #[test]
+fn issue130_round_rect_without_adj_keeps_circular_corners_on_wide_and_tall_frames() {
+    // PowerPoint applies roundRect's default adj 16667 to the shorter side, so a 1152x165 frame has circular corners of radius 27.5 px,
+    // not corners 17% of the width across and 17% of the height down. Shapes and picture masks share the drawing, and PDF uses the same SVG.
+    let raster = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    raster.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let shape = json!({"type":"shape","preset":"roundRect","fill":"FF0000","stroke":"FF0000","stroke_width":0,"text":"","font_size":18,"color":"000000","bold":false});
+    let picture = json!({"type":"picture","base64":STANDARD.encode(bytes.get_ref()),"mime_type":"image/png","alt":"Synthetic red fill","visual":{"picture_mask":"round_rect"}});
+    let (left, top) = (64_u32, 40_u32);
+    for (width, height) in [(1152_u32, 165_u32), (165, 600)] {
+        let radius = f64::from(width.min(height)) * 16667.0 / 100000.0;
+        for kind in [&shape, &picture] {
+            let mut element = json!({"id":"frame","x":left,"y":top,"width":width,"height":height});
+            element.as_object_mut().unwrap().extend(kind.as_object().unwrap().clone());
+            let mut source = with_elements(json!([element]));
+            (source.width, source.height) = (1280, 720);
+            let result = export_static(&source, &ExportOptions { transparent: true, ..Default::default() }).unwrap();
+            let pixels = image::load_from_memory(&result.artifacts[0].bytes).unwrap().into_rgba8();
+            // Pixel `inward` steps in from each corner of the frame along both edges; its center lies `inward + 0.5` px from them.
+            let alpha = |corner: usize, inward: [f64; 2]| {
+                let [across, down] = inward.map(|value| value as u32);
+                let x = if corner % 2 == 0 { left + across } else { left + width - 1 - across };
+                let y = if corner < 2 { top + down } else { top + height - 1 - down };
+                pixels.get_pixel(x, y)[3]
+            };
+            let label = format!("{} {width}x{height}", kind["type"]);
+            for corner in 0..4 {
+                // 3.6 px outside the circle on the diagonal, 3.5 px inside it, and on both straight edges just past the corner.
+                assert_eq!(alpha(corner, [5.0, 5.0]), 0, "{label} corner {corner} must be cut away");
+                assert_eq!(alpha(corner, [10.0, 10.0]), 255, "{label} corner {corner} must be filled inside the circle");
+                assert_eq!(alpha(corner, [radius + 4.0, 2.0]), 255, "{label} corner {corner}: the horizontal edge must be straight past the radius");
+                assert_eq!(alpha(corner, [2.0, radius + 4.0]), 255, "{label} corner {corner}: the vertical edge must be straight past the radius");
+            }
+            assert!(export_static(&source, &ExportOptions { format: ExportFormat::Pdf, ..Default::default() }).is_ok(), "{label} PDF");
+        }
+    }
+    // The default adj draws the same outline as an explicit adj of 16667.
+    let outline = |adjustment: Option<i32>| {
+        let mut element = json!({"id":"frame","x":64,"y":40,"width":1152,"height":165});
+        element.as_object_mut().unwrap().extend(shape.as_object().unwrap().clone());
+        if let Some(value) = adjustment { element["visual"] = json!({"adjustments":[{"name":"adj","value":value}]}); }
+        let mut source = with_elements(json!([element]));
+        (source.width, source.height) = (1280, 720);
+        let svg = render_slide_svg(&source, 0, true).unwrap().svg;
+        let parsed = roxmltree::Document::parse(&svg).unwrap();
+        let path = parsed.descendants().find(|node| node.has_tag_name("path") && node.attribute("fill") == Some("#FF0000")).expect("filled shape path").attribute("d").unwrap().to_owned();
+        path
+    };
+    assert_eq!(outline(None), outline(Some(16667)));
+    assert_ne!(outline(None), outline(Some(30000)));
+}
+
+#[test]
 fn missing_unicode_and_unsupported_effects_are_not_silently_omitted() {
     let source = with_elements(
         json!([{"type":"text","id":"missing","x":10,"y":10,"width":200,"height":100,"text":"\u{10ffff}","font_size":24,"color":"000000","bold":false}]),

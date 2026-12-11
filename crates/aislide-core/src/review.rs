@@ -973,7 +973,21 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     crate::document::verify(document)?;
     valid_text(&options.new_document_id, 80)?;
     if !options.confirmed || options.new_document_id.is_empty() || options.new_document_id == document.id || options.categories.is_empty() { return Err(Error::Invalid("clean-copy export requires confirmation, explicit categories and a new document ID".into())); }
-    let mut package = current_package(document)?;
+    // The first export already leaves out the metadata that the selected categories remove, and the stale part definitions, with the
+    // creation record's parts of their slides, that a clean copy always detaches, so a record too large to write (issue 123) does not stop
+    // the clean copy that removes it.
+    let mut exported = document.clone();
+    let stale_part_slides: BTreeSet<&str> = document.parts.iter().filter(|part| part.stale).map(|part| part.slide_id.as_str()).collect();
+    exported.parts.retain(|part| !part.stale);
+    if let Some(record) = exported.guided_record.as_mut() { for slide in &mut record.input.slides { if stale_part_slides.contains(slide.id.as_str()) { slide.part = None; } } }
+    if options.categories.contains(&Sources) { exported.sources.clear(); exported.bindings.clear(); }
+    if options.categories.contains(&Sources) || options.categories.contains(&Notes) { exported.guided_record = None; }
+    if options.categories.contains(&CustomXml) {
+        exported.parts.clear();
+        exported.references = None;
+        if let Some(record) = exported.guided_record.as_mut() { for slide in &mut record.input.slides { slide.part = None; } }
+    }
+    let mut package = current_package(&exported)?;
     let custom_xml_only = options.categories.len() == 1 && options.categories.contains(&CustomXml);
     if custom_xml_only {
         ensure_native_write(&package, "clean-copy custom_xml export")?;
@@ -1045,7 +1059,8 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     remove_unused_hyperlinks(&mut package)?;
     let native = crate::native::read(&package)?;
     sanitized.deck = native.deck;
-    let bytes = crate::provenance::attach(package.save()?, &sanitized)?;
+    // The record holds exactly what the clean copy keeps: an unchanged package would otherwise keep definitions that opening left out.
+    let bytes = crate::provenance::attach_exact(package.save()?, &sanitized)?;
     let verified = crate::package::Package::open(bytes.clone())?;
     for relation in relationships(&verified, true)? { if let Some(target) = relation.target { if !verified.part_names().contains(target.as_str()) { return Err(Error::Invalid("clean copy would contain a dangling OPC relationship".into())); } } }
     let clean: crate::document::Document = serde_json::from_value(crate::document::open_presentation(options.new_document_id.clone(), bytes.clone())?["document"].clone())?;

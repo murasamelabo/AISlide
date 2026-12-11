@@ -132,6 +132,12 @@ pub(crate) fn imported_parts(parts:Vec<PartInstance>,warnings:&mut Vec<String>)-
     validate_instances(&parts)?;
     let mut retained=Vec::new();
     for (index,part) in parts.into_iter().enumerate() {
+        // An image stored as a reference to embedded media that no slide draws any more, or past the budget that opening restores, cannot
+        // be drawn again (issue 123).
+        if let Some(path)=serde_json::to_value(&part.spec).ok().as_ref().and_then(crate::provenance::unresolved_media) {
+            warnings.push(format!("PART_METADATA_UNMANAGED parts[{index}] (slide_id={}, element_id={}): spec{path}: {}; native geometry is retained, but this record is no longer a managed part",part.slide_id,part.element_id,crate::provenance::UNRESOLVED_MEDIA));
+            continue;
+        }
         match super::validate_spec(&part.spec) {
             Ok(_)=>retained.push(part),
             Err(error)=>{

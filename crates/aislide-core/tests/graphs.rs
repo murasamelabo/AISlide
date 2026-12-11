@@ -1027,6 +1027,54 @@ fn graph_manual_routes_and_offsets_reject_ambiguous_or_unsupported_input() {
     }
 }
 
+#[test]
+fn issue127_offset_endpoints_level_with_a_node_center_draw_straight_and_elbow_presets() {
+    // Synthetic layout from the issue: the hub's right-side point at offset -0.4140625 lies at y = (0.5 - 0.4140625) * 512 = 44, level with
+    // the center of the card's left side. Rounding the side position first put it 0.000256 px lower, and the connector frame, widened to
+    // its 0.01 px floor, left the route [[0,0.0256],[1,0]] off its corners, which no DrawingML connector preset draws.
+    let spec = |offset: f64, card_y: f64, route: &str| json!({"version":1,"title":"Repro","show_title":false,"groups":[],
+        "nodes":[{"id":"hub","label":"Hub","kind":"rectangle","x":0,"y":0,"width":240,"height":512},
+            {"id":"card","label":"Card","kind":"rectangle","x":400,"y":card_y,"width":752,"height":88}],
+        "edges":[{"id":"e","source":"hub","target":"card","source_port":"right","target_port":"left","source_offset":offset,"route":route}]});
+    let preset = |graph: &Value| {
+        let exported = execute_request(json!({"op":"export","deck":deck(graph.clone())})).unwrap();
+        let package = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+        ["straightConnector1", "bentConnector3"].into_iter().find(|name| xml.contains(&format!("<a:prstGeom prst=\"{name}\""))).unwrap_or("none")
+    };
+    for route in ["straight", "elbow"] {
+        // Exactly level, the card 0.004 px lower, and the hub's point 0.006 px lower: all closer than the frame floor, so one level line.
+        for (offset, card_y) in [(-0.4140625, 0.0), (-0.4140625, 0.004), (44.006 / 512.0 - 0.5, 0.0)] {
+            let label = format!("{route} offset={offset} card_y={card_y}");
+            let graph = execute_request(json!({"op":"create_graph","id":"repro","spec":spec(offset, card_y, route)})).unwrap_or_else(|error| panic!("{label}: {error}"));
+            let edge = graph_child(&graph, "-e-e");
+            assert_eq!(edge["routing"]["points"], json!([[0.0, 0.0], [1.0, 0.0]]), "{label}");
+            assert_eq!(edge["height"], 0.01, "{label}");
+            assert!((edge["y"].as_f64().unwrap() - 44.0).abs() < 0.01 && edge["x"] == 240.0 && edge["width"] == 160.0, "{label}: {edge}");
+            assert_eq!(preset(&graph), "straightConnector1", "{label}");
+        }
+        // Points 0.02 px apart are a real offset: the frame takes that height and the route still runs corner to corner.
+        let graph = execute_request(json!({"op":"create_graph","id":"repro","spec":spec(-0.4140625, 0.02, route)})).unwrap();
+        let edge = graph_child(&graph, "-e-e");
+        let expected = if route == "straight" { json!([[0.0, 0.0], [1.0, 1.0]]) } else { json!([[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [1.0, 1.0]]) };
+        assert_eq!(edge["routing"]["points"], expected, "{route}");
+        assert!((edge["height"].as_f64().unwrap() - 0.02).abs() < 1e-9, "{route}: {edge}");
+        assert_eq!(preset(&graph), if route == "straight" { "straightConnector1" } else { "bentConnector3" }, "{route}");
+    }
+    // The same on a vertical edge: the bottom-side point at offset -0.4140625 of a 1024 px side lies at x = 88, the center of the box below.
+    let vertical = json!({"version":1,"title":"Repro","show_title":false,"groups":[],
+        "nodes":[{"id":"top","label":"Top","kind":"rectangle","x":0,"y":0,"width":1024,"height":100},
+            {"id":"box","label":"Box","kind":"rectangle","x":40,"y":300,"width":96,"height":100}],
+        "edges":[{"id":"e","source":"top","target":"box","source_port":"bottom","target_port":"top","source_offset":-0.4140625,"route":"elbow"}]});
+    let graph = execute_request(json!({"op":"create_graph","id":"repro","spec":vertical})).unwrap();
+    let edge = graph_child(&graph, "-e-e");
+    assert_eq!(edge["routing"]["points"], json!([[0.0, 0.0], [0.0, 1.0]]));
+    assert_eq!([edge["x"].clone(), edge["width"].clone()], [json!(88.0), json!(0.01)]);
+    // `diagram/custom` parts draw the same graph.
+    let part = json!({"version":1,"preset":"diagram/custom","title":"Repro","data":{"kind":"diagram","graph":spec(-0.4140625, 0.0, "straight")}});
+    assert!(execute_request(json!({"op":"create_part","id":"repro-part","spec":part})).is_ok());
+}
+
 fn node_icon(color: &str) -> Value {
     let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width="32" height="16" fill="{color}"/></svg>"#);
     let picture = execute_request(json!({"op":"create_asset","id":"icon","base64":STANDARD.encode(svg),"mime_type":"image/svg+xml","alt":"Client icon","size":48})).unwrap();
@@ -1819,9 +1867,15 @@ fn graph_icon_metadata_reopens_replaces_removes_and_undoes_with_stale_image_prot
     let mut package = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
     let image_path = package.parts().keys().find(|name| name.starts_with("ppt/media/")).unwrap().clone();
     package.replace_part(&image_path, STANDARD.decode(changed_icon["base64"].as_str().unwrap()).unwrap()).unwrap();
+    // The record stores the icon as a reference to the picture that the slide draws (issue 123), so once another editor replaces that
+    // picture, the record cannot draw the graph again: it leaves management with a warning, and the replaced picture stays on the slide.
     let external = execute_request(json!({"op":"open_presentation","id":"external-icon","base64":STANDARD.encode(package.save().unwrap())})).unwrap();
-    assert_eq!(external["document"]["parts"][0]["stale"], true);
-    assert!(execute_request(json!({"op":"update_graph","document":external["document"],"expected_revision":0,"slide_id":"slide-1","id":"architecture","spec":spec})).unwrap_err().to_string().contains("stale"));
+    assert_eq!(external["document"]["parts"].as_array().map_or(0, Vec::len), 0);
+    let warnings = external["warnings"].to_string();
+    assert!(warnings.contains("PART_METADATA_UNMANAGED") && warnings.contains("spec.data.graph.nodes[0].icon.base64"), "{warnings}");
+    let pictures = external["document"]["deck"]["slides"][0]["elements"][0]["children"].as_array().unwrap().iter().filter(|child| child["type"] == "picture").map(|child| child["base64"].clone()).collect::<Vec<_>>();
+    assert_eq!(pictures, [changed_icon["base64"].clone()]);
+    assert!(execute_request(json!({"op":"update_graph","document":external["document"],"expected_revision":0,"slide_id":"slide-1","id":"architecture","spec":spec})).unwrap_err().to_string().contains("managed graph metadata not found"));
 }
 
 #[test]
