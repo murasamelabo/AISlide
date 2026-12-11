@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { resolve, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { Agent, request } from 'node:http';
 import { crc32, deflateSync } from 'node:zlib';
@@ -1720,7 +1720,7 @@ test('an image file that cannot be written is tried again at the next change, an
   }
 });
 
-test('the page reads an image file whose full path the user wrote, on this machine only and by its content', { timeout: 30000 }, async () => {
+test('the page reads an image file whose full path the user wrote, on this machine only and by its content', { timeout: 30000 }, async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'aislide-files-')));
   const { service, headers } = stubReview();
   try {
@@ -1761,6 +1761,29 @@ test('the page reads an image file whose full path the user wrote, on this machi
     // Network shares are not read.
     assert.deepEqual(await outcome('\\\\server\\share\\logo.png'), [403, 'file_unreadable']);
     assert.deepEqual(await outcome('//server/share/logo.png'), [403, 'file_unreadable']);
+    // A link to a folder of this machine is followed: a junction on Windows, which takes no right to make, a symbolic link elsewhere.
+    const folderLink = windows ? 'junction' : 'dir';
+    await symlink(directory, join(directory, 'through'), folderLink);
+    const through = await read(join(directory, 'through', 'logo.png'));
+    assert.deepEqual([through.status, through.body.equals(files['logo.png'])], [200, true]);
+    // Links that lead to each other end, as the system ends them.
+    await symlink(join(directory, 'loop-b'), join(directory, 'loop-a'), folderLink);
+    await symlink(join(directory, 'loop-a'), join(directory, 'loop-b'), folderLink);
+    assert.deepEqual(await outcome(join(directory, 'loop-a', 'logo.png')), [400, 'file_unreadable']);
+    // A link to a network share is refused before the system connects to the share, as it would to follow the link. A symbolic link on
+    // Windows takes a right that an administrator has, as on the runners of CI.
+    const linked = async (target, link, type) => {
+      try { await symlink(target, link, type); return true; } catch (error) { if (error.code === 'EPERM') return false; throw error; }
+    };
+    const share = windows ? '\\\\aislide.invalid\\share' : '//aislide.invalid/share';
+    if (await linked(share, join(directory, 'share'), 'dir')) {
+      assert.deepEqual(await outcome(join(directory, 'share', 'logo.png')), [403, 'file_unreadable']);
+      assert.ok(await linked(`${share}${windows ? '\\' : '/'}logo.png`, join(directory, 'remote.png'), 'file'));
+      assert.deepEqual(await outcome(join(directory, 'remote.png')), [403, 'file_unreadable']);
+      // A link written from the folder of the link.
+      assert.ok(await linked('logo.png', join(directory, 'relative.png'), 'file'));
+      assert.equal((await read(join(directory, 'relative.png'))).status, 200);
+    } else t.diagnostic('No symbolic link can be made here: the links to a network share were not tried');
     await writeFile(join(directory, 'huge.png'), Buffer.concat([files['logo.png'], Buffer.alloc(REVIEW_LIMITS.file_bytes)]));
     assert.deepEqual(await outcome(join(directory, 'huge.png')), [413, 'file_unreadable']);
     await writeFile(join(directory, 'large.svg'), `<svg xmlns="http://www.w3.org/2000/svg"><!--${'x'.repeat(REVIEW_LIMITS.attachment_svg_bytes)}--></svg>`);

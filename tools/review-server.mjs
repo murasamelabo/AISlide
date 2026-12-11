@@ -18,8 +18,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { basename, isAbsolute, join } from 'node:path';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open as openFile, readFile, readlink, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as resolvePath } from 'node:path';
 
 // response_bytes: the comments that one read of the assistant returns, as JSON. The tool response that carries them stays below the
 // smallest capacity profile (4 MiB), even if the text of each had to be escaped twice.
@@ -133,6 +134,44 @@ function attachmentName(value, fallback) {
 }
 // A path that names a network share or a device, which the page does not read: \\server\share, \\?\..., \\.\... and //server.
 const networkPath = path => /^[\\/]{2}/.test(path);
+const networkRefusal = () => new ReviewError(403, 'Files on network shares are not read; copy the image to this machine', 'file_unreadable');
+// Links that one path goes through at most, as the system follows them.
+const PATH_LINKS = 32;
+// The place of a file that a full path names, without links, with its entry (lstat). This process follows each link on the way itself,
+// once it has read where the link leads: the system, following a link, would connect to a network share before anything could see that
+// the link leads there. A drive mapped to a network share is refused too: the system tells where its root leads. On Windows, .. goes by
+// the text of a path, before any link, as the system takes it there; elsewhere, it goes to the parent of the folder that the path reached.
+async function localFile(path) {
+	const windows = process.platform === 'win32';
+	const parts = text => text.split(windows ? /[\\/]+/ : /\/+/).filter(part => part && part !== '.');
+	const localRoot = async root => {
+		if (windows && networkPath(await realpath(root))) throw networkRefusal();
+		return root;
+	};
+	const start = windows ? resolvePath(path) : path;
+	let place = await localRoot(parsePath(start).root);
+	const rest = parts(start.slice(parsePath(start).root.length));
+	for (let links = 0; rest.length;) {
+		const name = rest.shift();
+		if (name === '..') { place = dirname(place); continue; }
+		const next = join(place, name);
+		if (!(await lstat(next)).isSymbolicLink()) { place = next; continue; }
+		if (++links > PATH_LINKS) throw new ReviewError(400, 'The path goes through too many links', 'file_unreadable');
+		const target = await readlink(next);
+		if (networkPath(target)) throw networkRefusal();
+		if (windows) {
+			// A link written from the drive, or from the folder of the link.
+			const resolved = resolvePath(place, target);
+			if (networkPath(resolved)) throw networkRefusal();
+			place = await localRoot(parsePath(resolved).root);
+			rest.unshift(...parts(resolved.slice(parsePath(resolved).root.length)));
+		} else {
+			if (target.startsWith('/')) place = '/';
+			rest.unshift(...parts(target));
+		}
+	}
+	return { path: place, entry: await lstat(place, { bigint: true }) };
+}
 
 // One to `limit` (REVIEW_LIMITS.text) Unicode scalars, without control characters other than line breaks and tabs.
 export function reviewText(value, what = 'Comment text', limit = REVIEW_LIMITS.text) {
@@ -777,12 +816,13 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		if (!record || record.comment_id === null) throw new ReviewError(404, `Unknown image ${clipped(id, 40)}; read the comments with list_review_comments`);
 		return record;
 	}
-	// An image file whose path the user wrote in a request: a full path on this machine, never a network share, of at most file_bytes, that
-	// holds a PNG, JPEG, GIF, WebP or SVG image by its content. The page decodes it and uploads it as it does a dropped file.
+	// An image file whose path the user wrote in a request: a full path on this machine, never a network share, nor through a link to one
+	// (localFile), of at most file_bytes, that holds a PNG, JPEG, GIF, WebP or SVG image by its content. The page decodes it and uploads it
+	// as it does a dropped file.
 	async function readImageFile(value) {
 		if (typeof value !== 'string' || !value.trim() || value.length > REVIEW_LIMITS.path || value.includes('\0')) throw new ReviewError(400, 'path is the full path of an image file', 'file_unreadable');
 		const path = value.trim().replace(/^"(.*)"$/, '$1');
-		if (networkPath(path)) throw new ReviewError(403, 'Files on network shares are not read; copy the image to this machine', 'file_unreadable');
+		if (networkPath(path)) throw networkRefusal();
 		if (!isAbsolute(path) || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(path))) {
 			throw new ReviewError(400, 'The path is not a full path: write it from the drive, as in C:\\Pictures\\logo.png', 'file_unreadable');
 		}
@@ -792,23 +832,26 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			if (['EACCES', 'EPERM'].includes(error?.code)) return new ReviewError(403, 'The file cannot be read: access is denied', 'file_unreadable');
 			return new ReviewError(400, 'The file cannot be read', 'file_unreadable');
 		};
+		let file;
 		try {
-			// A link that leads to a network share is not followed there.
-			const real = await realpath(path);
-			if (networkPath(real)) throw new ReviewError(403, 'Files on network shares are not read; copy the image to this machine', 'file_unreadable');
-			const entry = await stat(real);
+			const { path: local, entry } = await localFile(path);
 			if (!entry.isFile()) throw new ReviewError(400, 'The path does not name a file', 'file_unreadable');
 			const tooLarge = () => new ReviewError(413, `The file is larger than ${REVIEW_LIMITS.file_bytes / 1048576} MB`, 'file_unreadable');
-			if (entry.size > REVIEW_LIMITS.file_bytes) throw tooLarge();
-			const bytes = await readFile(real);
+			if (entry.size > BigInt(REVIEW_LIMITS.file_bytes)) throw tooLarge();
+			// The file opened is the file checked: when a link has taken the place of a folder on the way, or of the file, meanwhile, the read
+			// stops.
+			file = await openFile(local, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+			const opened = await file.stat({ bigint: true });
+			if (opened.dev !== entry.dev || opened.ino !== entry.ino) throw new ReviewError(400, 'The file changed while it was read; try again', 'file_unreadable');
+			const bytes = await file.readFile();
 			if (bytes.length > REVIEW_LIMITS.file_bytes) throw tooLarge();
 			const type = sniffImage(bytes);
 			if (!type) throw new ReviewError(415, 'The file is not a PNG, JPEG, WebP, GIF or SVG image', 'file_unreadable');
 			if (type === 'image/svg+xml' && bytes.length > REVIEW_LIMITS.attachment_svg_bytes) {
 				throw new ReviewError(413, `An SVG image is at most ${REVIEW_LIMITS.attachment_svg_bytes / 1024} KiB`, 'file_unreadable');
 			}
-			return { bytes, mime_type: type, name: basename(real) };
-		} catch (error) { throw failed(error); }
+			return { bytes, mime_type: type, name: basename(local) };
+		} catch (error) { throw failed(error); } finally { await file?.close(); }
 	}
 
 	// The user finished the review on the page (Finish review): they want no more changes. The finish holds while the deck shows the revision
