@@ -140,6 +140,31 @@ test('an SVG image is told from other text after its comments at once, however m
   assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms for 10000 comments`);
 });
 
+test('an SVG image whose root has a prefix is told by the namespace that the start tag of the root binds to the prefix', () => {
+  const svg = text => svgText(Buffer.from(text));
+  const namespace = 'http://www.w3.org/2000/svg';
+  // As browsers and the core read it, a root with a prefix bound to the SVG namespace is svg, after the same parts as an svg root.
+  for (const text of [
+    `<s:svg xmlns:s="${namespace}" viewBox="0 0 4 4"><s:rect width="4" height="4"/></s:svg>`,
+    `<?xml version="1.0"?>\n<!-- drawn by a tool -->\n<svg:svg\n  width='4' xmlns:svg='${namespace}'/>`,
+    `<x.y-z:svg data-note="a > b" xmlns:x.y-z="${namespace}"></x.y-z:svg>`,
+  ]) assert.equal(typeof svg(text), 'string', text);
+  assert.equal(sniffImage(Buffer.from(`<s:svg xmlns:s="${namespace}"/>`)), 'image/svg+xml');
+  // A prefix bound to another namespace, or not bound on the root, is not svg; nor is a root whose name only starts with svg.
+  for (const text of [
+    '<s:svg xmlns:s="http://example.com/drawing"/>',
+    `<s:svg xmlns="${namespace}"/>`,
+    `<s:svg xmlns:t="${namespace}"/>`,
+    `<s:svgx xmlns:s="${namespace}"/>`,
+    `<s:svg data="xmlns:s='${namespace}'"/>`,
+  ]) assert.equal(svg(text), undefined, text);
+  // The attributes of the root are read up to the first that is not closed, at once however many come before it, as is a long name.
+  const started = performance.now();
+  assert.equal(svg(`<s:svg${' a="b"'.repeat(20000)} c=d xmlns:s="${namespace}"/>`), undefined);
+  assert.equal(svg(`<${'s'.repeat(100000)}x/>`), undefined);
+  assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms`);
+});
+
 test('review frames place group children in canvas pixels and leave hidden elements out', () => {
   const { elements, truncated } = slideElements([
     { id: 'title', type: 'text', x: 64, y: 24, width: 800, height: 60, text: '  Quarterly\nresults  ' },
@@ -1418,7 +1443,7 @@ test('a slide that the core cannot draw leaves the other slides of its batch vis
 // A review service without the MCP server, for a synthetic deck of empty slides (one unless the test asks for more) whose renders wait
 // until they are aborted, unless the test gives its own render. change() stands for an edit of the assistant: a new revision and hash.
 // parts, when given, offers part presets as tools/mcp.mjs does.
-function stubReview(render, { slides = 1, parts, outputDirectory } = {}) {
+function stubReview(render, { slides = 1, parts, outputDirectory, clock } = {}) {
   const summary = { title: 'Synthetic deck', revision: 1, hash: 'a'.repeat(64), width: 1280, height: 720, slide_count: slides };
   const document = { revision: 1, hash: summary.hash, deck: { title: summary.title, width: 1280, height: 720,
     slides: Array.from({ length: slides }, (_unused, index) => ({ id: `page-${index + 1}`, title: 'Synthetic page', elements: [] })) } };
@@ -1436,6 +1461,7 @@ function stubReview(render, { slides = 1, parts, outputDirectory } = {}) {
       signal.addEventListener('abort', () => reject(new Error('Operation cancelled')), { once: true });
     })),
     parts,
+    ...(clock ? { clock } : {}),
   });
   const headers = url => ({ Host: url.host, 'X-AISlide-Review-Token': url.hash.slice('#token='.length) });
   return { service, state, summary, headers, change };
@@ -1563,7 +1589,8 @@ test('without part presets the page is told so, and requests and answers that ca
 
 test('a first request carries up to three images, uploaded as PNG, JPEG or SVG with a preview, saved with the comment and deleted with it', { timeout: 30000 }, async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'aislide-review-')));
-  const { service, headers } = stubReview(undefined, { outputDirectory: directory });
+  let time = 0;
+  const { service, headers } = stubReview(undefined, { outputDirectory: directory, clock: () => time });
   try {
     const deck_id = randomUUID();
     const url = new URL((await service.open(deck_id)).url);
@@ -1592,6 +1619,10 @@ test('a first request carries up to three images, uploaded as PNG, JPEG or SVG w
     assert.deepEqual([photo.mime_type, photo.width, photo.height], ['image/jpeg', 32, 16]);
     const drawing = await upload({ name: 'drawing.svg', ...withPreview(svg.toString('base64')) });
     assert.deepEqual([drawing.mime_type, drawing.width, drawing.height, drawing.byte_length], ['image/svg+xml', 64, 48, svg.length]);
+    // An SVG image whose root has a prefix bound to the SVG namespace, as the page reads it, is taken too.
+    const prefixed = await upload({ name: 'prefixed.svg', ...withPreview(Buffer.from('<s:svg xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><s:rect width="64" height="48"/></s:svg>').toString('base64')) });
+    assert.equal(prefixed.mime_type, 'image/svg+xml');
+    assert.equal((await post(`/attachments/${prefixed.id}`, { action: 'discard' })).status, 200);
     // The page sees an image as it was uploaded, and an SVG image as its preview only.
     const served = await api(`/attachments/${shot.id}`);
     assert.deepEqual([served.status, served.headers['content-type'], served.body.equals(png)], [200, 'image/png', true]);
@@ -1673,14 +1704,55 @@ test('a first request carries up to three images, uploaded as PNG, JPEG or SVG w
     assert.deepEqual(await outcome(api(`/attachments/${shot.id}`)), [404, 'attachment_gone']);
     await until(async () => (await file(`${shot.id}.png`)) === undefined && (await file(`${later.id}.png`)) === undefined, 'the files of the deleted comment');
 
-    // At most pending_attachments images wait for a comment: the oldest gives way to a new upload.
+    // At most pending_attachments images wait for a comment: the oldest that no open page holds gives way to a new upload (minutes go by
+    // between the uploads here; the holds are tried on their own below).
     const pending = [];
-    for (let index = 0; index <= REVIEW_LIMITS.pending_attachments; index += 1) pending.push(await upload({ name: `p${index}.png`, mime_type: 'image/png', data: png.toString('base64') }));
+    for (let index = 0; index <= REVIEW_LIMITS.pending_attachments; index += 1) {
+      time += 4 * 60 * 1000;
+      pending.push(await upload({ name: `p${index}.png`, mime_type: 'image/png', data: png.toString('base64') }));
+    }
     assert.deepEqual(await outcome(api(`/attachments/${pending[0].id}`)), [404, 'attachment_gone']);
     assert.equal((await api(`/attachments/${pending[1].id}`)).status, 200);
   } finally {
     service.close();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a waiting image that a form of an open page holds does not give way to an upload of another tab', { timeout: 30000 }, async () => {
+  let time = 0;
+  const { service, headers } = stubReview(undefined, { clock: () => time });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const api = (path, options = {}) => http(`${url.origin}/api/decks/${deck_id}${path}`, { ...options, headers: { ...headers(url), ...options.headers } });
+    const upload = async name => {
+      const response = await api('/attachments', { method: 'POST', body: JSON.stringify({ name, mime_type: 'image/png', data: pngImage(8, 8).toString('base64') }), headers: { Origin: url.origin, 'Content-Type': 'application/json' } });
+      return { status: response.status, ...JSON.parse(response.body) };
+    };
+    const kept = async images => Promise.all(images.map(async image => (await api(`/attachments/${image.id}`)).status === 200));
+    // Two tabs upload as many images as may wait: the form that uploads an image holds it from the start, so another upload is refused,
+    // with a word that the page shows, and takes no image away.
+    const images = [];
+    for (let index = 0; index < REVIEW_LIMITS.pending_attachments; index += 1) images.push((await upload(`p${index}.png`)).attachment);
+    const refused = await upload('early.png');
+    assert.deepEqual([refused.status, refused.code], [409, 'attachments_waiting']);
+    assert.deepEqual(await kept(images), images.map(() => true));
+    // The first tab stays open and names the images of its forms in each read of the state; the second was closed and names nothing.
+    const open = images.slice(0, 4);
+    time += 2 * 60 * 1000;
+    assert.equal((await api(`?holding=${open.map(image => image.id).join(',')}`)).status, 200);
+    time += 2 * 60 * 1000;
+    // An upload now takes the place of the oldest image that no page holds, not of the older ones that the open tab holds.
+    const later = await upload('later.png');
+    assert.equal(later.status, 201);
+    assert.deepEqual(await kept(images), images.map((_image, index) => index !== 4));
+    // A read that names an image holds it again; IDs that name no waiting image are passed over.
+    assert.equal((await api(`?holding=nonsense,a0123456789abcdef,${images[5].id}`)).status, 200);
+    assert.equal((await upload('last.png')).status, 201);
+    assert.deepEqual(await kept(images.slice(5, 7)), [true, false]);
+  } finally {
+    service.close();
   }
 });
 

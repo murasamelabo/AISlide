@@ -58,6 +58,10 @@ export const ATTACHMENT_ID = /^a[0-9a-f]{16}$/;
 // assistant with the comments. The key is a symbol, so that the images never enter the JSON of the comments.
 export const REVIEW_ATTACHMENTS = Symbol('reviewAttachments');
 const ATTACHMENT_EXTENSIONS = new Map([['image/png', '.png'], ['image/jpeg', '.jpg'], ['image/svg+xml', '.svg']]);
+// A waiting image that a form of an open page named within this time does not give way to an upload (addAttachment). A page names the
+// waiting images of its forms whenever it reads the state, every 1.5 seconds, or every 5 seconds in a hidden tab; a browser may slow the
+// timers of a tab that stays hidden to once a minute.
+const ATTACHMENT_HOLD_MS = 3 * 60 * 1000;
 const TOKEN_HEADER = 'x-aislide-review-token';
 const ASSETS = new Map([['page.mjs', 'text/javascript; charset=utf-8'], ['page.css', 'text/css; charset=utf-8']]);
 const SECURITY_HEADERS = {
@@ -108,15 +112,25 @@ export function imageInfo(bytes) {
 	return undefined;
 }
 // The text of an SVG image: UTF-8 whose root element is svg, after an XML declaration, comments, processing instructions or a document
-// type without an internal subset. Entity declarations are refused: they let a small file expand without end in what reads it. Each part
-// before the root ends where its end first comes, as a comment does at its first -->: a part that could run on into the next would let a
-// file of a few comments before another root take the matcher time that doubles with each comment, while the server waits.
+// type without an internal subset. A root with a prefix, as in <s:svg xmlns:s="http://www.w3.org/2000/svg">, is svg when its start tag
+// binds the prefix to the SVG namespace, as browsers and the core read it. Entity declarations are refused: they let a small file expand
+// without end in what reads it. Each part before the root ends where its end first comes, as a comment does at its first -->, and so does
+// each attribute of the root at its closing quote: a part that could run on into the next would let a file of a few comments before
+// another root take the matcher time that doubles with each comment, while the server waits.
+const SVG_ROOT = /^\s*(?:(?:<\?[^>]*\?>|<!--(?:[^-]|-(?!->))*-->|<!DOCTYPE[^>[]*>)\s*)*<(?:([A-Za-z_][\w.-]*):)?svg(?=[\s>/])/i;
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 export function svgText(bytes) {
 	let text;
 	try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return undefined; }
 	text = text.replace(/^\uFEFF/, '');
 	if (/<!ENTITY/i.test(text)) return undefined;
-	return /^\s*(?:(?:<\?[^>]*\?>|<!--(?:[^-]|-(?!->))*-->|<!DOCTYPE[^>[]*>)\s*)*<svg[\s>/]/i.test(text) ? text : undefined;
+	const root = SVG_ROOT.exec(text);
+	if (!root) return undefined;
+	const prefix = root[1];
+	if (prefix === undefined) return text;
+	const start = /^(?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*/.exec(text.slice(root[0].length))[0];
+	const bound = [...start.matchAll(/\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].some(([, name, double, single]) => name === `xmlns:${prefix}` && (double ?? single) === SVG_NAMESPACE);
+	return bound ? text : undefined;
 }
 // The format of an image file that the page reads from a path, from its content, not its name: PNG, JPEG, GIF, WebP or SVG. The page
 // decodes it and converts it to what an upload takes.
@@ -383,7 +397,9 @@ async function writeReviewFile(directory, name, value) {
 // stops and the renders under way end, so that nothing of the review keeps the process running after its client has gone.
 // parts, when given, offers the presets of part_catalog: parts.catalog(signal) reads the catalog, and parts.render(presets, signal) draws
 // one page per preset from its synthetic example with PART_SAMPLE_PREVIEW. Without it, a request carries no presets.
-export function createReviewService({ outputDirectory, deck, render, parts, assetDirectory = new URL('./review/', import.meta.url) }) {
+// clock: the time in milliseconds that the holds of waiting images go by (ATTACHMENT_HOLD_MS), which a test may set; a monotonic clock
+// by default, so that a change of the system clock does not end a hold early or prolong it.
+export function createReviewService({ outputDirectory, deck, render, parts, assetDirectory = new URL('./review/', import.meta.url), clock = () => performance.now() }) {
 	const token = randomBytes(24).toString('base64url');
 	const tokenBytes = Buffer.from(token);
 	const reviews = new Map();
@@ -739,7 +755,9 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		return { width: info.width, height: info.height };
 	}
 	// An upload of the page: { name, mime_type, data } with the image as base64, and for an SVG image preview: { mime_type: 'image/png', data }.
-	// The oldest pending images give way to it beyond pending_attachments; an upload that the images of the review leave no room for is refused.
+	// Beyond pending_attachments waiting images, the oldest that no open page holds (holdAttachments), such as one of a tab that was closed,
+	// gives way to it. While pages hold all of them, the upload is refused instead, so that an upload in one tab never takes away an image
+	// that a form of another shows. An upload that the images of the review leave no room for is refused.
 	function addAttachment(review, body) {
 		const { name, mime_type: type, data, preview } = only(body, ['name', 'mime_type', 'data', 'preview']);
 		const svg = type === 'image/svg+xml';
@@ -747,7 +765,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		let size;
 		let shown = null;
 		if (svg) {
-			if (svgText(bytes) === undefined) throw new ReviewError(400, 'The data is not an SVG image: UTF-8 text whose root element is svg, without entity declarations', 'attachment_invalid');
+			if (svgText(bytes) === undefined) throw new ReviewError(400, 'The data is not an SVG image: UTF-8 text whose root element is svg, or svg with a prefix that its start tag binds to the SVG namespace, without entity declarations', 'attachment_invalid');
 			if (!preview) throw new ReviewError(400, 'An SVG image comes with its PNG preview', 'attachment_invalid');
 			const given = only(preview, ['mime_type', 'data']);
 			if (given.mime_type !== 'image/png') throw new ReviewError(400, 'The preview of an SVG image is a PNG image', 'attachment_invalid');
@@ -758,15 +776,30 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			if (preview !== undefined) throw new ReviewError(400, 'Only an SVG image comes with a preview', 'attachment_invalid');
 			size = rasterSize(bytes, type);
 		}
-		const record = { id: `a${randomBytes(8).toString('hex')}`, comment_id: null, name: attachmentName(name, `image${ATTACHMENT_EXTENSIONS.get(type)}`), mime_type: type, ...size, bytes, preview: shown };
+		// The form that uploads an image holds it from the start.
+		const record = { id: `a${randomBytes(8).toString('hex')}`, comment_id: null, name: attachmentName(name, `image${ATTACHMENT_EXTENSIONS.get(type)}`), mime_type: type, ...size, bytes, preview: shown, held_at: clock() };
 		const pending = [...review.attachments.values()].filter(item => item.comment_id === null);
-		while (pending.length >= REVIEW_LIMITS.pending_attachments) forgetAttachment(review, pending.shift());
+		const free = pending.filter(item => record.held_at - item.held_at > ATTACHMENT_HOLD_MS);
+		const excess = pending.length + 1 - REVIEW_LIMITS.pending_attachments;
+		if (excess > free.length) {
+			throw new ReviewError(409, `${REVIEW_LIMITS.pending_attachments} images wait in forms open on this review, in other tabs too: add or cancel a comment that holds images, then attach this one again; the images of a tab closed with images attached give way after a few minutes`, 'attachments_waiting');
+		}
+		for (const item of free.slice(0, Math.max(0, excess))) forgetAttachment(review, item);
 		if (review.attachment_bytes + attachmentSize(record) > REVIEW_LIMITS.attachment_store_bytes) {
 			throw new ReviewError(413, `The images of this review take the ${REVIEW_LIMITS.attachment_store_bytes / 1048576} MiB kept for them; delete comments whose images are no longer needed`, 'attachments_full');
 		}
 		review.attachments.set(record.id, record);
 		review.attachment_bytes += attachmentSize(record);
 		return attachmentSummary(record);
+	}
+	// The waiting images that the forms of an open page hold, which the page names whenever it reads the state (holding: IDs joined by commas,
+	// at most pending_attachments): they do not give way to an upload while the page keeps naming them (ATTACHMENT_HOLD_MS).
+	function holdAttachments(review, value) {
+		if (!value) return;
+		for (const id of value.split(',').slice(0, REVIEW_LIMITS.pending_attachments)) {
+			const record = ATTACHMENT_ID.test(id) ? review.attachments.get(id) : undefined;
+			if (record?.comment_id === null) record.held_at = clock();
+		}
 	}
 	// The page drops an image that the user took away before the comment was added or saved. An image of a comment goes with an edit of it.
 	function discardAttachment(review, id, body) {
@@ -1215,7 +1248,10 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		}
 		const review = reviewOf(deck_id);
 		if (request.method === 'GET') {
-			if (route === '') return sendJson(response, 200, pageState(review, openDeck(deck_id)));
+			if (route === '') {
+				holdAttachments(review, url.searchParams.get('holding'));
+				return sendJson(response, 200, pageState(review, openDeck(deck_id)));
+			}
 			if (route === '/layout') {
 				const open = openDeck(deck_id);
 				return sendJson(response, 200, snapshotOf(review, open, open.summary()).layout);

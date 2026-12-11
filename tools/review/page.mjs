@@ -71,6 +71,7 @@ const TEXT = japanese ? {
 	pickImages: '画像を添付', attachHint: max => `貼り付け、ドロップ、本文に書いたファイルのパスでも添付できます（${max} 枚まで）。`,
 	attachedImages: '添えた画像', removeImage: name => `${name} を外す`, imageLoading: name => `${name} を読み込み中…`,
 	imagesMax: max => `画像は ${max} 枚まで添えられます。`,
+	imagesWaiting: 'ほかのタブも含め、開いている欄で保存を待つ画像が上限に達しています。画像を添えたコメントを追加するか取り消してから、もう一度添えてください。画像を添えたまま閉じたタブがあれば、その画像は数分後に外れます。',
 	imageFailed: (name, message) => `${name} を添付できませんでした: ${message}`,
 	pathFailed: (path, message) => `${path} の画像を添付できませんでした: ${message}`,
 	imagesMissed: (reasons, adding) => `${reasons.map(reason => reason.replace(/[。.]$/, '')).join('。')}。${adding ? 'コメントはまだ追加していません。添付できなかった画像を除いて追加するときは、もう一度「コメントを追加」を押してください。' : '変更はまだ保存していません。添付できなかった画像を除いて保存するときは、もう一度「保存」を押してください。'}`,
@@ -151,6 +152,7 @@ const TEXT = japanese ? {
 	pickImages: 'Attach images', attachHint: max => `You can also paste or drop images, or write the path of an image file in the text (up to ${max}).`,
 	attachedImages: 'Attached images', removeImage: name => `Remove ${name}`, imageLoading: name => `Loading ${name}…`,
 	imagesMax: max => `You can attach up to ${max} images.`,
+	imagesWaiting: 'Images that wait in open forms, in other tabs too, have reached the limit. Add or cancel a comment that holds images, then attach this one again. The images of a tab closed with images attached give way after a few minutes.',
 	imageFailed: (name, message) => `${name} could not be attached: ${message}`,
 	pathFailed: (path, message) => `The image at ${path} could not be attached: ${message}`,
 	imagesMissed: (reasons, adding) => `${reasons.map(reason => reason.replace(/[。.]$/, '')).join('. ')}. ${adding ? 'The comment is not added yet. To add it without the images that could not be attached, press Add comment again.' : 'The change is not saved yet. To save it without the images that could not be attached, press Save again.'}`,
@@ -981,6 +983,12 @@ const requestImages = comment => (comment.thread.length === 1 ? comment.thread[0
 const sameImages = (left = [], right = []) => left.length === right.length && left.every((image, index) => image.id === right[index]?.id);
 // The images that a form took in and no comment holds yet: those that it did not start with.
 const newImages = form => (form?.attachments ?? []).filter(image => !(form.originalAttachments ?? []).some(item => item.id === image.id));
+// The images that the forms of this page hold and that wait on the server for their comment, named in each read of the state: the server
+// keeps them while a page names them, and an upload in another tab does not take their place.
+function holdingQuery() {
+	const held = [draft, editing].flatMap(form => newImages(form).map(image => image.id));
+	return held.length ? `?holding=${held.map(encodeURIComponent).join(',')}` : '';
+}
 // The form that holds the images attached to `owner` now: owner, or the form that took its place, while it is open.
 function holderOf(owner) {
 	let form = owner;
@@ -1085,7 +1093,7 @@ async function uploadImage(upload, source) {
 		if (form.attachments.length >= imagesMax()) { discardImages([attachment]); imageMissed(form, TEXT.imagesMax(imagesMax())); return; }
 		form.attachments = [...form.attachments, attachment];
 	} catch (error) {
-		const message = error.name === 'TimeoutError' ? TEXT.imageTimeout : error.message;
+		const message = error.name === 'TimeoutError' ? TEXT.imageTimeout : error.code === 'attachments_waiting' ? TEXT.imagesWaiting : error.message;
 		imageMissed(holderOf(upload.owner), source.path ? TEXT.pathFailed(source.path, message) : TEXT.imageFailed(source.name, message));
 	}
 }
@@ -1879,7 +1887,7 @@ const typingInForm = () => editingShown() && $('comments').querySelector('form.i
 // again. When refreshes overlap, the last one started wins.
 async function refresh() {
 	const run = ++refreshRun;
-	const next = await json('');
+	const next = await json(holdingQuery());
 	const changed = !layout || next.hash !== layout.hash;
 	const nextLayout = changed ? await json('/layout') : layout;
 	const listed = next.comments_version !== commentsVersion ? await json('/comments') : null;
