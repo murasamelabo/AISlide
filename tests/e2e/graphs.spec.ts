@@ -563,6 +563,7 @@ test('direct service icons keep presentation, resize, history and editable PPTX 
   await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: file.suggestedFilename(), mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: await readFile((await file.path())!) });
   await page.getByRole('button', { name: /^Select graph-/ }).click();
   await page.getByRole('button', { name: 'Edit graph', exact: true }).click();
+  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: `Select node ${service.id}`, exact: true }).click();
   await expect(dialog.getByLabel('Node presentation', { exact: true })).toHaveValue('icon');
   await expect(node.locator('img')).toHaveAttribute('alt', 'Orbit (Lucide)');
@@ -860,6 +861,7 @@ test('graph node icons retain labels, connections, history and single-PPTX editi
   await expect(page.locator('.thumbnail')).toHaveCount(1);
   await page.getByRole('button', { name: 'Architecture diagram', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Architecture diagram', exact: true });
+  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Select node api', exact: true }).click();
   await dialog.getByLabel('Node label', { exact: true }).fill('Service API');
   await dialog.getByRole('button', { name: 'Choose node icon', exact: true }).click();
@@ -911,6 +913,7 @@ test('graph node icons retain labels, connections, history and single-PPTX editi
   await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: file.suggestedFilename(), mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: await readFile((await file.path())!) });
   await page.getByRole('button', { name: /^Select graph-/ }).click();
   await page.getByRole('button', { name: 'Edit graph', exact: true }).click();
+  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Select node api', exact: true }).click();
   await expect(icon).toHaveAttribute('alt', 'Cloud (Lucide)');
   await dialog.getByRole('button', { name: 'Remove node icon', exact: true }).click();
@@ -936,6 +939,7 @@ test('graph icon import rejects active SVG and invalid images without losing the
   await openSample(page);
   await page.getByRole('button', { name: 'Architecture diagram', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Architecture diagram', exact: true });
+  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Select node user', exact: true }).click();
   await dialog.getByLabel('Node label', { exact: true }).fill('Retained draft');
   await dialog.getByRole('button', { name: 'Choose node icon', exact: true }).click();
@@ -1068,6 +1072,7 @@ for (const width of [1440, 390]) {
     expect(results.violations.filter((issue) => ['serious', 'critical'].includes(issue.impact ?? ''))).toEqual([]);
     await page.evaluate(() => document.fonts.ready);
     await dialog.screenshot({ path: `.artifacts/graph-editor-${width}.png` });
+    await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: 'Select node api', exact: true }).click();
     await expect(dialog.locator('.graph-fitted-label')).toHaveCount(3);
     await dialog.getByLabel('Node detail', { exact: true }).fill('Routes validated requests.');

@@ -266,6 +266,7 @@ test('icon categories intersect search and reset pages in both pickers', async (
   await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
   await page.getByRole('button', { name: 'Architecture diagram', exact: true }).click();
   const graph = page.getByRole('dialog', { name: 'Architecture diagram', exact: true });
+  await expect(graph.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
   await graph.getByRole('button', { name: 'Select node data', exact: true }).click();
   await graph.getByRole('button', { name: 'Choose node icon', exact: true }).click();
   const picker = graph.getByRole('region', { name: 'Node icon', exact: true });
