@@ -1171,9 +1171,10 @@ function expireCandidates() {
 
 // The full profile repeats the metadata of a response as structuredContent while its text is at most this many bytes.
 const STRUCTURED_CONTENT_BYTES = 65536;
-// The message of a core error that refuses the input itself (Error::Invalid, Unsupported and Limit in crates/aislide-core/src/lib.rs), as
-// opposed to a cancellation, a busy core or a failure of its process.
-const CORE_REFUSAL = /^(?:Invalid input|Unsupported|Resource limit exceeded): /;
+// The message of a core error that refuses the input itself (Error::Invalid, Unsupported and Limit in crates/aislide-core/src/lib.rs, and
+// Xml, for a document that the core cannot read as XML or that declares a document type), as opposed to a cancellation, a busy core or a
+// failure of its process.
+const CORE_REFUSAL = /^(?:Invalid input|Unsupported|Resource limit exceeded|XML): /;
 function toolResponse(result) {
 	const metadata = result?.[imageResult] ? result.metadata : result;
 	const text = JSON.stringify(metadata);
@@ -2002,8 +2003,9 @@ if (review) {
 		const placements = [];
 		for (const source of sources) {
 			// add_asset keeps an SVG image as a vector when the core takes its content, as create_asset checks it; an SVG image that the core
-			// refuses goes as the PNG preview that a read shows in its place, since add_picture takes PNG and JPEG only. Any other failure stops
-			// the registration. The ID, the text and the size of the check are fixed, so that a refusal can only be of the SVG image.
+			// refuses, its content or its XML (CORE_REFUSAL), goes as the PNG preview that a read shows in its place, since add_picture takes PNG
+			// and JPEG only. Any other failure stops the registration. The ID, the text and the size of the check are fixed, so that a refusal can
+			// only be of the SVG image.
 			if (source.mime_type === 'image/svg+xml') {
 				const vector = await client.createAsset({ id: 'review-attachment', base64: source.bytes.toString('base64'), mime_type: source.mime_type, alt: 'Review attachment', size: 640 }, { signal })
 					.then(() => true, error => { if (signal?.aborted || !CORE_REFUSAL.test(error?.message ?? '')) throw error; return false; });

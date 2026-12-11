@@ -1300,9 +1300,15 @@ test('an SVG image is registered for add_asset when the core keeps it as a vecto
     assert.equal(png.status, 201, png.body.toString());
     const shot = JSON.parse(png.body).attachment;
     assert.equal((await deck.post('/comments', { target: 'deck', text: 'Put these on the last slide', attachments: [plain.id, styled.id, shot.id] })).status, 201);
-    const registered = await deck.call('register_review_attachments', { deck_id: deck.deck_id, attachment_ids: [plain.id, styled.id, shot.id] });
+    // The core reads no document type declaration, which drawing programs often write before the root, and a document that it cannot read
+    // as XML is refused as its content is: such an image goes as its PNG preview too, and the others of the call are registered.
+    const declared = await upload('declared.svg', '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><rect width="64" height="48" fill="#2266aa"/></svg>');
+    const entity = await upload('entity.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><title>Logo&nbsp;mark</title><rect width="64" height="48" fill="#2266aa"/></svg>');
+    assert.equal((await deck.post('/comments', { target: 'deck', text: 'And these', attachments: [declared.id, entity.id] })).status, 201);
+    const registered = await deck.call('register_review_attachments', { deck_id: deck.deck_id, attachment_ids: [plain.id, styled.id, shot.id, declared.id, entity.id] });
     assert.deepEqual(registered.assets.map(asset => [asset.attachment_id, asset.format, asset.place_with, asset.source_mime_type]),
-      [[plain.id, 'svg', 'add_asset', undefined], [styled.id, 'png', 'add_picture', 'image/svg+xml'], [shot.id, 'png', 'add_picture', undefined]]);
+      [[plain.id, 'svg', 'add_asset', undefined], [styled.id, 'png', 'add_picture', 'image/svg+xml'], [shot.id, 'png', 'add_picture', undefined],
+        [declared.id, 'png', 'add_picture', 'image/svg+xml'], [entity.id, 'png', 'add_picture', 'image/svg+xml']]);
     assert.deepEqual([registered.assets[1].width, registered.assets[1].height], [64, 48]);
     assert.match(registered.next_action, /place_with/);
     // Each asset goes in the deck with the tool that its place_with names.
