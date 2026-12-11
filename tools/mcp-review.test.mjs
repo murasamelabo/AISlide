@@ -2,17 +2,40 @@
 import assert from 'node:assert/strict';
 import { resolve, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { Agent, request } from 'node:http';
+import { crc32, deflateSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { guidedExamples } from './guided-demo.mjs';
-import { DRAWN_SLIDE_FIELDS, REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry } from './review-server.mjs';
+import { DRAWN_SLIDE_FIELDS, REVIEW_ATTACHMENTS, REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry, sniffImage, svgText } from './review-server.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
-const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review'];
+const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review', 'get_review_attachments', 'register_review_attachments'];
+
+// A PNG image of width x height pixels, black or of random colors, which do not compress, and the start of a JPEG image of that size:
+// enough for the review server, which reads the size of an image from its header, though not for a decoder.
+function pngImage(width, height, noise = false) {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, 'latin1');
+    const check = Buffer.alloc(4);
+    check.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
+    return Buffer.concat([head, data, check]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const rows = noise ? randomBytes((width * 3 + 1) * height) : Buffer.alloc((width * 3 + 1) * height);
+  for (let row = 0; row < height; row += 1) rows[row * (width * 3 + 1)] = 0;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+const jpegHeader = (width, height) => Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 255, width >> 8, width & 255,
+  0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xd9]);
 
 async function connect(args, name = 'aislide-review-test') {
   const client = new Client({ name, version: '1.0.0' });
@@ -100,6 +123,46 @@ test('review text keeps line breaks, drops control characters and counts Unicode
   assert.throws(() => reviewText(42), /required/);
   assert.equal(Array.from(reviewText('😀'.repeat(REVIEW_LIMITS.text))).length, REVIEW_LIMITS.text);
   assert.throws(() => reviewText('😀'.repeat(REVIEW_LIMITS.text + 1)), /exceeds/);
+});
+
+test('an SVG image is told from other text after its comments at once, however many comments come before another root', () => {
+  const svg = text => svgText(Buffer.from(text));
+  // An svg root after a declaration, comments, processing instructions or a document type; a comment ends at its first -->.
+  assert.equal(typeof svg('<?xml version="1.0"?>\n<!-- drawn by hand -- with dashes -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg width="1"/>'), 'string');
+  assert.equal(typeof svg('﻿<!----><!-- two --><svg>'), 'string');
+  for (const text of ['<!-- --><html>', '<!-- not closed <svg>', '<html><svg>', '<!DOCTYPE svg [<!ENTITY a "x">]><svg/>']) assert.equal(svg(text), undefined, text);
+  // Comments before another root, as in a small file whose path the user wrote: a matcher whose comments could run on into the next ones
+  // took time that doubled with each comment, seconds at thirty and hours at forty, while the server answered nothing else.
+  const started = performance.now();
+  assert.equal(sniffImage(Buffer.from(`${'<!---->'.repeat(30)}<x/>`)), undefined);
+  assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms for 30 comments`);
+  assert.equal(sniffImage(Buffer.from(`${'<!-- a -- b -->\n'.repeat(10000)}<html/>`)), undefined);
+  assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms for 10000 comments`);
+});
+
+test('an SVG image whose root has a prefix is told by the namespace that the start tag of the root binds to the prefix', () => {
+  const svg = text => svgText(Buffer.from(text));
+  const namespace = 'http://www.w3.org/2000/svg';
+  // As browsers and the core read it, a root with a prefix bound to the SVG namespace is svg, after the same parts as an svg root.
+  for (const text of [
+    `<s:svg xmlns:s="${namespace}" viewBox="0 0 4 4"><s:rect width="4" height="4"/></s:svg>`,
+    `<?xml version="1.0"?>\n<!-- drawn by a tool -->\n<svg:svg\n  width='4' xmlns:svg='${namespace}'/>`,
+    `<x.y-z:svg data-note="a > b" xmlns:x.y-z="${namespace}"></x.y-z:svg>`,
+  ]) assert.equal(typeof svg(text), 'string', text);
+  assert.equal(sniffImage(Buffer.from(`<s:svg xmlns:s="${namespace}"/>`)), 'image/svg+xml');
+  // A prefix bound to another namespace, or not bound on the root, is not svg; nor is a root whose name only starts with svg.
+  for (const text of [
+    '<s:svg xmlns:s="http://example.com/drawing"/>',
+    `<s:svg xmlns="${namespace}"/>`,
+    `<s:svg xmlns:t="${namespace}"/>`,
+    `<s:svgx xmlns:s="${namespace}"/>`,
+    `<s:svg data="xmlns:s='${namespace}'"/>`,
+  ]) assert.equal(svg(text), undefined, text);
+  // The attributes of the root are read up to the first that is not closed, at once however many come before it, as is a long name.
+  const started = performance.now();
+  assert.equal(svg(`<s:svg${' a="b"'.repeat(20000)} c=d xmlns:s="${namespace}"/>`), undefined);
+  assert.equal(svg(`<${'s'.repeat(100000)}x/>`), undefined);
+  assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms`);
 });
 
 test('review frames place group children in canvas pixels and leave hidden elements out', () => {
@@ -324,11 +387,11 @@ test('review mode is off by default: no review tools, no page and no instruction
   await assert.rejects(connect(['--review-mode', 'yes']), 'an unknown value stops the server at startup');
 });
 
-test('review mode puts its four tools in the initial list and adds the review step to the instructions and workflows', async () => {
+test('review mode puts its six tools in the initial list and adds the review step to the instructions and workflows', async () => {
   const { client } = await connect(['--review-mode', 'on']);
   try {
     const names = (await client.listTools()).tools.map(tool => tool.name);
-    assert.equal(names.length, 14);
+    assert.equal(names.length, 16);
     for (const name of reviewTools) assert.ok(names.includes(name), name);
     assert.match(client.getInstructions(), /Review mode is on: after you build a deck.*open_review.*list_review_comments.*wait_for_review.*update_review_comments/s);
     const proposal = await client.readResource({ uri: 'aislide://authoring/proposal-workflow' });
@@ -896,13 +959,14 @@ test('Finish review tells the assistant that the user wants no more changes, unt
     assert.equal((await deck.read('')).finished, null);
 
     // A sending whose comments the user resolves before the assistant reads it leaves nothing to hand over once the review is finished.
+    // The finish names the comment, whose request did not reach the assistant.
     assert.equal(JSON.parse((await deck.post('/submit', {})).body).delivered, false);
     assert.equal((await deck.post(`/comments/${first.id}`, { action: 'resolve' })).status, 200);
     const state = await deck.read('');
     const finished = JSON.parse((await finish()).body);
     assert.equal(finished.delivered, false);
-    assert.deepEqual(Object.keys(finished.finished).sort(), ['at', 'revision']);
-    assert.equal(finished.finished.revision, state.revision);
+    assert.deepEqual(Object.keys(finished.finished).sort(), ['at', 'revision', 'unsent_resolved']);
+    assert.deepEqual([finished.finished.revision, finished.finished.unsent_resolved], [state.revision, [first.id]]);
     const page = await deck.read('');
     assert.deepEqual([page.finished, page.pending], [finished.finished, false]);
     const started = performance.now();
@@ -910,9 +974,12 @@ test('Finish review tells the assistant that the user wants no more changes, unt
     assert.ok(performance.now() - started < 5000, 'a finished review is returned at once');
     assert.deepEqual([atOnce.submitted, atOnce.finished, atOnce.comments], [false, finished.finished, undefined]);
     assert.match(atOnce.next_action, /Finish review.*no more changes.*Do not wait/s);
+    assert.match(atOnce.next_action, /resolved 1 comment\(s\) before their last request reached you.*list_review_comments\(\{status:'resolved'\}\).*ask the user/s);
     const listed = await deck.call('list_review_comments', { deck_id: deck.deck_id });
     assert.deepEqual([listed.comments.length, listed.finished], [0, finished.finished]);
-    assert.match(listed.next_action, /Finish review/);
+    assert.match(listed.next_action, /Finish review.*resolved 1 comment\(s\)/s);
+    const resolved = await deck.call('list_review_comments', { deck_id: deck.deck_id, status: 'resolved' });
+    assert.deepEqual(resolved.comments.map(comment => [comment.id, comment.unsent_resolved]), [[first.id, true]]);
     // Finishing again changes nothing.
     assert.deepEqual(JSON.parse((await finish()).body).finished, finished.finished);
     await until(async () => {
@@ -948,11 +1015,54 @@ test('Finish review tells the assistant that the user wants no more changes, unt
     assert.equal((await deck.call('wait_for_review', { deck_id: deck.deck_id, timeout_seconds: 1 })).timed_out, true);
     assert.deepEqual(outcome(await finish(summary)), [409, 'deck_changed']);
     assert.equal((await deck.read('')).finished, null);
-    // A reply that opens a resolved comment again takes back a finish too.
+    // A reply that opens a resolved comment again takes back a finish too, and makes a new request, which the comment does not name as
+    // resolved before it reached the assistant.
     assert.equal(JSON.parse((await finish()).body).finished.revision, summary.revision + 1);
-    assert.equal((await deck.post(`/comments/${first.id}`, { action: 'reopen', text: 'Once more', version: first.version })).status, 200);
+    const reopened = await deck.post(`/comments/${first.id}`, { action: 'reopen', text: 'Once more', version: first.version });
+    assert.equal(reopened.status, 200);
+    assert.equal(JSON.parse(reopened.body).comment.unsent_resolved, undefined);
     assert.equal((await deck.read('')).finished, null);
   } finally { await deck.close(); }
+});
+
+test('resolving a request that has not reached the assistant marks the comment, and only such a request', { timeout: 30000 }, async () => {
+  const { service, summary, headers } = stubReview();
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const post = (path, value) => http(`${url.origin}/api/decks/${deck_id}${path}`, { method: 'POST', body: JSON.stringify(value), headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
+    const add = async text => JSON.parse((await post('/comments', { target: 'deck', text })).body).comment;
+    const resolve = async comment => {
+      const response = await post(`/comments/${comment.id}`, { action: 'resolve' });
+      assert.equal(response.status, 200, response.body.toString());
+      return JSON.parse(response.body).comment;
+    };
+    // Two requests sent and read by the assistant.
+    const read = await add('Sent and read');
+    const again = await add('Sent and read, then edited');
+    assert.equal((await post('/submit', {})).status, 200);
+    assert.deepEqual(service.list(deck_id).comments.map(comment => comment.id), [read.id, again.id]);
+    // A request sent and not read yet, and one not sent.
+    const waiting = await add('Sent, not read');
+    assert.equal((await post('/submit', {})).status, 200);
+    const unsent = await add('Not sent');
+    // An edit makes a new request, which the assistant has not read.
+    const edited = JSON.parse((await post(`/comments/${again.id}`, { action: 'edit', text: 'Edited after it was read', version: again.version })).body).comment;
+    assert.deepEqual([edited.sent_at, edited.seen_at], [null, null]);
+    assert.deepEqual([(await resolve(read)).unsent_resolved, (await resolve(edited)).unsent_resolved, (await resolve(waiting)).unsent_resolved, (await resolve(unsent)).unsent_resolved],
+      [undefined, true, true, true]);
+    // A request that the assistant answered was read.
+    const answered = await add('Answered');
+    assert.deepEqual(service.list(deck_id).comments.map(comment => comment.id), [answered.id]);
+    await service.update(deck_id, [{ comment_id: answered.id, version: answered.version, status: 'addressed', note: 'Done' }]);
+    assert.equal((await resolve(answered)).unsent_resolved, undefined);
+    const finished = JSON.parse((await post('/finish', { revision: summary.revision, hash: summary.hash })).body).finished;
+    assert.deepEqual(finished.unsent_resolved, [again.id, waiting.id, unsent.id]);
+    const result = await service.wait(deck_id, { timeoutMs: 1000 });
+    assert.deepEqual([result.submitted, result.finished], [false, finished]);
+    assert.deepEqual(service.list(deck_id, { status: 'resolved' }).comments.map(comment => [comment.id, comment.unsent_resolved ?? false]),
+      [[read.id, false], [again.id, true], [waiting.id, true], [unsent.id, true], [answered.id, false]]);
+  } finally { service.close(); }
 });
 
 test('after an edit and its undo, a new revision of the same content, Finish review holds with the revision that the page last polled', { timeout: 120000 }, async () => {
@@ -1122,6 +1232,150 @@ test('a request carries up to three part presets picked from their samples, and 
   } finally { await deck.close(); }
 });
 
+test('the assistant sees the images of a request once, again on request, and registers them as assets to place', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const png = pngImage(40, 30);
+    const uploaded = await deck.post('/attachments', { name: 'reference.png', mime_type: 'image/png', data: png.toString('base64') });
+    assert.equal(uploaded.status, 201, uploaded.body.toString());
+    const { attachment } = JSON.parse(uploaded.body);
+    const added = await deck.post('/comments', { target: 'deck', text: 'Put this screenshot on the last slide', attachments: [attachment.id] });
+    assert.equal(added.status, 201, added.body.toString());
+    const comment = JSON.parse(added.body).comment;
+    // The read that marks the request seen shows its image after the text, and names it.
+    const read = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
+    assert.ok(!read.isError, JSON.stringify(read.content).slice(0, 300));
+    const listed = JSON.parse(read.content[0].text);
+    assert.deepEqual(listed.images, [{ attachment_id: attachment.id, comment_id: comment.id, name: 'reference.png', mime_type: 'image/png', width: 40, height: 30 }]);
+    assert.deepEqual(listed.comments[0].thread[0].attachments.map(item => item.attachment_id), [attachment.id]);
+    assert.match(listed.next_action, /register_review_attachments/);
+    assert.deepEqual(read.content.slice(1).map(item => [item.type, item.mimeType, Buffer.from(item.data, 'base64').equals(png)]), [['image', 'image/png', true]]);
+    const again = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
+    assert.equal(again.content.length, 1, 'a later read does not show the image again');
+    const seen = await deck.client.callTool({ name: 'get_review_attachments', arguments: { deck_id: deck.deck_id, attachment_ids: [attachment.id] } });
+    assert.deepEqual([seen.content.length, JSON.parse(seen.content[0].text).images[0].attachment_id, seen.content[1].type], [2, attachment.id, 'image']);
+    // A response that holds images stays within 4 MiB: the images that do not fit are named, to see with get_review_attachments.
+    const large = [0, 1, 2].map(() => pngImage(590, 590, true));
+    assert.ok(large.every(bytes => bytes.length > 1000000 && bytes.length <= REVIEW_LIMITS.attachment_bytes));
+    const ids = [];
+    for (const [index, bytes] of large.entries()) {
+      const response = await deck.post('/attachments', { name: `large-${index}.png`, mime_type: 'image/png', data: bytes.toString('base64') });
+      assert.equal(response.status, 201, response.body.toString());
+      ids.push(JSON.parse(response.body).attachment.id);
+    }
+    assert.equal((await deck.post('/comments', { target: 'deck', text: 'Three large references', attachments: ids })).status, 201);
+    const paged = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
+    const pagedResult = JSON.parse(paged.content[0].text);
+    assert.deepEqual([pagedResult.images.map(item => item.attachment_id), pagedResult.attachments_not_shown, paged.content.length], [ids.slice(0, 2), ids.slice(2), 3]);
+    assert.match(pagedResult.next_action, /1 image\(s\) did not fit in this response: see them with get_review_attachments/);
+    assert.ok(Buffer.byteLength(JSON.stringify(paged.content)) < 4 * 1048576);
+    // Registered, the image is an asset of the server, with the size that the core reads from it.
+    const registered = await deck.call('register_review_attachments', { deck_id: deck.deck_id, attachment_ids: [attachment.id] });
+    assert.deepEqual(registered.assets.map(asset => [asset.attachment_id, asset.comment_id, asset.format, asset.width, asset.height]), [[attachment.id, comment.id, 'png', 40, 30]]);
+    assert.equal(typeof registered.assets[0].asset_id, 'string');
+    assert.match(await deck.refusal('get_review_attachments', { deck_id: deck.deck_id, attachment_ids: ['a0123456789abcdef'] }), /Unknown image/);
+  } finally { await deck.close(); }
+});
+
+test('a reply that reopens a request that the assistant has not answered shows the images of the request with the next read', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const png = pngImage(40, 30);
+    const uploaded = await deck.post('/attachments', { name: 'reference.png', mime_type: 'image/png', data: png.toString('base64') });
+    assert.equal(uploaded.status, 201, uploaded.body.toString());
+    const { attachment } = JSON.parse(uploaded.body);
+    const added = await deck.post('/comments', { target: 'deck', text: 'Put this screenshot on the last slide', attachments: [attachment.id] });
+    assert.equal(added.status, 201, added.body.toString());
+    const comment = JSON.parse(added.body).comment;
+    // The user resolves the request before the assistant reads it, then reopens it with a reply: the assistant has seen neither.
+    const resolved = await deck.post(`/comments/${comment.id}`, { action: 'resolve' });
+    assert.equal(resolved.status, 200, resolved.body.toString());
+    const reopened = await deck.post(`/comments/${comment.id}`, { action: 'reopen', text: 'Use it after all', version: comment.version });
+    assert.equal(reopened.status, 200, reopened.body.toString());
+    const read = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
+    assert.ok(!read.isError, JSON.stringify(read.content).slice(0, 300));
+    const listed = JSON.parse(read.content[0].text);
+    assert.deepEqual(listed.comments.map(item => item.thread.length), [2]);
+    assert.deepEqual(listed.images?.map(image => image.attachment_id), [attachment.id]);
+    assert.deepEqual(read.content.slice(1).map(item => [item.type, Buffer.from(item.data, 'base64').equals(png)]), [['image', true]]);
+    // Once the assistant has answered the comment, it saw the image with the request: a reply that reopens the comment does not show it again.
+    await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: comment.id, version: listed.comments[0].version, status: 'addressed', note: 'Placed it on the last slide' }] });
+    const answered = (await deck.read('/comments')).comments.find(item => item.id === comment.id);
+    const replied = await deck.post(`/comments/${comment.id}`, { action: 'reopen', text: 'Make it larger', version: answered.version });
+    assert.equal(replied.status, 200, replied.body.toString());
+    const later = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
+    const laterListed = JSON.parse(later.content[0].text);
+    assert.deepEqual([laterListed.comments.map(item => item.thread.length), laterListed.images, later.content.length], [[4], undefined, 1]);
+  } finally { await deck.close(); }
+});
+
+test('an SVG image is registered for add_asset when the core keeps it as a vector, and as its PNG preview for add_picture otherwise', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const preview = pngImage(64, 48);
+    const upload = async (name, svg) => {
+      const response = await deck.post('/attachments', { name, mime_type: 'image/svg+xml', data: Buffer.from(svg).toString('base64'), preview: { mime_type: 'image/png', data: preview.toString('base64') } });
+      assert.equal(response.status, 201, response.body.toString());
+      return JSON.parse(response.body).attachment;
+    };
+    // The core keeps a bounded set of SVG elements: a rect, but not a style element.
+    const plain = await upload('plain.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><rect width="64" height="48" fill="#2266aa"/></svg>');
+    const styled = await upload('styled.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><style>rect{fill:#2266aa}</style><rect width="64" height="48"/></svg>');
+    const png = await deck.post('/attachments', { name: 'shot.png', mime_type: 'image/png', data: pngImage(40, 30).toString('base64') });
+    assert.equal(png.status, 201, png.body.toString());
+    const shot = JSON.parse(png.body).attachment;
+    assert.equal((await deck.post('/comments', { target: 'deck', text: 'Put these on the last slide', attachments: [plain.id, styled.id, shot.id] })).status, 201);
+    // The core reads no document type declaration, which drawing programs often write before the root, and a document that it cannot read
+    // as XML is refused as its content is: such an image goes as its PNG preview too, and the others of the call are registered.
+    const declared = await upload('declared.svg', '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><rect width="64" height="48" fill="#2266aa"/></svg>');
+    const entity = await upload('entity.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><title>Logo&nbsp;mark</title><rect width="64" height="48" fill="#2266aa"/></svg>');
+    assert.equal((await deck.post('/comments', { target: 'deck', text: 'And these', attachments: [declared.id, entity.id] })).status, 201);
+    const registered = await deck.call('register_review_attachments', { deck_id: deck.deck_id, attachment_ids: [plain.id, styled.id, shot.id, declared.id, entity.id] });
+    assert.deepEqual(registered.assets.map(asset => [asset.attachment_id, asset.format, asset.place_with, asset.source_mime_type]),
+      [[plain.id, 'svg', 'add_asset', undefined], [styled.id, 'png', 'add_picture', 'image/svg+xml'], [shot.id, 'png', 'add_picture', undefined],
+        [declared.id, 'png', 'add_picture', 'image/svg+xml'], [entity.id, 'png', 'add_picture', 'image/svg+xml']]);
+    assert.deepEqual([registered.assets[1].width, registered.assets[1].height], [64, 48]);
+    assert.match(registered.next_action, /place_with/);
+    // Each asset goes in the deck with the tool that its place_with names.
+    const slide_id = (await deck.read('/layout')).slides.at(-1).id;
+    const { revision } = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
+    const vector = await deck.call('add_asset', { deck_id: deck.deck_id, expected_revision: revision, slide_id, id: 'review-plain', alt: 'Plain drawing', size: 120, asset_id: registered.assets[0].asset_id });
+    const raster = await deck.call('add_picture', { deck_id: deck.deck_id, expected_revision: vector.revision, slide_id, id: 'review-styled', alt: 'Styled drawing', asset_id: registered.assets[1].asset_id, frame: { x: 400, y: 200, width: 128, height: 96 }, fit: 'contain' });
+    assert.equal(raster.revision, vector.revision + 1);
+    // add_picture takes PNG and JPEG only: an SVG asset is refused there.
+    assert.match(await deck.refusal('add_picture', { deck_id: deck.deck_id, expected_revision: raster.revision, slide_id, id: 'review-wrong', alt: 'Wrong tool', asset_id: registered.assets[0].asset_id }), /image\/png|PNG/);
+  } finally { await deck.close(); }
+});
+
+test('a read of many small images with long names stays within 4 MiB, the entries that name them counted', { timeout: 180000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    // 200 requests with three small images each, every name 120 emoji: the entry of each image in images weighs about a tenth of the image.
+    const name = `${'😀'.repeat(REVIEW_LIMITS.attachment_name - 4)}.png`;
+    const ids = [];
+    for (let index = 0; index < REVIEW_LIMITS.comments; index += 1) {
+      const uploaded = await Promise.all([0, 1, 2].map(async () => {
+        const response = await deck.post('/attachments', { name, mime_type: 'image/png', data: pngImage(37, 38, true).toString('base64') });
+        assert.equal(response.status, 201, response.body.toString());
+        return JSON.parse(response.body).attachment.id;
+      }));
+      ids.push(...uploaded);
+      const added = await deck.post('/comments', { target: 'deck', text: `Synthetic request ${index + 1}`, attachments: uploaded });
+      assert.equal(added.status, 201, added.body.toString());
+    }
+    const read = await deck.client.callTool({ name: 'list_review_comments', arguments: { deck_id: deck.deck_id } });
+    assert.ok(!read.isError, JSON.stringify(read.content).slice(0, 300));
+    const listed = JSON.parse(read.content[0].text);
+    assert.equal(listed.comments.length, REVIEW_LIMITS.comments);
+    // As many as fit are shown, and the rest are named, to see with get_review_attachments.
+    assert.ok(listed.images.length > 400 && listed.attachments_not_shown.length > 0, `${listed.images.length} shown, ${listed.attachments_not_shown?.length} not`);
+    assert.deepEqual([...listed.images.map(image => image.attachment_id), ...listed.attachments_not_shown].sort(), [...ids].sort());
+    assert.equal(listed.images[0].name, name);
+    assert.equal(read.content.length, 1 + listed.images.length);
+    assert.ok(Buffer.byteLength(JSON.stringify(read.content)) <= 4 * 1048576);
+  } finally { await deck.close(); }
+});
+
 test('page images follow the revision of the deck, and a closed deck ends its review', { timeout: 120000 }, async () => {
   const deck = await reviewedDeck();
   try {
@@ -1189,7 +1443,7 @@ test('a slide that the core cannot draw leaves the other slides of its batch vis
 // A review service without the MCP server, for a synthetic deck of empty slides (one unless the test asks for more) whose renders wait
 // until they are aborted, unless the test gives its own render. change() stands for an edit of the assistant: a new revision and hash.
 // parts, when given, offers part presets as tools/mcp.mjs does.
-function stubReview(render, { slides = 1, parts } = {}) {
+function stubReview(render, { slides = 1, parts, outputDirectory, clock } = {}) {
   const summary = { title: 'Synthetic deck', revision: 1, hash: 'a'.repeat(64), width: 1280, height: 720, slide_count: slides };
   const document = { revision: 1, hash: summary.hash, deck: { title: summary.title, width: 1280, height: 720,
     slides: Array.from({ length: slides }, (_unused, index) => ({ id: `page-${index + 1}`, title: 'Synthetic page', elements: [] })) } };
@@ -1200,12 +1454,14 @@ function stubReview(render, { slides = 1, parts } = {}) {
   };
   const state = { closed: new Set(), renders: [] };
   const service = createReviewService({
+    outputDirectory,
     deck: deck_id => (state.closed.has(deck_id) ? undefined : { summary: () => summary, document: () => structuredClone(document) }),
     render: render ?? ((_document, _pages, signal) => new Promise((_resolve, reject) => {
       state.renders.push(signal);
       signal.addEventListener('abort', () => reject(new Error('Operation cancelled')), { once: true });
     })),
     parts,
+    ...(clock ? { clock } : {}),
   });
   const headers = url => ({ Host: url.host, 'X-AISlide-Review-Token': url.hash.slice('#token='.length) });
   return { service, state, summary, headers, change };
@@ -1329,6 +1585,293 @@ test('without part presets the page is told so, and requests and answers that ca
     assert.equal((await post({ target: 'deck', text: 'Suggest parts', parts: [] })).status, 201, 'no presets need no catalog');
     await assert.rejects(service.update(deck_id, [{ comment_id: 'c1', version: 1, status: 'needs_user', note: 'Two candidates', suggestions: [{ preset_id: 'flow/balanced', reason: 'Ordered steps' }] }]), /not offered/);
   } finally { service.close(); }
+});
+
+test('a first request carries up to three images, uploaded as PNG, JPEG or SVG with a preview, saved with the comment and deleted with it', { timeout: 30000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'aislide-review-')));
+  let time = 0;
+  const { service, headers } = stubReview(undefined, { outputDirectory: directory, clock: () => time });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const api = (path, options = {}) => http(`${url.origin}/api/decks/${deck_id}${path}`, { ...options, headers: { ...headers(url), ...options.headers } });
+    const post = (path, value) => api(path, { method: 'POST', body: JSON.stringify(value), headers: { Origin: url.origin, 'Content-Type': 'application/json' } });
+    const outcome = async reply => {
+      const response = await reply;
+      return [response.status, JSON.parse(response.body).code];
+    };
+    const upload = async value => {
+      const response = await post('/attachments', value);
+      assert.equal(response.status, 201, response.body.toString());
+      return JSON.parse(response.body).attachment;
+    };
+    const png = pngImage(40, 30);
+    const preview = pngImage(64, 48);
+    const svg = Buffer.from('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><rect width="64" height="48"/></svg>');
+    const withPreview = data => ({ mime_type: 'image/svg+xml', data, preview: { mime_type: 'image/png', data: preview.toString('base64') } });
+
+    // An upload keeps the name of the file, not its folder, and the size that its header gives.
+    const shot = await upload({ name: 'C:\\Users\\someone\\shot.png', mime_type: 'image/png', data: png.toString('base64') });
+    const { id: shotId, ...shotSummary } = shot;
+    assert.match(shotId, /^a[0-9a-f]{16}$/);
+    assert.deepEqual(shotSummary, { name: 'shot.png', mime_type: 'image/png', width: 40, height: 30, byte_length: png.length });
+    const photo = await upload({ name: 'photo.jpg', mime_type: 'image/jpeg', data: jpegHeader(32, 16).toString('base64') });
+    assert.deepEqual([photo.mime_type, photo.width, photo.height], ['image/jpeg', 32, 16]);
+    const drawing = await upload({ name: 'drawing.svg', ...withPreview(svg.toString('base64')) });
+    assert.deepEqual([drawing.mime_type, drawing.width, drawing.height, drawing.byte_length], ['image/svg+xml', 64, 48, svg.length]);
+    // An SVG image whose root has a prefix bound to the SVG namespace, as the page reads it, is taken too.
+    const prefixed = await upload({ name: 'prefixed.svg', ...withPreview(Buffer.from('<s:svg xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><s:rect width="64" height="48"/></s:svg>').toString('base64')) });
+    assert.equal(prefixed.mime_type, 'image/svg+xml');
+    assert.equal((await post(`/attachments/${prefixed.id}`, { action: 'discard' })).status, 200);
+    // The page sees an image as it was uploaded, and an SVG image as its preview only.
+    const served = await api(`/attachments/${shot.id}`);
+    assert.deepEqual([served.status, served.headers['content-type'], served.body.equals(png)], [200, 'image/png', true]);
+    const shown = await api(`/attachments/${drawing.id}`);
+    assert.deepEqual([shown.status, shown.headers['content-type'], shown.body.equals(preview)], [200, 'image/png', true]);
+    for (const [value, expected] of [
+      [{ name: 'a.gif', mime_type: 'image/gif', data: png.toString('base64') }, [415, 'attachment_invalid']],
+      [{ name: 'a.jpg', mime_type: 'image/jpeg', data: png.toString('base64') }, [400, 'attachment_invalid']],
+      [{ name: 'wide.png', mime_type: 'image/png', data: pngImage(REVIEW_LIMITS.attachment_dimension + 1, 1).toString('base64') }, [400, 'attachment_invalid']],
+      [{ name: 'a.png', mime_type: 'image/png', data: 'not base64!' }, [400, 'attachment_invalid']],
+      [{ name: 'big.png', mime_type: 'image/png', data: Buffer.alloc(REVIEW_LIMITS.attachment_bytes + 3).toString('base64') }, [413, 'attachment_invalid']],
+      [{ name: 'a.png', mime_type: 'image/png', data: png.toString('base64'), preview: { mime_type: 'image/png', data: png.toString('base64') } }, [400, 'attachment_invalid']],
+      [{ name: 'a.svg', mime_type: 'image/svg+xml', data: svg.toString('base64') }, [400, 'attachment_invalid']],
+      [{ name: 'a.svg', ...withPreview(Buffer.from('<!DOCTYPE svg [<!ENTITY a "x">]><svg/>').toString('base64')) }, [400, 'attachment_invalid']],
+      [{ name: 'a.svg', ...withPreview(Buffer.from('<html></html>').toString('base64')) }, [400, 'attachment_invalid']],
+      [{ name: 'a.png', mime_type: 'image/png', data: png.toString('base64'), extra: true }, [400, undefined]],
+    ]) assert.deepEqual(await outcome(post('/attachments', value)), expected, JSON.stringify(value).slice(0, 120));
+
+    // A comment names the images uploaded for it, at most three; they are its own from then on.
+    const absent = 'a0123456789abcdef';
+    assert.deepEqual(await outcome(post('/comments', { target: 'deck', text: 'Too many', attachments: [shot.id, photo.id, drawing.id, absent] })), [400, undefined]);
+    const gone = await post('/comments', { target: 'deck', text: 'Gone', attachments: [shot.id, absent] });
+    assert.deepEqual([gone.status, JSON.parse(gone.body).code, JSON.parse(gone.body).missing], [409, 'attachment_gone', [absent]]);
+    const added = await post('/comments', { target: 'deck', text: 'Follow the screenshot and use the drawing', attachments: [shot.id, photo.id, drawing.id] });
+    assert.equal(added.status, 201, added.body.toString());
+    const comment = JSON.parse(added.body).comment;
+    assert.deepEqual(comment.thread[0].attachments.map(image => [image.id, image.name]), [[shot.id, 'shot.png'], [photo.id, 'photo.jpg'], [drawing.id, 'drawing.svg']]);
+    const taken = await post('/comments', { target: 'deck', text: 'The same image again', attachments: [shot.id] });
+    assert.deepEqual([taken.status, JSON.parse(taken.body).missing], [409, [shot.id]]);
+    assert.deepEqual(await outcome(post(`/attachments/${shot.id}`, { action: 'discard' })), [409, 'attachment_bound']);
+    // With an output folder, the files of the images go to aislide-review/<deck_id>/, and the comment file names them.
+    const file = name => readFile(join(directory, 'aislide-review', deck_id, name)).catch(() => undefined);
+    await until(async () => (await file(`${drawing.id}.preview.png`)) !== undefined, 'the image files');
+    assert.deepEqual([(await file(`${shot.id}.png`)).equals(png), (await file(`${photo.id}.jpg`)).equals(jpegHeader(32, 16)), (await file(`${drawing.id}.svg`)).equals(svg)], [true, true, true]);
+    await until(async () => {
+      try { return JSON.parse(await readFile(join(directory, 'aislide-review', `${deck_id}.json`), 'utf8')).comments[0]?.thread[0].attachments?.length === 3; }
+      catch { return false; }
+    }, 'the images in the comment file');
+
+    // The assistant sees the images of a first request with the read that marks it seen, once; an SVG image as its preview.
+    const first = service.list(deck_id);
+    assert.deepEqual(first[REVIEW_ATTACHMENTS], [shot.id, photo.id, drawing.id]);
+    assert.deepEqual(first.comments[0].thread[0].attachments.map(image => [image.attachment_id, image.name]), [[shot.id, 'shot.png'], [photo.id, 'photo.jpg'], [drawing.id, 'drawing.svg']]);
+    assert.equal(service.list(deck_id)[REVIEW_ATTACHMENTS], undefined);
+    const [image] = service.attachmentImages(deck_id, [drawing.id]);
+    assert.deepEqual([image.mime_type, image.source_mime_type, image.width, image.height, image.bytes.equals(preview)], ['image/png', 'image/svg+xml', 64, 48, true]);
+    const [source] = service.attachmentSources(deck_id, [drawing.id]);
+    assert.deepEqual([source.mime_type, source.bytes.equals(svg)], ['image/svg+xml', true]);
+
+    // An edit of the request changes its images: those that it no longer names are deleted with their files. An image waiting for a
+    // comment is not the assistant's to see.
+    const later = await upload({ name: 'later.png', mime_type: 'image/png', data: pngImage(8, 8).toString('base64') });
+    assert.throws(() => service.attachmentImages(deck_id, [later.id]), /Unknown image/);
+    const edited = await post(`/comments/${comment.id}`, { action: 'edit', text: 'Follow the screenshot, with this one', version: comment.version, attachments: [shot.id, later.id, shot.id] });
+    assert.equal(edited.status, 200, edited.body.toString());
+    const now = JSON.parse(edited.body).comment;
+    assert.deepEqual(now.thread[0].attachments.map(item => item.id), [shot.id, later.id]);
+    assert.deepEqual(await outcome(api(`/attachments/${photo.id}`)), [404, 'attachment_gone']);
+    await until(async () => (await file(`${drawing.id}.svg`)) === undefined && (await file(`${later.id}.png`)) !== undefined, 'the files after the edit');
+    assert.deepEqual([await file(`${photo.id}.jpg`), await file(`${drawing.id}.preview.png`)], [undefined, undefined]);
+    assert.deepEqual(service.list(deck_id)[REVIEW_ATTACHMENTS], [shot.id, later.id], 'the edited request is read anew');
+
+    // An image that the user takes away before the comment is saved is dropped.
+    const dropped = await upload({ name: 'dropped.png', mime_type: 'image/png', data: png.toString('base64') });
+    assert.deepEqual(JSON.parse((await post(`/attachments/${dropped.id}`, { action: 'discard' })).body), { discarded: true });
+    assert.deepEqual(JSON.parse((await post(`/attachments/${dropped.id}`, { action: 'discard' })).body), { discarded: false });
+    assert.deepEqual(await outcome(api(`/attachments/${dropped.id}`)), [404, 'attachment_gone']);
+
+    // Once the assistant has answered, the request keeps its images, and a reply or a later request carries none.
+    await service.update(deck_id, [{ comment_id: comment.id, version: now.version, status: 'addressed', note: 'Followed the screenshot' }]);
+    const another = await upload({ name: 'another.png', mime_type: 'image/png', data: png.toString('base64') });
+    assert.deepEqual(await outcome(post(`/comments/${comment.id}`, { action: 'reopen', text: 'And this one', version: now.version, attachments: [another.id] })), [400, 'attachments_closed']);
+    const reopened = JSON.parse((await post(`/comments/${comment.id}`, { action: 'reopen', text: 'Once more', version: now.version })).body).comment;
+    assert.deepEqual(await outcome(post(`/comments/${comment.id}`, { action: 'edit', text: 'Once more, with an image', version: reopened.version, attachments: [another.id] })), [400, 'attachments_closed']);
+    assert.deepEqual(reopened.thread[0].attachments.map(item => item.id), [shot.id, later.id]);
+
+    // Deleting the comment deletes its images and their files.
+    assert.equal((await post(`/comments/${comment.id}`, { action: 'delete' })).status, 200);
+    assert.deepEqual(await outcome(api(`/attachments/${shot.id}`)), [404, 'attachment_gone']);
+    await until(async () => (await file(`${shot.id}.png`)) === undefined && (await file(`${later.id}.png`)) === undefined, 'the files of the deleted comment');
+
+    // At most pending_attachments images wait for a comment: the oldest that no open page holds gives way to a new upload (minutes go by
+    // between the uploads here; the holds are tried on their own below).
+    const pending = [];
+    for (let index = 0; index <= REVIEW_LIMITS.pending_attachments; index += 1) {
+      time += 4 * 60 * 1000;
+      pending.push(await upload({ name: `p${index}.png`, mime_type: 'image/png', data: png.toString('base64') }));
+    }
+    assert.deepEqual(await outcome(api(`/attachments/${pending[0].id}`)), [404, 'attachment_gone']);
+    assert.equal((await api(`/attachments/${pending[1].id}`)).status, 200);
+  } finally {
+    service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a waiting image that a form of an open page holds does not give way to an upload of another tab', { timeout: 30000 }, async () => {
+  let time = 0;
+  const { service, headers } = stubReview(undefined, { clock: () => time });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const api = (path, options = {}) => http(`${url.origin}/api/decks/${deck_id}${path}`, { ...options, headers: { ...headers(url), ...options.headers } });
+    const upload = async name => {
+      const response = await api('/attachments', { method: 'POST', body: JSON.stringify({ name, mime_type: 'image/png', data: pngImage(8, 8).toString('base64') }), headers: { Origin: url.origin, 'Content-Type': 'application/json' } });
+      return { status: response.status, ...JSON.parse(response.body) };
+    };
+    const kept = async images => Promise.all(images.map(async image => (await api(`/attachments/${image.id}`)).status === 200));
+    // Two tabs upload as many images as may wait: the form that uploads an image holds it from the start, so another upload is refused,
+    // with a word that the page shows, and takes no image away.
+    const images = [];
+    for (let index = 0; index < REVIEW_LIMITS.pending_attachments; index += 1) images.push((await upload(`p${index}.png`)).attachment);
+    const refused = await upload('early.png');
+    assert.deepEqual([refused.status, refused.code], [409, 'attachments_waiting']);
+    assert.deepEqual(await kept(images), images.map(() => true));
+    // The first tab stays open and names the images of its forms in each read of the state; the second was closed and names nothing.
+    const open = images.slice(0, 4);
+    time += 2 * 60 * 1000;
+    assert.equal((await api(`?holding=${open.map(image => image.id).join(',')}`)).status, 200);
+    time += 2 * 60 * 1000;
+    // An upload now takes the place of the oldest image that no page holds, not of the older ones that the open tab holds.
+    const later = await upload('later.png');
+    assert.equal(later.status, 201);
+    assert.deepEqual(await kept(images), images.map((_image, index) => index !== 4));
+    // A read that names an image holds it again; IDs that name no waiting image are passed over.
+    assert.equal((await api(`?holding=nonsense,a0123456789abcdef,${images[5].id}`)).status, 200);
+    assert.equal((await upload('last.png')).status, 201);
+    assert.deepEqual(await kept(images.slice(5, 7)), [true, false]);
+  } finally {
+    service.close();
+  }
+});
+
+test('an image file that cannot be written is tried again at the next change, and its error stays until it is written', { timeout: 30000 }, async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'aislide-review-')));
+  const { service, headers } = stubReview(undefined, { outputDirectory: directory });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const api = (path, options = {}) => http(`${url.origin}/api/decks/${deck_id}${path}`, { ...options, headers: { ...headers(url), ...options.headers } });
+    const post = (path, value) => api(path, { method: 'POST', body: JSON.stringify(value), headers: { Origin: url.origin, 'Content-Type': 'application/json' } });
+    const png = pngImage(40, 30);
+    const added = async (text, name) => {
+      const uploaded = await post('/attachments', { name, mime_type: 'image/png', data: png.toString('base64') });
+      assert.equal(uploaded.status, 201, uploaded.body.toString());
+      const { attachment } = JSON.parse(uploaded.body);
+      return { attachment, place: join(directory, 'aislide-review', deck_id, `${attachment.id}.png`), add: async () => {
+        const response = await post('/comments', { target: 'deck', text, attachments: [attachment.id] });
+        assert.equal(response.status, 201, response.body.toString());
+        return JSON.parse(response.body).comment;
+      } };
+    };
+    const saveError = async () => JSON.parse((await api('')).body).save_error;
+    const file = path => readFile(path).catch(() => undefined);
+    // A folder in the place of the file of an image keeps the file from being written.
+    const blocked = await added('Use the first image', 'first.png');
+    await mkdir(blocked.place, { recursive: true });
+    await blocked.add();
+    await until(async () => (await saveError()) !== null, 'the error of the first image');
+    // The file of a later image is written, and the error stays: the first file is still missing.
+    const later = await added('Use the second image', 'second.png');
+    const second = await later.add();
+    await until(async () => (await file(later.place)) !== undefined, 'the file of the second image');
+    assert.notEqual(await saveError(), null, 'the first file is still missing');
+    // Once its place is free, the next change of the comments writes it, and the error goes.
+    await rm(blocked.place, { recursive: true });
+    assert.equal((await post(`/comments/${second.id}`, { action: 'resolve' })).status, 200);
+    await until(async () => (await saveError()) === null, 'the error to go');
+    assert.ok((await file(blocked.place)).equals(png));
+  } finally {
+    service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('the page reads an image file whose full path the user wrote, on this machine only and by its content', { timeout: 30000 }, async t => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'aislide-files-')));
+  const { service, headers } = stubReview();
+  try {
+    const deck_id = randomUUID();
+    const opened = await service.open(deck_id);
+    const url = new URL(opened.url);
+    const read = path => http(`${url.origin}/api/decks/${deck_id}/files`, { method: 'POST', body: JSON.stringify({ path }), headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
+    const outcome = async path => {
+      const response = await read(path);
+      return [response.status, JSON.parse(response.body).code];
+    };
+    const files = {
+      'logo.png': pngImage(4, 4),
+      'photo.jpg': jpegHeader(32, 16),
+      'motion.gif': Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'latin1'),
+      'picture.webp': Buffer.concat([Buffer.from('RIFF'), Buffer.from([4, 0, 0, 0]), Buffer.from('WEBPVP8 ')]),
+      'drawing.svg': Buffer.from(`${String.fromCharCode(0xfeff)}<!-- synthetic --><svg xmlns="http://www.w3.org/2000/svg"/>`),
+      'named.png': Buffer.from('not an image'),
+    };
+    for (const [name, bytes] of Object.entries(files)) await writeFile(join(directory, name), bytes);
+    for (const [name, type] of [['logo.png', 'image/png'], ['photo.jpg', 'image/jpeg'], ['motion.gif', 'image/gif'], ['picture.webp', 'image/webp'], ['drawing.svg', 'image/svg+xml']]) {
+      const response = await read(join(directory, name));
+      assert.deepEqual([response.status, response.headers['content-type'], response.body.equals(files[name])], [200, type, true], name);
+    }
+    // A path as Copy as path gives it, in quotes.
+    assert.equal((await read(`"${join(directory, 'logo.png')}"`)).status, 200);
+    // The content decides, not the name.
+    assert.deepEqual(await outcome(join(directory, 'named.png')), [415, 'file_unreadable']);
+    assert.deepEqual(await outcome(join(directory, 'missing.png')), [404, 'file_unreadable']);
+    assert.deepEqual(await outcome(directory), [400, 'file_unreadable']);
+    assert.deepEqual(await outcome('logo.png'), [400, 'file_unreadable']);
+    assert.deepEqual(await outcome(''), [400, 'file_unreadable']);
+    // The page reads in a request only the paths of the kind that the server reads, which the state of the page names: from the drive on
+    // Windows, from the root elsewhere. A path of the other kind is not a full path here.
+    const windows = process.platform === 'win32';
+    assert.equal(opened.path_style, windows ? 'windows' : 'posix');
+    assert.deepEqual(await outcome(windows ? '/Users/me/logo.png' : 'C:\\Pictures\\logo.png'), [400, 'file_unreadable']);
+    // Network shares are not read.
+    assert.deepEqual(await outcome('\\\\server\\share\\logo.png'), [403, 'file_unreadable']);
+    assert.deepEqual(await outcome('//server/share/logo.png'), [403, 'file_unreadable']);
+    // A link to a folder of this machine is followed: a junction on Windows, which takes no right to make, a symbolic link elsewhere.
+    const folderLink = windows ? 'junction' : 'dir';
+    await symlink(directory, join(directory, 'through'), folderLink);
+    const through = await read(join(directory, 'through', 'logo.png'));
+    assert.deepEqual([through.status, through.body.equals(files['logo.png'])], [200, true]);
+    // Links that lead to each other end, as the system ends them.
+    await symlink(join(directory, 'loop-b'), join(directory, 'loop-a'), folderLink);
+    await symlink(join(directory, 'loop-a'), join(directory, 'loop-b'), folderLink);
+    assert.deepEqual(await outcome(join(directory, 'loop-a', 'logo.png')), [400, 'file_unreadable']);
+    // A link to a network share is refused before the system connects to the share, as it would to follow the link. A symbolic link on
+    // Windows takes a right that an administrator has, as on the runners of CI.
+    const linked = async (target, link, type) => {
+      try { await symlink(target, link, type); return true; } catch (error) { if (error.code === 'EPERM') return false; throw error; }
+    };
+    const share = windows ? '\\\\aislide.invalid\\share' : '//aislide.invalid/share';
+    if (await linked(share, join(directory, 'share'), 'dir')) {
+      assert.deepEqual(await outcome(join(directory, 'share', 'logo.png')), [403, 'file_unreadable']);
+      assert.ok(await linked(`${share}${windows ? '\\' : '/'}logo.png`, join(directory, 'remote.png'), 'file'));
+      assert.deepEqual(await outcome(join(directory, 'remote.png')), [403, 'file_unreadable']);
+      // A link written from the folder of the link.
+      assert.ok(await linked('logo.png', join(directory, 'relative.png'), 'file'));
+      assert.equal((await read(join(directory, 'relative.png'))).status, 200);
+    } else t.diagnostic('No symbolic link can be made here: the links to a network share were not tried');
+    await writeFile(join(directory, 'huge.png'), Buffer.concat([files['logo.png'], Buffer.alloc(REVIEW_LIMITS.file_bytes)]));
+    assert.deepEqual(await outcome(join(directory, 'huge.png')), [413, 'file_unreadable']);
+    await writeFile(join(directory, 'large.svg'), `<svg xmlns="http://www.w3.org/2000/svg"><!--${'x'.repeat(REVIEW_LIMITS.attachment_svg_bytes)}--></svg>`);
+    assert.deepEqual(await outcome(join(directory, 'large.svg')), [413, 'file_unreadable']);
+    const extra = await http(`${url.origin}/api/decks/${deck_id}/files`, { method: 'POST', body: JSON.stringify({ path: join(directory, 'logo.png'), name: 'x' }), headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
+    assert.equal(extra.status, 400);
+  } finally {
+    service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('the review page does not run in the async context of the call that opened the review', { timeout: 30000 }, async () => {

@@ -162,6 +162,8 @@ span.group-heading { display: block; }
 .status-addressed .badge { color: var(--addressed); }
 .status-needs_user .badge { color: var(--needs-user); }
 .status-resolved .badge { color: var(--resolved); }
+/* A request that is open and not sent: it reaches the AI only with Send to AI. */
+.status-open .badge.unsent { color: var(--open); background: #fff7ed; box-shadow: inset 0 0 0 1px #fdba74; }
 .meta { font-size: 12px; color: var(--muted); }
 .target { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .thread { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
@@ -201,6 +203,32 @@ span.group-heading { display: block; }
 .figure-category { color: var(--muted); }
 .figure-reason { white-space: pre-wrap; overflow-wrap: anywhere; }
 .suggestion-box { display: grid; gap: 8px; margin-top: 6px; }
+
+/* Images: those attached to a form, those in a thread, and the viewer that shows one large. */
+.image-tools { display: grid; gap: 6px; }
+.image-actions { align-items: center; gap: 4px 8px; }
+.image-actions button { padding: 2px 8px; font-size: 13px; }
+.image-hint { font-size: 12px; color: var(--muted); }
+.image-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.image-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 2px 2px 2px; border: 1px solid var(--line); border-radius: 6px; background: #f6f7f9; font-size: 12px; }
+.image-chip .image-name { min-width: 0; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-frame { display: block; flex: none; width: 56px; height: 42px; overflow: hidden; border-radius: 4px; background: #fff; border: 1px solid var(--line); }
+.image-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.image-frame.loading { background: #e4e7ee; }
+.image-frame.loading img { visibility: hidden; }
+.image-frame.failed { background: repeating-linear-gradient(45deg, #f1f3f7, #f1f3f7 6px, #e4e7ee 6px, #e4e7ee 12px); }
+.image-thumbs { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.image-thumbs li { display: grid; gap: 2px; width: 112px; }
+.image-thumbs .image-frame { width: 112px; height: 84px; }
+.image-thumbs .image-name { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-thumb { padding: 0; border: 0; background: transparent; border-radius: 4px; cursor: zoom-in; }
+.composer.dropping, .inline.dropping { outline: 2px dashed var(--accent); outline-offset: 2px; }
+.viewer-dialog { max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); padding: 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--surface); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25); }
+.viewer-dialog::backdrop { background: rgba(31, 36, 48, 0.6); }
+.viewer-dialog figure { margin: 0 0 8px; display: grid; gap: 6px; justify-items: center; }
+.viewer-dialog img { display: block; max-width: calc(100vw - 64px); max-height: calc(100vh - 140px); object-fit: contain; background: #fff; }
+.viewer-dialog figcaption { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.viewer-dialog .actions { justify-content: flex-end; }
 
 .gallery { width: min(1120px, calc(100vw - 32px)); height: min(780px, calc(100vh - 32px)); max-width: none; max-height: none; padding: 0; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--surface); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25); }
 .gallery[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; }

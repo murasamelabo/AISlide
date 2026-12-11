@@ -17,7 +17,7 @@ import { publishProject } from './atomic-project.mjs';
 import { AislideClient } from '../packages/client/index.mjs';
 import { McpAssets } from './mcp-assets.mjs';
 import { searchLucideIcons, resolveLucideIcon } from './lucide-search.mjs';
-import { createReviewService, REVIEW_LIMITS, REVIEW_PREVIEW, PART_SAMPLE_PREVIEW } from './review-server.mjs';
+import { createReviewService, ATTACHMENT_ID, REVIEW_ATTACHMENTS, REVIEW_LIMITS, REVIEW_PREVIEW, PART_SAMPLE_PREVIEW } from './review-server.mjs';
 
 function resolveMcpGitCommit() {
 	const envCommit = process.env.AISLIDE_GIT_COMMIT?.trim();
@@ -57,9 +57,9 @@ const proposalModeTools = new Set(['propose_presentation', 'accept_proposal', 's
 // Review mode (experimental) is set at startup only: it opens a page on 127.0.0.1 (tools/review-server.mjs), which is the operator's
 // decision, not the assistant's.
 const reviewModeAtStartup = z.enum(['on', 'off']).parse(args['review-mode']) === 'on';
-const reviewModeInstruction = ' Review mode is on: after you build a deck or change it substantially, call open_review and give the user its URL; there the user comments on the whole deck, slides, elements or points. When the user asks you to apply the comments, call list_review_comments; when they will press Send to AI on the page instead, call wait_for_review, which returns finished once they press Finish review: then stop waiting. Edit the deck with the usual tools, then record each comment with update_review_comments.';
+const reviewModeInstruction = ' Review mode is on: after you build a deck or change it substantially, call open_review and give the user its URL; there the user comments on the whole deck, slides, elements or points. When the user asks you to apply the comments, call list_review_comments; when they will press Send to AI on the page instead, call wait_for_review, which returns finished once they press Finish review: then stop waiting. Edit the deck with the usual tools, then record each comment with update_review_comments. A request can carry images that the user attached: the read shows them once; register_review_attachments makes one an asset for the deck.';
 // While the mode is on these are part of the initial tool list. They hold no deck lock: a wait for the page must not hold up edits.
-const reviewModeTools = new Set(['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review']);
+const reviewModeTools = new Set(['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review', 'get_review_attachments', 'register_review_attachments']);
 const visualSelectionInstruction = 'Prefer explanatory visuals by default: diagrams, charts, parts and meaningful icons; vary by relation, never force decoration. Explicit user exclusions override this default.';
 // The first words a client shows of the initialization text are the ones an author reads, so the default and its relationship targets come right after the serialization rule.
 const visualDefaultInstruction = 'Prefer explanatory visuals by default; vary by relation, never force decoration. Relations, boundaries, handoffs: diagram/custom, flow/swimlane, correlation/c4-container (part_catalog), not lists. Explicit user exclusions override this default.';
@@ -116,8 +116,9 @@ const review = reviewModeAtStartup ? createReviewService({
 if (review) for (const event of ['end', 'close']) process.stdin.once(event, () => review.close());
 const imageResult = Symbol('imageResult');
 const MAX_QUEUED_CALLS = 32;
-const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_deck', 'get_deck_summary', 'list_decks', 'get_session_recovery', 'list_assets', 'discover_tools', 'get_tool_schema', 'capacity_profiles', 'layout_patterns', 'set_layout_patterns', 'set_proposal_mode', 'design_tokens', 'get_graph', ...reviewModeTools]);
-const ASSET_LOCK_TOOLS = new Set(['register_asset', 'register_assets', 'prepare_assets', 'close_asset']);
+const LIGHTWEIGHT_NO_LOCK_TOOLS = new Set(['get_deck', 'get_deck_summary', 'list_decks', 'get_session_recovery', 'list_assets', 'discover_tools', 'get_tool_schema', 'capacity_profiles', 'layout_patterns', 'set_layout_patterns', 'set_proposal_mode', 'design_tokens', 'get_graph', ...[...reviewModeTools].filter(name => name !== 'register_review_attachments')]);
+// register_review_attachments adds to the asset registry like register_asset, and holds no deck lock like the other review tools.
+const ASSET_LOCK_TOOLS = new Set(['register_asset', 'register_assets', 'prepare_assets', 'close_asset', 'register_review_attachments']);
 
 class BusyTimeoutError extends Error {
 	constructor({ scope, deck_id, active_tool, active_read_only, queued_count, waited_ms }) {
@@ -1168,10 +1169,16 @@ function expireCandidates() {
 	}
 }
 
+// The full profile repeats the metadata of a response as structuredContent while its text is at most this many bytes.
+const STRUCTURED_CONTENT_BYTES = 65536;
+// The message of a core error that refuses the input itself (Error::Invalid, Unsupported and Limit in crates/aislide-core/src/lib.rs, and
+// Xml, for a document that the core cannot read as XML or that declares a document type), as opposed to a cancellation, a busy core or a
+// failure of its process.
+const CORE_REFUSAL = /^(?:Invalid input|Unsupported|Resource limit exceeded|XML): /;
 function toolResponse(result) {
 	const metadata = result?.[imageResult] ? result.metadata : result;
 	const text = JSON.stringify(metadata);
-	return { content: [{ type: 'text', text }, ...(result?.[imageResult] ? result.images : [])], ...(toolProfile === 'full' && Buffer.byteLength(text) <= 65536 ? { structuredContent: metadata } : {}) };
+	return { content: [{ type: 'text', text }, ...(result?.[imageResult] ? result.images : [])], ...(toolProfile === 'full' && Buffer.byteLength(text) <= STRUCTURED_CONTENT_BYTES ? { structuredContent: metadata } : {}) };
 }
 
 function timedResponse(response, timing, limit = MAX_REQUEST_BYTES, encodedBytes) {
@@ -1892,7 +1899,7 @@ register('get_presentation_plan', 'Read again the plan that accept_proposal retu
 // Review mode (experimental): the page of tools/review-server.mjs and the tools that hand its comments to the assistant.
 if (review) {
 	const commentId = z.string().regex(/^c[1-9][0-9]{0,5}$/);
-	register('open_review', 'EXPERIMENTAL review mode: open the review page of a deck and return its URL. The page runs in this server process on 127.0.0.1 and shows every slide as rendered, with the frame of the element under the pointer; the user comments for you on an element, a point, a slide or the whole deck, presses Send to AI to hand you the comments, and Finish review once they want no more changes. A request can carry up to 3 part_catalog presets that the user picked from sample pictures. Give the user the whole URL: its #token part lets the page read the deck. The page follows your edits by itself. Comments stay in this process and, with --output-dir, in aislide-review/<deck_id>.json there; they never enter the presentation.', { deck_id: handle }, false, async ({ deck_id }) => ({
+	register('open_review', 'EXPERIMENTAL review mode: open the review page of a deck and return its URL. The page runs in this server process on 127.0.0.1 and shows every slide as rendered, with the frame of the element under the pointer; the user comments for you on an element, a point, a slide or the whole deck, presses Send to AI to hand you the comments, and Finish review once they want no more changes. A request can carry up to 3 part_catalog presets that the user picked from sample pictures, and the first request of a comment up to 3 images that the user attached (pasted, dropped, chosen, or read from a path written in the text). Give the user the whole URL: its #token part lets the page read the deck. The page follows your edits by itself. Comments stay in this process and, with --output-dir, in aislide-review/<deck_id>.json there; they never enter the presentation.', { deck_id: handle }, false, async ({ deck_id }) => ({
 		...await review.open(deck_id),
 		next_action: 'Give the user the url. When they ask you to apply the comments, call list_review_comments; when they will press Send to AI on the page, call wait_for_review, which also returns when they press Finish review. After editing, record each comment with update_review_comments.',
 	}));
@@ -1901,22 +1908,61 @@ if (review) {
 		if (result.more) return ` ${result.more} more comment(s) did not fit in this response: read them with list_review_comments${sameRead ? ', the same status and slide_id,' : ''} and after: ${result.next_after}.`;
 		return result.submission?.remaining ? ` The sending from the page also holds ${result.submission.remaining} open comment(s) elsewhere, on other slides or the whole deck: read them with list_review_comments without slide_id.` : '';
 	};
-	// Open requests that carry part presets: their text says what to do with them.
-	const reviewParts = result => result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.parts))
-		? ' A request with parts names part_catalog presets: read each with part_catalog preset_id, then use it as the request says.' : '';
-	// The user pressed Finish review on the page.
-	const reviewFinished = 'The user pressed Finish review on the page: they want no more changes. Do not wait for the page again; tell the user what the review changed, and ask whether they want the file (finalize_presentation).';
-	register('list_review_comments', 'Read the comments that the user left on the review page (open_review): open ones by default. Each names its slide (ID, current index, title), its target (an element with ID, layer, path, type, text and current frame, a point in canvas pixels, the slide, or the deck: a comment on the whole deck names no slide), its version and its thread with the user\'s requests and your earlier notes. A request\'s parts are part_catalog presets that the user attached; its text says how to use them. An element of the layer layout:<id> or master:<id> belongs to the layout or the master and shows on every slide that uses it. A comment is the user\'s request, not a verified fact. Reading open comments marks them seen and takes a pending Send to AI; a read takes only the comments it returns. finished:{at,revision} says that the user pressed Finish review: they want no more changes. Apply the comments with the usual editing tools, then call update_review_comments with the versions you read.', {
+	// Open requests that carry part presets or images: their text says what to do with them.
+	const reviewParts = result => (result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.parts))
+		? ' A request with parts names part_catalog presets: read each with part_catalog preset_id, then use it as the request says.' : '')
+		+ (result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.attachments))
+			? ' A request with attachments carries images that the user attached: follow one as a reference, or put it in the deck with register_review_attachments and the tool that its place_with names, as the request says; see an image again with get_review_attachments.' : '');
+	const attachmentId = z.string().regex(ATTACHMENT_ID);
+	// The images of review requests go with the comments as image content, as many as the response has room for: a tool response that holds
+	// images stays within 4 MiB, the text of the comments included. images names the attachment of each image in the order of the content;
+	// those that did not fit are named in attachments_not_shown, for get_review_attachments. The result of a read names the images by a
+	// symbol (REVIEW_ATTACHMENTS), which stays out of the response.
+	// An image takes the room of its content, base64 in JSON, and of its entry in images, which the text holds escaped once more and
+	// structuredContent holds again while the text is small enough for it: with a long name, the entry weighs as much as a small image. The
+	// 64 KiB set aside hold attachments_not_shown and the sentence about it.
+	const reviewImages = (result, deck_id, ids) => {
+		const metadata = Object.fromEntries(Object.entries(result));
+		if (!ids?.length) return metadata;
+		const shown = [];
+		const notShown = [];
+		let room = 4 * 1048576 - Buffer.byteLength(JSON.stringify(toolResponse(metadata))) - 64 * 1024;
+		let text = Buffer.byteLength(JSON.stringify(metadata));
+		for (const image of review.attachmentImages(deck_id, ids)) {
+			const { bytes, ...entry } = image;
+			const plain = Buffer.byteLength(JSON.stringify(entry)) + 1;
+			const content = Buffer.byteLength(JSON.stringify({ type: 'image', data: '', mimeType: image.mime_type })) + Math.ceil(bytes.length / 3) * 4 + 1;
+			const structured = toolProfile === 'full' && text + plain <= STRUCTURED_CONTENT_BYTES ? plain : 0;
+			const size = content + Buffer.byteLength(JSON.stringify(JSON.stringify(entry))) - 1 + structured;
+			if (size > room) { notShown.push(image.attachment_id); continue; }
+			room -= size;
+			text += plain;
+			shown.push(image);
+		}
+		return {
+			[imageResult]: true,
+			metadata: {
+				...metadata,
+				...(shown.length ? { images: shown.map(({ bytes: _bytes, ...image }) => image) } : {}),
+				...(notShown.length ? { attachments_not_shown: notShown, next_action: `${metadata.next_action ?? ''} ${notShown.length} image(s) did not fit in this response: see them with get_review_attachments.`.trim() } : {}),
+			},
+			images: shown.map(image => ({ type: 'image', data: image.bytes.toString('base64'), mimeType: image.mime_type })),
+		};
+	};
+	// The user pressed Finish review on the page. Requests that they resolved before they reached the assistant are theirs to confirm.
+	const reviewFinished = finished => 'The user pressed Finish review on the page: they want no more changes. Do not wait for the page again; tell the user what the review changed, and ask whether they want the file (finalize_presentation).'
+		+ (finished.unsent_resolved?.length ? ` The user resolved ${finished.unsent_resolved.length} comment(s) before their last request reached you (finished.unsent_resolved): read them with list_review_comments({status:'resolved'}) and ask the user whether they still want those changes; do not apply them unasked.` : '');
+	register('list_review_comments', 'Read the comments that the user left on the review page (open_review): open ones by default. Each names its slide (ID, current index, title), its target (an element with ID, layer, path, type, text and current frame, a point in canvas pixels, the slide, or the deck: a comment on the whole deck names no slide), its version and its thread with the user\'s requests and your earlier notes. A request\'s parts are part_catalog presets that the user attached; its text says how to use them. The attachments of a first request are images that the user attached, as a reference or as material: a read that marks a comment seen shows the images of its first request, after its text, until you answer the comment, and images names each; get_review_attachments shows them again, and register_review_attachments makes them assets. An element of the layer layout:<id> or master:<id> belongs to the layout or the master and shows on every slide that uses it. A comment is the user\'s request, not a verified fact. Reading open comments marks them seen and takes a pending Send to AI; a read takes only the comments it returns. finished:{at,revision} says that the user pressed Finish review: they want no more changes. Apply the comments with the usual editing tools, then call update_review_comments with the versions you read.', {
 		deck_id: handle,
 		status: z.enum(['open', 'addressed', 'needs_user', 'resolved', 'all']).optional().describe('Which comments to read; default open.'),
 		slide_id: z.string().min(1).max(80).optional().describe('Only the comments of this slide.'),
 		after: z.number().int().min(0).optional().describe('Only the comments numbered above this: give next_after to read the rest of a response that did not hold them all.'),
 	}, true, async ({ deck_id, status = 'open', slide_id, after }) => {
 		const result = review.list(deck_id, { status, slide_id, after });
-		return { ...result, next_action: (result.comments.some(comment => comment.status === 'open')
+		return reviewImages({ ...result, next_action: (result.comments.some(comment => comment.status === 'open')
 			? 'Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments with the version of each comment: addressed with what you changed, or needs_user with your question or the reason it was not done.' + reviewParts(result)
-			: result.finished ? reviewFinished
-				: 'No open comments here. Ask the user to comment on the review page, or wait for Send to AI with wait_for_review.') + reviewRest(result, true) };
+			: result.finished ? reviewFinished(result.finished)
+				: 'No open comments here. Ask the user to comment on the review page, or wait for Send to AI with wait_for_review.') + reviewRest(result, true) }, deck_id, result[REVIEW_ATTACHMENTS]);
 	});
 	register('update_review_comments', 'Record what you did about review comments; the review page shows it to the user, who resolves the comment or reopens it with a reply. addressed: you changed the deck, and the note says what changed. needs_user: the note holds your question, or the reason you did not change it. When the user asks for part candidates, give needs_user with suggestions: 1-3 part_catalog presets, each with why it fits; the page shows their samples, and the user attaches those they choose to a reply. Give the version of each comment as you read it: when the user has edited the comment or replied since, the call is refused, and you read it again. A resolved comment is the user\'s to reopen. All updates apply or none.', {
 		deck_id: handle,
@@ -1931,15 +1977,56 @@ if (review) {
 			}).strict()).min(1).max(REVIEW_LIMITS.parts).optional(),
 		}).strict()).min(1).max(50),
 	}, false, async ({ deck_id, updates }, signal) => review.update(deck_id, updates, { signal }));
-	register('wait_for_review', `Wait until the user presses Send to AI on the review page, then return the open comments as list_review_comments does; or until they press Finish review, which returns finished:{at,revision} without comments: they want no more changes. Returns at once when a sending is waiting or the review is finished. After timeout_seconds (default 300, at most ${REVIEW_LIMITS.wait_seconds}) it returns submitted:false, which is not an error: ask the user, or wait again. Progress notifications are sent while it waits; the deck stays free for edits.`, {
+	register('wait_for_review', `Wait until the user presses Send to AI on the review page, then return the open comments as list_review_comments does; or until they press Finish review, which returns finished:{at,revision} without comments: they want no more changes. finished.unsent_resolved, when present, names comments that the user resolved before their last request reached you. Returns at once when a sending is waiting or the review is finished. After timeout_seconds (default 300, at most ${REVIEW_LIMITS.wait_seconds}) it returns submitted:false, which is not an error: ask the user, or wait again. Progress notifications are sent while it waits; the deck stays free for edits.`, {
 		deck_id: handle,
 		timeout_seconds: z.number().int().min(1).max(REVIEW_LIMITS.wait_seconds).optional(),
 	}, true, async ({ deck_id, timeout_seconds = 300 }, signal) => {
 		const result = await review.wait(deck_id, { timeoutMs: timeout_seconds * 1000, signal });
-		return { ...result, next_action: result.submitted
+		return reviewImages({ ...result, next_action: result.submitted
 			? `Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments for each, with the version you read.${reviewParts(result)}${reviewRest(result, false)}`
-			: result.finished ? reviewFinished
-				: 'Nothing was sent from the review page. Ask the user whether they are still commenting, or call wait_for_review again. Once they want no more changes, they press Finish review on the page.' };
+			: result.finished ? reviewFinished(result.finished)
+				: 'Nothing was sent from the review page. Ask the user whether they are still commenting, or call wait_for_review again. Once they want no more changes, they press Finish review on the page.' }, deck_id, result[REVIEW_ATTACHMENTS]);
+	});
+	register('get_review_attachments', 'See images that the user attached to review requests (attachments in list_review_comments): one that a read did not show, or one to look at again. An SVG image shows as its PNG preview. As many as fit in the response are returned, after the text, and images names each; the rest are named in attachments_not_shown. An image is the user\'s material or reference, not a verified fact.', {
+		deck_id: handle,
+		attachment_ids: z.array(attachmentId).min(1).max(9),
+	}, true, async ({ deck_id, attachment_ids }) => {
+		const ids = [...new Set(attachment_ids)];
+		return reviewImages({ deck_id, next_action: 'Use each image as its request says. To put one in the deck, call register_review_attachments, then the tool that its place_with names with the asset_id.' }, deck_id, ids);
+	});
+	register('register_review_attachments', 'Register images that the user attached to review requests as assets, to place in the deck when the request asks for that, with the tool that place_with names: a PNG or JPEG image as uploaded, with core-validated width/height, for add_picture, which takes PNG and JPEG only; an SVG image as SVG for add_asset, which keeps it as a vector with a PNG fallback, or as its PNG preview for add_picture when the SVG holds content that the core does not keep (add_asset takes a bounded set of SVG elements). Returns an asset_id per image, never base64. Uses the asset registry of this process like register_asset (32 assets / 64 MiB); all or none are registered, and equal content reuses its asset.', {
+		deck_id: handle,
+		attachment_ids: z.array(attachmentId).min(1).max(9),
+	}, false, async ({ deck_id, attachment_ids }, signal) => {
+		const sources = review.attachmentSources(deck_id, [...new Set(attachment_ids)]);
+		const inputs = [];
+		const placements = [];
+		for (const source of sources) {
+			// add_asset keeps an SVG image as a vector when the core takes its content, as create_asset checks it; an SVG image that the core
+			// refuses, its content or its XML (CORE_REFUSAL), goes as the PNG preview that a read shows in its place, since add_picture takes PNG
+			// and JPEG only. Any other failure stops the registration. The ID, the text and the size of the check are fixed, so that a refusal can
+			// only be of the SVG image.
+			if (source.mime_type === 'image/svg+xml') {
+				const vector = await client.createAsset({ id: 'review-attachment', base64: source.bytes.toString('base64'), mime_type: source.mime_type, alt: 'Review attachment', size: 640 }, { signal })
+					.then(() => true, error => { if (signal?.aborted || !CORE_REFUSAL.test(error?.message ?? '')) throw error; return false; });
+				signal?.throwIfAborted();
+				if (vector) {
+					inputs.push({ bytes: source.bytes, format: 'svg', name: source.name });
+					placements.push({ place_with: 'add_asset' });
+					continue;
+				}
+			}
+			const image = source.mime_type === 'image/svg+xml' ? source.preview : source;
+			const format = image.mime_type === 'image/png' ? 'png' : 'jpeg';
+			const info = await inspectAssetRaster({ base64: image.bytes.toString('base64'), mime_type: image.mime_type }, signal);
+			signal?.throwIfAborted();
+			if (!info || info.mime_type !== image.mime_type || ![info.width, info.height].every(value => Number.isInteger(value) && value > 0 && value <= 4096)) throw new Error(`Image ${source.attachment_id} is not a valid ${format.toUpperCase()} image`);
+			inputs.push({ bytes: image.bytes, format, name: source.name, width: info.width, height: info.height });
+			placements.push({ place_with: 'add_picture', ...(image === source ? {} : { source_mime_type: source.mime_type }) });
+		}
+		const retained = assets.retainMany(inputs);
+		return { deck_id, assets: retained.map((asset, index) => ({ attachment_id: sources[index].attachment_id, comment_id: sources[index].comment_id, ...asset, ...placements[index] })), usage: assets.usage(),
+			next_action: 'Place each image where its request asks, with the tool that its place_with names and its asset_id: add_picture with fit contain or cover, or add_asset, then set_frame to size and move it. Then record the comment with update_review_comments.' };
 	});
 }
 register('best_practice_profiles', 'List four evidence-led authoring profiles: consulting decisions, technical explanations, event talks and reports. English guides are retrieved separately; no file or model access.', {}, true, async (_input, signal) => client.bestPracticeProfiles({ signal }));
@@ -2265,7 +2352,7 @@ const authoringWorkflow = [
 	'Keep card text at least 8 slide pixels from the container edges and clear of rounded corners. Inset or shorten an accent bar so it does not protrude beyond a rounded outline; use a rectangular card when a flush full-height accent is intentional. Reserve separate regions for connector labels, numbered badges and node descriptions instead of shrinking every font. CONTAINER_CORNER_OVERFLOW and CONTAINER_PADDING infer containers and require preview review. CONNECTOR_BADGE_OVERLAP is info for a compact opaque numbered ellipse over a center-crossing line, not a visual approval; retain real label-interference warnings. For an existing native slide, propose guarded edits and inspect before/after previews instead of silently moving objects or suppressing all overlap findings.',
 	'When a correction needs before/after review before mutation, use preview_slide_revision with deck_id, expected_revision, expected_hash, slide_id and typed edits. Inspect before/after images, affected_ids, stale_part_ids and source_bindings_stale. No changes have been applied yet.',
 	'Apply only the agreed candidate using apply_slide_revision with the candidate_id and exact base revision/hash. Candidates expire after ten minutes, deck closure or any revision change; at most sixteen are retained. Undo reverses one applied batch. Native preservation may reject unsupported edits.',
-	'With review mode on (--review-mode on), open_review gives the user a local page that shows each slide as rendered, where they comment on an element, a point, a whole slide or the whole deck. Read the comments with list_review_comments when the user asks, or with wait_for_review when they will press Send to AI there; apply them with the tools above, look at the result, and record each with update_review_comments. The page shows the new revision and your notes, and the user resolves or reopens each comment. Once they want no more changes, they press Finish review: wait_for_review returns finished, and you stop waiting.',
+	'With review mode on (--review-mode on), open_review gives the user a local page that shows each slide as rendered, where they comment on an element, a point, a whole slide or the whole deck. Read the comments with list_review_comments when the user asks, or with wait_for_review when they will press Send to AI there; apply them with the tools above, look at the result, and record each with update_review_comments. A first request can carry images that the user attached: follow one as a reference, or register it with register_review_attachments and place it, as the request says. The page shows the new revision and your notes, and the user resolves or reopens each comment. Once they want no more changes, they press Finish review: wait_for_review returns finished, and you stop waiting; comments that finished.unsent_resolved names were resolved before their request reached you, and you ask the user about them.',
 	'Review again, then finalize_presentation with deck_id, exact expected_revision/expected_hash and a new plain name under the operator-approved output directory. It always exports the complete PPTX and manifest. Optional PDF/previews/preflight cover selected pages only (at most eight); notes and source_report require explicit opt-in because they may contain sensitive plaintext. The PPTX itself retains notes and may include source data. Individual export_pptx/export_static remain available.',
 	'Finalization stages all files and publishes the manifest last without overwriting existing files. Verify requested picture IDs, images and notes in the actual output; disclose substitutions and unmet requirements, including replacing an image with a reconstructed diagram. Return paths, sizes, SHA-256 hashes and check scopes. Partial failures retain published files; do not blindly retry the same name. Complete means output generation, not a visual or factual approval; Office parity remains unverified.',
 	'Optional response _meta.aislide_timing reports handler_elapsed_ms, core_calls and summed core_roundtrip_ms without content. Requests of one call that ran side by side each count in full, so the sum can exceed handler_elapsed_ms. Core round trips include serialization, process startup, execution and response parsing, including failed attempts; they are not pure compute time. Handler timing begins after SDK input validation and excludes model/service wait. handler_elapsed_ms also includes the time a call waited for its deck or for the core in the FIFO queues; core_roundtrip_ms does not. Log these alongside host model-turn intervals; do not attribute all non-tool time to inference or claim a duration speedup from call-count reduction alone.',
