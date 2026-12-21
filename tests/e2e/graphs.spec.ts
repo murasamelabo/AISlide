@@ -206,6 +206,13 @@ test('a press held on a graph library button while the first preview finishes st
   expect(await button.boundingBox()).toEqual(box);
 });
 
+// A graph with findings: a label that wraps in its node, and an edge label on a group border.
+const graphWithFindings: GraphSpec = { version: 1, title: 'Graph findings', show_title: false, nodes: [
+  { id: 'source', label: 'Gateway service', x: 100, y: 200, width: 160, height: 120, font_size: 32, group: 'region' },
+  { id: 'target', label: 'Target', x: 800, y: 200, width: 160, height: 120 },
+], edges: [{ id: 'boundary', source: 'source', target: 'target', source_port: 'right', target_port: 'left', label: 'Boundary link', label_font_size: 20, label_placement: { position: 0.5, side: 'above', offset: 8, on_overlap: 'warn' } }],
+groups: [{ id: 'region', label: 'Region', x: 20, y: 80, width: 540, height: 400 }] };
+
 test('graph findings stay closed until the user opens them and stay open across edits', async ({ page }) => {
   test.setTimeout(60_000);
   const dialog = await openGraphEditor(page);
@@ -214,13 +221,8 @@ test('graph findings stay closed until the user opens them and stay open across 
   await expect(status).toHaveText('Diagnostics complete: 0 findings');
   const panels = await graphPanels(dialog);
   const area = await diagnostics.boundingBox();
-  const spec: GraphSpec = { version: 1, title: 'Graph findings', show_title: false, nodes: [
-    { id: 'source', label: 'Gateway service', x: 100, y: 200, width: 160, height: 120, font_size: 32, group: 'region' },
-    { id: 'target', label: 'Target', x: 800, y: 200, width: 160, height: 120 },
-  ], edges: [{ id: 'boundary', source: 'source', target: 'target', source_port: 'right', target_port: 'left', label: 'Boundary link', label_font_size: 20, label_placement: { position: 0.5, side: 'above', offset: 8, on_overlap: 'warn' } }],
-  groups: [{ id: 'region', label: 'Region', x: 20, y: 80, width: 540, height: 400 }] };
   await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
-  await dialog.getByLabel('Graph JSON', { exact: true }).fill(JSON.stringify(spec));
+  await dialog.getByLabel('Graph JSON', { exact: true }).fill(JSON.stringify(graphWithFindings));
   await dialog.getByRole('tab', { name: 'Canvas', exact: true }).click();
   await expect(status).toHaveText(/^Diagnostics complete: [1-9]\d* findings$/);
   const count = Number((await status.textContent())!.match(/\d+/)![0]);
@@ -265,6 +267,51 @@ test('graph findings stay closed until the user opens them and stay open across 
   await expect(diagnostics.getByRole('list')).toHaveCount(0);
   expect(await graphPanels(dialog)).toEqual(panels);
   expect(await diagnostics.boundingBox()).toEqual(area);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
+test('an open findings list keeps its place and is marked busy while an edit is being validated', async ({ page }) => {
+  test.setTimeout(60_000);
+  const dialog = await openGraphEditor(page);
+  const diagnostics = dialog.getByRole('region', { name: 'Graph diagnostics', exact: true });
+  const status = diagnostics.getByRole('status');
+  await expect(status).toHaveText('Diagnostics complete: 0 findings');
+  await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
+  await dialog.getByLabel('Graph JSON', { exact: true }).fill(JSON.stringify(graphWithFindings));
+  // The canvas tab validates the JSON; under load that takes longer than an expectation waits.
+  const validated = waitForCoreOperation(page, 'create_graph');
+  await dialog.getByRole('tab', { name: 'Canvas', exact: true }).click();
+  await validated;
+  await expect(status).toHaveText(/^Diagnostics complete: [1-9]\d* findings$/);
+  await diagnostics.getByRole('button', { name: 'Show findings', exact: true }).click();
+  const hide = diagnostics.getByRole('button', { name: 'Hide findings', exact: true });
+  const list = diagnostics.getByRole('list', { name: 'Diagnostic findings', exact: true });
+  await expect(list).toBeVisible();
+  await expect(list).toHaveAttribute('aria-busy', 'false');
+  await dialog.getByRole('button', { name: 'Select node target', exact: true }).click();
+  await dialog.getByLabel('Node label', { exact: true }).fill('Sink');
+  const panels = await graphPanels(dialog);
+  const area = await diagnostics.boundingBox();
+  const height = (await list.boundingBox())!.height;
+  const previews = await holdGraphPreviews(page);
+  await dialog.getByRole('button', { name: 'Apply node', exact: true }).click();
+  await expect.poll(previews.requests).toBe(1);
+  await expect(status).toHaveText('Diagnostics pending');
+  await expect(list).toBeVisible();
+  await expect(list).toHaveAttribute('aria-busy', 'true');
+  await expect(list).toContainText('GRAPH_LABEL_BORDER_OVERLAP');
+  await expect(hide).toHaveAttribute('aria-expanded', 'true');
+  expect(await graphPanels(dialog)).toEqual(panels);
+  expect(await diagnostics.boundingBox()).toEqual(area);
+  previews.release();
+  await expect(status).toHaveText(/^Diagnostics complete: [1-9]\d* findings$/);
+  await expect(dialog.locator('.react-flow__node[data-id="target"]')).toContainText('Sink');
+  await expect(list).toHaveAttribute('aria-busy', 'false');
+  await expect(list.getByRole('listitem')).toHaveCount(Number((await status.textContent())!.match(/\d+/)![0]));
+  expect(await graphPanels(dialog)).toEqual(panels);
+  expect(await diagnostics.boundingBox()).toEqual(area);
+  // One finding fewer or more does not change the height of the open list.
+  expect((await list.boundingBox())!.height).toBe(height);
   await expect(dialog.getByRole('alert')).toHaveCount(0);
 });
 

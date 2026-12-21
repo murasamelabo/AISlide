@@ -64,8 +64,11 @@
 .graph-diagnostics-status p { flex: 1; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .graph-diagnostics-status button { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; height: 44px; padding: 8px 12px; border-radius: var(--radius); color: var(--teal); font-weight: 700; white-space: nowrap; }
 .graph-diagnostics-status button:hover { background: #e8f1ff; }
-.graph-diagnostics ul { margin: 0 0 12px; padding: 4px 8px 4px 28px; max-height: 112px; overflow-y: auto; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: var(--radius); }
+/* The open list has one height whatever it holds, so new findings after an edit do not resize the workspace either. */
+.graph-diagnostics ul { margin: 0 0 12px; padding: 4px 8px 4px 28px; height: 112px; overflow-y: auto; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: var(--radius); }
 .graph-diagnostics li + li { margin-top: 6px; }
+/* Findings of the graph before the edit that is being validated. */
+.graph-diagnostics ul[aria-busy="true"] { color: var(--muted); }
 .graph-diagnostics small { font-size: inherit; }
 .graph-actions { padding: 12px 24px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; background: #fff; }
 .graph-actions span { font-size: 14px; color: var(--muted); }
