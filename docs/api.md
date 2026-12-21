@@ -509,10 +509,40 @@ their custom routes are freeform lines that keep their shape but do not follow
 a moved box. Where a label field is omitted, English defaults such as `Plan`,
 `Actual`, `Variance`, `Value`, `Cumulative` and `Emotion` are used; pass
 localized labels in the data. Including the five interactive prototypes, the
-catalog now has 143 entries in 37 categories. These 14 analysis entries are
+catalog now has 144 entries in 37 categories. These 14 analysis entries are
 marked `specialized: true`: they stay
 `recommended` for agents whose data fits `use_when`, while Studio lists them
 after the general variants and never selects one as a category default.
+
+`flow/sequence` (`sequence`) is a sequence diagram: 2-6
+`participants:{id,label}` (label up to 24 characters) and 1-12 ordered
+`messages:{from,to,label,reply?}` (label required, one line, up to 40
+characters; `from` and `to` are participant IDs). It is drawn on the part
+canvas and not by the diagram engine: one box per participant, a dashed
+lifeline from each box to the bottom of the part and one arrow per message from
+the sender's lifeline to the receiver's, top to bottom in input order, with the
+arrowhead at the receiver. Nothing else is drawn, so a lifeline needs no helper
+shape. `reply: true` draws the arrow dashed. A message whose `from` and `to`
+are the same participant is a small loop beside that lifeline (on its right;
+on its left for the last participant). A label is one line above its arrow in
+the gap between the sender's lifeline and the next lifeline toward the
+receiver, so the label of a message that passes other lifelines lies on none of
+them. Names and labels are 16px. Where guided creation raises the text
+(`authoring.context` or `body_font_min`), the participant boxes and the message
+rows take the height the text needs at that size. At 24px
+(`authoring.context: "projection"`) nine messages fit below one-line names,
+fewer when a participant sends to itself, and a label holds about 23
+full-width characters with two participants, 15 with three, 11 with four, 8
+with five and 7 with six; a participant name takes at most two lines of its
+box. Messages beyond the height are a `PART_TEXT_OVERFLOW` whose `path` is the
+first message without room (`/data/messages/9`) and whose message says how
+many fit at that size; a label or a name that does not fit is a
+`LAYOUT_TEXT_OVERFLOW` with its `path` (`/data/messages/3/label`,
+`/data/participants/1/label`) and what its frame holds. The generated
+description names the participants and then the messages by number in the
+order they are sent, with a reply marked. The entry is not `specialized`, and
+its catalog entry carries `keywords` (`sequence diagram`, `シーケンス図` and
+related words) that the MCP `part_catalog` search matches.
 
 Six non-card presets share the native-frame and fixed-font validation path:
 
@@ -1415,6 +1445,12 @@ leaves out what has no label: an unlabeled edge has no `()`, an unlabeled node
 leaves its end out (`from User (open)`, `to App (open)`; `利用者から：開く`,
 `アプリへ：開く`), and an edge between two unlabeled nodes is its label alone.
 An edge that would leave only one node's name, or nothing, is not listed.
+A `flow/sequence` part names its participants and then its messages by number
+in the order they are sent: `題名。参加者：利用者、アプリ。メッセージ：1.
+利用者からアプリへ：開く。2. アプリから利用者へ（応答）：表示。` and
+`Title. Participants: User; App. Messages: 1. User -> App (open); 2. App ->
+User, reply (show)`. A message of a participant to itself reads
+`アプリの内部処理：確認` and `App -> itself (check)`.
 Picture/icon `alt` is retained. Titles are bounded to 500
 Unicode scalars and descriptions to 4000; overlong descriptions carry an explicit
 truncation marker and do not alter source data. This metadata is a starting
@@ -1492,7 +1528,7 @@ MCP also keeps the guided inputs it validated, so that a deck is sent once and a
 
 | Operation | Request fields besides op | Result |
 | --- | --- | --- |
-| `part_catalog` | None | Version, 143 presets (including five interactive prototypes), `related` (parts a preset does not cover: the managed `diagram/custom` graph with keywords, use_when/avoid_when and an `add_part` example), Rust-derived `PartSpec` schema, style and default bounds |
+| `part_catalog` | None | Version, 144 presets (including five interactive prototypes; a preset may carry search `keywords`), `related` (parts a preset does not cover: the managed `diagram/custom` graph with keywords, use_when/avoid_when and an `add_part` example), Rust-derived `PartSpec` schema, style and default bounds |
 | `create_part` | `id`, `spec`, optional `theme` | Validated ordinary `Element::Group`; does not create persistent metadata |
 | `insert_part` | `document`, `expected_revision`, `slide_id`, `id`, `spec` | Atomic `TransactionResult`, including part metadata and undo receipt |
 | `update_part` | Same as insert | Regenerates a current metadata part; retains placement unless an explicit layout changes it |
@@ -1585,7 +1621,7 @@ SDK: `client.partCatalog()`, `client.createPart({id,spec,theme?})`, `session.add
 
 The catalog includes `interactive/summary`, `interactive/dashboard`,
 `interactive/timeline`, `interactive/comparison`, and `interactive/map`:
-143 presets across 37 categories. These are typed components, not imported
+144 presets across 37 categories. These are typed components, not imported
 HTML or a connection to PowerPoint Copilot's private web-extension catalog.
 
 Core operation `preview_interactive` and SDK

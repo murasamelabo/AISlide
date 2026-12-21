@@ -8,8 +8,9 @@ primary diagram, chart, figure or managed part before choosing a text layout.
 Meaningful icons can support recognition; they do not replace the explanation.
 A request for more icons or a "visual" style is not a request to skip a
 relationship diagram: when the content relates, bounds or hands off named
-things, draw that relation (`diagram/custom`, `flow/swimlane` or
-`correlation/c4-container`); an icon beside each list item does not show it.
+things, draw that relation (`diagram/custom`, `flow/swimlane`,
+`correlation/c4-container`, or `flow/sequence` for messages between
+participants in order); an icon beside each list item does not show it.
 This default is independent of language, industry and the optional icon-led
 technical briefing style.
 
@@ -39,6 +40,7 @@ where it adds interpretation, conditions or the reader's next step.
 | System architecture, ownership or communication | Editable architecture graph (`diagram/custom`, or `correlation/c4-container` for a container view) with boundaries and labeled edges | Arrows need a stated meaning and direction; a grid is not automatic hierarchical layout |
 | A concept, definition and its instances | Concept map, entity-instance diagram or a compact annotated schematic | Do not invent relations, hierarchy or causation to fill a figure |
 | Sequence, handoff or branching | Flow, steps, swimlane (`flow/swimlane`) or decision diagram | Equal peers are not stages; unsupported branches remain unknown |
+| Who sends what to whom, in order (sign-in, an API call, a protocol) | Sequence diagram (`flow/sequence`): participants, lifelines, messages and replies | Draw only the messages the source states; not a diagram of helper nodes, and not a swimlane when there are no decisions or branches |
 | Time, phase, dependency or milestone | Timeline, roadmap or dependency graph | Categorical spacing is not elapsed time; do not invent dates |
 | Magnitude, trend, composition or distribution | Editable native charts using verified values and suitable scales | Require units, population, period and denominators; no fabricated chart data or decorative curves |
 | Options on the same criteria | Comparison, matrix, aligned small multiples or a native table | Preserve criteria and scales; use a table when precise lookup matters |

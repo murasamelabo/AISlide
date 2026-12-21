@@ -3556,3 +3556,220 @@ fn agenda_reopen_padding_of_shapes_with_an_inner_text_rectangle_survives_export_
     let changed: Vec<_> = elements.iter().filter(|element| element["format"]["padding"] != json!({"left":0.0,"top":0.0,"right":0.0,"bottom":0.0})).map(|element| format!("{} {} {}", element["id"], element["width"], element["format"]["padding"])).collect();
     assert!(changed.is_empty(), "{changed:?}");
 }
+
+
+
+
+// Issue 139: flow/sequence in guided creation.
+fn issue139_sequence(participants: &[(&str, &str)], messages: Value) -> Value {
+    json!({"version":1,"preset":"flow/sequence","title":"サインインの流れ","data":{"kind":"sequence","participants":participants.iter().map(|(id, label)| json!({"id":id,"label":label})).collect::<Vec<_>>(),"messages":messages}})
+}
+
+const ISSUE139_PARTICIPANTS: [(&str, &str); 3] = [("user", "利用者"), ("app", "社内アプリ"), ("idp", "認証基盤")];
+
+// The exchange of the issue: three participants and eight messages, four of them past the lifeline in the middle.
+fn issue139_sign_in() -> Value {
+    issue139_sequence(&ISSUE139_PARTICIPANTS, json!([
+        {"from":"user","to":"app","label":"アプリを開く"},
+        {"from":"app","to":"idp","label":"認証基盤へ転送"},
+        {"from":"idp","to":"user","label":"サインイン画面を表示","reply":true},
+        {"from":"user","to":"idp","label":"資格情報を入力"},
+        {"from":"idp","to":"user","label":"多要素認証を要求","reply":true},
+        {"from":"user","to":"idp","label":"確認コードを送信"},
+        {"from":"idp","to":"app","label":"トークンを発行","reply":true},
+        {"from":"app","to":"user","label":"ホーム画面を表示","reply":true}
+    ]))
+}
+
+fn issue139_input(part: Value, authoring: Value) -> Value { issue140_input(part, "/data/messages/0/label", authoring) }
+
+/// The findings of preflight for the slide, without the ones that are information and without the fonts that this machine lacks,
+/// which are not the part's.
+fn issue139_findings(document: &Value) -> Vec<Value> {
+    preflight(document, json!({"page_indices":[0]}))["findings"].as_array().unwrap().iter().filter(|finding| finding["severity"] != "info" && finding["code"] != "FONT_FALLBACK").cloned().collect()
+}
+
+fn issue139_children<'a>(part: &'a Value, kind: &str) -> Vec<&'a Value> { part["children"].as_array().unwrap().iter().filter(|child| child["type"] == kind).collect() }
+
+const ISSUE139_CONTEXTS: [(&str, &str); 3] = [
+    ("no settings", r#"{"headline_style":"keyword","ledger_notes":"summary"}"#),
+    ("reading", r#"{"context":"reading","headline_style":"keyword","ledger_notes":"summary"}"#),
+    ("projection", r#"{"context":"projection","headline_style":"keyword","ledger_notes":"summary"}"#),
+];
+
+/// Issue #139: guided creation draws the sequence of the issue (three participants, eight messages) and the catalog example in every
+/// context. Where it raises the text, the boxes and the rows have the height that the raised text needs: every label is one line in
+/// its frame above its own arrow, a box keeps 8px around its name, and preflight has nothing to warn about. The part stays managed
+/// through saving, opening and `update_part`.
+#[test]
+fn issue139_sequence_is_sized_for_the_text_as_guided_creation_finishes_it() {
+    let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
+    let example = catalog["presets"].as_array().unwrap().iter().find(|entry| entry["id"] == "flow/sequence").unwrap()["example"].clone();
+    for (context, authoring) in ISSUE139_CONTEXTS {
+        let authoring: Value = serde_json::from_str(authoring).unwrap();
+        for (name, spec) in [("sign-in", issue139_sign_in()), ("catalog example", example.clone())] {
+            let context = format!("{context}, {name}");
+            let created = execute_request(json!({"op":"create_guided_presentation","id":"issue139","input":issue139_input(spec.clone(), authoring.clone())})).unwrap_or_else(|error| panic!("{context}: {error}"));
+            let document = &created["document"];
+            let part = issue140_part(&created);
+            let factor = part["height"].as_f64().unwrap() / 512.0;
+            // The size the text ends up with: the preset's 16px fitted to the body frame, raised to the floor of the context.
+            let size = if authoring["context"] == "projection" { 24.0 } else if authoring["context"] == "reading" { 16.0 } else { 16.0 * factor };
+            let (boxes, connectors) = (issue139_children(&part, "shape"), issue139_children(&part, "connector"));
+            let labels: Vec<&Value> = issue139_children(&part, "text").into_iter().filter(|text| text["y"].as_f64().unwrap() > 80.0 * factor).collect();
+            let arrows: Vec<&&Value> = connectors.iter().filter(|connector| connector["arrow"] == true).collect();
+            let messages = spec["data"]["messages"].as_array().unwrap();
+            assert_eq!((boxes.len(), connectors.len() - arrows.len(), arrows.len(), labels.len()), (3, 3, messages.len(), messages.len()), "{context}");
+            let report = execute_request(json!({"op":"measure_layout","deck":document["deck"]})).unwrap();
+            let measured = |element: &Value| report["measurements"].as_array().unwrap().iter().find(|entry| entry["element_id"] == element["id"]).unwrap_or_else(|| panic!("{context}: {element}")).clone();
+            for shape in &boxes {
+                let run = shape["format"]["paragraphs"][0]["runs"][0]["style"]["font_size"].as_f64().unwrap();
+                assert!((run - size).abs() < 0.01, "{context}: {shape}");
+                let padding = &shape["format"]["padding"];
+                assert!(["left", "top", "right", "bottom"].iter().all(|side| padding[*side].as_f64().unwrap() >= 8.0), "{context}: a box keeps 8px around its name: {padding}");
+                assert_eq!(measured(shape)["overflow"], false, "{context}: {shape}");
+            }
+            let mut previous = 0.0;
+            for (label, arrow) in labels.iter().zip(&arrows) {
+                let run = label["format"]["paragraphs"][0]["runs"][0]["style"]["font_size"].as_f64().unwrap();
+                assert!((run - size).abs() < 0.01, "{context}: {label}");
+                let entry = measured(label);
+                assert_eq!((entry["overflow"].as_bool(), entry["lines"].as_u64()), (Some(false), Some(1)), "{context}: {entry}");
+                // The label ends above its own arrow and starts below the arrow before it.
+                let (top, bottom, line) = (label["y"].as_f64().unwrap(), label["y"].as_f64().unwrap() + label["height"].as_f64().unwrap(), arrow["y"].as_f64().unwrap());
+                assert!(top > previous && bottom < line && line - bottom < 4.0, "{context}: {label} {arrow}");
+                previous = line + if arrow["routing"]["custom"] == true { arrow["height"].as_f64().unwrap() } else { 0.0 };
+            }
+            assert!(previous <= part["height"].as_f64().unwrap(), "{context}");
+            assert_eq!(issue139_findings(document), Vec::<Value>::new(), "{context}");
+            // Saved and opened, the part is the one that was drawn.
+            let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap_or_else(|error| panic!("{context}: export: {error}"));
+            let reopened = execute_request(json!({"op":"open_presentation","id":"issue139-reopened","base64":exported["base64"]})).unwrap();
+            assert_eq!(reopened["document"]["parts"][0]["stale"], false, "{context}");
+            // Drawn again in the frame it has, it still fits and still has nothing to warn about.
+            let updated = execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":"s3","id":"guided-part-1","spec":document["parts"][0]["spec"]})).unwrap_or_else(|error| panic!("{context}: update_part: {error}"));
+            assert_eq!(updated["document"]["parts"][0]["stale"], false, "{context}");
+            assert_eq!(issue139_findings(&updated["document"]), Vec::<Value>::new(), "{context}: after update_part");
+        }
+    }
+}
+
+/// Issue #139: what the projection context cannot hold is refused with the capacity and the place in the input. Messages beyond the
+/// height: `PART_TEXT_OVERFLOW` at the first message without room, with how many fit at 24px. A label longer than the gap between
+/// two lifelines, or a name longer than two lines of its box: `LAYOUT_TEXT_OVERFLOW` at that text, with how many full-width
+/// characters it holds with this many participants. The numbers are the ones creation accepts.
+#[test]
+fn issue139_projection_sequence_that_cannot_fit_reports_capacity_at_a_pointer() {
+    let authoring: Value = serde_json::from_str(ISSUE139_CONTEXTS[2].1).unwrap();
+    let validate = |part: Value| execute_request(json!({"op":"validate_guided_presentation","input":issue139_input(part, authoring.clone())})).unwrap();
+    let one = |part: Value| -> Value {
+        let checked = validate(part);
+        assert_eq!(checked["ready"], false, "{checked}");
+        let found = checked["diagnostics"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{checked}");
+        assert_eq!(found[0]["preset"], "flow/sequence", "{checked}");
+        found[0].clone()
+    };
+    // Nine messages fit below one-line names at 24px; the tenth has no room.
+    let mut part = issue139_sign_in();
+    part["data"]["messages"].as_array_mut().unwrap().push(json!({"from":"user","to":"app","label":"設定を開く"}));
+    assert_eq!(validate(part.clone())["ready"], true);
+    part["data"]["messages"].as_array_mut().unwrap().push(json!({"from":"app","to":"user","label":"設定を表示","reply":true}));
+    let found = one(part.clone());
+    assert_eq!((found["code"].as_str(), found["path"].as_str()), (Some("PART_TEXT_OVERFLOW"), Some("/data/messages/9")), "{found}");
+    let message = found["message"].as_str().unwrap();
+    assert!(message.contains("flow/sequence messages do not fit: at 24px this frame holds 9 of the 10 messages below the participants, and at 24px a message label of this sequence (3 participants) holds one line of about 15 full-width characters, the room between two neighbouring lifelines; use at most 9 messages, split the sequence across slides"), "{message}");
+    assert!(message.contains("lower authoring.body_font_min"), "{message}");
+    let error = execute_request(json!({"op":"create_guided_presentation","id":"issue139-tall","input":issue139_input(part, authoring.clone())})).unwrap_err().to_string();
+    assert!(error.contains("this frame holds 9 of the 10 messages"), "{error}");
+
+    // The label between two neighbouring lifelines, by the number of participants.
+    let names = ["利用者", "アプリ", "認証", "決済", "配送", "通知"];
+    for (count, characters) in [(2, 23), (3, 15), (4, 11), (5, 8), (6, 7)] {
+        let participants: Vec<(String, &str)> = names[..count].iter().enumerate().map(|(index, name)| (format!("p{index}"), *name)).collect();
+        let participants: Vec<(&str, &str)> = participants.iter().map(|(id, name)| (id.as_str(), *name)).collect();
+        let with = |length: usize| issue139_sequence(&participants, json!([{"from":"p0","to":"p1","label":"開く"}, {"from":"p1","to":"p0","label":"あ".repeat(length),"reply":true}]));
+        assert_eq!(validate(with(characters))["ready"], true, "{count}: {characters} full-width characters fit");
+        let found = one(with(characters + 1));
+        assert_eq!((found["code"].as_str(), found["path"].as_str()), (Some("LAYOUT_TEXT_OVERFLOW"), Some("/data/messages/1/label")), "{count}: {found}");
+        let message = found["message"].as_str().unwrap();
+        assert!(message.contains("does not fit on the finished slide (messages[1].label: measured "), "{count}: {message}");
+        assert!(message.contains(&format!("at 24px a message label of this sequence ({count} participants) holds one line of about {characters} full-width characters, the room between two neighbouring lifelines; shorten the label")), "{count}: {message}");
+        assert_eq!(message.contains("use fewer participants for wider gaps"), count > 2, "{count}: {message}");
+        assert!(message.ends_with("where authoring raises the text size, lower authoring.body_font_min"), "{count}: {message}");
+    }
+
+    // A name takes two lines of its box; with six participants a line of a box holds six full-width characters at 24px.
+    let six: Vec<(String, String)> = (0..6).map(|index| (format!("p{index}"), if index == 1 { "あ".repeat(12) } else { format!("参加{index}") })).collect();
+    let six: Vec<(&str, &str)> = six.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect();
+    let mut named = issue139_sequence(&six, json!([{"from":"p0","to":"p1","label":"開く"}]));
+    assert_eq!(validate(named.clone())["ready"], true, "two lines of six fit");
+    named["data"]["participants"][1]["label"] = json!("あ".repeat(13));
+    let found = one(named);
+    assert_eq!((found["code"].as_str(), found["path"].as_str()), (Some("LAYOUT_TEXT_OVERFLOW"), Some("/data/participants/1/label")), "{found}");
+    let message = found["message"].as_str().unwrap();
+    assert!(message.contains("(participants[1].label: measured ") && message.ends_with("at 24px the box of a participant of this sequence (6 participants) holds 2 lines of about 6 full-width characters; shorten the name, use fewer participants for wider boxes or, where authoring raises the text size, lower authoring.body_font_min"), "{message}");
+}
+
+fn issue139_described() -> Value {
+    issue139_sequence(&ISSUE139_PARTICIPANTS, json!([
+        {"from":"user","to":"app","label":"アプリを開く"},
+        {"from":"app","to":"idp","label":"認証基盤へ転送"},
+        {"from":"idp","to":"app","label":"トークンを発行","reply":true},
+        {"from":"app","to":"app","label":"権限を確かめる"}
+    ]))
+}
+
+fn issue139_description(document: &Value) -> Value { document["deck"]["slides"][0]["review"]["accessibility"]["guided-part-1"].clone() }
+
+const ISSUE139_JAPANESE: &str = "サインインの流れ。参加者：利用者、社内アプリ、認証基盤。メッセージ：1. 利用者から社内アプリへ：アプリを開く。2. 社内アプリから認証基盤へ：認証基盤へ転送。3. 認証基盤から社内アプリへ（応答）：トークンを発行。4. 社内アプリの内部処理：権限を確かめる。";
+const ISSUE139_ENGLISH: &str = "サインインの流れ. Participants: 利用者; 社内アプリ; 認証基盤. Messages: 1. 利用者 -> 社内アプリ (アプリを開く); 2. 社内アプリ -> 認証基盤 (認証基盤へ転送); 3. 認証基盤 -> 社内アプリ, reply (トークンを発行); 4. 社内アプリ -> itself (権限を確かめる)";
+
+/// Issue #139: the generated description of a sequence names the participants and then the messages in the order they are sent, each
+/// with its number, sender, receiver and label, in the language of the deck. A reply is marked and a message of a participant to
+/// itself names it once. Opening a presentation recognises the text in either language, and `update_part` writes it again.
+#[test]
+fn issue139_sequence_description_lists_the_messages_in_order_and_is_rebuilt() {
+    let authoring = |ledger_notes: &str| json!({"context":"reading","headline_style":"keyword","ledger_notes":ledger_notes});
+    let input = |language: &str, ledger_notes: &str| { let mut input = issue139_input(issue139_described(), authoring(ledger_notes)); input["language"] = json!(language); input };
+    let reopen = |document: &Value| {
+        let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+        execute_request(json!({"op":"open_presentation","id":"issue139-reopened","base64":exported["base64"]})).unwrap()["document"].clone()
+    };
+    for (language, expected) in [("ja", ISSUE139_JAPANESE), ("en", ISSUE139_ENGLISH)] {
+        let created = execute_request(json!({"op":"create_guided_presentation","id":"issue139-described","input":input(language, "summary")})).unwrap();
+        let entry = issue139_description(&created["document"]);
+        assert_eq!((entry["description"].as_str().unwrap(), &entry["title"], &entry["generated"]), (expected, &json!("サインインの流れ"), &json!(true)), "{language}");
+        // A PPTX does not store which descriptions the core wrote; opening recognises this one by its text.
+        let reopened = reopen(&created["document"]);
+        assert_eq!(issue139_description(&reopened), json!({"title":"サインインの流れ","description":expected,"generated":true}), "{language}");
+        // `update_part` writes it again from the new definition: a message more, a reply less.
+        let mut spec = reopened["parts"][0]["spec"].clone();
+        spec["data"]["messages"][2]["reply"] = json!(false);
+        spec["data"]["messages"].as_array_mut().unwrap().push(json!({"from":"app","to":"user","label":"ホーム画面を表示","reply":true}));
+        let updated = execute_request(json!({"op":"apply_operations","document":reopened,"expected_revision":reopened["revision"],"expected_hash":reopened["hash"],
+            "operations":[{"op":"update_part","slide_id":"s3","id":"guided-part-1","spec":spec}]})).unwrap();
+        assert!(updated["render_warnings"].as_array().unwrap().iter().any(|warning| warning["code"] == "PART_ACCESSIBILITY_REBUILT"), "{language}: {updated}");
+        let entry = issue139_description(&updated["document"]);
+        let rebuilt = if language == "ja" { ISSUE139_JAPANESE.replace("へ（応答）：トークンを発行", "へ：トークンを発行") + "5. 社内アプリから利用者へ（応答）：ホーム画面を表示。" }
+            else { ISSUE139_ENGLISH.replace(", reply (トークンを発行)", " (トークンを発行)") + "; 5. 社内アプリ -> 利用者, reply (ホーム画面を表示)" };
+        assert_eq!((entry["description"].as_str().unwrap(), &entry["generated"]), (rebuilt.as_str(), &json!(true)), "{language}");
+    }
+    // The text of the other language is recognised too, and without a creation record (`ledger_notes: full`) it stays in that language.
+    let rewrite = |document: &Value, description: &str| execute_request(json!({"op":"set_accessibility","document":document,"expected_revision":document["revision"],"slide_id":"s3","element_id":"guided-part-1",
+        "metadata":{"title":"サインインの流れ","description":description}})).unwrap()["document"].clone();
+    for (language, ledger_notes, stored, rebuilt_in_japanese) in [("ja", "full", ISSUE139_ENGLISH, false), ("en", "full", ISSUE139_JAPANESE, true), ("ja", "summary", ISSUE139_ENGLISH, true)] {
+        let created = execute_request(json!({"op":"create_guided_presentation","id":"issue139-forms","input":input(language, ledger_notes)})).unwrap();
+        let reopened = reopen(&rewrite(&created["document"], stored));
+        assert_eq!(issue139_description(&reopened), json!({"title":"サインインの流れ","description":stored,"generated":true}), "{language} {ledger_notes}");
+        let mut spec = reopened["parts"][0]["spec"].clone();
+        spec["data"]["messages"].as_array_mut().unwrap().truncate(1);
+        let updated = execute_request(json!({"op":"update_part","document":reopened,"expected_revision":reopened["revision"],"slide_id":"s3","id":"guided-part-1","spec":spec})).unwrap();
+        assert_eq!(issue139_description(&updated["document"])["description"], if rebuilt_in_japanese { "サインインの流れ。参加者：利用者、社内アプリ、認証基盤。メッセージ：1. 利用者から社内アプリへ：アプリを開く。" }
+            else { "サインインの流れ. Participants: 利用者; 社内アプリ; 認証基盤. Messages: 1. 利用者 -> 社内アプリ (アプリを開く)" }, "{language} {ledger_notes}");
+    }
+    // A description that is neither is the user's and stays.
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue139-user","input":input("ja", "summary")})).unwrap();
+    let reopened = reopen(&rewrite(&created["document"], "利用者がサインインする流れ"));
+    assert_eq!(issue139_description(&reopened), json!({"title":"サインインの流れ","description":"利用者がサインインする流れ"}));
+}

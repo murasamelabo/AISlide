@@ -2023,7 +2023,7 @@ test('interactive SDK preview is transient and persists only explicitly saved de
 test('metadata parts share catalog, revisioned updates, undo and single PPTX persistence', async () => {
   const client = new AislideClient(requestCore);
   const catalog = await client.partCatalog();
-  assert.equal(catalog.presets.length, 143);
+  assert.equal(catalog.presets.length, 144);
   const spec = catalog.presets.find((preset) => preset.id === 'vertical-bar-graph/balanced').example;
   const deck = { version: 1, title: 'Parts', width: 1280, height: 720, slides: [{ id: 'slide', title: 'Parts', background: 'FFFFFF', notes: 'Synthetic fixture', elements: [] }] };
   const session = await client.createDocument({ id: 'parts-sdk', deck });

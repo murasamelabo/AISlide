@@ -825,6 +825,8 @@ const partSchemaDrift = [
       'spec.data<interactive>.spec.items[].group_id': ['minLength', 'maxLength'],
       'spec.data<swimlane>.flows[].from': ['minLength', 'maxLength'],
       'spec.data<swimlane>.flows[].to': ['minLength', 'maxLength'],
+      'spec.data<sequence>.messages[].from': ['minLength', 'maxLength'],
+      'spec.data<sequence>.messages[].to': ['minLength', 'maxLength'],
       'spec.data<sankey>.links[].from': ['minLength', 'maxLength'],
       'spec.data<sankey>.links[].to': ['minLength', 'maxLength'],
       'spec.data<architecture>.relations[].from': ['minLength', 'maxLength'],
@@ -1564,6 +1566,7 @@ test('briefing parts MCP keeps strict data and Lucide assets return reusable ico
       ['line-graph/control-chart', { kind: 'control_chart', labels: ['1', '2', '3', '4', '5'], values: [1, 2, 1, 2, 1], upper: null }],
       ['tree/fishbone', { kind: 'fishbone', effect: 'Delay', categories: [{ label: 'People', causes: [{ text: 'Handover', focus: true }] }, { label: 'Process', causes: [{ text: 'Manual entry' }] }] }],
       ['flow/swimlane', { kind: 'swimlane', lanes: ['A', 'B'], steps: [{ id: 's1', label: 'Start', lane: 0, shape: 'event' }, { id: 's2', label: 'Do', lane: 1, column: 1 }], flows: [{ from: 's1', to: 's2', label: 'Go' }, { from: 's2', to: 's1', exception: true }] }],
+      ['flow/sequence', { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: [{ from: 'user', to: 'app', label: 'Open' }, { from: 'app', to: 'app', label: 'Check' }, { from: 'app', to: 'user', label: 'Show', reply: true }] }],
       ['flow/sankey', { kind: 'sankey', unit: 'k', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B', color: '@accent2' }], links: [{ from: 'a', to: 'b', value: 3 }] }],
       ['flow/journey', { kind: 'journey', stages: ['One', 'Two'], rows: [{ label: 'Do', cells: ['a', 'b'], boxed: true }], emotions: [1, -1], emotion_notes: ['Good', 'Bad'], highlight: 1 }],
       ['correlation/c4-container', { kind: 'architecture', system: 'Shop', elements: [{ id: 'u', label: 'User', kind: 'person' }, { id: 'w', label: 'Web', kind: 'container', detail: 'UI' }], relations: [{ from: 'u', to: 'w', label: 'Uses' }] }],
@@ -1579,6 +1582,12 @@ test('briefing parts MCP keeps strict data and Lucide assets return reusable ico
       { kind: 'swimlane', lanes: ['A', 'B', 'C', 'D', 'E', 'F'], steps: [{ id: 's1', label: 'S', lane: 0 }, { id: 's2', label: 'T', lane: 1 }], flows: [{ from: 's1', to: 's2' }] },
       { kind: 'swimlane', lanes: ['A', 'B'], steps: [{ id: 's1', label: 'S', lane: 0, column: 7 }, { id: 's2', label: 'T', lane: 1 }], flows: [{ from: 's1', to: 's2' }] },
       { kind: 'control_chart', labels: Array.from({ length: 33 }, (_, index) => `W${index}`), values: Array.from({ length: 33 }, () => 1) },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }], messages: [{ from: 'user', to: 'user', label: 'Open' }] },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: [] },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: Array(13).fill({ from: 'user', to: 'app', label: 'Open' }) },
+      { kind: 'sequence', participants: [{ id: 'end user', label: 'User' }, { id: 'app', label: 'App' }], messages: [{ from: 'end user', to: 'app', label: 'Open' }] },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: [{ from: 'user', to: 'app', label: 'Open\nthe app' }] },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: [{ from: 'user', to: 'app', label: 'Open', async: true }] },
       { kind: 'sankey', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], links: [{ from: 'a', to: 'b', value: 0 }] },
       { kind: 'journey', stages: ['One', 'Two'], rows: [{ label: 'Do', cells: ['a', 'b'] }], emotions: [3, 0] },
       { kind: 'architecture', system: 'Shop', elements: [{ id: 'u', label: 'User', kind: 'robot' }, { id: 'w', label: 'Web', kind: 'container' }], relations: [{ from: 'u', to: 'w' }] },
@@ -4298,7 +4307,7 @@ test('MCP open list recommendations render native text and keep failed edits ato
   try {
     await client.connect(transport);
     const catalog = await call('part_catalog', { detail: 'full' });
-    assert.equal(catalog.presets.length, 143);
+    assert.equal(catalog.presets.length, 144);
     for (const id of ['list/rows', 'list-horizontal/columns', 'list-enumeration/grid']) {
       const preset = catalog.presets.find(entry => entry.id === id);
       assert.equal(preset.recommended, true);
@@ -5320,9 +5329,14 @@ test('issue85 MCP part_catalog finds the relationship diagram by architecture an
     assert.equal(direct.total, 1);
     assert.equal(direct.presets[0].example.preset, 'diagram/custom');
     assert.match(direct.presets[0].avoid_when, /icons/);
+    // Issue 139: a sequence diagram is a preset of its own, found by its name in either language, and the relationship diagram points to it.
+    assert.equal((await catalog({ query: 'シーケンス図' })).presets[0]?.id, 'flow/sequence');
+    const sequence = await catalog({ query: 'sequence diagram', limit: 50 });
+    assert.ok(sequence.presets.some(preset => preset.id === 'flow/sequence'), JSON.stringify(sequence.presets.map(preset => preset.id)));
+    assert.match(direct.presets[0].avoid_when, /flow\/sequence/);
     const listing = await catalog();
-    assert.equal(listing.total, 143);
-    assert.equal(listing.presets.some(preset => preset.id === 'diagram/custom'), false, 'the paged listing stays the 143 presets of the catalog');
+    assert.equal(listing.total, 144);
+    assert.equal(listing.presets.some(preset => preset.id === 'diagram/custom'), false, 'the paged listing stays the 144 presets of the catalog');
     assert.equal(listing.next_offset, 12);
   } finally { await client.close(); }
 });

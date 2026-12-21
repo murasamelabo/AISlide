@@ -77,6 +77,9 @@ pub(super) const PRESETS: &[Preset] = &[
     Preset { id: "flow/swimlane", kind: "swimlane", name: "Swimlane process", specialized: true,
         use_when: "2-5 lanes for roles or systems with 2-16 steps and handoffs across up to seven columns; exception and return flows draw dashed routes through free lane channels and column gutters. Renders through the diagram engine with glued native connectors. Step names must be short where authoring raises the text: at 24px (projection) with three lanes a task box holds two lines of about 3 full-width characters at seven columns, 4 at six, 5 at five and 6 at four or fewer; four or five lanes leave a task box one line, and a decision diamond holds one line of 2 to 4 with three or four lanes and nothing with five. Use fewer columns or lanes, or diagram/custom, for longer names.",
         avoid_when: "Linear steps without handoffs (flow/cards) or processes longer than seven columns; split them across slides." },
+    Preset { id: "flow/sequence", kind: "sequence", name: "Sequence diagram", specialized: false,
+        use_when: "Who sends what to whom, in order: 2-6 participants (users, systems, services) in a row with a lifeline under each, and 1-12 messages as arrows from top to bottom, such as the steps of a sign-in or an API call. reply draws a dashed return arrow; the same participant in from and to draws a loop beside its lifeline. A label is one line above its arrow in the gap beside the sender, so keep it short: between neighbouring lifelines a label holds about 23 full-width characters at 24px (projection) with two participants, 15 with three, 11 with four, 8 with five and 7 with six, and about nine messages fit at that size.",
+        avoid_when: "Steps without a sender and a receiver (flow/open-steps or flow/cards), work by role with decisions and branches (flow/swimlane), or the static structure of a system (diagram/custom or correlation/c4-container). Split a longer exchange across slides." },
     Preset { id: "flow/sankey", kind: "sankey", name: "Sankey flow", specialized: true,
         use_when: "2-16 nodes in up to five stages where link widths show how quantities split and merge; nodes with inflow and outflow must balance.",
         avoid_when: "Flows that do not balance (add an explicit loss node) or precise value comparison; use a table or bar chart." },
@@ -217,6 +220,14 @@ impl CalloutRegion {
     }
 }
 
+/// The words a preset is found by beyond its name and its use: what authors call the figure it draws. `part_catalog` lists them as `keywords`.
+pub(super) fn keywords(id: &str) -> &'static [&'static str] {
+    match id {
+        "flow/sequence" => &["sequence diagram", "sequence", "message sequence", "interaction", "request and response", "API call", "sign-in flow", "protocol", "handshake", "lifeline", "UML", "シーケンス図", "シーケンス", "やり取り", "メッセージ", "認証フロー"],
+        _ => &[],
+    }
+}
+
 pub(super) fn kind(data: &PartData) -> Option<&'static str> {
     Some(match data {
         PartData::IconCards { .. } => "icon_cards",
@@ -242,6 +253,7 @@ pub(super) fn kind(data: &PartData) -> Option<&'static str> {
         PartData::ControlChart { .. } => "control_chart",
         PartData::Fishbone { .. } => "fishbone",
         PartData::Swimlane { .. } => "swimlane",
+        PartData::Sequence { .. } => "sequence",
         PartData::Sankey { .. } => "sankey",
         PartData::Journey { .. } => "journey",
         PartData::Architecture { .. } => "architecture",
@@ -346,6 +358,7 @@ pub(super) fn validate(data: &PartData) -> Result<()> {
             colors(&[accent])?; body_size(*size)?; message(band)?;
         }
         PartData::OpenSteps { .. } | PartData::RailSteps { .. } | PartData::Roadmap { .. } | PartData::IconColumns { .. } | PartData::FactColumns { .. } | PartData::ImageColumns { .. } => super::editorial::validate(data)?,
+        PartData::Sequence { participants, messages } => super::sequence::validate(participants, messages)?,
         _ => super::business::validate(data)?,
     }
     Ok(())
@@ -357,6 +370,8 @@ pub(super) fn create(id: &str, spec: &PartSpec, theme: &Theme) -> std::result::R
     let prefix = format!("{id}-{}", &format!("{:x}", Sha256::digest(crate::canonical::bytes(spec)?))[..10]);
     let top = if show_title { 88.0 } else { 0.0 };
     if width < 320.0 || height - top < 120.0 { return Err(Error::Invalid(format!("{} requires a body region of at least 320x120px", spec.preset)).into()); }
+    // A sequence says how many of its messages the frame holds before any of them is drawn.
+    if let Some(overflow) = super::sequence::capacity_failure(spec, width, height - top, theme)? { return Err(PartFailure::Overflow(vec![overflow])); }
     // The drawn texts that the preset names (for messages, and where each is in the spec as a JSON Pointer), by element ID.
     let build = |shrink: f64| -> Result<(Element, Vec<String>, super::TextLocations)> {
         let mut drawing = Drawing::new(&prefix).with_theme(theme);
@@ -387,10 +402,15 @@ pub(super) fn create(id: &str, spec: &PartSpec, theme: &Theme) -> std::result::R
             let place = named.get(&overflow.element_id).map_or(overflow.element_id.as_str(), |location| location.place.as_str());
             let (measured_px, available_px, _) = overflow.primary_bounds();
             let detail = overflow.deficit_detail(place);
+            // A preset that knows how much the frame of this text holds says so (flow/sequence); the others give the general advice.
+            let own = named.get(&overflow.element_id).and_then(|location| {
+                let element = crate::model::element_list(std::slice::from_ref(&result)).into_iter().find(|element| element.bounds().0 == overflow.element_id)?;
+                super::fit_advice(spec, &location.pointer, element, theme).ok().flatten()
+            });
             PartOverflow {
                 pointer: named.get(&overflow.element_id).map(|location| location.pointer.clone()),
                 message: if overflow.missing_glyphs { format!("{} text \"{text}\" uses glyphs missing from the selected font; choose an installed font that covers it", spec.preset) }
-                    else { format!("{} text \"{text}\" does not fit at its fixed font size ({detail}); shorten the text, enlarge the part frame or split the slide", spec.preset) },
+                    else { format!("{} text \"{text}\" does not fit at its fixed font size ({detail}); {}", spec.preset, own.as_deref().unwrap_or("shorten the text, enlarge the part frame or split the slide")) },
                 missing_glyphs: overflow.missing_glyphs,
                 measured: Some(measured_px),
                 available: Some(available_px),
@@ -424,6 +444,7 @@ fn render(drawing: &mut Drawing, data: &PartData, body: [f64; 4], theme: &Theme,
             else { screenshot_callouts(drawing, image, callouts, accent, body_size.unwrap_or(BODY), content, theme, shrink)? }
         }
         PartData::OpenSteps { .. } | PartData::RailSteps { .. } | PartData::Roadmap { .. } | PartData::IconColumns { .. } | PartData::FactColumns { .. } | PartData::ImageColumns { .. } => super::editorial::render(drawing, data, content, theme)?,
+        PartData::Sequence { participants, messages } => super::sequence::render(drawing, participants, messages, content, theme)?,
         other => super::business::render(drawing, other, content, theme)?,
     };
     if let (Some(band), Some(band_height)) = (band, band_height) { message_band(drawing, band, [left, drawn.bottom + GAP, width, band_height]); }

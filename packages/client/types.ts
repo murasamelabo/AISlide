@@ -326,6 +326,10 @@ export type ParetoItem = { label: string; value: number }
 export type FishboneCategory = { label: string; causes: { text: string; focus?: boolean }[] }
 export type SwimlaneStep = { id: string; label: string; lane: number; shape?: 'task' | 'decision' | 'event'; column?: number | null }
 export type SwimlaneFlow = { from: string; to: string; label?: string; exception?: boolean }
+/** A participant of `flow/sequence`: `id` is what the messages name, `label` the name in its box. */
+export type SequenceParticipant = { id: string; label: string }
+/** A message of `flow/sequence`. `from` and `to` are participant ids; the same id in both draws a loop beside that lifeline. `reply` draws a dashed return arrow. */
+export type SequenceMessage = { from: string; to: string; label: string; reply?: boolean }
 export type SankeyNode = { id: string; label: string; color?: string | null }
 export type SankeyLink = { from: string; to: string; value: number }
 export type JourneyRow = { label: string; cells: string[]; boxed?: boolean }
@@ -370,6 +374,7 @@ export type PartData =
   | { kind: 'control_chart'; labels: string[]; values: number[]; series_label?: string; center?: number | null; upper?: number | null; lower?: number | null; message?: PartMessage | null }
   | { kind: 'fishbone'; effect: string; categories: FishboneCategory[]; message?: PartMessage | null }
   | { kind: 'swimlane'; lanes: string[]; steps: SwimlaneStep[]; flows: SwimlaneFlow[] }
+  | { kind: 'sequence'; participants: SequenceParticipant[]; messages: SequenceMessage[] }
   | { kind: 'sankey'; nodes: SankeyNode[]; links: SankeyLink[]; unit?: string; message?: PartMessage | null }
   | { kind: 'journey'; stages: string[]; rows: JourneyRow[]; emotions?: number[]; emotion_label?: string; emotion_notes?: string[]; highlight?: number | null; message?: PartMessage | null }
   | { kind: 'architecture'; system: string; elements: ArchitectureElement[]; relations: ArchitectureRelation[] }
@@ -385,7 +390,7 @@ export type PartData =
   | { kind: 'diagram'; graph: GraphSpec }
 export type PartLayout = Frame & { show_title?: boolean; fit?: 'stretch' | 'contain' }
 export type PartSpec = { version: 1; preset: string; title: string; subtitle?: string; data: PartData; layout?: PartLayout | null }
-export type PartPreset = { id: string; category: string; category_name: string; name: string; family: 'Charts' | 'Diagrams'; example: PartSpec; recommended?: boolean; specialized?: boolean; use_when?: string; avoid_when?: string }
+export type PartPreset = { id: string; category: string; category_name: string; name: string; family: 'Charts' | 'Diagrams'; example: PartSpec; recommended?: boolean; specialized?: boolean; use_when?: string; avoid_when?: string; keywords?: string[] }
 /** A part the catalog lists outside its presets: `diagram/custom`, the managed graph, found by what it shows (`keywords`) rather than by a fixed layout. `part_catalog` with a `query` or `preset_id` returns it first. */
 export type RelatedPart = PartPreset & { keywords: string[]; see: string[] }
 export type PartCatalog = { version: 1; presets: PartPreset[]; related?: RelatedPart[]; schema: unknown; style: string; default_bounds: Omit<Bounds, 'id'> }

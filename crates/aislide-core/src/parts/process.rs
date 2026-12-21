@@ -85,7 +85,7 @@ fn identifier(value: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn unique<'a>(ids: impl IntoIterator<Item = &'a str>, name: &str) -> Result<BTreeMap<&'a str, usize>> {
+pub(super) fn unique<'a>(ids: impl IntoIterator<Item = &'a str>, name: &str) -> Result<BTreeMap<&'a str, usize>> {
     let mut index = BTreeMap::new();
     for (position, id) in ids.into_iter().enumerate() {
         identifier(id, name)?;

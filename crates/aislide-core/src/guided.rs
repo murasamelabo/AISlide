@@ -592,6 +592,26 @@ fn connection_items(graph: &crate::graphs::GraphSpec, form: DescriptionForm) -> 
     }).collect()
 }
 
+/// What the description of a sequence says (issue 139): its participants from left to right, then its messages in the order they are
+/// sent, each with its sender, its receiver and its label. A reply is marked, and a message of a participant to itself names that
+/// participant once. The legacy form never described a sequence, so it reads as the English form does.
+fn sequence_items(participants: &[crate::parts::SequenceParticipant], messages: &[crate::parts::SequenceMessage], form: DescriptionForm) -> (Vec<String>, Vec<String>) {
+    let japanese = form == DescriptionForm::Japanese;
+    let name = |id: &str| participants.iter().find(|participant| participant.id == id).map_or_else(|| id.to_owned(), |participant| participant.label.trim().to_owned());
+    let items = messages.iter().map(|message| {
+        let (from, to, text) = (name(&message.from), name(&message.to), message.label.trim());
+        match (japanese, message.from == message.to, message.reply) {
+            (true, true, _) => format!("{from}の内部処理：{text}"),
+            (true, false, false) => format!("{from}から{to}へ：{text}"),
+            (true, false, true) => format!("{from}から{to}へ（応答）：{text}"),
+            (false, true, _) => format!("{from} -> itself ({text})"),
+            (false, false, false) => format!("{from} -> {to} ({text})"),
+            (false, false, true) => format!("{from} -> {to}, reply ({text})"),
+        }
+    }).collect();
+    (participants.iter().map(|participant| participant.label.trim().to_owned()).collect(), items)
+}
+
 /// What a part says beyond the texts it draws, for the descriptions of its groups and charts.
 #[derive(Default)]
 struct DescribedData<'a> {
@@ -601,6 +621,8 @@ struct DescribedData<'a> {
     axes: Option<(&'a str, &'a str)>,
     /// The items of `connection_items`.
     connections: Vec<String>,
+    /// The participants and the messages of a sequence (`sequence_items`); they replace the list of labels.
+    sequence: Option<(Vec<String>, Vec<String>)>,
 }
 
 /// The descriptions of the groups and charts among `elements` and below them, by element ID, in `form`. `context` opens each description;
@@ -622,14 +644,22 @@ fn visual_descriptions(elements: &[Element], form: DescriptionForm, title: &str,
                 }).collect::<Vec<_>>();
                 if japanese {
                     let mut sentences = vec![context.to_owned()];
-                    match &data.matrix {
-                        Some(rows) => sentences.extend(rows.iter().enumerate().map(|(index, row)| format!("{}{row}", if index == 0 { "行と列：" } else { "" }))),
-                        None => if !labels.is_empty() { sentences.push(format!("ラベル：{}", labels.join("、"))); },
+                    match (&data.matrix, &data.sequence) {
+                        (_, Some((participants, messages))) => {
+                            sentences.push(format!("参加者：{}", participants.join("、")));
+                            sentences.extend(messages.iter().enumerate().map(|(index, item)| format!("{}{}. {item}", if index == 0 { "メッセージ：" } else { "" }, index + 1)));
+                        }
+                        (Some(rows), None) => sentences.extend(rows.iter().enumerate().map(|(index, row)| format!("{}{row}", if index == 0 { "行と列：" } else { "" }))),
+                        (None, None) => if !labels.is_empty() { sentences.push(format!("ラベル：{}", labels.join("、"))); },
                     }
                     sentences.extend(data.connections.iter().enumerate().map(|(index, item)| format!("{}{}. {item}", if index == 0 { "つながり：" } else { "" }, index + 1)));
                     japanese_sentences(&sentences)
                 } else {
-                    let mut description = match &data.matrix { Some(rows) => format!("{context}. Rows and columns: {}", rows.join(". ")), None => format!("{context}. Labels: {}", labels.join("; ")) };
+                    let mut description = match (&data.matrix, &data.sequence) {
+                        (_, Some((participants, messages))) => format!("{context}. Participants: {}. Messages: {}", participants.join("; "), messages.iter().enumerate().map(|(index, item)| format!("{}. {item}", index + 1)).collect::<Vec<_>>().join("; ")),
+                        (Some(rows), None) => format!("{context}. Rows and columns: {}", rows.join(". ")),
+                        (None, None) => format!("{context}. Labels: {}", labels.join("; ")),
+                    };
                     if !data.connections.is_empty() { description.push_str(&format!(". Connections: {}", data.connections.join("; "))); }
                     description
                 }
@@ -676,7 +706,8 @@ pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec, form: De
     };
     let axes = if let crate::parts::PartData::Chart { x_axis, y_axis, .. } = &spec.data { Some((x_axis.as_str(), y_axis.as_str())) } else { None };
     let connections = if let crate::parts::PartData::Diagram { graph } = &spec.data { connection_items(graph, form) } else { Vec::new() };
-    visual_descriptions(std::slice::from_ref(root), form, title, &spec.subtitle, &context, &DescribedData { matrix, axes, connections })
+    let sequence = if let crate::parts::PartData::Sequence { participants, messages } = &spec.data { Some(sequence_items(participants, messages, form)) } else { None };
+    visual_descriptions(std::slice::from_ref(root), form, title, &spec.subtitle, &context, &DescribedData { matrix, axes, connections, sequence })
 }
 
 /// The form in which `update_part` writes the generated descriptions of a part again. It is the language of the deck where the

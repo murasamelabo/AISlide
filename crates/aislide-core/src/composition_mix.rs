@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The presets that draw relations between named things; a trailing `*` matches the whole category.
-pub(crate) const RELATIONSHIP_PRESETS: [&str; 5] = ["diagram/custom", "correlation/*", "radiation/*", "tree/*", "flow/swimlane"];
+pub(crate) const RELATIONSHIP_PRESETS: [&str; 6] = ["diagram/custom", "correlation/*", "radiation/*", "tree/*", "flow/swimlane", "flow/sequence"];
 
 const LISTED_PRESETS: usize = 12;
 const MINIMUM_RUN: usize = 3;

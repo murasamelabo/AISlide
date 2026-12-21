@@ -10,12 +10,14 @@ mod charts;
 mod diagrams;
 mod editorial;
 mod process;
+mod sequence;
 pub mod state;
 pub use briefing::{AgendaItem, BODY_SIZE_MAX, BODY_SIZE_MIN, Callout, CalloutRegion, IconCard, IconRow, PartMessage, ShiftRow, StepCard};
 pub use business::{BulletRow, HarveyRow, HeatmapRow, KpiCard, KpiStatus, ParetoItem, RaciTask, Risk, VarianceRow};
 pub use catalog::catalog;
 pub use editorial::{EditorialStep, FactColumn, IconColumn, ImageColumn, RoadmapPhase};
 pub use process::{ArchitectureElement, ArchitectureKind, ArchitectureRelation, FishboneCategory, FishboneCause, JourneyRow, SankeyLink, SankeyNode, StepShape, SwimlaneFlow, SwimlaneStep};
+pub use sequence::{SequenceMessage, SequenceParticipant};
 
 /// Allowed `body_size` (px) of a comparison panel; the briefing presets use `BODY_SIZE_MIN`/`BODY_SIZE_MAX`.
 pub const PANEL_BODY_SIZE_MIN: f64 = 16.0;
@@ -165,6 +167,11 @@ pub enum PartData {
         #[schemars(length(min = 2, max = 16))] steps: Vec<SwimlaneStep>,
         #[schemars(length(min = 1, max = 24))] flows: Vec<SwimlaneFlow>,
     },
+    /// A sequence diagram: `participants` in a row, a lifeline under each, and `messages` as arrows between two lifelines from top to bottom.
+    Sequence {
+        #[schemars(length(min = 2, max = 6))] participants: Vec<SequenceParticipant>,
+        #[schemars(length(min = 1, max = 12))] messages: Vec<SequenceMessage>,
+    },
     Sankey { #[schemars(length(min = 2, max = 16))] nodes: Vec<SankeyNode>, #[schemars(length(min = 1, max = 32))] links: Vec<SankeyLink>, #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 8))] unit: String, #[serde(default, skip_serializing_if = "Option::is_none")] message: Option<PartMessage> },
     Journey {
         #[schemars(length(min = 2, max = 6), inner(length(min = 1, max = 20)))] stages: Vec<String>,
@@ -263,7 +270,7 @@ fn validate_data(data: &PartData) -> Result<()> {
         PartData::IconCards { .. } | PartData::IconRows { .. } | PartData::ShiftRows { .. } | PartData::StepCards { .. } | PartData::Agenda { .. } | PartData::ScreenshotCallouts { .. }
         | PartData::OpenSteps { .. } | PartData::RailSteps { .. } | PartData::Roadmap { .. } | PartData::IconColumns { .. } | PartData::FactColumns { .. } | PartData::ImageColumns { .. }
         | PartData::KpiCards { .. } | PartData::BulletGraphs { .. } | PartData::Variance { .. } | PartData::HarveyMatrix { .. } | PartData::Heatmap { .. } | PartData::Raci { .. }
-        | PartData::RiskMatrix { .. } | PartData::Pareto { .. } | PartData::ControlChart { .. } | PartData::Fishbone { .. } | PartData::Swimlane { .. } | PartData::Sankey { .. }
+        | PartData::RiskMatrix { .. } | PartData::Pareto { .. } | PartData::ControlChart { .. } | PartData::Fishbone { .. } | PartData::Swimlane { .. } | PartData::Sequence { .. } | PartData::Sankey { .. }
         | PartData::Journey { .. } | PartData::Architecture { .. } => briefing::validate(data)?,
         PartData::Diagram { graph } => crate::graphs::validate(graph)?,
         PartData::Chart { categories, series, x_axis, y_axis } => {
@@ -888,6 +895,7 @@ pub(crate) fn text_capacity(element: &Element, theme: &crate::design::Theme) -> 
 /// the frame of the text holds and what to change. `pointer` is where the text is in the spec (`TextLocation::pointer`), `element` the
 /// finished element that shows it. `None` for a preset or a text without advice of its own.
 pub(crate) fn fit_advice(spec: &PartSpec, pointer: &str, element: &Element, theme: &crate::design::Theme) -> Result<Option<String>> {
+    if let Some(advice) = sequence::fit_advice(spec, pointer, element, theme)? { return Ok(Some(advice)); }
     process::fit_advice(spec, pointer, element, theme)
 }
 
