@@ -3711,6 +3711,59 @@ fn issue139_projection_sequence_that_cannot_fit_reports_capacity_at_a_pointer() 
     assert!(message.contains("(participants[1].label: measured ") && message.ends_with("at 24px the box of a participant of this sequence (6 participants) holds 2 lines of about 6 full-width characters; shorten the name, use fewer participants for wider boxes or, where authoring raises the text size, lower authoring.body_font_min"), "{message}");
 }
 
+/// Issue #139: a reply of a participant to itself is drawn as a dashed loop, and the description says that it is a reply, as it does
+/// for a reply between two participants.
+#[test]
+fn issue139_sequence_description_marks_a_reply_of_a_participant_to_itself() {
+    let part = issue139_sequence(&ISSUE139_PARTICIPANTS, json!([
+        {"from":"user","to":"app","label":"アプリを開く"},
+        {"from":"app","to":"app","label":"権限を確かめる"},
+        {"from":"app","to":"app","label":"結果を受け取る","reply":true}
+    ]));
+    for (language, expected) in [
+        ("ja", "サインインの流れ。参加者：利用者、社内アプリ、認証基盤。メッセージ：1. 利用者から社内アプリへ：アプリを開く。2. 社内アプリの内部処理：権限を確かめる。3. 社内アプリの内部処理（応答）：結果を受け取る。"),
+        ("en", "サインインの流れ. Participants: 利用者; 社内アプリ; 認証基盤. Messages: 1. 利用者 -> 社内アプリ (アプリを開く); 2. 社内アプリ -> itself (権限を確かめる); 3. 社内アプリ -> itself, reply (結果を受け取る)"),
+    ] {
+        let mut input = issue139_input(part.clone(), json!({"context":"reading","headline_style":"keyword","ledger_notes":"summary"}));
+        input["language"] = json!(language);
+        let created = execute_request(json!({"op":"create_guided_presentation","id":"issue139-self-reply","input":input})).unwrap();
+        let entry = created["document"]["deck"]["slides"][0]["review"]["accessibility"]["guided-part-1"].clone();
+        assert_eq!((entry["description"].as_str().unwrap(), &entry["generated"]), (expected, &json!(true)), "{language}");
+        // The dashed loop is the last arrow of the part.
+        let part = issue140_part(&created);
+        let arrows: Vec<&Value> = issue139_children(&part, "connector").into_iter().filter(|connector| connector["arrow"] == true).collect();
+        assert_eq!((arrows[1]["routing"]["dashed"].as_bool(), arrows[2]["routing"]["dashed"].as_bool(), arrows[2]["routing"]["custom"].as_bool()), (Some(false), Some(true), Some(true)), "{language}");
+    }
+}
+
+/// Issue #139: a sequence in a frame of its own that guided creation stretches more in width than in height. With six participants in
+/// a 660px frame, a name of five full-width characters takes two lines at 24px, and its box then comes out about square; a small square
+/// shape is fitted by the smaller factor on both axes, which left the name lines half as long as the ones it was measured on, and
+/// creation refused it. The box is drawn taller than square instead, and is stretched like every other box.
+#[test]
+fn issue139_participant_boxes_that_come_out_square_are_still_sized_for_their_names() {
+    let names = [("p0", "利用者端末"), ("p1", "社内アプリ"), ("p2", "認証基盤群"), ("p3", "決済基盤群"), ("p4", "配送基盤群"), ("p5", "通知基盤群")];
+    let mut part = issue139_sequence(&names, json!([{"from":"p0","to":"p1","label":"開く"}, {"from":"p1","to":"p0","label":"表示","reply":true}]));
+    part["layout"] = json!({"x":64,"y":144,"width":660,"height":512,"show_title":false});
+    let input = issue139_input(part, json!({"context":"projection","headline_style":"keyword","ledger_notes":"summary"}));
+    let checked = execute_request(json!({"op":"validate_guided_presentation","input":input.clone()})).unwrap();
+    assert_eq!(checked["ready"], true, "{checked}");
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue139-square","input":input})).unwrap();
+    let part = issue140_part(&created);
+    let boxes = issue139_children(&part, "shape");
+    assert_eq!(boxes.len(), 6);
+    let report = execute_request(json!({"op":"measure_layout","deck":created["document"]["deck"]})).unwrap();
+    for shape in boxes {
+        let entry = report["measurements"].as_array().unwrap().iter().find(|entry| entry["element_id"] == shape["id"]).unwrap_or_else(|| panic!("{shape}"));
+        assert_eq!((entry["overflow"].as_bool(), entry["lines"].as_u64()), (Some(false), Some(2)), "{entry}");
+        let (width, height) = (shape["width"].as_f64().unwrap(), shape["height"].as_f64().unwrap());
+        // 86px of the 660px frame, stretched to the body with the rest of the part.
+        assert!(width > 140.0 && height < width, "{width} x {height}");
+        assert!(["left", "top", "right", "bottom"].iter().all(|side| shape["format"]["padding"][*side].as_f64().unwrap() >= 8.0), "{shape}");
+    }
+    assert_eq!(issue139_findings(&created["document"]), Vec::<Value>::new());
+}
+
 fn issue139_described() -> Value {
     issue139_sequence(&ISSUE139_PARTICIPANTS, json!([
         {"from":"user","to":"app","label":"アプリを開く"},

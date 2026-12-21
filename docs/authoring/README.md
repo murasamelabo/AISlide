@@ -731,7 +731,8 @@ gives them new IDs. `update_part` and `update_graph` are one core step, and it m
   `flow/sequence` part names its participants and then its messages by number in the order they are sent
   (`題名。参加者：利用者、アプリ。メッセージ：1. 利用者からアプリへ：開く。2. アプリから利用者へ（応答）：表示。`,
   `Title. Participants: User; App. Messages: 1. User -> App (open); 2. App -> User, reply (show)`); a message of a
-  participant to itself reads `アプリの内部処理：確認` and `App -> itself (check)`. `update_part`
+  participant to itself reads `アプリの内部処理：確認` and `App -> itself (check)`, and its reply to itself
+  `アプリの内部処理（応答）：確認` and `App -> itself, reply (check)`. `update_part`
   writes a description again in the language of the creation record where the document keeps one (`ledger_notes` `summary` or
   `none`), and otherwise in the language the description is in. A presentation saved by an earlier version has the English
   form whatever its language, so without a creation record its descriptions stay English.

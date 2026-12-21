@@ -115,7 +115,11 @@ fn plan(participants: &[SequenceParticipant], messages: &[SequenceMessage], widt
         names = names.max(measured(&participant.label, name_size, true, (box_width - 2.0 * padding[0]) * scale[0], finish, theme)?);
     }
     // A name takes two lines at most; a longer one does not fit its box, and the check says so.
-    let box_height = round(((names.min(2.0 * name_line + 1.0) + 1.0) / scale[1] + 2.0 * padding[1]).max(BOX_HEIGHT));
+    let mut box_height = round(((names.min(2.0 * name_line + 1.0) + 1.0) / scale[1] + 2.0 * padding[1]).max(BOX_HEIGHT));
+    // A small box that comes out about square is taken for a marker and fitted by the smaller factor on both axes (`aspect::is_marker`):
+    // where the width is stretched more than the height, its lines end up shorter than the ones the name was measured on, and a name
+    // that fits two of those no longer fits. Such a box is drawn clearly taller than square, so that it is stretched like the others.
+    if finish.is_some() && scale[0] != scale[1] && super::aspect::about_square(box_width, box_height) { box_height = round(box_height.max(super::aspect::taller_than_square(box_width))); }
     let size = raised(LABEL_SIZE);
     // A caller that spaces the text gives a text frame at least one line of that spacing; the frame is drawn with it so that it does not grow over its arrow.
     let mut line = finish.map_or(0.0, |finish| size * finish.line_spacing);

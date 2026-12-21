@@ -1450,7 +1450,8 @@ in the order they are sent: `題名。参加者：利用者、アプリ。メッ
 利用者からアプリへ：開く。2. アプリから利用者へ（応答）：表示。` and
 `Title. Participants: User; App. Messages: 1. User -> App (open); 2. App ->
 User, reply (show)`. A message of a participant to itself reads
-`アプリの内部処理：確認` and `App -> itself (check)`.
+`アプリの内部処理：確認` and `App -> itself (check)`, and its reply to itself
+`アプリの内部処理（応答）：確認` and `App -> itself, reply (check)`.
 Picture/icon `alt` is retained. Titles are bounded to 500
 Unicode scalars and descriptions to 4000; overlong descriptions carry an explicit
 truncation marker and do not alter source data. This metadata is a starting

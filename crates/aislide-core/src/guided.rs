@@ -593,18 +593,20 @@ fn connection_items(graph: &crate::graphs::GraphSpec, form: DescriptionForm) -> 
 }
 
 /// What the description of a sequence says (issue 139): its participants from left to right, then its messages in the order they are
-/// sent, each with its sender, its receiver and its label. A reply is marked, and a message of a participant to itself names that
-/// participant once. The legacy form never described a sequence, so it reads as the English form does.
+/// sent, each with its sender, its receiver and its label. A reply is marked, also where a participant replies to itself, and a message of a participant to
+/// itself names that participant once. The legacy form never described a sequence, so it reads as the English form does.
 fn sequence_items(participants: &[crate::parts::SequenceParticipant], messages: &[crate::parts::SequenceMessage], form: DescriptionForm) -> (Vec<String>, Vec<String>) {
     let japanese = form == DescriptionForm::Japanese;
     let name = |id: &str| participants.iter().find(|participant| participant.id == id).map_or_else(|| id.to_owned(), |participant| participant.label.trim().to_owned());
     let items = messages.iter().map(|message| {
         let (from, to, text) = (name(&message.from), name(&message.to), message.label.trim());
         match (japanese, message.from == message.to, message.reply) {
-            (true, true, _) => format!("{from}の内部処理：{text}"),
+            (true, true, false) => format!("{from}の内部処理：{text}"),
+            (true, true, true) => format!("{from}の内部処理（応答）：{text}"),
             (true, false, false) => format!("{from}から{to}へ：{text}"),
             (true, false, true) => format!("{from}から{to}へ（応答）：{text}"),
-            (false, true, _) => format!("{from} -> itself ({text})"),
+            (false, true, false) => format!("{from} -> itself ({text})"),
+            (false, true, true) => format!("{from} -> itself, reply ({text})"),
             (false, false, false) => format!("{from} -> {to} ({text})"),
             (false, false, true) => format!("{from} -> {to}, reply ({text})"),
         }

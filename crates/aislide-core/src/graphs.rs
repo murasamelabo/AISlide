@@ -937,9 +937,12 @@ fn relationship_label_bounds(spec: &GraphSpec, edge: &GraphEdge, points: &[[f64;
     // More positions for a frame that does not break the label (issue 141), tried before any narrower frame: every 5 % of the four longest
     // segments, the middle first, at the three usual distances or, with `far`, further out in 8px steps. The far steps end where the
     // edge's own nodes end across the segment (240px at most), which is as far as a label has to go to pass the node beside it. The
-    // nearest distance that is clear wins.
+    // nearest distance that is clear wins. With the margin asked for, the frames that are not clear are ranked as well, by the key of the
+    // fallback below (`lines` is how many lines the frame breaks the label into): the best of them is the second value, so that a frame
+    // out here that touches only what no frame can avoid is not passed over for a smaller size at a usual position.
     const STEPS: [f64; 19] = [0.5, 0.45, 0.55, 0.4, 0.6, 0.35, 0.65, 0.3, 0.7, 0.25, 0.75, 0.2, 0.8, 0.15, 0.85, 0.1, 0.9, 0.05, 0.95];
-    let wider = |candidate_width: f64, height: f64, far: bool, padding: f64| -> Option<[f64; 4]> {
+    let wider = |candidate_width: f64, height: f64, lines: usize, far: bool, padding: f64| -> (Option<[f64; 4]>, Option<([f64; 7], [f64; 4])>) {
+        let mut ranked: Option<([f64; 7], [f64; 4])> = None;
         let searched = &segments[..segments.len().min(4)];
         let reach = |segment: &[[f64; 2]]| {
             let (normal, _) = across(segment, candidate_width, height);
@@ -956,19 +959,29 @@ fn relationship_label_bounds(spec: &GraphSpec, edge: &GraphEdge, points: &[[f64;
         }).collect();
         let mut extra = if far { 24.0 } else { 0.0 };
         while extra <= searched.iter().map(|segment| reach(segment)).fold(0.0, f64::max) {
-            for (segment, (blocks, lines)) in searched.iter().zip(&nearby) {
+            for (segment, (blocks, crossed)) in searched.iter().zip(&nearby) {
                 if extra > reach(segment) { continue; }
                 for fraction in STEPS {
                     for side in [1.0, -1.0] {
-                        let Some((candidate, _)) = place(segment, extra, fraction, side, candidate_width, height) else { continue; };
-                        let area = rectangle(candidate, padding);
-                        if !blocks.iter().any(|bounds| label_overlap(candidate, *bounds, padding)) && !lines.iter().any(|line| line.intersects(&area)) { return Some(candidate); }
+                        let Some((candidate, moved)) = place(segment, extra, fraction, side, candidate_width, height) else { continue; };
+                        // What lies near the segment is all that a frame of it can touch, so these counts are the ones of `touched`.
+                        let touching = |padding: f64| {
+                            let area = rectangle(candidate, padding);
+                            (crossed.iter().filter(|line| line.intersects(&area)).count(), blocks.iter().filter(|bounds| label_overlap(candidate, **bounds, padding)).count())
+                        };
+                        let (route_crossings, overlaps) = touching(padding);
+                        if route_crossings == 0 && overlaps == 0 { return (Some(candidate), ranked); }
+                        if padding > 0.0 {
+                            let (real_crossings, real_overlaps) = touching(0.0);
+                            let key = [real_crossings as f64, real_overlaps as f64, lines.saturating_sub(explicit_lines) as f64, 0.0, route_crossings as f64, overlaps as f64, extra + moved];
+                            if ranked.is_none_or(|(best, _)| key < best) { ranked = Some((key, candidate)); }
+                        }
                     }
                 }
             }
             extra += 8.0;
         }
-        None
+        (None, ranked)
     };
     let mut best = None;
     // The fallback when no frame is clear: fewest real overlaps (routes, then obstacles), then fewest lines beyond those the author broke,
@@ -1011,15 +1024,22 @@ fn relationship_label_bounds(spec: &GraphSpec, edge: &GraphEdge, points: &[[f64;
         for frame in frames.iter().filter(|frame| frame.2 == fewest) {
             if let Some(candidate) = usual(*frame) { return Ok((candidate, candidate_size)); }
         }
+        let mut further: Vec<([f64; 7], [f64; 4])> = Vec::new();
         if round == 0 {
             for (far, padding) in [(false, 3.0), (false, 0.0), (true, 3.0), (true, 0.0)] {
                 for frame in frames.iter().filter(|frame| frame.2 == fewest) {
-                    if let Some(candidate) = wider(frame.0, frame.1, far, padding) { return Ok((candidate, candidate_size)); }
+                    let (clear, ranked) = wider(frame.0, frame.1, frame.2, far, padding);
+                    if let Some(candidate) = clear { return Ok((candidate, candidate_size)); }
+                    further.extend(ranked);
                 }
             }
         }
         for frame in frames.iter().filter(|frame| frame.2 != fewest) {
             if let Some(candidate) = usual(*frame) { return Ok((candidate, candidate_size)); }
+        }
+        // The frames further out compete for the fallback with the usual positions of every size; at the same key the usual one stays.
+        for (key, candidate) in further {
+            if key < best_key { best = Some((candidate, candidate_size)); best_key = key; }
         }
     }
     best.ok_or_else(|| Error::Invalid(format!("graph edge '{}' label has no fitting frame near its route inside {}; shorten or reflow the label, increase node spacing or revise label_placement", edge.id, common.map_or("the graph content area", |group| group.id.as_str()))))

@@ -2543,6 +2543,26 @@ fn issue141_a_label_that_overlaps_wherever_it_goes_keeps_the_fewest_lines() {
     assert_eq!(overlapped, ["back"], "{findings:?}");
 }
 
+#[test]
+fn issue141_a_label_that_overlaps_wherever_it_goes_keeps_its_size_at_a_position_further_out() {
+    // 40px between the nodes do not hold the 62px frame of the 27px label, and a node behind the others covers every position. Above
+    // the nodes the one-line frame touches only that node, which no frame can avoid: it is taken there at 27px. The fallback used to
+    // rank the usual positions alone, where only a 12px label fits between the nodes without touching them.
+    let mut spec = issue141_gap_graph(40, 192, 96);
+    spec["nodes"].as_array_mut().unwrap().insert(0, json!({"id":"back","label":"背景","x":0,"y":100,"width":600,"height":300}));
+    let created = issue141_created("issue141-backed-narrow", &spec);
+    let text = graph_child(&created["element"], "-et-e");
+    let label = graph_rect(text);
+    assert_eq!(text["font_size"], 27.0, "{text}");
+    assert_eq!(label[2], 62.0, "{label:?}");
+    assert_eq!(measured_lines(&created["element"], "-et-e").0, 1);
+    for node in ["-n-a", "-n-b"] { assert!(!rects_overlap(label, graph_rect(graph_child(&created["element"], node))), "{node}: {label:?}"); }
+    let findings = created["diagnostics"]["findings"].as_array().unwrap();
+    assert_eq!(issue141_codes(&created), ["GRAPH_LABEL_OVERLAP"], "{findings:?}");
+    let overlapped: Vec<_> = findings[0]["element_ids"].as_array().unwrap().iter().skip(1).map(|id| id.as_str().unwrap().rsplit('-').next().unwrap()).collect();
+    assert_eq!(overlapped, ["back"], "{findings:?}");
+}
+
 // Issue 143: an icon node with a heading and a detail. `changes` replaces fields of the node; a null removes the field.
 fn issue143_icon_graph(changes: Value) -> Value {
     let mut node = json!({"id":"idp","label":"サインイン窓口","detail":"ID プロバイダー","presentation":"icon","icon":node_icon("#007a4d"),"x":568,"y":176,"width":240,"height":132,"font_size":27,"detail_font_size":27});
