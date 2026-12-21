@@ -648,7 +648,10 @@ fn feedback_automatic_labels_stay_near_routes_inside_the_common_group() {
         for badge in rendered["children"].as_array().unwrap().iter().filter(|child| child["id"].as_str().unwrap().contains("-eb-")) {
             assert!(!rects_overlap(graph_rect(label), graph_rect(badge)), "{suffix} overlaps {}", badge["id"]);
         }
-        assert!(top + height >= if suffix == "-et-e3" { 172.0 } else { 108.0 }, "label has drifted from its own route: {label}");
+        // e3 stays beside its route. e5 has no one-line position in the 26px between its nodes: since issue 141 it is not broken into a
+        // column of single characters there, but sits on one line right above the two nodes, over the gap that its route crosses.
+        assert!(top + height >= if suffix == "-et-e3" { 172.0 } else { 84.0 }, "label has drifted from its own route: {label}");
+        if suffix == "-et-e5" { assert!(width == 48.0 && (left + width / 2.0 - 917.0).abs() <= 13.0, "one line over the gap between the nodes: {label}"); }
     }
     assert!(!rects_overlap(graph_rect(graph_child(&rendered, "-et-e3")), graph_rect(graph_child(&rendered, "-et-e5"))));
     let typed: aislide_core::model::Deck = serde_json::from_value(deck(rendered.clone())).unwrap();
@@ -2421,4 +2424,167 @@ fn issue97_detail_nodes_wrap_headings_by_default_report_shrink_diagnostics_and_n
         assert!(w_head >= 12.0 && w_head >= h_head, "{fit}: widened heading {w_head} regressed below height-only {h_head}");
         assert!(w_detail >= 12.0 && w_detail <= w_head, "{fit}: detail {w_detail} exceeds heading {w_head}");
     }
+}
+
+// Issue 141: two nodes `gap` pixels apart and a 27px label on the edge between them. The one-line frame of the label is 62px wide.
+fn issue141_gap_graph(gap: u32, y: u32, height: u32) -> Value {
+    json!({"version":1,"title":"Gap","show_title":false,"nodes":[
+        {"id":"a","label":"利用者","x":8,"y":y,"width":128,"height":height},
+        {"id":"b","label":"アプリ","x":136 + gap,"y":y,"width":176,"height":height}
+    ],"edges":[{"id":"e","source":"a","target":"b","source_port":"right","target_port":"left","label":"使う","label_font_size":27}],"groups":[]})
+}
+
+fn issue141_created(id: &str, spec: &Value) -> Value {
+    execute_request(json!({"op":"create_graph","id":id,"spec":spec,"include_diagnostics":true})).unwrap()
+}
+
+fn issue141_codes(created: &Value) -> Vec<String> {
+    created["diagnostics"]["findings"].as_array().unwrap().iter().map(|finding| finding["code"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn issue141_a_short_label_stays_on_one_line_in_a_gap_that_holds_it_without_the_search_margin() {
+    // 64px between the nodes hold the 62px frame, but not with the 3px that the search first keeps free on both sides.
+    let created = issue141_created("issue141-gap64", &issue141_gap_graph(64, 192, 96));
+    let label = graph_rect(graph_child(&created["element"], "-et-e"));
+    assert_eq!(label[2], 62.0, "the frame keeps its one-line width: {label:?}");
+    assert_eq!(measured_lines(&created["element"], "-et-e").0, 1);
+    assert!(label[0] >= 136.0 && label[0] + label[2] <= 200.0, "{label:?}");
+    for node in ["-n-a", "-n-b"] { assert!(!rects_overlap(label, graph_rect(graph_child(&created["element"], node))), "{node}: {label:?}"); }
+    assert!((label[1] + label[3] / 2.0 - 240.0).abs() <= 48.0, "the label stays beside its route: {label:?}");
+    assert_eq!(created["diagnostics"]["findings"], json!([]));
+    // 72px hold the frame with the margin: a position that was clear before does not move.
+    let wide = issue141_created("issue141-gap72", &issue141_gap_graph(72, 192, 96));
+    assert_eq!(graph_rect(graph_child(&wide["element"], "-et-e")), [141.0, 184.75, 62.0, 47.25]);
+    assert_eq!(wide["diagnostics"]["findings"], json!([]));
+}
+
+#[test]
+fn issue141_a_free_one_line_position_along_the_route_is_found_before_the_frame_narrows() {
+    // The middle of both routes lies on the left border of the group (x = 540) and a quarter of the way the node `app` is in the way.
+    // Each route also blocks the side of the other label that faces it. Between 30 and 45 % of the way a one-line frame is clear.
+    let spec = json!({"version":1,"title":"Border","show_title":false,"groups":[{"id":"g","label":"認証基盤","x":540,"y":96,"width":580,"height":400}],
+        "nodes":[{"id":"app","label":"社内アプリ","x":232,"y":200,"width":136,"height":96},{"id":"idp","label":"サインイン窓口","group":"g","x":592,"y":200,"width":240,"height":96}],
+        "edges":[
+            {"id":"ask","source":"app","target":"idp","source_port":"right","target_port":"left","source_offset":-0.25,"target_offset":-0.25,"label":"認証を依頼","label_font_size":27},
+            {"id":"token","source":"idp","target":"app","source_port":"left","target_port":"right","source_offset":0.25,"target_offset":0.25,"label":"トークン","label_font_size":27}]});
+    let created = issue141_created("issue141-border", &spec);
+    for (edge, width) in [("ask", 143.0), ("token", 116.0)] {
+        let suffix = format!("-et-{edge}");
+        let label = graph_rect(graph_child(&created["element"], &suffix));
+        assert_eq!(label[2], width, "{edge} keeps its one-line width: {label:?}");
+        assert_eq!(measured_lines(&created["element"], &suffix).0, 1, "{edge}");
+        assert!(label[0] >= 368.0 && label[0] + label[2] <= 540.0, "{edge} lies between the node and the border: {label:?}");
+        // The routes run at y = 224 and y = 272; each label is on the outer side of its own.
+        if edge == "ask" { assert!(label[1] + label[3] <= 224.0 && label[1] + label[3] >= 200.0, "{label:?}"); } else { assert!(label[1] >= 272.0 && label[1] <= 296.0, "{label:?}"); }
+    }
+    assert_eq!(created["diagnostics"]["findings"], json!([]));
+}
+
+#[test]
+fn issue141_a_label_without_a_one_line_position_still_wraps_and_the_wrap_is_reported() {
+    // The nodes fill the height of the diagram and leave 40px between them: no place holds the 62px frame, beside the route or beyond the nodes.
+    let spec = issue141_gap_graph(40, 8, 496);
+    let created = issue141_created("issue141-tall", &spec);
+    let label = graph_rect(graph_child(&created["element"], "-et-e"));
+    assert_eq!(measured_lines(&created["element"], "-et-e").0, 2);
+    assert!(label[0] >= 136.0 && label[0] + label[2] <= 176.0, "the narrowed frame is clear of the nodes: {label:?}");
+    let findings = created["diagnostics"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let finding = &findings[0];
+    assert_eq!((finding["code"].as_str(), finding["severity"].as_str(), finding["entity_id"].as_str()), (Some("GRAPH_EDGE_LABEL_WRAPPED"), Some("info"), Some("e")));
+    assert_eq!((finding["lines"].as_u64(), finding["font_size"].as_f64()), (Some(2), Some(27.0)));
+    assert!(finding["element_ids"][0].as_str().unwrap().ends_with("-et-e") && finding["element_ids"].as_array().unwrap().len() == 1, "{finding}");
+    let message = finding["message"].as_str().unwrap();
+    assert!(message.contains("2 lines") && message.contains("label_placement"), "{message}");
+    // The result of a transaction that draws the diagram carries the same finding.
+    let document = execute_request(json!({"op":"create_presentation","id":"issue141-document","title":"Synthetic"})).unwrap();
+    let part = json!({"version":1,"preset":"diagram/custom","title":"Gap","data":{"kind":"diagram","graph":spec}});
+    let added = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"add_part","slide_id":"slide-1","id":"p1","spec":part}]})).unwrap();
+    let reported: Vec<_> = added["diagnostics"]["findings"].as_array().unwrap().iter().map(|finding| (finding["code"].as_str().unwrap(), finding["entity_id"].as_str().unwrap(), finding["slide_id"].as_str().unwrap())).collect();
+    assert_eq!(reported, [("GRAPH_EDGE_LABEL_WRAPPED", "e", "slide-1")], "{added}");
+}
+
+#[test]
+fn issue141_explicit_placement_and_explicit_line_breaks_are_kept_and_not_reported_as_wrapped() {
+    // The author's placement keeps its frame, clear of the nodes or not.
+    let mut placed = issue141_gap_graph(64, 192, 96);
+    placed["edges"][0]["label_placement"] = json!({"position":0.5,"side":"above","offset":0});
+    let created = issue141_created("issue141-placed", &placed);
+    assert_eq!(graph_rect(graph_child(&created["element"], "-et-e")), [137.0, 192.75, 62.0, 47.25]);
+    assert_eq!(created["diagnostics"]["findings"], json!([]));
+    let mut over = issue141_gap_graph(40, 8, 496);
+    over["edges"][0]["label_placement"] = json!({"position":0.5,"side":"above","offset":0});
+    let created = issue141_created("issue141-placed-over", &over);
+    assert_eq!(graph_rect(graph_child(&created["element"], "-et-e")), [125.0, 208.75, 62.0, 47.25]);
+    assert_eq!(issue141_codes(&created), ["GRAPH_LABEL_OVERLAP"]);
+    // Lines that the author broke are not a wrap.
+    let mut broken = issue141_gap_graph(40, 8, 496);
+    broken["edges"][0]["label"] = json!("使\nう");
+    let created = issue141_created("issue141-broken", &broken);
+    assert_eq!(measured_lines(&created["element"], "-et-e").0, 2);
+    assert_eq!(created["diagnostics"]["findings"], json!([]));
+}
+
+#[test]
+fn issue141_a_label_that_overlaps_wherever_it_goes_keeps_the_fewest_lines() {
+    // A node behind the others covers every position, so the search falls back to the best of the overlapping ones. The one-line frame
+    // touches nothing but that node; a narrower frame would not touch less and would break the word.
+    let mut spec = issue141_gap_graph(64, 192, 96);
+    spec["nodes"].as_array_mut().unwrap().insert(0, json!({"id":"back","label":"背景","x":0,"y":100,"width":600,"height":300}));
+    let created = issue141_created("issue141-backed", &spec);
+    let label = graph_rect(graph_child(&created["element"], "-et-e"));
+    assert_eq!(label[2], 62.0, "{label:?}");
+    assert_eq!(measured_lines(&created["element"], "-et-e").0, 1);
+    for node in ["-n-a", "-n-b"] { assert!(!rects_overlap(label, graph_rect(graph_child(&created["element"], node))), "{node}: {label:?}"); }
+    let findings = created["diagnostics"]["findings"].as_array().unwrap();
+    assert_eq!(issue141_codes(&created), ["GRAPH_LABEL_OVERLAP"], "{findings:?}");
+    let overlapped: Vec<_> = findings[0]["element_ids"].as_array().unwrap().iter().skip(1).map(|id| id.as_str().unwrap().rsplit('-').next().unwrap()).collect();
+    assert_eq!(overlapped, ["back"], "{findings:?}");
+}
+
+// Issue 143: an icon node with a heading and a detail. `changes` replaces fields of the node; a null removes the field.
+fn issue143_icon_graph(changes: Value) -> Value {
+    let mut node = json!({"id":"idp","label":"サインイン窓口","detail":"ID プロバイダー","presentation":"icon","icon":node_icon("#007a4d"),"x":568,"y":176,"width":240,"height":132,"font_size":27,"detail_font_size":27});
+    for (key, value) in changes.as_object().unwrap() {
+        if value.is_null() { node.as_object_mut().unwrap().remove(key); } else { node[key] = value.clone(); }
+    }
+    json!({"version":1,"title":"流れ","show_title":false,"nodes":[node],"edges":[],"groups":[]})
+}
+
+#[test]
+fn issue143_icon_nodes_reserve_the_measured_height_of_text_that_wraps_by_itself() {
+    // A heading and a detail of one line each already had room: that layout does not move.
+    let plain = execute_request(json!({"op":"create_graph","id":"issue143-plain","spec":issue143_icon_graph(json!({}))})).unwrap();
+    assert_eq!(graph_rect(graph_child(&plain, "-ni-idp")), [647.5, 180.0, 81.0, 40.5]);
+    assert_eq!(graph_child(&plain, "-n-idp")["format"]["padding"]["top"], 52.5);
+    // The heading wraps into two lines at these widths; at 200px the detail does too. One line was reserved for each, and the icon took the rest.
+    for (name, width, height, detail_lines) in [("heading", 240, 170, 1), ("both", 200, 230, 2)] {
+        let spec = issue143_icon_graph(json!({"label":"サインイン窓口と利用者の確認","width":width,"height":height}));
+        let created = execute_request(json!({"op":"create_graph","id":format!("issue143-{name}"),"spec":spec,"include_diagnostics":true})).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let rendered = &created["element"];
+        let (shape, picture) = (graph_child(rendered, "-n-idp"), graph_rect(graph_child(rendered, "-ni-idp")));
+        let frame = text_frame(shape);
+        assert!(picture[3] >= 24.0, "{name}: the icon keeps a visible size: {picture:?}");
+        assert!(picture[1] + picture[3] + 8.0 <= frame[1] + 1e-6, "{name}: {picture:?} / {frame:?}");
+        assert!(frame[1] + frame[3] <= 176.0 + f64::from(height), "{name}: {frame:?}");
+        let (lines, overflow, missing) = measured_lines(rendered, "-n-idp");
+        assert_eq!((lines, overflow, missing), (2 + detail_lines, false, 0), "{name}");
+        let wrapped: Vec<_> = created["diagnostics"]["findings"].as_array().unwrap().iter().filter(|finding| finding["code"] == "GRAPH_NODE_LABEL_WRAPPED").map(|finding| finding["lines"].as_u64().unwrap()).collect();
+        assert_eq!(wrapped, [2], "{name}: {created}");
+    }
+}
+
+#[test]
+fn issue143_an_icon_label_without_detail_starts_under_the_icon_like_one_with_detail() {
+    // The distance from the icon to the frame of the text, which the text is aligned to the top of.
+    let gap = |changes: Value| {
+        let rendered = execute_request(json!({"op":"create_graph","id":"issue143-gap","spec":issue143_icon_graph(changes)})).unwrap();
+        let (shape, picture) = (graph_child(&rendered, "-n-idp"), graph_rect(graph_child(&rendered, "-ni-idp")));
+        assert_eq!(shape["format"]["vertical"], "top", "{shape}");
+        text_frame(shape)[1] - (picture[1] + picture[3])
+    };
+    let with_detail = gap(json!({}));
+    let without_detail = gap(json!({"detail":null,"detail_font_size":null,"height":124}));
+    assert!((with_detail - 8.0).abs() < 1e-6 && (without_detail - 8.0).abs() < 1e-6, "{with_detail} / {without_detail}");
 }

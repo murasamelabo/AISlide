@@ -58,9 +58,13 @@
 .graph-native-preview { width: 100%; height: 100%; overflow: auto; background: #fff; }
 .graph-native-frame { overflow: hidden; width: 100%; }
 .graph-error { padding: 12px 24px; margin: 0; border-top: 2px solid #b80000; background: #fff3f2; flex-shrink: 0; }
-.graph-diagnostics { padding: 8px 24px; border-top: 1px solid var(--border); max-height: 144px; overflow-y: auto; overflow-wrap: anywhere; flex-shrink: 0; font-size: 14px; }
-.graph-diagnostics p { margin: 0; }
-.graph-diagnostics ul { margin: 8px 0 0; padding-left: 20px; }
+/* The status row keeps one height (that of its button) in every state, so a finished preview never resizes the workspace above it; only the list the user opens does. */
+.graph-diagnostics { padding: 0 24px; border-top: 1px solid var(--border); flex-shrink: 0; font-size: 14px; }
+.graph-diagnostics-status { display: flex; align-items: center; gap: 12px; height: 44px; }
+.graph-diagnostics-status p { flex: 1; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.graph-diagnostics-status button { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; height: 44px; padding: 8px 12px; border-radius: var(--radius); color: var(--teal); font-weight: 700; white-space: nowrap; }
+.graph-diagnostics-status button:hover { background: #e8f1ff; }
+.graph-diagnostics ul { margin: 0 0 12px; padding: 4px 8px 4px 28px; max-height: 112px; overflow-y: auto; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: var(--radius); }
 .graph-diagnostics li + li { margin-top: 6px; }
 .graph-diagnostics small { font-size: inherit; }
 .graph-actions { padding: 12px 24px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; background: #fff; }
@@ -81,5 +85,9 @@
   .graph-entities button { flex: 0 0 140px; }
   .graph-canvas { height: 400px; flex: 0 0 400px; }
   .graph-inspector { border-left: 0; border-top: 1px solid var(--border); overflow: visible; }
+  .graph-diagnostics { padding: 0 12px; }
+  .graph-diagnostics-status { gap: 8px; }
+  /* Keeps a list scrolled into view clear of the sticky action bar (73px tall). */
+  .graph-diagnostics ul { scroll-margin-bottom: 88px; }
   .graph-actions { position: sticky; bottom: 0; padding: 12px; }
 }

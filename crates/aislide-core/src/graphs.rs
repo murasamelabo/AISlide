@@ -30,7 +30,7 @@ const MAX_X: f64 = WIDTH - MIN_WIDTH;
 const MAX_Y: f64 = HEIGHT - MIN_HEIGHT;
 const RENDER_LAYOUT_VERSION: u32 = 3;
 // The card padding floor of visual preflight (CONTAINER_PADDING). Node text gains it only where the measured text still fits.
-const MINIMUM_PADDING: f64 = 8.0;
+pub(crate) const MINIMUM_PADDING: f64 = 8.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +123,10 @@ pub enum NodeKind { #[default] Rectangle, RoundedRectangle, Ellipse, Diamond, Cy
 impl NodeKind {
     pub fn preset(self) -> &'static str {
         match self { Self::Rectangle => "rect", Self::RoundedRectangle => "roundRect", Self::Ellipse => "ellipse", Self::Diamond => "diamond", Self::Cylinder => "can", Self::Cloud => "cloud" }
+    }
+    /// The share of a node's width and of its height that stays free on each side of its label, so that the text keeps inside the outline.
+    pub(crate) fn label_inset(self) -> f64 {
+        match self { Self::Diamond => 0.24, Self::Ellipse | Self::Cloud => 0.18, _ => 0.1 }
     }
 }
 
@@ -440,12 +444,25 @@ fn containment_error(kind: &str, id: &str, region: &GraphGroup, rect: [f64; 4]) 
     ))
 }
 
-fn icon_height(node: &GraphNode) -> f64 {
-    let text_height = node.detail.as_ref().map_or(node.font_size * 2.5, |detail| {
-        node.font_size * 1.25 * node.label.lines().count().max(1) as f64
-            + 8.0 + detail_size(node) * 1.25 * detail.lines().count().max(1) as f64
-    });
-    (node.height * 0.55).min(node.height - 16.0 - text_height).min(96.0)
+// The height reserved for the text of an icon node under its icon. Each line of the label and the detail counts 1.25 times its size, and a
+// label without detail two such lines. With a theme, a heading or a detail that wraps by itself at the width of the node counts what it
+// measures where that is more (issue 143): the lines of the spec alone gave a wrapped text the room of one line and the icon the rest. A
+// heading that `label_fit: "shrink"` keeps on one line is not measured at the size it is asked at.
+fn icon_text_height(node: &GraphNode, theme: Option<&Theme>) -> f64 {
+    let Some(detail) = &node.detail else { return node.font_size * 2.5; };
+    let measured = |text: &str, size: f64, bold: bool| theme.and_then(|theme| crate::layout::graph_text_metrics(text, node.width - 8.0, 4096.0, size, bold, theme).ok()).map_or(0.0, |(metrics, _)| f64::from(metrics.measured_height));
+    let shrunk_to_one_line = node.label_fit == GraphLabelFit::Shrink && !node.label.contains('\n') && !node.label.contains('\r');
+    let heading = (node.font_size * 1.25 * node.label.lines().count().max(1) as f64).max(if shrunk_to_one_line { 0.0 } else { measured(&node.label, node.font_size, node.heading_bold) });
+    heading + 8.0 + (detail_size(node) * 1.25 * detail.lines().count().max(1) as f64).max(measured(detail, detail_size(node), false))
+}
+
+// Without a theme this is the height from the lines of the spec, which `validate` requires to be positive. With one, the icon gives way to
+// text that wraps, down to 24px (or to the height from the lines where that is less): below that the icon is no longer legible, and the
+// text is reported as not fitting instead.
+fn icon_height(node: &GraphNode, theme: Option<&Theme>) -> f64 {
+    let available = |text_height: f64| (node.height * 0.55).min(node.height - 16.0 - text_height).min(96.0);
+    let by_lines = available(icon_text_height(node, None));
+    if theme.is_none() { by_lines } else { available(icon_text_height(node, theme)).max(by_lines.min(24.0)) }
 }
 
 fn detail_size(node: &GraphNode) -> f64 { node.detail_font_size.unwrap_or((node.font_size * 0.8).max(12.0)) }
@@ -499,7 +516,7 @@ pub fn validate(spec: &GraphSpec) -> Result<()> {
                 return Err(Error::Invalid("graph detail_font_size requires detail and must be finite, 12-40 and no larger than font_size".into()));
             }
         }
-        if node.presentation == GraphPresentation::Icon && (node.icon.is_none() || icon_height(node) <= 0.0) { return Err(Error::Invalid("icon presentation requires an icon and room for an image, gap and two-line label".into())); }
+        if node.presentation == GraphPresentation::Icon && (node.icon.is_none() || icon_height(node, None) <= 0.0) { return Err(Error::Invalid("icon presentation requires an icon and room for an image, gap and two-line label".into())); }
         if let Some(icon) = &node.icon {
             validate_icon(icon)?;
             crate::media::inspect_raster(&icon.base64, &icon.mime_type)?;
@@ -657,10 +674,15 @@ fn embed_labels(children: &mut Vec<Element>, shape_id: &str, labels: Vec<Element
     Ok(())
 }
 
+/// A painted box that holds text: the shapes whose padding preflight checks (`CONTAINER_PADDING`).
+fn painted_card(element: &Element) -> bool {
+    matches!(element, Element::Shape { width, height, preset, fill, stroke_width, .. } if matches!(preset.as_str(), "rect" | "roundRect") && *width >= 100.0 && *height >= 60.0 && (fill != "none" || *stroke_width > 0.0))
+}
+
 fn raise_shape_padding_floor(element: &mut Element, theme: &Theme) -> Result<()> {
-    let Element::Shape { width, height, preset, fill, stroke_width, text, font_size, bold, format, .. } = element else { return Ok(()); };
+    let card = painted_card(element);
+    let Element::Shape { width, height, text, font_size, bold, format, .. } = element else { return Ok(()); };
     if text.trim().is_empty() { return Ok(()); }
-    let card = matches!(preset.as_str(), "rect" | "roundRect") && *width >= 100.0 && *height >= 60.0 && (fill != "none" || *stroke_width > 0.0);
     let Some(mut padding) = format.padding.clone() else { return Ok(()); };
     if card && padding.left.min(padding.right) < MINIMUM_PADDING {
         let next_left = padding.left.max(MINIMUM_PADDING);
@@ -706,6 +728,24 @@ pub(crate) fn restore_scaled_padding(element: &mut Element, theme: &Theme) -> Re
         Element::Group { children, .. } => children.iter_mut().try_for_each(|child| restore_scaled_padding(child, theme)),
         _ => Ok(()),
     }
+}
+
+/// The same for a part that is not a diagram (issue 144), under the same rule: a card whose text still fits gets the floor back, another
+/// keeps the padding it has. Only the painted cards are touched, such as the row boxes of `before-after/shift`. They are the boxes that
+/// preflight checks, and a preset draws them with the floor, so a part that was not scaled stays exactly as it was drawn. The small
+/// shapes of such a part (number badges, matrix cells) are drawn with less padding than the floor on purpose and keep it.
+pub(crate) fn restore_scaled_card_padding(element: &mut Element, theme: &Theme) -> Result<()> {
+    match element {
+        Element::Shape { .. } if painted_card(element) => raise_shape_padding_floor(element, theme),
+        Element::Group { children, .. } => children.iter_mut().try_for_each(|child| restore_scaled_card_padding(child, theme)),
+        _ => Ok(()),
+    }
+}
+
+/// Restores the padding floor of a part that was scaled into a frame: `restore_scaled_padding` for a diagram, as before, and
+/// `restore_scaled_card_padding` for every other kind of part.
+pub(crate) fn restore_part_padding(element: &mut Element, diagram: bool, theme: &Theme) -> Result<()> {
+    if diagram { restore_scaled_padding(element, theme) } else { restore_scaled_card_padding(element, theme) }
 }
 
 pub(crate) fn embed_text(id: &str, spec: &GraphSpec, children: &mut Vec<Element>, theme: &Theme) -> Result<()> {
@@ -868,37 +908,118 @@ fn relationship_label_bounds(spec: &GraphSpec, edge: &GraphEdge, points: &[[f64;
         length(right).total_cmp(&length(left))
     });
     let minimum = if size < 12.0 { size } else { 12.0 };
+    let explicit_lines = edge.label.lines().count().max(1);
+    // The side of a segment that counts as above it, and the distance from the segment to the middle of a frame that keeps 8px from it.
+    let across = |segment: &[[f64; 2]], candidate_width: f64, height: f64| {
+        let horizontal = segment[1][0] - segment[0][0]; let vertical = segment[1][1] - segment[0][1];
+        let length = horizontal.hypot(vertical);
+        let mut normal = if length < 0.01 { [0.0, -1.0] } else { [-vertical / length, horizontal / length] };
+        if normal[1] > 0.0 || normal[1].abs() < 0.000001 && normal[0] < 0.0 { normal = [-normal[0], -normal[1]]; }
+        (normal, (normal[0].abs() * candidate_width + normal[1].abs() * height) / 2.0 + 8.0)
+    };
+    // A frame `extra` further than that from the point at `fraction` of a segment, on one side, and how far the region moved it. `None`
+    // when the region moved it by more than 16px.
+    let place = |segment: &[[f64; 2]], extra: f64, fraction: f64, side: f64, candidate_width: f64, height: f64| {
+        let horizontal = segment[1][0] - segment[0][0]; let vertical = segment[1][1] - segment[0][1];
+        let (normal, clearance) = across(segment, candidate_width, height);
+        let left = segment[0][0] + horizontal * fraction + normal[0] * (clearance + extra) * side - candidate_width / 2.0;
+        let top = segment[0][1] + vertical * fraction + normal[1] * (clearance + extra) * side - height / 2.0;
+        let candidate = [left.clamp(region[0], region[0] + region[2] - candidate_width), top.clamp(region[1], region[1] + region[3] - height), candidate_width, height];
+        let moved = (candidate[0] - left).hypot(candidate[1] - top);
+        (moved <= 16.0).then_some((candidate, moved))
+    };
+    // How many route segments (the label's own included) and obstacles a frame touches when `padding` is kept free around it. The search
+    // asks for 3px; 0px is the overlap that `diagnostics` reports.
+    let touched = |candidate: [f64; 4], padding: f64| {
+        let area = rectangle(candidate, padding);
+        (routes.iter().filter(|line| line.intersects(&area)).count(), obstacles.iter().filter(|(_, bounds)| label_overlap(candidate, *bounds, padding)).count())
+    };
+    // More positions for a frame that does not break the label (issue 141), tried before any narrower frame: every 5 % of the four longest
+    // segments, the middle first, at the three usual distances or, with `far`, further out in 8px steps. The far steps end where the
+    // edge's own nodes end across the segment (240px at most), which is as far as a label has to go to pass the node beside it. The
+    // nearest distance that is clear wins.
+    const STEPS: [f64; 19] = [0.5, 0.45, 0.55, 0.4, 0.6, 0.35, 0.65, 0.3, 0.7, 0.25, 0.75, 0.2, 0.8, 0.15, 0.85, 0.1, 0.9, 0.05, 0.95];
+    let wider = |candidate_width: f64, height: f64, far: bool, padding: f64| -> Option<[f64; 4]> {
+        let searched = &segments[..segments.len().min(4)];
+        let reach = |segment: &[[f64; 2]]| {
+            let (normal, _) = across(segment, candidate_width, height);
+            if far { (normal[0].abs() * source.width.max(target.width) + normal[1].abs() * source.height.max(target.height)).min(240.0) } else { 16.0 }
+        };
+        // Only what lies where a frame of this segment can end up is compared with each frame.
+        let nearby: Vec<_> = searched.iter().map(|segment| {
+            let ((normal, clearance), reach) = (across(segment, candidate_width, height), reach(segment));
+            let spread = [normal[0].abs() * (clearance + reach) + candidate_width / 2.0 + 16.0 + padding, normal[1].abs() * (clearance + reach) + height / 2.0 + 16.0 + padding];
+            let (left, top) = (segment[0][0].min(segment[1][0]) - spread[0], segment[0][1].min(segment[1][1]) - spread[1]);
+            let zone = [left, top, segment[0][0].max(segment[1][0]) + spread[0] - left, segment[0][1].max(segment[1][1]) + spread[1] - top];
+            let area = rectangle(zone, 0.0);
+            (obstacles.iter().map(|(_, bounds)| *bounds).filter(|bounds| label_overlap(zone, *bounds, 0.0)).collect::<Vec<_>>(), routes.iter().filter(|line| line.intersects(&area)).collect::<Vec<_>>())
+        }).collect();
+        let mut extra = if far { 24.0 } else { 0.0 };
+        while extra <= searched.iter().map(|segment| reach(segment)).fold(0.0, f64::max) {
+            for (segment, (blocks, lines)) in searched.iter().zip(&nearby) {
+                if extra > reach(segment) { continue; }
+                for fraction in STEPS {
+                    for side in [1.0, -1.0] {
+                        let Some((candidate, _)) = place(segment, extra, fraction, side, candidate_width, height) else { continue; };
+                        let area = rectangle(candidate, padding);
+                        if !blocks.iter().any(|bounds| label_overlap(candidate, *bounds, padding)) && !lines.iter().any(|line| line.intersects(&area)) { return Some(candidate); }
+                    }
+                }
+            }
+            extra += 8.0;
+        }
+        None
+    };
     let mut best = None;
-    let mut best_score = f64::INFINITY;
-    for candidate_size in [size, (size + minimum) / 2.0, minimum] {
+    // The fallback when no frame is clear: fewest real overlaps (routes, then obstacles), then fewest lines beyond those the author broke,
+    // then the largest of the three sizes, then fewest things within the 3px margin, then nearest. A narrower frame or a smaller size used
+    // to win whenever it had less within the margin, although the margin is not an overlap.
+    let mut best_key = [f64::INFINITY; 7];
+    for (round, candidate_size) in [size, (size + minimum) / 2.0, minimum].into_iter().enumerate() {
+        let mut frames = Vec::new();
         for candidate_width in [width, width * 0.75, width * 0.5, candidate_size.max(12.0)] {
             let candidate_width = candidate_width.min(region[2]);
             let (metrics, _) = crate::layout::graph_text_metrics(&edge.label, candidate_width, region[3], candidate_size, false, theme)?;
             let height = (candidate_size * 1.75).max(f64::from(metrics.measured_height) + 4.0);
             if metrics.overflow || metrics.missing_glyphs > 0 || metrics.lines > 4 || height > region[3] { continue; }
+            frames.push((candidate_width, height, metrics.lines));
+        }
+        // A frame with more lines than the widest has broken the label by itself.
+        let fewest = frames.iter().map(|frame| frame.2).min().unwrap_or(0);
+        // The usual positions of one frame: the middle and the quarters of every segment, on both sides, at three distances. The first that
+        // is clear with the margin is taken; the others compete for the fallback.
+        let mut usual = |(candidate_width, height, lines): (f64, f64, usize)| -> Option<[f64; 4]> {
             for extra in [0.0, 8.0, 16.0] {
                 for segment in &segments {
-                    let horizontal = segment[1][0] - segment[0][0]; let vertical = segment[1][1] - segment[0][1];
-                    let length = horizontal.hypot(vertical);
-                    let mut normal = if length < 0.01 { [0.0, -1.0] } else { [-vertical / length, horizontal / length] };
-                    if normal[1] > 0.0 || normal[1].abs() < 0.000001 && normal[0] < 0.0 { normal = [-normal[0], -normal[1]]; }
-                    let clearance = (normal[0].abs() * candidate_width + normal[1].abs() * height) / 2.0 + 8.0;
                     for fraction in [0.5, 0.25, 0.75] {
                         for side in [1.0, -1.0] {
-                            let left = segment[0][0] + horizontal * fraction + normal[0] * (clearance + extra) * side - candidate_width / 2.0;
-                            let top = segment[0][1] + vertical * fraction + normal[1] * (clearance + extra) * side - height / 2.0;
-                            let candidate = [left.clamp(region[0], region[0] + region[2] - candidate_width), top.clamp(region[1], region[1] + region[3] - height), candidate_width, height];
-                            if (candidate[0] - left).hypot(candidate[1] - top) > 16.0 { continue; }
-                            let area = rectangle(candidate, 3.0);
-                            let route_crossings = routes.iter().filter(|line| line.intersects(&area)).count();
-                            let overlaps = obstacles.iter().filter(|(_, bounds)| label_overlap(candidate, *bounds, 3.0)).count();
-                            if route_crossings == 0 && overlaps == 0 { return Ok((candidate, candidate_size)); }
-                            let score = route_crossings as f64 * 1000000.0 + overlaps as f64 * 1000.0 + extra + (candidate[0] - left).hypot(candidate[1] - top);
-                            if score < best_score { best = Some((candidate, candidate_size)); best_score = score; }
+                            let Some((candidate, moved)) = place(segment, extra, fraction, side, candidate_width, height) else { continue; };
+                            let (route_crossings, overlaps) = touched(candidate, 3.0);
+                            if route_crossings == 0 && overlaps == 0 { return Some(candidate); }
+                            let (real_crossings, real_overlaps) = touched(candidate, 0.0);
+                            let key = [real_crossings as f64, real_overlaps as f64, lines.saturating_sub(explicit_lines) as f64, round as f64, route_crossings as f64, overlaps as f64, extra + moved];
+                            if key < best_key { best = Some((candidate, candidate_size)); best_key = key; }
                         }
                     }
                 }
             }
+            None
+        };
+        // The order for one size: the frames that keep the label whole at their usual positions, as before; then, at the size that was asked
+        // for, the same frames at more positions, first beside the route with the margin and without it, then further out; and only then
+        // the frames that break the label. A position without the margin is still not an overlap in `diagnostics`.
+        for frame in frames.iter().filter(|frame| frame.2 == fewest) {
+            if let Some(candidate) = usual(*frame) { return Ok((candidate, candidate_size)); }
+        }
+        if round == 0 {
+            for (far, padding) in [(false, 3.0), (false, 0.0), (true, 3.0), (true, 0.0)] {
+                for frame in frames.iter().filter(|frame| frame.2 == fewest) {
+                    if let Some(candidate) = wider(frame.0, frame.1, far, padding) { return Ok((candidate, candidate_size)); }
+                }
+            }
+        }
+        for frame in frames.iter().filter(|frame| frame.2 != fewest) {
+            if let Some(candidate) = usual(*frame) { return Ok((candidate, candidate_size)); }
         }
     }
     best.ok_or_else(|| Error::Invalid(format!("graph edge '{}' label has no fitting frame near its route inside {}; shorten or reflow the label, increase node spacing or revise label_placement", edge.id, common.map_or("the graph content area", |group| group.id.as_str()))))
@@ -981,7 +1102,7 @@ pub(crate) fn public_label_error(id: &str, spec: &GraphSpec, error: Error) -> Er
     }
 }
 
-fn render_prefix(id: &str, spec: &GraphSpec) -> Result<String> {
+pub(crate) fn render_prefix(id: &str, spec: &GraphSpec) -> Result<String> {
     Ok(format!("{id}-{}", &format!("{:x}", Sha256::digest(crate::canonical::bytes(&(RENDER_LAYOUT_VERSION, spec))?))[..10]))
 }
 
@@ -1095,6 +1216,19 @@ pub(crate) fn diagnostics(id: &str, spec: &GraphSpec, element: &Element, theme: 
                 slide_id: None, lines: None, font_size: None,
             });
         }
+        // A label that found no position for its one-line frame was put into a narrower one, which breaks it wherever the line ends, in the
+        // middle of a word too (issue 141). Lines that the author broke are not counted, as for a node label. A label with
+        // `label_placement` is not reported: the search did not narrow it, and the advice would be what the author already did.
+        if edge.label_placement.is_some() { continue; }
+        let Element::Text { text, font_size, bold, .. } = label else { report.status = "partial".into(); continue; };
+        let Ok((metrics, _)) = crate::layout::graph_text_metrics(text, width, 4096.0, *font_size, *bold, theme) else { report.status = "partial".into(); continue; };
+        if metrics.lines > edge.label.lines().count().max(1) {
+            report.push(GraphFinding {
+                code: "GRAPH_EDGE_LABEL_WRAPPED".into(), severity: "info".into(), graph_id: id.into(), entity_id: edge.id.clone(), element_ids: vec![label_id], bounds,
+                message: format!("Edge label wraps into {} lines because no free position near its route holds it on one line; move the nodes it connects apart, shorten the label or place it with label_placement.", metrics.lines),
+                slide_id: None, lines: Some(metrics.lines), font_size: Some(*font_size),
+            });
+        }
     }
     let placed_children = placed(children);
     for node in &spec.nodes {
@@ -1191,6 +1325,46 @@ pub(crate) fn annotate_transaction(mut result: crate::document::TransactionResul
     }
     result.diagnostics = Some(report);
     result
+}
+
+/// The code of a finding that an author is told wherever the diagram is checked: among the warnings of guided validation and creation and in
+/// preflight, not only in the diagnostics of the transaction that drew the diagram (issue 141). These are the findings of warning severity
+/// and, of the info findings, the edge label that wraps, which nothing but a preview shows otherwise. `None` for every other finding.
+pub(crate) fn author_code(finding: &GraphFinding) -> Option<&'static str> {
+    ["GRAPH_LABEL_OVERLAP", "GRAPH_LABEL_BORDER_OVERLAP", "GRAPH_EDGE_LABEL_WRAPPED", "GRAPH_NODE_LABEL_SHRINK_LIMIT", "GRAPH_NODE_PADDING"].into_iter().find(|code| *code == finding.code)
+}
+
+/// Such a finding in words that stand alone: outside the diagram's own diagnostics nothing else says which diagram and which of its nodes
+/// or edges the finding is about.
+pub(crate) fn author_message(part_id: &str, finding: &GraphFinding) -> String {
+    format!("{} '{}' of diagram '{part_id}': {}", if finding.code.starts_with("GRAPH_NODE_") { "Node" } else { "Edge" }, finding.entity_id, finding.message)
+}
+
+/// The field of the graph that such a finding is about, as a pointer below the graph.
+pub(crate) fn author_pointer(spec: &GraphSpec, finding: &GraphFinding) -> Option<String> {
+    match finding.code.as_str() {
+        "GRAPH_NODE_PADDING" => spec.nodes.iter().position(|node| node.id == finding.entity_id).map(|index| format!("/nodes/{index}")),
+        "GRAPH_NODE_LABEL_SHRINK_LIMIT" => spec.nodes.iter().position(|node| node.id == finding.entity_id).map(|index| format!("/nodes/{index}/label")),
+        _ => spec.edges.iter().position(|edge| edge.id == finding.entity_id).map(|index| format!("/edges/{index}/label")),
+    }
+}
+
+/// Those findings for the verified managed diagrams of a slide, each with the ID of its part and its standalone message.
+pub(crate) fn managed_findings(document: &crate::document::Document, slide_id: &str) -> Vec<(String, String, GraphFinding)> {
+    let Some(slide) = document.deck.slides.iter().find(|slide| slide.id == slide_id) else { return Vec::new(); };
+    let fallback = Theme::default();
+    let theme = crate::design::slide_theme(slide, document.deck.design.as_ref()).unwrap_or(&fallback);
+    let mut findings = Vec::new();
+    for part in document.parts.iter().filter(|part| part.slide_id == slide.id && !part.stale) {
+        let crate::parts::PartData::Diagram { .. } = &part.spec.data else { continue; };
+        let Some(element) = slide.elements.iter().find(|element| element.bounds().0 == part.element_id) else { continue; };
+        if !crate::parts::state::render_matches(element, &part.render_sha256) { continue; }
+        let Ok((id, spec, _)) = crate::parts::graph_render_context(&part.element_id, &part.spec) else { continue; };
+        for finding in diagnostics(&id, &spec, element, theme, &[]).findings {
+            if author_code(&finding).is_some() { findings.push((part.element_id.clone(), author_message(&part.element_id, &finding), finding)); }
+        }
+    }
+    findings
 }
 
 // Managed diagrams whose element still is what their record rendered: the part is not stale and the render hash matches.
@@ -1858,15 +2032,18 @@ pub(crate) fn create_with_label_boxes_unfitted(id: &str, spec: &GraphSpec, theme
             let mut anchor = shape(format!("{prefix}-n-{}", node.id), [node.x, node.y, node.width, node.height], node.kind.preset(), "none", "@dk1");
             if let Element::Shape { stroke_width, .. } = &mut anchor { *stroke_width = 0.0; }
             children.push(anchor);
-            let height = icon_height(node);
+            let height = icon_height(node, Some(theme));
             let width = (node.width - 8.0).min(96.0);
             let icon = node.icon.as_ref().ok_or_else(|| Error::Invalid("icon presentation requires an icon".into()))?;
             children.push(icon_picture(&format!("{prefix}-ni-{}", node.id), icon, [node.x + (node.width - width) / 2.0, node.y + 4.0, width, height])?);
             node_text(&mut children, &prefix, node, [node.x + 4.0, node.y + 12.0 + height, node.width - 8.0, node.height - 16.0 - height], theme)?;
+            // A label without detail starts under the icon, as a heading above a detail does, instead of sitting in the middle of the room
+            // that the icon leaves (issue 143): the distance from the icon to the text is then the same for both.
+            if node.detail.is_none() { if let Some(Element::Text { format, .. }) = children.last_mut() { format.vertical = VerticalAlign::Top; } }
             continue;
         }
         children.push(shape(format!("{prefix}-n-{}", node.id), [node.x, node.y, node.width, node.height], node.kind.preset(), &node.fill, &node.stroke));
-        let inset = match node.kind { NodeKind::Diamond => 0.24, NodeKind::Ellipse | NodeKind::Cloud => 0.18, _ => 0.1 };
+        let inset = node.kind.label_inset();
         let mut content = [node.x + node.width * inset, node.y + node.height * inset, node.width * (1.0 - 2.0 * inset), node.height * (1.0 - 2.0 * inset)];
         if node.kind == NodeKind::Cylinder {
             content[1] = node.y + node.height * 0.3 + 2.0;

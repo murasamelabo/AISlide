@@ -92,6 +92,9 @@ pub(crate) fn is_marker(element: &Element, canvas_area: f64) -> bool {
         && classify(element).0 == Sensitivity::Strict && local(element, canvas_area)
 }
 
+/// Whether `is_marker` takes a shape of this size on the 1152x512 part canvas for a marker: about square and small.
+pub(crate) fn marker_frame(width: f64, height: f64) -> bool { square(width, height) && width * height <= 1152.0 * 512.0 * LOCAL_AREA }
+
 pub(crate) fn restore_marker(element: &mut Element, horizontal: f64, vertical: f64) {
     let scale = horizontal.min(vertical);
     if let Element::Picture { x, y, width, height, .. } | Element::Rect { x, y, width, height, .. } | Element::Shape { x, y, width, height, .. } = element {

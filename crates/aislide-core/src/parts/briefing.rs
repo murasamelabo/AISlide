@@ -75,7 +75,7 @@ pub(super) const PRESETS: &[Preset] = &[
         use_when: "One effect with 2-6 cause categories and 1-3 short causes each; mark focus causes to highlight what will be addressed first.",
         avoid_when: "Verified causal chains or quantified drivers; use a flow or chart." },
     Preset { id: "flow/swimlane", kind: "swimlane", name: "Swimlane process", specialized: true,
-        use_when: "2-5 lanes for roles or systems with 2-16 steps and handoffs across up to seven columns; exception and return flows draw dashed routes through free lane channels and column gutters. Renders through the diagram engine with glued native connectors.",
+        use_when: "2-5 lanes for roles or systems with 2-16 steps and handoffs across up to seven columns; exception and return flows draw dashed routes through free lane channels and column gutters. Renders through the diagram engine with glued native connectors. Step names must be short where authoring raises the text: at 24px (projection) with three lanes a task box holds two lines of about 3 full-width characters at seven columns, 4 at six, 5 at five and 6 at four or fewer; four or five lanes leave a task box one line, and a decision diamond holds one line of 2 to 4 with three or four lanes and nothing with five. Use fewer columns or lanes, or diagram/custom, for longer names.",
         avoid_when: "Linear steps without handoffs (flow/cards) or processes longer than seven columns; split them across slides." },
     Preset { id: "flow/sankey", kind: "sankey", name: "Sankey flow", specialized: true,
         use_when: "2-16 nodes in up to five stages where link widths show how quantities split and merge; nodes with inflow and outflow must balance.",
@@ -443,6 +443,8 @@ fn pill_width(text: &str, size: f64) -> f64 {
 
 /// The padding inside the pill of a column heading: left, top, right, bottom.
 const HEADING_PADDING: [f64; 4] = [10.0, 1.0, 10.0, 1.0];
+/// The same inside the pill of an agenda item's time or page.
+const META_PADDING: [f64; 4] = [10.0, 0.0, 10.0, 0.0];
 
 /// The width and height of the pill that holds a heading at `size` in a column `column` px wide. Its width is the estimate of `pill_width`,
 /// at most the column. Its height is 28px, unless the caller will raise and space the text (`finish`, from guided creation): then the pill is
@@ -450,17 +452,28 @@ const HEADING_PADDING: [f64; 4] = [10.0, 1.0, 10.0, 1.0];
 fn heading_pill(heading: &str, size: f64, column: f64, finish: Option<super::TextHint>, theme: &Theme) -> Result<(f64, f64)> {
     let wide = pill_width(heading, size).min(column);
     let Some(finish) = finish else { return Ok((wide, 28.0)); };
-    // The paragraphs are spaced as the caller will space them (`author_text`): the line height of each, and the gap after all but the last.
-    let mut paragraphs = label(heading, size, "@dk1", true);
+    Ok((wide, finished_pill_height(heading, size, true, HEADING_PADDING, wide, finish, theme)?))
+}
+
+/// The height that `value` takes at `size` on lines `width` px long once a caller has spaced it as `finish` says (`author_text` in guided
+/// creation): the line height of each paragraph, and the gap after all but the last. Measured as the layout check measures the finished text.
+pub(super) fn finished_text_height(value: &str, size: f64, bold: bool, width: f64, finish: super::TextHint, theme: &Theme) -> Result<f64> {
+    let mut paragraphs = label(value, size, "@dk1", bold);
     let last = paragraphs.len().saturating_sub(1);
     for (index, paragraph) in paragraphs.iter_mut().enumerate() {
         paragraph.line_spacing = Some(Spacing::Percent((finish.line_spacing * 100_000.0).round() as u32));
         paragraph.space_after = Some(Spacing::Percent(if index == last { 0 } else { (finish.paragraph_spacing * 100_000.0).round() as u32 }));
     }
-    let measured = format(TextAlign::Center, VerticalAlign::Middle, Some(HEADING_PADDING), paragraphs.clone());
-    let needed = crate::layout::text_height(&crate::rich_text::plain_text(&paragraphs), (wide - HEADING_PADDING[0] - HEADING_PADDING[2]) * finish.horizontal, size, true, &measured, theme)?;
+    let plain = crate::rich_text::plain_text(&paragraphs);
+    crate::layout::text_height(&plain, width, size, bold, &format(TextAlign::Center, VerticalAlign::Middle, None, paragraphs), theme)
+}
+
+/// The height of a pill `wide` px wide with `padding` (left, top, right, bottom) that holds `value` at `size` once the part is fitted to the
+/// caller's frame: at least the 28px of a pill that nobody raises.
+fn finished_pill_height(value: &str, size: f64, bold: bool, padding: [f64; 4], wide: f64, finish: super::TextHint, theme: &Theme) -> Result<f64> {
+    let needed = finished_text_height(value, size, bold, (wide - padding[0] - padding[2]) * finish.horizontal, finish, theme)?;
     // The frame is scaled by `vertical` afterwards, its padding with it, and the text is not: a pixel of slack keeps the check's rounding off it.
-    Ok((wide, ((needed + 1.0) / finish.vertical + HEADING_PADDING[1] + HEADING_PADDING[3]).max(28.0)))
+    Ok(((needed + 1.0) / finish.vertical + padding[1] + padding[3]).max(28.0))
 }
 
 #[derive(Default)]
@@ -785,8 +798,17 @@ fn agenda(drawing: &mut Drawing, items: &[AgendaItem], fill: &str, size: f64, fr
     let row_height = height / items.len() as f64;
     if row_height < 44.0 { return Err(too_small("agenda items")); }
     let diameter = (row_height - 12.0).min(44.0);
-    let meta_width = items.iter().filter(|item| !item.meta.is_empty()).map(|item| pill_width(&item.meta, SMALL)).fold(0.0, f64::max);
+    // The pill of an item's time or page. A caller that will raise and space the part's text afterwards (guided creation) says so through
+    // `super::text_hint`: the pills are then drawn at that size, in a column and at a height for the text as it ends up (issue 140), like the
+    // column headings of before-after/shift. Without a hint they are 28px high for 13px text.
+    let finish = super::text_hint();
+    let meta_size = finish.map_or(SMALL, |finish| SMALL.max(finish.floor));
+    let meta_width = items.iter().filter(|item| !item.meta.is_empty()).map(|item| pill_width(&item.meta, meta_size)).fold(0.0, f64::max);
     let meta_width = if meta_width > 0.0 { meta_width.max(96.0).min(width * 0.25) } else { 0.0 };
+    let mut meta_height = 28.0_f64;
+    if let Some(finish) = finish {
+        for item in items.iter().filter(|item| !item.meta.is_empty()) { meta_height = meta_height.max(finished_pill_height(&item.meta, meta_size, false, META_PADDING, meta_width, finish, theme)?); }
+    }
     let text_left = left + diameter + 24.0;
     let text_right = left + width - if meta_width > 0.0 { meta_width + 24.0 } else { 0.0 };
     let border = mix("@dk2", theme, 0.80);
@@ -797,7 +819,7 @@ fn agenda(drawing: &mut Drawing, items: &[AgendaItem], fill: &str, size: f64, fr
         shape(drawing, Fill::solid("ellipse", fill), [left, middle - diameter / 2.0, diameter, diameter], Some((label(&format!("{:02}", index + 1), 15.0, "@lt1", true), TextAlign::Center, [0.0, 0.0, 0.0, 0.0])));
         drawing.name_next_at(format!("item {} (items[{index}])", index + 1), format!("/data/items/{index}"));
         text(drawing, [text_left, y + 4.0, text_right - text_left, row_height - 8.0], Rich::default().add(&item.label, LABEL, "@dk1", true, 200).add(&item.detail, size, "@dk2", false, 0).finish(), TextAlign::Left, VerticalAlign::Middle);
-        if !item.meta.is_empty() { shape(drawing, Fill::solid("roundRect", &pale).rounded(50000), [left + width - meta_width, middle - 14.0, meta_width, 28.0], Some((label(&item.meta, SMALL, "@dk2", false), TextAlign::Center, [10.0, 0.0, 10.0, 0.0]))); }
+        if !item.meta.is_empty() { shape(drawing, Fill::solid("roundRect", &pale).rounded(50000), [left + width - meta_width, middle - meta_height / 2.0, meta_width, meta_height], Some((label(&item.meta, meta_size, "@dk2", false), TextAlign::Center, META_PADDING))); }
         if index + 1 < items.len() { shape(drawing, Fill::solid("rect", &border), [text_left, y + row_height - 0.5, left + width - text_left, 1.0], None); }
     }
     Ok(Drawn { bottom: top + height, flexible: Vec::new() })

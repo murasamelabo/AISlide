@@ -1,4 +1,5 @@
 ﻿import { test, expect } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { openSample, waitForCoreOperation } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 import { readFile } from 'node:fs/promises';
@@ -44,6 +45,7 @@ test('graph feedback diagnostics show wrapping borders and shrink controls with 
   expect(first.diagnostics.findings.map(finding => finding.code)).toEqual(expect.arrayContaining(['GRAPH_NODE_LABEL_WRAPPED', 'GRAPH_LABEL_BORDER_OVERLAP']));
   const diagnostics = dialog.getByRole('region', { name: 'Graph diagnostics', exact: true });
   await expect(diagnostics.getByRole('status')).toContainText('complete');
+  await diagnostics.getByRole('button', { name: 'Show findings', exact: true }).click();
   await expect(diagnostics.getByRole('list')).toContainText('GRAPH_NODE_LABEL_WRAPPED');
   await expect(diagnostics.getByRole('list')).toContainText('GRAPH_LABEL_BORDER_OVERLAP');
   await expect(dialog.getByRole('button', { name: 'Insert graph', exact: true })).toBeEnabled();
@@ -103,6 +105,167 @@ test('graph feedback diagnostics show wrapping borders and shrink controls with 
   await page.getByRole('button', { name: 'Edit graph', exact: true }).click();
   await expect(dialog.locator('.graph-fitted-label')).toHaveCount(3);
   expect(await graphJson()).toEqual(authored);
+});
+
+// Holds every graph preview request back until release() is called, so a test can act while the first preview is still running.
+async function holdGraphPreviews(page: Page) {
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await page.route('**/api/core', async route => {
+    if (route.request().method() === 'POST' && route.request().postDataJSON()?.op === 'create_graph') { requests += 1; await released; }
+    await route.continue();
+  });
+  return { release, requests: () => requests };
+}
+
+async function openGraphEditor(page: Page) {
+  const initialized = waitForCoreOperation(page, 'create_presentation');
+  await page.goto('/');
+  await initialized;
+  await expect(page.getByRole('button', { name: 'Architecture diagram', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Architecture diagram', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Architecture diagram', exact: true });
+  await expect(dialog.locator('.react-flow__node')).toHaveCount(3);
+  return dialog;
+}
+
+function graphPanels(dialog: Locator) {
+  return Promise.all(['.graph-library', '.graph-canvas', '.graph-inspector'].map(selector => dialog.locator(selector).boundingBox()));
+}
+
+test('graph diagnostics keep their place so the end of the first preview does not move the editor panels', async ({ page }) => {
+  const previews = await holdGraphPreviews(page);
+  const dialog = await openGraphEditor(page);
+  const diagnostics = dialog.getByRole('region', { name: 'Graph diagnostics', exact: true });
+  const status = diagnostics.getByRole('status');
+  await expect.poll(previews.requests).toBe(1);
+  const panels = await graphPanels(dialog);
+  expect(panels.every(Boolean)).toBe(true);
+  await expect(status).toHaveText('Diagnostics pending');
+  const area = await diagnostics.boundingBox();
+  previews.release();
+  await expect(status).toHaveText('Diagnostics complete: 0 findings');
+  await expect(dialog.locator('.graph-fitted-label')).toHaveCount(3);
+  expect(await graphPanels(dialog)).toEqual(panels);
+  expect(await diagnostics.boundingBox()).toEqual(area);
+  await expect(diagnostics.getByRole('button')).toHaveCount(0);
+  await expect(diagnostics.getByRole('list')).toHaveCount(0);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
+test('typing a graph title, subtitle or JSON marks the diagnostics pending without moving the editor panels', async ({ page }) => {
+  const dialog = await openGraphEditor(page);
+  const diagnostics = dialog.getByRole('region', { name: 'Graph diagnostics', exact: true });
+  const status = diagnostics.getByRole('status');
+  await expect(status).toHaveText('Diagnostics complete: 0 findings');
+  const panels = await graphPanels(dialog);
+  const area = await diagnostics.boundingBox();
+  for (const field of ['Graph title', 'Graph subtitle']) {
+    await dialog.getByLabel(field, { exact: true }).fill(`${field} typed`);
+    await expect(dialog.getByLabel(field, { exact: true })).toHaveValue(`${field} typed`);
+    expect(await graphPanels(dialog)).toEqual(panels);
+    await expect(status).toHaveText('Diagnostics pending');
+    expect(await diagnostics.boundingBox()).toEqual(area);
+  }
+  const validated = waitForCoreOperation(page, 'create_graph');
+  await dialog.getByLabel('Show graph title', { exact: true }).uncheck();
+  await validated;
+  await expect(status).toHaveText('Diagnostics complete: 0 findings');
+  expect(await graphPanels(dialog)).toEqual(panels);
+  await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
+  const json = dialog.getByLabel('Graph JSON', { exact: true });
+  await expect(json).toBeVisible();
+  await expect(status).toHaveText('Diagnostics complete: 0 findings');
+  expect(await graphPanels(dialog)).toEqual(panels);
+  await json.fill(`${await json.inputValue()} `);
+  expect(await graphPanels(dialog)).toEqual(panels);
+  await expect(status).toHaveText('Diagnostics pending');
+  expect(await diagnostics.boundingBox()).toEqual(area);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
+test('a press held on a graph library button while the first preview finishes still selects the node', async ({ page }) => {
+  const previews = await holdGraphPreviews(page);
+  const dialog = await openGraphEditor(page);
+  await expect.poll(previews.requests).toBe(1);
+  const button = dialog.getByRole('button', { name: 'Select node user', exact: true });
+  // The bottom edge of the list is where an area appearing below the workspace would slide under the pointer.
+  await button.evaluate(element => {
+    const list = element.closest('.graph-library')!;
+    list.scrollTop += element.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+  });
+  const box = (await button.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  previews.release();
+  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true }).getByRole('status')).toHaveText('Diagnostics complete: 0 findings');
+  await page.mouse.up();
+  await expect(button).toHaveClass(/active/);
+  await expect(dialog.getByLabel('Node label', { exact: true })).toHaveValue('Client');
+  expect(await button.boundingBox()).toEqual(box);
+});
+
+test('graph findings stay closed until the user opens them and stay open across edits', async ({ page }) => {
+  test.setTimeout(60_000);
+  const dialog = await openGraphEditor(page);
+  const diagnostics = dialog.getByRole('region', { name: 'Graph diagnostics', exact: true });
+  const status = diagnostics.getByRole('status');
+  await expect(status).toHaveText('Diagnostics complete: 0 findings');
+  const panels = await graphPanels(dialog);
+  const area = await diagnostics.boundingBox();
+  const spec: GraphSpec = { version: 1, title: 'Graph findings', show_title: false, nodes: [
+    { id: 'source', label: 'Gateway service', x: 100, y: 200, width: 160, height: 120, font_size: 32, group: 'region' },
+    { id: 'target', label: 'Target', x: 800, y: 200, width: 160, height: 120 },
+  ], edges: [{ id: 'boundary', source: 'source', target: 'target', source_port: 'right', target_port: 'left', label: 'Boundary link', label_font_size: 20, label_placement: { position: 0.5, side: 'above', offset: 8, on_overlap: 'warn' } }],
+  groups: [{ id: 'region', label: 'Region', x: 20, y: 80, width: 540, height: 400 }] };
+  await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
+  await dialog.getByLabel('Graph JSON', { exact: true }).fill(JSON.stringify(spec));
+  await dialog.getByRole('tab', { name: 'Canvas', exact: true }).click();
+  await expect(status).toHaveText(/^Diagnostics complete: [1-9]\d* findings$/);
+  const count = Number((await status.textContent())!.match(/\d+/)![0]);
+  const show = diagnostics.getByRole('button', { name: 'Show findings', exact: true });
+  await expect(show).toHaveAttribute('aria-expanded', 'false');
+  await expect(diagnostics.getByRole('list')).toHaveCount(0);
+  expect(await graphPanels(dialog)).toEqual(panels);
+  expect(await diagnostics.boundingBox()).toEqual(area);
+  await show.click();
+  const hide = diagnostics.getByRole('button', { name: 'Hide findings', exact: true });
+  await expect(hide).toHaveAttribute('aria-expanded', 'true');
+  await expect(show).toHaveCount(0);
+  const list = diagnostics.getByRole('list', { name: 'Diagnostic findings', exact: true });
+  await expect(list).toHaveAttribute('id', (await hide.getAttribute('aria-controls'))!);
+  await expect(list.getByRole('listitem')).toHaveCount(count);
+  await expect(list).toContainText('GRAPH_NODE_LABEL_WRAPPED');
+  await expect(list).toContainText('GRAPH_LABEL_BORDER_OVERLAP');
+  expect((await diagnostics.boundingBox())!.height).toBeGreaterThan(area!.height);
+  await hide.press('Tab');
+  await expect(list).toBeFocused();
+  await dialog.getByRole('button', { name: 'Select node target', exact: true }).click();
+  await dialog.getByLabel('Node label', { exact: true }).fill('Sink');
+  const edited = waitForCoreOperation(page, 'create_graph');
+  await dialog.getByRole('button', { name: 'Apply node', exact: true }).click();
+  await edited;
+  await expect(status).toHaveText(/^Diagnostics complete: [1-9]\d* findings$/);
+  await expect(dialog.locator('.react-flow__node[data-id="target"]')).toContainText('Sink');
+  await expect(hide).toHaveAttribute('aria-expanded', 'true');
+  await expect(list.getByRole('listitem')).toHaveCount(Number((await status.textContent())!.match(/\d+/)![0]));
+  await expect(list).toContainText('GRAPH_LABEL_BORDER_OVERLAP');
+  await hide.click();
+  await expect(show).toHaveAttribute('aria-expanded', 'false');
+  await expect(diagnostics.getByRole('list')).toHaveCount(0);
+  expect(await graphPanels(dialog)).toEqual(panels);
+  await show.click();
+  await expect(list).toBeVisible();
+  const cleared = waitForCoreOperation(page, 'create_graph');
+  await dialog.getByLabel('Graph example', { exact: true }).selectOption({ index: 1 });
+  await cleared;
+  await expect(status).toHaveText('Diagnostics complete: 0 findings');
+  await expect(diagnostics.getByRole('button')).toHaveCount(0);
+  await expect(diagnostics.getByRole('list')).toHaveCount(0);
+  expect(await graphPanels(dialog)).toEqual(panels);
+  expect(await diagnostics.boundingBox()).toEqual(area);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
 });
 
 test('graph authoring controls retain manual paths custom ports badges and group spacing', async ({ page }) => {
@@ -563,7 +726,7 @@ test('direct service icons keep presentation, resize, history and editable PPTX 
   await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: file.suggestedFilename(), mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: await readFile((await file.path())!) });
   await page.getByRole('button', { name: /^Select graph-/ }).click();
   await page.getByRole('button', { name: 'Edit graph', exact: true }).click();
-  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true }).getByRole('status')).toContainText('Diagnostics complete');
   await dialog.getByRole('button', { name: `Select node ${service.id}`, exact: true }).click();
   await expect(dialog.getByLabel('Node presentation', { exact: true })).toHaveValue('icon');
   await expect(node.locator('img')).toHaveAttribute('alt', 'Orbit (Lucide)');
@@ -861,7 +1024,7 @@ test('graph node icons retain labels, connections, history and single-PPTX editi
   await expect(page.locator('.thumbnail')).toHaveCount(1);
   await page.getByRole('button', { name: 'Architecture diagram', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Architecture diagram', exact: true });
-  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true }).getByRole('status')).toContainText('Diagnostics complete');
   await dialog.getByRole('button', { name: 'Select node api', exact: true }).click();
   await dialog.getByLabel('Node label', { exact: true }).fill('Service API');
   await dialog.getByRole('button', { name: 'Choose node icon', exact: true }).click();
@@ -913,7 +1076,7 @@ test('graph node icons retain labels, connections, history and single-PPTX editi
   await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: file.suggestedFilename(), mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: await readFile((await file.path())!) });
   await page.getByRole('button', { name: /^Select graph-/ }).click();
   await page.getByRole('button', { name: 'Edit graph', exact: true }).click();
-  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true }).getByRole('status')).toContainText('Diagnostics complete');
   await dialog.getByRole('button', { name: 'Select node api', exact: true }).click();
   await expect(icon).toHaveAttribute('alt', 'Cloud (Lucide)');
   await dialog.getByRole('button', { name: 'Remove node icon', exact: true }).click();
@@ -939,7 +1102,7 @@ test('graph icon import rejects active SVG and invalid images without losing the
   await openSample(page);
   await page.getByRole('button', { name: 'Architecture diagram', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Architecture diagram', exact: true });
-  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true }).getByRole('status')).toContainText('Diagnostics complete');
   await dialog.getByRole('button', { name: 'Select node user', exact: true }).click();
   await dialog.getByLabel('Node label', { exact: true }).fill('Retained draft');
   await dialog.getByRole('button', { name: 'Choose node icon', exact: true }).click();
@@ -1072,7 +1235,7 @@ for (const width of [1440, 390]) {
     expect(results.violations.filter((issue) => ['serious', 'critical'].includes(issue.impact ?? ''))).toEqual([]);
     await page.evaluate(() => document.fonts.ready);
     await dialog.screenshot({ path: `.artifacts/graph-editor-${width}.png` });
-    await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('region', { name: 'Graph diagnostics', exact: true }).getByRole('status')).toContainText('Diagnostics complete');
     await dialog.getByRole('button', { name: 'Select node api', exact: true }).click();
     await expect(dialog.locator('.graph-fitted-label')).toHaveCount(3);
     await dialog.getByLabel('Node detail', { exact: true }).fill('Routes validated requests.');

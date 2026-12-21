@@ -324,6 +324,18 @@ rejected rather than drawn. In PowerPoint those custom routes are freeform
 lines: they keep their shape but do not follow a moved box, so change the part
 data in AISlide instead of dragging steps in Office.
 
+In guided creation the step frames of a swimlane take the height their names
+need at the raised text size, up to the free height of the lane, and flow
+labels get a frame for that size. Keep step names short all the same: at 24px
+(`authoring.context: "projection"`) with three lanes a task box holds two
+lines of about 3 full-width characters at seven columns, 4 at six, 5 at five
+and 6 at four or fewer. Four or five lanes leave a task box one line; a
+decision diamond holds one line of 2 to 4 characters with three or four lanes
+and nothing with five. At 16px (reading) with three lanes a task box holds
+four lines of about 4 characters at seven columns and of 9 at four. A name
+that does not fit is rejected with a message that gives these numbers for
+that swimlane; use fewer columns or lanes, shorter names or `diagram/custom`.
+
 ## Section Divider
 
 No part is needed. On a new slide add: a `@dk1` rect over (0,0,1280,720) or its

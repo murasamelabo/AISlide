@@ -226,6 +226,106 @@ test('issue51 full tool-profile defaults detail to summary, omits filtered part_
   }
 });
 
+test('issue145 finalize_presentation page_scope counts the pages the core recorded as rendered or preflighted, not the requested selection', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aislide-issue145-'));
+  try {
+    await feedbackMcpFixture(async ({ call, calls, fixture }) => {
+      const slides = Array.from({ length: 12 }, (_, index) => ({ id: `slide-${index + 1}`, title: `Slide ${index + 1}`, background: 'FFFFFF', elements: [], notes: '' }));
+      const everyPage = slides.map((_, index) => index);
+      const file = (kind, suffix, page_indices) => {
+        const bytes = Buffer.from(`PK\x03\x04synthetic ${kind}`);
+        return { kind, suffix, mime_type: 'application/octet-stream', page_indices, byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), base64: bytes.toString('base64') };
+      };
+      // The stand-in core records a scope of its own for each part of a delivery. The real core renders and preflights the same
+      // selection, so only a stand-in can show that page_scope is the union of what was recorded and not an echo of the request.
+      let recorded;
+      fixture.onRequest = async request => {
+        if (request.op === 'create_presentation') return { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: request.title, width: 1280, height: 720, slides } };
+        if (request.op === 'prepare_delivery') {
+          const scope = typeof recorded === 'function' ? recorded(request.options) : recorded;
+          return {
+            revision: 0, hash: request.document.hash, files: [file('pptx', '.pptx', everyPage), ...scope.files],
+            manifest: { format: 'aislide.delivery', version: 1, producer: { name: 'aislide', version: '0.1.0', engine: 'aislide-core', contract_version: 1 }, document: { id: request.document.id, revision: 0, hash: request.document.hash, title: 'scope', slide_count: slides.length }, options: request.options, files: [], preview_pages: [], multi_file_atomic: false, checks: { preflight_page_indices: scope.preflight, static_render_page_indices: scope.rendered, office_visual_parity: false }, preflight: null, render_warnings: [], privacy: {}, limitations: [] },
+          };
+        }
+        throw new Error(`Unexpected request: ${request.op}`);
+      };
+      const { deck_id } = await call('create_presentation', { title: 'scope' });
+      let deliveries = 0;
+      const finalize = async (scope, options) => {
+        recorded = scope;
+        return call('finalize_presentation', { deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), name: `scope-${deliveries += 1}`, options, include_images: false });
+      };
+      const requested = () => calls.findLast(entry => entry.request.op === 'prepare_delivery').request.options.page_indices;
+
+      // Nothing per page: the key stays, and no page is reported as selected, with or without an explicit selection.
+      assert.deepEqual((await finalize({ rendered: [], preflight: [], files: [] }, { preview: 'none', preflight: false })).page_scope, { total: 12, selected: 0, unselected: 12 });
+      assert.deepEqual((await finalize({ rendered: [], preflight: [], files: [] }, { preview: 'none', preflight: false, page_indices: [1, 3, 5] })).page_scope, { total: 12, selected: 0, unselected: 12 });
+      assert.deepEqual(requested(), [1, 3, 5]);
+      // Whole-deck files (PPTX, notes, source report) are not a page check.
+      assert.deepEqual((await finalize({ rendered: [], preflight: [], files: [file('notes', '-notes.txt', everyPage), file('source_report', '-sources.json', everyPage)] }, { preview: 'none', preflight: false, notes: true, source_report: true })).page_scope, { total: 12, selected: 0, unselected: 12 });
+      // Rendering only, preflight only, and both: a page in both is counted once.
+      assert.deepEqual((await finalize({ rendered: [0, 1, 2], preflight: [], files: [file('preview', '-overview.png', [0, 1, 2])] }, { preflight: false })).page_scope, { total: 12, selected: 3, unselected: 9 });
+      assert.deepEqual((await finalize({ rendered: [], preflight: [4, 5], files: [] }, { preview: 'none' })).page_scope, { total: 12, selected: 2, unselected: 10 });
+      assert.deepEqual((await finalize({ rendered: [0, 1, 2], preflight: [2, 3], files: [file('preview', '-overview.png', [0, 1, 2])] }, {})).page_scope, { total: 12, selected: 4, unselected: 8 });
+      // The pages of a rendered file count even where the checks do not list them.
+      assert.deepEqual((await finalize({ rendered: [], preflight: [9], files: [file('pdf', '.pdf', [6, 7]), file('preview', '-page-012.png', [11])] }, { pdf: true, preview: 'pages' })).page_scope, { total: 12, selected: 4, unselected: 8 });
+      // An explicit selection still reaches the core, and the pages it records for that selection are the ones reported.
+      const echo = options => ({ rendered: options.page_indices, preflight: options.page_indices, files: [file('preview', '-overview.png', options.page_indices)] });
+      assert.deepEqual((await finalize(echo, { page_indices: [9, 10, 11] })).page_scope, { total: 12, selected: 3, unselected: 9 });
+      assert.deepEqual(requested(), [9, 10, 11]);
+      assert.deepEqual((await finalize(echo, undefined)).page_scope, { total: 12, selected: 8, unselected: 4 });
+      assert.deepEqual(requested(), [0, 1, 2, 3, 4, 5, 6, 7]);
+    }, ['--tool-profile', 'full', '--output-dir', directory]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('issue145 finalize_presentation through the real core reports no selected page for a PPTX-only delivery and the recorded pages otherwise', { timeout: 300000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aislide-issue145-core-'));
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full', '--output-dir', directory], stderr: 'pipe', env: coreEnvironment });
+  const client = new Client({ name: 'aislide-issue145-test', version: '1.0.0' });
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return JSON.parse(result.content[0].text);
+  };
+  try {
+    await client.connect(transport);
+    const twelve = await call('compile_report', { report: await call('sample_report') });
+    assert.equal(twelve.slides, 12);
+    const single = await call('create_presentation', { title: 'Synthetic single page' });
+    let deliveries = 0;
+    const finalize = async (deck_id, options) => {
+      const { revision, hash } = await call('get_deck_summary', { deck_id, limit: 1 });
+      return call('finalize_presentation', { deck_id, expected_revision: revision, expected_hash: hash, name: `scope-${deliveries += 1}`, ...(options ? { options } : {}), include_images: false });
+    };
+    const firstEight = [0, 1, 2, 3, 4, 5, 6, 7];
+    for (const [label, deck_id, total, options, rendered, preflight] of [
+      ['PPTX only, 12 pages', twelve.deck_id, 12, { preview: 'none', preflight: false }, [], []],
+      ['PPTX only, 1 page', single.deck_id, 1, { preview: 'none', preflight: false }, [], []],
+      ['PPTX only with a selection', twelve.deck_id, 12, { preview: 'none', preflight: false, page_indices: [9, 10] }, [], []],
+      ['preview only', twelve.deck_id, 12, { preflight: false }, firstEight, []],
+      ['preflight only', twelve.deck_id, 12, { preview: 'none' }, [], firstEight],
+      ['preview and preflight of a selection', twelve.deck_id, 12, { page_indices: [9, 10, 11] }, [9, 10, 11], [9, 10, 11]],
+      ['PDF only', twelve.deck_id, 12, { preview: 'none', preflight: false, pdf: true, page_indices: [0, 11] }, [0, 11], []],
+      ['defaults, 1 page', single.deck_id, 1, undefined, [0], [0]],
+    ]) {
+      const delivery = await finalize(deck_id, options);
+      assert.deepEqual(delivery.checks.static_render_page_indices, rendered, label);
+      assert.deepEqual(delivery.checks.preflight_page_indices, preflight, label);
+      const selected = new Set([...rendered, ...preflight]).size;
+      assert.deepEqual(delivery.page_scope, { total, selected, unselected: total - selected }, label);
+      assert.deepEqual(delivery.files.filter(entry => !['pptx', 'notes', 'source_report'].includes(entry.kind)).flatMap(entry => entry.page_indices).filter(index => !rendered.includes(index)), [], label);
+      if (!selected) assert.deepEqual(delivery.files.map(entry => entry.kind), ['pptx'], label);
+    }
+  } finally {
+    await client.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('issue52 catalog and tool search queries match all whitespace-separated terms in any order and return zero-match diagnostics', async () => {
   await feedbackMcpFixture(async ({ call, fixture }) => {
     const presets = [
