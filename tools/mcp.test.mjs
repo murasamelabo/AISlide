@@ -6276,6 +6276,25 @@ test('an answer above the size of one MCP message is an error that keeps the ser
     // A vector picture keeps its SVG source beside the PNG that stands in for it.
     const vector = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#087F73"/></svg>';
     await call('add_asset', { deck_id: small.deck_id, expected_revision: 1, slide_id: page, id: 'vector', size: 64, alt: 'Synthetic vector', mime_type: 'image/svg+xml', base64: Buffer.from(vector).toString('base64') });
+    // The id of an element is any text, also the name of a field that carries bytes or a name that JavaScript treats in its own way. The
+    // review of a slide keeps the header rule and the accessibility of an element under its id.
+    const named = await call('get_deck_summary', { deck_id: small.deck_id });
+    const marks = ['base64', 'svg', '__proto__'];
+    await call('apply_operations', { deck_id: small.deck_id, expected_revision: named.revision, expected_hash: named.hash, operations: [
+      { op: 'add_elements', slide_id: page, elements: marks.map((id, index) => ({ type: 'table', id, x: 80, y: 120 + index * 160, width: 400, height: 120, rows: [['Synthetic', 'Value'], ['Row', '1']], font_size: 20 })) },
+      ...marks.map(element_id => ({ op: 'set_table_headers', slide_id: page, element_id, policy: 'first_row' })),
+      ...marks.map(element_id => ({ op: 'set_accessibility', slide_id: page, element_id, metadata: { title: `Synthetic ${element_id}`, description: 'A synthetic table', decorative: false } })),
+    ] });
+    const read = async binary => (await client.callTool({ name: 'get_document', arguments: { deck_id: small.deck_id, binary } })).content[0].text;
+    const complete = JSON.parse(await read('include'));
+    for (const id of marks) {
+      assert.equal(Object.getOwnPropertyDescriptor(complete.deck.slides[0].review.table_headers, id)?.value, 'first_row', id);
+      assert.equal(Object.getOwnPropertyDescriptor(complete.deck.slides[0].review.accessibility, id)?.value.title, `Synthetic ${id}`, id);
+    }
+    const { omitted: left, ...reviewed } = JSON.parse(await read('omit'));
+    assert.deepEqual(left.binary.map(entry => entry.path.replace(/\/\d+/g, '/0')).sort(), ['/deck/slides/0/elements/0/base64', '/deck/slides/0/elements/0/base64', '/deck/slides/0/elements/0/svg']);
+    for (const { path } of left.binary) at(reviewed, path.slice(0, path.lastIndexOf('/')))[path.slice(path.lastIndexOf('/') + 1)] = at(complete, path);
+    assert.equal(JSON.stringify(reviewed), JSON.stringify(complete), 'the texts under those names are as they were');
     const exported = await call('export_pptx', { deck_id: small.deck_id, filename: 'small.pptx' });
     const file = await readFile(exported.path);
     const opened = await call('open_pptx', { base64: file.toString('base64') });
@@ -6303,6 +6322,95 @@ test('an answer above the size of one MCP message is an error that keeps the ser
   } finally {
     await client.close();
     await rm(outDir, { recursive: true, force: true });
+  }
+});
+
+test('binary:"omit" leaves out the bytes of a file and no text that an author keeps under the same name', async () => {
+  await feedbackMcpFixture(async ({ registrations, call, fixture }) => {
+    const bytes = text => Buffer.from(text).toString('base64');
+    const icon = alt => ({ base64: bytes(alt), mime_type: 'image/png', alt, decorative: false });
+    const frame = { x: 0, y: 0, width: 80, height: 80 };
+    // Every kind of object that carries bytes, and the maps by element or slide id with the names of their fields as ids. JSON.parse makes
+    // "__proto__" a member like any other, as it is in what the core sends.
+    const synthetic = document => ({ ...document,
+      deck: { ...document.deck,
+        embedded_fonts: [{ family: 'Synthetic', style: 'Regular', base64: bytes('font'), license_acknowledged: false }],
+        design: { theme: { name: 'Synthetic', colors: { dk1: '000000' } }, masters: [{ id: 'master', elements: [{ type: 'picture', id: 'logo', ...frame, base64: bytes('logo'), mime_type: 'image/jpeg', alt: '' }] }], layouts: [] },
+        slides: [{ ...document.deck.slides[0],
+          elements: [{ type: 'group', id: 'group', ...frame, children: [{ type: 'picture', id: 'vector', ...frame, base64: bytes('raster'), svg: bytes('vector'), mime_type: 'image/png', alt: 'base64' }] }],
+          review: JSON.parse(`{"table_headers":{"base64":"first_row","svg":"both","mime_type":"none","sha256":"none","__proto__":"first_column"},
+            "accessibility":{"base64":{"title":"Synthetic","decorative":false},"__proto__":{"title":"Kept","decorative":false},"constructor":{"decorative":true}}}`) }] },
+      references: { page_sha256: { base64: 'a'.repeat(64), sha256: 'b'.repeat(64), svg: 'c'.repeat(64) } },
+      parts: [{ slide_id: 'slide-1', element_id: 'part', spec: { data: { kind: 'nodes', nodes: [{ id: 'base64', label: 'base64', icon: icon('node') }] } } }],
+      origin: { base64: bytes('opened file'), sha256: 'd'.repeat(64), native: true } });
+    fixture.onRequest = request => request.op === 'create_presentation' ? synthetic(fixture.answer(request)) : fixture.answer(request);
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic' });
+    const read = async (name, binary) => {
+      const tool = registrations.get(name);
+      const { content, structuredContent, isError } = await tool.callback(tool.config.inputSchema.parse({ deck_id, binary }), { signal: new AbortController().signal });
+      assert.ok(!isError, content[0].text);
+      // The full profile gives the same answer a second time as an object.
+      assert.equal(JSON.stringify(structuredContent), content[0].text);
+      return content[0].text;
+    };
+    const fields = { get_document: [['/deck/slides/0/elements/0/children/0/base64', 'raster'], ['/deck/slides/0/elements/0/children/0/svg', 'vector'], ['/deck/embedded_fonts/0/base64', 'font'],
+      ['/deck/design/masters/0/elements/0/base64', 'logo'], ['/parts/0/spec/data/nodes/0/icon/base64', 'node'], ['/origin/base64', 'opened file']] };
+    fields.get_deck = fields.get_document.filter(([path]) => path.startsWith('/deck/')).map(([path, text]) => [path.slice('/deck'.length), text]);
+    for (const [name, expected] of Object.entries(fields)) {
+      const whole = await read(name, 'include');
+      const { omitted, ...light } = JSON.parse(await read(name, 'omit'));
+      assert.deepEqual(new Map(omitted.binary.map(entry => [entry.path, entry.bytes])), new Map(expected.map(([path, text]) => [path, text.length])), name);
+      for (const [path, text] of expected) {
+        const keys = path.slice(1).split('/');
+        const holder = keys.slice(0, -1).reduce((node, key) => node[key], light);
+        assert.equal(holder[keys.at(-1)], '', path);
+        holder[keys.at(-1)] = bytes(text);
+      }
+      assert.equal(JSON.stringify(light), whole, `${name}: everything else is as it was`);
+    }
+  });
+});
+
+test('an error that quotes a long part of its request is cut to its beginning, and the server keeps its decks', { timeout: 240000 }, async () => {
+  // The real server over stdio and the real SDK client, which ends the connection when a message is above 10 MiB.
+  const client = new Client({ name: 'large-error-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  try {
+    await client.connect(transport);
+    const created = await client.callTool({ name: 'create_presentation', arguments: { title: 'Synthetic' } });
+    const { deck_id } = JSON.parse(created.content[0].text);
+    const document = JSON.parse((await client.callTool({ name: 'get_document', arguments: { deck_id } })).content[0].text);
+    // 12 MiB of a character that takes two UTF-16 units: with and without one unit before it, one of the two cuts falls in its middle.
+    const long = '\u{1F600}'.repeat(3 * 1048576);
+    const failed = async (name, args) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, true, name.slice(0, 40));
+      assert.equal(result.content.length, 1);
+      return result.content[0].text;
+    };
+    const errors = {
+      // The SDK checks the arguments before a tool runs.
+      'an unknown argument': [await failed('list_fonts', { deck_id, [long]: 1 }), /^MCP error -32602: Input validation error: Invalid arguments for tool list_fonts: [^\u{1F600}]*\u{1F600}{900}/u],
+      'an unknown argument, one unit on': [await failed('list_fonts', { deck_id, [`n${long}`]: 1 }), /^MCP error -32602: Input validation error: Invalid arguments for tool list_fonts: [^\u{1F600}]*n\u{1F600}{900}/u],
+      // The core checks the document that a tool hands on.
+      'an unknown field of a document': [await failed('verify_recovery', { document_json: JSON.stringify({ ...document, [long]: 1 }) }), /^[^\u{1F600}]*unknown field [^\u{1F600}]*\u{1F600}{900}/u],
+      'an unknown tool': [await failed(long, {}), /^MCP error -32602: Tool \u{1F600}{900}/u],
+      // An error of the protocol, which is not the answer of a tool.
+      'an unknown resource': [await client.readResource({ uri: `aislide://${'n'.repeat(11 * 1048576)}` }).then(() => assert.fail('there is no such resource'), error => {
+        assert.equal(error.code, -32602);
+        return error.message;
+      }), /^MCP error -32602: .*Resource aislide:\/\/n{900}/],
+    };
+    for (const [what, [message, beginning]] of Object.entries(errors)) {
+      assert.match(message, beginning, what);
+      const stated = /… \(cut here: the whole error is 1[12]\.\d MiB \((\d+) bytes\), above the 8\.0 MiB \(8388608 bytes\) that one answer may carry\)$/.exec(message);
+      assert.ok(stated && Number(stated[1]) > 10 * 1048576, `${what}: ${message.slice(-300)}`);
+      assert.ok(message.isWellFormed() && Buffer.byteLength(message) < 8192, `${what}: ${Buffer.byteLength(message)} bytes`);
+    }
+    const decks = JSON.parse((await client.callTool({ name: 'list_decks', arguments: {} })).content[0].text).decks;
+    assert.deepEqual(decks.map(deck => deck.deck_id), [deck_id]);
+  } finally {
+    await client.close();
   }
 });
 

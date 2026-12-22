@@ -1228,7 +1228,33 @@ function answerTooLarge(name, readOnly, size, limit, answer) {
 	return `${name}: the answer is ${mebibytes(size)} (${size} bytes), above the ${mebibytes(limit)} (${limit} bytes) that one answer may carry. ${state} ${typeof advice === 'function' ? advice(answer) : advice}`;
 }
 
-// A copy of a document or a deck in which every base64 value is the empty text: the values under the key base64, and the SVG source that a
+// An error can quote what its request held, such as the name of a field or of a tool that does not exist, and a request may be larger than
+// what one answer may carry. The MCP SDK writes some errors itself, before a tool runs, so the limit is applied where every message
+// leaves. An error above it keeps the beginning of its text, which says what was wrong, and states its size.
+const ERROR_BEGINNING = 2000;
+class LimitedTransport extends StdioServerTransport {
+	send(message, ...options) { return super.send(withinLimit(message), ...options); }
+}
+function withinLimit(message) {
+	const { error, result } = message;
+	if (!error && !result?.isError) return message;
+	const size = Buffer.byteLength(JSON.stringify(message));
+	if (size <= MAX_ANSWER_BYTES) return message;
+	const whole = error ? error.message : result.content?.find(item => item.type === 'text')?.text ?? '';
+	// A character of two UTF-16 units is not cut in the middle.
+	const beginning = whole.slice(0, ERROR_BEGINNING).replace(/[\uD800-\uDBFF]$/, '');
+	const text = `${beginning}… (cut here: the whole error is ${mebibytes(size)} (${size} bytes), above the ${mebibytes(MAX_ANSWER_BYTES)} (${MAX_ANSWER_BYTES} bytes) that one answer may carry)`;
+	return error ? { ...message, error: { code: error.code, message: text } } : { ...message, result: { ...(result._meta ? { _meta: result._meta } : {}), content: [{ type: 'text', text }], isError: true } };
+}
+
+// Whether an object of a document carries the bytes of a file in its base64. What stands beside it says so: a picture has its type, an icon
+// the MIME type of its image, an embedded font whether its license was acknowledged, and the opened file is the origin of the document. The
+// key alone does not: review.table_headers and references.page_sha256 hold texts by the id of an element or a slide, which may be "base64".
+function carriesBytes(node, path) {
+	return node.type === 'picture' || (typeof node.mime_type === 'string' && node.mime_type.startsWith('image/')) || typeof node.license_acknowledged === 'boolean' || path === '/origin';
+}
+
+// A copy of a document or a deck in which every base64 value is the empty text: the base64 of the objects above, and the SVG source that a
 // vector picture keeps beside its raster fallback under the key svg. omitted.binary lists what was left out, by JSON Pointer from the root
 // of the copy and with the size of the bytes that the value encodes, so that a reader sees where a picture, an icon, a font or the opened
 // file is without receiving megabytes of it. The copy is for reading: its hash is the hash of the whole document.
@@ -1237,15 +1263,14 @@ function withoutBinary(value) {
 	const copy = (node, path) => {
 		if (Array.isArray(node)) return node.map((item, index) => copy(item, `${path}/${index}`));
 		if (node === null || typeof node !== 'object') return node;
-		const result = {};
-		for (const [key, item] of Object.entries(node)) {
+		const carries = carriesBytes(node, path);
+		// An id may also be "__proto__", which fromEntries makes a member like any other and an assignment would not.
+		return Object.fromEntries(Object.entries(node).map(([key, item]) => {
 			const pointer = `${path}/${key.replace(/~/g, '~0').replace(/\//g, '~1')}`;
-			if (typeof item === 'string' && (key === 'base64' || (key === 'svg' && node.type === 'picture'))) {
-				binary.push({ path: pointer, bytes: Math.floor(item.length * 3 / 4) - (item.endsWith('==') ? 2 : item.endsWith('=') ? 1 : 0) });
-				result[key] = '';
-			} else result[key] = copy(item, pointer);
-		}
-		return result;
+			if (!carries || typeof item !== 'string' || (key !== 'base64' && key !== 'svg')) return [key, copy(item, pointer)];
+			binary.push({ path: pointer, bytes: Math.floor(item.length * 3 / 4) - (item.endsWith('==') ? 2 : item.endsWith('=') ? 1 : 0) });
+			return [key, ''];
+		}));
 	};
 	return { ...copy(value, ''), omitted: { binary } };
 }
@@ -2463,4 +2488,4 @@ server.registerResource('proposal-workflow', 'aislide://authoring/proposal-workf
 server.registerPrompt('author_with_proposals', { description: 'Plan a new deck with the user before it is built: propose outlines, a visual per slide and the information to include, record the choice, then create from the plan.' }, async () => ({ messages: [{ role: 'user', content: { type: 'text', text: proposalWorkflow } }] }));
 
 server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions.filter(tool => availableTool(tool) && loadedNow(tool.name)).map(tool => publishedTool(tool)) }));
-await server.connect(new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: MAX_REQUEST_BYTES }));
+await server.connect(new LimitedTransport(process.stdin, process.stdout, { maxBufferSize: MAX_REQUEST_BYTES }));

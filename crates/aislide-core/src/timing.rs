@@ -277,12 +277,11 @@ mod tests {
         }
         let timing = timer.finish(Ok(json!({}))).unwrap()["timing"].clone();
         let phase = |name: &str| timing["phases"][name].as_f64().unwrap();
-        // Sleeping overshoots but never undershoots: the outer phase has its own 20 ms and neither the 40 ms of the inner one nor the
-        // 40 ms that were divided three to one.
-        assert!((20.0..38.0).contains(&phase("verify")), "{timing}");
-        assert!(phase("save") >= 40.0 && phase("raster") >= 30.0 && phase("encode") >= 10.0, "{timing}");
+        // A sleep is never shorter than asked, but a busy machine makes it any amount longer, so a phase has a lower bound only.
+        assert!(phase("verify") >= 20.0 && phase("save") >= 40.0 && phase("raster") >= 30.0 && phase("encode") >= 10.0, "{timing}");
         assert!((phase("raster") / phase("encode") - 3.0).abs() < 0.01, "{timing}");
         assert_eq!(timing["counts"], json!({"verify":1,"save":1,"raster":4,"encode":4}));
+        // The phases add up to the total only while the outer one has neither the 40 ms of the inner one nor the 40 ms that were divided.
         let sum: f64 = timing["phases"].as_object().unwrap().values().map(|value| value.as_f64().unwrap()).sum();
         assert!((sum - timing["total"].as_f64().unwrap()).abs() < 0.01, "{timing}");
     }
