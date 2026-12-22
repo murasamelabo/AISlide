@@ -1,6 +1,6 @@
 ﻿import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -1202,6 +1202,11 @@ const CORE_REFUSAL = /^(?:Invalid input|Unsupported|Resource limit exceeded|XML)
 // larger answer is therefore replaced by an error. The margin is for the JSON-RPC envelope and for what the client still holds of
 // earlier messages.
 const MAX_ANSWER_BYTES = 8 * 1048576;
+// What a message may repeat of its request word for word: an answer repeats the id of the request, and a progress notification the token.
+// The client finds its call by them, so neither is ever cut. The largest answer with an id of this size stays below what the client reads.
+const MAX_REPEATED_BYTES = 1048576;
+// What an id or a token takes in a message. A number takes next to nothing.
+const repeatedBytes = value => typeof value === 'string' ? Buffer.byteLength(JSON.stringify(value)) : 0;
 // What to ask for when the answer of a tool is too large. A tool without an entry gets the general advice.
 const SMALLER_ANSWER = {
 	get_document: ({ omitted }) => omitted
@@ -1234,6 +1239,18 @@ function answerTooLarge(name, readOnly, size, limit, answer) {
 const ERROR_BEGINNING = 2000;
 class LimitedTransport extends StdioServerTransport {
 	send(message, ...options) { return super.send(withinLimit(message), ...options); }
+	// The MCP SDK sets the receiver of the messages when it connects. A request whose id is too long to go back with an answer does not
+	// reach it: the call would be carried out, and the client could not be told. The error that says so has no id, which the protocol allows
+	// for a request that is not valid.
+	set onmessage(receive) {
+		this.receive = receive && ((message, ...rest) => {
+			const size = message.method === undefined ? 0 : repeatedBytes(message.id);
+			if (size <= MAX_REPEATED_BYTES) return receive(message, ...rest);
+			const text = `The id of the request is ${mebibytes(size)} (${size} bytes) as JSON, above the ${mebibytes(MAX_REPEATED_BYTES)} (${MAX_REPEATED_BYTES} bytes) that an answer can repeat. The request was not carried out, and every deck stays open.`;
+			return this.send({ jsonrpc: '2.0', error: { code: ErrorCode.InvalidRequest, message: text } });
+		});
+	}
+	get onmessage() { return this.receive; }
 }
 function withinLimit(message) {
 	const { error, result } = message;
@@ -1299,7 +1316,8 @@ function publishedTool({ schema, ...definition }, forceFull = false) {
 function managedProgress(name, readOnly, extra) {
 	const managed = !readOnly || ['preview_presentation', 'preview_slide_revision', 'preflight_presentation', 'measure_layout', 'check_accessibility', 'validate_deck', 'preview_master_import', 'preview_recipe', 'wait_for_review'].includes(name);
 	const token = extra._meta?.progressToken;
-	if (!managed || !(typeof token === 'string' || Number.isSafeInteger(token)) || typeof extra.sendNotification !== 'function') return () => {};
+	// Without a token, or with one that is too long to go back with every notification, the call runs without notifications.
+	if (!managed || !(typeof token === 'string' || Number.isSafeInteger(token)) || repeatedBytes(token) > MAX_REPEATED_BYTES || typeof extra.sendNotification !== 'function') return () => {};
 	const started = performance.now();
 	let stopped = false;
 	let inFlight = false;

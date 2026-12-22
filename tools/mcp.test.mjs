@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ProgressNotificationSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { guidedExamples } from './guided-demo.mjs';
 import { registerHooks } from 'node:module';
@@ -6410,6 +6410,52 @@ test('an error that quotes a long part of its request is cut to its beginning, a
     const decks = JSON.parse((await client.callTool({ name: 'list_decks', arguments: {} })).content[0].text).decks;
     assert.deepEqual(decks.map(deck => deck.deck_id), [deck_id]);
   } finally {
+    await client.close();
+  }
+});
+
+test('a progress token and a request id come back unchanged up to 1 MiB, and longer ones cost neither the connection nor the decks', { timeout: 240000 }, async () => {
+  // The real server over stdio and the real SDK client, which ends the connection when a message is above 10 MiB.
+  const client = new Client({ name: 'long-identifier-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  const tokens = [];
+  try {
+    await client.connect(transport);
+    client.setNotificationHandler(ProgressNotificationSchema, ({ params }) => { tokens.push(params.progressToken); });
+    const read = async (name, args, _meta) => {
+      const result = await client.callTool({ name, arguments: args, ...(_meta ? { _meta } : {}) });
+      assert.ok(!result.isError, result.content[0].text.slice(0, 300));
+      return JSON.parse(result.content[0].text);
+    };
+    const titles = async () => (await read('list_decks', {})).decks.map(deck => deck.title);
+    const { deck_id } = await read('create_presentation', { title: 'First' });
+
+    // The size counts as JSON, in which a control character takes six bytes.
+    const longest = 't'.repeat(1048576 - 2);
+    for (const [what, progressToken, notified] of [['1 MiB', longest, true], ['one byte more', `${longest}t`, false], ['escapes', '\u0001'.repeat(200000), false], ['11 MiB', 't'.repeat(11 * 1048576), false]]) {
+      tokens.length = 0;
+      const { pages } = await read('preview_presentation', { deck_id, options: { max_dimension: 160 } }, { progressToken });
+      // A preview of more than five seconds reports more than once.
+      assert.ok(pages.length === 1 && (tokens.length > 0) === notified && tokens.every(token => token === progressToken), `${what}: ${tokens.map(token => token.length)}`);
+    }
+
+    // The client numbers its requests itself. The answer to a request that is sent past it reaches it as one that it does not know.
+    const answer = (id, method, params) => new Promise((done, failed) => {
+      client.onerror = error => done(JSON.parse(error.message.replace(/^Received a response for an unknown message ID: /, '')));
+      client.onclose = () => failed(new Error('The connection was closed'));
+      transport.send({ jsonrpc: '2.0', id, method, params }).catch(failed);
+    });
+    const create = title => ['tools/call', { name: 'create_presentation', arguments: { title } }];
+    const answered = await answer(longest, ...create('Second'));
+    assert.ok(answered.id === longest && !answered.result.isError);
+    for (const [what, id, method, params] of [['one byte more', `${longest}t`, ...create('Third')], ['11 MiB', 't'.repeat(11 * 1048576), ...create('Fourth')], ['no tool', 't'.repeat(11 * 1048576), 'tools/list', {}]]) {
+      const { error, ...rest } = await answer(id, method, params);
+      assert.deepEqual(rest, { jsonrpc: '2.0' }, what);
+      assert.deepEqual(error, { code: -32600, message: `The id of the request is ${((id.length + 2) / 1048576).toFixed(1)} MiB (${id.length + 2} bytes) as JSON, above the 1.0 MiB (1048576 bytes) that an answer can repeat. The request was not carried out, and every deck stays open.` });
+    }
+    assert.deepEqual(await titles(), ['First', 'Second']);
+  } finally {
+    client.onclose = undefined;
     await client.close();
   }
 });
