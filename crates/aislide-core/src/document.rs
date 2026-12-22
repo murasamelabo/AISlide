@@ -304,6 +304,7 @@ impl std::fmt::Debug for Verified<'_> {
 
 pub fn verify(document: &Document) -> Result<Verified<'_>> {
     let _phase = crate::timing::span(crate::timing::Phase::Verify);
+    let _keeping = crate::origin_cache::keeping();
     let limit = document.capacity_profile.limits().document_bytes;
     crate::preflight::serialized_bytes(document, limit, "complete document including immutable origin")?;
     crate::preflight::check_deck(&document.deck, document.capacity_profile, document.origin.is_some())?;
@@ -464,6 +465,7 @@ fn presentation(document: &Document) -> Result<Vec<u8>> {
 }
 
 pub fn export(document: &Document) -> Result<Value> {
+    let _keeping = crate::origin_cache::keeping();
     export_internal(verify(document)?, true)
 }
 
@@ -501,6 +503,7 @@ pub fn open(base64: &str, checkpoint: Checkpoint) -> Result<Document> {
 }
 
 pub fn export_presentation(document: &Document) -> Result<Value> {
+    let _keeping = crate::origin_cache::keeping();
     export_internal(verify(document)?, false)
 }
 

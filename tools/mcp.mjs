@@ -1575,8 +1575,8 @@ register('export_clean_copy', 'Export only a NEW PPTX after explicit category se
 	if (signal.aborted) throw new Error('Operation cancelled');
 	const normalizedFilename = normalizePlainFilename(filename);
 	const bytes = Buffer.from(result.base64, 'base64'); const destination = join(outputDirectory, normalizedFilename);
-	await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), destination, bytes, signal);
-	return { new_document_id, path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), inspection: result.inspection, ...(result.warnings?.length ? { warnings: result.warnings } : {}) };
+	const cleanup_errors = await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), destination, bytes, signal);
+	return { new_document_id, path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), inspection: result.inspection, ...(result.warnings?.length ? { warnings: result.warnings } : {}), ...(cleanup_errors.length ? { cleanup_errors } : {}) };
 });
 register('search_text', 'Search current scene text using Unicode-scalar ranges and bounded literal matching. Returns {matches, truncated}: at most max_matches matches (default 100, up to 1024) in document order, and truncated=true when more exist; raise max_matches or narrow the query. Does not mutate the document. Unsupported rich content follows the current core support contract.', { deck_id: handle, options: searchSchema }, true, async ({ deck_id, options }, signal) => getDeck(deck_id).searchText(options, { signal }));
 register('import_proofing_dictionary', 'Parse supplied UTF-8 word-list or JSON dictionary content locally. 512 KiB maximum. User must have rights to the supplied data. No paths, OS install, model, or network lookup.', { language: proofLanguageSchema, format: z.enum(['wordlist', 'json']), content: z.string().max(524288) }, true, async (input, signal) => client.importProofingDictionary(input, { signal }));
@@ -1664,8 +1664,8 @@ register('export_template', 'Save a new POTX or THMX only inside the operator-ap
 	if (result.filename !== `template.${kind}`) throw new Error('Core returned an unexpected template format');
 	if (signal.aborted) throw new Error('Operation cancelled');
 	const bytes = Buffer.from(result.base64, 'base64'); const destination = join(outputDirectory, filename);
-	await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), destination, bytes, signal);
-	return { path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), kind };
+	const cleanup_errors = await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), destination, bytes, signal);
+	return { path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), kind, ...(cleanup_errors.length ? { cleanup_errors } : {}) };
 });
 register('create_presentation', 'Create a blank one-slide presentation. Optional setup applies a design preset, then explicit theme and font family before revision zero. Set fonts before inserting parts or graphs. Font names do not install fonts. No synthetic report, file writes or network access.', { title: z.string().min(1).max(120), setup: z.object({ design_preset: z.enum(['public', 'minimal', 'stylish', 'pop', 'dynamic', 'trust', 'luxury']).optional(), theme: themeSchema.optional(), font_family: z.string().min(1).max(100).refine(value => value.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value), 'Use a nonempty font name without control characters').optional() }).strict().optional(), plan_id: planArgument }, false, async ({ title, setup, plan_id }, signal, options) => {
 	const plan = planFor(plan_id, 'create_presentation');
@@ -1783,15 +1783,16 @@ register('export_static', 'Export selected/all pages as one multipage PDF or ind
 		catch (error) { if (error.code !== 'ENOENT') throw error; }
 	}
 	const published = [];
+	const cleanup_errors = [];
 	try {
 		for (const file of files) {
 			const bytes = Buffer.from(file.base64, 'base64');
-			await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), file.path, bytes, signal);
+			cleanup_errors.push(...await publishNewFile(join(outputDirectory, `.aislide-${randomUUID()}.tmp`), file.path, bytes, signal));
 			const { base64: _base64, ...metadata } = file;
 			published.push({ ...metadata, filename: file.path.split(/[\\/]/).at(-1), sha256: createHash('sha256').update(bytes).digest('hex') });
 		}
 	} catch (error) { throw new Error(`Static publication failed; public paths were not removed. Published: ${JSON.stringify(published.map(file => file.path))}. ${error.message}`); }
-	return { ...result, files: published };
+	return { ...result, files: published, ...(cleanup_errors.length ? { cleanup_errors } : {}) };
 });
 register('edit_slides', 'Insert, duplicate, remove, move or rename slides in one undoable revision. Preserve native parts and metadata; reject unsafe sections/custom shows and removing the final slide.', { deck_id: handle, expected_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), operations: slideOperations }, false, async ({ deck_id, expected_revision, operations }, signal) => {
 	const state = getDeck(deck_id); await state.editSlides(operations, { expectedRevision: expected_revision, signal });
@@ -2346,8 +2347,8 @@ register('export_pptx', 'Save one native PPTX including optional sources/binding
 	const bytes = Buffer.from(base64, 'base64');
 	const destination = join(outputDirectory, filename);
 	const temporary = join(outputDirectory, `.aislide-${randomUUID()}.tmp`);
-	await publishNewFile(temporary, destination, bytes, signal);
-	return { path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+	const cleanup_errors = await publishNewFile(temporary, destination, bytes, signal);
+	return { path: destination, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), ...(cleanup_errors.length ? { cleanup_errors } : {}) };
 });
 register('export_powerpoint_interactive', 'Export a NEW PPTX with AISlide-owned content add-ins and native static fallback plus its manifest. Requires approved output directory, installation of this own add-in and reachable trusted HTTPS runtime on each recipient machine. Not Copilot add-in impersonation, not standalone embedded HTML. Does not install, trust certificates, fetch URLs or mutate the source document. Office playback needs separate verification.', {
     deck_id: handle, filename: filenameSchema,

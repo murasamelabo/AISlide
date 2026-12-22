@@ -4,12 +4,13 @@
 //! and to check that the deck can still be saved into it, and one edit seals twice: the document it is given and the document it
 //! produces. Other steps of the same request (the guard for regenerated parts, a selection, the export) open the file again. The file
 //! does not change within a request, so the opened package, the deck read from it and the last deck saved into it are kept for the
-//! thread. The key is the SHA-256 of the decoded bytes at hand, never the digest that a document states, so that a forged origin cannot
-//! meet the entry of another file. One origin is kept: a request works on one presentation, and its package can be large.
+//! thread, and are gone when the request has ended (`keeping`). The key is the SHA-256 of the decoded bytes at hand, never the digest
+//! that a document states, so that a forged origin cannot meet the entry of another file. One origin is kept: a request works on one
+//! presentation, and its package can be large.
 
 use crate::{native::NativeDeck, package::Package, Result};
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, sync::Arc};
+use std::{cell::{Cell, RefCell}, marker::PhantomData, sync::Arc};
 
 /// A saved presentation is remembered up to the largest archive that any capacity profile exports.
 const MAX_SAVED_BYTES: usize = crate::limits::LARGE.archive_bytes;
@@ -35,19 +36,39 @@ struct Saved { native: bool, deck_sha256: String, bytes: Arc<Vec<u8>> }
 
 thread_local! {
     static CACHE: RefCell<Option<Entry>> = const { RefCell::new(None) };
+    /// How many `Keeping` live on this thread.
+    static KEEPING: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
 thread_local! {
     /// Lets a test run the same request with nothing remembered.
-    pub(crate) static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static DISABLED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn disabled() -> bool {
     #[cfg(test)]
-    { DISABLED.with(std::cell::Cell::get) }
+    { DISABLED.with(Cell::get) }
     #[cfg(not(test))]
     { false }
+}
+
+/// What this thread reads from an origin is kept while one of these lives, and goes with the last of them. It belongs to its thread.
+pub(crate) struct Keeping(PhantomData<*const ()>);
+
+/// Keeps what is read from an origin until the answer is dropped: for a request, or for a call that reads the file more than once.
+/// Nothing is kept outside of it. The desktop application answers requests on threads that live on, and shows a dialog between two
+/// calls into this library: a presentation can be large, and it would stay in memory for as long.
+pub(crate) fn keeping() -> Keeping {
+    KEEPING.with(|keeping| keeping.set(keeping.get() + 1));
+    Keeping(PhantomData)
+}
+
+impl Drop for Keeping {
+    fn drop(&mut self) {
+        let others = KEEPING.with(|keeping| { keeping.set(keeping.get() - 1); keeping.get() });
+        if others == 0 { CACHE.with(|cache| cache.take()); }
+    }
 }
 
 impl Origin {
@@ -69,7 +90,7 @@ impl Origin {
 
     /// Keeps something for this origin, in place of what was kept for another origin.
     fn keep(&self, write: impl FnOnce(&mut Entry)) {
-        if disabled() { return; }
+        if disabled() || KEEPING.with(Cell::get) == 0 { return; }
         CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
             if cache.as_ref().is_none_or(|entry| entry.sha256 != self.sha256) { *cache = Some(Entry { sha256: self.sha256.clone(), ..Entry::default() }); }
@@ -124,7 +145,6 @@ mod tests {
     use crate::{document::Document, protocol::execute_request};
     use base64::{engine::general_purpose::STANDARD, Engine};
     use serde_json::{json, Value};
-    use std::cell::Cell;
 
     fn parsed(value: &Value) -> Document { serde_json::from_value(value.clone()).unwrap() }
 
@@ -212,9 +232,11 @@ mod tests {
         let opened = opened("origin-count");
         let edited = edited(&opened);
         let (document, changed) = (parsed(&opened), parsed(&edited));
-        clear();
+        assert_eq!(counted(|| execute_request(notes(&opened, "Counted")).unwrap()).1, [1, 1, 1], "a whole request");
+        // The calls below are the steps of a request, which keeps the origin until it ends.
+        let _request = keeping();
         assert_eq!(counted(|| crate::document::verify(&document).unwrap().revision).1, [1, 1, 0], "verify");
-        // What the verification kept answers the next one on this thread.
+        // What the verification kept answers the next one.
         assert_eq!(counted(|| crate::document::verify(&document).unwrap().revision).1, [0, 0, 0], "verify again");
         clear();
         let operations: Vec<crate::authoring_batch::Operation> = serde_json::from_value(notes(&opened, "Counted")["operations"].clone()).unwrap();
@@ -236,7 +258,7 @@ mod tests {
         assert_ne!(first["origin"]["sha256"], second["origin"]["sha256"]);
         let (first_document, second_document) = (parsed(&first), parsed(&second));
         let kept = || CACHE.with(|cache| cache.borrow().as_ref().map(|entry| entry.sha256.clone()));
-        clear();
+        let _request = keeping();
         assert_eq!(counted(|| crate::document::verify(&first_document).unwrap().revision).1, [1, 1, 0]);
         assert_eq!(kept().as_deref(), first["origin"]["sha256"].as_str());
         assert_eq!(counted(|| crate::document::verify(&second_document).unwrap().revision).1, [1, 1, 0]);
@@ -264,10 +286,50 @@ mod tests {
     }
 
     #[test]
+    fn nothing_of_a_presentation_is_kept_after_a_request() {
+        let kept = || CACHE.with(|cache| cache.borrow().is_some());
+        let opened = opened("origin-ends");
+        assert!(!kept(), "creating, exporting and opening");
+        let edited = edited(&opened);
+        let (document, changed) = (parsed(&opened), parsed(&edited));
+        let verify = json!({"op":"verify_recovery","document":opened});
+        assert_eq!(counted(|| execute_request(verify.clone()).unwrap()).1[0], 1);
+        assert!(!kept(), "a request that succeeds");
+        let mut forged = opened.clone();
+        forged["hash"] = json!("0".repeat(64));
+        let (refused, [archives, ..]) = counted(|| execute_request(json!({"op":"verify_recovery","document":forged})));
+        assert!(refused.is_err() && archives == 1 && !kept(), "a request that fails after it has opened the presentation");
+        assert!(std::panic::catch_unwind(|| { let _request = keeping(); crate::document::verify(&document).unwrap(); assert!(kept()); panic!("a request that panics"); }).is_err());
+        assert!(!kept(), "a request that panics");
+        // The desktop application verifies a document, lets the user choose a file and saves the document there. Each of these calls
+        // opens the presentation once, and nothing of it waits for the user.
+        assert_eq!(counted(|| crate::document::verify(&changed).unwrap().revision).1, [1, 1, 1], "verify");
+        assert!(!kept(), "verifying a document");
+        let directory = tempfile::tempdir().unwrap();
+        let ((), saving) = counted(|| { crate::publication::publish_presentation(&changed, &directory.path().join("saved.pptx")).unwrap(); });
+        assert_eq!(saving, counted(|| { let _request = keeping(); crate::document::export_presentation(&changed).unwrap(); }).1, "saving a presentation opens no more than a request does");
+        assert!(!kept(), "saving a presentation");
+        let ((), saving) = counted(|| { crate::publication::publish_project(&changed, &directory.path().join("pair.pptx")).unwrap(); });
+        assert_eq!(saving, counted(|| { let _request = keeping(); crate::document::export(&changed).unwrap(); }).1, "saving a project opens no more than a request does");
+        assert!(!kept(), "saving a project");
+        // A call within a request leaves what the request keeps.
+        let request = keeping();
+        crate::document::verify(&document).unwrap();
+        crate::document::export_presentation(&document).unwrap();
+        assert!(kept(), "within a request");
+        drop(request);
+        assert!(!kept(), "after it");
+        // Outside of a request, a file is read again each time.
+        let origin = Origin::new(STANDARD.decode(opened["origin"]["base64"].as_str().unwrap()).unwrap());
+        for _ in 0..2 { assert_eq!(counted(|| { origin.native().unwrap(); }).1, [1, 1, 0]); }
+        assert!(!kept(), "outside of a request");
+    }
+
+    #[test]
     fn a_copy_of_the_kept_package_is_changed_without_changing_what_is_kept() {
         let opened = opened("origin-copy");
         let bytes = STANDARD.decode(opened["origin"]["base64"].as_str().unwrap()).unwrap();
-        clear();
+        let _request = keeping();
         let origin = Origin::new(bytes.clone());
         let mut copy = origin.package().unwrap();
         let name = copy.parts().keys().find(|name| name.starts_with("ppt/slides/") && name.ends_with(".xml")).unwrap().clone();
@@ -295,7 +357,7 @@ mod tests {
         }
         let document = parsed(&imported);
         let origin = Origin::new(STANDARD.decode(&document.origin.as_ref().unwrap().base64).unwrap());
-        clear();
+        let _request = keeping();
         let first = crate::import::save_import_origin(&origin, &document.deck).unwrap();
         let (second, [archives, _, _]) = counted(|| crate::import::save_import_origin(&origin, &document.deck).unwrap());
         assert!(Arc::ptr_eq(&first, &second) && archives == 0);

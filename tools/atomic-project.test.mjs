@@ -38,6 +38,7 @@ test('a complete pair is published without overwriting either file', async () =>
   const directory = await filesystem.mkdtemp(join(tmpdir(), 'aislide-pair-'));
   try {
     const saved = await publishProject(directory, 'report.pptx', bundle);
+    assert.deepEqual(Object.keys(saved), ['path', 'checkpoint_path', 'bytes']);
     assert.equal(await filesystem.readFile(saved.path, 'utf8'), 'new pptx bytes');
     assert.deepEqual(JSON.parse(await filesystem.readFile(saved.checkpoint_path, 'utf8')), bundle.checkpoint);
     await assert.rejects(() => publishProject(directory, 'report.pptx', bundle), {
@@ -98,11 +99,15 @@ test('a racing destination is never deleted during partial publication recovery,
   }
 });
 
-test('temporary files that stay beside a complete pair are not passed over in silence', async () => {
+test('a complete pair is a success, and temporary files that stay beside it are named without their directory', async () => {
   const directory = await filesystem.mkdtemp(join(tmpdir(), 'aislide-pair-locked-'));
   try {
-    await assert.rejects(() => publishProject(directory, 'report.pptx', bundle, undefined, { ...filesystem, ...locked }), { code: 'EBUSY' });
-    assert.deepEqual((await filesystem.readdir(directory)).filter((name) => !name.endsWith('.tmp')).sort(), ['report.aislide.json', 'report.pptx']);
+    const saved = await publishProject(directory, 'report.pptx', bundle, undefined, { ...filesystem, ...locked });
+    assert.deepEqual([saved.path, saved.checkpoint_path], [join(directory, 'report.pptx'), join(directory, 'report.aislide.json')]);
+    const names = await filesystem.readdir(directory);
+    assert.deepEqual(names.filter((name) => !name.endsWith('.tmp')).sort(), ['report.aislide.json', 'report.pptx']);
+    assert.deepEqual([...saved.cleanup_errors].sort(), names.filter((name) => name.endsWith('.tmp')).map((name) => `Could not remove owned temporary ${name}`).sort());
+    assert.equal(saved.cleanup_errors.length, 2);
   } finally { await filesystem.rm(directory, { recursive: true, force: true }); }
 });
 

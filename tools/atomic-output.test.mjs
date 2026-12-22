@@ -42,6 +42,43 @@ test('a name that is taken is refused by name, without the paths of the file sys
   assert.deepEqual(await filesystem.readdir(directory), ['taken.pptx']);
 });
 
+// A program that has every new temporary file open, so that Windows refuses to remove it, for the first `times` attempts.
+function heldOpen(times = Infinity) {
+  const attempts = [];
+  return { attempts, io: { ...filesystem, unlink: async (path) => {
+    attempts.push(basename(path));
+    if (attempts.length <= times) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${path}'`), { code: 'EBUSY' });
+    await filesystem.unlink(path);
+  } } };
+}
+
+test('a temporary file that another program has open is removed as soon as it lets go, and hides no outcome when it does not', async (context) => {
+  const temporaryRoot = await filesystem.mkdtemp(join(tmpdir(), 'aislide-file-held-'));
+  context.after(() => filesystem.rm(temporaryRoot, { recursive: true, force: true }));
+  const directory = await filesystem.realpath(temporaryRoot);
+  const publish = (name, temporary, io) => publisher.publishNewFile(join(directory, temporary), join(directory, name), Buffer.from(name), undefined, io);
+  const moment = heldOpen(2);
+  assert.deepEqual(await publish('first.pptx', '.aislide-1.tmp', moment.io), []);
+  assert.equal(moment.attempts.length, 3);
+  assert.deepEqual(await filesystem.readdir(directory), ['first.pptx']);
+  // The file is published: that is a success, and the file that stays is named without its directory.
+  const long = heldOpen();
+  assert.deepEqual(await publish('second.pptx', '.aislide-2.tmp', long.io), ['Could not remove owned temporary .aislide-2.tmp']);
+  assert.equal(long.attempts.length, 5);
+  assert.equal(await filesystem.readFile(join(directory, 'second.pptx'), 'utf8'), 'second.pptx');
+  // Nothing was published: the reason stays the reason.
+  await assert.rejects(publish('second.pptx', '.aislide-3.tmp', heldOpen().io), { name: 'NameTakenError', message: 'second.pptx already exists in the output directory; choose another filename' });
+  const stopped = heldOpen();
+  await assert.rejects(publisher.publishNewFile(join(directory, '.aislide-4.tmp'), join(directory, 'third.pptx'), Buffer.from('third'), AbortSignal.abort(), stopped.io), /^Error: Operation cancelled$/);
+  assert.deepEqual((await filesystem.readdir(directory)).sort(), ['.aislide-2.tmp', '.aislide-3.tmp', '.aislide-4.tmp', 'first.pptx', 'second.pptx']);
+  // Another failure is not tried again, and a file that is gone already leaves nothing to say.
+  const attempts = [];
+  const failing = (code) => ({ ...filesystem, unlink: async (path) => { attempts.push(path); throw Object.assign(new Error(code), { code }); } });
+  assert.deepEqual(await publisher.removeTemporaries([join(directory, 'x.tmp')], failing('EIO')), ['Could not remove owned temporary x.tmp']);
+  assert.deepEqual(await publisher.removeTemporaries([join(directory, 'x.tmp')], failing('ENOENT')), []);
+  assert.equal(attempts.length, 2);
+});
+
 test('collision never removes an existing destination', async () => {
   const removed = [];
   const io = {
@@ -311,7 +348,8 @@ for (const withPrimary of [true, false]) {
     const unlink = io.unlink;
     let retained;
     io.unlink = async (path) => {
-      if (!retained) { retained = path; actions.push(['unlink', path]); throw cleanup; }
+      retained ??= path;
+      if (path === retained) { actions.push(['unlink', path]); throw cleanup; }
       await unlink(path);
     };
     const count = withPrimary ? 1 : items.length;
@@ -325,10 +363,26 @@ for (const withPrimary of [true, false]) {
       assert.doesNotMatch(error.message, /secret cleanup details/);
       return true;
     });
-    assert.equal(actions.filter(([action]) => action === 'unlink').length, items.length);
+    assert.equal(new Set(actions.filter(([action]) => action === 'unlink').map(([, path]) => path)).size, items.length);
     assert.deepEqual([...files.keys()].sort(), [retained, ...published].sort());
   });
 }
+
+test('a bundle whose temporary files are held for a moment is a success', async () => {
+  const { directory, items, actions, files, io } = bundleFixture();
+  const unlink = io.unlink;
+  const held = new Set();
+  io.unlink = async (path) => {
+    if (held.has(path)) return unlink(path);
+    held.add(path);
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  };
+  const published = items.map(({ filename }) => join(directory, filename));
+  assert.deepEqual(await publisher.publishNewBundle(directory, items, undefined, io), { paths: published, multi_file_atomic: false });
+  assert.deepEqual([...files.keys()], published);
+  assert.equal(held.size, items.length);
+  assert.equal(actions.filter(([action]) => action === 'unlink').length, items.length);
+});
 
 test('bundle write error survives close and unlink failures without leaking cleanup messages', async () => {
   const { directory, items, io } = bundleFixture();

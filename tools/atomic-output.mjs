@@ -56,6 +56,28 @@ export class NameTakenError extends Error {
   }
 }
 
+// Removes a temporary file. Windows refuses to remove a file that another program, such as a virus scanner, has open for a moment: the
+// removal is tried a few times. A file that stays is an answer and not an error. Its message does not show the directory.
+async function removeTemporary(temporary, io) {
+  for (let attempt = 0; ; attempt += 1) {
+    try { await io.unlink(temporary); return null; }
+    catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      if (attempt >= 4 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) return { message: `Could not remove owned temporary ${basename(temporary)}`, error };
+      await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
+    }
+  }
+}
+
+const removals = async (temporaries, io) => (await Promise.all(temporaries.map((temporary) => removeTemporary(temporary, io)))).filter(Boolean);
+
+// Removes the temporary files of a publication and resolves to a message for each one that stays. It never fails, so that such a file
+// hides neither what was published nor the reason for a failure.
+export async function removeTemporaries(temporaries, io = filesystem) {
+  return (await removals(temporaries, io)).map(({ message }) => message);
+}
+
+// Resolves to what `removeTemporaries` answers: an empty list, or the temporary file that stays beside the published one.
 export async function publishNewFile(temporary, destination, bytes, signal, io = filesystem) {
   const file = await io.open(temporary, 'wx', 0o600);
   try {
@@ -69,9 +91,11 @@ export async function publishNewFile(temporary, destination, bytes, signal, io =
       if (error?.code === 'EEXIST') throw new NameTakenError([basename(destination)], error);
       throw error;
     }
-  } finally {
-    await io.unlink(temporary);
+  } catch (error) {
+    await removeTemporaries([temporary], io);
+    throw error;
   }
+  return removeTemporaries([temporary], io);
 }
 
 // A bundle that failed because a name is taken has the code NAME_TAKEN and lists the names in existing_filenames; every other failure
@@ -189,12 +213,9 @@ export async function publishNewBundle(directory, items, signal, io = filesystem
     failed = true;
     primaryError = error;
   } finally {
-    for (const temporary of temporaries) {
-      try { await io.unlink(temporary); }
-      catch (error) {
-        cleanupErrors.push(`Could not remove owned temporary ${basename(temporary)}`);
-        if (!failed) { failed = true; primaryError = error; }
-      }
+    for (const { message, error } of await removals(temporaries, io)) {
+      cleanupErrors.push(message);
+      if (!failed) { failed = true; primaryError = error; }
     }
   }
   if (!failed && signal?.aborted) { failed = true; primaryError = new Error('Operation cancelled'); }

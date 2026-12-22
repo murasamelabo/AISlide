@@ -1,7 +1,7 @@
 ﻿import * as filesystem from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { NameTakenError } from './atomic-output.mjs';
+import { NameTakenError, removeTemporaries } from './atomic-output.mjs';
 
 export async function publishProject(directory, filename, result, signal, io = filesystem) {
   const items = [
@@ -16,6 +16,7 @@ export async function publishProject(directory, filename, result, signal, io = f
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   if (taken.length) throw new NameTakenError(taken);
+  const cleanUp = () => removeTemporaries(items.filter((item) => item.created).map((item) => item.temporary), io);
   try {
     for (const item of items) {
       const file = await io.open(item.temporary, 'wx', 0o600);
@@ -32,15 +33,13 @@ export async function publishProject(directory, filename, result, signal, io = f
       }
       item.published = true;
     }
-    return { path: items[0].destination, checkpoint_path: items[1].destination, bytes: items[0].bytes.length };
   } catch (error) {
+    await cleanUp();
     const published = items.filter((item) => item.published);
     // What stopped the publication comes first: a checkpoint whose name was taken since the look above still reads as a taken name.
     if (published.length) throw new Error(`${error.message}. Partial project publication: ${published.map((item) => item.destination).join(', ')}. No published paths were removed; verify the pair before use.`, { cause: error });
     throw error;
-  } finally {
-    const removals = items.filter((item) => item.created).map((item) => io.unlink(item.temporary));
-    // A temporary file that cannot be removed does not hide what stopped the publication and what is already published.
-    await (items.every((item) => item.published) ? Promise.all(removals) : Promise.allSettled(removals));
   }
+  const cleanup_errors = await cleanUp();
+  return { path: items[0].destination, checkpoint_path: items[1].destination, bytes: items[0].bytes.length, ...(cleanup_errors.length ? { cleanup_errors } : {}) };
 }
