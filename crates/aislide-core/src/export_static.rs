@@ -22,8 +22,10 @@
 //! threads, while three raster buffers for each of them fit in that remaining
 //! 64 MiB; their drawings are built one after another first. The pages of a
 //! PDF are converted up to four at the same time, at most two of them with
-//! effects to rasterise, and joined in page order. The output is the same
-//! bytes as when pages are drawn one after another.
+//! effects to rasterise, and joined in page order. Pages that are drawn at the
+//! same time share the 32 MiB of decoded pictures that one page may have; the
+//! layers of effects on PNG and JPEG pages count towards it. The output is the
+//! same bytes as when pages are drawn one after another.
 //! Transparent PNG includes RGBA; JPEG composites onto the explicit RGB matte.
 //! Warnings may be escalated with deny_warnings; unsupported content always
 //! rejects. Source validation, image validation and scene limits are not waived.
@@ -42,6 +44,9 @@ pub const MAX_SVG_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PREVIEW_CACHE_BYTES: usize = 16 * 1024 * 1024;
 /// Pages drawn at the same time, at most.
 const MAX_DRAW_THREADS: usize = 4;
+/// What pages that are drawn at the same time may hold together in decoded pictures and layers of effects. The 64 MiB that `preflight`
+/// sets aside has room for the pictures of one page, so several pages share what one may have.
+const MAX_SHARED_MEDIA_BYTES: usize = render::MAX_PICTURE_BYTES;
 /// The stack of a thread that draws a page: what the command line gives the thread on which it runs a request, so that a page which
 /// could be drawn there can be drawn here.
 const DRAW_STACK_BYTES: usize = 16 * 1024 * 1024;
@@ -51,6 +56,8 @@ thread_local! {
     /// Set by a test to the number of processors that drawing is to see. With one, pages are drawn one after another on the calling
     /// thread, as they were before pages were drawn at the same time.
     static DRAW_PROCESSORS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// How many pages were drawn at the same time, each time that this thread had pages drawn.
+    static DRAWN_TOGETHER: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 /// How many pages were drawn on a thread of their own, in all tests of this process.
 #[cfg(test)]
@@ -60,6 +67,14 @@ struct PreviewScene {
     svg: String,
     warnings: Vec<RenderWarning>,
     effects_omitted: bool,
+    /// What drawing the page takes beside its raster buffers: its decoded pictures and the layers of its effects.
+    media_bytes: usize,
+}
+
+impl From<render::RenderedSlide> for PreviewScene {
+    fn from(scene: render::RenderedSlide) -> Self {
+        Self { svg: scene.svg, warnings: scene.warnings, effects_omitted: scene.effects_omitted, media_bytes: scene.picture_bytes + scene.effect_bytes }
+    }
 }
 
 impl PreviewScene {
@@ -167,8 +182,7 @@ impl PreviewSceneCache {
 fn render_preview_scene(deck: &Deck, page_index: usize, options: &ExportOptions) -> Result<PreviewScene> {
     #[cfg(test)]
     preview_cache_tests::SCENE_RENDERS.with(|count| count.set(count.get() + 1));
-    let scene = render::render_preview_at_scale(deck, page_index, options.transparent, options.scale)?;
-    Ok(PreviewScene { svg: scene.svg, warnings: scene.warnings, effects_omitted: scene.effects_omitted })
+    render::render_preview_at_scale(deck, page_index, options.transparent, options.scale).map(PreviewScene::from)
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -627,33 +641,40 @@ fn export_static_inner(
     let mut remaining = options.max_output_bytes;
     let threads = draw_threads(width, height, cache.as_deref().map_or(0, |cache| cache.limit));
     let mut next = 0;
+    let mut carried: Option<PreparedScene> = None;
     while next < pages.len() {
         // The drawings of the next pages are built on this thread and in page order, as they were when pages were drawn one after
         // another: building reads the fonts and the caches of this thread. A page that cannot be built ends the window, and its error
-        // waits until the pages before it are drawn, because an error of theirs came first then.
+        // waits until the pages before it are drawn, because an error of theirs came first then. A page whose pictures and effects have
+        // no room beside those of the window ends it as well, and its drawing opens the next one.
         let mut window: Vec<(usize, PreparedScene)> = Vec::with_capacity(threads);
         let mut fresh: Vec<(usize, usize)> = Vec::new();
         let mut refused: Option<StaticExportError> = None;
         let mut own_bytes = 0usize;
+        let mut media_bytes = 0usize;
         // Drawings that the cache does not keep stay within the size of about one more than a single one.
         while window.len() < threads && next + window.len() < pages.len() && own_bytes < MAX_SVG_BYTES {
             let page_index = pages[next + window.len()];
-            let prepared = match cache.as_deref_mut() {
-                Some(cache) => cache.prepare(deck, page_index, options),
-                None => render::render_at_scale(deck, page_index, options.transparent, options.scale)
-                    .map(|scene| PreparedScene::Own(PreviewScene { svg: scene.svg, warnings: scene.warnings, effects_omitted: scene.effects_omitted })),
+            let prepared = match (carried.take(), cache.as_deref_mut()) {
+                (Some(prepared), _) => Ok(prepared),
+                (None, Some(cache)) => cache.prepare(deck, page_index, options),
+                (None, None) => render::render_at_scale(deck, page_index, options.transparent, options.scale).map(|scene| PreparedScene::Own(scene.into())),
             };
             let prepared = match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => { refused = Some(error.into()); break; }
             };
             if let PreparedScene::Kept { slot, fresh: true } = prepared { fresh.push((window.len(), slot)); }
-            if options.deny_warnings && !prepared_scene(cache.as_deref(), &prepared)?.warnings.is_empty() {
+            let scene = prepared_scene(cache.as_deref(), &prepared)?;
+            if options.deny_warnings && !scene.warnings.is_empty() {
                 refused = Some(Error::Unsupported(
                     "static export has render warnings".into(),
                 ).into());
                 break;
             }
+            // The first page with pictures or effects always gets in: alone it may take more than the pages of a window share.
+            if media_bytes > 0 && media_bytes + scene.media_bytes > MAX_SHARED_MEDIA_BYTES { carried = Some(prepared); break; }
+            media_bytes += scene.media_bytes;
             if let PreparedScene::Own(scene) = &prepared { own_bytes += scene.svg.len(); }
             window.push((page_index, prepared));
         }
@@ -710,7 +731,8 @@ fn export_static_inner(
 }
 
 /// How many pages are drawn at the same time: at most four, no more than there are processors, and only as many as have room for
-/// three raster buffers each beside the 64 MiB that `preflight` sets aside and what the preview cache may keep.
+/// three raster buffers each beside the 64 MiB that `preflight` sets aside and what the preview cache may keep. Pages with large pictures
+/// or effects are drawn fewer at a time (`MAX_SHARED_MEDIA_BYTES`).
 fn draw_threads(width: u32, height: u32, kept_bytes: usize) -> usize {
     let rasters = width as usize * height as usize * 4 * 3;
     let room = (MAX_RENDER_BYTES - 64 * 1024 * 1024).saturating_sub(kept_bytes) / rasters.max(1);
@@ -736,6 +758,8 @@ type DrawnPage = (std::result::Result<BoundedBytes, StaticExportError>, [Duratio
 /// Draws the pages of one window and answers them in their order. The first is drawn on this thread and each of the others on a thread
 /// of its own; a page whose thread cannot be started is drawn here as well. Every page gets `limit` bytes for its encoded form.
 fn draw_pages(scenes: &[&PreviewScene], deck: &Deck, options: &ExportOptions, width: u32, height: u32, limit: usize) -> Vec<std::result::Result<BoundedBytes, StaticExportError>> {
+    #[cfg(test)]
+    DRAWN_TOGETHER.with_borrow_mut(|windows| windows.push(scenes.len()));
     let timed = crate::timing::active();
     let canvas = (deck.width, deck.height);
     let draw = |scene: &PreviewScene| draw_page(scene, canvas, options, width, height, limit, timed);
@@ -876,11 +900,14 @@ fn export_pdf(
         if converted_pages.is_empty() {
             // The drawings of the next pages are built on this thread and in page order, with the budgets that add up over the pages
             // checked as they were. A window ends at the page that exceeds one, and at most two of its pages have effects to rasterise
-            // (each may take 32 MiB of working rasters; a third page with effects opens the next window).
+            // (each may take 32 MiB of working rasters; a third page with effects opens the next window). Its pages share the bytes of
+            // decoded pictures that one page may have, because the conversion decodes them; a page that has no room there opens the
+            // next window as well.
             let mut window: Vec<PdfPage> = Vec::with_capacity(threads);
             window.extend(carried.take());
             let mut with_effects = window.iter().filter(|page| page.effects).count();
             let mut window_svg: usize = window.iter().map(|page| page.scene.svg.len()).sum();
+            let mut window_pictures: usize = window.iter().map(|page| page.scene.picture_bytes).sum();
             let mut ended = window.last().is_some_and(|page| page.refused.is_some());
             while !ended && unbuilt.is_none() && window.len() < threads && next < pages.len() && window_svg < MAX_SVG_BYTES {
                 let page_index = pages[next];
@@ -903,9 +930,10 @@ fn export_pdf(
                 };
                 let page = PdfPage { page_index, effects: scene.svg.contains("filter="), scene, refused };
                 ended = page.refused.is_some();
-                if page.effects && with_effects == 2 { carried = Some(page); break; }
+                if page.effects && with_effects == 2 || window_pictures + page.scene.picture_bytes > MAX_SHARED_MEDIA_BYTES { carried = Some(page); break; }
                 with_effects += usize::from(page.effects);
                 window_svg += page.scene.svg.len();
+                window_pictures += page.scene.picture_bytes;
                 window.push(page);
             }
             let converted = convert_pdf_pages(&window);
@@ -1025,6 +1053,8 @@ type ConvertedPdfPage = (Result<svg2pdf::usvg::Tree>, Option<Result<(Vec<u8>, us
 /// Converts the pages of one window and answers them in their order. The first is converted on this thread and each of the others on a
 /// thread of its own; a page whose thread cannot be started is converted here as well.
 fn convert_pdf_pages(window: &[PdfPage]) -> Vec<ConvertedPdfPage> {
+    #[cfg(test)]
+    DRAWN_TOGETHER.with_borrow_mut(|windows| windows.push(window.len()));
     let convert = |page: &PdfPage| convert_pdf_page(&page.scene.svg, page.refused.is_none());
     match window {
         [] => Vec::new(),
@@ -1682,6 +1712,26 @@ mod draw_tests {
     // The tests draw at half size: a debug build rasterises slowly.
     fn half() -> ExportOptions { ExportOptions { scale: 0.5, ..Default::default() } }
 
+    /// Runs with drawing seeing four processors and answers as well how many pages were drawn at the same time, each time.
+    fn drawn_together<T>(run: impl FnOnce() -> T) -> (T, Vec<usize>) {
+        DRAWN_TOGETHER.with_borrow_mut(Vec::clear);
+        let result = seeing(4, run);
+        // The end of a PDF is a window without pages.
+        (result, DRAWN_TOGETHER.with_borrow_mut(std::mem::take).into_iter().filter(|&pages| pages > 0).collect())
+    }
+
+    /// The seven pages with one more picture on some of them. It is small as a file and takes 16 MiB once it is decoded, so that two
+    /// pages with it take exactly what the pages drawn at the same time may share.
+    fn document_with_large_pictures(pages: &[usize]) -> crate::document::Document {
+        let mut document = drawn_document();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2048, 2048, image::Rgba([8, 127, 115, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut picture = crate::media::create_picture("large", STANDARD.encode(png.into_inner()), "image/png", "Synthetic surface").unwrap();
+        if let Element::Picture { x, y, width, height, .. } = &mut picture { (*x, *y, *width, *height) = (1000.0, 520.0, 120.0, 120.0); }
+        for &page in pages { document.deck.slides[page].elements.push(picture.clone()); }
+        document
+    }
+
     fn sizes(deck: &Deck, options: &ExportOptions) -> Vec<usize> {
         seeing(1, || export_static(deck, options)).unwrap().artifacts.iter().map(|artifact| artifact.bytes.len()).collect()
     }
@@ -1809,6 +1859,62 @@ mod draw_tests {
             assert_eq!(seeing(processors, || exported(deck, &small)), limit);
             assert_eq!(seeing(processors, || exported(deck, &some)), seeing(1, || exported(deck, &some)));
         }
+    }
+
+    #[test]
+    fn pages_drawn_at_the_same_time_share_what_one_page_may_have_of_pictures_and_effects() {
+        let document = document_with_large_pictures(&[0, 1, 2]);
+        let deck = &document.deck;
+        for options in [half(), ExportOptions { format: ExportFormat::Jpeg, deny_warnings: true, ..half() }, ExportOptions { format: ExportFormat::Pdf, ..Default::default() }] {
+            let one = seeing(1, || exported(deck, &options));
+            let (together, windows) = drawn_together(|| exported(deck, &options));
+            assert_eq!(together, one, "{:?}", options.format);
+            // The third large picture has no room beside the first two. The pages after it hold little, so three of them join it.
+            if !options.deny_warnings { assert_eq!(windows, [2, 4, 1], "{:?}", options.format); }
+        }
+        // Without the large pictures nothing keeps four pages apart.
+        assert_eq!(drawn_together(|| exported(&drawn_document().deck, &half())).1, [4, 3]);
+
+        // A shadow of 1024 x 624 pixels takes 19.5 MiB of layers at full size and a quarter of that at half size.
+        let mut deck = drawn_document().deck;
+        for page in [4, 5, 6] {
+            deck.slides[page].elements.push(serde_json::from_value(json!({"type":"rect","id":"large-shadow","x":100,"y":60,"width":1000,"height":600,"fill":"087F73",
+                "visual":{"shadow":{"color":"000000","opacity":0.3,"blur":4,"distance":2,"angle":45}}})).unwrap());
+        }
+        for (scale, expected) in [(1.0, vec![1, 1, 1]), (0.5, vec![3])] {
+            let options = ExportOptions { page_indices: Some(vec![5, 4, 6]), scale, ..Default::default() };
+            let one = seeing(1, || exported(&deck, &options));
+            let (together, windows) = drawn_together(|| exported(&deck, &options));
+            assert_eq!(together, one, "effects at {scale}");
+            assert_eq!(windows, expected, "effects at {scale}");
+        }
+    }
+
+    #[test]
+    fn a_drawing_that_waits_for_room_is_not_kept_when_a_page_before_it_fails() {
+        let document = document_with_large_pictures(&[0, 1, 2]);
+        let attempt = |processors: usize, max_output_bytes: usize, kept: bool| seeing(processors, || {
+            let options = PreviewOptions { max_dimension: 640, max_output_bytes, ..Default::default() };
+            let mut cache = PreviewSceneCache::new(&options);
+            if !kept { cache.limit = 0; }
+            preview_cache_tests::SCENE_RENDERS.with(|count| count.set(0));
+            let sizes = match preview_attempt(&document, &options, &[0, 1, 2, 3], 640, &mut cache) {
+                Ok(preview) => Some(preview.images.iter().map(|image| image.byte_length).collect::<Vec<_>>()),
+                Err(StaticExportError::OutputBudget) => None,
+                Err(error) => panic!("{}", error.into_error()),
+            };
+            let pages: Vec<_> = cache.entries.iter().flatten().map(|entry| entry.page_index).collect();
+            (sizes, pages, cache.allocated_bytes, preview_cache_tests::SCENE_RENDERS.with(std::cell::Cell::get))
+        });
+        let one = attempt(1, 2 * 1024 * 1024, true);
+        assert_eq!(attempt(4, 2 * 1024 * 1024, true), one);
+        let Some(sizes) = one.0 else { panic!("the pages do not fit") };
+        assert_eq!((one.1, one.3), (vec![0, 1, 2, 3], 4), "every page is built once, also the one that waits");
+        assert_eq!(attempt(4, 2 * 1024 * 1024, false), (Some(sizes.clone()), vec![], 0, 4), "nor is it built again when the cache has no place for it");
+        // The second page does not fit. The third was built, had no room beside the first two, and is forgotten.
+        let (none, pages, bytes, built) = attempt(1, sizes[0] + sizes[1] / 2, true);
+        assert_eq!((none, pages, built), (None, vec![0, 1], 2));
+        assert_eq!(attempt(4, sizes[0] + sizes[1] / 2, true), (None, vec![0, 1], bytes, 3));
     }
 
     #[test]
