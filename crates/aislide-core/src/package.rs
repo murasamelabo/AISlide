@@ -1,6 +1,7 @@
 ﻿use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
+use std::sync::Arc;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 pub const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
@@ -10,14 +11,23 @@ pub const MAX_PARTS: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub struct Package {
-    original: Vec<u8>,
-    parts: BTreeMap<String, Vec<u8>>,
+    // The archive as it was opened and its expanded parts never change (edits go to `changes` and `removals`), so that a copy of an
+    // opened package shares them rather than copying every part.
+    original: Arc<Vec<u8>>,
+    parts: Arc<BTreeMap<String, Vec<u8>>>,
     changes: BTreeMap<String, Vec<u8>>,
     removals: BTreeSet<String>,
 }
 
 impl Package {
     pub fn open(bytes: Vec<u8>) -> Result<Self> {
+        Self::open_shared(Arc::new(bytes))
+    }
+
+    /// `open` for archive bytes that the caller goes on using.
+    pub(crate) fn open_shared(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        #[cfg(test)]
+        OPENED.with(|count| count.set(count.get() + 1));
         if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
             return Err(Error::Unsupported("OLE container: encrypted/protected Office files or legacy .ppt are not standard unencrypted Open XML PPTX. AISlide does not remove protection; use an authorized unencrypted PPTX.".into()));
         }
@@ -25,7 +35,7 @@ impl Package {
             return Err(Error::Limit("compressed archive > 64 MiB".into()));
         }
         let entry_count = preflight_directory(&bytes)?;
-        let mut archive = ZipArchive::new(Cursor::new(&bytes))?;
+        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice()))?;
         if archive.len() != entry_count {
             return Err(Error::Invalid("duplicate or inconsistent ZIP directory entries".into()));
         }
@@ -66,7 +76,7 @@ impl Package {
             }
             parts.insert(name, data);
         }
-        Ok(Self { original: bytes, parts, changes: BTreeMap::new(), removals: BTreeSet::new() })
+        Ok(Self { original: bytes, parts: Arc::new(parts), changes: BTreeMap::new(), removals: BTreeSet::new() })
     }
 
     pub fn from_parts(parts: BTreeMap<String, Vec<u8>>) -> Result<Self> {
@@ -89,9 +99,9 @@ impl Package {
 
     pub fn save(&self) -> Result<Vec<u8>> {
         if self.changes.is_empty() && self.removals.is_empty() {
-            return Ok(self.original.clone());
+            return Ok(self.original.to_vec());
         }
-        let mut original = ZipArchive::new(Cursor::new(&self.original))?;
+        let mut original = ZipArchive::new(Cursor::new(self.original.as_slice()))?;
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
         writer.set_raw_comment(original.comment().to_vec().into_boxed_slice());
         for index in 0..original.len() {
@@ -171,6 +181,12 @@ impl Package {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many archives this thread has opened, so that a test can count them for one request.
+    pub(crate) static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn options() -> SimpleFileOptions {

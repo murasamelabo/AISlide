@@ -1,7 +1,7 @@
 ﻿import { execFile } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CAPACITY_PROFILES, encodeCoreRequest } from '../packages/client/index.mjs';
+import { CAPACITY_PROFILES, encodeSizedCoreRequest } from '../packages/client/index.mjs';
 
 export const MAX_REQUEST_BYTES = CAPACITY_PROFILES.large.request_bytes;
 function documentWork(request) {
@@ -119,8 +119,8 @@ export function coreConcurrency(value) { return lanes.concurrency(value); }
 
 export async function requestCore(request, { signal, admit } = {}) {
   if (signal?.aborted) throw new Error('Operation cancelled');
-  let payload = encodeCoreRequest(request);
-  let bytes = Buffer.byteLength(payload);
+  // The encoder has counted the bytes for its own limit; a request of tens of megabytes is not counted a second time.
+  let { payload, bytes } = encodeSizedCoreRequest(request);
   const lane = coreLane(request);
   const alone = runsAlone(request, bytes);
   // A request that waits in the queue of its caller keeps its size, which decided how much of the lane it takes, and not its encoded
@@ -129,8 +129,7 @@ export async function requestCore(request, { signal, admit } = {}) {
   try {
     if (payload === undefined) {
       // Its turn has come, and it is encoded again. The place was given for the request as it was measured on arrival.
-      payload = encodeCoreRequest(request);
-      bytes = Buffer.byteLength(payload);
+      ({ payload, bytes } = encodeSizedCoreRequest(request));
       if (coreLane(request) !== lane || runsAlone(request, bytes) !== alone) throw new Error('The request changed while it waited for the core and was not sent; submit it again.');
     }
     const timeout = coreTimeout(request, bytes);

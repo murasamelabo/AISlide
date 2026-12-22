@@ -409,7 +409,7 @@ fn arrange(document: &mut Document) -> Result<()> {
 }
 
 pub fn set_references(document: &Document, expected_revision: u64, expected_hash: &str, mut options: ReferenceOptions) -> Result<ReferenceResult> {
-    crate::document::verify(document)?;
+    let verified = crate::document::verify(document)?;
     if document.revision != expected_revision || document.hash != expected_hash { return Err(Error::Conflict("stale document revision or content hash".into())); }
     if options.entries.len() > 64 { return Err(Error::Limit("at most 64 references".into())); }
     if options.detach_managed {
@@ -421,7 +421,7 @@ pub fn set_references(document: &Document, expected_revision: u64, expected_hash
         let transaction = if operations.is_empty() {
             TransactionResult { document: document.clone(), receipt: None, changes: Vec::new(), diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None }
         } else {
-            crate::document::transact(document, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(operations))? })?
+            crate::document::transact_verified(verified, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(operations))? })?
         };
         return Ok(ReferenceResult { transaction, publication });
     }
@@ -439,7 +439,7 @@ pub fn set_references(document: &Document, expected_revision: u64, expected_hash
     let mut operations = vec![json!({"op":"replace","path":"/deck","value":working.deck})];
     if let Some(state) = working.references { operations.push(json!({"op":"add","path":"/references","value":state})); }
     else if document.references.is_some() { operations.push(json!({"op":"remove","path":"/references"})); }
-    let transaction = crate::document::transact(document, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(operations))? })?;
+    let transaction = crate::document::transact_verified(verified, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(operations))? })?;
     Ok(ReferenceResult { transaction, publication })
 }
 

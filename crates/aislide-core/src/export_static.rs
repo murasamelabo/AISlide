@@ -18,6 +18,15 @@
 //! are outside that accounting. Hosts needing hard isolation must supply it.
 //! Preview shrink retries may retain up to 16 MiB of SVG/warning allocations
 //! within that same working budget. Trees and rasters are rebuilt at each scale.
+//! PNG and JPEG pages are drawn up to four at the same time, on as many
+//! threads, while three raster buffers for each of them fit in that remaining
+//! 64 MiB; their drawings are built one after another first. The pages of a
+//! PDF are converted up to four at the same time, at most two of them with
+//! effects to rasterise, and joined in page order. Pages that are drawn at the
+//! same time share the 32 MiB of decoded pictures that one page may have; the
+//! layers of effects on PNG and JPEG pages count towards it, and a page that
+//! takes more than that by itself is drawn alone. The output is the same bytes
+//! as when pages are drawn one after another.
 //! Transparent PNG includes RGBA; JPEG composites onto the explicit RGB matte.
 //! Warnings may be escalated with deny_warnings; unsupported content always
 //! rejects. Source validation, image validation and scene limits are not waived.
@@ -27,18 +36,47 @@ use crate::{
 };
 use image::{ExtendedColorType, ImageEncoder};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, io::Write};
+use std::{collections::BTreeSet, io::Write, time::{Duration, Instant}};
 
 pub const MAX_DIMENSION: u32 = 8192;
 pub const MAX_RENDER_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_SVG_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PREVIEW_CACHE_BYTES: usize = 16 * 1024 * 1024;
+/// Pages drawn at the same time, at most.
+const MAX_DRAW_THREADS: usize = 4;
+/// What pages that are drawn at the same time may hold together in decoded pictures and layers of effects. The 64 MiB that `preflight`
+/// sets aside has room for the pictures of one page, so several pages share what one may have. A page that takes more by itself, with
+/// pictures and effects together, is drawn alone.
+const MAX_SHARED_MEDIA_BYTES: usize = render::MAX_PICTURE_BYTES;
+/// The stack of a thread that draws a page: what the command line gives the thread on which it runs a request, so that a page which
+/// could be drawn there can be drawn here.
+const DRAW_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to the number of processors that drawing is to see. With one, pages are drawn one after another on the calling
+    /// thread, as they were before pages were drawn at the same time.
+    static DRAW_PROCESSORS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// How many pages were drawn at the same time, each time that this thread had pages drawn.
+    static DRAWN_TOGETHER: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// How many pages were drawn on a thread of their own, in all tests of this process.
+#[cfg(test)]
+static DRAWN_ON_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct PreviewScene {
     svg: String,
     warnings: Vec<RenderWarning>,
     effects_omitted: bool,
+    /// What drawing the page takes beside its raster buffers: its decoded pictures and the layers of its effects.
+    media_bytes: usize,
+}
+
+impl From<render::RenderedSlide> for PreviewScene {
+    fn from(scene: render::RenderedSlide) -> Self {
+        Self { svg: scene.svg, warnings: scene.warnings, effects_omitted: scene.effects_omitted, media_bytes: scene.picture_bytes + scene.effect_bytes }
+    }
 }
 
 impl PreviewScene {
@@ -58,11 +96,20 @@ struct CachedPreviewScene {
     scene: PreviewScene,
 }
 
+/// The drawing of a page that is about to be drawn: one that the preview cache keeps, or the page's own.
+enum PreparedScene {
+    /// The slot of the cache, and whether asking for this page filled it.
+    Kept { slot: usize, fresh: bool },
+    Own(PreviewScene),
+}
+
+#[cfg(test)]
 enum PreviewSceneRef<'a> {
     Cached(&'a PreviewScene),
     Uncached(PreviewScene),
 }
 
+#[cfg(test)]
 impl AsRef<PreviewScene> for PreviewSceneRef<'_> {
     fn as_ref(&self) -> &PreviewScene {
         match self { Self::Cached(scene) => scene, Self::Uncached(scene) => scene }
@@ -91,35 +138,53 @@ impl PreviewSceneCache {
     /// check covers smaller scales for this immutable request, never larger
     /// ones. Omitted effects must be reconsidered at every attempted scale.
     /// Do not retain RenderedSlide text/glyph metadata, trees or decoded images.
-    fn scene(&mut self, deck: &Deck, page_index: usize, options: &ExportOptions) -> Result<PreviewSceneRef<'_>> {
+    fn prepare(&mut self, deck: &Deck, page_index: usize, options: &ExportOptions) -> Result<PreparedScene> {
         if let Some(slot) = self.entries.iter().position(|entry| {
             entry.as_ref().is_some_and(|entry| entry.page_index == page_index
                 && entry.transparent == options.transparent && options.scale <= entry.validated_scale)
         }) {
-            return self.entries[slot].as_ref().map(|entry| PreviewSceneRef::Cached(&entry.scene))
-                .ok_or_else(|| Error::Invalid("preview cache entry missing".into()));
+            return Ok(PreparedScene::Kept { slot, fresh: false });
         }
         let scene = render_preview_scene(deck, page_index, options)?;
         let bytes = scene.allocated_bytes();
         if scene.effects_omitted || bytes > self.limit.saturating_sub(self.allocated_bytes) {
-            return Ok(PreviewSceneRef::Uncached(scene));
+            return Ok(PreparedScene::Own(scene));
         }
         let Some(slot) = self.entries.iter().position(Option::is_none) else {
-            return Ok(PreviewSceneRef::Uncached(scene));
+            return Ok(PreparedScene::Own(scene));
         };
         self.allocated_bytes += bytes;
-        let entry = self.entries[slot].insert(CachedPreviewScene {
+        self.entries[slot] = Some(CachedPreviewScene {
             page_index, validated_scale: options.scale, transparent: options.transparent, scene,
         });
-        Ok(PreviewSceneRef::Cached(&entry.scene))
+        Ok(PreparedScene::Kept { slot, fresh: true })
+    }
+
+    fn kept(&self, slot: usize) -> Result<&PreviewScene> {
+        self.entries.get(slot).and_then(Option::as_ref).map(|entry| &entry.scene)
+            .ok_or_else(|| Error::Invalid("preview cache entry missing".into()))
+    }
+
+    /// Takes back a drawing that `prepare` has just kept, for a page that drawing one page after another would not have reached.
+    fn forget(&mut self, slot: usize) {
+        if let Some(entry) = self.entries.get_mut(slot).and_then(Option::take) {
+            self.allocated_bytes -= entry.scene.allocated_bytes();
+        }
+    }
+
+    #[cfg(test)]
+    fn scene(&mut self, deck: &Deck, page_index: usize, options: &ExportOptions) -> Result<PreviewSceneRef<'_>> {
+        Ok(match self.prepare(deck, page_index, options)? {
+            PreparedScene::Kept { slot, .. } => PreviewSceneRef::Cached(self.kept(slot)?),
+            PreparedScene::Own(scene) => PreviewSceneRef::Uncached(scene),
+        })
     }
 }
 
 fn render_preview_scene(deck: &Deck, page_index: usize, options: &ExportOptions) -> Result<PreviewScene> {
     #[cfg(test)]
     preview_cache_tests::SCENE_RENDERS.with(|count| count.set(count.get() + 1));
-    let scene = render::render_preview_at_scale(deck, page_index, options.transparent, options.scale)?;
-    Ok(PreviewScene { svg: scene.svg, warnings: scene.warnings, effects_omitted: scene.effects_omitted })
+    render::render_preview_at_scale(deck, page_index, options.transparent, options.scale).map(PreviewScene::from)
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -228,7 +293,12 @@ pub struct PresentationPreview {
 }
 
 pub fn preview_presentation(document: &crate::document::Document, options: &PreviewOptions) -> Result<PresentationPreview> {
-    crate::document::verify(document)?;
+    preview_presentation_verified(crate::document::verify(document)?, options)
+}
+
+/// `preview_presentation` for a caller that has verified the document itself.
+pub(crate) fn preview_presentation_verified(document: crate::document::Verified<'_>, options: &PreviewOptions) -> Result<PresentationPreview> {
+    let document = document.document();
     let deck = &document.deck;
     let selected = options.page_indices.clone().unwrap_or_else(|| (0..deck.slides.len()).collect());
     if selected.is_empty() || selected.len() > 8 || selected.iter().any(|index| *index >= deck.slides.len())
@@ -276,6 +346,8 @@ fn preview_attempt(
         format: match options.format { PreviewFormat::Png => ExportFormat::Png, PreviewFormat::Jpeg => ExportFormat::Jpeg },
         page_indices: Some(selected.to_vec()), scale: scale.max(0.01), max_output_bytes: options.max_output_bytes, ..Default::default()
     }, Some(cache), false)?;
+    // Fitting, joining and wrapping the encoded pages.
+    let _phase = crate::timing::span(crate::timing::Phase::Encode);
     let mut pages = Vec::new();
     let mut artifacts = output.artifacts;
     let mut remaining = options.max_output_bytes;
@@ -469,10 +541,10 @@ impl BoundedBytes {
     fn new(limit: usize) -> Self { Self { bytes: Vec::new(), limit, exceeded: false } }
 
     fn check_encoding(&self, encoded: image::ImageResult<()>, context: &str) -> std::result::Result<(), StaticExportError> {
-        encoded.map_err(|error| {
-            if self.exceeded { StaticExportError::OutputBudget }
-            else { Error::Limit(format!("{context}: {error}")).into() }
-        })
+        // Asked before the answer of the encoder: the PNG encoder writes its last chunk when it is dropped and swallows an error there,
+        // so an image that lacks only its end would pass for a whole one.
+        if self.exceeded { return Err(StaticExportError::OutputBudget); }
+        encoded.map_err(|error| Error::Limit(format!("{context}: {error}")).into())
     }
 }
 impl Write for BoundedBytes {
@@ -569,83 +641,232 @@ fn export_static_inner(
         pdf_rasterized: false,
     };
     let mut remaining = options.max_output_bytes;
-    for page_index in pages {
-        let scene = match cache.as_deref_mut() {
-            Some(cache) => cache.scene(deck, page_index, options)?,
-            None => {
-                let scene = render::render_at_scale(deck, page_index, options.transparent, options.scale)?;
-                PreviewSceneRef::Uncached(PreviewScene { svg: scene.svg, warnings: scene.warnings, effects_omitted: scene.effects_omitted })
+    let threads = draw_threads(width, height, cache.as_deref().map_or(0, |cache| cache.limit));
+    let mut next = 0;
+    let mut carried: Option<PreparedScene> = None;
+    while next < pages.len() {
+        // The drawings of the next pages are built on this thread and in page order, as they were when pages were drawn one after
+        // another: building reads the fonts and the caches of this thread. A page that cannot be built ends the window, and its error
+        // waits until the pages before it are drawn, because an error of theirs came first then. A page whose pictures and effects have
+        // no room beside those of the window ends it as well, and its drawing opens the next one.
+        let mut window: Vec<(usize, PreparedScene)> = Vec::with_capacity(threads);
+        let mut fresh: Vec<(usize, usize)> = Vec::new();
+        let mut refused: Option<StaticExportError> = None;
+        let mut own_bytes = 0usize;
+        let mut media_bytes = 0usize;
+        // Drawings that the cache does not keep stay within the size of about one more than a single one.
+        while window.len() < threads && next + window.len() < pages.len() && own_bytes < MAX_SVG_BYTES {
+            let page_index = pages[next + window.len()];
+            let prepared = match (carried.take(), cache.as_deref_mut()) {
+                (Some(prepared), _) => Ok(prepared),
+                (None, Some(cache)) => cache.prepare(deck, page_index, options),
+                (None, None) => render::render_at_scale(deck, page_index, options.transparent, options.scale).map(|scene| PreparedScene::Own(scene.into())),
+            };
+            let prepared = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => { refused = Some(error.into()); break; }
+            };
+            if let PreparedScene::Kept { slot, fresh: true } = prepared { fresh.push((window.len(), slot)); }
+            let scene = prepared_scene(cache.as_deref(), &prepared)?;
+            if options.deny_warnings && !scene.warnings.is_empty() {
+                refused = Some(Error::Unsupported(
+                    "static export has render warnings".into(),
+                ).into());
+                break;
             }
-        };
-        let scene = scene.as_ref();
-        result.effects_omitted |= scene.effects_omitted;
-        if options.deny_warnings && !scene.warnings.is_empty() {
-            return Err(Error::Unsupported(
-                "static export has render warnings".into(),
-            ).into());
+            // A page that has no room beside the others opens the next window. One that takes more by itself than a window may share is
+            // alone in its window: nothing joins it, and it joins nothing, not even pages without pictures, because their rasters
+            // would be in memory beside what it takes.
+            if !window.is_empty() && media_bytes + scene.media_bytes > MAX_SHARED_MEDIA_BYTES { carried = Some(prepared); break; }
+            media_bytes += scene.media_bytes;
+            if let PreparedScene::Own(scene) = &prepared { own_bytes += scene.svg.len(); }
+            window.push((page_index, prepared));
         }
-        result.warnings.extend(scene.warnings.iter().cloned());
-        let tree = resvg::usvg::Tree::from_str(&scene.svg, &resvg::usvg::Options::default())
-            .map_err(|error| Error::Invalid(format!("internal render SVG: {error}")))?;
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
-            .ok_or_else(|| Error::Limit("static raster allocation failed".into()))?;
-        if options.format == ExportFormat::Jpeg {
-            pixmap.fill(resvg::tiny_skia::Color::from_rgba8(
-                options.jpeg_matte[0],
-                options.jpeg_matte[1],
-                options.jpeg_matte[2],
-                255,
-            ));
-        }
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::from_scale(
-                width as f32 / deck.width as f32,
-                height as f32 / deck.height as f32,
-            ),
-            &mut pixmap.as_mut(),
-        );
-        let mut output = BoundedBytes::new(remaining);
-        let encoded = if options.format == ExportFormat::Png {
-            let pixels: Vec<u8> = pixmap
-                .pixels()
-                .iter()
-                .flat_map(|pixel| {
-                    let color = pixel.demultiply();
-                    [color.red(), color.green(), color.blue(), color.alpha()]
-                })
-                .collect();
-            image::codecs::png::PngEncoder::new(&mut output).write_image(
-                &pixels,
-                width,
-                height,
-                ExtendedColorType::Rgba8,
-            )
-        } else {
-            let pixels: Vec<u8> = pixmap
-                .pixels()
-                .iter()
-                .flat_map(|pixel| [pixel.red(), pixel.green(), pixel.blue()])
-                .collect();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, options.jpeg_quality)
-                .write_image(&pixels, width, height, ExtendedColorType::Rgb8)
-        };
-        output.check_encoding(encoded, "static image encoding")?;
-        remaining -= output.bytes.len();
-        result.artifacts.push(ExportArtifact {
-            bytes: output.bytes,
-            mime_type: if options.format == ExportFormat::Png {
-                "image/png"
-            } else {
-                "image/jpeg"
+        let mut failed: Option<(usize, StaticExportError)> = None;
+        {
+            let kept = cache.as_deref();
+            let scenes = window.iter().map(|(_, prepared)| prepared_scene(kept, prepared)).collect::<Result<Vec<_>>>()?;
+            let mut drawn = draw_pages(&scenes, deck, options, width, height, remaining).into_iter();
+            for (position, (page_index, _)) in window.iter().enumerate() {
+                let scene = scenes[position];
+                result.effects_omitted |= scene.effects_omitted;
+                result.warnings.extend(scene.warnings.iter().cloned());
+                // The first page of a window was drawn with the room that the pages before it left, which is what it had when pages
+                // were drawn one after another. The others were drawn with that same room, before the sizes of the pages before them
+                // were known. Their bytes are what the smaller room gives whenever they fit it; a page that does not fit it, or that
+                // failed, is drawn again here with exactly its room, so that it ends as it did then.
+                let output = match drawn.next() {
+                    Some(output) if position == 0 => output,
+                    Some(Ok(output)) if output.bytes.len() <= remaining => Ok(output),
+                    _ => draw_pages(&scenes[position..=position], deck, options, width, height, remaining).pop()
+                        .unwrap_or_else(|| Err(Error::Invalid("static export page was not drawn".into()).into())),
+                };
+                match output {
+                    Ok(output) => {
+                        remaining -= output.bytes.len();
+                        result.artifacts.push(ExportArtifact {
+                            bytes: output.bytes,
+                            mime_type: if options.format == ExportFormat::Png {
+                                "image/png"
+                            } else {
+                                "image/jpeg"
+                            }
+                            .into(),
+                            page_indices: vec![*page_index],
+                            width,
+                            height,
+                        });
+                    }
+                    Err(error) => { failed = Some((position, error)); break; }
+                }
             }
-            .into(),
-            page_indices: vec![page_index],
-            width,
-            height,
-        });
+        }
+        if let Some((position, error)) = failed {
+            // Drawn one after another, the pages after the failed one were not reached, so the cache did not keep their drawings.
+            if let Some(cache) = cache.as_deref_mut() {
+                for &(at, slot) in &fresh { if at > position { cache.forget(slot); } }
+            }
+            return Err(error);
+        }
+        if let Some(error) = refused { return Err(error); }
+        next += window.len();
     }
     Ok(result)
+}
+
+/// How many pages are drawn at the same time: at most four, no more than there are processors, and only as many as have room for
+/// three raster buffers each beside the 64 MiB that `preflight` sets aside and what the preview cache may keep. Pages with large pictures
+/// or effects are drawn fewer at a time (`MAX_SHARED_MEDIA_BYTES`).
+fn draw_threads(width: u32, height: u32, kept_bytes: usize) -> usize {
+    let rasters = width as usize * height as usize * 4 * 3;
+    let room = (MAX_RENDER_BYTES - 64 * 1024 * 1024).saturating_sub(kept_bytes) / rasters.max(1);
+    processors().min(MAX_DRAW_THREADS).min(room).max(1)
+}
+
+fn processors() -> usize {
+    #[cfg(test)]
+    if let Some(count) = DRAW_PROCESSORS.with(std::cell::Cell::get) { return count; }
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+fn prepared_scene<'a>(cache: Option<&'a PreviewSceneCache>, prepared: &'a PreparedScene) -> Result<&'a PreviewScene> {
+    match prepared {
+        PreparedScene::Own(scene) => Ok(scene),
+        PreparedScene::Kept { slot, .. } => cache.ok_or_else(|| Error::Invalid("preview cache entry missing".into()))?.kept(*slot),
+    }
+}
+
+/// A drawn page, or why it could not be drawn, with the time that rasterising and encoding took (zero unless the request is timed).
+type DrawnPage = (std::result::Result<BoundedBytes, StaticExportError>, [Duration; 2]);
+
+/// Draws the pages of one window and answers them in their order. The first is drawn on this thread and each of the others on a thread
+/// of its own; a page whose thread cannot be started is drawn here as well. Every page gets `limit` bytes for its encoded form.
+fn draw_pages(scenes: &[&PreviewScene], deck: &Deck, options: &ExportOptions, width: u32, height: u32, limit: usize) -> Vec<std::result::Result<BoundedBytes, StaticExportError>> {
+    #[cfg(test)]
+    DRAWN_TOGETHER.with_borrow_mut(|windows| windows.push(scenes.len()));
+    let timed = crate::timing::active();
+    let canvas = (deck.width, deck.height);
+    let draw = |scene: &PreviewScene| draw_page(scene, canvas, options, width, height, limit, timed);
+    let started = Instant::now();
+    let drawn: Vec<DrawnPage> = match scenes {
+        [] => Vec::new(),
+        [scene] => vec![draw(scene)],
+        [first, others @ ..] => std::thread::scope(|scope| {
+            let draw = &draw;
+            let workers: Vec<_> = others.iter().map(|&scene| {
+                (std::thread::Builder::new().name("aislide-draw".into()).stack_size(DRAW_STACK_BYTES).spawn_scoped(scope, move || {
+                    #[cfg(test)]
+                    DRAWN_ON_THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    draw(scene)
+                }), scene)
+            }).collect();
+            let mut drawn = vec![draw(first)];
+            drawn.extend(workers.into_iter().map(|(worker, scene)| match worker {
+                Ok(worker) => worker.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload)),
+                Err(_) => draw(scene),
+            }));
+            drawn
+        }),
+    };
+    if timed {
+        // The pages were drawn side by side: the time that passed here is divided as the threads spent theirs.
+        let spent = |phase: usize| drawn.iter().map(|(_, spent)| spent[phase]).sum::<Duration>();
+        let pages = drawn.len() as u64;
+        crate::timing::divide(started, &[(crate::timing::Phase::Raster, spent(0), pages), (crate::timing::Phase::Encode, spent(1), pages)]);
+    }
+    drawn.into_iter().map(|(output, _)| output).collect()
+}
+
+/// Draws one page: parses its drawing, rasterises it and encodes it into at most `limit` bytes. It reads nothing but its arguments and
+/// keeps nothing (the drawing carries its text as outlines and its pictures as data, and the libraries that parse, rasterise and encode
+/// hold only constant tables), so a page comes out the same on whichever thread it is drawn and whatever is drawn beside it.
+fn draw_page(scene: &PreviewScene, canvas: (u32, u32), options: &ExportOptions, width: u32, height: u32, limit: usize, timed: bool) -> DrawnPage {
+    let started = timed.then(Instant::now);
+    let pixmap = match rasterise_page(scene, canvas, options, width, height) {
+        Ok(pixmap) => pixmap,
+        Err(error) => return (Err(error.into()), [started.map_or(Duration::ZERO, |started| started.elapsed()), Duration::ZERO]),
+    };
+    let rasterised = timed.then(Instant::now);
+    let output = encode_page(&pixmap, options, width, height, limit);
+    let spent = match (started, rasterised) {
+        (Some(started), Some(rasterised)) => [rasterised - started, rasterised.elapsed()],
+        _ => [Duration::ZERO; 2],
+    };
+    (output, spent)
+}
+
+fn rasterise_page(scene: &PreviewScene, canvas: (u32, u32), options: &ExportOptions, width: u32, height: u32) -> Result<resvg::tiny_skia::Pixmap> {
+    let tree = resvg::usvg::Tree::from_str(&scene.svg, &resvg::usvg::Options::default())
+        .map_err(|error| Error::Invalid(format!("internal render SVG: {error}")))?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| Error::Limit("static raster allocation failed".into()))?;
+    if options.format == ExportFormat::Jpeg {
+        pixmap.fill(resvg::tiny_skia::Color::from_rgba8(
+            options.jpeg_matte[0],
+            options.jpeg_matte[1],
+            options.jpeg_matte[2],
+            255,
+        ));
+    }
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(
+            width as f32 / canvas.0 as f32,
+            height as f32 / canvas.1 as f32,
+        ),
+        &mut pixmap.as_mut(),
+    );
+    Ok(pixmap)
+}
+
+fn encode_page(pixmap: &resvg::tiny_skia::Pixmap, options: &ExportOptions, width: u32, height: u32, limit: usize) -> std::result::Result<BoundedBytes, StaticExportError> {
+    let mut output = BoundedBytes::new(limit);
+    let encoded = if options.format == ExportFormat::Png {
+        let pixels: Vec<u8> = pixmap
+            .pixels()
+            .iter()
+            .flat_map(|pixel| {
+                let color = pixel.demultiply();
+                [color.red(), color.green(), color.blue(), color.alpha()]
+            })
+            .collect();
+        image::codecs::png::PngEncoder::new(&mut output).write_image(
+            &pixels,
+            width,
+            height,
+            ExtendedColorType::Rgba8,
+        )
+    } else {
+        let pixels: Vec<u8> = pixmap
+            .pixels()
+            .iter()
+            .flat_map(|pixel| [pixel.red(), pixel.green(), pixel.blue()])
+            .collect();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, options.jpeg_quality)
+            .write_image(&pixels, width, height, ExtendedColorType::Rgb8)
+    };
+    output.check_encoding(encoded, "static image encoding")?;
+    Ok(output)
 }
 
 fn export_pdf(
@@ -662,6 +883,8 @@ fn export_pdf(
     let catalog_id = document.new_object_id();
     let structure_id = document.new_object_id();
     let logical_id = document.new_object_id();
+    // Converting the drawings into PDF pages with their text and structure.
+    let _phase = crate::timing::span(crate::timing::Phase::Encode);
     let mut sections = Vec::new();
     let mut parent_numbers = Vec::new();
     let mut children = Vec::new();
@@ -670,41 +893,68 @@ fn export_pdf(
     let mut total_svg = 0usize;
     let mut intermediate_bytes = 0usize;
     let mut semantic_bytes = 0usize;
-    for page_index in &pages {
-        let scene = render::render_with_effect_policy(deck, *page_index, options.transparent, 2.0,
-            if approximate_effects { render::EffectPolicy::DeliveryPdf } else { render::EffectPolicy::Strict })?;
+    let threads = processors().min(MAX_DRAW_THREADS).max(1);
+    let mut next = 0;
+    let mut carried: Option<PdfPage> = None;
+    let mut converted_pages = std::collections::VecDeque::new();
+    // The error of a page whose drawing could not be built. It waits until the pages before it are in the document, because an error of
+    // theirs came first when pages were converted one after another.
+    let mut unbuilt: Option<Error> = None;
+    loop {
+        if converted_pages.is_empty() {
+            // The drawings of the next pages are built on this thread and in page order, with the budgets that add up over the pages
+            // checked as they were. A window ends at the page that exceeds one, and at most two of its pages have effects to rasterise
+            // (each may take 32 MiB of working rasters; a third page with effects opens the next window). Its pages share the bytes of
+            // decoded pictures that one page may have, because the conversion decodes them; a page that has no room there opens the
+            // next window as well.
+            let mut window: Vec<PdfPage> = Vec::with_capacity(threads);
+            window.extend(carried.take());
+            let mut with_effects = window.iter().filter(|page| page.effects).count();
+            let mut window_svg: usize = window.iter().map(|page| page.scene.svg.len()).sum();
+            let mut window_pictures: usize = window.iter().map(|page| page.scene.picture_bytes).sum();
+            let mut ended = window.last().is_some_and(|page| page.refused.is_some());
+            while !ended && unbuilt.is_none() && window.len() < threads && next < pages.len() && window_svg < MAX_SVG_BYTES {
+                let page_index = pages[next];
+                next += 1;
+                let scene = match render::render_with_effect_policy(deck, page_index, options.transparent, 2.0,
+                    if approximate_effects { render::EffectPolicy::DeliveryPdf } else { render::EffectPolicy::Strict }) {
+                    Ok(scene) => scene,
+                    Err(error) => { unbuilt = Some(error); break; }
+                };
+                semantic_bytes += scene.text.iter().map(|span| 512 + span.glyphs.iter().map(|glyph| 128 + glyph.text.len() * 4).sum::<usize>()).sum::<usize>();
+                let refused = if semantic_bytes > MAX_SVG_BYTES {
+                    Some(Error::Limit("PDF semantic text working budget exceeds 8 MiB".into()))
+                } else if options.deny_warnings && !scene.warnings.is_empty() {
+                    Some(Error::Unsupported(
+                        "static export has render warnings".into(),
+                    ))
+                } else {
+                    total_svg += scene.svg.len();
+                    (total_svg > MAX_OUTPUT_BYTES).then(|| Error::Limit("PDF cumulative SVG exceeds 32 MiB".into()))
+                };
+                let page = PdfPage { page_index, effects: scene.svg.contains("filter="), scene, refused };
+                ended = page.refused.is_some();
+                if page.effects && with_effects == 2 || window_pictures + page.scene.picture_bytes > MAX_SHARED_MEDIA_BYTES { carried = Some(page); break; }
+                with_effects += usize::from(page.effects);
+                window_svg += page.scene.svg.len();
+                window_pictures += page.scene.picture_bytes;
+                window.push(page);
+            }
+            let converted = convert_pdf_pages(&window);
+            converted_pages.extend(window.into_iter().zip(converted));
+        }
+        // From here on one page, in the order in which it was converted alone: the tree for its text, the budgets, the page as a PDF.
+        let Some((page, (text_tree, converted))) = converted_pages.pop_front() else { break; };
+        let PdfPage { page_index, scene, refused, .. } = page;
+        let page_index = &page_index;
         effects_omitted |= scene.effects_omitted;
-        let text_tree = svg2pdf::usvg::Tree::from_str(&scene.svg, &svg2pdf::usvg::Options::default())
-            .map_err(|error| Error::Invalid(format!("internal text SVG: {error}")))?;
-        semantic_bytes += scene.text.iter().map(|span| 512 + span.glyphs.iter().map(|glyph| 128 + glyph.text.len() * 4).sum::<usize>()).sum::<usize>();
-        if semantic_bytes > MAX_SVG_BYTES {
-            return Err(Error::Limit("PDF semantic text working budget exceeds 8 MiB".into()));
-        }
-        if options.deny_warnings && !scene.warnings.is_empty() {
-            return Err(Error::Unsupported(
-                "static export has render warnings".into(),
-            ));
-        }
-        total_svg += scene.svg.len();
-        if total_svg > MAX_OUTPUT_BYTES {
-            return Err(Error::Limit("PDF cumulative SVG exceeds 32 MiB".into()));
-        }
+        let text_tree = text_tree?;
+        if let Some(error) = refused { return Err(error); }
         warnings.extend(scene.warnings);
-        let (svg, effect_count) = pdf_effects(&scene.svg)?;
+        let (bytes, effect_count) = converted.unwrap_or_else(|| Err(Error::Invalid("PDF page was not converted".into())))?;
         if effect_count > 0 {
             warnings.push(RenderWarning { code: "PDF_EFFECT_RASTERIZED".into(), page_index: *page_index, element_id: String::new(), element_ids: Vec::new(), scope: None, message: format!("{effect_count} top-level effect objects rendered by resvg at 2x; other page objects remain vector") });
         }
-        let tree = svg2pdf::usvg::Tree::from_str(&svg, &svg2pdf::usvg::Options::default())
-            .map_err(|error| Error::Invalid(format!("internal PDF SVG: {error}")))?;
-        let bytes = svg2pdf::to_pdf(
-            &tree,
-            svg2pdf::ConversionOptions {
-                embed_text: false,
-                ..Default::default()
-            },
-            svg2pdf::PageOptions { dpi: 96.0 },
-        )
-        .map_err(|error| Error::Unsupported(format!("static SVG to PDF: {error}")))?;
         intermediate_bytes += bytes.len();
         if intermediate_bytes > options.max_output_bytes {
             return Err(Error::Limit("PDF intermediate output byte cap".into()));
@@ -723,7 +973,7 @@ fn export_pdf(
             .and_then(Object::as_dict_mut)
             .map_err(|error| Error::Invalid(format!("PDF page dictionary: {error}")))?
             .set("Parent", pages_id);
-        for (object_id, object) in page_document.objects {
+        for (object_id, mut object) in page_document.objects {
             let kind = object
                 .as_dict()
                 .ok()
@@ -732,6 +982,7 @@ fn export_pdf(
             if matches!(kind, Some(b"Catalog" | b"Pages")) {
                 continue;
             }
+            sort_pdf_resources(&mut object);
             document.objects.insert(object_id, object);
         }
         let section_id = document.new_object_id();
@@ -762,6 +1013,7 @@ fn export_pdf(
         parent_numbers.extend([Object::Integer(parent_index), Object::Array(parents)]);
         children.push(Object::Reference(page_id));
     }
+    if let Some(error) = unbuilt { return Err(error); }
     document.objects.insert(
         pages_id,
         Object::Dictionary(
@@ -793,6 +1045,80 @@ fn export_pdf(
         office_parity_verified: false,
         pdf_rasterized: false,
     })
+}
+
+/// A page on its way into a PDF: its drawing, whether the drawing has effects to rasterise, and the budget that the page exceeds, if any.
+struct PdfPage { page_index: usize, scene: render::RenderedSlide, effects: bool, refused: Option<Error> }
+
+/// What the drawing of a page gives: the tree that places its text and, unless the page is refused, the page as a PDF of its own with
+/// the number of effects that were rasterised for it.
+type ConvertedPdfPage = (Result<svg2pdf::usvg::Tree>, Option<Result<(Vec<u8>, usize)>>);
+
+/// Converts the pages of one window and answers them in their order. The first is converted on this thread and each of the others on a
+/// thread of its own; a page whose thread cannot be started is converted here as well.
+fn convert_pdf_pages(window: &[PdfPage]) -> Vec<ConvertedPdfPage> {
+    #[cfg(test)]
+    DRAWN_TOGETHER.with_borrow_mut(|windows| windows.push(window.len()));
+    let convert = |page: &PdfPage| convert_pdf_page(&page.scene.svg, page.refused.is_none());
+    match window {
+        [] => Vec::new(),
+        [page] => vec![convert(page)],
+        [first, others @ ..] => std::thread::scope(|scope| {
+            let workers: Vec<_> = others.iter().map(|page| {
+                let (svg, wanted) = (page.scene.svg.as_str(), page.refused.is_none());
+                (std::thread::Builder::new().name("aislide-draw".into()).stack_size(DRAW_STACK_BYTES).spawn_scoped(scope, move || {
+                    #[cfg(test)]
+                    DRAWN_ON_THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    convert_pdf_page(svg, wanted)
+                }), page)
+            }).collect();
+            let mut converted = vec![convert(first)];
+            converted.extend(workers.into_iter().map(|(worker, page)| match worker {
+                Ok(worker) => worker.join().unwrap_or_else(|payload| std::panic::resume_unwind(payload)),
+                Err(_) => convert(page),
+            }));
+            converted
+        }),
+    }
+}
+
+/// Converts the drawing of one page. Like `draw_page` it reads nothing but its arguments and keeps nothing, so a page comes out the same
+/// on whichever thread it is converted. A page that is refused for a budget still gets its text tree, because a drawing that cannot be
+/// read was reported before the budget.
+fn convert_pdf_page(svg: &str, wanted: bool) -> ConvertedPdfPage {
+    let text_tree = svg2pdf::usvg::Tree::from_str(svg, &svg2pdf::usvg::Options::default())
+        .map_err(|error| Error::Invalid(format!("internal text SVG: {error}")));
+    if text_tree.is_err() || !wanted { return (text_tree, None); }
+    let converted = || -> Result<(Vec<u8>, usize)> {
+        let (svg, effect_count) = pdf_effects(svg)?;
+        let tree = svg2pdf::usvg::Tree::from_str(&svg, &svg2pdf::usvg::Options::default())
+            .map_err(|error| Error::Invalid(format!("internal PDF SVG: {error}")))?;
+        let bytes = svg2pdf::to_pdf(
+            &tree,
+            svg2pdf::ConversionOptions {
+                embed_text: false,
+                ..Default::default()
+            },
+            svg2pdf::PageOptions { dpi: 96.0 },
+        )
+        .map_err(|error| Error::Unsupported(format!("static SVG to PDF: {error}")))?;
+        Ok((bytes, effect_count))
+    };
+    (text_tree, Some(converted()))
+}
+
+/// Puts the resources of a page, or of a group on it, in the order of their names. `svg2pdf` writes them out of a hash map, so a page
+/// with two or more images was other bytes each time it was exported.
+fn sort_pdf_resources(object: &mut lopdf::Object) {
+    let dictionary = match object {
+        lopdf::Object::Dictionary(dictionary) => dictionary,
+        lopdf::Object::Stream(stream) => &mut stream.dict,
+        _ => return,
+    };
+    let Ok(resources) = dictionary.get_mut(b"Resources").and_then(lopdf::Object::as_dict_mut) else { return };
+    for (_, named) in resources.iter_mut() {
+        if let Ok(named) = named.as_dict_mut() { named.as_hashmap_mut().sort_keys(); }
+    }
 }
 
 fn pdf_links(document: &mut lopdf::Document, page_id: lopdf::ObjectId, elements: &[Element], tree: &svg2pdf::usvg::Tree, objects: &[(String, String)], width: f64, height: f64) -> Result<()> {
@@ -1040,6 +1366,17 @@ fn pdf_text(
     Ok(parents)
 }
 
+/// A drawn effect as a PNG of at most `limit` bytes.
+fn encode_effect(pixels: &[u8], width: u32, height: u32, limit: usize) -> Result<Vec<u8>> {
+    let mut output = BoundedBytes::new(limit);
+    let encoded = image::codecs::png::PngEncoder::new(&mut output).write_image(pixels, width, height, ExtendedColorType::Rgba8);
+    match output.check_encoding(encoded, "PDF effect encoding") {
+        Ok(()) => Ok(output.bytes),
+        Err(StaticExportError::OutputBudget) => Err(Error::Limit("PDF effect encoding: static export output byte limit".into())),
+        Err(StaticExportError::Other(error)) => Err(error),
+    }
+}
+
 fn pdf_effects(svg: &str) -> Result<(String, usize)> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let parsed = roxmltree::Document::parse(svg)?;
@@ -1072,10 +1409,8 @@ fn pdf_effects(svg: &str) -> Result<(String, usize)> {
             let color = pixel.demultiply();
             [color.red(), color.green(), color.blue(), color.alpha()]
         }).collect();
-        let mut output = BoundedBytes::new(MAX_SVG_BYTES.saturating_sub(encoded_bytes) / 2);
-        image::codecs::png::PngEncoder::new(&mut output).write_image(&pixels, width, height, ExtendedColorType::Rgba8)
-            .map_err(|error| Error::Limit(format!("PDF effect encoding: {error}")))?;
-        let image = format!("<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" xlink:href=\"data:image/png;base64,{}\"/>", bounds.x(), bounds.y(), width as f32 / 2.0, height as f32 / 2.0, STANDARD.encode(output.bytes));
+        let encoded = encode_effect(&pixels, width, height, MAX_SVG_BYTES.saturating_sub(encoded_bytes) / 2)?;
+        let image = format!("<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" xlink:href=\"data:image/png;base64,{}\"/>", bounds.x(), bounds.y(), width as f32 / 2.0, height as f32 / 2.0, STANDARD.encode(encoded));
         encoded_bytes += image.len();
         if encoded_bytes + svg.len() > MAX_SVG_BYTES { return Err(Error::Limit("PDF effect SVG byte budget".into())); }
         replacements.push((range, image));
@@ -1296,5 +1631,394 @@ mod preview_cache_tests {
         }
         source.slides[0].elements = serde_json::from_value(serde_json::json!(children)).unwrap();
         assert!(matches!(render::render_preview_at_scale(&source, 0, false, 1.0), Err(Error::Limit(message)) if message.contains("8192 objects") && message.contains("leaf-") && message.contains("slide page")));
+    }
+}
+
+#[cfg(test)]
+mod draw_tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::Ordering;
+
+    /// Seven pages: a part, a chart with text, a picture, a picture made from an SVG with text, a shape with a shadow, a table with a
+    /// polygon, and text alone.
+    fn drawn_document() -> crate::document::Document {
+        let request = |value: Value| crate::protocol::execute_request(value).unwrap();
+        let mut deck = serde_json::to_value(crate::editing::create("drawn".into(), "Drawn pages".into()).unwrap().deck).unwrap();
+        let mut state = 7u32;
+        let noise = image::RgbaImage::from_fn(96, 64, |_, _| {
+            let mut channel = || { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (state >> 24) as u8 };
+            image::Rgba([channel(), channel(), channel(), 255])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        noise.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let placed = |element: crate::model::Element, x: u32, y: u32, width: u32, height: u32| {
+            let mut element = serde_json::to_value(element).unwrap();
+            element["x"] = json!(x); element["y"] = json!(y); element["width"] = json!(width); element["height"] = json!(height);
+            element
+        };
+        let picture = placed(crate::media::create_picture("picture", STANDARD.encode(png.into_inner()), "image/png", "Synthetic noise").unwrap(), 80, 160, 480, 320);
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80"><rect width="240" height="80" fill="#e8f1f0"/><text x="12" y="52" font-family="sans-serif" font-size="32" fill="#0033aa">Synthetic</text></svg>"##;
+        let vector = placed(crate::media::create_asset("vector", STANDARD.encode(svg), "image/svg+xml", "Synthetic label", 240.0).unwrap(), 80, 160, 720, 240);
+        assert!(matches!(vector["svg"].as_str(), Some(svg) if !svg.is_empty()), "the SVG picture keeps its source");
+        let text = |id: &str, text: &str, y: u32| json!({"type":"text","id":id,"x":80,"y":y,"width":1040,"height":90,"text":text,"font_size":32,"color":"202525","bold":false,"format":{}});
+        let pages = vec![
+            vec![text("part-title", "A part below", 40)],
+            vec![text("chart-title", "Synthetic values by quarter", 40), json!({"type":"chart","id":"chart","x":80,"y":160,"width":900,"height":440,"kind":"column","categories":["Q1","Q2","Q3"],"series":[{"name":"Synthetic","values":[2,4,3],"color":"087F73"}],"options":{"legend":"top","data_labels":{"show_value":true}}})],
+            vec![text("picture-title", "Synthetic picture", 40), picture],
+            vec![text("vector-title", "Synthetic vector picture with text", 40), vector],
+            vec![text("shadow-title", "合成した図形と影", 40), json!({"type":"shape","id":"shape","x":120,"y":200,"width":400,"height":200,"preset":"roundRect","fill":"087F73","stroke":"202525","stroke_width":3,"text":"Label","font_size":24,"color":"FFFFFF","bold":true,
+                "format":{"alignment":"center","vertical":"middle"},"visual":{"shadow":{"color":"000000","opacity":0.3,"blur":4,"distance":2,"angle":45}}})],
+            vec![json!({"type":"table","id":"table","x":80,"y":80,"width":800,"height":240,"rows":[["Header","Value"],["One","Two"],["Three","Four"]],"font_size":20}),
+                json!({"type":"polygon","id":"polygon","x":900,"y":400,"width":200,"height":160,"points":[[0,0],[1,0],[0.5,1]],"fill":"087F73","stroke":"202525","stroke_width":2})],
+            vec![text("words", "Text alone, long enough to wrap onto a second line of this wide frame when it is set large", 200)],
+        ];
+        let first = deck["slides"][0].clone();
+        deck["slides"] = pages.into_iter().enumerate().map(|(index, elements)| {
+            let mut slide = first.clone();
+            slide["id"] = json!(format!("slide-{}", index + 1)); slide["title"] = json!(format!("Page {}", index + 1)); slide["elements"] = json!(elements);
+            slide
+        }).collect();
+        let created = request(json!({"op":"new_document","id":"drawn","deck":deck}));
+        let spec = json!({"version":1,"preset":"list-horizontal/balanced","title":"Synthetic steps","subtitle":"Synthetic example","data":{"kind":"items","items":[{"label":"Check"},{"label":"Act"}]}});
+        let changed = request(json!({"op":"apply_operations","document":created,"expected_revision":0,"expected_hash":created["hash"],"operations":[{"op":"add_part","slide_id":"slide-1","id":"steps","spec":spec}]}));
+        let document: crate::document::Document = serde_json::from_value(changed["document"].clone()).unwrap();
+        assert!(document.deck.slides.len() == 7 && document.parts.len() == 1);
+        document
+    }
+
+    /// Runs with drawing seeing this many processors.
+    fn seeing<T>(processors: usize, run: impl FnOnce() -> T) -> T {
+        DRAW_PROCESSORS.with(|seen| seen.set(Some(processors)));
+        let result = run();
+        DRAW_PROCESSORS.with(|seen| seen.set(None));
+        result
+    }
+
+    /// Everything that a static export answers, with each artifact as its digest, or its error.
+    fn exported(deck: &Deck, options: &ExportOptions) -> String {
+        match export_static(deck, options) {
+            Ok(export) => json!({"artifacts": export.artifacts.iter().map(|artifact| json!([format!("{:x}", Sha256::digest(&artifact.bytes)), artifact.bytes.len(), artifact.mime_type, artifact.page_indices, artifact.width, artifact.height])).collect::<Vec<_>>(),
+                "warnings": export.warnings, "effects_omitted": export.effects_omitted, "office_parity_verified": export.office_parity_verified, "pdf_rasterized": export.pdf_rasterized}).to_string(),
+            Err(error) => format!("error: {error:?}"),
+        }
+    }
+
+    fn previewed(document: &crate::document::Document, options: &PreviewOptions) -> String {
+        match preview_presentation(document, options) {
+            Ok(preview) => serde_json::to_string(&preview).unwrap(),
+            Err(error) => format!("error: {error:?}"),
+        }
+    }
+
+    // The tests draw at half size: a debug build rasterises slowly.
+    fn half() -> ExportOptions { ExportOptions { scale: 0.5, ..Default::default() } }
+
+    /// Runs with drawing seeing four processors and answers as well how many pages were drawn at the same time, each time.
+    fn drawn_together<T>(run: impl FnOnce() -> T) -> (T, Vec<usize>) {
+        DRAWN_TOGETHER.with_borrow_mut(Vec::clear);
+        let result = seeing(4, run);
+        // The end of a PDF is a window without pages.
+        (result, DRAWN_TOGETHER.with_borrow_mut(std::mem::take).into_iter().filter(|&pages| pages > 0).collect())
+    }
+
+    /// The seven pages with one more picture on some of them. It is small as a file and takes 16 MiB once it is decoded, so that two
+    /// pages with it take exactly what the pages drawn at the same time may share.
+    fn document_with_large_pictures(pages: &[usize]) -> crate::document::Document {
+        let mut document = drawn_document();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2048, 2048, image::Rgba([8, 127, 115, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut picture = crate::media::create_picture("large", STANDARD.encode(png.into_inner()), "image/png", "Synthetic surface").unwrap();
+        if let Element::Picture { x, y, width, height, .. } = &mut picture { (*x, *y, *width, *height) = (1000.0, 520.0, 120.0, 120.0); }
+        for &page in pages { document.deck.slides[page].elements.push(picture.clone()); }
+        document
+    }
+
+    fn sizes(deck: &Deck, options: &ExportOptions) -> Vec<usize> {
+        seeing(1, || export_static(deck, options)).unwrap().artifacts.iter().map(|artifact| artifact.bytes.len()).collect()
+    }
+
+    #[test]
+    fn an_image_that_lacks_only_its_end_is_over_the_limit() {
+        // A PNG file ends in a chunk of twelve bytes. The encoder writes it when it is dropped and cannot report that it did not fit.
+        let pixels = image::RgbaImage::from_pixel(8, 4, image::Rgba([8, 127, 115, 255]));
+        for format in [PreviewFormat::Png, PreviewFormat::Jpeg] {
+            let Ok(whole) = encode_preview_image(&pixels, format, usize::MAX) else { panic!("the image was not encoded") };
+            assert!(matches!(encode_preview_image(&pixels, format, whole.len()), Ok(bytes) if bytes == whole), "{format:?} at its size");
+            for short in 1..=13 {
+                assert!(matches!(encode_preview_image(&pixels, format, whole.len() - short), Err(StaticExportError::OutputBudget)), "{format:?} {short} bytes short");
+            }
+        }
+        // The picture of an effect in a PDF. The encoder reports a shortage of thirteen bytes itself, and the words are the same.
+        let whole = encode_effect(&pixels, 8, 4, usize::MAX).unwrap();
+        assert_eq!(encode_effect(&pixels, 8, 4, whole.len()).unwrap(), whole);
+        for short in 1..=13 {
+            let error = encode_effect(&pixels, 8, 4, whole.len() - short).unwrap_err().to_string();
+            assert!(error.ends_with("PDF effect encoding: static export output byte limit"), "{short} bytes short: {error}");
+        }
+        let document = drawn_document();
+        let small = ExportOptions { page_indices: Some(vec![6]), scale: 0.05, ..Default::default() };
+        let size = sizes(&document.deck, &small)[0];
+        assert!(exported(&document.deck, &ExportOptions { max_output_bytes: size, ..small.clone() }).starts_with("{\"artifacts\""));
+        for short in [1, 12] {
+            let answer = exported(&document.deck, &ExportOptions { max_output_bytes: size - short, ..small.clone() });
+            assert!(answer.contains("static export output byte limit"), "{short} bytes short: {answer}");
+        }
+    }
+
+    #[test]
+    fn pages_drawn_at_the_same_time_are_the_bytes_of_pages_drawn_one_after_another() {
+        let document = drawn_document();
+        let deck = &document.deck;
+        let one = seeing(1, || exported(deck, &half()));
+        assert!(one.starts_with("{\"artifacts\"") && one.matches("image/png").count() == 7, "{one}");
+        let sizes = sizes(deck, &half());
+        let before = DRAWN_ON_THREADS.load(Ordering::Relaxed);
+        assert_eq!(seeing(4, || exported(deck, &half())), one);
+        // Seven pages in windows of four: three and two pages leave this thread.
+        assert!(DRAWN_ON_THREADS.load(Ordering::Relaxed) >= before + 5, "pages were not drawn on threads of their own");
+        assert_eq!(seeing(3, || exported(deck, &half())), one);
+
+        let mut exports = vec![
+            ("JPEG", ExportOptions { format: ExportFormat::Jpeg, jpeg_matte: [250, 250, 245], ..half() }, 4),
+            ("transparent PNG at a quarter", ExportOptions { transparent: true, scale: 0.25, ..Default::default() }, 16),
+            ("PNG of some pages out of order", ExportOptions { page_indices: Some(vec![6, 2, 3, 0, 4]), scale: 0.6, ..Default::default() }, 2),
+            ("PNG with warnings refused", ExportOptions { deny_warnings: true, ..half() }, 4),
+            ("PDF", ExportOptions { format: ExportFormat::Pdf, ..Default::default() }, 4),
+        ];
+        // The output limit ends the export at a page: where the page just fits, one byte before that, and well before.
+        for pages in [1, 2, 5, 7] {
+            let fitting: usize = sizes[..pages].iter().sum();
+            for limit in [fitting, fitting - 1, fitting - sizes[pages - 1] / 2] { exports.push(("PNG up to a limit", ExportOptions { max_output_bytes: limit, ..half() }, 4)); }
+        }
+        for (name, options, processors) in &exports {
+            assert_eq!(seeing(*processors, || exported(deck, options)), seeing(1, || exported(deck, options)), "{name} with {processors} processors, limit {}", options.max_output_bytes);
+        }
+        let limited = |limit: usize| seeing(4, || exported(deck, &ExportOptions { max_output_bytes: limit, ..half() }));
+        assert_eq!(limited(sizes.iter().sum()), one);
+        assert!(limited(sizes.iter().sum::<usize>() - 1).contains("static export output byte limit"));
+        assert!(limited(sizes.iter().sum::<usize>() - sizes[6] / 2).contains("static export output byte limit"));
+        assert!(limited(sizes[0] + sizes[1] / 2).contains("static export output byte limit"));
+
+        let pages = |indices: Vec<usize>, max_dimension: u32, format: PreviewFormat, layout: PreviewLayout, max_output_bytes: usize, overflow: PreviewOverflow|
+            PreviewOptions { page_indices: Some(indices), max_dimension, max_output_bytes, layout, format, overflow };
+        let all = PreviewOptions::default().max_output_bytes;
+        let drawn: usize = sizes.iter().sum();
+        let previews = [
+            ("PNG pages", pages(vec![0, 1, 2, 3, 4, 5, 6], 640, PreviewFormat::Png, PreviewLayout::Pages, 2 * 1024 * 1024, PreviewOverflow::Shrink)),
+            ("JPEG pages", pages(vec![6, 5, 4, 3, 2, 1, 0], 480, PreviewFormat::Jpeg, PreviewLayout::Pages, all, PreviewOverflow::Shrink)),
+            ("contact sheet", pages(vec![0, 1, 2, 3, 4, 5, 6], 640, PreviewFormat::Jpeg, PreviewLayout::ContactSheet, all, PreviewOverflow::Shrink)),
+            ("PNG contact sheet", pages(vec![1, 2, 3, 4], 640, PreviewFormat::Png, PreviewLayout::ContactSheet, all, PreviewOverflow::Shrink)),
+            ("pages that are shrunk to fit", pages(vec![0, 1, 2, 3, 4, 5, 6], 640, PreviewFormat::Png, PreviewLayout::Pages, drawn * 3 / 4, PreviewOverflow::Shrink)),
+            ("pages that do not fit after shrinking", pages(vec![0, 1, 2, 3, 4, 5, 6], 640, PreviewFormat::Png, PreviewLayout::Pages, drawn / 8, PreviewOverflow::Shrink)),
+            ("pages that do not fit", pages(vec![0, 1, 2, 3, 4, 5, 6], 640, PreviewFormat::Png, PreviewLayout::Pages, sizes[0] + sizes[1] / 2, PreviewOverflow::Error)),
+        ];
+        let mut answers = Vec::new();
+        for (name, options) in &previews {
+            let one = seeing(1, || previewed(&document, options));
+            assert_eq!(seeing(4, || previewed(&document, options)), one, "{name}");
+            answers.push(one);
+        }
+        assert!(answers[0].starts_with("{") && !answers[0].contains("PREVIEW_DOWNSCALED"), "{}", &answers[0][..answers[0].len().min(300)]);
+        assert!(answers[4].contains("PREVIEW_DOWNSCALED"), "the shrinking case did not shrink: {}", &answers[4][..answers[4].len().min(300)]);
+        assert!(answers[5].starts_with("error: Limit") && answers[5].contains("3 attempt"), "{}", answers[5]);
+        assert!(answers[6].starts_with("error: Limit") && answers[6].contains("1 attempt"), "{}", answers[6]);
+    }
+
+    #[test]
+    fn a_page_that_fails_is_reported_before_a_later_page_that_cannot_be_built_and_leaves_the_cache_as_it_was() {
+        let mut document = drawn_document();
+        let options = PreviewOptions { page_indices: Some((0..7).collect()), max_dimension: 640, max_output_bytes: 2 * 1024 * 1024, ..Default::default() };
+        let previewed: Vec<usize> = seeing(1, || preview_presentation(&document, &options)).unwrap().images.iter().map(|image| image.byte_length).collect();
+        assert_eq!(previewed.len(), 7);
+        // The second page does not fit: one after another, the cache then keeps the first two drawings and has not built the third.
+        let kept = |processors: usize, document: &crate::document::Document| seeing(processors, || {
+            let limited = PreviewOptions { max_output_bytes: previewed[0] + previewed[1] / 2, ..options.clone() };
+            let mut cache = PreviewSceneCache::new(&limited);
+            preview_cache_tests::SCENE_RENDERS.with(|count| count.set(0));
+            let failed = matches!(preview_attempt(document, &limited, &[0, 1, 2, 3, 4, 5, 6], 640, &mut cache), Err(StaticExportError::OutputBudget));
+            let pages: Vec<_> = cache.entries.iter().map(|entry| entry.as_ref().map(|entry| entry.page_index)).collect();
+            (failed, pages, cache.allocated_bytes, preview_cache_tests::SCENE_RENDERS.with(std::cell::Cell::get))
+        });
+        let (failed, pages, bytes, built) = kept(1, &document);
+        assert!(failed && pages[..3] == [Some(0), Some(1), None] && built == 2, "{pages:?} {built}");
+        let (failed, pages_together, bytes_together, built_together) = kept(4, &document);
+        assert!(failed && pages_together == pages && bytes_together == bytes, "{pages_together:?} {bytes_together} {bytes}");
+        assert_eq!(built_together, 4, "the window of four was built before its second page failed");
+
+        // The fourth page cannot be built. A limit that the second page exceeds is still reported first, as it was one after another.
+        let sizes = sizes(&document.deck, &half());
+        document.deck.slides[3].elements.push(serde_json::from_value(json!({"type":"text","id":"unsupported","x":10,"y":500,"width":280,"height":80,"text":"Left\tRight","font_size":24,"color":"000000","bold":false})).unwrap());
+        let deck = &document.deck;
+        let unbuilt = seeing(1, || exported(deck, &half()));
+        assert!(unbuilt.contains("tab stops"), "{unbuilt}");
+        let small = ExportOptions { max_output_bytes: sizes[0] + sizes[1] / 2, ..half() };
+        let limit = seeing(1, || exported(deck, &small));
+        assert!(limit.contains("static export output byte limit"), "{limit}");
+        let some = ExportOptions { page_indices: Some(vec![0, 1, 2]), ..half() };
+        for processors in [2, 4] {
+            assert_eq!(seeing(processors, || exported(deck, &half())), unbuilt);
+            assert_eq!(seeing(processors, || exported(deck, &small)), limit);
+            assert_eq!(seeing(processors, || exported(deck, &some)), seeing(1, || exported(deck, &some)));
+        }
+    }
+
+    #[test]
+    fn pages_drawn_at_the_same_time_share_what_one_page_may_have_of_pictures_and_effects() {
+        let document = document_with_large_pictures(&[0, 1, 2]);
+        let deck = &document.deck;
+        for options in [half(), ExportOptions { format: ExportFormat::Jpeg, deny_warnings: true, ..half() }, ExportOptions { format: ExportFormat::Pdf, ..Default::default() }] {
+            let one = seeing(1, || exported(deck, &options));
+            let (together, windows) = drawn_together(|| exported(deck, &options));
+            assert_eq!(together, one, "{:?}", options.format);
+            // The third large picture has no room beside the first two. The pages after it hold little, so three of them join it.
+            if !options.deny_warnings { assert_eq!(windows, [2, 4, 1], "{:?}", options.format); }
+        }
+        // Without the large pictures nothing keeps four pages apart.
+        assert_eq!(drawn_together(|| exported(&drawn_document().deck, &half())).1, [4, 3]);
+
+        // A shadow of 1024 x 624 pixels takes 19.5 MiB of layers at full size and a quarter of that at half size.
+        let shadow: Element = serde_json::from_value(json!({"type":"rect","id":"large-shadow","x":100,"y":60,"width":1000,"height":600,"fill":"087F73",
+            "visual":{"shadow":{"color":"000000","opacity":0.3,"blur":4,"distance":2,"angle":45}}})).unwrap();
+        let mut deck = drawn_document().deck;
+        for page in [4, 5, 6] { deck.slides[page].elements.push(shadow.clone()); }
+        for (scale, expected) in [(1.0, vec![1, 1, 1]), (0.5, vec![3])] {
+            let options = ExportOptions { page_indices: Some(vec![5, 4, 6]), scale, ..Default::default() };
+            let one = seeing(1, || exported(&deck, &options));
+            let (together, windows) = drawn_together(|| exported(&deck, &options));
+            assert_eq!(together, one, "effects at {scale}");
+            assert_eq!(windows, expected, "effects at {scale}");
+        }
+
+        // With a large picture as well, the fifth page takes more alone than the pages of a window share. It is drawn alone wherever it
+        // stands: after pages that hold neither pictures nor effects, it would otherwise be drawn beside their rasters.
+        let mut deck = document_with_large_pictures(&[4]).deck;
+        deck.slides[4].elements.push(shadow);
+        for (pages, expected) in [(vec![0, 5, 4, 6], vec![2, 1, 1]), (vec![0, 1, 5, 4], vec![3, 1]), (vec![4, 0, 5, 6], vec![1, 3])] {
+            for format in [ExportFormat::Png, ExportFormat::Jpeg] {
+                let options = ExportOptions { page_indices: Some(pages.clone()), format, ..Default::default() };
+                let one = seeing(1, || exported(&deck, &options));
+                assert!(one.starts_with("{\"artifacts\""), "{one}");
+                let (together, windows) = drawn_together(|| exported(&deck, &options));
+                assert_eq!(together, one, "{pages:?} {format:?}");
+                assert_eq!(windows, expected, "{pages:?} {format:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_drawing_that_waits_for_room_is_not_kept_when_a_page_before_it_fails() {
+        let document = document_with_large_pictures(&[0, 1, 2]);
+        let attempt = |processors: usize, max_output_bytes: usize, kept: bool| seeing(processors, || {
+            let options = PreviewOptions { max_dimension: 640, max_output_bytes, ..Default::default() };
+            let mut cache = PreviewSceneCache::new(&options);
+            if !kept { cache.limit = 0; }
+            preview_cache_tests::SCENE_RENDERS.with(|count| count.set(0));
+            let sizes = match preview_attempt(&document, &options, &[0, 1, 2, 3], 640, &mut cache) {
+                Ok(preview) => Some(preview.images.iter().map(|image| image.byte_length).collect::<Vec<_>>()),
+                Err(StaticExportError::OutputBudget) => None,
+                Err(error) => panic!("{}", error.into_error()),
+            };
+            let pages: Vec<_> = cache.entries.iter().flatten().map(|entry| entry.page_index).collect();
+            (sizes, pages, cache.allocated_bytes, preview_cache_tests::SCENE_RENDERS.with(std::cell::Cell::get))
+        });
+        let one = attempt(1, 2 * 1024 * 1024, true);
+        assert_eq!(attempt(4, 2 * 1024 * 1024, true), one);
+        let Some(sizes) = one.0 else { panic!("the pages do not fit") };
+        assert_eq!((one.1, one.3), (vec![0, 1, 2, 3], 4), "every page is built once, also the one that waits");
+        assert_eq!(attempt(4, 2 * 1024 * 1024, false), (Some(sizes.clone()), vec![], 0, 4), "nor is it built again when the cache has no place for it");
+        // The second page does not fit. The third was built, had no room beside the first two, and is forgotten.
+        let (none, pages, bytes, built) = attempt(1, sizes[0] + sizes[1] / 2, true);
+        assert_eq!((none, pages, built), (None, vec![0, 1], 2));
+        assert_eq!(attempt(4, sizes[0] + sizes[1] / 2, true), (None, vec![0, 1], bytes, 3));
+    }
+
+    #[test]
+    fn pdf_pages_converted_at_the_same_time_are_the_bytes_of_pages_converted_one_after_another() {
+        let mut document = drawn_document();
+        // Shadows on five more pages, one of them the page with the picture. With the page that has one already, six of seven pages have
+        // effects to rasterise, and no window takes more than two of them.
+        for index in [0, 1, 2, 5, 6] {
+            document.deck.slides[index].elements.push(serde_json::from_value(json!({"type":"rect","id":format!("shadow-{index}"),"x":900,"y":560,"width":200,"height":100,"fill":"087F73",
+                "visual":{"shadow":{"color":"000000","opacity":0.3,"blur":4,"distance":2,"angle":45}}})).unwrap());
+        }
+        let deck = &document.deck;
+        let pdf = ExportOptions { format: ExportFormat::Pdf, ..Default::default() };
+        let one = seeing(1, || exported(deck, &pdf));
+        assert!(one.contains("application/pdf") && one.matches("PDF_EFFECT_RASTERIZED").count() == 6, "{one}");
+        assert_eq!(seeing(1, || exported(deck, &pdf)), one, "the pages of this deck are not the same bytes twice even one after another");
+        let before = DRAWN_ON_THREADS.load(Ordering::Relaxed);
+        assert_eq!(seeing(4, || exported(deck, &pdf)), one);
+        assert!(DRAWN_ON_THREADS.load(Ordering::Relaxed) >= before + 3, "pages were not converted on threads of their own");
+        let size = seeing(1, || export_static(deck, &pdf)).unwrap().artifacts[0].bytes.len();
+        let cases = [
+            ("two at a time", pdf.clone(), 2),
+            ("three at a time", pdf.clone(), 3),
+            ("some pages out of order", ExportOptions { page_indices: Some(vec![6, 2, 3, 0, 4, 5]), transparent: true, ..pdf.clone() }, 4),
+            ("warnings refused", ExportOptions { deny_warnings: true, ..pdf.clone() }, 4),
+            ("a limit that the document just fits", ExportOptions { max_output_bytes: size, ..pdf.clone() }, 4),
+            ("a limit one byte short", ExportOptions { max_output_bytes: size - 1, ..pdf.clone() }, 4),
+            ("a limit that the pages exceed half way", ExportOptions { max_output_bytes: size / 2, ..pdf.clone() }, 4),
+            ("a limit that the first pages exceed", ExportOptions { max_output_bytes: size / 6, ..pdf.clone() }, 4),
+        ];
+        let mut answers = Vec::new();
+        for (name, options, processors) in &cases {
+            let one = seeing(1, || exported(deck, options));
+            assert_eq!(seeing(*processors, || exported(deck, options)), one, "{name}");
+            answers.push(one);
+        }
+        assert!(answers[4].contains("application/pdf") && answers[5].starts_with("error: Limit") && answers[6].contains("PDF intermediate output byte cap"), "{} {}", answers[5], answers[6]);
+
+        // The fourth page cannot be built: a limit that an earlier page exceeds is still reported first, and without one the fourth page is.
+        let mut unbuildable = document.deck.clone();
+        unbuildable.slides[3].elements.push(serde_json::from_value(json!({"type":"text","id":"unsupported","x":10,"y":500,"width":280,"height":80,"text":"Left\tRight","font_size":24,"color":"000000","bold":false})).unwrap());
+        let unbuilt = seeing(1, || exported(&unbuildable, &pdf));
+        assert!(unbuilt.contains("tab stops"), "{unbuilt}");
+        let small = ExportOptions { max_output_bytes: size / 6, ..pdf.clone() };
+        let limit = seeing(1, || exported(&unbuildable, &small));
+        assert!(limit.contains("PDF intermediate output byte cap"), "{limit}");
+        for processors in [2, 4] {
+            assert_eq!(seeing(processors, || exported(&unbuildable, &pdf)), unbuilt);
+            assert_eq!(seeing(processors, || exported(&unbuildable, &small)), limit);
+        }
+    }
+
+    #[test]
+    fn a_pdf_page_with_several_images_is_the_same_bytes_every_time() {
+        let mut document = drawn_document();
+        let picture = serde_json::to_value(&document.deck.slides[2].elements[1]).unwrap();
+        for index in 0..5 {
+            let mut copy = picture.clone();
+            copy["id"] = json!(format!("copy-{index}")); copy["x"] = json!(600 + index * 90); copy["y"] = json!(200); copy["width"] = json!(80); copy["height"] = json!(60);
+            document.deck.slides[2].elements.push(serde_json::from_value(copy).unwrap());
+        }
+        let page = ExportOptions { format: ExportFormat::Pdf, page_indices: Some(vec![2]), ..Default::default() };
+        let bytes = export_static(&document.deck, &page).unwrap().artifacts.remove(0).bytes;
+        // Six images come out of a hash map in the same order once in 720 times.
+        for _ in 0..3 { assert!(export_static(&document.deck, &page).unwrap().artifacts[0].bytes == bytes, "the page is other bytes the next time"); }
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let images = pdf.objects.values().filter(|object| object.as_stream().and_then(|stream| stream.dict.get(b"Subtype")).and_then(lopdf::Object::as_name).is_ok_and(|name| name == b"Image")).count();
+        assert!(images >= 6, "{images} images");
+    }
+
+    #[test]
+    fn as_many_pages_are_drawn_together_as_have_room_for_their_rasters() {
+        let threads = |processors: usize, width: u32, height: u32, kept: usize| seeing(processors, || draw_threads(width, height, kept));
+        assert_eq!(threads(1, 1280, 720, 0), 1);
+        assert_eq!(threads(2, 1280, 720, 0), 2);
+        assert_eq!(threads(16, 1280, 720, 0), 4);
+        assert_eq!(threads(16, 1280, 720, MAX_PREVIEW_CACHE_BYTES), 4);
+        // Three rasters of 1600 x 900 are 16.5 MiB: three such pages fit in 64 MiB, two beside a full preview cache.
+        assert_eq!(threads(16, 1600, 900, 0), 3);
+        assert_eq!(threads(16, 1600, 900, MAX_PREVIEW_CACHE_BYTES), 2);
+        // The largest raster that `preflight` lets through still gets its one thread.
+        assert_eq!(threads(16, 2364, 2364, 0), 1);
+        assert_eq!(threads(16, 8192, 8192, MAX_PREVIEW_CACHE_BYTES), 1);
+        for (width, height, kept) in [(1280u32, 720u32, 0usize), (1600, 900, MAX_PREVIEW_CACHE_BYTES), (1920, 1080, 0), (640, 360, MAX_PREVIEW_CACHE_BYTES)] {
+            let together = threads(16, width, height, kept);
+            assert!(together == 1 || together * width as usize * height as usize * 4 * 3 + kept + 64 * 1024 * 1024 <= MAX_RENDER_BYTES, "{width} {height} {kept}");
+        }
     }
 }

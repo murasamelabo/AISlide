@@ -21,7 +21,7 @@ pub enum ElementOperation {
 }
 
 pub fn elements(document: &Document, expected_revision: u64, slide_id: &str, operations: &[ElementOperation]) -> Result<TransactionResult> {
-    crate::document::verify(document)?;
+    let verified = crate::document::verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
     if operations.is_empty() || operations.len() > 128 { return Err(Error::Limit("element editing requires 1-128 operations".into())); }
     let mut deck = document.deck.clone(); let mut parts = document.parts.clone(); let mut bindings = document.bindings.clone();
@@ -61,7 +61,7 @@ pub fn elements(document: &Document, expected_revision: u64, slide_id: &str, ope
             }
         }
     }
-    crate::document::transact(document, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
+    crate::document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
         {"op":"replace","path":"/deck","value":deck}, {"op":"add","path":"/parts","value":parts}, {"op":"replace","path":"/bindings","value":bindings}
     ]))? })
 }
@@ -107,7 +107,7 @@ pub fn create_with_setup(id: String, title: String, setup: &PresentationSetup) -
 }
 
 pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOperation]) -> Result<TransactionResult> {
-    crate::document::verify(document)?;
+    let verified = crate::document::verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
     if operations.is_empty() || operations.len() > 128 { return Err(Error::Limit("slide editing requires 1-128 operations".into())); }
     let mut deck = document.deck.clone();
@@ -137,8 +137,9 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
                 let index = locate(slide_id)?;
                 let mut copied = deck.slides[index].clone(); copied.id = id.clone();
                 if let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) {
-                    let package = crate::package::Package::open(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?)?;
-                    if copied.native_source_id.is_none() && crate::native::read(&package)?.slides.iter().any(|slide| &slide.id == slide_id) { copied.native_source_id = Some(slide_id.clone()); }
+                    let opened = crate::origin_cache::Origin::new(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?);
+                    opened.package()?;
+                    if copied.native_source_id.is_none() && opened.native()?.1.slides.iter().any(|slide| &slide.id == slide_id) { copied.native_source_id = Some(slide_id.clone()); }
                 }
                 let copied_parts: Vec<_> = parts.iter().filter(|part| &part.slide_id == slide_id).map(|part| {
                     if part.stale { return Err(Error::Conflict(format!("stale part metadata cannot be duplicated (slide_id={slide_id}, element_id={}); call detach_part to remove only metadata (native shapes remain), or insert a new managed part",part.element_id))); }
@@ -164,7 +165,7 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
         }
         if deck.slides.len() > document.capacity_profile.limits().slides { return Err(Error::Limit(format!("presentation exceeds {} slides", document.capacity_profile.limits().slides))); }
     }
-    crate::document::transact(document, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
+    crate::document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
         {"op":"replace","path":"/deck","value":deck}, {"op":"add","path":"/parts","value":parts},
         {"op":"replace","path":"/bindings","value":bindings}, {"op":"add","path":"/report","value":null}
     ]))? })

@@ -17,7 +17,7 @@ pub struct PartInstance {
 
 pub(crate) struct NativeRegenerationGuard<'a> {
     origin: Option<&'a ImportedOrigin>,
-    original: Option<(Package, NativeDeck)>,
+    original: Option<(Package, std::sync::Arc<NativeDeck>)>,
     checked: BTreeSet<(String, String)>,
     // The language of the deck where the document says it: that of its guided creation record. `update_part` writes the generated
     // descriptions of a part again in it (see `guided::rebuilt_description_form`).
@@ -33,9 +33,7 @@ impl<'a> NativeRegenerationGuard<'a> {
     fn load_original(&mut self) -> Result<()> {
         let Some(origin) = self.origin else { return Ok(()); };
         if self.original.is_none() {
-            let package = Package::open(STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("part origin".into()))?)?;
-            let native = crate::native::read(&package)?;
-            self.original = Some((package, native));
+            self.original = Some(crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("part origin".into()))?).native()?);
         }
         Ok(())
     }
@@ -180,9 +178,10 @@ pub(crate) fn restore_generated_accessibility(deck: &mut Deck, parts: &[PartInst
     }
 }
 
-pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&ImportedOrigin>)->Result<()> {
+/// `decoded` receives the origin when it was decoded here, for the caller that goes on to check the same origin.
+pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&ImportedOrigin>,decoded:&mut Option<crate::origin_cache::Origin>)->Result<()> {
     validate_instances(parts)?;
-    let original=if !parts.is_empty() {origin.filter(|origin|origin.native).map(|origin|->Result<_>{let package=Package::open(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?)?;let native=crate::native::read(&package)?;Ok((package,native))}).transpose()?} else {None};
+    let original=if !parts.is_empty() {origin.filter(|origin|origin.native).map(|origin|->Result<_>{let opened=crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?);let original=opened.native()?;*decoded=Some(opened);Ok(original)}).transpose()?} else {None};
     for part in parts {
         super::validate_spec(&part.spec)?;
         let element=deck.slides.iter().find(|slide|slide.id==part.slide_id).and_then(|slide|slide.elements.iter().find(|element|element.bounds().0==part.element_id));
@@ -196,16 +195,16 @@ pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&Import
 }
 
 pub fn detach(document:&Document,expected_revision:u64,slide_id:&str,id:&str)->Result<TransactionResult> {
-    crate::document::verify(document)?;
+    let verified=crate::document::verify(document)?;
     if document.revision!=expected_revision {return Err(Error::Conflict("stale document revision".into()));}
     crate::model::valid_text(slide_id,80)?;crate::model::valid_text(id,40)?;
     let index=document.parts.iter().position(|part|part.slide_id==slide_id && part.element_id==id)
         .ok_or_else(||Error::Invalid(format!("managed part not found (slide_id={slide_id}, element_id={id})")))?;
     if let Some(origin)=document.origin.as_ref().filter(|origin|origin.native) {
-        let package=Package::open(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?)?;
+        let package=crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?).package()?;
         crate::review::ensure_metadata_detach(&package)?;
     }
-    crate::document::transact(document,Transaction {expected_revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!([{"op":"remove","path":format!("/parts/{index}")}]))?})
+    crate::document::transact_verified(verified,Transaction {expected_revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!([{"op":"remove","path":format!("/parts/{index}")}]))?})
 }
 
 pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_height: f64) -> Result<()> {
@@ -268,12 +267,17 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
 }
 
 pub fn change(document:&Document,expected_revision:u64,slide_id:&str,id:&str,spec:&PartSpec,update:bool)->Result<TransactionResult> {
-    crate::document::verify(document)?;
+    change_verified(crate::document::verify(document)?,expected_revision,slide_id,id,spec,update)
+}
+
+/// `change` for a caller that has verified the document itself.
+pub(crate) fn change_verified(verified:crate::document::Verified<'_>,expected_revision:u64,slide_id:&str,id:&str,spec:&PartSpec,update:bool)->Result<TransactionResult> {
+    let document=verified.document();
     if document.revision!=expected_revision {return Err(Error::Conflict("stale document revision".into()));}
     let mut parts=document.parts.clone();let mut deck=document.deck.clone();
     let mut native_guard=NativeRegenerationGuard::new(document);
     let (dropped, warnings)=change_in_deck(&mut deck,&mut parts,slide_id,id,spec,update,&mut native_guard)?;
-    let mut result=crate::document::transact(document,Transaction {expected_revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck},{"op":"add","path":"/parts","value":parts}]))?})?;
+    let mut result=crate::document::transact_verified(verified,Transaction {expected_revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck},{"op":"add","path":"/parts","value":parts}]))?})?;
     result.dropped_review=dropped;
     result.render_warnings.extend(warnings);
     let targets=if matches!(spec.data,super::PartData::Diagram {..}) {BTreeSet::from([(slide_id.into(),id.into())])} else {BTreeSet::new()};

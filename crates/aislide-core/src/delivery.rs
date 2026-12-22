@@ -65,7 +65,8 @@ impl Builder {
 }
 
 pub fn prepare_delivery(document: &Document, expected_revision: u64, expected_hash: &str, options: &DeliveryOptions) -> Result<PreparedDelivery> {
-    document::verify(document)?;
+    // The export, the preflight and the preview below each need a verified document; it is verified once, here.
+    let verified = document::verify(document)?;
     if document.revision != expected_revision || document.hash != expected_hash {
         return Err(Error::Conflict("delivery base revision or hash changed; inspect the current deck before exporting".into()));
     }
@@ -78,13 +79,13 @@ pub fn prepare_delivery(document: &Document, expected_revision: u64, expected_ha
     if selected.is_empty() || selected.iter().any(|index| *index >= all_pages.len()) || selected.iter().collect::<BTreeSet<_>>().len() != selected.len()
         || (visual_requested && selected.len() > 8) || (options.page_indices.is_some() && selected.len() > 8)
     { return Err(Error::Invalid("delivery visual selection requires 1-8 unique existing page indices (use options.page_indices); PPTX always contains the whole deck".into())); }
-    let presentation = document::export_presentation(document)?;
+    let presentation = document::export_presentation_verified(verified)?;
     let base64 = presentation["base64"].as_str().ok_or_else(|| Error::Invalid("PPTX export did not return bytes".into()))?;
     let mut bundle = Builder { files: Vec::new(), remaining: options.max_output_bytes };
     bundle.add("pptx", ".pptx".into(), "application/vnd.openxmlformats-officedocument.presentationml.presentation", all_pages.clone(), STANDARD.decode(base64).map_err(|_| Error::Invalid("PPTX export encoding".into()))?, None)?;
 
     let preflight = if options.preflight {
-        Some(crate::authoring_preflight::preflight_presentation(document, &crate::authoring_preflight::PreflightOptions { page_indices: Some(selected.clone()), min_font_size: options.min_font_size, ..Default::default() })?)
+        Some(crate::authoring_preflight::preflight_presentation_verified(verified, &crate::authoring_preflight::PreflightOptions { page_indices: Some(selected.clone()), min_font_size: options.min_font_size, ..Default::default() })?)
     } else { None };
     let mut render_warnings = Vec::new();
     let mut preview_pages = Vec::new();
@@ -96,7 +97,7 @@ pub fn prepare_delivery(document: &Document, expected_revision: u64, expected_ha
         }
     }
     if !matches!(options.preview, DeliveryPreview::None) {
-        let preview = export_static::preview_presentation(document, &PreviewOptions { page_indices: Some(selected.clone()), max_dimension: options.max_dimension,
+        let preview = export_static::preview_presentation_verified(verified, &PreviewOptions { page_indices: Some(selected.clone()), max_dimension: options.max_dimension,
             layout: if matches!(options.preview, DeliveryPreview::Pages) { PreviewLayout::Pages } else { PreviewLayout::ContactSheet }, max_output_bytes: bundle.remaining.min(2 * 1024 * 1024), ..Default::default() })?;
         render_warnings.extend(preview.warnings);
         preview_pages = preview.pages;

@@ -1,27 +1,32 @@
-﻿use crate::{document::{self, Document, Transaction, TransactionResult}, model::Deck, text_ops, Error, Result};
+﻿use crate::{document::{self, Document, Transaction, TransactionResult, Verified}, model::Deck, text_ops, Error, Result};
 use serde_json::json;
 use serde::{Deserialize, Serialize};
 use crate::{model::{Element, element_list}, rich_text::{RichParagraph, RunStyle}, selection::{ElementBundle, SelectionOperation, SelectionEffects}, table_format::{self, TableFormat, TableFormatPatch, CellStyle, CellStylePatch, MergeRegion}};
 
-fn check(document: &Document, expected_revision: u64) -> Result<()> {
-    document::verify(document)?;
+fn check(document: &Document, expected_revision: u64) -> Result<Verified<'_>> {
+    let verified = document::verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
-    Ok(())
+    Ok(verified)
 }
 
-fn replace_deck(document: &Document, expected_revision: u64, deck: Deck) -> Result<TransactionResult> {
-    document::transact(document, Transaction { expected_revision, expected_hash: document.hash.clone(),
+fn replace_deck(document: Verified<'_>, expected_revision: u64, deck: Deck) -> Result<TransactionResult> {
+    document::transact_verified(document, Transaction { expected_revision, expected_hash: document.hash.clone(),
         operations: serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck}]))? })
 }
 
 pub fn update_review(document: &Document, expected_revision: u64, update: impl FnOnce(&Deck) -> Result<Deck>) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
+    let verified = check(document, expected_revision)?;
     let next = update(&document.deck)?;
     crate::comments::modern::validate_transition(&document.deck, &next)?;
-    replace_deck(document, expected_revision, next)
+    replace_deck(verified, expected_revision, next)
 }
 
 pub fn review_transaction(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
+    review_transaction_verified(document::verify(document)?, transaction)
+}
+
+/// `review_transaction` for a caller that has verified the document itself.
+pub(crate) fn review_transaction_verified(document: Verified<'_>, transaction: Transaction) -> Result<TransactionResult> {
     settled_review_transaction(document, transaction, |_, _| {})
 }
 
@@ -29,11 +34,12 @@ pub fn review_transaction(document: &Document, transaction: Transaction) -> Resu
 /// A description that it writes is the user's (`review::settle_client_accessibility`). The core's own steps that write a slide through
 /// `review_transaction` (slide revisions) keep the descriptions that their part updates write.
 pub fn client_transaction(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
-    settled_review_transaction(document, transaction, crate::review::settle_client_accessibility)
+    settled_review_transaction(document::verify(document)?, transaction, crate::review::settle_client_accessibility)
 }
 
-fn settled_review_transaction(document: &Document, mut transaction: Transaction, settle: impl FnOnce(&Deck, &mut Deck)) -> Result<TransactionResult> {
-    check(document, transaction.expected_revision)?;
+fn settled_review_transaction(verified: Verified<'_>, mut transaction: Transaction, settle: impl FnOnce(&Deck, &mut Deck)) -> Result<TransactionResult> {
+    let document = verified.document();
+    if document.revision != transaction.expected_revision { return Err(Error::Conflict("stale document revision".into())); }
     if document.hash != transaction.expected_hash { return Err(Error::Conflict("stale document content hash".into())); }
     if transaction.operations.0.is_empty() || transaction.operations.0.len() > 128 { return Err(Error::Limit("transaction requires 1-128 operations".into())); }
     fn preserve_review(value: &mut serde_json::Value, previous: &serde_json::Value) {
@@ -81,7 +87,7 @@ fn settled_review_transaction(document: &Document, mut transaction: Transaction,
     }
     let next: Deck = serde_json::from_value(working["deck"].clone())?;
     crate::comments::modern::validate_transition(&document.deck, &next)?;
-    document::transact_settled(document, transaction, settle)
+    document::transact_settled(verified, transaction, settle)
 }
 
 pub fn refresh_fields(document: &Document, expected_revision: u64, reference_date: &str) -> Result<TransactionResult> {
@@ -89,7 +95,7 @@ pub fn refresh_fields(document: &Document, expected_revision: u64, reference_dat
 }
 
 pub fn refresh_fields_with_options(document: &Document, expected_revision: u64, reference_date: &str, reference_time: Option<&str>, locale: &str) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
+    let verified = check(document, expected_revision)?;
     let deck = crate::fields::refresh_with_options(&document.deck, reference_date, reference_time, locale)?;
     if let Some(origin) = &document.origin {
         use base64::{Engine, engine::general_purpose::STANDARD};
@@ -100,7 +106,7 @@ pub fn refresh_fields_with_options(document: &Document, expected_revision: u64, 
             return Err(Error::Unsupported("native field refresh contains unrepresented caches; no changes applied".into()));
         }
     }
-    replace_deck(document, expected_revision, deck)
+    replace_deck(verified, expected_revision, deck)
 }
 
 fn overflow_warnings_for_targets(deck: &Deck, targets: &[(usize, String)]) -> Result<Vec<crate::export_static::RenderWarning>> {
@@ -155,14 +161,14 @@ fn append_stale_part_warnings(deck: &Deck, stale: &[text_ops::StalePartNotice], 
 }
 
 pub fn replace_text(document: &Document, expected_revision: u64, options: &text_ops::ReplaceOptions) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
+    let verified = check(document, expected_revision)?;
     let (next_deck, mut report, edited_targets) = text_ops::replace_with_report(document.deck.clone(), &document.parts, options)?;
     let overflow = overflow_warnings_for_targets(&next_deck, &edited_targets)?;
     if options.on_overflow == text_ops::OverflowPolicy::Error && !overflow.is_empty() {
         let details = overflow.iter().map(|w| format!("{} ({})", w.element_id, w.message)).collect::<Vec<_>>().join("; ");
         return Err(Error::Invalid(format!("replace_text rejected by on_overflow=error due to TEXT_OVERFLOW: {details}")));
     }
-    let mut result = replace_deck(document, expected_revision, next_deck)?;
+    let mut result = replace_deck(verified, expected_revision, next_deck)?;
     let stale = newly_stale_parts(document, &result.document);
     append_stale_part_warnings(&result.document.deck, &stale, &mut result.render_warnings);
     result.render_warnings.extend(overflow);
@@ -172,8 +178,8 @@ pub fn replace_text(document: &Document, expected_revision: u64, options: &text_
 }
 
 pub fn replace_font(document: &Document, expected_revision: u64, from: &str, to: &str) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
-    replace_deck(document, expected_revision, text_ops::replace_font(document.deck.clone(), from, to)?)
+    let verified = check(document, expected_revision)?;
+    replace_deck(verified, expected_revision, text_ops::replace_font(document.deck.clone(), from, to)?)
 }
 
 fn find_element<'a>(elements: &'a mut [Element], id: &str) -> Option<&'a mut Element> {
@@ -187,12 +193,17 @@ fn find_element<'a>(elements: &'a mut [Element], id: &str) -> Option<&'a mut Ele
 }
 
 fn update_element(document: &Document, expected_revision: u64, slide_id: &str, id: &str, update: impl FnOnce(Element) -> Result<Element>) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
+    update_checked(check(document, expected_revision)?, expected_revision, slide_id, id, update)
+}
+
+/// `update_element` for a caller that has run `check` itself.
+fn update_checked(verified: Verified<'_>, expected_revision: u64, slide_id: &str, id: &str, update: impl FnOnce(Element) -> Result<Element>) -> Result<TransactionResult> {
+    let document = verified.document();
     let mut deck = document.deck.clone();
     let slide = deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide not found".into()))?;
     let element = find_element(&mut slide.elements, id).ok_or_else(|| Error::Invalid("element not found".into()))?;
     *element = update(element.clone())?;
-    replace_deck(document, expected_revision, deck)
+    replace_deck(verified, expected_revision, deck)
 }
 
 pub fn format_text(document: &Document, expected_revision: u64, slide_id: &str, id: &str, start: usize, end: usize, style: RunStyle) -> Result<TransactionResult> {
@@ -211,10 +222,10 @@ pub fn copy_format(document: &Document, slide_id: &str, id: &str, paragraph_inde
 }
 
 pub fn apply_format(document: &Document, expected_revision: u64, slide_id: &str, ids: &[String], style: &FormatSnapshot) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
+    let verified = check(document, expected_revision)?;
     let deck = crate::proofing::apply_format(document.deck.clone(), slide_id, ids, style)?;
     let mixed = crate::proofing::mixed_text_targets(&document.deck, slide_id, ids, style);
-    let mut result = replace_deck(document, expected_revision, deck)?;
+    let mut result = replace_deck(verified, expected_revision, deck)?;
     if let Some(page_index) = document.deck.slides.iter().position(|slide| slide.id == slide_id) {
         result.render_warnings.extend(mixed.into_iter().map(|element_id| crate::export_static::RenderWarning {
             code: "FORMAT_PAINTER_RUNS_UNIFIED".into(), page_index, element_id, element_ids: Vec::new(), scope: Some("slide".into()),
@@ -225,12 +236,12 @@ pub fn apply_format(document: &Document, expected_revision: u64, slide_id: &str,
 }
 
 pub fn set_proofing_language(document: &Document, expected_revision: u64, slide_id: &str, id: &str, language: &str) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
+    let verified = check(document, expected_revision)?;
     crate::proofing::validate_language(language)?;
     if !document.deck.slides.iter().any(|slide| slide.id == slide_id && slide.elements.iter().any(|element| element.bounds().0 == id)) {
         return Err(Error::Unsupported("proofing language requires a top-level text box or shape".into()));
     }
-    update_element(document, expected_revision, slide_id, id, |element| {
+    update_checked(verified, expected_revision, slide_id, id, |element| {
         let length = match &element {
             Element::Text { text, visual, .. } | Element::Shape { text, visual, .. } => {
                 if visual.as_ref().is_some_and(|visual| visual.locked || visual.hidden) { return Err(Error::Unsupported("unlock and show the proofing target before editing".into())); }
@@ -367,8 +378,8 @@ pub fn edit_table(document: &Document, expected_revision: u64, slide_id: &str, i
 }
 
 pub fn resize_canvas(document: &Document, expected_revision: u64, width: u32, height: u32, mode: crate::canvas::ResizeMode) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
-    replace_deck(document, expected_revision, crate::canvas::resize(document.deck.clone(), width, height, mode)?)
+    let verified = check(document, expected_revision)?;
+    replace_deck(verified, expected_revision, crate::canvas::resize(document.deck.clone(), width, height, mode)?)
 }
 
 pub fn apply_image_edit(document: &Document, expected_revision: u64, slide_id: &str, id: &str, image: crate::image_edit::EditedImage) -> Result<TransactionResult> {
@@ -435,27 +446,27 @@ fn check_copy(document: &Document, slide_id: &str, ids: &[String]) -> Result<()>
 }
 
 pub fn edit_selection(document: &Document, expected_revision: u64, slide_id: &str, operation: &SelectionOperation, clipboard: Option<&ElementBundle>) -> Result<SelectionTransaction> {
-    check(document, expected_revision)?;
+    let verified = check(document, expected_revision)?;
     if let SelectionOperation::Copy { ids, .. } | SelectionOperation::Cut { ids, .. } = operation { check_copy(document, slide_id, ids)?; }
     let mut result = crate::selection::apply(&document.deck, slide_id, operation, clipboard)?;
     if let Some(bundle) = &mut result.clipboard {
         bundle.source_document = Some(crate::selection::ClipboardSource { id: document.id.clone(), hash: document.hash.clone(), origin_sha256: document.origin.as_ref().map(|origin| origin.sha256.clone()) });
     }
-    commit_selection(document, expected_revision, slide_id, operation, clipboard, result)
+    commit_selection(verified, expected_revision, slide_id, operation, clipboard, result)
 }
 
 pub fn combine_shapes(document: &Document, expected_revision: u64, slide_id: &str, ids: &[String], operation: crate::geometry_ops::BooleanOperation, result_id: &str) -> Result<SelectionTransaction> {
-    check(document, expected_revision)?;
+    let verified = check(document, expected_revision)?;
     let result = crate::geometry_ops::combine(&document.deck, slide_id, ids, operation, result_id)?;
     check_copy(document, slide_id, ids)?;
-    commit_selection(document, expected_revision, slide_id, &SelectionOperation::Cut { ids: ids.to_vec(), format: crate::selection::ClipboardFormat::KeepSourceFormatting }, None, result)
+    commit_selection(verified, expected_revision, slide_id, &SelectionOperation::Cut { ids: ids.to_vec(), format: crate::selection::ClipboardFormat::KeepSourceFormatting }, None, result)
 }
 
-fn commit_selection(document: &Document, expected_revision: u64, slide_id: &str, operation: &SelectionOperation, clipboard: Option<&ElementBundle>, mut result: crate::selection::SelectionResult) -> Result<SelectionTransaction> {
+fn commit_selection(verified: Verified<'_>, expected_revision: u64, slide_id: &str, operation: &SelectionOperation, clipboard: Option<&ElementBundle>, mut result: crate::selection::SelectionResult) -> Result<SelectionTransaction> {
+    let document = verified.document();
     if let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) {
         use base64::Engine;
-        let package = crate::package::Package::open(base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?)?;
-        let native = crate::native::read(&package)?;
+        let (_, native) = crate::origin_cache::Origin::new(base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?).native()?;
         let slide = result.deck.slides.iter().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("selection slide missing".into()))?;
         let binding = native.slides.iter().find(|part| part.id == slide.native_source_id.as_deref().unwrap_or(slide_id));
         let mut allocation: std::collections::BTreeMap<String, u32> = binding.map(|binding| binding.nodes.iter().map(|(id, value)| value.parse().map(|number| (id.clone(), number)).map_err(|_| Error::Invalid("native selection numeric ID".into()))).collect::<Result<_>>()).transpose()?.unwrap_or_default();
@@ -501,7 +512,7 @@ fn commit_selection(document: &Document, expected_revision: u64, slide_id: &str,
             result.effects.warnings.push("External or cut clipboard pasted as representable semantic content only, not lossless native XML; no managed-part or source-binding metadata was available to map.".into());
         }
     }
-    let transaction = document::transact(document, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
+    let transaction = document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
         {"op":"replace","path":"/deck","value":result.deck}, {"op":"add","path":"/parts","value":parts}, {"op":"replace","path":"/bindings","value":bindings}
     ]))? })?;
     if matches!(operation, SelectionOperation::Group { .. } | SelectionOperation::Ungroup { .. }) && document.origin.as_ref().is_some_and(|origin| origin.native) {
@@ -540,20 +551,20 @@ pub fn edit_text_element(element: Element, update: impl FnOnce(Element) -> Resul
 }
 
 pub fn update_rich_notes(document: &Document, expected_revision: u64, slide_id: &str, paragraphs: Vec<RichParagraph>) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
+    let verified = check(document, expected_revision)?;
     let paragraphs = if paragraphs.is_empty() { vec![RichParagraph { runs: vec![crate::rich_text::RichRun::default()], ..Default::default() }] } else { paragraphs };
     crate::rich_text::validate_paragraphs_with_limit(&paragraphs, 8000)?;
     let mut deck = document.deck.clone();
     let slide = deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide not found".into()))?;
     slide.notes = crate::rich_text::plain_text(&paragraphs);
     slide.notes_paragraphs = paragraphs;
-    replace_deck(document, expected_revision, deck)
+    replace_deck(verified, expected_revision, deck)
 }
 
 pub fn update_auxiliary_design(document: &Document, expected_revision: u64, mut design: crate::model::AuxiliaryDesign) -> Result<TransactionResult> {
-    check(document, expected_revision)?;
+    let verified = check(document, expected_revision)?;
     let mut deck = document.deck.clone();
     crate::theme_fonts::after_auxiliary_edit(deck.auxiliary_design.as_ref(), &mut design);
     deck.auxiliary_design = Some(design);
-    replace_deck(document, expected_revision, deck)
+    replace_deck(verified, expected_revision, deck)
 }

@@ -17,6 +17,68 @@ test('failed write still closes and removes temporary output', async () => {
   assert.deepEqual(actions, ['close', 'unlink']);
 });
 
+test('a name that is taken is refused by name, without the paths of the file system error, and nothing is overwritten', async (context) => {
+  const temporaryRoot = await filesystem.mkdtemp(join(tmpdir(), 'aislide-file-test-'));
+  context.after(() => filesystem.rm(temporaryRoot, { recursive: true, force: true }));
+  const directory = await filesystem.realpath(temporaryRoot);
+  const destination = join(directory, 'taken.pptx');
+  await publishNewFile(join(directory, '.aislide-first.tmp'), destination, Buffer.from('first'));
+  await assert.rejects(publishNewFile(join(directory, '.aislide-second.tmp'), destination, Buffer.from('second')), (error) => {
+    assert.ok(error instanceof publisher.NameTakenError);
+    assert.equal(error.message, 'taken.pptx already exists in the output directory; choose another filename');
+    assert.ok(!error.message.includes(directory), 'no local path');
+    assert.deepEqual(error.filenames, ['taken.pptx']);
+    // A caller that compares the existing file itself still learns why (tools/cloud-icons-setup.mjs); the cause is the file system error.
+    assert.equal(error.code, 'EEXIST');
+    assert.equal(error.cause.code, 'EEXIST');
+    return true;
+  });
+  assert.equal(await filesystem.readFile(destination, 'utf8'), 'first');
+  assert.deepEqual(await filesystem.readdir(directory), ['taken.pptx']);
+  // Any other failure of the link is handed on as it is.
+  const denied = Object.assign(new Error('synthetic denial'), { code: 'EACCES' });
+  const io = { ...filesystem, link: async () => { throw denied; } };
+  await assert.rejects(publishNewFile(join(directory, '.aislide-third.tmp'), join(directory, 'other.pptx'), Buffer.from('third'), undefined, io), error => error === denied);
+  assert.deepEqual(await filesystem.readdir(directory), ['taken.pptx']);
+});
+
+// A program that has every new temporary file open, so that Windows refuses to remove it, for the first `times` attempts.
+function heldOpen(times = Infinity) {
+  const attempts = [];
+  return { attempts, io: { ...filesystem, unlink: async (path) => {
+    attempts.push(basename(path));
+    if (attempts.length <= times) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${path}'`), { code: 'EBUSY' });
+    await filesystem.unlink(path);
+  } } };
+}
+
+test('a temporary file that another program has open is removed as soon as it lets go, and hides no outcome when it does not', async (context) => {
+  const temporaryRoot = await filesystem.mkdtemp(join(tmpdir(), 'aislide-file-held-'));
+  context.after(() => filesystem.rm(temporaryRoot, { recursive: true, force: true }));
+  const directory = await filesystem.realpath(temporaryRoot);
+  const publish = (name, temporary, io) => publisher.publishNewFile(join(directory, temporary), join(directory, name), Buffer.from(name), undefined, io);
+  const moment = heldOpen(2);
+  assert.deepEqual(await publish('first.pptx', '.aislide-1.tmp', moment.io), []);
+  assert.equal(moment.attempts.length, 3);
+  assert.deepEqual(await filesystem.readdir(directory), ['first.pptx']);
+  // The file is published: that is a success, and the file that stays is named without its directory.
+  const long = heldOpen();
+  assert.deepEqual(await publish('second.pptx', '.aislide-2.tmp', long.io), ['Could not remove owned temporary .aislide-2.tmp']);
+  assert.equal(long.attempts.length, 5);
+  assert.equal(await filesystem.readFile(join(directory, 'second.pptx'), 'utf8'), 'second.pptx');
+  // Nothing was published: the reason stays the reason.
+  await assert.rejects(publish('second.pptx', '.aislide-3.tmp', heldOpen().io), { name: 'NameTakenError', message: 'second.pptx already exists in the output directory; choose another filename' });
+  const stopped = heldOpen();
+  await assert.rejects(publisher.publishNewFile(join(directory, '.aislide-4.tmp'), join(directory, 'third.pptx'), Buffer.from('third'), AbortSignal.abort(), stopped.io), /^Error: Operation cancelled$/);
+  assert.deepEqual((await filesystem.readdir(directory)).sort(), ['.aislide-2.tmp', '.aislide-3.tmp', '.aislide-4.tmp', 'first.pptx', 'second.pptx']);
+  // Another failure is not tried again, and a file that is gone already leaves nothing to say.
+  const attempts = [];
+  const failing = (code) => ({ ...filesystem, unlink: async (path) => { attempts.push(path); throw Object.assign(new Error(code), { code }); } });
+  assert.deepEqual(await publisher.removeTemporaries([join(directory, 'x.tmp')], failing('EIO')), ['Could not remove owned temporary x.tmp']);
+  assert.deepEqual(await publisher.removeTemporaries([join(directory, 'x.tmp')], failing('ENOENT')), []);
+  assert.equal(attempts.length, 2);
+});
+
 test('collision never removes an existing destination', async () => {
   const removed = [];
   const io = {
@@ -88,9 +150,15 @@ test('bundle stages all files before publishing in order with the manifest last'
   for (const [index, path] of paths.entries()) assert.deepEqual(files.get(path), items[index].bytes);
 });
 
-function assertBundleFailure(error, published, pending) {
+// taken: the names that were found in the way, for a failure with the code NAME_TAKEN; every other failure keeps the general code.
+function assertBundleFailure(error, published, pending, taken) {
   assert.ok(error instanceof publisher.BundlePublicationError);
-  assert.equal(error.code, 'BUNDLE_PUBLICATION_FAILED');
+  assert.equal(error.code, taken ? 'NAME_TAKEN' : 'BUNDLE_PUBLICATION_FAILED');
+  assert.deepEqual(error.existing_filenames, taken);
+  if (taken) {
+    assert.ok(error.message.startsWith(`${taken.join(', ')} already ${taken.length === 1 ? 'exists' : 'exist'} in the output directory; choose another ${taken.length === 1 ? 'filename' : 'name'}. Nothing is overwritten.`), error.message);
+    assert.ok(!/[\\/]/.test(error.message), 'no path in the message');
+  }
   assert.deepEqual(error.published_paths, published);
   assert.deepEqual(error.pending_filenames, pending);
   assert.ok(Array.isArray(error.cleanup_errors));
@@ -105,12 +173,27 @@ test('bundle existing manifest prevents all staging and publication', async () =
   const existing = Buffer.from('existing manifest');
   files.set(manifest, existing);
   await assert.rejects(publisher.publishNewBundle(directory, items, undefined, io), (error) => {
-    assertBundleFailure(error, [], items.map(({ filename }) => filename));
+    assertBundleFailure(error, [], items.map(({ filename }) => filename), [items.at(-1).filename]);
     assert.deepEqual(error.cleanup_errors, []);
     return true;
   });
   assert.equal(actions.some(([action]) => ['open', 'link', 'unlink'].includes(action)), false);
   assert.deepEqual([...files], [[manifest, existing]]);
+});
+
+test('bundle names every destination that is taken, and stages nothing', async () => {
+  const { directory, items, actions, files, io } = bundleFixture();
+  const taken = [items[0], items.at(-1)].map(({ filename }) => filename);
+  for (const filename of taken) files.set(join(directory, filename), Buffer.from('existing'));
+  await assert.rejects(publisher.publishNewBundle(directory, items, undefined, io), (error) => {
+    assertBundleFailure(error, [], items.map(({ filename }) => filename), taken);
+    assert.equal(error.cause.code, 'EEXIST');
+    assert.deepEqual(error.cause.filenames, taken);
+    return true;
+  });
+  assert.equal(actions.some(([action]) => ['open', 'link', 'unlink'].includes(action)), false);
+  assert.deepEqual([...files.keys()], taken.map(filename => join(directory, filename)));
+  for (const filename of taken) assert.equal(files.get(join(directory, filename)).toString(), 'existing');
 });
 
 for (const operation of ['writeFile', 'datasync', 'close']) {
@@ -216,7 +299,7 @@ for (const raceIndex of [1, 2]) {
     };
     const published = items.slice(0, raceIndex).map(({ filename }) => join(directory, filename));
     await assert.rejects(publisher.publishNewBundle(directory, items, undefined, io), (error) => {
-      assertBundleFailure(error, published, items.slice(raceIndex).map(({ filename }) => filename));
+      assertBundleFailure(error, published, items.slice(raceIndex).map(({ filename }) => filename), [items[raceIndex].filename]);
       assert.equal(error.cause.code, 'EEXIST');
       return true;
     });
@@ -265,7 +348,8 @@ for (const withPrimary of [true, false]) {
     const unlink = io.unlink;
     let retained;
     io.unlink = async (path) => {
-      if (!retained) { retained = path; actions.push(['unlink', path]); throw cleanup; }
+      retained ??= path;
+      if (path === retained) { actions.push(['unlink', path]); throw cleanup; }
       await unlink(path);
     };
     const count = withPrimary ? 1 : items.length;
@@ -279,10 +363,26 @@ for (const withPrimary of [true, false]) {
       assert.doesNotMatch(error.message, /secret cleanup details/);
       return true;
     });
-    assert.equal(actions.filter(([action]) => action === 'unlink').length, items.length);
+    assert.equal(new Set(actions.filter(([action]) => action === 'unlink').map(([, path]) => path)).size, items.length);
     assert.deepEqual([...files.keys()].sort(), [retained, ...published].sort());
   });
 }
+
+test('a bundle whose temporary files are held for a moment is a success', async () => {
+  const { directory, items, actions, files, io } = bundleFixture();
+  const unlink = io.unlink;
+  const held = new Set();
+  io.unlink = async (path) => {
+    if (held.has(path)) return unlink(path);
+    held.add(path);
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  };
+  const published = items.map(({ filename }) => join(directory, filename));
+  assert.deepEqual(await publisher.publishNewBundle(directory, items, undefined, io), { paths: published, multi_file_atomic: false });
+  assert.deepEqual([...files.keys()], published);
+  assert.equal(held.size, items.length);
+  assert.equal(actions.filter(([action]) => action === 'unlink').length, items.length);
+});
 
 test('bundle write error survives close and unlink failures without leaking cleanup messages', async () => {
   const { directory, items, io } = bundleFixture();
@@ -474,7 +574,8 @@ for (const scenario of ['success', 'existing-manifest', 'racing-manifest']) {
     } else {
       const published = scenario === 'existing-manifest' ? [] : paths.slice(0, -1);
       await assert.rejects(publisher.publishNewBundle(directory, items, undefined, scenario === 'racing-manifest' ? io : filesystem), (error) => {
-        assertBundleFailure(error, published, items.slice(published.length).map(({ filename }) => filename));
+        assertBundleFailure(error, published, items.slice(published.length).map(({ filename }) => filename), [items.at(-1).filename]);
+        assert.ok(!error.message.includes(directory), 'no local path');
         assert.deepEqual(error.cleanup_errors, []);
         return true;
       });

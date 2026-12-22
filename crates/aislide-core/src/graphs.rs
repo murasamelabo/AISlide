@@ -2140,12 +2140,17 @@ pub fn catalog() -> Value {
     json!({"version":1,"shapes":["rectangle","rounded_rectangle","ellipse","diamond","cylinder","cloud"],"ports":["auto","top","left","bottom","right"],"routes":["straight","elbow","manual"],"limits":{"nodes":MAX_NODES,"edges":MAX_EDGES,"groups":MAX_GROUPS,"group_depth":MAX_GROUP_DEPTH,"rendered_elements":256,"waypoints_per_edge":MAX_WAYPOINTS},"canvas":{"width":WIDTH,"height":HEIGHT,"content_top":CONTENT_TOP,"content_top_without_title":0.0},"node_text":{"detail_max_length":DETAIL_MAX,"detail_font_size_min":12,"detail_font_size_max":40,"detail_font_size_default":"max(12, font_size * 0.8)","detail_font_size_ceiling":"font_size","detail_fit":{"values":["wrap","shrink"],"default":"wrap","wrap":"keeps the detail size and accepts a short last line","shrink":"reduces the detail by 0.5px steps, down to 12px, to avoid a short last line, and reports GRAPH_NODE_DETAIL_SHRUNK"},"text_align":["left","center","right"],"default_alignment":"left with detail, center without detail","heading_bold_default":true},"edge_layout":{"position":"fraction of path length from semantic source to target","label_side":"above/below the segment; right/left for vertical segments","offset":"source_offset/target_offset are -0.5..0.5 of side length from center, increasing right/down","offset_shapes":["rectangle","rounded_rectangle","ellipse","diamond"],"manual":"1-16 graph-coordinate waypoints, including diagonal segments; nodes are not moved","move":"waypoints move with both endpoints, or when the edge itself is selected; otherwise intermediate points stay fixed"},"schema":schemars::schema_for!(GraphSpec),"operation_schema":schemars::schema_for!(GraphOperation),"examples":examples})
 }
 
-pub fn change(document: &crate::document::Document, expected_revision: u64, slide_id: &str, id: &str, spec: &GraphSpec, update: bool) -> Result<crate::document::TransactionResult> {
+/// The part that a graph is managed as. An update keeps the layout of the part it replaces.
+fn graph_part(document: &crate::document::Document, slide_id: &str, id: &str, spec: &GraphSpec, update: bool) -> Result<crate::parts::PartSpec> {
     let layout = if update {
         document.parts.iter().find(|part| part.slide_id == slide_id && part.element_id == id && part.spec.preset == "diagram/custom")
             .ok_or_else(|| Error::Invalid("managed graph metadata not found".into()))?.spec.layout.clone()
     } else { None };
-    let part = crate::parts::PartSpec { version: 1, preset: "diagram/custom".into(), title: spec.title.clone(), subtitle: spec.subtitle.clone(), data: crate::parts::PartData::Diagram { graph: spec.clone() }, layout };
+    Ok(crate::parts::PartSpec { version: 1, preset: "diagram/custom".into(), title: spec.title.clone(), subtitle: spec.subtitle.clone(), data: crate::parts::PartData::Diagram { graph: spec.clone() }, layout })
+}
+
+pub fn change(document: &crate::document::Document, expected_revision: u64, slide_id: &str, id: &str, spec: &GraphSpec, update: bool) -> Result<crate::document::TransactionResult> {
+    let part = graph_part(document, slide_id, id, spec, update)?;
     crate::parts::state::change(document, expected_revision, slide_id, id, &part, update)
 }
 
@@ -2253,7 +2258,7 @@ pub fn transform(spec: &GraphSpec, operations: &[GraphOperation]) -> Result<Grap
 }
 
 pub fn apply(document: &crate::document::Document, expected_revision: u64, slide_id: &str, id: &str, operations: &[GraphOperation]) -> Result<crate::document::TransactionResult> {
-    crate::document::verify(document)?;
+    let verified = crate::document::verify(document)?;
     let part = document.parts.iter().find(|part| part.slide_id == slide_id && part.element_id == id && part.spec.preset == "diagram/custom").ok_or_else(|| Error::Invalid("managed graph metadata not found".into()))?;
     let crate::parts::PartData::Diagram { graph } = &part.spec.data else { return Err(Error::Invalid("graph data missing".into())); };
     let next = transform(graph, operations)?;
@@ -2263,10 +2268,11 @@ pub fn apply(document: &crate::document::Document, expected_revision: u64, slide
         if crate::model::element_list(std::slice::from_ref(current)).iter().any(|element| element.visual().is_some_and(|visual| visual.locked || visual.hidden)) {
             return Err(Error::Unsupported("unlock and show the managed part before updating".into()));
         }
-        let result = crate::document::transact(document, crate::document::Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([{"op":"replace","path":"/deck","value":document.deck}]))? })?;
+        let result = crate::document::transact_verified(verified, crate::document::Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([{"op":"replace","path":"/deck","value":document.deck}]))? })?;
         return Ok(annotate_transaction(result, &BTreeSet::from([(slide_id.into(), id.into())])));
     }
-    change(document, expected_revision, slide_id, id, &next, true)
+    let part = graph_part(document, slide_id, id, &next, true)?;
+    crate::parts::state::change_verified(verified, expected_revision, slide_id, id, &part, true)
 }
 
 #[cfg(test)]

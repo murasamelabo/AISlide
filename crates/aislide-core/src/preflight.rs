@@ -321,6 +321,20 @@ pub fn archive_admission(encoded: &str, limit: usize) -> Result<()> {
     Ok(())
 }
 
+/// `decode_archive` for the origin of a document, with the digest of what was decoded. `decoded` is the same text already decoded, when
+/// the caller has it; the admission and the size are checked all the same.
+pub(crate) fn decode_origin(encoded: &str, limit: usize, decoded: Option<crate::origin_cache::Origin>) -> Result<crate::origin_cache::Origin> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let _phase = crate::timing::span(crate::timing::Phase::Origin);
+    archive_admission(encoded, limit)?;
+    let origin = match decoded {
+        Some(origin) => origin,
+        None => crate::origin_cache::Origin::new(STANDARD.decode(encoded).map_err(|_| Error::Invalid("invalid base64".into()))?),
+    };
+    if origin.bytes().len() > limit { return Err(Error::Limit("decoded archive budget".into())); }
+    Ok(origin)
+}
+
 pub fn decode_archive(encoded: &str, limit: usize) -> Result<Vec<u8>> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     archive_admission(encoded, limit)?;

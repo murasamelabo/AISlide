@@ -40,7 +40,7 @@ Native style CSP currently permits inline styles because geometry is rendered as
 
 ## Build Profile And Measured Speed
 
-The MCP server, the SDK bridge and the Node tests start one `aislide` process for every core request, so the speed of that executable is paid on every tool call. `npm run core:build` builds it with the `dev-opt` profile into `target/dev-opt`: the dependencies (font loading, rasterizing, compression, JSON) are fully optimized and the workspace crates lightly, and debug assertions, overflow checks and incremental rebuilds stay as in `dev`. `cargo test` keeps the `dev` profile. With the same settings in `dev`, the test binaries of the workspace took 863 seconds to build instead of 328 with the dependencies already built, and 1,944 seconds the first time.
+The MCP server, the SDK bridge and the Node tests start one `aislide` process for every core request, so the speed of that executable is paid on every tool call. `npm run core:build` builds it with the `dev-opt` profile into `target/dev-opt`: the dependencies (font loading, rasterizing, compression, JSON) are fully optimized and the workspace crates lightly, and debug assertions, overflow checks and incremental rebuilds stay as in `dev`. `cargo test` keeps the `dev` profile. With the same settings in `dev`, the test binaries of the workspace took 863 seconds to build instead of 328 with the dependencies already built, and 1,944 seconds the first time. Since 2026-12-22 `dev` optimizes the dependencies lightly (`opt-level = 1`) and leaves the workspace crates as they are: the 74 test programs then ran for 185 seconds instead of 471 in all, and building the dependencies, which happens once, took 7 minutes 36 seconds instead of 4 minutes 39.
 
 The numbers below were measured on 2026-12-05 on one Windows 11 machine with 16 logical processors, Rust 1.99.1 and Node 26.13. They are medians of five round trips with synthetic content. A round trip is what a tool call pays for the core: encoding the request, starting the process, running it and parsing the answer. Model time and network time are not part of it. `npm run bench:core` repeats the first table on another machine.
 
@@ -71,7 +71,24 @@ Core requests also run side by side. The bridge admits a bounded number of proce
 
 Without the MCP server, one preview of eight pages took 180 ms, four at once 226 ms and eight at once 319 ms.
 
-Memory was measured on the same day and machine, with synthetic content. A wrapper process started the server inside a Windows job object, so that the job held the server and every core process it started: the peak commit of the job is the most private memory that all of them held at one moment. Each core process ran under a wrapper of its own, which recorded the peak of that process and adds under 1 MiB to the job. The pictures were PNG files of 1920×1080 pixels and 0.8 MiB each. One core process peaked at:
+Since 2026-12-22 the core does less work for the same answer. An edit verifies the document it is given once and passes the proof on, the presentation that a document was opened from is decoded and read once per request, with nothing of it kept in memory afterwards, and up to four pages of a preview, a static export or a PDF are drawn at the same time (fewer where the rasters, the decoded pictures or the effects of four pages would exceed the render budget). The 52 requests that were compared gave the same bytes before and after. Two answers differ on purpose: a PDF with several pictures on one page is now the same file every time, where the order of its resources used to change from run to run, and a PNG that is over its size limit by 12 bytes or less is now refused, or made smaller where a preview may shrink, instead of coming back without its last bytes. The table shows the medians of five runs of each build, taken in turns on the same machine while it was busy with other work, so the times are longer than those above and only the two columns compare:
+
+| One core request, `dev-opt` build | Before | After |
+| --- | --- | --- |
+| Notes of one slide, 20 slides created here | 418 ms | 348 ms |
+| Notes of one slide, 128 slides created here | 1,721 ms | 1,312 ms |
+| Notes of one slide, 20 slides opened from a PPTX | 1,196 ms | 582 ms |
+| One part changed, the same opened deck | 1,497 ms | 805 ms |
+| Notes of one slide, an opened deck with twelve pictures | 4,211 ms | 2,393 ms |
+| Opening the PPTX of 20 slides | 527 ms | 358 ms |
+| Preview of eight pages at 1280 px | 561 ms | 385 ms |
+| Static PNG of eight pages | 630 ms | 421 ms |
+| PDF of eight pages | 719 ms | 489 ms |
+| Delivery with eight pages checked, 20 opened slides | 2,074 ms | 862 ms |
+
+The check of a created deck, a preflight, a preview of one page and the export of a created deck take as long as before. `timing: true` on a request shows where its time goes ([Request Timing](api.md#request-timing)).
+
+Memory was measured on 2026-12-05 as well, on the same machine and with synthetic content. A wrapper process started the server inside a Windows job object, so that the job held the server and every core process it started: the peak commit of the job is the most private memory that all of them held at one moment. Each core process ran under a wrapper of its own, which recorded the peak of that process and adds under 1 MiB to the job. The pictures were PNG files of 1920×1080 pixels and 0.8 MiB each. One core process peaked at:
 
 | One core process | Request | Peak commit | Peak working set |
 | --- | --- | --- | --- |
@@ -97,6 +114,8 @@ The job of the server and its core processes peaked at the following commit, wit
 | Four calls that open the 9.6 MiB PPTX | 835 MiB (693–886) | 1,244 MiB (1,228–1,363) |
 
 Most of each number is the server process, which keeps the open decks and passes every payload: with the default setting it peaked alone at 116 MiB, 219 MiB, 956 MiB and 1,015 MiB in the four rows (medians again). The core processes that ran together held at most 25 MiB, 149 MiB, 465 MiB and 827 MiB, counted as the sum of their own peaks, against 6 MiB, 38 MiB, 117 MiB and 207 MiB for one process at a time. The four opened files are the heaviest case found: each request stays below the 16 MiB above which a request takes the whole lane. Eight such calls with `--core-concurrency 8` peaked at 2,189 MiB, against 1,072 MiB with one request at a time. The numbers hold for this machine and this content, and the memory that a deployment can spare was not assessed. Where memory is scarce, `--core-concurrency 1` restores one request at a time.
+
+Drawing several pages at the same time costs memory, and reading an opened presentation once saves some. In the comparison of 2026-12-22 a preview of eight pages at 1280 px peaked at a working set of 49 MiB instead of 28 MiB, a sheet of eight pages of the deck with twelve pictures at 102 MiB instead of 89 MiB, and the export of that deck after it was opened from its PPTX at 143 MiB instead of 209 MiB. Pages with large pictures are drawn fewer at a time: with a picture of 4096 x 2048 px on each of eight pages, the preview peaked at 80 MiB and took as long as one page after another (84 MiB before); without that limit it needed 258 MiB. The tables above were not measured again.
 
 What stays as it was: every request still starts a process and carries the whole document, so the time grows with the deck (validation of 32 slides measured 167 ms against 108 ms for 12), and latency remains workload-dependent. A core process that stays running between requests, concurrent reads of one deck and creation of slides in parallel were considered and not built.
 

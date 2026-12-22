@@ -333,6 +333,7 @@ pub(crate) fn read_stored(package: &Package) -> Result<Option<(String, Metadata)
 }
 
 pub(crate) fn attach(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
+    let _phase = crate::timing::span(crate::timing::Phase::Save);
     attach_record(bytes, document, true)
 }
 
