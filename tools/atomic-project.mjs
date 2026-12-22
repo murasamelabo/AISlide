@@ -35,9 +35,12 @@ export async function publishProject(directory, filename, result, signal, io = f
     return { path: items[0].destination, checkpoint_path: items[1].destination, bytes: items[0].bytes.length };
   } catch (error) {
     const published = items.filter((item) => item.published);
-    if (published.length) throw new Error(`Partial project publication: ${published.map((item) => item.destination).join(', ')}. No published paths were removed; verify the pair before use.`, { cause: error });
+    // What stopped the publication comes first: a checkpoint whose name was taken since the look above still reads as a taken name.
+    if (published.length) throw new Error(`${error.message}. Partial project publication: ${published.map((item) => item.destination).join(', ')}. No published paths were removed; verify the pair before use.`, { cause: error });
     throw error;
   } finally {
-    await Promise.all(items.filter((item) => item.created).map((item) => io.unlink(item.temporary)));
+    const removals = items.filter((item) => item.created).map((item) => io.unlink(item.temporary));
+    // A temporary file that cannot be removed does not hide what stopped the publication and what is already published.
+    await (items.every((item) => item.published) ? Promise.all(removals) : Promise.allSettled(removals));
   }
 }
