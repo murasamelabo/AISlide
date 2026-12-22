@@ -44,6 +44,18 @@ export function normalizePlainFilename(value) {
   return value.normalize('NFC');
 }
 
+// A destination that is already there. Nothing is ever overwritten, so the caller has to choose another name. The message names the
+// files and not the directory: the error of the file system (EEXIST: file already exists, link '...' -> '...') shows the local paths
+// of the temporary file and of the output. The code stays EEXIST for a caller that looks at the existing file itself.
+export class NameTakenError extends Error {
+  constructor(filenames, cause) {
+    super(`${filenames.join(', ')} already ${filenames.length === 1 ? 'exists' : 'exist'} in the output directory; choose another ${filenames.length === 1 ? 'filename' : 'name'}`, { cause });
+    this.name = 'NameTakenError';
+    this.code = 'EEXIST';
+    this.filenames = [...filenames];
+  }
+}
+
 export async function publishNewFile(temporary, destination, bytes, signal, io = filesystem) {
   const file = await io.open(temporary, 'wx', 0o600);
   try {
@@ -52,17 +64,25 @@ export async function publishNewFile(temporary, destination, bytes, signal, io =
       await file.sync();
     } finally { await file.close(); }
     if (signal?.aborted) throw new Error('Operation cancelled');
-    await io.link(temporary, destination);
+    try { await io.link(temporary, destination); }
+    catch (error) {
+      if (error?.code === 'EEXIST') throw new NameTakenError([basename(destination)], error);
+      throw error;
+    }
   } finally {
     await io.unlink(temporary);
   }
 }
 
+// A bundle that failed because a name is taken has the code NAME_TAKEN and lists the names in existing_filenames; every other failure
+// keeps BUNDLE_PUBLICATION_FAILED. published_paths says whether anything was published before the failure.
 export class BundlePublicationError extends Error {
   constructor(cause, publishedPaths, pendingFilenames, cleanupErrors) {
-    super('Bundle publication failed. Multi-file publication is not crash-atomic; partial published files are never deleted.', { cause });
+    const taken = cause instanceof NameTakenError ? cause.filenames : null;
+    super(`${taken ? `${cause.message}. Nothing is overwritten.` : 'Bundle publication failed.'} Multi-file publication is not crash-atomic; partial published files are never deleted.`, { cause });
     this.name = 'BundlePublicationError';
-    this.code = 'BUNDLE_PUBLICATION_FAILED';
+    this.code = taken ? 'NAME_TAKEN' : 'BUNDLE_PUBLICATION_FAILED';
+    if (taken) this.existing_filenames = [...taken];
     this.published_paths = [...publishedPaths];
     this.pending_filenames = [...pendingFilenames];
     this.cleanup_errors = [...cleanupErrors];
@@ -119,15 +139,18 @@ export async function publishNewBundle(directory, items, signal, io = filesystem
     }
     if (!entries.at(-1).filename.endsWith('.manifest.json')) throw new Error('The manifest must be the final bundle file');
     await checkDirectory();
-    for (const { destination } of entries) {
+    // Every name that is taken, not the first one only: the caller learns at once what stands in the way of the whole bundle.
+    const taken = [];
+    for (const { filename, destination } of entries) {
       checkCancellation();
       try { await io.lstat(destination); }
       catch (error) {
         if (error?.code === 'ENOENT') continue;
         throw error;
       }
-      throw new Error('Bundle destination already exists');
+      taken.push(filename);
     }
+    if (taken.length) throw new NameTakenError(taken);
     for (const { bytes } of entries) {
       checkCancellation();
       const temporary = join(directory, `.aislide-${randomUUID()}.tmp`);
@@ -151,9 +174,14 @@ export async function publishNewBundle(directory, items, signal, io = filesystem
       }
     }
     await checkDirectory();
-    for (const [index, { destination }] of entries.entries()) {
+    for (const [index, { filename, destination }] of entries.entries()) {
       checkCancellation();
-      await io.link(temporaries[index], destination);
+      // A file that appeared after the check above: the bundle stops here, with what it has published so far.
+      try { await io.link(temporaries[index], destination); }
+      catch (error) {
+        if (error?.code === 'EEXIST') throw new NameTakenError([filename], error);
+        throw error;
+      }
       paths.push(destination);
     }
     checkCancellation();

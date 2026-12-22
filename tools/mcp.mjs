@@ -3,12 +3,12 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { randomUUID, createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, readFile, realpath, lstat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requestCore as runCore, coreConcurrency, MAX_REQUEST_BYTES } from './core-client.mjs';
 import { CAPACITY_PROFILES, FONT_LIMITS } from '../packages/client/index.mjs';
@@ -19,21 +19,28 @@ import { McpAssets } from './mcp-assets.mjs';
 import { searchLucideIcons, resolveLucideIcon } from './lucide-search.mjs';
 import { createReviewService, ATTACHMENT_ID, REVIEW_ATTACHMENTS, REVIEW_LIMITS, REVIEW_PREVIEW, PART_SAMPLE_PREVIEW } from './review-server.mjs';
 
+// The commit of this file's checkout, asked of git when the server starts and read where a delivery records it. The server does not
+// wait for git before it answers its client (about 0.1 s of every start); the answer is of the same moment either way.
 function resolveMcpGitCommit() {
 	const envCommit = process.env.AISLIDE_GIT_COMMIT?.trim();
-	if (envCommit && (/^[0-9a-fA-F]{7,40}$/.test(envCommit) || envCommit === 'unknown')) return envCommit.toLowerCase();
-	try {
-		const out = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
-			cwd: dirname(fileURLToPath(import.meta.url)),
-			encoding: 'utf8',
-			timeout: 2000,
-			stdio: ['ignore', 'pipe', 'ignore'],
-		}).trim();
-		if (/^[0-9a-fA-F]{7,40}$/.test(out)) return out.toLowerCase();
-	} catch {}
-	return 'unknown';
+	if (envCommit && (/^[0-9a-fA-F]{7,40}$/.test(envCommit) || envCommit === 'unknown')) return Promise.resolve(envCommit.toLowerCase());
+	return new Promise(done => {
+		let out = '';
+		const finish = commit => done(/^[0-9a-fA-F]{7,40}$/.test(commit) ? commit.toLowerCase() : 'unknown');
+		try {
+			// Nothing of the child touches the standard streams of the server, which carry the MCP messages.
+			const child = spawn('git', ['rev-parse', '--short', 'HEAD'], { cwd: dirname(fileURLToPath(import.meta.url)), timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+			child.stdout.setEncoding('utf8');
+			child.stdout.on('data', chunk => { if (out.length < 256) out += chunk; });
+			child.once('error', () => finish(''));
+			child.once('close', code => finish(code === 0 ? out.trim() : ''));
+			// A server that ends first does not wait for git.
+			child.unref();
+			child.stdout.unref?.();
+		} catch { finish(''); }
+	});
 }
-const mcpGitCommit = resolveMcpGitCommit();
+const mcpGitCommitRead = resolveMcpGitCommit();
 const MAX_EXPOSED_COMPACT_TOOLS = 4;
 // Open decks stay in memory until close_deck; every tool that adds one checks the same limit through assertDeckCapacity.
 const MAX_OPEN_DECKS = 8;
@@ -87,8 +94,11 @@ const coreTimings = new AsyncLocalStorage();
 // A tool call, as requestCore knows it: the time it spends in the core, and how its requests are named and ordered in the queues of the
 // core lanes.
 const callTiming = (tool, readOnly) => ({ tool, readOnly, started: performance.now(), core_calls: 0, core_roundtrip_ms: 0, slots: [], in_core: [] });
-const client = new AislideClient(requestCore);
-// The review page renders from a copy of the document through the same core lanes as the tools. It neither takes nor waits for a deck
+// The server reads a deck through the getters of its session that do not copy it (revision, hash, slideCount, getSummary and view, the
+// session's own document), and its sessions answer a change with that document: a copy of a deck with pictures takes tens of
+// milliseconds, and nothing here changes a document in place. `document`, the copying getter, is for code that does.
+const client = new AislideClient(requestCore, { copyResults: false });
+// The review page renders the document of the revision it shows through the same core lanes as the tools. It neither takes nor waits for a deck
 // lock, so the assistant's edits never wait for the page; a page that asks during an edit sees the revision before it. Each render takes
 // the lanes as a read-only call of its own, which a busy reply names review_page: it is never a request of the tool call that opened the
 // review, nor waits for the other renders of the page as requests of one call do.
@@ -96,7 +106,7 @@ const review = reviewModeAtStartup ? createReviewService({
 	outputDirectory,
 	deck: deck_id => {
 		const state = decks.get(deck_id);
-		return state && { summary: () => state.getSummary({ limit: 0 }), document: () => state.document };
+		return state && { summary: () => state.getSummary({ limit: 0 }), document: () => state.view };
 	},
 	render: (document, page_indices, signal) => coreTimings.run(callTiming('review_page', true), () => requestCore({ op: 'preview_presentation', document, options: { ...REVIEW_PREVIEW, page_indices } }, { signal })),
 	// The gallery of part presets that the user attaches to a request. A sample draws the synthetic example of a preset, one page each, on a
@@ -107,7 +117,7 @@ const review = reviewModeAtStartup ? createReviewService({
 			const slides = presets.map((preset, index) => ({ id: `sample-${index + 1}`, title: preset.name, background: '@lt1', notes: '', elements: [] }));
 			const session = await client.createDocument({ id: `review-samples-${randomUUID()}`, deck: { version: 1, title: 'Part samples', width: 1280, height: 720, slides } }, { signal });
 			await session.applyOperations(presets.map((preset, index) => ({ op: 'add_part', slide_id: slides[index].id, id: 'part', spec: preset.example })), { signal });
-			return requestCore({ op: 'preview_presentation', document: session.document, options: { ...PART_SAMPLE_PREVIEW, page_indices: slides.map((_, index) => index) } }, { signal });
+			return requestCore({ op: 'preview_presentation', document: session.view, options: { ...PART_SAMPLE_PREVIEW, page_indices: slides.map((_, index) => index) } }, { signal });
 		}),
 	},
 }) : undefined;
@@ -1187,6 +1197,59 @@ const STRUCTURED_CONTENT_BYTES = 65536;
 // Xml, for a document that the core cannot read as XML or that declares a document type), as opposed to a cancellation, a busy core or a
 // failure of its process.
 const CORE_REFUSAL = /^(?:Invalid input|Unsupported|Resource limit exceeded|XML): /;
+// The most that one answer may carry. A client built on the MCP SDK reads at most 10 MiB of one message
+// (STDIO_DEFAULT_MAX_BUFFER_SIZE) and ends the connection above that; this server then exits, and every open deck is lost with it. A
+// larger answer is therefore replaced by an error. The margin is for the JSON-RPC envelope and for what the client still holds of
+// earlier messages.
+const MAX_ANSWER_BYTES = 8 * 1048576;
+// What to ask for when the answer of a tool is too large. A tool without an entry gets the general advice.
+const SMALLER_ANSWER = {
+	get_document: ({ omitted }) => omitted
+		? 'What is left without the base64 payloads is text. Call get_deck with binary:"omit" to read the slides without the sources and the part definitions, or get_deck_summary and get_graph to read parts of them.'
+		: 'Call get_document with binary:"omit" to read the document without its base64 payloads (pictures, icons, embedded fonts and the opened file), or get_deck_summary and get_graph to read parts of it; export_pptx saves all of it to a file.',
+	get_deck: ({ omitted }) => omitted
+		? 'What is left without the base64 payloads is text. Call get_deck_summary and get_graph to read parts of it; export_pptx saves all of it to a file.'
+		: 'Call get_deck with binary:"omit" to read the scene without its base64 payloads, or get_deck_summary to read parts of it; export_pptx saves all of it to a file.',
+	get_session_recovery: 'The envelope carries every picture, the opened file and the Undo history. Save the deck with export_pptx instead, or read its structure with get_document and binary:"omit".',
+	verify_recovery: 'The verified document is as large as the one supplied. recover_presentation verifies it and opens it as a deck without returning it.',
+	// The handle of the source is in the answer alone: no tool lists the sources. A PPTX keeps the sources of its deck in the provenance
+	// record, which is at most 2 MiB (crates/aislide-core/src/provenance.rs), so a deck with this one could not be saved.
+	ingest_source: ({ source_id }) => `The source is kept as source_id ${source_id}. Release it with close_source and ingest a file with fewer rows or columns: a deck that compile_data_report makes from this one cannot be saved as PPTX, which holds at most 2 MiB of sources.`,
+};
+const SMALLER_ANSWER_GENERAL = 'Ask for less in one call: fewer pages or slides (options.page_indices, offset and limit), a smaller max_dimension, detail:"summary" where the tool has it, or a tool that reads a part of the deck such as get_deck_summary.';
+const mebibytes = bytes => `${(bytes / 1048576).toFixed(1)} MiB`;
+// The error that takes the place of an answer above its limit: the tool, the size, the limit and what to ask for instead. The call
+// itself has run by then, so the error also says whether it left a change behind.
+function answerTooLarge(name, readOnly, size, limit, answer) {
+	const state = readOnly
+		? 'Nothing was changed and every deck stays open.'
+		: 'The call itself was carried out and every deck stays open: read the current revision with get_deck_summary or list_decks before any retry.';
+	const advice = SMALLER_ANSWER[name] ?? SMALLER_ANSWER_GENERAL;
+	return `${name}: the answer is ${mebibytes(size)} (${size} bytes), above the ${mebibytes(limit)} (${limit} bytes) that one answer may carry. ${state} ${typeof advice === 'function' ? advice(answer) : advice}`;
+}
+
+// A copy of a document or a deck in which every base64 value is the empty text: the values under the key base64, and the SVG source that a
+// vector picture keeps beside its raster fallback under the key svg. omitted.binary lists what was left out, by JSON Pointer from the root
+// of the copy and with the size of the bytes that the value encodes, so that a reader sees where a picture, an icon, a font or the opened
+// file is without receiving megabytes of it. The copy is for reading: its hash is the hash of the whole document.
+function withoutBinary(value) {
+	const binary = [];
+	const copy = (node, path) => {
+		if (Array.isArray(node)) return node.map((item, index) => copy(item, `${path}/${index}`));
+		if (node === null || typeof node !== 'object') return node;
+		const result = {};
+		for (const [key, item] of Object.entries(node)) {
+			const pointer = `${path}/${key.replace(/~/g, '~0').replace(/\//g, '~1')}`;
+			if (typeof item === 'string' && (key === 'base64' || (key === 'svg' && node.type === 'picture'))) {
+				binary.push({ path: pointer, bytes: Math.floor(item.length * 3 / 4) - (item.endsWith('==') ? 2 : item.endsWith('=') ? 1 : 0) });
+				result[key] = '';
+			} else result[key] = copy(item, pointer);
+		}
+		return result;
+	};
+	return { ...copy(value, ''), omitted: { binary } };
+}
+
 function toolResponse(result) {
 	const metadata = result?.[imageResult] ? result.metadata : result;
 	const text = JSON.stringify(metadata);
@@ -1290,8 +1353,8 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 			}
 			const response = toolResponse(result);
 			const size = Buffer.byteLength(JSON.stringify(response), 'utf8');
-			const limit = Math.min(budget, result?.[imageResult] ? 4 * 1048576 : budget);
-			if (size > limit) throw new Error('JSON tool output exceeds selected capacity profile; request a smaller result');
+			const limit = Math.min(budget, result?.[imageResult] ? 4 * 1048576 : budget, MAX_ANSWER_BYTES);
+			if (size > limit) throw new Error(answerTooLarge(name, readOnly, size, limit, metadata));
 			return timedResponse(response, timing, limit, size);
 		} catch (error) {
 			if (error instanceof BusyTimeoutError) {
@@ -1307,7 +1370,7 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 					retryable: true,
 					scope: error.scope,
 					...(deck_id ? { deck_id } : {}),
-					...(state ? { revision: state.revision, hash: state.document.hash } : {}),
+					...(state ? { revision: state.revision, hash: state.hash } : {}),
 					active_tool: error.active_tool,
 					queued_count: error.queued_count,
 					message: `${error.subject} is busy${waited} while '${error.active_tool}' is in progress. ${advice}`,
@@ -1317,7 +1380,7 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 			if (error instanceof BundlePublicationError) {
 				const status = !error.published_paths.length ? 'not_published' : error.pending_filenames.length ? 'partially_published' : 'published_with_error';
 				return timedResponse({ ...toolResponse({ status, code: error.code, message: error.message, ...error.delivery_context,
-					published_paths: error.published_paths, pending_filenames: error.pending_filenames, cleanup_errors: error.cleanup_errors,
+					...(error.existing_filenames ? { existing_filenames: error.existing_filenames } : {}), published_paths: error.published_paths, pending_filenames: error.pending_filenames, cleanup_errors: error.cleanup_errors,
 					retry: 'Inspect published paths and manifest hashes; do not overwrite or blindly retry the same name. Use a new name for another complete delivery.', multi_file_atomic: false }), isError: true }, timing);
 			}
 			const message = error instanceof Error ? error.message : 'Operation failed';
@@ -1330,7 +1393,7 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 				return timedResponse({ ...toolResponse({
 					code: 'busy', retryable: true,
 					...(deck_id ? { deck_id } : {}),
-					...(state ? { revision: state.revision, hash: state.document.hash } : {}),
+					...(state ? { revision: state.revision, hash: state.hash } : {}),
 					message: `${message}. ${advice}`,
 				}), isError: true }, timing);
 			}
@@ -1396,10 +1459,10 @@ register('inspect_font', 'Inspect explicitly selected TTF/OTF bytes, family/styl
 register('inspect_pptx_fonts', 'Inspect only the presentation-root embedded font list and referenced internal bytes. Reports hashes and opaque encodings. Never loads fonts, follows external relationships or removes protection.', { base64: z.string().max(MAX_REQUEST_BYTES - 1024) }, true, async ({ base64 }, signal) => client.inspectPptxFonts(base64, { signal }));
 register('list_fonts', 'List supported document font metadata without raw font bytes or filesystem paths. Office compatibility is unverified.', { deck_id: handle }, true, async ({ deck_id }, signal) => getDeck(deck_id).listFonts({ signal }));
 register('embed_font', 'Attach a selected complete static TTF/OTF after explicit license confirmation. fsType is not proof of a license. Installable/editable rights only, eight faces, 12 MiB per face and 24 MiB combined, additionally constrained by the full document including immutable origin. Full EOT v1; no subsetting, variable fonts or collections. Undo/revision checked; no global installation.', { ...mutationInput, base64: fontBase64, license_acknowledged: z.literal(true) }, false, async ({ deck_id, expected_revision, base64, license_acknowledged }, signal) => {
-	const state = getDeck(deck_id); await state.embedFont({ base64, license_acknowledged }, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash, office_verified: false };
+	const state = getDeck(deck_id); await state.embedFont({ base64, license_acknowledged }, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash, office_verified: false };
 });
 register('set_font_usage', 'Set document-local font consent by content hash using Undo/revision checks. Confirm actual embedding/editing rights before enabling. No global installation; revoked consent blocks new embedding.', { ...mutationInput, sha256: z.string().regex(/^[a-f0-9]{64}$/), license_acknowledged: z.boolean() }, false, async ({ deck_id, expected_revision, sha256, license_acknowledged }, signal) => {
-	const state = getDeck(deck_id); await state.setFontUsage(sha256, license_acknowledged, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.setFontUsage(sha256, license_acknowledged, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('capacity_profiles', 'Read fixed large (default), standard and legacy resource budgets. No custom or unlimited policy is accepted.', {}, true, async (_input, signal) => client.capacityProfiles({ signal }));
 register('set_capacity_profile', 'Validate the complete current document and both histories before selecting a fixed capacity profile. Failed or cancelled lowering preserves the current profile and document. No truncation.', { ...mutationInput, profile: capacityProfileSchema }, false, async ({ deck_id, expected_revision, profile }, signal) => {
@@ -1422,19 +1485,19 @@ register('replace_element_text', 'Return a validated element with replaced text 
 register('set_table_cell_text', 'Return a validated table with synchronized plain and rich cell text, retaining cell formatting. Does not change any document.', { element: elementSchema, row: rowIndex, column: columnIndex, text: z.string().max(200) }, true, async (input, signal) => client.setTableCellText(input, { signal }));
 register('edit_vector', 'Return a validated polygon with a normalized closed path, retaining all other element fields. Reject locked elements. Does not change any document.', { element: elementSchema, path: pathSchema }, true, async (input, signal) => client.editVector(input, { signal }));
 register('replace_deck', 'Replace a strictly typed scene in one revision, retaining sources and native origin. Native preservation, field identity and geometry checks remain authoritative; no arbitrary XML is accepted.', { ...mutationInput, deck: deckSchema }, false, async ({ deck_id, expected_revision, deck }, signal) => {
-	const state = getDeck(deck_id); await state.replaceDeck(deck, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.replaceDeck(deck, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('update_notes', 'Update one slide speaker-notes value in a revision-checked transaction. Native unsupported rich notes fail closed; Undo restores the previous value.', { ...mutationInput, slide_id: slideId, notes: z.string().max(8000) }, false, async ({ deck_id, expected_revision, slide_id, notes }, signal) => {
-	const state = getDeck(deck_id); await state.updateNotes(slide_id, notes, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.updateNotes(slide_id, notes, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('update_rich_notes', 'Atomically update typed notes paragraphs and their plain projection. Up to 8000 Unicode scalars. Native unrepresentable paragraph changes fail closed; unchanged fields, styles and parts remain native. One Undo.', { ...mutationInput, slide_id: slideId, paragraphs: notesParagraphsSchema }, false, async ({ deck_id, expected_revision, slide_id, paragraphs }, signal) => {
-	const state = getDeck(deck_id); await state.updateRichNotes(slide_id, paragraphs, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.updateRichNotes(slide_id, paragraphs, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('update_auxiliary_design', 'Update separate notes and handout masters in real notes-page coordinates. Creates native OOXML parts and preserves unknown existing content. Does not add slide masters, change print imposition or certify Office rendering. Native removal and ambiguous masters are rejected.', { ...mutationInput, design: auxiliaryDesignSchema }, false, async ({ deck_id, expected_revision, design }, signal) => {
-	const state = getDeck(deck_id); await state.updateAuxiliaryDesign(design, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.updateAuxiliaryDesign(design, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('refresh_fields', 'Refresh slidenum/datetime1..13 caches using explicit caller date and optional HH:mm:ss time. Only en-US dates are evaluated. Missing time, other locales and unknown types retain their caches; no system-clock inference. Shared master page numbers are not overwritten.', { ...mutationInput, reference_date: z.string().length(10).regex(/^\d{4}-\d{2}-\d{2}$/), reference_time: z.string().regex(/^\d{2}:\d{2}:\d{2}$/).optional(), locale: z.string().min(1).max(64).optional() }, false, async ({ deck_id, expected_revision, reference_date, reference_time, locale }, signal) => {
-	const state = getDeck(deck_id); await state.refreshFields(reference_date, { signal, expectedRevision: expected_revision, referenceTime: reference_time, locale }); return { deck_id, revision: state.revision, hash: state.document.hash, warnings: state.fieldWarnings };
+	const state = getDeck(deck_id); await state.refreshFields(reference_date, { signal, expectedRevision: expected_revision, referenceTime: reference_time, locale }); return { deck_id, revision: state.revision, hash: state.hash, warnings: state.fieldWarnings };
 });
 for (const [name, schema, apply] of [
 	['add_comment', { comment: localCommentSchema }, (state, slide, input, options) => state.addComment(slide, input.comment, options)],
@@ -1443,20 +1506,20 @@ for (const [name, schema, apply] of [
 	['remove_comment', { comment_id: slideId }, (state, slide, input, options) => state.removeComment(slide, input.comment_id, options)],
 ]) {
 	register(name, 'Edit legacy native comments with AISlide-local reply/resolution state in one revision. Author and timestamp are explicitly supplied plaintext, not authenticated identities or service mentions. Resolve false reopens; removing a parent removes its replies. Not modern PowerPoint thread semantics.', { ...mutationInput, slide_id: slideId, ...schema }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
-		const state = getDeck(deck_id); await apply(state, slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+		const state = getDeck(deck_id); await apply(state, slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 	});
 }
 register('modern_comment', 'Edit native modern comment threads with active/resolved/closed state and nonrecursive replies. New identities are local offline GUIDs, not authenticated users. New anchors must explicitly be unknown; existing opaque anchors and rich XML are preserved. Unsupported body edits and slide copies fail closed. One Undo.', { ...mutationInput, slide_id: slideId, operation: modernOperation }, false, async ({ deck_id, expected_revision, slide_id, operation }, signal) => {
-	const state = getDeck(deck_id); await state.modernComment(slide_id, operation, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.modernComment(slide_id, operation, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('set_table_headers', 'Declare semantic table headers independently of first-row visual styling. Unknown/none/first_row/first_column/both. Merged associations require manual review; this is not PDF or WCAG certification.', { ...mutationInput, slide_id: slideId, element_id: slideId, policy: tableHeaders }, false, async ({ deck_id, expected_revision, slide_id, element_id, policy }, signal) => {
-	const state = getDeck(deck_id); await state.setTableHeaders(slide_id, element_id, policy, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.setTableHeaders(slide_id, element_id, policy, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('set_accessibility', 'Set or remove typed accessibility metadata after the target exists. For multiple targets use explicit set_accessibility operations in apply_operations, after any target insertions; metadata is not nested in PartSpec/GraphSpec. Core budget is at least 65 seconds and size-aware up to 180 seconds; opt into progress and use a finite client deadline. Picture descriptions map to alt text. Decorative is not accessibility certification.', { ...mutationInput, slide_id: slideId, element_id: slideId, metadata: accessibilitySchema.nullable() }, false, async ({ deck_id, expected_revision, slide_id, element_id, metadata }, signal) => {
-	const state = getDeck(deck_id); await state.setAccessibility(slide_id, element_id, metadata, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.setAccessibility(slide_id, element_id, metadata, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('set_reading_order', 'Set all top-level IDs exactly once or clear the explicit order. Also changes native z-order and may change overlaps. No screen-reader or group-order certification.', { ...mutationInput, slide_id: slideId, order: readingOrderSchema }, false, async ({ deck_id, expected_revision, slide_id, order }, signal) => {
-	const state = getDeck(deck_id); const result = await state.setReadingOrder(slide_id, order, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash, warnings: result.warnings };
+	const state = getDeck(deck_id); const result = await state.setReadingOrder(slide_id, order, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash, warnings: result.warnings };
 });
 register('check_accessibility', 'Read bounded core accessibility findings and coverage limitations. Text contrast is compared with one known solid color behind the text (the fill of the shape that holds it, where the outline of a rectangle, rounded rectangle or ellipse contains the text and a turned shape is judged like an upright one, a covering shape below it, or the inherited or own slide background; a connector or an unfilled outline whose stroke crosses the text, and the reach of a shadow, glow or reflection, are unsupported), including text in groups; contrast_checked and contrast_unsupported count text elements, and each unsupported issue names its reason (background_not_solid, partial_cover, unsupported_backdrop, transformed_text, text_highlight_or_baseline). checked_features lists capabilities, not what ran on this deck. Not WCAG certification or a screen-reader test.', { deck_id: handle }, true, async ({ deck_id }, signal) => getDeck(deck_id).checkAccessibility({ signal }));
 register('inspect_document', 'Read removable-category counts and separate masked email/phone/personal-property candidates with numeric locations in current_deck and embedded_origin scopes. custom_xml discloses aislide_provenance, managed_parts and stale_parts counts when present without returning content or paths. No values, snippets, paths or author names are returned. Candidates require manual review and cannot be clean-copy categories. Bounded scan, no OCR/external access; history retains content. Not proof of complete detection.', { deck_id: handle }, true, async ({ deck_id }, signal) => getDeck(deck_id).inspectDocument({ signal }));
@@ -1480,22 +1543,22 @@ register('sample_slide_pixel', 'Read a composited pixel from a core-rendered sli
 register('compute_chart_presentation', 'Read-only bounded Cartesian projection: normalized SVD regression, absolute error endpoints, axes/ticks and numeric-format subset. 6 series, 32 categories, 256 trend points, 100000 forecast X units. Does not replace raw native chart/workbook values; not Office parity.', chartSchema.shape, true, async (input, signal) => client.computeChartPresentation(input, { signal }));
 register('render_element_preview', 'Generate inert SVG from typed chart/text/shape using shared core. No raw SVG input, document mutation, external fetch or Office parity. Default WordArt adjustments only; installed fonts, not embedded document fonts.', { element: elementSchema.refine(element => ['chart', 'text', 'shape'].includes(element.type)), theme: themeSchema.optional() }, true, async ({ element, theme }, signal) => client.renderElementPreview(element, theme, { signal }));
 register('apply_format', 'Apply a typed style to 1-128 compatible top-level objects atomically. Text snapshots unify supplied run formatting; mixed-run changes return FORMAT_PAINTER_RUNS_UNIFIED in renderWarnings. Use kind:"filled" with surface/effects for appearance-only updates without changing rich text, or partial set_surface/set_effects in apply_operations. Preserves data, content, geometry, links, highlights, language and fields. Tables require equal grid dimensions; charts equal series count. Incompatible, locked, hidden or unknown native targets fail closed. One Undo.', { ...mutationInput, slide_id: slideId, ids: z.array(slideId).min(1).max(128), style: formatSnapshotSchema }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
-	const state = getDeck(deck_id); await state.applyFormat(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash, ...renderWarningMetadata(state) };
+	const state = getDeck(deck_id); await state.applyFormat(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash, ...renderWarningMetadata(state) };
 });
 register('set_proofing_language', 'Set an explicit proofing-language tag on all runs of one text box or shape. Does not install a dictionary or translate text. Revision checked and undoable.', { ...mutationInput, slide_id: slideId, id: slideId, language: proofLanguageSchema }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
-	const state = getDeck(deck_id); await state.setProofingLanguage(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.setProofingLanguage(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('replace_text', 'Replace all or explicitly selected literal matches in one revision. Returns replacement_count, per-match changes (slide_id, element_id, is_notes, part_id, start/end, before/after snippets), stale_parts if managed parts became stale, and renderWarnings (including TEXT_OVERFLOW and MANAGED_PART_STALE). Set options.on_overflow="error" to reject atomically on overflow, or options.skip_managed_parts=true to skip text inside managed parts. replace_all fails with a Limit error when more than search.max_matches matches exist, so it never replaces a prefix; selected matches apply as listed. Match expected values, document integrity and native preservation are checked; no regex or hidden model calls.', { ...mutationInput, options: replaceSchema }, false, async ({ deck_id, expected_revision, options }, signal) => {
 	const state = getDeck(deck_id); await state.replaceText(options, { signal, expectedRevision: expected_revision });
 	const report = state.textReplace;
 	return {
-		deck_id, revision: state.revision, hash: state.document.hash,
+		deck_id, revision: state.revision, hash: state.hash,
 		...(report ? { replacement_count: report.replacement_count, changes: report.changes, ...(report.stale_parts?.length ? { stale_parts: report.stale_parts } : {}) } : {}),
 		...renderWarningMetadata(state),
 	};
 });
 register('replace_font', 'Replace exact explicit font-family names using the current core text contract, with revision checking and Undo. Never installs fonts or replaces theme tokens blindly.', { ...mutationInput, from: z.string().min(1).max(100), to: z.string().min(1).max(100) }, false, async ({ deck_id, expected_revision, from, to }, signal) => {
-	const state = getDeck(deck_id); await state.replaceFont(from, to, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.replaceFont(from, to, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 for (const [name, method, schema, description] of [
 	['format_text', 'formatText', { start: z.number().int().min(0).max(4000), end: z.number().int().min(0).max(4000), style: runStyleSchema }, 'Apply a RunStyle to a Unicode-scalar range [start,end) in a text box or shape; preserves rich runs outside the selection.'],
@@ -1505,22 +1568,22 @@ for (const [name, method, schema, description] of [
 	['apply_image_edit', 'applyImageEdit', { image: preparedImageSchema }, 'Apply explicitly prepared PNG/JPEG bytes to a picture, retaining its frame, crop and alt text. Verify actual dimensions; discard any superseded SVG source. No implicit image processing.'],
 ]) {
 	register(name, `${description} Requires revision and passes native preservation validation before SDK acceptance.`, { ...mutationInput, slide_id: slideId, id: slideId, ...schema }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
-		const state = getDeck(deck_id); await state[method](slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash, ...renderWarningMetadata(state) };
+		const state = getDeck(deck_id); await state[method](slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash, ...renderWarningMetadata(state) };
 	});
 }
 register('combine_shapes', 'Union, intersect, subtract, XOR or fragment 2-32 filled rectangles/polygons. Beziers adaptively flatten within 0.25 slide pixels before clipping; output is polygonal, not exact Bezier. Fragment partitions covered areas into up to 128 nonoverlapping connected objects (result_id, result_id-2, ...). First ID defines style. 4096 vertices, 256 commands per compound path and 262144 edge-pair work budget. Transforms/effects, unsafe native content and empty results reject. One Undo; no Office parity.', { ...mutationInput, slide_id: slideId, ids: z.array(z.string().min(1).max(80)).min(2).max(32), operation: z.enum(['union', 'intersect', 'subtract', 'xor', 'fragment']), result_id: z.string().min(1).max(80) }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
-	const state = getDeck(deck_id); const result = await state.combineShapes(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash, effects: result.effects, changes: result.changes };
+	const state = getDeck(deck_id); const result = await state.combineShapes(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash, effects: result.effects, changes: result.changes };
 });
 register('edit_selection', 'Transform, align, distribute, group, ungroup, copy, cut or paste a typed structural selection. Copy has no mutation. Returns clipboard/effects; only verifiable current-document copies map metadata. Raw XML is not in bundles; imported topology or raw-copy loss may be rejected.', { ...mutationInput, slide_id: slideId, operation: selectionSchema, clipboard: optional(clipboardSchema) }, false, async ({ deck_id, expected_revision, slide_id, operation, clipboard }, signal) => {
-	const state = getDeck(deck_id); const result = await state.editSelection(slide_id, operation, { clipboard, signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash, clipboard: result.clipboard, effects: result.effects, changes: result.changes };
+	const state = getDeck(deck_id); const result = await state.editSelection(slide_id, operation, { clipboard, signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash, clipboard: result.clipboard, effects: result.effects, changes: result.changes };
 });
 register('resize_canvas', 'Resize both page dimensions within 320..4096 using scale or keep. One undoable document revision; out-of-bounds content rejects keep. Existing part metadata can become stale after scaling.', { ...mutationInput, width: z.number().int().min(320).max(4096), height: z.number().int().min(320).max(4096), mode: z.enum(['scale', 'keep']) }, false, async ({ deck_id, expected_revision, ...input }, signal) => {
-	const state = getDeck(deck_id); await state.resizeCanvas(input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.resizeCanvas(input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('edit_image', 'Prepare a locally edited PNG/JPEG object without document or file mutation. Explicit brightness, contrast, saturation, grayscale, RGB background key and resize; JPEG alpha requires an explicit matte. Keying is not segmentation.', { base64: preparedImageSchema.shape.base64, mime_type: preparedImageSchema.shape.mime_type, params: imageParamsSchema }, true, async (input, signal) => client.editImage(input, { signal }));
 register('text_assist', 'Generate a review-only full-text proofreading or translation candidate with a configured local loopback model. Strict JSON, 8000 scalar limit, no remote providers, no fallback or automatic application. Model quality is unverified.', { input: z.object({ task: z.enum(['proofread', 'translate']), text: z.string().min(1).max(16000), language: proofLanguageSchema, target_language: proofLanguageSchema.nullable().optional() }).strict() }, true, async ({ input }, signal) => client.textAssist(input, { signal }));
 register('apply_text_assist', 'Apply a reviewed candidate atomically after checking revision, source SHA-256 and expected old text. Preserves paragraph formatting via rich replacement; fields and unsafe native content reject. One Undo.', { ...mutationInput, slide_id: slideId, id: slideId, expected_text: z.string().min(1).max(16000), candidate: z.object({ text: z.string().min(1).max(16000), source_sha256: z.string().regex(/^[0-9a-f]{64}$/) }).strict() }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
-	const state = getDeck(deck_id); await state.applyTextAssist(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.applyTextAssist(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('segmentation_status', 'Read sanitized local U2NetP model setup status. Verified bytes do not prove inference availability or quality. No download or document mutation.', {}, true, async (_input, signal) => client.segmentationStatus({ signal }));
 register('segment_image', 'Generate a review-only PNG with U2NetP general saliency on local CPU. Explicit model setup and dataset terms acknowledgement required. Fixed pinned model, no path/URL inputs or runtime downloads, no color-key fallback. Native inference is non-preemptible; cancelled results are discarded. Use apply_image_edit separately.', { base64: preparedImageSchema.shape.base64, mime_type: preparedImageSchema.shape.mime_type }, true, async (input, signal) => client.segmentImage(input, { signal }));
@@ -1529,7 +1592,7 @@ register('import_template', 'Create a NEW document from explicit POTX or THMX by
 	const plan = planFor(plan_id, 'import_template');
 	assertDeckCapacity();
 	const id = randomUUID(); const state = await client.importTemplate(id, input, options);
-	const { theme_fonts } = await client.designTokens(state.document.deck, { signal });
+	const { theme_fonts } = await client.designTokens(state.view.deck, { signal });
 	let template_effects;
 	if (input.kind === 'potx') {
 		// The same selection and stripping run again on the original bytes, without a document, so the report matches what was imported.
@@ -1548,7 +1611,7 @@ register('preview_master_import', 'Preview 1-8 distinct inspected source masters
 register('import_masters', 'Import selected PPTX/POTX master or sample-slide design content after recomputing and verifying the source SHA-256, base revision/hash and expected candidate hash. Preserves existing slides and origin, records one Undo, and rejects unsafe native content. No files, fetches or candidate storage; not Office visual parity.', { ...mutationInput, expected_hash: contentHash, input: masterImportSchema, expected_candidate_hash: contentHash }, false, async ({ deck_id, expected_revision, expected_hash, input, expected_candidate_hash }, signal) => {
 	const state = getDeck(deck_id);
 	await state.importMasters(input, expected_candidate_hash, { signal, expectedRevision: expected_revision, expectedHash: expected_hash });
-	return { deck_id, revision: state.revision, hash: state.document.hash, office_visual_parity: false };
+	return { deck_id, revision: state.revision, hash: state.hash, office_visual_parity: false };
 });
 register('export_template', 'Save a new POTX or THMX only inside the operator-approved output directory. Filename extension must exactly match kind. Never overwrites a file or converts protected/signed/macro content.', { deck_id: handle, kind: templateKind, filename: templateFilename }, false, async ({ deck_id, kind, filename }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
@@ -1573,7 +1636,7 @@ register('recover_presentation', 'Verify supplied recovery JSON and create a NEW
 	const state = await client.recoverPresentation(JSON.parse(document_json), options);
 	if (signal.aborted) throw new Error('Operation cancelled');
 	const id = randomUUID(); storeHandle(decks, id, state);
-	return { deck_id: id, revision: state.revision, hash: state.document.hash, slides: state.document.deck.slides.length };
+	return { deck_id: id, revision: state.revision, hash: state.hash, slides: state.slideCount };
 });
 register('preview_presentation', 'Read selected pages as actual MCP PNG/JPEG images with slide IDs, coordinates, revision/hash and warnings. Compact default (detail="summary" in all profiles): 640px JPEG contact sheet, 384KiB images, first 1-8 pages with page_scope showing unselected pages. detail=full restores core defaults (PNG, explicit selection for decks over eight pages). Explicit options override defaults; maximum 1600px, 2MiB encoded, 4MiB response. Only encoded-byte overflow shrinks at 75% then 56.25%, minimum 160px; selected pages are retained. quality_reduced and actual_max_dimension disclose reduction; overflow=error forbids shrink. include_images=false still renders; use get_deck_summary for metadata without rendering. No files, network or Undo changes; not Office parity.', { deck_id: handle, options: previewOptions.optional(), include_images: z.boolean().optional(), detail: detailSchema }, true, async ({ deck_id, options, include_images, detail }, signal) => {
 	const state = getDeck(deck_id);
@@ -1589,7 +1652,7 @@ register('set_references', 'Explicitly arrange approved distribution references 
 	await getDeck(deck_id).setReferences(options, { expectedRevision: expected_revision, expectedHash: expected_hash, signal });
 	return { ...deckSummary(deck_id), publication: getDeck(deck_id).referencePublication };
 });
-register('finalize_presentation', 'Publish a delivery from the exact revision/hash in the approved output directory. Always includes the complete PPTX and manifest; optional PDF/PNG preview/diagnostics select at most eight zero-based pages. Compact default (detail="summary" in all profiles): 640px contact sheet and preflight for the first eight pages. page_scope counts the pages this call actually rendered or preflighted (manifest checks list them); with preview=none, preflight=false and no pdf it is selected:0, a PPTX-only delivery with no page checked. detail=full restores core defaults. PDF/notes/source-report are off by default; notes/source_report explicitly export plaintext. All generation, byte budgets and destination names are checked before publication; manifest last. No overwrite, source mutation, automatic persistence, factual verification or Office parity guarantee. Partial failures report published paths; multi-file output is not crash-atomic. Returns one preview unless include_images=false.', { ...mutationInput, expected_hash: contentHash, name: deliveryName, options: deliveryOptions.optional(), include_images: z.boolean().optional(), detail: detailSchema }, false, async ({ deck_id, expected_revision, expected_hash, name, options, include_images, detail }, signal) => {
+register('finalize_presentation', 'Publish a delivery from the exact revision/hash in the approved output directory. Always includes the complete PPTX and manifest; optional PDF/PNG preview/diagnostics select at most eight zero-based pages. Compact default (detail="summary" in all profiles): 640px contact sheet and preflight for the first eight pages. page_scope counts the pages this call actually rendered or preflighted (manifest checks list them); with preview=none, preflight=false and no pdf it is selected:0, a PPTX-only delivery with no page checked. detail=full restores core defaults. PDF/notes/source-report are off by default; notes/source_report explicitly export plaintext. All generation, byte budgets and destination names are checked before publication; manifest last. A name that is taken fails with code NAME_TAKEN and existing_filenames; choose another name. No overwrite, source mutation, automatic persistence, factual verification or Office parity guarantee. Partial failures report published paths; multi-file output is not crash-atomic. Returns one preview unless include_images=false.', { ...mutationInput, expected_hash: contentHash, name: deliveryName, options: deliveryOptions.optional(), include_images: z.boolean().optional(), detail: detailSchema }, false, async ({ deck_id, expected_revision, expected_hash, name, options, include_images, detail }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
 	name = normalizePlainFilename(name);
 	const state = getDeck(deck_id);
@@ -1597,7 +1660,7 @@ register('finalize_presentation', 'Publish a delivery from the exact revision/ha
 	if (compactResponse(detail)) options = { max_dimension: 640, ...options, page_indices: previewSelection(total, options) };
 	const result = await withFullDetailPageGuidance(detail, options, total, () => state.prepareDelivery(options, { expectedRevision: expected_revision, expectedHash: expected_hash, signal }));
 	if (signal.aborted) throw new Error('Operation cancelled');
-	if (state.revision !== expected_revision || state.document.hash !== expected_hash) throw new Error('Delivery base changed; inspect the current deck before exporting');
+	if (state.revision !== expected_revision || state.hash !== expected_hash) throw new Error('Delivery base changed; inspect the current deck before exporting');
 	const items = result.files.map(file => {
 		const bytes = Buffer.from(file.base64, 'base64');
 		if (bytes.length !== file.byte_length || createHash('sha256').update(bytes).digest('hex') !== file.sha256) throw new Error('Core delivery artifact hash mismatch');
@@ -1605,6 +1668,7 @@ register('finalize_presentation', 'Publish a delivery from the exact revision/ha
 	});
 	const files = result.files.map(({ base64: _base64, suffix: _suffix, byte_length, ...file }, index) => ({ ...file, filename: items[index].filename, path: join(outputDirectory, items[index].filename), bytes: byte_length }));
 	const coreGitCommit = result.manifest.producer.git_commit ?? 'unknown';
+	const mcpGitCommit = await mcpGitCommitRead;
 	const gitCommit = coreGitCommit !== 'unknown' ? coreGitCommit : mcpGitCommit;
 	const limitations = Array.isArray(result.manifest.limitations) ? [...result.manifest.limitations] : [];
 	if (coreGitCommit !== 'unknown' && mcpGitCommit !== 'unknown' && coreGitCommit !== mcpGitCommit) {
@@ -1639,7 +1703,7 @@ register('preview_slide_revision', 'Preview 1-16 typed edits on one slide withou
 	if (signal.aborted) throw new Error('Operation cancelled');
 	expireCandidates();
 	if (revisionCandidates.size >= 16) throw new Error('At most 16 live revision candidates');
-	if (state.revision !== expected_revision || state.document.hash !== expected_hash || decks.get(deck_id) !== state) throw new Error('Document changed during preview; preview again');
+	if (state.revision !== expected_revision || state.hash !== expected_hash || decks.get(deck_id) !== state) throw new Error('Document changed during preview; preview again');
 	const candidate_id = randomUUID();
 	const before = previewResult(result.before, include_images);
 	const after = previewResult(result.after, include_images);
@@ -1657,7 +1721,7 @@ register('apply_slide_revision', 'Apply one unexpired immutable preview candidat
 	const state = getDeck(deck_id);
 	await state.applySlideRevision(candidate.slide_id, candidate.edits, { expectedRevision: expected_revision, expectedHash: expected_hash, candidateHash: candidate.candidate_hash, signal });
 	revisionCandidates.delete(candidate_id);
-	return { deck_id, revision: state.revision, hash: state.document.hash, slide_id: candidate.slide_id, candidate_id, can_undo: state.canUndo, ...renderWarningMetadata(state), ...droppedReviewMetadata(state) };
+	return { deck_id, revision: state.revision, hash: state.hash, slide_id: candidate.slide_id, candidate_id, can_undo: state.canUndo, ...renderWarningMetadata(state), ...droppedReviewMetadata(state) };
 });
 register('export_static', 'Export selected/all pages as one multipage PDF or individual PNG/JPEG files in the approved output directory. Exact extension pdf/png/jpg must match format. Multiple images use name-page-NNN.ext in selection order. All names preflight before exclusive publication; racing partial outputs are retained and reported, never deleted. Shared core only, no Office. PDF retains outlined appearance with a positioned searchable/selectable Unicode overlay and basic reading-order/table/alt-text tags; visible text is not editable. Not PDF/UA, WCAG or Office parity certification. 8192px/32MiB core caps and stricter 4MiB JSON bundle cap apply. Does not print.', { deck_id: handle, filename: staticFilename, options: staticOptions }, false, async ({ deck_id, filename, options }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
@@ -1672,7 +1736,7 @@ register('export_static', 'Export selected/all pages as one multipage PDF or ind
 	});
 	if (new Set(files.map(file => file.path)).size !== files.length) throw new Error('Duplicate static output names');
 	for (const file of files) {
-		try { await lstat(file.path); throw new Error(`Output already exists: ${file.path}`); }
+		try { await lstat(file.path); throw new Error(`${basename(file.path)} already exists in the output directory; choose another filename`); }
 		catch (error) { if (error.code !== 'ENOENT') throw error; }
 	}
 	const published = [];
@@ -1688,7 +1752,7 @@ register('export_static', 'Export selected/all pages as one multipage PDF or ind
 });
 register('edit_slides', 'Insert, duplicate, remove, move or rename slides in one undoable revision. Preserve native parts and metadata; reject unsafe sections/custom shows and removing the final slide.', { deck_id: handle, expected_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), operations: slideOperations }, false, async ({ deck_id, expected_revision, operations }, signal) => {
 	const state = getDeck(deck_id); await state.editSlides(operations, { expectedRevision: expected_revision, signal });
-	return { deck_id, revision: state.revision, slides: state.document.deck.slides.length };
+	return { deck_id, revision: state.revision, slides: state.slideCount };
 });
 register('create_asset', 'Validate PNG/JPEG or prepare inert SVG with a PNG fallback. Compact mode returns an asset_id and dimensions for add_asset; detail=full returns the complete native Element. SVG permits only bounded inert content; supported EMF/WMF records convert explicitly, unknown records reject. Vector input 256KiB. No scripts, external targets, OS execution or network fetches.', { ...assetInput, detail: detailSchema }, true, async ({ detail, ...input }, signal) => {
 	const element = await client.createAsset(input, { signal });
@@ -1762,7 +1826,7 @@ register('create_graph', 'Render a typed graph without inserting it. Default ret
 register('transform_graph', 'Apply bounded graph operations to a candidate specification. Nodes, edges, group movement, alignment and grid layout are computed and validated in Rust. No document mutation.', { spec: graphSpec, operations: graphOperations }, true, async ({ spec, operations }, signal) => client.transformGraph(spec, operations, { signal }));
 register('layout_graph', 'Position coordinate-free nodes with the existing Rust grid layout, not a hierarchical engine. Returns canonical GraphSpec for managed add_graph through apply_operations. Input order is row-major; columns defaults to 3 (1-8). Canvas is 1152x512, y>=88 unless show_title=false; nodes default to 176x80. Preserves dimensions, styles, icons and GraphEdge relationships; fails if nodes do not fit with 16px cell clearance. No node coordinates, groups or nested topology accepted. Existing 48-node/64-edge, label and icon budgets apply. No document mutation, network or Undo changes.', { input: graphLayoutInput }, true, async ({ input }, signal) => client.layoutGraph(input, { signal }));
 register('get_graph', 'Read one managed graph specification and stale status without returning unrelated document source data.', { deck_id: handle, slide_id: z.string().min(1).max(80), id: z.string().min(1).max(40) }, true, async ({ deck_id, slide_id, id }) => {
-	const state = getDeck(deck_id); const part = state.document.parts?.find((entry) => entry.slide_id === slide_id && entry.element_id === id && entry.spec.data.kind === 'diagram');
+	const state = getDeck(deck_id); const part = state.view.parts?.find((entry) => entry.slide_id === slide_id && entry.element_id === id && entry.spec.data.kind === 'diagram');
 	if (!part) throw new Error('Managed graph not found');
 	return { deck_id, revision: state.revision, slide_id, element_id: id, spec: part.spec.data.graph, stale: part.stale };
 });
@@ -1793,7 +1857,7 @@ for (const name of ['add_graph', 'update_graph', 'apply_graph']) {
 	});
 }
 register('object_catalog', 'List native preset shapes, supported chart types and table limits. Insertion examples contain clearly named synthetic chart values.', {}, true, async (_input, signal) => client.objectCatalog({ signal }));
-register('component_styles', 'Resolve a shared document component profile for recipe, pattern and manual authoring. Returns role frames, fonts, horizontal/vertical alignment, padding and color roles without mutation. Use before adding content; technical_briefing is optional and does not modify imported templates. Not Office or visual-quality certification.', { deck_id: handle, profile: componentProfile }, true, async ({ deck_id, profile }, signal) => client.componentStyles(getDeck(deck_id).document.deck, profile, { signal }));
+register('component_styles', 'Resolve a shared document component profile for recipe, pattern and manual authoring. Returns role frames, fonts, horizontal/vertical alignment, padding and color roles without mutation. Use before adding content; technical_briefing is optional and does not modify imported templates. Not Office or visual-quality certification.', { deck_id: handle, profile: componentProfile }, true, async ({ deck_id, profile }, signal) => client.componentStyles(getDeck(deck_id).view.deck, profile, { signal }));
 register('recipe_catalog', 'List five whole-page recipe families including definition-to-instance graphs, source-relative screenshot callouts and a large wide image above readings. Returns use/avoid cases, required inputs and limits. Reuses native parts and layout patterns; no model calls, inferred relations, factual verification or visual-quality certification.', {}, true, async (_input, signal) => client.recipeCatalog({ signal }));
 register('recommend_recipes', 'Compare at most three recipes using the supplied relationship, reader goal, source dimensions and exact-position need. Returns contextual reasons, avoid_when, decision_checks, missing inputs, rejected alternatives and next_steps. May return no_suitable_recipe; classification is supplied, not inferred or semantically verified. Record the reader question and selected/rejected reasons, then preview actual content before applying.', { intent: recipeIntent }, true, async ({ intent }, signal) => client.recommendRecipes(intent, { signal }));
 register('preview_recipe', 'Render one whole-page recipe on a new empty slide without changing document, notes or Undo history. Source-reading accepts a registered PNG/JPEG asset_id and keeps its bytes, full aspect and alt text. Required source caption, takeaway and measurement conditions stay visible. Returns an actual MCP PNG image plus base_revision/base_hash/candidate_hash for apply_recipe. Existing content, notes and native source slides reject. No files, network or candidate storage; not semantic truth, rights or Office visual parity verification.', { ...recipeSelection, max_dimension: z.number().int().min(160).max(1600).optional(), include_images: z.boolean().optional() }, true, async ({ deck_id, slide_id, id, input, variant, max_dimension, include_images }, signal) => {
@@ -1804,7 +1868,7 @@ register('preview_recipe', 'Render one whole-page recipe on a new empty slide wi
 register('apply_recipe', 'Apply the exact previewed recipe to the same new empty slide using the returned base_revision as expected_revision, base_hash as expected_hash, and candidate_hash. Recomputes the candidate and rejects changed input or document before commit. Preserves source image bytes, captions, takeaway, notes and conditions; one Undo. No file writes, model calls or factual/Office certification. Do not replay a successful apply on populated content.', { ...recipeSelection, expected_revision: mutationInput.expected_revision, expected_hash: contentHash, candidate_hash: contentHash }, false, async ({ deck_id, slide_id, id, input, variant, expected_revision, expected_hash, candidate_hash }, signal) => {
 	const state = getDeck(deck_id);
 	await state.applyRecipe(slide_id, { id, input, variant }, { expectedRevision: expected_revision, expectedHash: expected_hash, candidateHash: candidate_hash, signal });
-	return { deck_id, slide_id, variant, revision: state.revision, hash: state.document.hash, can_undo: state.canUndo, ...renderWarningMetadata(state) };
+	return { deck_id, slide_id, variant, revision: state.revision, hash: state.hash, can_undo: state.canUndo, ...renderWarningMetadata(state) };
 });
 register('part_catalog', 'Search 144 original presets including five typed interactive prototypes. Compact default (detail="summary" in all profiles) returns 12 concise entries, next_offset, recommended/use_when/avoid_when; preset_id returns one synthetic example. detail=full without filters returns all examples and the schema (GraphIcon also lists the asset_id handle this server accepts). Prefer flow/open-steps or vertical-flow/rail for ordered explanations, flow/roadmap for categorical phases, list-horizontal/icon-columns for icon-led peers, fact-columns for supplied headline facts with qualifiers, and image-columns for fully contained evidence pictures. For relationships, boundaries or handoffs between named things (system architecture, concept maps, who passes what to whom) use diagram/custom (search it here; add_part data.kind "diagram", or add_graph), flow/swimlane or correlation/c4-container rather than a list, and flow/sequence (a sequence diagram) for messages between participants in order; a request for more icons or a visual style does not replace one, and an explicit no-diagram request does. Use cards only when enclosing items serves the content. Existing technical briefing and 14 specialized business-analysis presets remain available. Legacy rendering is retained. No model calls, downloads or mutation.' + querySearchDescription, { ...catalogPage, preset_id: z.string().min(1).max(100).optional() }, true, async ({ query, preset_id, offset, limit, detail }, signal) => {
 	const catalog = await client.partCatalog({ signal });
@@ -1823,7 +1887,7 @@ register('part_catalog', 'Search 144 original presets including five typed inter
 		mirror: z.boolean().optional(), message_band: z.boolean().optional().describe('Add a 72px takeaway band below the pattern'), lead: z.boolean().optional().describe('Add a 56px lead-message slot directly under the title'), reference_band: z.boolean().optional().describe('End the default body at the reserved reference band'),
 		count: z.number().int().min(1).max(12).optional().describe('Item count for patterns with a count range'), body_size: z.number().min(12).max(40).optional() };
 	const partInput = { part_preset: z.string().min(1).max(100).optional().describe('part_catalog preset placed in the slot; ranks patterns by distortion-free area or adds per-slot part_fit'), part_title: z.boolean().optional().describe('The part keeps its title band (charts require it)') };
-	register('layout_patterns', 'Search 54 original slide-body layout patterns by information relationship (contrast, image-explanation, overview, peers, sequence, metric, options, screenshot and more), or pass pattern_id to resolve integer slot frames for the actual canvas (deck_id or canvas; 16:9 and 4:3 tokens). Resolution returns accepted content, approximate CJK capacity, fits, issues and fallback. With part_preset, search ranks patterns by how much of the body the part fills without distortion, and resolution adds part_fit {distortion, fit, area_used} to part slots; set PartSpec.layout.fit to stretch or contain when advised, but omit it for native frame-size rendering. Use frames unchanged as PartSpec.layout or element frames; follow the fallback when fits is false. Patterns allocate body regions only; they are deterministic guidance, not a visual-quality certification. No mutation.' + querySearchDescription, { ...catalogPage, relationship: z.string().regex(/^[a-z][a-z-]{0,31}$/).optional(), pattern_id: z.string().min(1).max(64).optional(), ...resolution, ...partInput }, true, async ({ query, relationship, pattern_id, offset, limit, detail, deck_id, canvas, body, part_preset, part_title, ...options }, signal) => {
+	register('layout_patterns', 'Search 55 original slide-body layout patterns by information relationship (contrast, image-explanation, overview, peers, sequence, metric, options, screenshot and more), or pass pattern_id to resolve integer slot frames for the actual canvas (deck_id or canvas; 16:9 and 4:3 tokens). Resolution returns accepted content, approximate CJK capacity, fits, issues and fallback. With part_preset, search ranks patterns by how much of the body the part fills without distortion, and resolution adds part_fit {distortion, fit, area_used} to part slots; set PartSpec.layout.fit to stretch or contain when advised, but omit it for native frame-size rendering. Use frames unchanged as PartSpec.layout or element frames; follow the fallback when fits is false. Patterns allocate body regions only; they are deterministic guidance, not a visual-quality certification. No mutation.' + querySearchDescription, { ...catalogPage, relationship: z.string().regex(/^[a-z][a-z-]{0,31}$/).optional(), pattern_id: z.string().min(1).max(64).optional(), ...resolution, ...partInput }, true, async ({ query, relationship, pattern_id, offset, limit, detail, deck_id, canvas, body, part_preset, part_title, ...options }, signal) => {
 		if (!layoutPatterns.enabled) throw new Error('Layout patterns are off for this session; call set_layout_patterns with mode on to enable them');
 		if (pattern_id === undefined) {
 			if (deck_id !== undefined || body !== undefined || Object.values(options).some(value => value !== undefined) || (canvas !== undefined && part_preset === undefined)) throw new Error('Resolution options require pattern_id');
@@ -2068,7 +2132,7 @@ register('create_guided_presentation', 'Create a NEW evidence-led presentation a
 	const [result, plan_alignment] = await sendTogether(signal, both => [client.createGuidedPresentation(id, supplied, { ...options, signal: both }), plan ? client.proposalAlignment(plan.brief, plan.selection, supplied, { signal: both }) : undefined]);
 	if (signal.aborted) throw new Error('Operation cancelled');
 	storeHandle(decks, id, result.session);
-	return { deck_id: id, revision: result.session.revision, slides: result.session.document.deck.slides.length, profile_id: result.profile_id, validation: result.validation, model_inference: false, ...planReceipt(plan_id, plan), ...(plan_alignment ? { plan_alignment } : {}) };
+	return { deck_id: id, revision: result.session.revision, slides: result.session.slideCount, profile_id: result.profile_id, validation: result.validation, model_inference: false, ...planReceipt(plan_id, plan), ...(plan_alignment ? { plan_alignment } : {}) };
 });
 register('create_part', 'Preview a part without inserting it. Choose a preset from part_catalog by information relationship and use_when/avoid_when, not item count alone; relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container, not a list. Prefer apply_operations with add_part and PartSpec.layout for regenerable metadata. create_part plus add_elements is an explicit unmanaged choice, never a timeout fallback. Core validates bounds, numeric meaning and references. Deterministic design, not AI generation.', { id: z.string().min(1).max(40), spec: partSpec, theme: themeSchema.optional() }, true, async (input, signal) => client.createPart(input, { signal }));
 register('preview_interactive', 'Project a typed interactive part at a transient selection/filter/dimension/scale without changing any document or Undo history. Choose interactive/* presets from part_catalog. PPTX/PDF stores only the native editable initial_state view, not interactive HTML. No imported HTML, JavaScript, external URL, network or Office catalogue is executed.', { id: z.string().min(1).max(40), spec: partSpec, state: interactiveState.optional(), theme: themeSchema.optional() }, true, async (input, signal) => client.previewInteractive(input, { signal }));
@@ -2084,23 +2148,23 @@ for (const name of ['add_part', 'update_part']) {
 register('detach_part', 'Remove only one managed part metadata record, including stale records, in one revision and Undo. Native figures, manual edits, sources, bindings and original PPTX are retained. The group becomes ordinary geometry and is no longer regenerated by update_part. Use this explicit recovery before duplicating stale parts; no raw patch path or cached-scene replacement.', { ...mutationInput, expected_hash: contentHash.optional(), slide_id: slideId, id: z.string().min(1).max(40) }, false, async ({ deck_id, expected_revision, expected_hash, slide_id, id }, signal) => {
 	const state = getDeck(deck_id);
 	await state.detachPart(slide_id, { id }, { signal, expectedRevision: expected_revision, expectedHash: expected_hash });
-	return { deck_id, revision: state.revision, hash: state.document.hash, element_id: id, metadata_detached: true, native_figures_retained: true };
+	return { deck_id, revision: state.revision, hash: state.hash, element_id: id, metadata_detached: true, native_figures_retained: true };
 });
 register('design_defaults', 'Return a theme and editable native master/layout templates. Does not mutate a document.', {}, true, async (_input, signal) => client.designDefaults({ signal }));
 register('design_capabilities', 'Read the implemented master-theme, native-field, Studio and preservation contract. Explicitly distinguishes supported slide fields from pending notes/handout masters and unverified Office recalculation.', {}, true, async (_input, signal) => client.designCapabilities({ signal }));
 register('design_presets', 'List seven original native master presets with theme fonts, color roles, margins, gutters and layout regions. These are deterministic designs, not AI generation or copied third-party templates.', {}, true, async (_input, signal) => ({ presets: await client.designPresets({ signal }) }));
-register('design_tokens', 'Resolve the design tokens of an open deck: title/body/footer/full-page frames, spacing gaps, type scale, per-script title budgets (en-US/ja-JP) and theme color roles. An unmodified design preset yields its own tokens; any other design yields neutral defaults. theme_fonts lists, per theme, the fonts it names and the typeface slots a template leaves empty (state, the font AISlide draws with, whether it is installed). compose_slide pattern mode and preset report compilation use these values. Derived on demand, never stored.', { deck_id: handle }, true, async ({ deck_id }, signal) => client.designTokens(getDeck(deck_id).document.deck, { signal }));
+register('design_tokens', 'Resolve the design tokens of an open deck: title/body/footer/full-page frames, spacing gaps, type scale, per-script title budgets (en-US/ja-JP) and theme color roles. An unmodified design preset yields its own tokens; any other design yields neutral defaults. theme_fonts lists, per theme, the fonts it names and the typeface slots a template leaves empty (state, the font AISlide draws with, whether it is installed). compose_slide pattern mode and preset report compilation use these values. Derived on demand, never stored.', { deck_id: handle }, true, async ({ deck_id }, signal) => client.designTokens(getDeck(deck_id).view.deck, { signal }));
 register('apply_design_preset', 'Apply a core-owned design preset with revision checking and Undo. Retains original masters and slide content; adds or replaces the dedicated preset master and layouts. Native packages that cannot add this structure are rejected. Does not automatically rearrange freeform objects or fetch fonts.', { deck_id: handle, expected_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), preset_id: z.enum(['public', 'minimal', 'stylish', 'pop', 'dynamic', 'trust', 'luxury']) }, false, async ({ deck_id, expected_revision, preset_id }, signal) => {
-	const state = getDeck(deck_id); await state.applyDesignPreset(preset_id, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.applyDesignPreset(preset_id, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('set_master_theme', 'Set one master theme, or null to inherit the default. Retains other owners and native unknown XML; shared theme parts are copied before editing. A font you name is always written, even when it equals the one get_document showed for an empty slot; send fonts.unset back unchanged to keep a slot empty. No font fetching or installation.', { ...mutationInput, master_id: slideId, theme: themeSchema.nullable() }, false, async ({ deck_id, expected_revision, master_id, theme }, signal) => {
-	const state = getDeck(deck_id); await state.setMasterTheme(master_id, theme, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.setMasterTheme(master_id, theme, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('set_design_field', 'Create or update slide-number, datetime1 date, or footer placeholders for one master or layout and its slides. Explicit date, per-instance field UUIDs, one undoable revision. Notes and handout masters are unsupported; Office recalculation is unverified.', { ...mutationInput, field: z.object({ master_id: slideId, layout_id: optional(slideId), kind: z.enum(['slide_number', 'date', 'footer']), reference_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), text: z.string().max(4000).optional() }).strict() }, false, async ({ deck_id, expected_revision, field }, signal) => {
-	const state = getDeck(deck_id); await state.setDesignField(field, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.setDesignField(field, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('update_design', 'Replace the authored master/layout design, propagate linked placeholder geometry and formatting, and retain content. Unsupported changes to imported original packages are rejected. Revision and undo use the shared transaction engine.', { deck_id: handle, expected_revision: z.number().int().min(0), design: designSchema }, false, async ({ deck_id, expected_revision, design }, signal) => {
-	const state = getDeck(deck_id); await state.updateDesign(design, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.document.hash };
+	const state = getDeck(deck_id); await state.updateDesign(design, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('apply_theme', 'Apply twelve native theme color slots and heading/body/script fonts. Colors matching the previous theme become live references; unrelated custom colors are retained. A font you name is always written, even when it equals the one get_document showed for a slot the template leaves empty; send fonts.unset back unchanged to keep those slots empty (PowerPoint then chooses by language and installation, which preflight reports as THEME_FONT_UNSET). Set the theme before inserting managed parts/graphs: later changes can mark their metadata stale, and no automatic regeneration is performed. Never installs or fetches fonts.', { deck_id: handle, expected_revision: z.number().int().min(0), theme: themeSchema }, false, async ({ deck_id, expected_revision, theme }, signal) => {
 	const state = getDeck(deck_id); await state.applyTheme(theme, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision };
@@ -2112,7 +2176,7 @@ register('create_object', 'Create a typed default object without inserting it. C
 register('apply_operations', 'Apply 1-128 typed operations across slides with one Undo and revision/hash checks. Default discovery shows text/rect/shape/connector elements, picture placement and metadata. For tables/charts/polygons/groups or managed add_part/add_graph, fetch get_tool_schema(name="apply_operations") for the complete schema. Runtime validation always retains all strict types. Includes update_notes (8000 scalars), set_table_headers and set_accessibility after target creation. Plain notes never flatten incompatible rich notes. remove_elements also removes group children and attached connectors and returns them as removedElements[].cascaded. Managed graphs retain PartLayout/stale guards. Core retains locks, native/source safety and capacity limits. Serialize AISlide calls; never blindly retry. No raw Patch paths.' + graphDiagnosticDescription, { ...mutationInput, expected_hash: contentHash, operations: authoringOperations }, false, async ({ deck_id, expected_revision, expected_hash, operations }, signal) => {
 	const state = getDeck(deck_id);
 	await state.applyOperations(operations, { signal, expectedRevision: expected_revision, expectedHash: expected_hash });
-	return { deck_id, revision: state.revision, hash: state.document.hash, can_undo: state.canUndo, ...graphDiagnosticMetadata(state), ...renderWarningMetadata(state), ...removalMetadata(state), ...droppedReviewMetadata(state) };
+	return { deck_id, revision: state.revision, hash: state.hash, can_undo: state.canUndo, ...graphDiagnosticMetadata(state), ...renderWarningMetadata(state), ...removalMetadata(state), ...droppedReviewMetadata(state) };
 });
 const authoringDescriptions = {
 	add_elements: 'Append 1-128 complete typed native elements in one Undo. Includes rich text, geometry, visual styles, tables, charts and groups. Core validates all content; no external fetches.',
@@ -2138,21 +2202,21 @@ for (const variant of authoringVariants) {
 	register(name, authoringDescriptions[name], { ...mutationInput, ...(name === 'add_picture' ? { expected_revision: mutationInput.expected_revision.optional() } : {}), expected_hash: contentHash.optional(), ...variant.omit({ op: true }).shape }, false, async ({ deck_id, expected_revision, expected_hash, ...input }, signal) => {
 		const state = getDeck(deck_id);
 		await state.applyOperations([{ ...input, op: name }], { signal, expectedRevision: expected_revision, expectedHash: expected_hash });
-		return { deck_id, revision: state.revision, hash: state.document.hash, ...(input.id === undefined ? {} : { element_id: input.id }), ...renderWarningMetadata(state), ...removalMetadata(state) };
+		return { deck_id, revision: state.revision, hash: state.hash, ...(input.id === undefined ? {} : { element_id: input.id }), ...renderWarningMetadata(state), ...removalMetadata(state) };
 	});
 }
 register('set_frames', 'Set 1-128 frames on one slide in one Undo. Geometry only; fonts and strokes remain unchanged. Core validates the whole batch.', { ...mutationInput, expected_hash: contentHash.optional(), slide_id: slideId, frames: z.array(z.object({ id: slideId, frame: frameSchema }).strict()).min(1).max(128) }, false, async ({ deck_id, expected_revision, expected_hash, slide_id, frames }, signal) => {
 	const state = getDeck(deck_id);
 	await state.setFrames(slide_id, frames, { signal, expectedRevision: expected_revision, expectedHash: expected_hash });
-	return { deck_id, revision: state.revision, hash: state.document.hash, ...renderWarningMetadata(state) };
+	return { deck_id, revision: state.revision, hash: state.hash, ...renderWarningMetadata(state) };
 });
 register('import_slides', 'Import 1-128 selected slides from an existing authored source deck handle into a same-canvas target, in one Undo. Core deduplicates design and preserves supported metadata, fonts and evidence bindings. Native sources and unsupported native target edits fail closed. Source notes/evidence may contain sensitive data. No paths or arbitrary source JSON. close_source_deck=true releases the source handle after a successful import so it stops using one of the open-deck slots; the source must differ from the target, and unsaved source work is lost, so export it first.', { ...mutationInput, expected_hash: contentHash, source_deck_id: handle, source_slide_ids: authoringIds, prefix: z.string().regex(/^[A-Za-z0-9_-]{1,24}$/), after: optional(slideId), close_source_deck: z.boolean().optional() }, false, async ({ deck_id, expected_revision, expected_hash, source_deck_id, close_source_deck, ...input }, signal) => {
 	if (close_source_deck && source_deck_id === deck_id) throw new Error('close_source_deck needs a source deck other than the target deck');
 	const state = getDeck(deck_id);
-	const source = getDeck(source_deck_id).document;
+	const source = getDeck(source_deck_id).view;
 	await state.importSlides(source, input, { signal, expectedRevision: expected_revision, expectedHash: expected_hash });
 	if (close_source_deck) releaseDeck(source_deck_id);
-	return { deck_id, revision: state.revision, hash: state.document.hash, slides: state.document.deck.slides.length, can_undo: state.canUndo, ...(close_source_deck ? { closed_source_deck: source_deck_id } : {}) };
+	return { deck_id, revision: state.revision, hash: state.hash, slides: state.slideCount, can_undo: state.canUndo, ...(close_source_deck ? { closed_source_deck: source_deck_id } : {}) };
 });
 register('add_object', 'Insert a core-created default text box, shape, table, chart, line or arrow. Prefer add_elements for complete final content and geometry in one call. Charts contain synthetic examples, not factual data.', { deck_id: handle, expected_revision: z.number().int().min(0), slide_id: shortText, ...objectInput }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
 	const state = getDeck(deck_id); await state.addObject(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, element_id: input.id };
@@ -2185,24 +2249,34 @@ register('compile_report', 'Compile structured content into native text, rectang
 	storeHandle(decks, id, await client.createDocument({ id, deck: result.deck, report }, options));
 	return { deck_id: id, slides: result.deck.slides.length, revision: 0, issues: result.issues, ...planReceipt(plan_id, plan) };
 });
-register('get_deck', 'Read the scene with stable slide and element IDs. Coordinates are pixels within deck.width and deck.height, each 320..4096.', { deck_id: handle }, true, async ({ deck_id }) => getDeck(deck_id).document.deck);
-register('get_document', 'Read the revisioned document, source hashes and field bindings. Hashes detect accidental changes, not source authenticity.', { deck_id: handle }, true, async ({ deck_id }) => getDeck(deck_id).document);
+// Both tools answer with the session's own document, which the answer only encodes. The default stays the whole document, since
+// verify_recovery and recover_presentation take what get_document returns; binary:"omit" is for a deck whose pictures or opened file
+// make that too large for one answer.
+const binaryOption = z.enum(['include', 'omit']).optional().describe('include (default) returns every base64 value; omit replaces each with "" and lists it in omitted.binary as {path, bytes}');
+register('get_deck', 'Read the scene with stable slide and element IDs. Coordinates are pixels within deck.width and deck.height, each 320..4096. binary:"omit" leaves out the base64 payloads as get_document does.', { deck_id: handle, binary: binaryOption }, true, async ({ deck_id, binary }) => {
+	const { deck } = getDeck(deck_id).view;
+	return binary === 'omit' ? withoutBinary(deck) : deck;
+});
+register('get_document', 'Read the revisioned document, source hashes and field bindings. Hashes detect accidental changes, not source authenticity. The default returns the whole document, which verify_recovery and recover_presentation accept; with pictures or an opened file it can be too large for one answer, and the call then fails without closing the deck. binary:"omit" returns the same document with every base64 value (pictures and the SVG source of vector pictures, icons, embedded fonts, the opened file in origin) replaced by "" and listed in omitted.binary as {path, bytes}: for reading, not for recovery.', { deck_id: handle, binary: binaryOption }, true, async ({ deck_id, binary }) => {
+	const document = getDeck(deck_id).view;
+	return binary === 'omit' ? withoutBinary(document) : document;
+});
 register('open_pptx', 'Open one standard unencrypted Open XML PPTX without a checkpoint. Current native XML is authoritative; embedded provenance is optional. Unknown parts are preserved and unsupported edits fail. Encrypted/protected OLE containers and legacy .ppt are rejected without removing protection.', { base64: archiveBase64 }, false, async ({ base64 }, signal, options) => {
 	assertDeckCapacity();
 	const id = randomUUID(); const opened = await client.openPresentation(id, base64, options); storeHandle(decks, id, opened.session);
-	return { deck_id: id, revision: 0, slides: opened.session.document.deck.slides.length, format: opened.format, warnings: opened.warnings, objects: opened.objects };
+	return { deck_id: id, revision: 0, slides: opened.session.slideCount, format: opened.format, warnings: opened.warnings, objects: opened.objects };
 });
 register('import_pptx', 'Open a caller-provided PPTX for approximate native preview and strictly limited non-destructive edits. Preserves original package bytes, including opaque parts. Unsupported content is not executed or fetched. Original byte identity is preserved on no-op export.', { base64: archiveBase64 }, false, async ({ base64 }, signal, options) => {
 	assertDeckCapacity();
 	const id = randomUUID(); const imported = await client.importPresentation(id, base64, options); storeHandle(decks, id, imported.session);
-	return { deck_id: id, revision: 0, slides: imported.session.document.deck.slides.length, warnings: imported.warnings, objects: imported.objects };
+	return { deck_id: id, revision: 0, slides: imported.session.slideCount, warnings: imported.warnings, objects: imported.objects };
 });
-register('measure_layout', 'Measure text and table cells with installed fonts and cosmic-text. Reports overflow, missing glyphs and fallback fonts. This is not Office parity and does not measure charts or images.', { deck_id: handle }, true, async ({ deck_id }, signal) => requestCore({ op: 'measure_layout', capacity_profile: getDeck(deck_id).capacityProfile, deck: getDeck(deck_id).document.deck }, { signal }));
+register('measure_layout', 'Measure text and table cells with installed fonts and cosmic-text. Reports overflow, missing glyphs and fallback fonts. This is not Office parity and does not measure charts or images.', { deck_id: handle }, true, async ({ deck_id }, signal) => requestCore({ op: 'measure_layout', capacity_profile: getDeck(deck_id).capacityProfile, deck: getDeck(deck_id).view.deck }, { signal }));
 register('update_text', 'Set a text element without re-layout. The geometry stays fixed; validate visual fit separately. Optional expected_revision protects against stale edits.', { deck_id: handle, slide_id: shortText, element_id: shortText, text: z.string().max(4000), expected_revision: z.number().int().min(0).optional() }, false, async ({ deck_id, slide_id, element_id, text, expected_revision }, signal) => {
 	const state = getDeck(deck_id);
 	const revision = state.revision;
 	if (expected_revision !== undefined && revision !== expected_revision) throw new Error('Revision conflict');
-	const deck = state.document.deck;
+	const deck = state.view.deck;
 	const slideIndex = deck.slides.findIndex((slide) => slide.id === slide_id);
 	const elementIndex = deck.slides[slideIndex]?.elements.findIndex((item) => item.id === element_id);
 	 if (elementIndex === undefined || !['text', 'shape'].includes(deck.slides[slideIndex].elements[elementIndex]?.type)) throw new Error('Target must be an existing top-level text or shape element');
@@ -2216,12 +2290,12 @@ register('undo', 'Undo the previous complete transaction using core-verified inv
 });
 register('redo', 'Reapply the last undone transaction; later edits invalidate redo history.', { deck_id: handle }, false, async ({ deck_id }, signal) => { const state = getDeck(deck_id); await state.redo({ signal }); return { deck_id, revision: state.revision }; });
 register('validate_deck', 'Validate IDs, object types, text safety and page geometry; returns structurally_valid, the slide count and warnings. This does not prove Office visual parity or text fit. The validated deck is the one already held in the session, so it is omitted to keep the response small; detail=full also returns it.', { deck_id: handle, detail: detailSchema }, true, async ({ deck_id, detail }, signal) => {
-        const result = await requestCore({ op: 'validate', capacity_profile: getDeck(deck_id).capacityProfile, deck: getDeck(deck_id).document.deck }, { signal });
+        const result = await requestCore({ op: 'validate', capacity_profile: getDeck(deck_id).capacityProfile, deck: getDeck(deck_id).view.deck }, { signal });
         if (detail === 'full') return result;
         const { deck: _deck, ...summary } = result;
         return summary;
 });
-register('export_pptx', 'Save one native PPTX including optional sources/bindings in internal Custom XML, without an external checkpoint. Uses the operator-approved --output-dir and never overwrites an existing file. A plain .pptx filename is required.', { deck_id: handle, filename: filenameSchema }, false, async ({ deck_id, filename }, signal) => {
+register('export_pptx', 'Save one native PPTX including optional sources/bindings in internal Custom XML, without an external checkpoint. Uses the operator-approved --output-dir and never overwrites an existing file: a filename that is taken is refused, choose another. A plain .pptx filename is required.', { deck_id: handle, filename: filenameSchema }, false, async ({ deck_id, filename }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
 	filename = normalizePlainFilename(filename);
 	 const { base64 } = await getDeck(deck_id).exportPresentation({ signal });
@@ -2310,7 +2384,7 @@ register('apply_transaction', 'Apply an atomic JSON Patch to document content (d
 	return { deck_id, revision: document.revision, hash: document.hash, stale_bindings: document.bindings.filter((binding) => binding.stale).length };
 });
 async function appendElement(deck_id, slide_id, element, signal) {
-	const state = getDeck(deck_id); const slideIndex = state.document.deck.slides.findIndex((slide) => slide.id === slide_id);
+	const state = getDeck(deck_id); const slideIndex = state.view.deck.slides.findIndex((slide) => slide.id === slide_id);
 	if (slideIndex < 0) throw new Error('Unknown slide ID');
 	await state.transact([{ op: 'add', path: `/deck/slides/${slideIndex}/elements/-`, value: element }], { signal });
 	return { deck_id, revision: state.revision, element_id: element.id };
@@ -2325,7 +2399,7 @@ register('export_project', 'Legacy compatibility only: save a new PPTX and hash-
 register('open_project', 'Legacy compatibility only: open an exact PPTX/checkpoint pair. Prefer open_pptx for a standalone presentation. Does not read paths, fetch content or ignore integrity failures.', { base64: archiveBase64, checkpoint: z.object({ format: z.literal('aislide.project'), version: z.literal(1), pptx_sha256: z.string().length(64), document: z.record(z.string(), z.unknown()) }).strict() }, false, async (input, signal, options) => {
 	assertDeckCapacity();
 	const state = await client.openProject(input, options); const id = randomUUID(); storeHandle(decks, id, state);
-	return { deck_id: id, revision: state.revision, slides: state.document.deck.slides.length };
+	return { deck_id: id, revision: state.revision, slides: state.slideCount };
 });
 
 server.registerResource('report-example', 'aislide://report/example', { mimeType: 'application/json' }, async () => ({ contents: [{ uri: 'aislide://report/example', mimeType: 'application/json', text: JSON.stringify(await requestCore({ op: 'sample' })) }] }));

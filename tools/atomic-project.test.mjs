@@ -10,7 +10,10 @@ test('an existing checkpoint prevents any project publication and preserves exis
   const directory = await filesystem.mkdtemp(join(tmpdir(), 'aislide-pair-'));
   try {
     await filesystem.writeFile(join(directory, 'report.aislide.json'), 'keep existing');
-    await assert.rejects(() => publishProject(directory, 'report.pptx', bundle));
+    await assert.rejects(() => publishProject(directory, 'report.pptx', bundle), {
+      name: 'NameTakenError', code: 'EEXIST', filenames: ['report.aislide.json'],
+      message: 'report.aislide.json already exists in the output directory; choose another filename',
+    });
     assert.deepEqual(await filesystem.readdir(directory), ['report.aislide.json']);
     assert.equal(await filesystem.readFile(join(directory, 'report.aislide.json'), 'utf8'), 'keep existing');
   } finally { await filesystem.rm(directory, { recursive: true, force: true }); }
@@ -37,8 +40,29 @@ test('a complete pair is published without overwriting either file', async () =>
     const saved = await publishProject(directory, 'report.pptx', bundle);
     assert.equal(await filesystem.readFile(saved.path, 'utf8'), 'new pptx bytes');
     assert.deepEqual(JSON.parse(await filesystem.readFile(saved.checkpoint_path, 'utf8')), bundle.checkpoint);
-    await assert.rejects(() => publishProject(directory, 'report.pptx', bundle));
+    await assert.rejects(() => publishProject(directory, 'report.pptx', bundle), {
+      name: 'NameTakenError', filenames: ['report.pptx', 'report.aislide.json'],
+      message: 'report.pptx, report.aislide.json already exist in the output directory; choose another name',
+    });
     assert.deepEqual((await filesystem.readdir(directory)).sort(), ['report.aislide.json', 'report.pptx']);
+  } finally { await filesystem.rm(directory, { recursive: true, force: true }); }
+});
+
+test('a name taken while the files are staged is refused without a local path and nothing is published', async () => {
+  const directory = await filesystem.mkdtemp(join(tmpdir(), 'aislide-pair-taken-'));
+  try {
+    const io = { ...filesystem, link: async (temporary, destination) => {
+      await filesystem.writeFile(destination, 'concurrent presentation', { flag: 'wx' });
+      await filesystem.link(temporary, destination);
+    } };
+    await assert.rejects(() => publishProject(directory, 'report.pptx', bundle, undefined, io), error => {
+      assert.equal(error.name, 'NameTakenError');
+      assert.equal(error.message, 'report.pptx already exists in the output directory; choose another filename');
+      assert.equal(error.cause.code, 'EEXIST');
+      return true;
+    });
+    assert.deepEqual(await filesystem.readdir(directory), ['report.pptx']);
+    assert.equal(await filesystem.readFile(join(directory, 'report.pptx'), 'utf8'), 'concurrent presentation');
   } finally { await filesystem.rm(directory, { recursive: true, force: true }); }
 });
 

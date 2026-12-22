@@ -1,6 +1,7 @@
 ﻿import * as filesystem from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { NameTakenError } from './atomic-output.mjs';
 
 export async function publishProject(directory, filename, result, signal, io = filesystem) {
   const items = [
@@ -8,12 +9,13 @@ export async function publishProject(directory, filename, result, signal, io = f
     { name: filename.replace(/\.pptx$/, '.aislide.json'), bytes: Buffer.from(JSON.stringify(result.checkpoint)) },
   ].map((item) => ({ ...item, temporary: join(directory, `.aislide-${randomUUID()}.tmp`), destination: join(directory, item.name), created: false, published: false }));
   if (signal?.aborted) throw new Error('Operation cancelled');
+  // Both names are looked up before anything is written, so the error can name every file that is in the way.
+  const taken = [];
   for (const item of items) {
-    let exists = false;
-    try { await io.lstat(item.destination); exists = true; }
+    try { await io.lstat(item.destination); taken.push(item.name); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (exists) throw new Error(`Output already exists: ${item.destination}`);
   }
+  if (taken.length) throw new NameTakenError(taken);
   try {
     for (const item of items) {
       const file = await io.open(item.temporary, 'wx', 0o600);
@@ -22,7 +24,13 @@ export async function publishProject(directory, filename, result, signal, io = f
     }
     for (const item of items) {
       if (signal?.aborted) throw new Error('Operation cancelled');
-      await io.link(item.temporary, item.destination); item.published = true;
+      try { await io.link(item.temporary, item.destination); }
+      catch (error) {
+        // Taken since the look above: the error of the file system would show the local paths of both files.
+        if (error?.code === 'EEXIST') throw new NameTakenError([item.name], error);
+        throw error;
+      }
+      item.published = true;
     }
     return { path: items[0].destination, checkpoint_path: items[1].destination, bytes: items[0].bytes.length };
   } catch (error) {
