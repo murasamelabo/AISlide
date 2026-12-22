@@ -24,8 +24,9 @@
 //! PDF are converted up to four at the same time, at most two of them with
 //! effects to rasterise, and joined in page order. Pages that are drawn at the
 //! same time share the 32 MiB of decoded pictures that one page may have; the
-//! layers of effects on PNG and JPEG pages count towards it. The output is the
-//! same bytes as when pages are drawn one after another.
+//! layers of effects on PNG and JPEG pages count towards it, and a page that
+//! takes more than that by itself is drawn alone. The output is the same bytes
+//! as when pages are drawn one after another.
 //! Transparent PNG includes RGBA; JPEG composites onto the explicit RGB matte.
 //! Warnings may be escalated with deny_warnings; unsupported content always
 //! rejects. Source validation, image validation and scene limits are not waived.
@@ -45,7 +46,8 @@ const MAX_PREVIEW_CACHE_BYTES: usize = 16 * 1024 * 1024;
 /// Pages drawn at the same time, at most.
 const MAX_DRAW_THREADS: usize = 4;
 /// What pages that are drawn at the same time may hold together in decoded pictures and layers of effects. The 64 MiB that `preflight`
-/// sets aside has room for the pictures of one page, so several pages share what one may have.
+/// sets aside has room for the pictures of one page, so several pages share what one may have. A page that takes more by itself, with
+/// pictures and effects together, is drawn alone.
 const MAX_SHARED_MEDIA_BYTES: usize = render::MAX_PICTURE_BYTES;
 /// The stack of a thread that draws a page: what the command line gives the thread on which it runs a request, so that a page which
 /// could be drawn there can be drawn here.
@@ -672,8 +674,10 @@ fn export_static_inner(
                 ).into());
                 break;
             }
-            // The first page with pictures or effects always gets in: alone it may take more than the pages of a window share.
-            if media_bytes > 0 && media_bytes + scene.media_bytes > MAX_SHARED_MEDIA_BYTES { carried = Some(prepared); break; }
+            // A page that has no room beside the others opens the next window. One that takes more by itself than a window may share is
+            // alone in its window: nothing joins it, and it joins nothing, not even pages without pictures, because their rasters
+            // would be in memory beside what it takes.
+            if !window.is_empty() && media_bytes + scene.media_bytes > MAX_SHARED_MEDIA_BYTES { carried = Some(prepared); break; }
             media_bytes += scene.media_bytes;
             if let PreparedScene::Own(scene) = &prepared { own_bytes += scene.svg.len(); }
             window.push((page_index, prepared));
@@ -1876,17 +1880,31 @@ mod draw_tests {
         assert_eq!(drawn_together(|| exported(&drawn_document().deck, &half())).1, [4, 3]);
 
         // A shadow of 1024 x 624 pixels takes 19.5 MiB of layers at full size and a quarter of that at half size.
+        let shadow: Element = serde_json::from_value(json!({"type":"rect","id":"large-shadow","x":100,"y":60,"width":1000,"height":600,"fill":"087F73",
+            "visual":{"shadow":{"color":"000000","opacity":0.3,"blur":4,"distance":2,"angle":45}}})).unwrap();
         let mut deck = drawn_document().deck;
-        for page in [4, 5, 6] {
-            deck.slides[page].elements.push(serde_json::from_value(json!({"type":"rect","id":"large-shadow","x":100,"y":60,"width":1000,"height":600,"fill":"087F73",
-                "visual":{"shadow":{"color":"000000","opacity":0.3,"blur":4,"distance":2,"angle":45}}})).unwrap());
-        }
+        for page in [4, 5, 6] { deck.slides[page].elements.push(shadow.clone()); }
         for (scale, expected) in [(1.0, vec![1, 1, 1]), (0.5, vec![3])] {
             let options = ExportOptions { page_indices: Some(vec![5, 4, 6]), scale, ..Default::default() };
             let one = seeing(1, || exported(&deck, &options));
             let (together, windows) = drawn_together(|| exported(&deck, &options));
             assert_eq!(together, one, "effects at {scale}");
             assert_eq!(windows, expected, "effects at {scale}");
+        }
+
+        // With a large picture as well, the fifth page takes more alone than the pages of a window share. It is drawn alone wherever it
+        // stands: after pages that hold neither pictures nor effects, it would otherwise be drawn beside their rasters.
+        let mut deck = document_with_large_pictures(&[4]).deck;
+        deck.slides[4].elements.push(shadow);
+        for (pages, expected) in [(vec![0, 5, 4, 6], vec![2, 1, 1]), (vec![0, 1, 5, 4], vec![3, 1]), (vec![4, 0, 5, 6], vec![1, 3])] {
+            for format in [ExportFormat::Png, ExportFormat::Jpeg] {
+                let options = ExportOptions { page_indices: Some(pages.clone()), format, ..Default::default() };
+                let one = seeing(1, || exported(&deck, &options));
+                assert!(one.starts_with("{\"artifacts\""), "{one}");
+                let (together, windows) = drawn_together(|| exported(&deck, &options));
+                assert_eq!(together, one, "{pages:?} {format:?}");
+                assert_eq!(windows, expected, "{pages:?} {format:?}");
+            }
         }
     }
 
