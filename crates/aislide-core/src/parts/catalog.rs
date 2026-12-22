@@ -74,6 +74,8 @@ pub fn catalog() -> Value {
         let example = PartSpec { version: 1, preset: preset.id.into(), title: preset.name.into(), subtitle: "Synthetic example".into(), data: briefing_example(preset.kind), layout: None };
         let mut entry = json!({"id":preset.id,"category":category,"category_name":category_name,"name":preset.name,"family":if position < 10 {"Charts"} else {"Diagrams"},"recommended":true,"use_when":preset.use_when,"avoid_when":preset.avoid_when,"example":example});
         if preset.specialized { entry["specialized"] = json!(true); }
+        let keywords = super::briefing::keywords(preset.id);
+        if !keywords.is_empty() { entry["keywords"] = json!(keywords); }
         entry
     }));
     presets.extend(crate::interactive::presets());
@@ -90,8 +92,8 @@ fn related() -> Vec<Value> {
         "id": "diagram/custom", "category": "diagram", "category_name": "Custom diagram", "name": "Relationship, architecture or concept diagram", "family": "Diagrams", "recommended": true,
         "keywords": ["architecture", "architecture diagram", "concept", "concept map", "relationship", "boundary", "boundaries", "handoff", "dependency", "system", "components", "topology", "network", "integration", "data flow", "構成図", "概念図", "関係図", "アーキテクチャ", "境界", "受け渡し"],
         "use_when": "Relationships, boundaries or handoffs between named things: system architecture and the calls between components, a concept and its instances, who passes what to whom, dependencies. Editable nodes, labeled edges and grouped boundaries (managed graph, data.kind \"diagram\"; add_graph and graph_catalog describe the same part).",
-        "avoid_when": "Equal peers with no relation between them (use list/rows, list-horizontal/columns or list-enumeration/grid), a single ordered sequence (flow/open-steps), a process by actor (flow/swimlane) or a C4 container view (correlation/c4-container) when one of those fits; shared criteria belong in a table. Do not draw relations the content does not state, and do not replace the diagram with icons beside a list.",
-        "see": ["flow/swimlane", "correlation/c4-container", "graph_catalog", "add_graph"],
+        "avoid_when": "Equal peers with no relation between them (use list/rows, list-horizontal/columns or list-enumeration/grid), a single ordered sequence (flow/open-steps), a process by actor (flow/swimlane), messages between participants in order (flow/sequence, a sequence diagram with lifelines; do not build one from helper nodes) or a C4 container view (correlation/c4-container) when one of those fits; shared criteria belong in a table. Do not draw relations the content does not state, and do not replace the diagram with icons beside a list.",
+        "see": ["flow/swimlane", "flow/sequence", "correlation/c4-container", "graph_catalog", "add_graph"],
         "example": example,
     })]
 }
@@ -206,6 +208,16 @@ fn briefing_example(kind: &str) -> PartData {
             {"label":"Process","causes":[{"text":"Manual order entry","focus":true},{"text":"Unclear escalation"}]},
             {"label":"Systems","causes":[{"text":"Overnight batch updates"},{"text":"No stock alerts"}]},
             {"label":"Suppliers","causes":[{"text":"Variable lead times"},{"text":"Single-source parts"}]}
+        ]}),
+        "sequence" => json!({"kind":"sequence","participants":[
+            {"id":"user","label":"User"},{"id":"app","label":"Web app"},{"id":"idp","label":"Identity provider"}
+        ],"messages":[
+            {"from":"user","to":"app","label":"Open the app"},
+            {"from":"app","to":"idp","label":"Redirect to sign-in"},
+            {"from":"user","to":"idp","label":"Enter credentials"},
+            {"from":"idp","to":"app","label":"Return a token","reply":true},
+            {"from":"app","to":"app","label":"Check the token"},
+            {"from":"app","to":"user","label":"Show the home page","reply":true}
         ]}),
         "swimlane" => json!({"kind":"swimlane","lanes":["Customer","Sales","Operations"],"steps":[
             {"id":"order","label":"Place order","lane":0,"shape":"event"},

@@ -14,6 +14,9 @@ const SOURCE_ID: &str = "source";
 const PAGE_ID: &str = "page";
 /// The size, in canvas pixels, at which every guided slide draws its source line and page number. The guided input cannot change it.
 const ANNOTATION_SIZE: f64 = 12.0;
+/// The size and frame of the section label above the headline, unless a body floor above this size raises it (see `section_label`).
+const SECTION_SIZE: f64 = 18.0;
+const SECTION_FRAME: [f64; 4] = [64.0, 24.0, 1152.0, 28.0];
 const PROFILES: &[(&str, &str, &str)] = &[
     ("consulting-decision", "Consulting and decision meetings", include_str!("../../../docs/authoring/consulting-decision.md")),
     ("technical-explainer", "Technical explanation", include_str!("../../../docs/authoring/technical-explainer.md")),
@@ -529,54 +532,157 @@ fn slide_notes(input:&GuidedInput,slide:&GuidedSlide,citations:&[&Evidence])->Re
     Ok(notes)
 }
 
-fn bounded_description(value: &str, limit: usize) -> String {
+/// The form of the description that the core writes for the groups and charts of a slide (`visual_descriptions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DescriptionForm {
+    /// English headings (`Labels:`, `Connections:`) and `->` between the ends of a connection.
+    English,
+    /// Japanese text, for a deck whose language is Japanese: 「ラベル：…。つながり：1. 利用者からアプリへ：開く。」
+    Japanese,
+    /// The English form as it was before issue 138, which wrote a connection with its empty labels (`A -> ()`, `-> (label)`). Nothing is
+    /// written in it any more; it is kept only to recognise the descriptions of presentations saved before.
+    LegacyEnglish,
+}
+
+impl DescriptionForm {
+    /// Every form the core has written, for recognising a description as its own.
+    pub(crate) const ALL: [Self; 3] = [Self::Japanese, Self::English, Self::LegacyEnglish];
+
+    /// The form for a language tag: Japanese for `ja` and its regional tags (`ja-JP`), English for every other language.
+    pub(crate) fn of_language(language: &str) -> Self {
+        if language.split(['-', '_']).next().is_some_and(|primary| primary.eq_ignore_ascii_case("ja")) { Self::Japanese } else { Self::English }
+    }
+
+    /// The form that is written today in the language of this form.
+    fn current(self) -> Self { if self == Self::LegacyEnglish { Self::English } else { self } }
+}
+
+fn bounded_description(value: &str, limit: usize, form: DescriptionForm) -> String {
     let value=value.split_whitespace().collect::<Vec<_>>().join(" ");
     if value.chars().count()<=limit {value} else {
-        let suffix="... [description truncated; inspect the supplied data]";
-        format!("{}{}",value.chars().take(limit-suffix.len()).collect::<String>(),suffix)
+        let suffix=if form==DescriptionForm::Japanese {"…［説明を途中で切りました。元のデータを確認してください］"} else {"... [description truncated; inspect the supplied data]"};
+        format!("{}{}",value.chars().take(limit-suffix.chars().count()).collect::<String>(),suffix)
     }
 }
 
-pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec) -> BTreeMap<String, crate::review::ElementAccessibility> {
-    let title = spec.title.as_str();
-    let context = if !spec.subtitle.trim().is_empty() { format!("{}; {}", spec.title, spec.subtitle) } else { title.to_owned() };
-    let matrix = match &spec.data {
-        crate::parts::PartData::Raci { roles, tasks, .. } => Some(tasks.iter().map(|task| format!("{}: {}", task.label, roles.iter().zip(&task.assignments).map(|(role, value)| format!("{role} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
-        crate::parts::PartData::Matrix { rows, columns, cells, .. } => Some(rows.iter().zip(cells).map(|(row, cells)| format!("{row}: {}", columns.iter().zip(cells).map(|(column, value)| format!("{column} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
-        crate::parts::PartData::Heatmap { columns, rows, unit, .. } => Some(rows.iter().map(|row| format!("{}: {}", row.label, columns.iter().zip(&row.values).map(|(column, value)| format!("{column} = {value}{unit}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
-        crate::parts::PartData::HarveyMatrix { columns, rows, .. } => Some(rows.iter().map(|row| format!("{}: {}", row.label, columns.iter().zip(&row.levels).map(|(column, value)| format!("{column} = {value}/4")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ")),
-        _ => None,
+/// Japanese sentences, each closed with its full stop; a sentence that already ends with one does not get a second, and an empty one is
+/// left out.
+fn japanese_sentences(sentences: &[String]) -> String {
+    sentences.iter().map(|sentence| sentence.trim().trim_end_matches('。')).filter(|sentence| !sentence.is_empty()).map(|sentence| format!("{sentence}。")).collect()
+}
+
+/// What the description of a diagram says about its edges, one item for each edge that has something to say (issue 138). A node or an
+/// edge without a label is not written: an unlabeled edge has no `()`, an unlabeled node leaves its end out, and an edge between two
+/// unlabeled nodes is its label alone. An edge that would leave only the name of one node (the vertical line under a participant of a
+/// sequence drawn with unlabeled helper nodes), or nothing, is no item: the node's label is already among the labels.
+fn connection_items(graph: &crate::graphs::GraphSpec, form: DescriptionForm) -> Vec<String> {
+    graph.edges.iter().filter_map(|edge| {
+        let label = |id: &str| graph.nodes.iter().find(|node| node.id == id).map_or(id.to_owned(), |node| node.label.clone());
+        let (source, target) = (label(&edge.source), label(&edge.target));
+        if form == DescriptionForm::LegacyEnglish { return Some(format!("{source} -> {target} ({})", edge.label)); }
+        let japanese = form == DescriptionForm::Japanese;
+        match (source.trim(), target.trim(), edge.label.trim()) {
+            ("", "", "") | (_, "", "") | ("", _, "") => None,
+            (source, target, "") => Some(if japanese { format!("{source}から{target}へ") } else { format!("{source} -> {target}") }),
+            ("", "", text) => Some(text.to_owned()),
+            (source, "", text) => Some(if japanese { format!("{source}から：{text}") } else { format!("from {source} ({text})") }),
+            ("", target, text) => Some(if japanese { format!("{target}へ：{text}") } else { format!("to {target} ({text})") }),
+            (source, target, text) => Some(if japanese { format!("{source}から{target}へ：{text}") } else { format!("{source} -> {target} ({text})") }),
+        }
+    }).collect()
+}
+
+/// What the description of a sequence says (issue 139): its participants from left to right, then its messages in the order they are
+/// sent, each with its sender, its receiver and its label. A reply is marked, also where a participant replies to itself, and a message of a participant to
+/// itself names that participant once. The legacy form never described a sequence, so it reads as the English form does.
+fn sequence_items(participants: &[crate::parts::SequenceParticipant], messages: &[crate::parts::SequenceMessage], form: DescriptionForm) -> (Vec<String>, Vec<String>) {
+    let japanese = form == DescriptionForm::Japanese;
+    let name = |id: &str| participants.iter().find(|participant| participant.id == id).map_or_else(|| id.to_owned(), |participant| participant.label.trim().to_owned());
+    let items = messages.iter().map(|message| {
+        let (from, to, text) = (name(&message.from), name(&message.to), message.label.trim());
+        match (japanese, message.from == message.to, message.reply) {
+            (true, true, false) => format!("{from}の内部処理：{text}"),
+            (true, true, true) => format!("{from}の内部処理（応答）：{text}"),
+            (true, false, false) => format!("{from}から{to}へ：{text}"),
+            (true, false, true) => format!("{from}から{to}へ（応答）：{text}"),
+            (false, true, false) => format!("{from} -> itself ({text})"),
+            (false, true, true) => format!("{from} -> itself, reply ({text})"),
+            (false, false, false) => format!("{from} -> {to} ({text})"),
+            (false, false, true) => format!("{from} -> {to}, reply ({text})"),
+        }
+    }).collect();
+    (participants.iter().map(|participant| participant.label.trim().to_owned()).collect(), items)
+}
+
+/// What a part says beyond the texts it draws, for the descriptions of its groups and charts.
+#[derive(Default)]
+struct DescribedData<'a> {
+    /// The rows of a matrix, each with what its columns hold; they replace the list of labels.
+    matrix: Option<Vec<String>>,
+    /// The axis titles of a chart part.
+    axes: Option<(&'a str, &'a str)>,
+    /// The items of `connection_items`.
+    connections: Vec<String>,
+    /// The participants and the messages of a sequence (`sequence_items`); they replace the list of labels.
+    sequence: Option<(Vec<String>, Vec<String>)>,
+}
+
+/// The descriptions of the groups and charts among `elements` and below them, by element ID, in `form`. `context` opens each description;
+/// `title` and `subtitle` are the texts that it already holds, so they are not repeated among the labels.
+fn visual_descriptions(elements: &[Element], form: DescriptionForm, title: &str, subtitle: &str, context: &str, data: &DescribedData<'_>) -> BTreeMap<String, crate::review::ElementAccessibility> {
+    let japanese = form == DescriptionForm::Japanese;
+    let series_values = |categories: &[String], series: &[crate::model::ChartSeries]| -> Vec<String> {
+        series.iter().map(|series| format!("{}{}{}", series.name, if japanese { "：" } else { ": " }, categories.iter().zip(&series.values)
+            .map(|(category, value)| format!("{category} = {value}")).collect::<Vec<_>>().join(if japanese { "、" } else { "; " }))).collect()
     };
-    let connections = if let crate::parts::PartData::Diagram { graph } = &spec.data {
-        graph.edges.iter().map(|edge| {
-            let label = |id: &str| graph.nodes.iter().find(|node| node.id == id).map_or(id.to_owned(), |node| node.label.clone());
-            format!("{} -> {} ({})", label(&edge.source), label(&edge.target), edge.label)
-        }).collect::<Vec<_>>().join("; ")
-    } else { String::new() };
     let mut descriptions = BTreeMap::new();
-    for element in crate::model::element_list(std::slice::from_ref(root)) {
+    for element in crate::model::element_list(elements) {
         let description = match element {
             Element::Group { children, .. } => {
                 let labels = crate::model::element_list(children).into_iter().filter_map(|element| match element {
-                    Element::Text { text, .. } | Element::Shape { text, .. } if !text.is_empty() && text != title && text != &spec.subtitle => Some(text.as_str()),
+                    Element::Text { text, .. } | Element::Shape { text, .. } if !text.is_empty() && text != title && text != subtitle => Some(text.as_str()),
                     Element::Picture { alt, .. } if !alt.is_empty() => Some(alt.as_str()),
                     _ => None,
-                }).collect::<Vec<_>>().join("; ");
-                let mut description = if let Some(matrix) = &matrix { format!("{context}. Rows and columns: {matrix}") } else { format!("{context}. Labels: {labels}") };
-                if !connections.is_empty() { description.push_str(&format!(". Connections: {connections}")); }
-                description
+                }).collect::<Vec<_>>();
+                if japanese {
+                    let mut sentences = vec![context.to_owned()];
+                    match (&data.matrix, &data.sequence) {
+                        (_, Some((participants, messages))) => {
+                            sentences.push(format!("参加者：{}", participants.join("、")));
+                            sentences.extend(messages.iter().enumerate().map(|(index, item)| format!("{}{}. {item}", if index == 0 { "メッセージ：" } else { "" }, index + 1)));
+                        }
+                        (Some(rows), None) => sentences.extend(rows.iter().enumerate().map(|(index, row)| format!("{}{row}", if index == 0 { "行と列：" } else { "" }))),
+                        (None, None) => if !labels.is_empty() { sentences.push(format!("ラベル：{}", labels.join("、"))); },
+                    }
+                    sentences.extend(data.connections.iter().enumerate().map(|(index, item)| format!("{}{}. {item}", if index == 0 { "つながり：" } else { "" }, index + 1)));
+                    japanese_sentences(&sentences)
+                } else {
+                    let mut description = match (&data.matrix, &data.sequence) {
+                        (_, Some((participants, messages))) => format!("{context}. Participants: {}. Messages: {}", participants.join("; "), messages.iter().enumerate().map(|(index, item)| format!("{}. {item}", index + 1)).collect::<Vec<_>>().join("; ")),
+                        (Some(rows), None) => format!("{context}. Rows and columns: {}", rows.join(". ")),
+                        (None, None) => format!("{context}. Labels: {}", labels.join("; ")),
+                    };
+                    if !data.connections.is_empty() { description.push_str(&format!(". Connections: {}", data.connections.join("; "))); }
+                    description
+                }
             }
             Element::Chart { categories, series, .. } => {
-                let axes = if let crate::parts::PartData::Chart { x_axis, y_axis, .. } = &spec.data { format!("Axes: {x_axis}; {y_axis}. ") } else { String::new() };
-                let values = series.iter().map(|series| format!("{}: {}", series.name, categories.iter().zip(&series.values)
-                    .map(|(category, value)| format!("{category} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ");
-                format!("{context}. {axes}{values}")
+                let values = series_values(categories, series);
+                if japanese {
+                    let mut sentences = vec![context.to_owned()];
+                    let axes = data.axes.iter().flat_map(|(x, y)| [*x, *y]).filter(|axis| !axis.trim().is_empty()).collect::<Vec<_>>();
+                    if !axes.is_empty() { sentences.push(format!("軸：{}", axes.join("、"))); }
+                    sentences.extend(values);
+                    japanese_sentences(&sentences)
+                } else {
+                    format!("{context}. {}{}", data.axes.map_or(String::new(), |(x, y)| format!("Axes: {x}; {y}. ")), values.join(". "))
+                }
             }
             _ => continue,
         };
         descriptions.insert(element.bounds().0.to_owned(), crate::review::ElementAccessibility {
-            title: Some(bounded_description(title, 500)),
-            description: Some(bounded_description(&description, 4000)),
+            title: Some(bounded_description(title, 500, form)),
+            description: Some(bounded_description(&description, 4000, form)),
             decorative: None,
             generated: true,
         });
@@ -584,42 +690,47 @@ pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec) -> BTree
     descriptions
 }
 
-fn describe_visuals(slide: &mut crate::model::Slide, spec: Option<&PartSpec>) -> Result<()> {
-    if let Some(spec) = spec {
-        let mut descriptions = Vec::new();
-        for element in &slide.elements {
-            if matches!(element, Element::Group { .. } | Element::Chart { .. }) {
-                descriptions.extend(part_visual_descriptions(element, spec));
-            }
-        }
-        for (id, metadata) in descriptions { crate::review::set_accessibility_on_slide(slide, &id, Some(metadata))?; }
-        return Ok(());
-    }
-    let title=slide.title.as_str();
-    let context=title.to_owned();
-    let mut descriptions=Vec::new();
-    for element in crate::model::element_list(&slide.elements) {
-        let description=match element {
-            Element::Group {children,..} => {
-                let labels=crate::model::element_list(children).into_iter().filter_map(|element|match element {
-                    Element::Text {text,..}|Element::Shape {text,..} if !text.is_empty() && text!=title=>Some(text.as_str()),
-                    Element::Picture {alt,..} if !alt.is_empty()=>Some(alt.as_str()),
-                    _=>None,
-                }).collect::<Vec<_>>().join("; ");
-                format!("{context}. Labels: {labels}")
-            }
-            Element::Chart {categories,series,..} => {
-                let values=series.iter().map(|series|format!("{}: {}",series.name,categories.iter().zip(&series.values)
-                    .map(|(category,value)|format!("{category} = {value}")).collect::<Vec<_>>().join("; "))).collect::<Vec<_>>().join(". ");
-                format!("{context}. {values}")
-            }
-            _=>continue,
-        };
-        descriptions.push((element.bounds().0.to_owned(),crate::review::ElementAccessibility {
-            title:Some(bounded_description(title,500)),description:Some(bounded_description(&description,4000)),decorative:None,generated:true,
-        }));
-    }
-    for (id,metadata) in descriptions {crate::review::set_accessibility_on_slide(slide,&id,Some(metadata))?;}
+/// The descriptions that the core writes for the root group of a part and the groups and charts in it, from the part's definition and
+/// what it drew, in `form`: the title and subtitle, then the labels (for a matrix, its rows with their columns), a chart's axes and
+/// values, and a diagram's connections. Guided creation writes them in the form of the deck's language, `update_part` writes them
+/// again (`rebuilt_description_form`), and opening a presentation recognises them in every form (`DescriptionForm::ALL`).
+pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec, form: DescriptionForm) -> BTreeMap<String, crate::review::ElementAccessibility> {
+    let japanese = form == DescriptionForm::Japanese;
+    let title = spec.title.as_str();
+    let context = if spec.subtitle.trim().is_empty() { title.to_owned() } else if japanese { format!("{}（{}）", spec.title, spec.subtitle) } else { format!("{}; {}", spec.title, spec.subtitle) };
+    let relation = |label: &str, cells: Vec<String>| format!("{label}{}{}", if japanese { "：" } else { ": " }, cells.join(if japanese { "、" } else { "; " }));
+    let matrix = match &spec.data {
+        crate::parts::PartData::Raci { roles, tasks, .. } => Some(tasks.iter().map(|task| relation(&task.label, roles.iter().zip(&task.assignments).map(|(role, value)| format!("{role} = {value}")).collect())).collect()),
+        crate::parts::PartData::Matrix { rows, columns, cells, .. } => Some(rows.iter().zip(cells).map(|(row, cells)| relation(row, columns.iter().zip(cells).map(|(column, value)| format!("{column} = {value}")).collect())).collect()),
+        crate::parts::PartData::Heatmap { columns, rows, unit, .. } => Some(rows.iter().map(|row| relation(&row.label, columns.iter().zip(&row.values).map(|(column, value)| format!("{column} = {value}{unit}")).collect())).collect()),
+        crate::parts::PartData::HarveyMatrix { columns, rows, .. } => Some(rows.iter().map(|row| relation(&row.label, columns.iter().zip(&row.levels).map(|(column, value)| format!("{column} = {value}/4")).collect())).collect()),
+        _ => None,
+    };
+    let axes = if let crate::parts::PartData::Chart { x_axis, y_axis, .. } = &spec.data { Some((x_axis.as_str(), y_axis.as_str())) } else { None };
+    let connections = if let crate::parts::PartData::Diagram { graph } = &spec.data { connection_items(graph, form) } else { Vec::new() };
+    let sequence = if let crate::parts::PartData::Sequence { participants, messages } = &spec.data { Some(sequence_items(participants, messages, form)) } else { None };
+    visual_descriptions(std::slice::from_ref(root), form, title, &spec.subtitle, &context, &DescribedData { matrix, axes, connections, sequence })
+}
+
+/// The form in which `update_part` writes the generated descriptions of a part again. It is the language of the deck where the
+/// document still has its creation record (`guided_record`, which a deck keeps unless `ledger_notes` is `full`). Otherwise nothing in
+/// the document names the language, and the descriptions keep the language they are in: the form that gives, from the part as it was
+/// (`previous`, `old`), exactly a description that is marked generated. A presentation saved before issue 138 has the legacy English
+/// form whatever its language, so without a creation record its descriptions are written again in English.
+pub(crate) fn rebuilt_description_form(record_language: Option<&str>, review: &crate::review::SlideReview, previous: &Element, old: &PartSpec) -> DescriptionForm {
+    if let Some(language) = record_language { return DescriptionForm::of_language(language); }
+    DescriptionForm::ALL.into_iter().find(|form| part_visual_descriptions(previous, old, *form).iter()
+        .any(|(id, core)| review.accessibility.get(id).is_some_and(|existing| existing.generated && existing.description == core.description)))
+        .map_or(DescriptionForm::English, DescriptionForm::current)
+}
+
+fn describe_visuals(slide: &mut crate::model::Slide, spec: Option<&PartSpec>, form: DescriptionForm) -> Result<()> {
+    let descriptions = match spec {
+        Some(spec) => slide.elements.iter().filter(|element| matches!(element, Element::Group { .. } | Element::Chart { .. })).flat_map(|element| part_visual_descriptions(element, spec, form)).collect::<Vec<_>>(),
+        // A slide without a part (the decision tables) is described by its title and the texts of its groups.
+        None => visual_descriptions(&slide.elements, form, &slide.title, "", &slide.title, &DescribedData::default()).into_iter().collect(),
+    };
+    for (id, metadata) in descriptions { crate::review::set_accessibility_on_slide(slide, &id, Some(metadata))?; }
     Ok(())
 }
 
@@ -645,7 +756,8 @@ fn guided_design(input:&GuidedInput,authoring:Option<&ResolvedAuthoring<'_>>)->c
 pub struct Diagnostic {
     /// `PART_TEXT_OVERFLOW`, `PART_MISSING_GLYPHS`, `PART_INVALID` (the part could not be created) or `SLIDE_INVALID`; from the layout
     /// check of the finished slide, `LAYOUT_TEXT_OVERFLOW` and `LAYOUT_MISSING_GLYPHS`. Among `warnings`, `SOURCE_LINE_SHORTENED`
-    /// and `SMALL_TEXT`.
+    /// and `SMALL_TEXT`, and for a `diagram/custom` part the codes of `graphs::author_code`: `GRAPH_LABEL_OVERLAP`,
+    /// `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_LABEL_WRAPPED`, `GRAPH_NODE_LABEL_SHRINK_LIMIT` and `GRAPH_NODE_PADDING`.
     pub code: &'static str,
     /// The input's slide ID, never derived from an element ID.
     pub slide_id: String,
@@ -741,6 +853,22 @@ fn part_diagnostics(input:&GuidedInput)->Vec<Diagnostic> {
 
 const SOURCE_FRAME:[f64;4]=[64.0,658.0,1052.0,48.0];
 
+/// The size and frame of the section label of a slide. A body floor of 18px or less, and an input without typography settings, keep the
+/// label at 18px in its 28px frame. A higher floor (projection, or `authoring.body_font_min`) raises the label to the floor, so that a
+/// preflight at the same floor does not report it on every slide while the guided input has no way to resize it (issue 142).
+///
+/// The label stays a label above the headline, so the floor raises it only up to a cap: three quarters of the headline size, rounded down
+/// to a whole pixel, and never more than 34px, the largest size whose single line (1.15 times the size, as the layout check measures it)
+/// fits the 40px between a 16px top margin and 8px above the headline at y 64. A floor above the cap leaves the label at the cap. The
+/// frame keeps its bottom edge 12px above the headline and grows upwards to the top margin, then down to 8px above the headline.
+fn section_label(authoring:Option<&ResolvedAuthoring<'_>>)->(f64,[f64;4]) {
+    let Some(settings)=authoring.filter(|settings|settings.body_floor>SECTION_SIZE) else {return (SECTION_SIZE,SECTION_FRAME);};
+    let [x,y,width,height]=SECTION_FRAME;
+    let size=settings.body_floor.min((settings.headline_size*0.75).floor()).min(34.0).max(SECTION_SIZE);
+    let line=(size*1.15).ceil().max(height);
+    (size,[x,(y+height-line).max(16.0),width,line])
+}
+
 /// What compiling one slide of the input yields: its page and part, where the part's texts are in the input, and what the author may want to
 /// change although the slide is compiled.
 struct Built {page:crate::model::Slide,part:Option<PartInstance>,locations:crate::parts::TextLocations,warnings:Vec<Diagnostic>}
@@ -793,17 +921,27 @@ fn layout_diagnostics(input:&GuidedInput,deck:&Deck,report:&crate::layout::Layou
         let evidence_ids:Vec<String>=if field==Some("source") {input.evidence.iter().filter(|entry|slide.support.iter().any(|support|support.evidence_ids.contains(&entry.id))).map(|entry|entry.id.clone()).collect()} else {Vec::new()};
         let (measured,available)=(measurement.measured_height.ceil() as u32,measurement.height.floor().max(0.0) as u32);
         let figures=if measured>available {format!("measured {measured}px > available {available}px, over by {}px",measured-available)} else {format!("measured {measured}px in {available}px frame")};
-        let (subject,detail,advice)=match field {
-            Some("source")=>(format!("the source line (evidence {})",evidence_ids.join(", ")),figures,"give these evidence entries a short label, shorten their reference or cite fewer of them on this slide"),
-            Some("section")=>("the section".into(),figures,"shorten the section"),
-            Some("headline")=>("the headline".into(),figures,"shorten the headline"),
-            Some(_)=>("the page number".into(),figures,"reduce the number of slides"),
+        let (subject,detail,advice):(String,String,std::borrow::Cow<'static,str>)=match field {
+            Some("source")=>(format!("the source line (evidence {})",evidence_ids.join(", ")),figures,"give these evidence entries a short label, shorten their reference or cite fewer of them on this slide".into()),
+            Some("section")=>("the section".into(),figures,"shorten the section".into()),
+            Some("headline")=>("the headline".into(),figures,"shorten the headline".into()),
+            Some(_)=>("the page number".into(),figures,"reduce the number of slides".into()),
             None=>{
                 let text=measured_text(deck,&slide.id,element_id);
                 let detail=match location {Some(location)=>format!("{}: {figures}",location.place),None=>figures};
                 match &slide.part {
-                    Some(part)=>(format!("{} text \"{text}\"",part.preset),detail,"shorten the text, split the slide or, where authoring raises the text size, lower authoring.body_font_min"),
-                    None=>(format!("decision slide text \"{text}\""),detail,"shorten the issue texts, split the issues across slides or, where authoring raises the text size, lower authoring.body_font_min"),
+                    Some(part)=>{
+                        // A preset that knows how much the frame of this text holds says so, and what changes it (a step of flow/swimlane,
+                        // issue 140); the others get the general advice.
+                        let own=location.and_then(|location|{
+                            let page=deck.slides.iter().find(|page|page.id==slide.id)?;
+                            let element=crate::model::element_list(&page.elements).into_iter().find(|element|element.bounds().0==element_id)?;
+                            let fallback=crate::design::Theme::default();
+                            crate::parts::fit_advice(part,&location.pointer,element,crate::design::slide_theme(page,deck.design.as_ref()).unwrap_or(&fallback)).ok().flatten()
+                        });
+                        (format!("{} text \"{text}\"",part.preset),detail,own.map_or("shorten the text, split the slide or, where authoring raises the text size, lower authoring.body_font_min".into(),Into::into))
+                    }
+                    None=>(format!("decision slide text \"{text}\""),detail,"shorten the issue texts, split the issues across slides or, where authoring raises the text size, lower authoring.body_font_min".into()),
                 }
             }
         };
@@ -840,7 +978,8 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
         let citations:Vec<_>=input.evidence.iter().filter(|entry|slide.support.iter().any(|support|support.evidence_ids.contains(&entry.id))).collect();
         let (citation,shortened)=source_line(input,slide,&citations,&design.theme)?;
         notices.extend(shortened);
-        let mut elements=vec![text("section",&slide.section,[64.0,24.0,1152.0,28.0],18.0,"@accent1",true),text("headline",&slide.headline,[64.0,64.0,1152.0,if double {86.0} else {52.0}],if double {29.0} else {32.0},"@dk1",true),text(SOURCE_ID,&citation,SOURCE_FRAME,ANNOTATION_SIZE,"@dk2",false),text(PAGE_ID,&format!("{} / {}",index+1,input.slides.len()),[1132.0,676.0,84.0,26.0],ANNOTATION_SIZE,"@dk2",false)];
+        let (section_size,section_frame)=section_label(authoring.as_ref());
+        let mut elements=vec![text("section",&slide.section,section_frame,section_size,"@accent1",true),text("headline",&slide.headline,[64.0,64.0,1152.0,if double {86.0} else {52.0}],if double {29.0} else {32.0},"@dk1",true),text(SOURCE_ID,&citation,SOURCE_FRAME,ANNOTATION_SIZE,"@dk2",false),text(PAGE_ID,&format!("{} / {}",index+1,input.slides.len()),[1132.0,676.0,84.0,26.0],ANNOTATION_SIZE,"@dk2",false)];
         crate::fields::pagination(&mut elements[3],&slide.id,index+1,input.slides.len());
         if let Some(settings)=&authoring {
             if let Element::Text {x,width,height,font_size,format,..}=&mut elements[1] {
@@ -859,23 +998,45 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
             let margin=authoring.as_ref().map_or(64.0,|settings|settings.margin);
             let body_width=1280.0-2.0*margin;
             if let Element::Group{x,y,width,height,..}=&mut element {*x=margin;*y=body_top;*width=body_width;*height=body_height;}
+            // The factor by which the fit below scales the text of the part: the smaller of the two axes.
+            let fit=if let Element::Group{view_width,view_height,..}=&element {(body_width/ *view_width).min(body_height/ *view_height)} else {1.0};
             crate::parts::state::resize_canvas(&mut element,body_width,body_height)?;
-            fn minimum_text(element:&mut Element,fixed:&BTreeSet<String>,small_diagram_annotations:bool) {match element {Element::Text{id,font_size,..}|Element::Shape{id,font_size,..}|Element::Table{id,font_size,..}=>if !small_diagram_annotations || !fixed.contains(id) {*font_size=font_size.max(12.0);},Element::Group{children,..}=>for child in children {minimum_text(child,fixed,small_diagram_annotations);},_=>()}}
-            minimum_text(&mut element,&fixed,matches!(spec.data,crate::parts::PartData::Diagram{..}));
+            // The fit scales the sizes written on runs with the text they belong to (issue 143), so the 12px floor covers them too: a run
+            // that was at least 12px before the fit does not end below it. A run that the part drew smaller than that keeps its scaled size.
+            fn minimum_text(element:&mut Element,fixed:&BTreeSet<String>,small_diagram_annotations:bool,fit:f64) {
+                if let Element::Text{id,format,..}|Element::Shape{id,format,..}=element {
+                    if !small_diagram_annotations || !fixed.contains(id) {
+                        for size in format.paragraphs.iter_mut().flat_map(|paragraph|&mut paragraph.runs).filter_map(|run|run.style.font_size.as_mut()) {if *size<12.0 && *size/fit>=12.0-1e-9 {*size=12.0;}}
+                    }
+                }
+                match element {Element::Text{id,font_size,..}|Element::Shape{id,font_size,..}|Element::Table{id,font_size,..}=>if !small_diagram_annotations || !fixed.contains(id) {*font_size=font_size.max(12.0);},Element::Group{children,..}=>for child in children {minimum_text(child,fixed,small_diagram_annotations,fit);},_=>()}
+            }
+            minimum_text(&mut element,&fixed,matches!(spec.data,crate::parts::PartData::Diagram{..}),fit);
             if authoring.is_none() && input.profile_id=="event-talk" {
                 let mut encoded=serde_json::to_value(&element)?;
                 if let Some(children)=encoded["children"].as_array_mut() {for child in children {if child["type"]=="text" && child["y"].as_f64().is_some_and(|value|value>70.0) && child["height"].as_f64().is_some_and(|value|value>=40.0) {child["font_size"]=json!(child["font_size"].as_f64().unwrap_or(22.0).max(22.0));}}}
                 element=serde_json::from_value(encoded)?;
             }
             if let Some(settings)=&authoring {author_body(&mut element,settings,1.0,body_height,&fixed);}
-            if matches!(spec.data,crate::parts::PartData::Diagram{..}|crate::parts::PartData::Swimlane{..}|crate::parts::PartData::Architecture{..}) {
-                crate::graphs::restore_scaled_padding(&mut element,&design.theme)?;
-            }
+            // Fitting the part into the body frame scaled the padding of its cards with it, below the 8px that preflight asks of a card
+            // (a row of before-after/shift, issue 144, like a diagram node, issue 98). Every kind of part gets the floor back, after the
+            // text has the size it ends up with, and only where that text still fits.
+            crate::graphs::restore_part_padding(&mut element,matches!(spec.data,crate::parts::PartData::Diagram{..}|crate::parts::PartData::Swimlane{..}|crate::parts::PartData::Architecture{..}),&design.theme)?;
             // Edge labels and badges keep the size the diagram draws them, so the body floor does not raise them: say which fall below it.
             if let Some(settings)=&authoring {
                 for annotation in crate::parts::managed_annotations(&element_id,spec)? {
                     let Some((message,advice))=crate::graphs::drawn_size(&element,&annotation.element_id).and_then(|size|annotation.small_text(&element_id,size,settings.body_floor)) else {continue;};
                     notices.push(Diagnostic{preset:Some(spec.preset.clone()),path:Some(format!("/data/graph{}",annotation.pointer)),..Diagnostic::new("SMALL_TEXT",&slide.id,format!("{message}. {}",advice[0]))});
+                }
+            }
+            // What the diagram itself finds about the slide as it ends up: an edge label over a node or a border, a label that the search
+            // had to break, a card without its padding. An edit of the diagram returns these as its diagnostics; here nothing else would
+            // say so before a preview (issue 141).
+            if matches!(spec.data,crate::parts::PartData::Diagram{..}) {
+                let (render_id,graph,_)=crate::parts::graph_render_context(&element_id,spec)?;
+                for finding in crate::graphs::diagnostics(&render_id,&graph,&element,&design.theme,&[]).findings {
+                    let Some(code)=crate::graphs::author_code(&finding) else {continue;};
+                    notices.push(Diagnostic{preset:Some(spec.preset.clone()),path:crate::graphs::author_pointer(&graph,&finding).map(|pointer|format!("/data/graph{pointer}")),..Diagnostic::new(code,&slide.id,crate::graphs::author_message(&element_id,&finding))});
                 }
             }
             part=Some(PartInstance{slide_id:slide.id.clone(),element_id,spec:spec.clone(),render_sha256:crate::parts::state::render_hash(&element)?,native_sha256:None,stale:false});
@@ -912,7 +1073,7 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
         }}
         let notes=slide_notes(input,slide,&citations)?;
         let mut page=serde_json::from_value(json!({"id":slide.id,"title":slide.headline,"background":"@lt1","layout_id":LAYOUT_ID,"inherit_background":true,"elements":elements,"notes":notes}))?;
-        describe_visuals(&mut page,slide.part.as_ref())?;
+        describe_visuals(&mut page,slide.part.as_ref(),DescriptionForm::of_language(&input.language))?;
         crate::parts::state::declare_decoration(&mut page.review,&decorative);
         if let (Some(spec),Some(part_element))=(slide.part.as_ref(),page.elements.get(4)) {
             crate::parts::state::declare_table_headers(&mut page.review,spec,part_element);

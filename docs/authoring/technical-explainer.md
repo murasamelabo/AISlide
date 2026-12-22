@@ -17,7 +17,7 @@ Build the ledger in this order: problem and constraints, system boundary, mechan
 | Intent | Required inputs | Native starting point | Acceptance check |
 | --- | --- | --- | --- |
 | Explain the boundary | Actors, owned system, external dependencies | diagram/custom | Ownership and trust boundaries are labeled; no inferred deployment |
-| Trace a request | Initiator, ordered operations, sync/async handoffs | flow/balanced | Arrow direction, data names, and reply path are explicit |
+| Trace a request | Initiator, ordered operations, sync/async handoffs | flow/sequence when named participants exchange messages (2-6 participants, up to 12 messages, `reply` for a return); flow/balanced for steps without a sender and a receiver | Arrow direction, data names, and reply path are explicit |
 | Explain a dependency | Parent-child relation and dependency meaning | tree/focus | Children belong to the right parent; hierarchy is not confused with time |
 | Compare choices | Common criteria, constraints, unknowns | matrix/labeled | Criteria and granularity match; assessment is attributed |
 | Show failure handling | Trigger, detection, containment, recovery | vertical-flow/balanced | Failure, retry and human intervention remain distinguishable |
@@ -25,7 +25,7 @@ Build the ledger in this order: problem and constraints, system boundary, mechan
 | Present a benchmark | Hardware, workload, versions, repeated measurements | horizontal-bar-graph/labeled | Units, baseline, distribution and limitations are stated |
 | Plan a migration | Phases, owners, rollback and acceptance gates | gantt-chart/labeled | Dates and progress are supplied, rollback is not implied by an arrow |
 
-These are starting components, not automatic sequence-diagram, trust-boundary or physical-timing certification. Add native annotations when a specialized composition is required.
+These are starting components, not automatic trust-boundary or physical-timing certification. `flow/sequence` draws the participants, lifelines and messages that are supplied; it does not infer a message, an activation or a timing that the source does not state, and a sequence diagram is not built from helper nodes of `diagram/custom`. Add native annotations when a specialized composition is required.
 
 ## Visual Selection Record
 

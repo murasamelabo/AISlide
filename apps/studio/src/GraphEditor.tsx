@@ -2,7 +2,7 @@
 import { flushSync } from 'react-dom'
 import { ReactFlow, Background, Controls, Handle, Position, ConnectionMode, NodeResizer, BaseEdge, EdgeText, MarkerType, applyNodeChanges, applyEdgeChanges, getSmoothStepPath, getStraightPath, useUpdateNodeInternals } from '@xyflow/react'
 import type { Node, Edge, NodeProps, EdgeProps, NodeChange, EdgeChange, Connection } from '@xyflow/react'
-import { Square, RectangleHorizontal, Circle, Diamond, Database, Cloud, Plus, Trash2, Undo2, Redo2, AlignLeft, AlignCenter, AlignCenterHorizontal, AlignRight, AlignStartVertical, AlignCenterVertical, AlignEndVertical, Bold, Grid2X2, Code2, Eye, MousePointer2, Copy, Check, Sticker, ArrowLeft } from 'lucide-react'
+import { Square, RectangleHorizontal, Circle, Diamond, Database, Cloud, Plus, Trash2, Undo2, Redo2, AlignLeft, AlignCenter, AlignCenterHorizontal, AlignRight, AlignStartVertical, AlignCenterVertical, AlignEndVertical, Bold, Grid2X2, Code2, Eye, MousePointer2, Copy, Check, Sticker, ArrowLeft, ChevronDown, ChevronUp } from 'lucide-react'
 import { AislideClient } from '../../../packages/client/index.mjs'
 import { core } from './api'
 import { Content } from './SlideSurface'
@@ -288,7 +288,13 @@ export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy 
   const [view, setView] = useState<View>('edit')
   const [raw, setRaw] = useState('')
   const [preview, setPreview] = useState<Element | null>(null)
+  // null while no result describes the current graph: before the first preview, during a change, and after typing a title, subtitle or JSON.
   const [diagnostics, setDiagnostics] = useState<GraphDiagnostics | null>(null)
+  const [findingsOpen, setFindingsOpen] = useState(false)
+  const [heldFindings, setHeldFindings] = useState<GraphDiagnostics['findings']>([])
+  const findingsList = useRef<HTMLUListElement>(null)
+  // On a narrow screen the editor scrolls as one page; without this a list opened below the visible part would look as if the button did nothing.
+  useEffect(() => { if (findingsOpen) findingsList.current?.scrollIntoView({ block: 'nearest' }) }, [findingsOpen])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [pendingTitle, setPendingTitle] = useState<boolean | null>(null)
@@ -533,6 +539,11 @@ export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy 
   const locked = busy || view !== 'edit' || Boolean(iconTarget)
   const contentTop = spec.show_title === false ? 0 : 88
   const nested = Boolean(spec.groups?.some((group) => group.parent))
+  // There are no diagnostics while a preview runs. An open list keeps the last findings until the next ones arrive: taking it away and putting it back resized the workspace twice without a toggle, under a pointer that may be pressing one of its buttons.
+  if (diagnostics && heldFindings !== diagnostics.findings) setHeldFindings(diagnostics.findings)
+  // A result without findings closes the list for good, so later findings wait for the user's own toggle.
+  if (diagnostics && !diagnostics.findings.length && findingsOpen) setFindingsOpen(false)
+  const findings = diagnostics?.findings ?? (findingsOpen ? heldFindings : [])
   const menuCommands: MenuCommand[] = [
     { label: 'Undo diagram edit', icon: Undo2, action: () => void restore(false), disabled: locked || !history.past.length },
     { label: 'Redo diagram edit', icon: Redo2, action: () => void restore(true), disabled: locked || !history.future.length },
@@ -594,10 +605,14 @@ export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy 
       </fieldset>
     </div>
     {error && <p className="error graph-error" role="alert">{error}</p>}
-    {diagnostics && <section className="graph-diagnostics" aria-label="Graph diagnostics" tabIndex={0}>
-      <p role="status">Diagnostics {diagnostics.status}{diagnostics.status === 'complete' ? `: ${diagnostics.findings.length} findings` : ': some checks could not be completed.'}</p>
-      {diagnostics.findings.length > 0 && <ul>{diagnostics.findings.slice(0, 64).map((finding, index) => <li key={`${finding.code}-${finding.entity_id}-${index}`}><strong>{finding.severity === 'warning' ? 'Warning' : 'Info'}: {finding.entity_id}</strong> {finding.message} <small>{finding.code}</small></li>)}</ul>}
-    </section>}
+    {/* Always rendered, with a status row of one height: a section that appeared when a preview finished shrank the workspace and slid under a pointer that was pressing one of its buttons. Only the user's own toggle opens or closes the findings; while a preview runs, an open list stays, marked busy. */}
+    <section className="graph-diagnostics" aria-label="Graph diagnostics">
+      <div className="graph-diagnostics-status">
+        <p role="status">{diagnostics ? `Diagnostics ${diagnostics.status}${diagnostics.status === 'complete' ? `: ${diagnostics.findings.length} findings` : ': some checks could not be completed.'}` : 'Diagnostics pending'}</p>
+        {findings.length > 0 && <button type="button" aria-expanded={findingsOpen} aria-controls="graph-findings" onClick={() => setFindingsOpen(!findingsOpen)}>{findingsOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}{findingsOpen ? 'Hide findings' : 'Show findings'}</button>}
+      </div>
+      {findings.length > 0 && <ul ref={findingsList} id="graph-findings" aria-label="Diagnostic findings" aria-busy={!diagnostics} tabIndex={0} hidden={!findingsOpen}>{findings.slice(0, 64).map((finding, index) => <li key={`${finding.code}-${finding.entity_id}-${index}`}><strong>{finding.severity === 'warning' ? 'Warning' : 'Info'}: {finding.entity_id}</strong> {finding.message} <small>{finding.code}</small></li>)}</ul>}
+    </section>
     <footer className="graph-actions"><span role="status">{busy ? 'Validating diagram' : `${spec.nodes.length} nodes / ${spec.edges?.length ?? 0} connections`}</span><button type="button" className="primary" disabled={busy} onClick={() => void save()}><Check size={18} />{editing ? 'Update graph' : 'Insert graph'}</button></footer>
     {menu && <ContextMenu position={menu} label="Diagram actions" commands={menuCommands} onClose={closeMenu} />}
     </div>

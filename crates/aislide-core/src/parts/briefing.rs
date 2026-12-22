@@ -75,8 +75,11 @@ pub(super) const PRESETS: &[Preset] = &[
         use_when: "One effect with 2-6 cause categories and 1-3 short causes each; mark focus causes to highlight what will be addressed first.",
         avoid_when: "Verified causal chains or quantified drivers; use a flow or chart." },
     Preset { id: "flow/swimlane", kind: "swimlane", name: "Swimlane process", specialized: true,
-        use_when: "2-5 lanes for roles or systems with 2-16 steps and handoffs across up to seven columns; exception and return flows draw dashed routes through free lane channels and column gutters. Renders through the diagram engine with glued native connectors.",
+        use_when: "2-5 lanes for roles or systems with 2-16 steps and handoffs across up to seven columns; exception and return flows draw dashed routes through free lane channels and column gutters. Renders through the diagram engine with glued native connectors. Step names must be short where authoring raises the text: at 24px (projection) with three lanes a task box holds two lines of about 3 full-width characters at seven columns, 4 at six, 5 at five and 6 at four or fewer; four or five lanes leave a task box one line, and a decision diamond holds one line of 2 to 4 with three or four lanes and nothing with five. Use fewer columns or lanes, or diagram/custom, for longer names.",
         avoid_when: "Linear steps without handoffs (flow/cards) or processes longer than seven columns; split them across slides." },
+    Preset { id: "flow/sequence", kind: "sequence", name: "Sequence diagram", specialized: false,
+        use_when: "Who sends what to whom, in order: 2-6 participants (users, systems, services) in a row with a lifeline under each, and 1-12 messages as arrows from top to bottom, such as the steps of a sign-in or an API call. reply draws a dashed return arrow; the same participant in from and to draws a loop beside its lifeline. A label is one line above its arrow in the gap beside the sender, so keep it short: between neighbouring lifelines a label holds about 23 full-width characters at 24px (projection) with two participants, 15 with three, 11 with four, 8 with five and 7 with six, and about nine messages fit at that size.",
+        avoid_when: "Steps without a sender and a receiver (flow/open-steps or flow/cards), work by role with decisions and branches (flow/swimlane), or the static structure of a system (diagram/custom or correlation/c4-container). Split a longer exchange across slides." },
     Preset { id: "flow/sankey", kind: "sankey", name: "Sankey flow", specialized: true,
         use_when: "2-16 nodes in up to five stages where link widths show how quantities split and merge; nodes with inflow and outflow must balance.",
         avoid_when: "Flows that do not balance (add an explicit loss node) or precise value comparison; use a table or bar chart." },
@@ -217,6 +220,14 @@ impl CalloutRegion {
     }
 }
 
+/// The words a preset is found by beyond its name and its use: what authors call the figure it draws. `part_catalog` lists them as `keywords`.
+pub(super) fn keywords(id: &str) -> &'static [&'static str] {
+    match id {
+        "flow/sequence" => &["sequence diagram", "sequence", "message sequence", "interaction", "request and response", "API call", "sign-in flow", "protocol", "handshake", "lifeline", "UML", "シーケンス図", "シーケンス", "やり取り", "メッセージ", "認証フロー"],
+        _ => &[],
+    }
+}
+
 pub(super) fn kind(data: &PartData) -> Option<&'static str> {
     Some(match data {
         PartData::IconCards { .. } => "icon_cards",
@@ -242,6 +253,7 @@ pub(super) fn kind(data: &PartData) -> Option<&'static str> {
         PartData::ControlChart { .. } => "control_chart",
         PartData::Fishbone { .. } => "fishbone",
         PartData::Swimlane { .. } => "swimlane",
+        PartData::Sequence { .. } => "sequence",
         PartData::Sankey { .. } => "sankey",
         PartData::Journey { .. } => "journey",
         PartData::Architecture { .. } => "architecture",
@@ -346,6 +358,7 @@ pub(super) fn validate(data: &PartData) -> Result<()> {
             colors(&[accent])?; body_size(*size)?; message(band)?;
         }
         PartData::OpenSteps { .. } | PartData::RailSteps { .. } | PartData::Roadmap { .. } | PartData::IconColumns { .. } | PartData::FactColumns { .. } | PartData::ImageColumns { .. } => super::editorial::validate(data)?,
+        PartData::Sequence { participants, messages } => super::sequence::validate(participants, messages)?,
         _ => super::business::validate(data)?,
     }
     Ok(())
@@ -357,6 +370,8 @@ pub(super) fn create(id: &str, spec: &PartSpec, theme: &Theme) -> std::result::R
     let prefix = format!("{id}-{}", &format!("{:x}", Sha256::digest(crate::canonical::bytes(spec)?))[..10]);
     let top = if show_title { 88.0 } else { 0.0 };
     if width < 320.0 || height - top < 120.0 { return Err(Error::Invalid(format!("{} requires a body region of at least 320x120px", spec.preset)).into()); }
+    // A sequence says how many of its messages the frame holds before any of them is drawn.
+    if let Some(overflow) = super::sequence::capacity_failure(spec, width, height - top, theme)? { return Err(PartFailure::Overflow(vec![overflow])); }
     // The drawn texts that the preset names (for messages, and where each is in the spec as a JSON Pointer), by element ID.
     let build = |shrink: f64| -> Result<(Element, Vec<String>, super::TextLocations)> {
         let mut drawing = Drawing::new(&prefix).with_theme(theme);
@@ -387,10 +402,15 @@ pub(super) fn create(id: &str, spec: &PartSpec, theme: &Theme) -> std::result::R
             let place = named.get(&overflow.element_id).map_or(overflow.element_id.as_str(), |location| location.place.as_str());
             let (measured_px, available_px, _) = overflow.primary_bounds();
             let detail = overflow.deficit_detail(place);
+            // A preset that knows how much the frame of this text holds says so (flow/sequence); the others give the general advice.
+            let own = named.get(&overflow.element_id).and_then(|location| {
+                let element = crate::model::element_list(std::slice::from_ref(&result)).into_iter().find(|element| element.bounds().0 == overflow.element_id)?;
+                super::fit_advice(spec, &location.pointer, element, theme).ok().flatten()
+            });
             PartOverflow {
                 pointer: named.get(&overflow.element_id).map(|location| location.pointer.clone()),
                 message: if overflow.missing_glyphs { format!("{} text \"{text}\" uses glyphs missing from the selected font; choose an installed font that covers it", spec.preset) }
-                    else { format!("{} text \"{text}\" does not fit at its fixed font size ({detail}); shorten the text, enlarge the part frame or split the slide", spec.preset) },
+                    else { format!("{} text \"{text}\" does not fit at its fixed font size ({detail}); {}", spec.preset, own.as_deref().unwrap_or("shorten the text, enlarge the part frame or split the slide")) },
                 missing_glyphs: overflow.missing_glyphs,
                 measured: Some(measured_px),
                 available: Some(available_px),
@@ -424,6 +444,7 @@ fn render(drawing: &mut Drawing, data: &PartData, body: [f64; 4], theme: &Theme,
             else { screenshot_callouts(drawing, image, callouts, accent, body_size.unwrap_or(BODY), content, theme, shrink)? }
         }
         PartData::OpenSteps { .. } | PartData::RailSteps { .. } | PartData::Roadmap { .. } | PartData::IconColumns { .. } | PartData::FactColumns { .. } | PartData::ImageColumns { .. } => super::editorial::render(drawing, data, content, theme)?,
+        PartData::Sequence { participants, messages } => super::sequence::render(drawing, participants, messages, content, theme)?,
         other => super::business::render(drawing, other, content, theme)?,
     };
     if let (Some(band), Some(band_height)) = (band, band_height) { message_band(drawing, band, [left, drawn.bottom + GAP, width, band_height]); }
@@ -443,6 +464,8 @@ fn pill_width(text: &str, size: f64) -> f64 {
 
 /// The padding inside the pill of a column heading: left, top, right, bottom.
 const HEADING_PADDING: [f64; 4] = [10.0, 1.0, 10.0, 1.0];
+/// The same inside the pill of an agenda item's time or page.
+const META_PADDING: [f64; 4] = [10.0, 0.0, 10.0, 0.0];
 
 /// The width and height of the pill that holds a heading at `size` in a column `column` px wide. Its width is the estimate of `pill_width`,
 /// at most the column. Its height is 28px, unless the caller will raise and space the text (`finish`, from guided creation): then the pill is
@@ -450,17 +473,28 @@ const HEADING_PADDING: [f64; 4] = [10.0, 1.0, 10.0, 1.0];
 fn heading_pill(heading: &str, size: f64, column: f64, finish: Option<super::TextHint>, theme: &Theme) -> Result<(f64, f64)> {
     let wide = pill_width(heading, size).min(column);
     let Some(finish) = finish else { return Ok((wide, 28.0)); };
-    // The paragraphs are spaced as the caller will space them (`author_text`): the line height of each, and the gap after all but the last.
-    let mut paragraphs = label(heading, size, "@dk1", true);
+    Ok((wide, finished_pill_height(heading, size, true, HEADING_PADDING, wide, finish, theme)?))
+}
+
+/// The height that `value` takes at `size` on lines `width` px long once a caller has spaced it as `finish` says (`author_text` in guided
+/// creation): the line height of each paragraph, and the gap after all but the last. Measured as the layout check measures the finished text.
+pub(super) fn finished_text_height(value: &str, size: f64, bold: bool, width: f64, finish: super::TextHint, theme: &Theme) -> Result<f64> {
+    let mut paragraphs = label(value, size, "@dk1", bold);
     let last = paragraphs.len().saturating_sub(1);
     for (index, paragraph) in paragraphs.iter_mut().enumerate() {
         paragraph.line_spacing = Some(Spacing::Percent((finish.line_spacing * 100_000.0).round() as u32));
         paragraph.space_after = Some(Spacing::Percent(if index == last { 0 } else { (finish.paragraph_spacing * 100_000.0).round() as u32 }));
     }
-    let measured = format(TextAlign::Center, VerticalAlign::Middle, Some(HEADING_PADDING), paragraphs.clone());
-    let needed = crate::layout::text_height(&crate::rich_text::plain_text(&paragraphs), (wide - HEADING_PADDING[0] - HEADING_PADDING[2]) * finish.horizontal, size, true, &measured, theme)?;
+    let plain = crate::rich_text::plain_text(&paragraphs);
+    crate::layout::text_height(&plain, width, size, bold, &format(TextAlign::Center, VerticalAlign::Middle, None, paragraphs), theme)
+}
+
+/// The height of a pill `wide` px wide with `padding` (left, top, right, bottom) that holds `value` at `size` once the part is fitted to the
+/// caller's frame: at least the 28px of a pill that nobody raises.
+fn finished_pill_height(value: &str, size: f64, bold: bool, padding: [f64; 4], wide: f64, finish: super::TextHint, theme: &Theme) -> Result<f64> {
+    let needed = finished_text_height(value, size, bold, (wide - padding[0] - padding[2]) * finish.horizontal, finish, theme)?;
     // The frame is scaled by `vertical` afterwards, its padding with it, and the text is not: a pixel of slack keeps the check's rounding off it.
-    Ok((wide, ((needed + 1.0) / finish.vertical + HEADING_PADDING[1] + HEADING_PADDING[3]).max(28.0)))
+    Ok(((needed + 1.0) / finish.vertical + padding[1] + padding[3]).max(28.0))
 }
 
 #[derive(Default)]
@@ -785,8 +819,17 @@ fn agenda(drawing: &mut Drawing, items: &[AgendaItem], fill: &str, size: f64, fr
     let row_height = height / items.len() as f64;
     if row_height < 44.0 { return Err(too_small("agenda items")); }
     let diameter = (row_height - 12.0).min(44.0);
-    let meta_width = items.iter().filter(|item| !item.meta.is_empty()).map(|item| pill_width(&item.meta, SMALL)).fold(0.0, f64::max);
+    // The pill of an item's time or page. A caller that will raise and space the part's text afterwards (guided creation) says so through
+    // `super::text_hint`: the pills are then drawn at that size, in a column and at a height for the text as it ends up (issue 140), like the
+    // column headings of before-after/shift. Without a hint they are 28px high for 13px text.
+    let finish = super::text_hint();
+    let meta_size = finish.map_or(SMALL, |finish| SMALL.max(finish.floor));
+    let meta_width = items.iter().filter(|item| !item.meta.is_empty()).map(|item| pill_width(&item.meta, meta_size)).fold(0.0, f64::max);
     let meta_width = if meta_width > 0.0 { meta_width.max(96.0).min(width * 0.25) } else { 0.0 };
+    let mut meta_height = 28.0_f64;
+    if let Some(finish) = finish {
+        for item in items.iter().filter(|item| !item.meta.is_empty()) { meta_height = meta_height.max(finished_pill_height(&item.meta, meta_size, false, META_PADDING, meta_width, finish, theme)?); }
+    }
     let text_left = left + diameter + 24.0;
     let text_right = left + width - if meta_width > 0.0 { meta_width + 24.0 } else { 0.0 };
     let border = mix("@dk2", theme, 0.80);
@@ -797,7 +840,7 @@ fn agenda(drawing: &mut Drawing, items: &[AgendaItem], fill: &str, size: f64, fr
         shape(drawing, Fill::solid("ellipse", fill), [left, middle - diameter / 2.0, diameter, diameter], Some((label(&format!("{:02}", index + 1), 15.0, "@lt1", true), TextAlign::Center, [0.0, 0.0, 0.0, 0.0])));
         drawing.name_next_at(format!("item {} (items[{index}])", index + 1), format!("/data/items/{index}"));
         text(drawing, [text_left, y + 4.0, text_right - text_left, row_height - 8.0], Rich::default().add(&item.label, LABEL, "@dk1", true, 200).add(&item.detail, size, "@dk2", false, 0).finish(), TextAlign::Left, VerticalAlign::Middle);
-        if !item.meta.is_empty() { shape(drawing, Fill::solid("roundRect", &pale).rounded(50000), [left + width - meta_width, middle - 14.0, meta_width, 28.0], Some((label(&item.meta, SMALL, "@dk2", false), TextAlign::Center, [10.0, 0.0, 10.0, 0.0]))); }
+        if !item.meta.is_empty() { shape(drawing, Fill::solid("roundRect", &pale).rounded(50000), [left + width - meta_width, middle - meta_height / 2.0, meta_width, meta_height], Some((label(&item.meta, meta_size, "@dk2", false), TextAlign::Center, META_PADDING))); }
         if index + 1 < items.len() { shape(drawing, Fill::solid("rect", &border), [text_left, y + row_height - 0.5, left + width - text_left, 1.0], None); }
     }
     Ok(Drawn { bottom: top + height, flexible: Vec::new() })

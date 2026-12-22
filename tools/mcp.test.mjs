@@ -226,6 +226,106 @@ test('issue51 full tool-profile defaults detail to summary, omits filtered part_
   }
 });
 
+test('issue145 finalize_presentation page_scope counts the pages the core recorded as rendered or preflighted, not the requested selection', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aislide-issue145-'));
+  try {
+    await feedbackMcpFixture(async ({ call, calls, fixture }) => {
+      const slides = Array.from({ length: 12 }, (_, index) => ({ id: `slide-${index + 1}`, title: `Slide ${index + 1}`, background: 'FFFFFF', elements: [], notes: '' }));
+      const everyPage = slides.map((_, index) => index);
+      const file = (kind, suffix, page_indices) => {
+        const bytes = Buffer.from(`PK\x03\x04synthetic ${kind}`);
+        return { kind, suffix, mime_type: 'application/octet-stream', page_indices, byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), base64: bytes.toString('base64') };
+      };
+      // The stand-in core records a scope of its own for each part of a delivery. The real core renders and preflights the same
+      // selection, so only a stand-in can show that page_scope is the union of what was recorded and not an echo of the request.
+      let recorded;
+      fixture.onRequest = async request => {
+        if (request.op === 'create_presentation') return { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: request.title, width: 1280, height: 720, slides } };
+        if (request.op === 'prepare_delivery') {
+          const scope = typeof recorded === 'function' ? recorded(request.options) : recorded;
+          return {
+            revision: 0, hash: request.document.hash, files: [file('pptx', '.pptx', everyPage), ...scope.files],
+            manifest: { format: 'aislide.delivery', version: 1, producer: { name: 'aislide', version: '0.1.0', engine: 'aislide-core', contract_version: 1 }, document: { id: request.document.id, revision: 0, hash: request.document.hash, title: 'scope', slide_count: slides.length }, options: request.options, files: [], preview_pages: [], multi_file_atomic: false, checks: { preflight_page_indices: scope.preflight, static_render_page_indices: scope.rendered, office_visual_parity: false }, preflight: null, render_warnings: [], privacy: {}, limitations: [] },
+          };
+        }
+        throw new Error(`Unexpected request: ${request.op}`);
+      };
+      const { deck_id } = await call('create_presentation', { title: 'scope' });
+      let deliveries = 0;
+      const finalize = async (scope, options) => {
+        recorded = scope;
+        return call('finalize_presentation', { deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), name: `scope-${deliveries += 1}`, options, include_images: false });
+      };
+      const requested = () => calls.findLast(entry => entry.request.op === 'prepare_delivery').request.options.page_indices;
+
+      // Nothing per page: the key stays, and no page is reported as selected, with or without an explicit selection.
+      assert.deepEqual((await finalize({ rendered: [], preflight: [], files: [] }, { preview: 'none', preflight: false })).page_scope, { total: 12, selected: 0, unselected: 12 });
+      assert.deepEqual((await finalize({ rendered: [], preflight: [], files: [] }, { preview: 'none', preflight: false, page_indices: [1, 3, 5] })).page_scope, { total: 12, selected: 0, unselected: 12 });
+      assert.deepEqual(requested(), [1, 3, 5]);
+      // Whole-deck files (PPTX, notes, source report) are not a page check.
+      assert.deepEqual((await finalize({ rendered: [], preflight: [], files: [file('notes', '-notes.txt', everyPage), file('source_report', '-sources.json', everyPage)] }, { preview: 'none', preflight: false, notes: true, source_report: true })).page_scope, { total: 12, selected: 0, unselected: 12 });
+      // Rendering only, preflight only, and both: a page in both is counted once.
+      assert.deepEqual((await finalize({ rendered: [0, 1, 2], preflight: [], files: [file('preview', '-overview.png', [0, 1, 2])] }, { preflight: false })).page_scope, { total: 12, selected: 3, unselected: 9 });
+      assert.deepEqual((await finalize({ rendered: [], preflight: [4, 5], files: [] }, { preview: 'none' })).page_scope, { total: 12, selected: 2, unselected: 10 });
+      assert.deepEqual((await finalize({ rendered: [0, 1, 2], preflight: [2, 3], files: [file('preview', '-overview.png', [0, 1, 2])] }, {})).page_scope, { total: 12, selected: 4, unselected: 8 });
+      // The pages of a rendered file count even where the checks do not list them.
+      assert.deepEqual((await finalize({ rendered: [], preflight: [9], files: [file('pdf', '.pdf', [6, 7]), file('preview', '-page-012.png', [11])] }, { pdf: true, preview: 'pages' })).page_scope, { total: 12, selected: 4, unselected: 8 });
+      // An explicit selection still reaches the core, and the pages it records for that selection are the ones reported.
+      const echo = options => ({ rendered: options.page_indices, preflight: options.page_indices, files: [file('preview', '-overview.png', options.page_indices)] });
+      assert.deepEqual((await finalize(echo, { page_indices: [9, 10, 11] })).page_scope, { total: 12, selected: 3, unselected: 9 });
+      assert.deepEqual(requested(), [9, 10, 11]);
+      assert.deepEqual((await finalize(echo, undefined)).page_scope, { total: 12, selected: 8, unselected: 4 });
+      assert.deepEqual(requested(), [0, 1, 2, 3, 4, 5, 6, 7]);
+    }, ['--tool-profile', 'full', '--output-dir', directory]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('issue145 finalize_presentation through the real core reports no selected page for a PPTX-only delivery and the recorded pages otherwise', { timeout: 300000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aislide-issue145-core-'));
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full', '--output-dir', directory], stderr: 'pipe', env: coreEnvironment });
+  const client = new Client({ name: 'aislide-issue145-test', version: '1.0.0' });
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return JSON.parse(result.content[0].text);
+  };
+  try {
+    await client.connect(transport);
+    const twelve = await call('compile_report', { report: await call('sample_report') });
+    assert.equal(twelve.slides, 12);
+    const single = await call('create_presentation', { title: 'Synthetic single page' });
+    let deliveries = 0;
+    const finalize = async (deck_id, options) => {
+      const { revision, hash } = await call('get_deck_summary', { deck_id, limit: 1 });
+      return call('finalize_presentation', { deck_id, expected_revision: revision, expected_hash: hash, name: `scope-${deliveries += 1}`, ...(options ? { options } : {}), include_images: false });
+    };
+    const firstEight = [0, 1, 2, 3, 4, 5, 6, 7];
+    for (const [label, deck_id, total, options, rendered, preflight] of [
+      ['PPTX only, 12 pages', twelve.deck_id, 12, { preview: 'none', preflight: false }, [], []],
+      ['PPTX only, 1 page', single.deck_id, 1, { preview: 'none', preflight: false }, [], []],
+      ['PPTX only with a selection', twelve.deck_id, 12, { preview: 'none', preflight: false, page_indices: [9, 10] }, [], []],
+      ['preview only', twelve.deck_id, 12, { preflight: false }, firstEight, []],
+      ['preflight only', twelve.deck_id, 12, { preview: 'none' }, [], firstEight],
+      ['preview and preflight of a selection', twelve.deck_id, 12, { page_indices: [9, 10, 11] }, [9, 10, 11], [9, 10, 11]],
+      ['PDF only', twelve.deck_id, 12, { preview: 'none', preflight: false, pdf: true, page_indices: [0, 11] }, [0, 11], []],
+      ['defaults, 1 page', single.deck_id, 1, undefined, [0], [0]],
+    ]) {
+      const delivery = await finalize(deck_id, options);
+      assert.deepEqual(delivery.checks.static_render_page_indices, rendered, label);
+      assert.deepEqual(delivery.checks.preflight_page_indices, preflight, label);
+      const selected = new Set([...rendered, ...preflight]).size;
+      assert.deepEqual(delivery.page_scope, { total, selected, unselected: total - selected }, label);
+      assert.deepEqual(delivery.files.filter(entry => !['pptx', 'notes', 'source_report'].includes(entry.kind)).flatMap(entry => entry.page_indices).filter(index => !rendered.includes(index)), [], label);
+      if (!selected) assert.deepEqual(delivery.files.map(entry => entry.kind), ['pptx'], label);
+    }
+  } finally {
+    await client.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('issue52 catalog and tool search queries match all whitespace-separated terms in any order and return zero-match diagnostics', async () => {
   await feedbackMcpFixture(async ({ call, fixture }) => {
     const presets = [
@@ -725,6 +825,8 @@ const partSchemaDrift = [
       'spec.data<interactive>.spec.items[].group_id': ['minLength', 'maxLength'],
       'spec.data<swimlane>.flows[].from': ['minLength', 'maxLength'],
       'spec.data<swimlane>.flows[].to': ['minLength', 'maxLength'],
+      'spec.data<sequence>.messages[].from': ['minLength', 'maxLength'],
+      'spec.data<sequence>.messages[].to': ['minLength', 'maxLength'],
       'spec.data<sankey>.links[].from': ['minLength', 'maxLength'],
       'spec.data<sankey>.links[].to': ['minLength', 'maxLength'],
       'spec.data<architecture>.relations[].from': ['minLength', 'maxLength'],
@@ -1464,6 +1566,7 @@ test('briefing parts MCP keeps strict data and Lucide assets return reusable ico
       ['line-graph/control-chart', { kind: 'control_chart', labels: ['1', '2', '3', '4', '5'], values: [1, 2, 1, 2, 1], upper: null }],
       ['tree/fishbone', { kind: 'fishbone', effect: 'Delay', categories: [{ label: 'People', causes: [{ text: 'Handover', focus: true }] }, { label: 'Process', causes: [{ text: 'Manual entry' }] }] }],
       ['flow/swimlane', { kind: 'swimlane', lanes: ['A', 'B'], steps: [{ id: 's1', label: 'Start', lane: 0, shape: 'event' }, { id: 's2', label: 'Do', lane: 1, column: 1 }], flows: [{ from: 's1', to: 's2', label: 'Go' }, { from: 's2', to: 's1', exception: true }] }],
+      ['flow/sequence', { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: [{ from: 'user', to: 'app', label: 'Open' }, { from: 'app', to: 'app', label: 'Check' }, { from: 'app', to: 'user', label: 'Show', reply: true }] }],
       ['flow/sankey', { kind: 'sankey', unit: 'k', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B', color: '@accent2' }], links: [{ from: 'a', to: 'b', value: 3 }] }],
       ['flow/journey', { kind: 'journey', stages: ['One', 'Two'], rows: [{ label: 'Do', cells: ['a', 'b'], boxed: true }], emotions: [1, -1], emotion_notes: ['Good', 'Bad'], highlight: 1 }],
       ['correlation/c4-container', { kind: 'architecture', system: 'Shop', elements: [{ id: 'u', label: 'User', kind: 'person' }, { id: 'w', label: 'Web', kind: 'container', detail: 'UI' }], relations: [{ from: 'u', to: 'w', label: 'Uses' }] }],
@@ -1479,6 +1582,12 @@ test('briefing parts MCP keeps strict data and Lucide assets return reusable ico
       { kind: 'swimlane', lanes: ['A', 'B', 'C', 'D', 'E', 'F'], steps: [{ id: 's1', label: 'S', lane: 0 }, { id: 's2', label: 'T', lane: 1 }], flows: [{ from: 's1', to: 's2' }] },
       { kind: 'swimlane', lanes: ['A', 'B'], steps: [{ id: 's1', label: 'S', lane: 0, column: 7 }, { id: 's2', label: 'T', lane: 1 }], flows: [{ from: 's1', to: 's2' }] },
       { kind: 'control_chart', labels: Array.from({ length: 33 }, (_, index) => `W${index}`), values: Array.from({ length: 33 }, () => 1) },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }], messages: [{ from: 'user', to: 'user', label: 'Open' }] },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: [] },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: Array(13).fill({ from: 'user', to: 'app', label: 'Open' }) },
+      { kind: 'sequence', participants: [{ id: 'end user', label: 'User' }, { id: 'app', label: 'App' }], messages: [{ from: 'end user', to: 'app', label: 'Open' }] },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: [{ from: 'user', to: 'app', label: 'Open\nthe app' }] },
+      { kind: 'sequence', participants: [{ id: 'user', label: 'User' }, { id: 'app', label: 'App' }], messages: [{ from: 'user', to: 'app', label: 'Open', async: true }] },
       { kind: 'sankey', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], links: [{ from: 'a', to: 'b', value: 0 }] },
       { kind: 'journey', stages: ['One', 'Two'], rows: [{ label: 'Do', cells: ['a', 'b'] }], emotions: [3, 0] },
       { kind: 'architecture', system: 'Shop', elements: [{ id: 'u', label: 'User', kind: 'robot' }, { id: 'w', label: 'Web', kind: 'container' }], relations: [{ from: 'u', to: 'w' }] },
@@ -4198,7 +4307,7 @@ test('MCP open list recommendations render native text and keep failed edits ato
   try {
     await client.connect(transport);
     const catalog = await call('part_catalog', { detail: 'full' });
-    assert.equal(catalog.presets.length, 143);
+    assert.equal(catalog.presets.length, 144);
     for (const id of ['list/rows', 'list-horizontal/columns', 'list-enumeration/grid']) {
       const preset = catalog.presets.find(entry => entry.id === id);
       assert.equal(preset.recommended, true);
@@ -5220,9 +5329,14 @@ test('issue85 MCP part_catalog finds the relationship diagram by architecture an
     assert.equal(direct.total, 1);
     assert.equal(direct.presets[0].example.preset, 'diagram/custom');
     assert.match(direct.presets[0].avoid_when, /icons/);
+    // Issue 139: a sequence diagram is a preset of its own, found by its name in either language, and the relationship diagram points to it.
+    assert.equal((await catalog({ query: 'シーケンス図' })).presets[0]?.id, 'flow/sequence');
+    const sequence = await catalog({ query: 'sequence diagram', limit: 50 });
+    assert.ok(sequence.presets.some(preset => preset.id === 'flow/sequence'), JSON.stringify(sequence.presets.map(preset => preset.id)));
+    assert.match(direct.presets[0].avoid_when, /flow\/sequence/);
     const listing = await catalog();
-    assert.equal(listing.total, 143);
-    assert.equal(listing.presets.some(preset => preset.id === 'diagram/custom'), false, 'the paged listing stays the 143 presets of the catalog');
+    assert.equal(listing.total, 144);
+    assert.equal(listing.presets.some(preset => preset.id === 'diagram/custom'), false, 'the paged listing stays the 144 presets of the catalog');
     assert.equal(listing.next_offset, 12);
   } finally { await client.close(); }
 });

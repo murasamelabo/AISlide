@@ -1,7 +1,7 @@
-﻿use super::briefing::{colors, field, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, SMALL};
+﻿use super::briefing::{colors, field, finished_text_height, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, SMALL};
 use super::business::{darken, figure, finite, items, path_polygon, single};
 use super::{accent, Drawing, PartData, PartSpec};
-use crate::{design::Theme, graphs::GraphSpec, model::{Element, TextAlign, VerticalAlign}, vector::PathCommand, Error, Result};
+use crate::{design::Theme, graphs::{GraphSpec, NodeKind}, model::{Element, TextAlign, VerticalAlign}, vector::PathCommand, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,7 +85,7 @@ fn identifier(value: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn unique<'a>(ids: impl IntoIterator<Item = &'a str>, name: &str) -> Result<BTreeMap<&'a str, usize>> {
+pub(super) fn unique<'a>(ids: impl IntoIterator<Item = &'a str>, name: &str) -> Result<BTreeMap<&'a str, usize>> {
     let mut index = BTreeMap::new();
     for (position, id) in ids.into_iter().enumerate() {
         identifier(id, name)?;
@@ -419,6 +419,72 @@ fn swimlane_columns(steps: &[SwimlaneStep], flows: &[SwimlaneFlow], index: &BTre
     Ok(column)
 }
 
+/// The sizes at which the preset draws the names of steps and the labels of flows.
+const STEP_SIZE: f64 = 14.0;
+const FLOW_LABEL_SIZE: f64 = 12.0;
+
+fn step_kind(shape: StepShape) -> NodeKind {
+    match shape { StepShape::Task => NodeKind::Rectangle, StepShape::Decision => NodeKind::Diamond, StepShape::Event => NodeKind::Ellipse }
+}
+
+/// The height of a step frame `width` px wide that still holds `name` once a caller has finished the part as `finish` says: the name
+/// raised to the caller's size and spaced, the frame fitted by `scale` (its width and its height) with the inset that the diagram
+/// engine keeps around a label, and the text not scaled. Measured as the layout check of the finished slide measures it.
+fn finished_step_height(name: &str, width: f64, kind: NodeKind, finish: super::TextHint, scale: [f64; 2], theme: &Theme) -> Result<f64> {
+    let share = 1.0 - 2.0 * kind.label_inset();
+    let size = finish.floor.max(STEP_SIZE * finish.horizontal.min(finish.vertical));
+    let needed = finished_text_height(name, size, true, width * share * scale[0], finish, theme)?;
+    // A pixel of slack keeps the check's rounding off the frame.
+    let framed = (needed + 1.0) / (share * scale[1]);
+    // A task box is a card, and preflight asks 8px between its edge and its text. The fit gives a card that padding back only where
+    // the text then keeps a pixel on each side (`graphs::restore_part_padding`), so the box leaves room for that where the lane does.
+    let padded = if kind == NodeKind::Rectangle { (needed + 2.0 * crate::graphs::MINIMUM_PADDING + 3.0) / scale[1] } else { 0.0 };
+    Ok(framed.max(padded))
+}
+
+/// Where the texts of a swimlane are in its spec, by the ID of the element in which the diagram engine draws each. `prefix` is the
+/// engine's for this drawing (`graphs::render_prefix`). The other presets that the engine draws name nothing here.
+pub(super) fn locations(spec: &PartSpec, prefix: &str) -> super::TextLocations {
+    let PartData::Swimlane { lanes, steps, flows } = &spec.data else { return super::TextLocations::new(); };
+    let entry = |element: String, place: String, pointer: String| (element, super::TextLocation { place, pointer });
+    lanes.iter().enumerate().map(|(lane, _)| entry(format!("{prefix}-n-lane-label-{lane}"), format!("lanes[{lane}]"), format!("/data/lanes/{lane}")))
+        .chain(steps.iter().enumerate().map(|(index, step)| entry(format!("{prefix}-n-{}", step.id), format!("steps[{index}].label"), format!("/data/steps/{index}/label"))))
+        .chain(flows.iter().enumerate().filter(|(_, flow)| !flow.label.is_empty()).map(|(index, _)| entry(format!("{prefix}-et-flow-{index}"), format!("flows[{index}].label"), format!("/data/flows/{index}/label"))))
+        .collect()
+}
+
+/// What a swimlane says about one of its texts that does not fit the finished slide, in place of the general advice (issue 140): how
+/// much the frame of that text holds at the size the text ended up with, and what changes that. `pointer` is where the text is in the
+/// spec, as `locations` gives it, and `element` the finished element. The capacity is measured on that element as the layout check
+/// measures text, so a name within it is accepted. `None` for another part, and for the name of a lane whose box holds no line.
+pub(super) fn fit_advice(spec: &PartSpec, pointer: &str, element: &Element, theme: &Theme) -> Result<Option<String>> {
+    let PartData::Swimlane { lanes, steps, flows } = &spec.data else { return Ok(None); };
+    const LOWER: &str = "where authoring raises the text size, lower authoring.body_font_min";
+    let position = |list: &str| pointer.strip_prefix(list).and_then(|rest| rest.split('/').next()).and_then(|index| index.parse::<usize>().ok());
+    if position("/data/flows/").is_some() {
+        // The engine looks for a free place beside the flow and falls back to a smaller frame when it finds none, so there is no fixed capacity to name.
+        return Ok(Some(format!("a flow label needs a free place beside its flow for one line at the raised size; shorten or remove the label, leave more room with fewer columns or lanes, draw the flow as diagram/custom or, {LOWER}")));
+    }
+    let capacity = super::text_capacity(element, theme)?;
+    let holds = |which: &str| capacity.map(|(lines, characters, size)| format!("at {}px {which} holds {lines} line{} of about {characters} full-width character{}", (size * 10.0).round() / 10.0, if lines == 1 { "" } else { "s" }, if characters == 1 { "" } else { "s" }));
+    let taller = if lanes.len() > 2 { ", use fewer lanes for taller boxes" } else { "" };
+    if position("/data/lanes/").is_some() {
+        return Ok(holds(&format!("the name box of a lane of this swimlane ({} lanes)", lanes.len())).map(|holds| format!("{holds}; shorten the lane name{taller} or, {LOWER}")));
+    }
+    let Some(step) = position("/data/steps/").and_then(|index| steps.get(index)) else { return Ok(None); };
+    let index = unique(steps.iter().map(|step| step.id.as_str()), "swimlane step id")?;
+    let columns = swimlane_columns(steps, flows, &index)?.iter().max().copied().unwrap_or(0) + 1;
+    let what = match step.shape { StepShape::Task => "a task box", StepShape::Decision => "a decision diamond", StepShape::Event => "an event ellipse" };
+    // Step frames are as wide as their column allows up to 190px, which four columns reach.
+    let wider = if columns > 4 { ", use fewer columns for wider boxes" } else { "" };
+    let which = format!("{what} of this swimlane ({} lanes, {columns} columns)", lanes.len());
+    Ok(Some(match holds(&which) {
+        Some(holds) => format!("{holds}; shorten the step name{wider}{taller}, draw the flow as diagram/custom or, {LOWER}"),
+        // Not one character at that size, so a shorter name changes nothing.
+        None => format!("{which} holds no line of text at the size the text ends up with; {}{}draw the flow as diagram/custom or, {LOWER}", if step.shape == StepShape::Task { "" } else { "make the step a task, " }, [wider, taller].map(|advice| advice.strip_prefix(", ").map_or(String::new(), |advice| format!("{advice}, "))).concat()),
+    }))
+}
+
 fn swimlane(lanes: &[String], steps: &[SwimlaneStep], flows: &[SwimlaneFlow], theme: &Theme) -> Result<GraphParts> {
     // Five lanes keep 50px steps and seven columns keep 104px steps on the fixed canvas.
     items(lanes.len(), 2, 5, "swimlane lanes")?; items(steps.len(), 2, 16, "swimlane steps")?; items(flows.len(), 1, 24, "swimlane flows")?;
@@ -445,6 +511,35 @@ fn swimlane(lanes: &[String], steps: &[SwimlaneStep], flows: &[SwimlaneFlow], th
     let node_width = (column_width - 40.0).min(190.0);
     let usable = lane_height - header - 8.0;
     if node_width < 96.0 || usable < 40.0 { return Err(too_small("swimlane steps")); }
+    // The frame of each kind of step as the preset draws it: its width, and a height that holds a line or two of the 14px names.
+    let frame = |shape: StepShape| match shape {
+        StepShape::Task => (node_width, usable.min(58.0)),
+        StepShape::Decision => (node_width, usable.min(76.0)),
+        StepShape::Event => ((node_width * 0.75).max(96.0), usable.min(48.0)),
+    };
+    // A caller that will raise and space the part's text afterwards (guided creation) says so through `super::text_hint`. The steps of
+    // a kind then share the height that the longest of their names needs at the size it ends up with, up to the free height of the
+    // lane, and a flow label gets a frame for that size (issue 140): raised text does not fit frames chosen for 14px and 12px once the
+    // part is fitted to the caller's frame. Without a hint the drawing is the preset's own.
+    let finish = super::text_hint();
+    let mut heights = [StepShape::Task, StepShape::Decision, StepShape::Event].map(|shape| frame(shape).1);
+    if let Some(finish) = finish {
+        let grown = |scale: [f64; 2], square_only: bool, heights: [f64; 3]| -> Result<[f64; 3]> {
+            let mut next = heights;
+            for step in steps {
+                let (width, slot) = (frame(step.shape).0, step.shape as usize);
+                if square_only && !super::aspect::marker_frame(width, heights[slot]) { continue; }
+                next[slot] = next[slot].max(finished_step_height(&step.label, width, step_kind(step.shape), finish, scale, theme)?.min(usable));
+            }
+            Ok(next)
+        };
+        heights = grown([finish.horizontal, finish.vertical], false, heights)?;
+        // A frame that comes out about square is fitted by the smaller factor on both axes (`aspect::is_marker`), which shortens its
+        // lines or lowers it further: such a frame is sized for that fit too.
+        let fit = finish.horizontal.min(finish.vertical);
+        if finish.horizontal != finish.vertical { heights = grown([fit, fit], true, heights)?; }
+    }
+    let label_size = finish.map_or(FLOW_LABEL_SIZE, |finish| (finish.floor / finish.horizontal.min(finish.vertical)).clamp(FLOW_LABEL_SIZE, 40.0));
     let groups = lanes.iter().enumerate().map(|(lane, _)| json!({
         "id": format!("lane-{lane}"), "label": "", "x": 0.0, "y": round(lane_top(lane)), "width": 1152.0, "height": round(lane_height),
         "fill": mix("@dk2", theme, if lane % 2 == 0 { 0.95 } else { 0.975 }), "stroke": mix("@dk2", theme, 0.78), "header_height": header, "header_font_size": 8, "padding": 6,
@@ -455,15 +550,16 @@ fn swimlane(lanes: &[String], steps: &[SwimlaneStep], flows: &[SwimlaneFlow], th
     })).collect();
     let mut bounds = Vec::new();
     nodes.extend(steps.iter().enumerate().map(|(position, step)| {
-        let (kind, fill, outline, width, height) = match step.shape {
-            StepShape::Task => ("rectangle", mix("@accent1", theme, 0.9), "@accent1".to_string(), node_width, usable.min(58.0)),
-            StepShape::Decision => ("diamond", mix("@accent4", theme, 0.82), darken("@accent4", theme, 0.1), node_width, usable.min(76.0)),
-            StepShape::Event => ("ellipse", "@lt1".to_string(), "@dk2".to_string(), (node_width * 0.75).max(96.0), usable.min(48.0)),
+        let (kind, fill, outline) = match step.shape {
+            StepShape::Task => ("rectangle", mix("@accent1", theme, 0.9), "@accent1".to_string()),
+            StepShape::Decision => ("diamond", mix("@accent4", theme, 0.82), darken("@accent4", theme, 0.1)),
+            StepShape::Event => ("ellipse", "@lt1".to_string(), "@dk2".to_string()),
         };
+        let (width, height) = (frame(step.shape).0, heights[step.shape as usize]);
         let x = columns_left + column[position] as f64 * column_width + (column_width - width) / 2.0;
         let y = lane_top(step.lane) + header + (lane_height - header - 6.0 - height) / 2.0;
         bounds.push([x, y, width, height]);
-        json!({"id": step.id, "label": step.label, "kind": kind, "x": round(x), "y": round(y), "width": round(width), "height": round(height), "fill": fill, "stroke": outline, "color": "@dk1", "font_size": 14, "group": format!("lane-{}", step.lane)})
+        json!({"id": step.id, "label": step.label, "kind": kind, "x": round(x), "y": round(y), "width": round(width), "height": round(height), "fill": fill, "stroke": outline, "color": "@dk1", "font_size": STEP_SIZE, "group": format!("lane-{}", step.lane)})
     }));
     // Steps keep at least 20px from every column boundary and sit between the lane header and a bottom band,
     // so returns, exceptions and flows past occupied cells run through those free gutters and channels instead of across steps.
@@ -568,7 +664,7 @@ fn swimlane(lanes: &[String], steps: &[SwimlaneStep], flows: &[SwimlaneFlow], th
     // Pass 3: the stub waypoint moves with its port, keeping both the stub and the next segment axis-aligned.
     let mut edges = Vec::new();
     for (position, (flow, (ports, route, mut waypoints))) in flows.iter().zip(plans).enumerate() {
-        let mut edge = json!({"id": format!("flow-{position}"), "source": flow.from, "target": flow.to, "label": flow.label, "label_font_size": 12,
+        let mut edge = json!({"id": format!("flow-{position}"), "source": flow.from, "target": flow.to, "label": flow.label, "label_font_size": label_size,
             "color": if flow.exception { "@accent2" } else { "@dk2" }, "dashed": flow.exception, "source_port": ports[0], "target_port": ports[1]});
         if let Some(route) = route { edge["route"] = json!(route); }
         for (end, field, node) in [(0, "source_offset", index[flow.from.as_str()]), (1, "target_offset", index[flow.to.as_str()])] {

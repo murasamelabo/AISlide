@@ -270,11 +270,25 @@ fn route_crosses_badge_center(object: &Object<'_>, connector: &Object<'_>) -> bo
 }
 
 fn push_finding(report: &mut PreflightReport, page: usize, slide: &str, objects: &[&Object<'_>], code: &str, severity: &str, evidence: &str, message: &str, suggestions: &[&str]) -> Result<()> {
+	push(report, page, slide, objects, code, severity, evidence, message, suggestions, false)
+}
+
+// A finding that says the same about the element of the same ID on every page it applies to, such as the source line and page number that
+// guided creation draws on each slide: one entry for all the selected pages, in the shape of the findings about a template's own objects.
+fn push_repeated_finding(report: &mut PreflightReport, page: usize, slide: &str, objects: &[&Object<'_>], code: &str, severity: &str, evidence: &str, message: &str, suggestions: &[&str]) -> Result<()> {
+	push(report, page, slide, objects, code, severity, evidence, message, suggestions, true)
+}
+
+// One entry covers several pages for a template's own objects (the same layout or master element under every slide that uses it) and for a
+// `repeated` finding. Entries join only when the code, severity, evidence, message, element IDs and scopes are all the same; the entry keeps
+// the first page as `page_index` and `slide_id`, with its bounds, and lists every page in `affected_page_indices` and `affected_slide_ids`.
+fn push(report: &mut PreflightReport, page: usize, slide: &str, objects: &[&Object<'_>], code: &str, severity: &str, evidence: &str, message: &str, suggestions: &[&str], repeated: bool) -> Result<()> {
 	let inherited = !objects.is_empty() && objects.iter().all(|object| object.scope != "slide");
 	if inherited && !report.include_inherited { return Ok(()); }
-	let aggregate = inherited && matches!(code, "SMALL_TEXT" | "FONT_FALLBACK" | "SHAPE_APPROXIMATION");
-	if aggregate {
-		if let Some(finding) = report.findings.iter_mut().find(|finding| finding.code == code && finding.message == message && finding.evidence == evidence
+	let template = inherited && matches!(code, "SMALL_TEXT" | "FONT_FALLBACK" | "SHAPE_APPROXIMATION");
+	let severity = if template { "info" } else { severity };
+	if template || repeated {
+		if let Some(finding) = report.findings.iter_mut().find(|finding| finding.code == code && finding.severity == severity && finding.message == message && finding.evidence == evidence
 			&& finding.element_ids.iter().map(String::as_str).eq(objects.iter().map(|object| object.id))
 			&& finding.scopes.iter().map(String::as_str).eq(objects.iter().map(|object| object.scope.as_str())))
 		{
@@ -285,7 +299,7 @@ fn push_finding(report: &mut PreflightReport, page: usize, slide: &str, objects:
 	if report.findings.len() >= 256 { return Err(Error::Limit("visual preflight exceeds 256 findings; select fewer pages or resolve reported density".into())); }
 	let bounds = objects.iter().map(|object| object.bounds).reduce(|first, next| first.union(next)).unwrap_or(Rect::ZERO);
 	let part_ids: BTreeSet<&str> = objects.iter().filter(|object| object.scope == "slide").map(|object| object.owner.unwrap_or(object.id)).filter(|owner| report.page_parts.contains(*owner)).collect();
-	report.findings.push(Finding { code: code.into(), severity: if aggregate { "info".into() } else { severity.into() }, evidence: evidence.into(), page_index: page, slide_id: slide.into(),
+	report.findings.push(Finding { code: code.into(), severity: severity.into(), evidence: evidence.into(), page_index: page, slide_id: slide.into(),
 		affected_page_indices: vec![page], affected_slide_ids: vec![slide.into()],
 		element_ids: objects.iter().map(|object| object.id.into()).collect(), part_ids: part_ids.into_iter().map(String::from).collect(), scopes: objects.iter().map(|object| object.scope.clone()).collect(), bounds: bounds.into(),
 		message: message.into(), suggestions: suggestions.iter().map(|suggestion| (*suggestion).into()).collect() });
@@ -391,6 +405,26 @@ fn part_aspect_findings(report: &mut PreflightReport, document: &Document, page:
 	Ok(())
 }
 
+// What a verified managed diagram finds about its own labels (issue 141): an edge label over a node, another label or a group border, an
+// edge label that had to be broken into lines, a node label that wraps at the smallest size. The frame of an edge label is no text overlap
+// for the checks above, which compare drawn glyphs, so nothing else on the page reports these. A card without its padding is left to
+// CONTAINER_PADDING, which names the same shape.
+fn diagram_label_findings(report: &mut PreflightReport, document: &Document, page: usize, slide: &str, objects: &[Object<'_>]) -> Result<()> {
+	for (_, message, finding) in crate::graphs::managed_findings(document, slide) {
+		let suggestions: &[&str] = match finding.code.as_str() {
+			"GRAPH_NODE_PADDING" => continue,
+			"GRAPH_LABEL_OVERLAP" => &["Move the nodes apart or reroute the edge so the label has free room", "Or set label_placement on the edge and check the result again"],
+			"GRAPH_LABEL_BORDER_OVERLAP" => &["Move the nodes away from the group border, or resize the group", "Or set label_placement on the edge and check the result again"],
+			"GRAPH_EDGE_LABEL_WRAPPED" => &["Move the two nodes apart until the label fits on one line beside the route", "Or shorten the label, or set label_placement on the edge"],
+			_ => &["Widen the node or shorten its label"],
+		};
+		let evidence: Vec<&Object<'_>> = finding.element_ids.iter().filter_map(|id| objects.iter().find(|object| object.scope == "slide" && object.id == id.as_str())).collect();
+		if evidence.is_empty() { continue; }
+		push_finding(report, page, slide, &evidence, &finding.code, &finding.severity, "geometry", &message, suggestions)?;
+	}
+	Ok(())
+}
+
 fn source_label(source: &crate::native_projection::EffectSource) -> String {
 	if source.scope == "slide" { "on the slide itself".into() } else { format!("on {} '{}' ({})", source.scope, source.name, source.id) }
 }
@@ -423,9 +457,9 @@ pub fn preflight_presentation(document: &Document, options: &PreflightOptions) -
 		checks: ["renderer_warnings", "off_slide", "text_overlap", "connector_label_interference", "connector_badge_overlap", "container_clearance", "small_text", "density"].map(String::from).to_vec(),
 		limitations: ["Static renderer, not Office visual parity or semantic truth verification", "Text overlap uses transformed shaped-glyph metric bounds with alignment, padding and clipping, not exact ink intersection; warped text conservatively uses its content frame", "Connector checks exclude attached endpoint nodes and verified managed graph badge/own-edge pairs; other compact opaque numbered ellipses remain informational, not an automatic visual approval", "Generic chart parity notices and SHAPE_APPROXIMATION preview notices are summarized per page as info (include_preview_notices:false omits them); specific chart presentation limits remain individual warnings", "Container clearance infers the smallest earlier rounded rectangle in the same drawing scope; frame corners and an 8px text inset are heuristics, not clipping or ownership proof", "Density and font floors are heuristics; charts, orphan lines, contrast and full accessibility require separate review", "Unsupported renderer content fails closed; no partial all-clear report"].map(String::from).to_vec(),
 		office_visual_parity: false, semantic_truth_verified: false, include_inherited: options.include_inherited, page_parts: BTreeSet::new() };
-	report.limitations.push("Template-owned SMALL_TEXT and FONT_FALLBACK are informational and aggregated by owner and element before the finding limit; affected_page_indices and affected_slide_ids retain coverage. include_inherited:false omits inherited-only findings, not interactions with slide objects or unprojected native content.".into());
+	report.limitations.push("Template-owned SMALL_TEXT and FONT_FALLBACK are informational and aggregated by owner and element before the finding limit; affected_page_indices and affected_slide_ids retain coverage. include_inherited:false omits inherited-only findings, not interactions with slide objects or unprojected native content. The SMALL_TEXT information about the source line and page number that guided creation draws at a fixed size is likewise one finding per element ID and message for all the selected pages; one that the author resized is checked on its own page.".into());
 	report.limitations.push("THEME_FONT_UNSET reports text that depends on a theme font slot the template leaves empty or omits; it does not predict which font PowerPoint chooses, and a script-specific font in the font scheme (a:font script) counts as covering text of that script. It stays a warning for template-owned text; include_inherited:false omits the template's finding.".into());
-	report.checks.extend(["note_reference_visibility".into(), "fixed_reference_collisions".into(), "numbered_sequence_spacing".into(), "part_aspect".into(), "part_title_band".into(), "interactive_lab_frame".into()]);
+	report.checks.extend(["note_reference_visibility".into(), "fixed_reference_collisions".into(), "numbered_sequence_spacing".into(), "part_aspect".into(), "part_title_band".into(), "interactive_lab_frame".into(), "diagram_labels".into()]);
 	report.limitations.push("Over-budget shadow, glow, soft-edge and reflection are omitted only from the diagnostic view at scale 1, with an EFFECT_APPROXIMATION finding; native content is unchanged and other renderer failures still reject.".into());
 	report.limitations.push("Reference URL detection uses normalized HTTP(S) tokens terminated by CJK prose; percent-encode CJK URL paths. Warnings do not echo private note URLs. Fixed-reference collisions require explicit repair, not automatic reflow.".into());
 	let projection_warnings = crate::native_projection::warnings(document, &selected)?;
@@ -559,6 +593,7 @@ pub fn preflight_presentation(document: &Document, options: &PreflightOptions) -
 		part_aspect_findings(&mut report, document, page, &slide.id, &objects)?;
 		part_title_band_findings(&mut report, document, page, &slide.id, &objects)?;
 		interactive_lab_frame_findings(&mut report, document, page, &slide.id, &objects)?;
+		diagram_label_findings(&mut report, document, page, &slide.id, &objects)?;
 		if let Some(references) = &document.references {
 			let managed: BTreeSet<_> = references.elements.iter().filter(|owned| owned.slide_id == slide.id).map(|owned| owned.id.as_str()).collect();
 			for object in objects.iter().filter(|object| object.scope == "slide" && managed.contains(object.id)) {
@@ -583,7 +618,8 @@ pub fn preflight_presentation(document: &Document, options: &PreflightOptions) -
 						&format!("Part {} ({}) draws this text at a fixed {:.0}px, below the requested {}px floor; its preset does not let you change the size", part.element_id, part.spec.preset, object.font_size.unwrap_or_default(), options.min_font_size),
 						&["Choose a preset whose typography meets the floor, or accept the preset's fixed sizes", "Split the content across slides"])?,
 					None => if let Some(role) = guided_annotation(object) {
-						push_finding(&mut report, page, &slide.id, &[object], "SMALL_TEXT", "info", "heuristic",
+						// The same sentence about `source` or `page` on every guided slide is one finding for all the selected pages (issue 146).
+						push_repeated_finding(&mut report, page, &slide.id, &[object], "SMALL_TEXT", "info", "heuristic",
 							&format!("Guided creation draws this {role} at a fixed {:.0}px, below the requested {}px floor; the guided input does not resize it and the body floor does not cover citations and page numbers", object.font_size.unwrap_or_default(), options.min_font_size),
 							&["Keep the fixed size, or raise this element's font size yourself; it is then checked against the floor like any other text", "Keep citations short instead of shrinking them"])?;
 					} else if let Some((message, suggestions)) = node_text.get(object.id).filter(|_| object.scope == "slide")

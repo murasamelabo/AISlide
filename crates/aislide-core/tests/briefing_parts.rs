@@ -775,3 +775,291 @@ fn issue61_schema_text_limits_match_what_the_validators_enforce() {
         }
     }
 }
+
+
+
+
+// Issue 139: flow/sequence, a sequence diagram drawn on the canvas instead of through the diagram engine.
+fn issue139_sequence(participants: &[(&str, &str)], messages: Value) -> Value {
+    json!({"version":1,"preset":"flow/sequence","title":"サインインの流れ","data":{"kind":"sequence","participants":participants.iter().map(|(id, label)| json!({"id":id,"label":label})).collect::<Vec<_>>(),"messages":messages}})
+}
+
+// The exchange of the issue: three participants and eight messages, four of them past the lifeline in the middle.
+fn issue139_sign_in() -> Value {
+    issue139_sequence(&[("user", "利用者"), ("app", "社内アプリ"), ("idp", "認証基盤")], json!([
+        {"from":"user","to":"app","label":"アプリを開く"},
+        {"from":"app","to":"idp","label":"認証基盤へ転送"},
+        {"from":"idp","to":"user","label":"サインイン画面を表示","reply":true},
+        {"from":"user","to":"idp","label":"資格情報を入力"},
+        {"from":"idp","to":"user","label":"多要素認証を要求","reply":true},
+        {"from":"user","to":"idp","label":"確認コードを送信"},
+        {"from":"idp","to":"app","label":"トークンを発行","reply":true},
+        {"from":"app","to":"user","label":"ホーム画面を表示","reply":true}
+    ]))
+}
+
+fn issue139_of<'a>(element: &'a Value, kind: &str) -> Vec<&'a Value> { children(element).iter().filter(|child| child["type"] == kind).collect() }
+
+fn issue139_frame(child: &Value) -> [f64; 4] { ["x", "y", "width", "height"].map(|field| number(child, field)) }
+
+/// The lifelines of a sequence from left to right (their x), and its message arrows from top to bottom.
+fn issue139_lines(element: &Value) -> (Vec<f64>, Vec<&Value>) {
+    let connectors = issue139_of(element, "connector");
+    let lifelines: Vec<f64> = connectors.iter().filter(|connector| connector["arrow"] == false).map(|connector| number(connector, "x")).collect();
+    (lifelines, connectors.into_iter().filter(|connector| connector["arrow"] == true).collect())
+}
+
+/// The findings of preflight for a slide that holds `spec` as a managed part, without the ones that are information and without the
+/// fonts that this machine lacks, which are not the part's.
+fn issue139_findings(spec: &Value) -> Vec<Value> {
+    let document = execute_request(json!({"op":"create_presentation","id":"issue139-preflight","title":"Sequence"})).unwrap();
+    let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"sequence","spec":spec})).unwrap();
+    let report = execute_request(json!({"op":"preflight_presentation","document":inserted["document"],"options":{"page_indices":[0]}})).unwrap();
+    report["findings"].as_array().unwrap().iter().filter(|finding| finding["severity"] != "info" && finding["code"] != "FONT_FALLBACK").cloned().collect()
+}
+
+
+/// Issue #139: a sequence of three participants and eight messages is one managed part of boxes, lifelines, labels and arrows. Nothing
+/// else is drawn, so there is no helper shape where an arrow ends: the issue's diagram needed 21 unlabeled nodes for that.
+#[test]
+fn issue139_sequence_draws_boxes_lifelines_and_arrows_without_helper_shapes() {
+    let spec = issue139_sign_in();
+    let element = create(&spec).unwrap();
+    assert_eq!(element, create(&spec).unwrap(), "deterministic");
+    let count = |kind: &str| issue139_of(&element, kind).len();
+    // The title and the subtitle, then a label for each message; a box for each participant; a lifeline for each and an arrow for each message.
+    assert_eq!((count("text"), count("shape"), count("connector"), children(&element).len()), (2 + 8, 3, 3 + 8, 24), "{element}");
+    let boxes = issue139_of(&element, "shape");
+    assert_eq!(boxes.iter().map(|shape| shape["text"].as_str().unwrap()).collect::<Vec<_>>(), ["利用者", "社内アプリ", "認証基盤"]);
+    let (lifelines, arrows) = issue139_lines(&element);
+    assert_eq!(lifelines, [192.0, 576.0, 960.0]);
+    for (shape, lifeline) in boxes.iter().zip(&lifelines) {
+        let [x, y, width, height] = issue139_frame(shape);
+        assert!((x + width / 2.0 - lifeline).abs() < 0.01 && y == 88.0, "a box stands over its lifeline: {shape}");
+        // The lifeline is dashed and runs from the box to the bottom of the part.
+        let line = issue139_of(&element, "connector").into_iter().find(|connector| connector["arrow"] == false && number(connector, "x") == *lifeline).unwrap();
+        assert_eq!((line["routing"]["dashed"].as_bool(), line["routing"]["points"].clone()), (Some(true), json!([[0.0, 0.0], [0.0, 1.0]])), "{line}");
+        assert!((number(line, "y") - (y + height)).abs() < 0.01 && (number(line, "y") + number(line, "height") - 512.0).abs() < 0.01, "{line}");
+        let padding = &shape["format"]["padding"];
+        assert!(["left", "top", "right", "bottom"].iter().all(|side| padding[*side].as_f64().unwrap() >= 8.0), "a box keeps the padding of a card: {shape}");
+    }
+    let messages = spec["data"]["messages"].as_array().unwrap();
+    let ids = ["user", "app", "idp"];
+    let labels: Vec<&Value> = issue139_of(&element, "text").into_iter().skip(2).collect();
+    assert_eq!(labels.iter().map(|label| label["text"].clone()).collect::<Vec<_>>(), messages.iter().map(|message| message["label"].clone()).collect::<Vec<_>>());
+    let mut previous = 0.0;
+    for ((message, arrow), label) in messages.iter().zip(&arrows).zip(&labels) {
+        let end = |field: &str| lifelines[ids.iter().position(|id| message[field] == *id).unwrap()];
+        let (from, to) = (end("from"), end("to"));
+        let [x, y, width, height] = issue139_frame(arrow);
+        // One straight arrow from the sender's lifeline to the receiver's, its head at the receiver.
+        assert!((x - from.min(to)).abs() < 0.01 && (x + width - from.max(to)).abs() < 0.01 && height <= 0.01, "{arrow}");
+        assert_eq!(arrow["routing"]["points"], if from < to { json!([[0.0, 0.0], [1.0, 0.0]]) } else { json!([[1.0, 0.0], [0.0, 0.0]]) }, "{arrow}");
+        assert_eq!((arrow["arrow"].as_bool(), arrow["routing"]["start_arrow"].as_bool(), arrow["start"].is_null(), arrow["end"].is_null()), (Some(true), Some(false), true, true), "{arrow}");
+        // A reply is dashed, another message is not.
+        assert_eq!(arrow["routing"]["dashed"].as_bool(), Some(message["reply"] == true), "{arrow}");
+        // The messages follow each other from top to bottom, each label just above its own arrow.
+        let [_, label_top, _, label_height] = issue139_frame(label);
+        assert!(label_top > previous && label_top + label_height <= y && y - (label_top + label_height) <= 4.0, "{label} {arrow}");
+        previous = y;
+    }
+    assert!(previous <= 512.0);
+    // Every label is one line that fits its frame.
+    let measured = execute_request(json!({"op":"measure_layout","deck":deck(vec![element.clone()])})).unwrap();
+    let measurements = measured["measurements"].as_array().unwrap();
+    assert!(measurements.iter().all(|entry| entry["overflow"] == false && entry["missing_glyphs"] == 0), "{measured}");
+    for label in &labels { assert_eq!(measurements.iter().find(|entry| entry["element_id"] == label["id"]).unwrap()["lines"], 1, "{label}"); }
+    assert_eq!(issue139_findings(&spec), Vec::<Value>::new());
+}
+
+/// Issue #139: the label of a message that passes a lifeline is not on that lifeline. It stands in the gap beside the sender, on the
+/// receiver's side, clear of the lifelines on both sides of that gap, so preflight finds no connector through a label.
+#[test]
+fn issue139_label_of_a_spanning_message_stays_clear_of_the_lifeline_it_crosses() {
+    let spec = issue139_sequence(&[("a", "受付"), ("b", "審査"), ("c", "決済"), ("d", "配送")], json!([
+        {"from":"a","to":"d","label":"出荷を依頼する"},
+        {"from":"d","to":"a","label":"完了を知らせる","reply":true},
+        {"from":"b","to":"d","label":"在庫を確かめる"},
+        {"from":"c","to":"a","label":"領収書を送る","reply":true}
+    ]));
+    let element = create(&spec).unwrap();
+    let (lifelines, arrows) = issue139_lines(&element);
+    assert_eq!(lifelines, [144.0, 432.0, 720.0, 1008.0]);
+    let labels: Vec<&Value> = issue139_of(&element, "text").into_iter().skip(2).collect();
+    // The gap that holds each label: between the sender and its neighbour towards the receiver.
+    for ((label, arrow), gap) in labels.iter().zip(&arrows).zip([[144.0, 432.0], [720.0, 1008.0], [432.0, 720.0], [432.0, 720.0]]) {
+        let [x, _, width, _] = issue139_frame(label);
+        assert!(x >= gap[0] + 8.0 - 0.01 && x + width <= gap[1] - 8.0 + 0.01, "{label} is not inside {gap:?}");
+        assert!(lifelines.iter().all(|lifeline| *lifeline <= x || *lifeline >= x + width), "{label} stands on a lifeline");
+        // The arrow itself does pass the lifelines between its ends.
+        assert!(number(arrow, "width") >= 2.0 * 288.0 - 0.01, "{arrow}");
+    }
+    assert_eq!(issue139_findings(&spec), Vec::<Value>::new());
+}
+
+/// Issue #139: a message of a participant to itself is drawn. It is a loop beside the lifeline (a custom route, which PowerPoint gets
+/// as a freeform line): out to the right, down and back, with the head on the lifeline and the label above it. The last participant has
+/// no gap on its right, so its loop and its label are on its left.
+#[test]
+fn issue139_message_to_the_same_participant_loops_beside_its_lifeline() {
+    let spec = issue139_sequence(&[("user", "利用者"), ("app", "社内アプリ"), ("idp", "認証基盤")], json!([
+        {"from":"user","to":"app","label":"アプリを開く"},
+        {"from":"app","to":"app","label":"権限を確かめる"},
+        {"from":"idp","to":"idp","label":"鍵を更新する"},
+        {"from":"user","to":"user","label":"結果を読む"}
+    ]));
+    let element = create(&spec).unwrap();
+    let (lifelines, arrows) = issue139_lines(&element);
+    let labels: Vec<&Value> = issue139_of(&element, "text").into_iter().skip(2).collect();
+    for (index, (lifeline, right)) in [(1, (lifelines[1], true)), (2, (lifelines[2], false)), (3, (lifelines[0], true))] {
+        let (arrow, label) = (arrows[index], labels[index]);
+        let [x, y, width, height] = issue139_frame(arrow);
+        assert_eq!((arrow["routing"]["custom"].as_bool(), arrow["arrow"].as_bool(), arrow["routing"]["dashed"].as_bool()), (Some(true), Some(true), Some(false)), "{arrow}");
+        assert!(width >= 20.0 && height >= 10.0, "the loop is large enough to see: {arrow}");
+        // The loop leaves the lifeline and comes back to it lower down.
+        assert_eq!(arrow["routing"]["points"], if right { json!([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]) } else { json!([[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]]) }, "{arrow}");
+        assert!(((if right { x } else { x + width }) - lifeline).abs() < 0.01, "{arrow}");
+        let [label_x, label_y, label_width, label_height] = issue139_frame(label);
+        assert!(label_y + label_height <= y, "{label} {arrow}");
+        assert!(if right { label_x >= lifeline + 8.0 - 0.01 } else { label_x + label_width <= lifeline - 8.0 + 0.01 }, "{label}");
+        assert_eq!(label["format"]["alignment"], if right { "left" } else { "right" }, "the label starts at the loop: {label}");
+        // The next message starts below the loop.
+        if let Some(next) = labels.get(index + 1) { assert!(number(next, "y") >= y + height, "{next}"); }
+    }
+    assert_eq!(issue139_findings(&spec), Vec::<Value>::new());
+}
+
+#[test]
+fn issue139_sequence_validation_names_what_is_wrong() {
+    let with = |edit: &dyn Fn(&mut Value)| { let mut spec = issue139_sign_in(); edit(&mut spec["data"]); create(&spec).unwrap_err() };
+    let participants = |count: usize| -> Value { (0..count).map(|index| json!({"id":format!("p{index}"),"label":format!("P{index}")})).collect() };
+    let cases: [(&str, Box<dyn Fn(&mut Value)>, &str); 10] = [
+        ("unknown receiver", Box::new(|data| data["messages"][2]["to"] = json!("nobody")), "sequence messages[2].to must be the id of a participant"),
+        ("unknown sender", Box::new(|data| data["messages"][0]["from"] = json!("")), "sequence messages[0].from must be the id of a participant"),
+        ("duplicate id", Box::new(|data| data["participants"][2]["id"] = json!("app")), "duplicate sequence participant id app"),
+        ("id characters", Box::new(|data| data["participants"][0]["id"] = json!("end user")), "sequence participant id must be 1-24 ASCII letters, digits, '-' or '_'"),
+        ("seven participants", Box::new(move |data| { data["participants"] = participants(7); data["messages"] = json!([{"from":"p0","to":"p6","label":"x"}]); }), "sequence participants require 2-6 items"),
+        ("one participant", Box::new(|data| { data["participants"] = json!([{"id":"user","label":"利用者"}]); data["messages"] = json!([{"from":"user","to":"user","label":"x"}]); }), "sequence participants require 2-6 items"),
+        ("thirteen messages", Box::new(|data| data["messages"] = json!(vec![json!({"from":"user","to":"app","label":"x"}); 13])), "sequence messages require 1-12 items"),
+        ("no message", Box::new(|data| data["messages"] = json!([])), "sequence messages require 1-12 items"),
+        ("two lines", Box::new(|data| data["messages"][1]["label"] = json!("認証基盤へ\n転送")), "sequence message label must be one line"),
+        ("no label", Box::new(|data| data["messages"][1]["label"] = json!(" ")), "sequence message label is required"),
+    ];
+    for (case, edit, expected) in &cases {
+        let error = with(edit.as_ref());
+        assert!(error.contains(expected), "{case}: {error}");
+    }
+    assert!(with(&|data| data["participants"][0]["label"] = json!("あ".repeat(25))).contains("sequence participant label exceeds 24 Unicode scalars"));
+    assert!(with(&|data| data["messages"][0]["label"] = json!("あ".repeat(41))).contains("sequence message label exceeds 40 Unicode scalars"));
+    // The preset takes its own kind of data and no other preset takes it.
+    let mut wrong = issue139_sign_in();
+    wrong["preset"] = json!("flow/swimlane");
+    assert!(create(&wrong).is_err());
+    let mut wrong = example("flow/swimlane");
+    wrong["preset"] = json!("flow/sequence");
+    assert!(create(&wrong).is_err());
+    // An unknown field is refused, like in every other part.
+    let mut unknown = issue139_sign_in();
+    unknown["data"]["messages"][0]["async"] = json!(true);
+    assert!(create(&unknown).is_err());
+}
+
+/// Issue #139: what does not fit is refused with what the frame holds. Too many messages for the height: how many fit at this size.
+/// A label longer than the gap between two lifelines: how many full-width characters such a label holds with this many participants.
+#[test]
+fn issue139_sequence_that_does_not_fit_says_what_the_frame_holds() {
+    let mut tall = issue139_sign_in();
+    let more: Vec<Value> = (0..4).map(|index| json!({"from":"app","to":"idp","label":format!("追加の確認 {}", index + 1)})).collect();
+    tall["data"]["messages"].as_array_mut().unwrap().extend(more);
+    create(&tall).unwrap_or_else(|error| panic!("twelve messages fit the default frame: {error}"));
+    tall["layout"] = json!({"x":64,"y":144,"width":1152,"height":300,"show_title":false});
+    let error = create(&tall).unwrap_err();
+    assert!(error.contains("flow/sequence messages do not fit: at 16px this frame holds 9 of the 12 messages below the participants, and at 16px a message label of this sequence (3 participants) holds one line of about 23 full-width characters, the room between two neighbouring lifelines; use at most 9 messages, split the sequence across slides, enlarge the part frame"), "{error}");
+    tall["data"]["messages"].as_array_mut().unwrap().truncate(9);
+    create(&tall).unwrap_or_else(|error| panic!("nine messages fit that frame: {error}"));
+    // A loop takes more height than an arrow, and the message says so.
+    tall["data"]["messages"] = json!(vec![json!({"from":"app","to":"app","label":"確かめる"}); 9]);
+    let error = create(&tall).unwrap_err();
+    assert!(error.contains("this frame holds 6 of the 9 messages below the participants (a message of a participant to itself takes more height)"), "{error}");
+
+    let five = [("a", "利用者"), ("b", "アプリ"), ("c", "認証"), ("d", "決済"), ("e", "配送")];
+    let wide = issue139_sequence(&five, json!([{"from":"a","to":"b","label":"開く"}, {"from":"b","to":"e","label":"あ".repeat(13)}]));
+    create(&wide).unwrap_or_else(|error| panic!("thirteen full-width characters fit between two of five lifelines: {error}"));
+    let long = issue139_sequence(&five, json!([{"from":"a","to":"b","label":"開く"}, {"from":"b","to":"e","label":"あ".repeat(14)}]));
+    let error = create(&long).unwrap_err();
+    assert!(error.contains("flow/sequence text \"ああああああああああああああ\" does not fit at its fixed font size (messages[1].label: "), "{error}");
+    assert!(error.ends_with("; at 16px a message label of this sequence (5 participants) holds one line of about 13 full-width characters, the room between two neighbouring lifelines; shorten the label, use fewer participants for wider gaps or, where authoring raises the text size, lower authoring.body_font_min"), "{error}");
+    // A participant's name takes two lines in its box and no more.
+    let six: Vec<(String, String)> = (0..6).map(|index| (format!("p{index}"), if index == 1 { "あ".repeat(18) } else { format!("参加者{index}") })).collect();
+    let six: Vec<(&str, &str)> = six.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect();
+    create(&issue139_sequence(&six, json!([{"from":"p0","to":"p1","label":"開く"}]))).unwrap_or_else(|error| panic!("two lines of nine fit a box of six: {error}"));
+    let mut named = issue139_sequence(&six, json!([{"from":"p0","to":"p1","label":"開く"}]));
+    named["data"]["participants"][1]["label"] = json!("あ".repeat(19));
+    let error = create(&named).unwrap_err();
+    assert!(error.contains("(participants[1].label: ") && error.ends_with("; at 16px the box of a participant of this sequence (6 participants) holds 2 lines of about 9 full-width characters; shorten the name, use fewer participants for wider boxes or, where authoring raises the text size, lower authoring.body_font_min"), "{error}");
+}
+
+/// Issue #139: the sequence is a managed part through saving and opening. PowerPoint's file keeps the dashed lifelines and replies,
+/// the arrow heads and the loop, so the part that is read back is the one that was drawn and `update_part` draws it again.
+#[test]
+fn issue139_sequence_stays_a_managed_part_through_export_and_reopen() {
+    let mut spec = issue139_sign_in();
+    spec["data"]["messages"].as_array_mut().unwrap().insert(7, json!({"from":"app","to":"app","label":"トークンを確かめる"}));
+    let document = execute_request(json!({"op":"new_document","id":"issue139-managed","deck":deck(Vec::new())})).unwrap();
+    let inserted = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"add_part","slide_id":"slide","id":"sign-in","spec":spec}]})).unwrap();
+    let drawn = &inserted["document"]["deck"]["slides"][0]["elements"][0];
+    let saved = execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
+    let opened = execute_request(json!({"op":"open_presentation","id":"issue139-reopened","base64":saved["base64"]})).unwrap();
+    assert_eq!(opened["document"]["parts"][0]["stale"], false, "{}", opened["document"]["parts"][0]);
+    assert_eq!(opened["document"]["parts"][0]["spec"], inserted["document"]["parts"][0]["spec"]);
+    let read = &opened["document"]["deck"]["slides"][0]["elements"][0];
+    let lines = |element: &Value| -> Vec<Value> { issue139_of(element, "connector").into_iter().map(|connector| json!([connector["arrow"], connector["routing"]])).collect() };
+    assert_eq!(lines(read), lines(drawn), "the lifelines, arrows and the loop come back as they were drawn");
+    assert_eq!(issue139_of(read, "connector").len(), 3 + 9);
+    let texts = |element: &Value| -> Vec<Value> { children(element).iter().filter(|child| child["text"].as_str().is_some_and(|text| !text.is_empty())).map(|child| child["text"].clone()).collect() };
+    assert_eq!(texts(read), texts(drawn));
+    let mut changed = spec.clone();
+    changed["data"]["messages"][1]["label"] = json!("認証基盤へ送る");
+    changed["data"]["messages"][3]["reply"] = json!(true);
+    let updated = execute_request(json!({"op":"update_part","document":opened["document"],"expected_revision":0,"slide_id":"slide","id":"sign-in","spec":changed})).unwrap();
+    assert_eq!(updated["document"]["parts"][0]["stale"], false);
+    let redrawn = &updated["document"]["deck"]["slides"][0]["elements"][0];
+    assert!(texts(redrawn).contains(&json!("認証基盤へ送る")) && !texts(redrawn).contains(&json!("認証基盤へ転送")));
+    let (_, arrows) = issue139_lines(redrawn);
+    assert_eq!(arrows[3]["routing"]["dashed"], true);
+    // The file that the changed part is saved to opens as a managed part again.
+    let saved = execute_request(json!({"op":"export_presentation","document":updated["document"]})).unwrap();
+    let opened = execute_request(json!({"op":"open_presentation","id":"issue139-reopened-again","base64":saved["base64"]})).unwrap();
+    assert_eq!(opened["document"]["parts"][0]["stale"], false);
+}
+
+/// Issue #139: the catalog names the preset as authors look for it, its example is created as it is listed and preflight finds
+/// nothing to warn about in it, and `diagram/custom` points to it instead of to helper nodes.
+#[test]
+fn issue139_catalog_lists_the_sequence_preset_and_its_example_is_clean() {
+    let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
+    let entry = catalog["presets"].as_array().unwrap().iter().find(|entry| entry["id"] == "flow/sequence").expect("flow/sequence is a preset");
+    assert_eq!((entry["category"].as_str(), entry["name"].as_str(), entry["family"].as_str(), entry["recommended"].as_bool(), entry["specialized"].is_null()), (Some("flow"), Some("Sequence diagram"), Some("Diagrams"), Some(true), true), "{entry}");
+    let keywords: Vec<&str> = entry["keywords"].as_array().unwrap().iter().map(|keyword| keyword.as_str().unwrap()).collect();
+    assert!(keywords.contains(&"シーケンス図") && keywords.contains(&"sequence diagram"), "{keywords:?}");
+    assert!(entry["use_when"].as_str().unwrap().contains("in order") && entry["avoid_when"].as_str().unwrap().contains("flow/swimlane"), "{entry}");
+    assert_eq!(entry["example"]["data"]["kind"], "sequence");
+    // No other preset has keywords, so the paged listing of the others is as it was.
+    assert_eq!(catalog["presets"].as_array().unwrap().iter().filter(|entry| !entry["keywords"].is_null()).count(), 1);
+    let custom = &catalog["related"][0];
+    assert!(custom["avoid_when"].as_str().unwrap().contains("flow/sequence") && custom["see"].as_array().unwrap().contains(&json!("flow/sequence")), "{custom}");
+    let example = example("flow/sequence");
+    let element = create(&example).unwrap();
+    // The example shows what the preset draws: a reply and a message of a participant to itself among the others.
+    let (lifelines, arrows) = issue139_lines(&element);
+    assert_eq!((lifelines.len(), arrows.len()), (3, 6));
+    assert!(arrows.iter().any(|arrow| arrow["routing"]["dashed"] == true) && arrows.iter().any(|arrow| arrow["routing"]["custom"] == true));
+    assert_eq!(issue139_findings(&example), Vec::<Value>::new());
+    let framed = create(&framed(example.clone())).unwrap();
+    assert_eq!(issue139_frame(&framed), FRAME);
+    // The published limits of the data are the ones the validator applies.
+    let schema = catalog["schema"]["$defs"]["PartData"]["oneOf"].as_array().unwrap().iter().find(|variant| variant["properties"]["kind"]["const"] == "sequence").expect("the schema has the sequence variant");
+    assert_eq!((schema["properties"]["participants"]["minItems"].as_u64(), schema["properties"]["participants"]["maxItems"].as_u64(), schema["properties"]["messages"]["minItems"].as_u64(), schema["properties"]["messages"]["maxItems"].as_u64()), (Some(2), Some(6), Some(1), Some(12)), "{schema}");
+    assert_eq!(catalog["schema"]["$defs"]["SequenceMessage"]["properties"]["label"]["maxLength"], 40);
+    assert_eq!(catalog["schema"]["$defs"]["SequenceParticipant"]["properties"]["label"]["maxLength"], 24);
+}

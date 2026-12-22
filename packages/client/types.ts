@@ -326,6 +326,10 @@ export type ParetoItem = { label: string; value: number }
 export type FishboneCategory = { label: string; causes: { text: string; focus?: boolean }[] }
 export type SwimlaneStep = { id: string; label: string; lane: number; shape?: 'task' | 'decision' | 'event'; column?: number | null }
 export type SwimlaneFlow = { from: string; to: string; label?: string; exception?: boolean }
+/** A participant of `flow/sequence`: `id` is what the messages name, `label` the name in its box. */
+export type SequenceParticipant = { id: string; label: string }
+/** A message of `flow/sequence`. `from` and `to` are participant ids; the same id in both draws a loop beside that lifeline. `reply` draws a dashed return arrow. */
+export type SequenceMessage = { from: string; to: string; label: string; reply?: boolean }
 export type SankeyNode = { id: string; label: string; color?: string | null }
 export type SankeyLink = { from: string; to: string; value: number }
 export type JourneyRow = { label: string; cells: string[]; boxed?: boolean }
@@ -370,6 +374,7 @@ export type PartData =
   | { kind: 'control_chart'; labels: string[]; values: number[]; series_label?: string; center?: number | null; upper?: number | null; lower?: number | null; message?: PartMessage | null }
   | { kind: 'fishbone'; effect: string; categories: FishboneCategory[]; message?: PartMessage | null }
   | { kind: 'swimlane'; lanes: string[]; steps: SwimlaneStep[]; flows: SwimlaneFlow[] }
+  | { kind: 'sequence'; participants: SequenceParticipant[]; messages: SequenceMessage[] }
   | { kind: 'sankey'; nodes: SankeyNode[]; links: SankeyLink[]; unit?: string; message?: PartMessage | null }
   | { kind: 'journey'; stages: string[]; rows: JourneyRow[]; emotions?: number[]; emotion_label?: string; emotion_notes?: string[]; highlight?: number | null; message?: PartMessage | null }
   | { kind: 'architecture'; system: string; elements: ArchitectureElement[]; relations: ArchitectureRelation[] }
@@ -385,7 +390,7 @@ export type PartData =
   | { kind: 'diagram'; graph: GraphSpec }
 export type PartLayout = Frame & { show_title?: boolean; fit?: 'stretch' | 'contain' }
 export type PartSpec = { version: 1; preset: string; title: string; subtitle?: string; data: PartData; layout?: PartLayout | null }
-export type PartPreset = { id: string; category: string; category_name: string; name: string; family: 'Charts' | 'Diagrams'; example: PartSpec; recommended?: boolean; specialized?: boolean; use_when?: string; avoid_when?: string }
+export type PartPreset = { id: string; category: string; category_name: string; name: string; family: 'Charts' | 'Diagrams'; example: PartSpec; recommended?: boolean; specialized?: boolean; use_when?: string; avoid_when?: string; keywords?: string[] }
 /** A part the catalog lists outside its presets: `diagram/custom`, the managed graph, found by what it shows (`keywords`) rather than by a fixed layout. `part_catalog` with a `query` or `preset_id` returns it first. */
 export type RelatedPart = PartPreset & { keywords: string[]; see: string[] }
 export type PartCatalog = { version: 1; presets: PartPreset[]; related?: RelatedPart[]; schema: unknown; style: string; default_bounds: Omit<Bounds, 'id'> }
@@ -413,9 +418,10 @@ export type GuidedRecord = { version: 1; input: Omit<GuidedInput, 'slides'> & { 
  * One problem (or, among `warnings`, one notice) found while compiling a slide of the input. `PART_TEXT_OVERFLOW` and `PART_MISSING_GLYPHS` come from the part
  * alone at its fixed size; `LAYOUT_TEXT_OVERFLOW` and `LAYOUT_MISSING_GLYPHS` from the layout check of the finished slide; `PART_INVALID` means the part could not be
  * drawn (a diagram node or group outside the canvas, a line rule, comparison panels with unequal item counts); `SLIDE_INVALID` another problem of the slide.
- * Warnings are `SOURCE_LINE_SHORTENED` and `SMALL_TEXT`.
+ * Warnings are `SOURCE_LINE_SHORTENED` and `SMALL_TEXT`, and for a `diagram/custom` part the graph findings about the finished slide: `GRAPH_LABEL_OVERLAP`,
+ * `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_LABEL_WRAPPED`, `GRAPH_NODE_LABEL_SHRINK_LIMIT` and `GRAPH_NODE_PADDING`, with `path` at the edge label or the node.
  */
-export type GuidedDiagnostic = { code: 'PART_TEXT_OVERFLOW' | 'PART_MISSING_GLYPHS' | 'LAYOUT_TEXT_OVERFLOW' | 'LAYOUT_MISSING_GLYPHS' | 'PART_INVALID' | 'SLIDE_INVALID' | 'SOURCE_LINE_SHORTENED' | 'SMALL_TEXT'; slide_id: string; preset?: string; /** JSON Pointer into the slide's part, as in support.body_paths. */ path?: string; /** The text the slide draws itself, when that is the text: `section`, `headline`, `source` (the source line) or `page` (the page number). */ field?: 'section' | 'headline' | 'source' | 'page'; /** For the source line, the evidence it lists: the references to shorten, or to give a `label`. */ evidence_ids?: string[]; message: string; measured_px?: number; available_px?: number }
+export type GuidedDiagnostic = { code: 'PART_TEXT_OVERFLOW' | 'PART_MISSING_GLYPHS' | 'LAYOUT_TEXT_OVERFLOW' | 'LAYOUT_MISSING_GLYPHS' | 'PART_INVALID' | 'SLIDE_INVALID' | 'SOURCE_LINE_SHORTENED' | 'SMALL_TEXT' | 'GRAPH_LABEL_OVERLAP' | 'GRAPH_LABEL_BORDER_OVERLAP' | 'GRAPH_EDGE_LABEL_WRAPPED' | 'GRAPH_NODE_LABEL_SHRINK_LIMIT' | 'GRAPH_NODE_PADDING'; slide_id: string; preset?: string; /** JSON Pointer into the slide's part, as in support.body_paths. */ path?: string; /** The text the slide draws itself, when that is the text: `section`, `headline`, `source` (the source line) or `page` (the page number). */ field?: 'section' | 'headline' | 'source' | 'page'; /** For the source line, the evidence it lists: the references to shorten, or to give a `label`. */ evidence_ids?: string[]; message: string; measured_px?: number; available_px?: number }
 /** `diagnostics` is the structured form of the slide problems among `issues`; it is absent when there are none. `warnings` lists what does not stop creation; it is absent when there is nothing to say, and lists at most 200, with `warnings_omitted` counting the rest. `expression` is the mix of part presets across the input's slides, for review. */
 export type GuidedReview = { ready: boolean; issues: string[]; diagnostics?: GuidedDiagnostic[]; warnings?: GuidedDiagnostic[]; warnings_omitted?: number; expression?: DeckComposition; review_required: string[]; semantic_truth_verified: false; office_visual_parity: false }
 export type BestPracticeGuide = { version: 1; profile_id: AuthoringProfile; title: string; language: 'en'; markdown: string; patterns: { id: string; name: string; purpose: string; capability: 'native-template' | 'composition-required' | 'guidance-only'; rule: string }[]; input_schema: unknown; automatic_patterns: string[]; semantic_truth_verified: false; limits: { slides: number; maximum_slides: number; evidence: number; issues: number; speaker_notes_scalars: number; slide_notes_scalars: number; guided_record_bytes: number }; creation: string }

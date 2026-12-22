@@ -19,11 +19,15 @@ pub(crate) struct NativeRegenerationGuard<'a> {
     origin: Option<&'a ImportedOrigin>,
     original: Option<(Package, NativeDeck)>,
     checked: BTreeSet<(String, String)>,
+    // The language of the deck where the document says it: that of its guided creation record. `update_part` writes the generated
+    // descriptions of a part again in it (see `guided::rebuilt_description_form`).
+    record_language: Option<&'a str>,
 }
 
 impl<'a> NativeRegenerationGuard<'a> {
     pub(crate) fn new(document: &'a Document) -> Self {
-        Self { origin: document.origin.as_ref().filter(|origin| origin.native), original: None, checked: BTreeSet::new() }
+        Self { origin: document.origin.as_ref().filter(|origin| origin.native), original: None, checked: BTreeSet::new(),
+            record_language: document.guided_record.as_ref().map(|record| record.input.language.as_str()) }
     }
 
     fn load_original(&mut self) -> Result<()> {
@@ -158,15 +162,20 @@ pub(crate) fn imported_parts(parts:Vec<PartInstance>,warnings:&mut Vec<String>)-
 /// to each description of a managed part's groups and charts that is exactly what the core writes from the part's definition. From then
 /// on, client writes decide the mark like any other (`review::settle_generated`): a description that a client writes, even back to the
 /// core's text, is the user's, and `update_part` keeps it.
+///
+/// "What the core writes" is every form it has written for the part: the Japanese and the English form of today, whatever the language
+/// of the deck, and the English form before issue 138. A description of an older presentation is so still the core's, and the next
+/// `update_part` writes it again in the form of today.
 pub(crate) fn restore_generated_accessibility(deck: &mut Deck, parts: &[PartInstance]) {
     for part in parts {
         let Some(slide) = deck.slides.iter_mut().find(|slide| slide.id == part.slide_id) else { continue; };
         let Some(root) = slide.elements.iter().find(|element| element.bounds().0 == part.element_id) else { continue; };
-        let expected = crate::guided::part_visual_descriptions(root, &part.spec);
         let Some(review) = slide.review.as_mut() else { continue; };
-        for (id, core) in expected {
-            let Some(existing) = review.accessibility.get_mut(&id) else { continue; };
-            if existing.decorative.is_none() && existing.title == core.title && existing.description == core.description { existing.generated = true; }
+        for form in crate::guided::DescriptionForm::ALL {
+            for (id, core) in crate::guided::part_visual_descriptions(root, &part.spec, form) {
+                let Some(existing) = review.accessibility.get_mut(&id) else { continue; };
+                if existing.decorative.is_none() && existing.title == core.title && existing.description == core.description { existing.generated = true; }
+            }
         }
     }
 }
@@ -232,6 +241,21 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
             }
         }
         if let Some(number) = value.get("font_size").and_then(serde_json::Value::as_f64) { value["font_size"] = json!((number * factor).clamp(8.0, 120.0)); }
+        // A size written on a run and a paragraph spacing in points are sizes of the same text and follow it (issue 143). The heading and
+        // the detail of a diagram node are such paragraphs: they kept the size of the unscaled drawing while their box and its padding
+        // shrank, so that text which fit the drawing no longer fit the box. A run outside 8-120px is not pulled into that range.
+        if let Some(paragraphs) = value.get_mut("format").and_then(|format| format.get_mut("paragraphs")).and_then(serde_json::Value::as_array_mut) {
+            for paragraph in paragraphs {
+                for run in paragraph.get_mut("runs").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
+                    if let Some(number) = run.get("style").and_then(|style| style.get("font_size")).and_then(serde_json::Value::as_f64) { run["style"]["font_size"] = json!((number * factor).clamp(number.min(8.0), number.max(120.0))); }
+                }
+                for field in ["line_spacing", "space_before", "space_after"] {
+                    let Some(spacing) = paragraph.get_mut(field).filter(|spacing| spacing["kind"] == "points") else { continue; };
+                    // Hundredths of a point, at most 1584pt; a line spacing stays positive.
+                    if let Some(number) = spacing.get("value").and_then(serde_json::Value::as_f64) { spacing["value"] = json!((number * factor).round().clamp(if field == "line_spacing" { 1.0 } else { 0.0 }, 158400.0) as u32); }
+                }
+            }
+        }
         if let Some(number) = value.get("stroke_width").and_then(serde_json::Value::as_f64).filter(|number| *number > 0.0) { value["stroke_width"] = json!((number * factor).max(0.5)); }
         if let Some(children) = value.get_mut("children").and_then(serde_json::Value::as_array_mut) { for child in children { scale(child, horizontal, vertical, markers)?; } }
         Ok(())
@@ -278,7 +302,7 @@ fn picture_alt_mut<'a>(element: &'a mut Element, id: &str) -> Option<&'a mut Str
 /// Tables drawn in the same slot of a same-kind part carry over their `table_headers` policy under the new table ID. Settings of
 /// children or tables that are gone are dropped and returned so the caller can disclose them. Of the descriptions of the root group and
 /// charts, only those marked `generated` are written again from the new definition; the others are the user's and are kept.
-fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: usize, slide_id: &str, root: &str, old: &PartSpec, new: &PartSpec, previous: &Element, next: &mut Element) -> (Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>) {
+fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: usize, slide_id: &str, root: &str, old: &PartSpec, new: &PartSpec, previous: &Element, next: &mut Element, record_language: Option<&str>) -> (Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>) {
     let mut dropped = Vec::new();
     let mut warnings = Vec::new();
     let Some(review_ref) = review.as_mut() else { return (dropped, warnings); };
@@ -297,7 +321,7 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: us
             _ => None,
         }).collect()
     };
-    let new_auto = crate::guided::part_visual_descriptions(next, new);
+    let new_auto = crate::guided::part_visual_descriptions(next, new, crate::guided::rebuilt_description_form(record_language, review_ref, previous, old));
 
     // 1. Rebuild auto-generated accessibility on the part root group while keeping user-authored descriptions intact.
     if let Some(existing_root) = review_ref.accessibility.get(root).cloned() {
@@ -477,8 +501,10 @@ pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_i
             *width *= scale; *height *= scale;
             *x = left + (region_width - *width) / 2.0; *y = top + (region_height - *height) / 2.0;
             let target = (*width, *height);
+            // Scaling the part into the region scaled the padding of its cards with it: every kind of part gets the 8px floor back where
+            // its text still fits (issues 98 and 144), as guided creation does after fitting a part into the body frame.
             resize_canvas(&mut element, target.0, target.1)?;
-            if is_diagram { crate::graphs::restore_scaled_padding(&mut element, &slide_theme)?; }
+            crate::graphs::restore_part_padding(&mut element, is_diagram, &slide_theme)?;
             let overflows = super::layout_overflows(&element, &slide_theme)?;
             if !overflows.is_empty() { return Err(super::PartFailure::Overflow(super::part_overflow_details(&effective_spec.preset, overflows, &locations)).into_error()); }
         }
@@ -496,13 +522,14 @@ pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_i
         if effective_spec.layout.is_none() {
             if let Element::Group { view_width, view_height, .. } = &target_frame { resize_canvas(&mut element, *view_width, *view_height)?; }
             if let Element::Group{x,y,width,height,..}=&mut element {let bounds=target_frame.bounds();*x=bounds.1;*y=bounds.2;*width=bounds.3;*height=bounds.4;}
-            if is_diagram { crate::graphs::restore_scaled_padding(&mut element, &slide_theme)?; }
+            // The part is drawn again at its canvas size and scaled into the frame it has, so the padding floor is restored again too.
+            crate::graphs::restore_part_padding(&mut element, is_diagram, &slide_theme)?;
             let overflows = super::layout_overflows(&element, &slide_theme)?;
             if !overflows.is_empty() { return Err(super::PartFailure::Overflow(super::part_overflow_details(&effective_spec.preset, overflows, &locations)).into_error()); }
         }
         let current=slide.elements.iter_mut().find(|element|element.bounds().0==id).ok_or_else(||Error::Conflict("part element missing".into()))?;
         // The children are drawn again under new IDs: settings made for them follow, or go with the children that are gone.
-        let (d, w) = rehome_review(&mut slide.review,page_index,slide_id,id,&parts[index].spec,&effective_spec,current,&mut element);
+        let (d, w) = rehome_review(&mut slide.review,page_index,slide_id,id,&parts[index].spec,&effective_spec,current,&mut element,native_guard.record_language);
         dropped = d;
         warnings = w;
         declare_decoration(&mut slide.review,&declared);

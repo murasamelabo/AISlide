@@ -170,6 +170,7 @@ geometry and source-byte checks do not prove these human-reading properties.
 | 2-5 explicit from-to changes (roles, metrics, operating model) | `before-after/shift` |
 | 2-4 ordered steps with outcomes, optional supplied images | `flow/cards` |
 | Agenda or chapter list with durations | `list/agenda` |
+| Messages between 2-6 participants in order (a sequence diagram) | `flow/sequence` |
 | Numeric scores, common criteria, or three or more alternatives | Matrix/table |
 | Architecture, boundaries and handoffs between systems | Managed graph |
 | Equal-status topics without icons | Open rows/columns/grid |
@@ -280,6 +281,18 @@ overflow. Do not replace facts or drop qualifiers to make a layout fit.
 | `list-horizontal/icon-columns` | `icon_columns`: 2-4 `items:{label<=48, detail<=200, icon?, accent?}` (`IconColumn`), no enclosing cards. Do not send `detail_emphasis`; use `list/icon-rows` for inline phrase emphasis |
 | `list-horizontal/fact-columns` | `fact_columns`: 2-6 `items:{value<=24 (text), label<=48, unit<=12, detail<=160, qualifier<=100}`, optional `columns` 2-3 (max two rows) and `accent` |
 | `list-horizontal/image-columns` | `image_columns`: 2-4 `items:{image, label<=48, detail<=160, caption<=80}`; approved images contain without cropping |
+| `flow/sequence` | `sequence`: `participants` 2-6 `{id, label<=24}`, `messages` 1-12 in order `{from, to, label<=40 (required, one line), reply}`; `from`/`to` are participant IDs, the same ID in both draws a loop beside that lifeline, `reply: true` a dashed return arrow |
+
+A sequence is drawn as participant boxes, dashed lifelines and one arrow per
+message, top to bottom; do not build one from helper nodes of
+`diagram/custom`. A label is one line above its arrow, in the gap beside the
+sender's lifeline on the receiver's side. Names and labels are 16px, and guided
+creation sizes the boxes and rows for the raised text: at 24px
+(`authoring.context: "projection"`) nine messages fit, and a label holds about
+23 full-width characters with two participants, 15 with three, 11 with four, 8
+with five and 7 with six. What does not fit is reported with those numbers at
+`/data/messages/N`, `/data/messages/N/label` or `/data/participants/N/label`;
+shorten, use fewer participants or split the exchange across slides.
 
 Milestones, qualifiers and captions use 14px, headings/body use 18/16px;
 headline facts use 44px with 22px units. Roadmap spacing is categorical, never
@@ -323,6 +336,18 @@ swimlane flow or C4 relation that would still pass through another box is
 rejected rather than drawn. In PowerPoint those custom routes are freeform
 lines: they keep their shape but do not follow a moved box, so change the part
 data in AISlide instead of dragging steps in Office.
+
+In guided creation the step frames of a swimlane take the height their names
+need at the raised text size, up to the free height of the lane, and flow
+labels get a frame for that size. Keep step names short all the same: at 24px
+(`authoring.context: "projection"`) with three lanes a task box holds two
+lines of about 3 full-width characters at seven columns, 4 at six, 5 at five
+and 6 at four or fewer. Four or five lanes leave a task box one line; a
+decision diamond holds one line of 2 to 4 characters with three or four lanes
+and nothing with five. At 16px (reading) with three lanes a task box holds
+four lines of about 4 characters at seven columns and of 9 at four. A name
+that does not fit is rejected with a message that gives these numbers for
+that swimlane; use fewer columns or lanes, shorter names or `diagram/custom`.
 
 ## Section Divider
 

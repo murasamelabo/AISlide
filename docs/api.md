@@ -492,7 +492,15 @@ The last two are converted to managed-graph geometry and drawn by the diagram
 engine, so connectors stay glued to their boxes. Swimlane columns follow the
 longest forward path unless `column` pins a step; `exception` and return flows
 are dashed routes through lane channels and column gutters, and flows that
-would skip past an occupied cell use the same free space. The C4 view places
+would skip past an occupied cell use the same free space. Where guided
+creation raises the text (`authoring.context` or `body_font_min`), the step
+frames take the height their names need at that size, up to the free height
+of the lane, and flow-label frames are sized for it; the room stays small: at
+24px with three lanes a task box holds two lines of about 3 full-width
+characters at seven columns and of 6 at four or fewer, and four or five lanes
+leave one line. A step or lane name that does not fit is a
+`LAYOUT_TEXT_OVERFLOW` with its `path` (`/data/steps/0/label`) and a message
+that gives what the frame holds. The C4 view places
 people left, external systems right and containers then databases inside the
 system boundary in at most three rows of up to three, choosing slots and ports
 that keep relation lines out of unrelated boxes. Both parts reject a route that
@@ -501,10 +509,40 @@ their custom routes are freeform lines that keep their shape but do not follow
 a moved box. Where a label field is omitted, English defaults such as `Plan`,
 `Actual`, `Variance`, `Value`, `Cumulative` and `Emotion` are used; pass
 localized labels in the data. Including the five interactive prototypes, the
-catalog now has 143 entries in 37 categories. These 14 analysis entries are
+catalog now has 144 entries in 37 categories. These 14 analysis entries are
 marked `specialized: true`: they stay
 `recommended` for agents whose data fits `use_when`, while Studio lists them
 after the general variants and never selects one as a category default.
+
+`flow/sequence` (`sequence`) is a sequence diagram: 2-6
+`participants:{id,label}` (label up to 24 characters) and 1-12 ordered
+`messages:{from,to,label,reply?}` (label required, one line, up to 40
+characters; `from` and `to` are participant IDs). It is drawn on the part
+canvas and not by the diagram engine: one box per participant, a dashed
+lifeline from each box to the bottom of the part and one arrow per message from
+the sender's lifeline to the receiver's, top to bottom in input order, with the
+arrowhead at the receiver. Nothing else is drawn, so a lifeline needs no helper
+shape. `reply: true` draws the arrow dashed. A message whose `from` and `to`
+are the same participant is a small loop beside that lifeline (on its right;
+on its left for the last participant). A label is one line above its arrow in
+the gap between the sender's lifeline and the next lifeline toward the
+receiver, so the label of a message that passes other lifelines lies on none of
+them. Names and labels are 16px. Where guided creation raises the text
+(`authoring.context` or `body_font_min`), the participant boxes and the message
+rows take the height the text needs at that size. At 24px
+(`authoring.context: "projection"`) nine messages fit below one-line names,
+fewer when a participant sends to itself, and a label holds about 23
+full-width characters with two participants, 15 with three, 11 with four, 8
+with five and 7 with six; a participant name takes at most two lines of its
+box. Messages beyond the height are a `PART_TEXT_OVERFLOW` whose `path` is the
+first message without room (`/data/messages/9`) and whose message says how
+many fit at that size; a label or a name that does not fit is a
+`LAYOUT_TEXT_OVERFLOW` with its `path` (`/data/messages/3/label`,
+`/data/participants/1/label`) and what its frame holds. The generated
+description names the participants and then the messages by number in the
+order they are sent, with a reply marked. The entry is not `specialized`, and
+its catalog entry carries `keywords` (`sequence diagram`, `シーケンス図` and
+related words) that the MCP `part_catalog` search matches.
 
 Six non-card presets share the native-frame and fixed-font validation path:
 
@@ -842,7 +880,14 @@ and are deduplicated by source scope, element and diagnostic before the
 256-finding budget is enforced. `affected_page_indices` and
 `affected_slide_ids` list every affected selected page; `page_index` and
 `slide_id` remain the representative first page. Slide-owned findings remain
-individual and actionable, even when an element ID matches a template element.
+individual and actionable, even when an element ID matches a template element,
+with one exception: the `SMALL_TEXT` information about the source line
+(`source`) and page number (`page`) that guided creation draws at a fixed 12px
+says the same on every guided slide, so each is one finding per element ID and
+message with every selected page in `affected_page_indices` and
+`affected_slide_ids`. A source line or page number that the author resized is
+not part of it and is checked on its own page. A consumer that groups findings
+by page should read `affected_page_indices`, not only `page_index`.
 Renderer warnings include their optional `scope` for this distinction.
 `options.include_inherited` defaults to `true`; `false` omits inherited-only
 findings, not collisions involving slide-owned objects or unprojected native
@@ -936,7 +981,7 @@ Typed edits: `translate{ids,dx,dy}`, `align{ids,alignment,relative_to}`, `set_te
 
 Options: `page_indices?`, `pdf:false`, `preview:"contact_sheet"` (`pages` / `none` also accepted), `notes:false`, `source_report:false`, `preflight:true`, `max_dimension:1280` (160-1600), `min_font_size:16` (8-48), and lower-only `max_output_bytes` (up to 32MiB). All options are strict. The complete PPTX is always included. Supplemental visual output/preflight is limited to eight selected pages; notes and source metadata span the whole deck. The report excludes raw source text, table rows, raw binding values and original bytes, but attributions/locators may still be sensitive. Separate plaintext notes and source-report output require explicit opt-in; the PPTX itself remains an ordinary unredacted export.
 
-MCP `finalize_presentation({deck_id,expected_revision,expected_hash,name,options?,include_images?,detail?})` prepares the same bundle, binds safe filenames, verifies hashes and budgets, then exclusively publishes beneath the startup-approved output root. By default (`detail:"summary"` in all tool profiles), supplemental previews/checks use 640px and the first eight pages, disclosed by `page_scope` and the manifest; the PPTX always contains every slide. Explicit options override defaults; `detail:"full"` restores core defaults. At most 13 files including the manifest; 32MiB decoded total and at most 4MiB MCP response (capacity limits also apply). A thumbnail plus actual paths, hashes, sizes, check scope and manifest path are returned. `include_images:false` suppresses only the response image. Every destination is checked, all temporary files staged, and the manifest published last. Existing files are never replaced. No directory, URL or arbitrary file path is accepted from the request.
+MCP `finalize_presentation({deck_id,expected_revision,expected_hash,name,options?,include_images?,detail?})` prepares the same bundle, binds safe filenames, verifies hashes and budgets, then exclusively publishes beneath the startup-approved output root. By default (`detail:"summary"` in all tool profiles), supplemental previews/checks use 640px and the first eight pages; `page_scope` counts the distinct pages the call actually rendered (PDF, preview images) or preflighted as `selected` and the rest as `unselected`, so a PPTX-only call (`preview:"none"`, `preflight:false`, no PDF) reports `selected:0`, and the manifest `checks` list the pages; the PPTX always contains every slide. Explicit options override defaults; `detail:"full"` restores core defaults. At most 13 files including the manifest; 32MiB decoded total and at most 4MiB MCP response (capacity limits also apply). A thumbnail plus actual paths, hashes, sizes, check scope and manifest path are returned. `include_images:false` suppresses only the response image. Every destination is checked, all temporary files staged, and the manifest published last. Existing files are never replaced. No directory, URL or arbitrary file path is accepted from the request.
 
 The manifest format is `aislide.delivery`, version 1. It records actual producer/core versions and MCP transport, document revision/hash, file hashes, visual page scope, checks, findings and limitations. `producer.git_commit`, `core_git_commit` and `mcp_git_commit` are the HEAD short SHAs recorded at build or start (`unknown` when unavailable, or an `AISLIDE_GIT_COMMIT` override); they do not distinguish uncommitted working-tree changes, so they do not prove a clean build. `complete` is publication success, not quality approval; preflight can report findings. No source authenticity/freshness, semantic truth, accessibility certification or Office parity is asserted. Files are not a crash-atomic group. A structured `BUNDLE_PUBLICATION_FAILED` result lists exact successful paths and pending filenames with a `not_published`, `partially_published` or `published_with_error` status. Published files are never cleaned up automatically; only owned temporary paths are removed. Cancellation after a link may leave outputs; inspect the manifest and hashes before retrying with a new name. Root checks do not establish hard immunity to hostile local path races. See [delivery workflow and example](authoring/README.md#delivery-bundles).
 
@@ -1325,7 +1370,7 @@ The server keeps the images of a review in its process, at most 128 MiB, and ref
 | --- | --- | --- |
 | `best_practice_profiles` | None | Four purpose-specific English profiles and default color |
 | `best_practice_guide` | `profile_id` | English common/profile guide, pattern capabilities, limits and Rust-derived `GuidedInput` schema |
-| `validate_guided_presentation` | `input: GuidedInput` | Pure preflight `{ready,issues,diagnostics?,warnings?,warnings_omitted?,review_required,expression?,semantic_truth_verified:false,office_visual_parity:false}`. Slide problems from every slide are collected in `issues`, each led by the input's slide ID and the part field path (or the slide's own `field`), and in `diagnostics` (`{code,slide_id,preset?,path?,field?,evidence_ids?,message,measured_px?,available_px?}`): a text that does not fit at its fixed size (`PART_TEXT_OVERFLOW`, `PART_MISSING_GLYPHS`) or on the finished slide (`LAYOUT_TEXT_OVERFLOW`, `LAYOUT_MISSING_GLYPHS`), and a part that cannot be created (`PART_INVALID`, with `path` for a diagram node or group outside the canvas). Through MCP the one-line and three-line rules of part texts and the paired item counts of comparison panels are `PART_INVALID` diagnostics here, while `create_guided_presentation` rejects them. `warnings` (`SOURCE_LINE_SHORTENED`, `SMALL_TEXT`) do not change `ready`; at most 200 are listed, and `warnings_omitted` counts the rest. `expression` is the deck's part mix: `{slides,parts:[{preset,slides,instances}],other_presets?,longest_runs:[{preset,slides,first_slide_id,last_slide_id}],relationship_diagrams,relationship_presets,without_parts,note}`, information for review and never a quota |
+| `validate_guided_presentation` | `input: GuidedInput` | Pure preflight `{ready,issues,diagnostics?,warnings?,warnings_omitted?,review_required,expression?,semantic_truth_verified:false,office_visual_parity:false}`. Slide problems from every slide are collected in `issues`, each led by the input's slide ID and the part field path (or the slide's own `field`), and in `diagnostics` (`{code,slide_id,preset?,path?,field?,evidence_ids?,message,measured_px?,available_px?}`): a text that does not fit at its fixed size (`PART_TEXT_OVERFLOW`, `PART_MISSING_GLYPHS`) or on the finished slide (`LAYOUT_TEXT_OVERFLOW`, `LAYOUT_MISSING_GLYPHS`), and a part that cannot be created (`PART_INVALID`, with `path` for a diagram node or group outside the canvas). Through MCP the one-line and three-line rules of part texts and the paired item counts of comparison panels are `PART_INVALID` diagnostics here, while `create_guided_presentation` rejects them. `warnings` (`SOURCE_LINE_SHORTENED`, `SMALL_TEXT`, and for a `diagram/custom` part the graph findings `GRAPH_LABEL_OVERLAP`, `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_LABEL_WRAPPED`, `GRAPH_NODE_LABEL_SHRINK_LIMIT` and `GRAPH_NODE_PADDING`, see [Graph Diagnostics](#graph-diagnostics)) do not change `ready`; at most 200 are listed, and `warnings_omitted` counts the rest. `expression` is the deck's part mix: `{slides,parts:[{preset,slides,instances}],other_presets?,longest_runs:[{preset,slides,first_slide_id,last_slide_id}],relationship_diagrams,relationship_presets,without_parts,note}`, information for review and never a quota |
 | `create_guided_presentation` | `id`, `input: GuidedInput` | New `{document,validation,profile_id,model_inference:false}`; no existing document or file is replaced |
 
 Profiles are `consulting-decision`, `technical-explainer`, `event-talk`, and `status-report`. The [guided authoring contract](authoring/README.md) defines the evidence, headline ledger, numeric JSON pointers and decision issue fields. All actual document behavior is computed in Rust; no model or source URL is contacted. `ready` means compilable input and measured text layout, not factual or semantic verification. Notes and creation records require privacy review before redistribution.
@@ -1344,7 +1389,14 @@ briefing text retains the legacy 12px floor, including step pills; explicitly
 small diagram annotations can remain below 12px.
 Frame padding scales with resized content; pictures and small square/circular
 markers are contained and centered in their scaled slots without changing
-their aspect, and picture crops remain unchanged. Text that still
+their aspect, and picture crops remain unchanged. Text scales by the smaller
+of the two axis factors, within 8-120px: the font size of each element and,
+with it, the sizes written on its rich runs and paragraph spacing given in
+points. The heading and detail of a diagram node and the heading of a group are
+such runs, so they are drawn at the scaled size, like edge labels; the same
+holds for `add_part` on a `preset-visual-content` layout and for `update_part`
+of a part without `layout`. Guided creation keeps a run that was at least 12px
+on the part canvas from ending below 12px. Text that still
 does not fit rejects creation rather than silently shrinking body text.
 
 Generated page footers use a native `slidenum` field plus the AISlide-owned
@@ -1385,6 +1437,21 @@ from supplied titles, subtitles, labels, axes, categories, series/values and
 diagram connections. Descriptions omit repeated title/subtitle labels and empty
 connection sections. Matrix, RACI, heatmap and Harvey-matrix descriptions retain
 row/column associations rather than only listing flattened labels.
+The descriptions are written in the language of the guided input: Japanese
+text for `language: "ja"` (`題名。ラベル：利用者、アプリ。つながり：1.
+利用者からアプリへ：開く。`), and English headings for every other language
+(`Title. Labels: User; App. Connections: User -> App (open)`). A connection
+leaves out what has no label: an unlabeled edge has no `()`, an unlabeled node
+leaves its end out (`from User (open)`, `to App (open)`; `利用者から：開く`,
+`アプリへ：開く`), and an edge between two unlabeled nodes is its label alone.
+An edge that would leave only one node's name, or nothing, is not listed.
+A `flow/sequence` part names its participants and then its messages by number
+in the order they are sent: `題名。参加者：利用者、アプリ。メッセージ：1.
+利用者からアプリへ：開く。2. アプリから利用者へ（応答）：表示。` and
+`Title. Participants: User; App. Messages: 1. User -> App (open); 2. App ->
+User, reply (show)`. A message of a participant to itself reads
+`アプリの内部処理：確認` and `App -> itself (check)`, and its reply to itself
+`アプリの内部処理（応答）：確認` and `App -> itself, reply (check)`.
 Picture/icon `alt` is retained. Titles are bounded to 500
 Unicode scalars and descriptions to 4000; overlong descriptions carry an explicit
 truncation marker and do not alter source data. This metadata is a starting
@@ -1407,7 +1474,13 @@ accept `generated`, and Undo restores the mark.
 The mark is not saved in the PPTX. `open_presentation` (SDK `openPresentation`,
 MCP `open_pptx`) gives it back to each description of a managed part's groups
 and charts that equals the description that the core writes from the part's
-definition, and the rules above apply from then on. No other way of opening a
+definition, and the rules above apply from then on. The comparison accepts
+every form the core has written: the Japanese and the English form of today,
+whatever the language of the deck, and the English form of earlier versions
+(which listed unlabeled connections as `A -> ()`). `update_part` then writes
+the description again in the form of today: in the language of the creation
+record (`guided_record`) where the document keeps one, otherwise in the
+language the description is in. No other way of opening a
 document gives it back: a project checkpoint (SDK `openProject`, MCP
 `open_project`) and Studio, SDK or MCP recovery keep the marks that the
 document was stored with. A description that an earlier version of AISlide
@@ -1456,7 +1529,7 @@ MCP also keeps the guided inputs it validated, so that a deck is sent once and a
 
 | Operation | Request fields besides op | Result |
 | --- | --- | --- |
-| `part_catalog` | None | Version, 143 presets (including five interactive prototypes), `related` (parts a preset does not cover: the managed `diagram/custom` graph with keywords, use_when/avoid_when and an `add_part` example), Rust-derived `PartSpec` schema, style and default bounds |
+| `part_catalog` | None | Version, 144 presets (including five interactive prototypes; a preset may carry search `keywords`), `related` (parts a preset does not cover: the managed `diagram/custom` graph with keywords, use_when/avoid_when and an `add_part` example), Rust-derived `PartSpec` schema, style and default bounds |
 | `create_part` | `id`, `spec`, optional `theme` | Validated ordinary `Element::Group`; does not create persistent metadata |
 | `insert_part` | `document`, `expected_revision`, `slide_id`, `id`, `spec` | Atomic `TransactionResult`, including part metadata and undo receipt |
 | `update_part` | Same as insert | Regenerates a current metadata part; retains placement unless an explicit layout changes it |
@@ -1549,7 +1622,7 @@ SDK: `client.partCatalog()`, `client.createPart({id,spec,theme?})`, `session.add
 
 The catalog includes `interactive/summary`, `interactive/dashboard`,
 `interactive/timeline`, `interactive/comparison`, and `interactive/map`:
-143 presets across 37 categories. These are typed components, not imported
+144 presets across 37 categories. These are typed components, not imported
 HTML or a connection to PowerPoint Copilot's private web-extension catalog.
 
 Core operation `preview_interactive` and SDK
@@ -1778,6 +1851,7 @@ at 32 KiB, and contain `code`, `severity`, `graph_id`, `entity_id`, `element_ids
 Bounds are in the final graph group's local coordinate space.
 
 Codes include `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_LABEL_OVERLAP`,
+`GRAPH_EDGE_LABEL_WRAPPED` (info),
 `GRAPH_NODE_LABEL_WRAPPED` (info), `GRAPH_NODE_LABEL_SHRUNK` (info),
 `GRAPH_NODE_LABEL_SHRINK_LIMIT` (warning), `GRAPH_NODE_DETAIL_SHRUNK` (info) and
 `GRAPH_NODE_PADDING` (warning). The engine raises the top and bottom padding of
@@ -1796,6 +1870,37 @@ Automatic label search includes group-border stroke strips as well as nodes,
 headers and badges; it can retain a warned fallback when space is exhausted.
 Explicit positions remain authoritative. `on_overlap:error` rejects those
 collisions, including borders; default `warn` retains the position.
+
+An automatic edge label keeps the frame of its one line for as long as a free
+position exists. At the requested `label_font_size` the search tries, in this
+order: the middle and the quarters of each route segment on both sides, 8, 16
+and 24px from the segment, with 3px kept free around the frame; then every 5 %
+of the four longest segments at the same distances, first with the 3px and then
+without (a frame that touches nothing is not an overlap finding either); then
+the same positions further from the segment in 8px steps, as far as the edge's
+own nodes reach across it (240px at most), so that a label can pass the node
+beside it, again first with the margin and then without. Only when none of these is free does the frame narrow to 75 %, 50 %
+and one character of the width, which breaks the label where the line ends, and
+after that the font shrinks towards 12px. When nothing is free at all, the
+fallback is the candidate with the fewest real overlaps, then the fewest added
+lines, then the larger font, then the least within the 3px margin. A label that ends up with more
+lines than the author broke is reported as `GRAPH_EDGE_LABEL_WRAPPED` with
+`lines` and `font_size`; move the nodes it connects apart, shorten it or set
+`label_placement`. A label with `label_placement` keeps its one-line frame and
+is not reported as wrapped.
+
+Outside a graph transaction, the findings an author has to act on are repeated
+where the diagram is checked: `validate_guided_presentation` and
+`create_guided_presentation` list `GRAPH_LABEL_OVERLAP`,
+`GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_LABEL_WRAPPED`,
+`GRAPH_NODE_LABEL_SHRINK_LIMIT` and `GRAPH_NODE_PADDING` of a `diagram/custom`
+part among `warnings`, with `path` pointing at the edge label or the node
+(`/data/graph/edges/0/label`), and `preflight_presentation` reports the first
+four for a verified managed diagram under the check `diagram_labels`, with the
+same code and severity, the label and the elements it touches as `element_ids`
+and the part in `part_ids` (a card without its padding is `CONTAINER_PADDING`
+there). The message starts with the edge or node and the diagram:
+`Edge 'e2' of diagram 'guided-part-1': ...`.
 
 Successful graph insert/update/apply, including no-ops and diagram parts in
 mixed batches, add optional core transaction `diagnostics` for the final
@@ -1828,7 +1933,7 @@ remains false.
 
 `GraphIcon` is `{base64,mime_type,alt?}` in direct core/SDK calls, with PNG/JPEG bytes rather than a path, URL or raw SVG. MCP accepts either that form or a prepared handle, `{asset_id,mime_type?,alt?}`, and resolves the handle to inline data before calling core. The `schema.$defs.GraphIcon` entry that MCP returns from `part_catalog`, `graph_catalog` and `best_practice_guide` documents both forms. The catalogs from core, the CLI and the SDK describe only the inline form, and core rejects `asset_id`. Set `icon` to null or omit it on a complete replacement to remove an icon; an icon-mode node must also return to `presentation: "card"`. Each payload uses the existing 1 MiB/4096px/64 MiB decoder bounds; total encoded node and boundary icons share a 3 MiB budget. Document/metadata/response budgets can reject a graph before these maxima. Use `create_graph_icon` for generic imported images: inert SVG becomes PNG at a 256px longest side, larger PNG/JPEG images are downsampled in their format, and smaller rasters retain their bytes. Prepared cloud PNGs bypass this helper to preserve originals up to 512px. Normal `create_asset` behavior is unchanged. Alt text is at most 500 characters.
 
-Omitted presentation preserves legacy card output, including the aspect-fitted picture beside the label at up to 48 graph pixels. Icon mode places a picture above an editable label with a transparent native connection anchor; Studio service icons start at 160x140 with 16px labels. Node headings and details are written as paragraphs inside the node shape (or icon-mode anchor), with text padding reproducing the fitted label frame and an 8px-scaled space before the detail, so Office moves and resizes the text with its shape. Boundary headers are likewise written inside the boundary rectangle. Centered single-frame labels raise thin top/bottom padding toward 8 px only when the measured text still fits. A boundary with an icon becomes a nested PowerPoint group of its rectangle and picture. A node icon stays a separate sibling picture because AISlide connectors attach only to siblings; direct Office movement of only the node shape does not move that picture. Edge labels and badges remain separate objects because PowerPoint connectors cannot hold text. Logical boundary nesting is metadata, not nested PowerPoint groups. Graph-editor movement moves the complete node. Vendor colors and proportions remain unchanged, not live theme bindings.
+Omitted presentation preserves legacy card output, including the aspect-fitted picture beside the label at up to 48 graph pixels. Icon mode places a picture above an editable label with a transparent native connection anchor; Studio service icons start at 160x140 with 16px labels. The text of an icon node starts 8px under the room of the icon and is aligned to the top, with or without a `detail`. The icon takes what the text leaves, at most 55 % of the node height and 96px: a label without detail reserves two lines (2.5 times its size), and a heading with a detail reserves 1.25 times the size per line plus the 8px gap, or what the heading and the detail measure at the node width where they wrap by themselves (a heading with `label_fit:"shrink"` counts as one line). The icon gives way to wrapped text down to 24px; text that needs more is rejected as not fitting. Node headings and details are written as paragraphs inside the node shape (or icon-mode anchor), with text padding reproducing the fitted label frame and an 8px-scaled space before the detail, so Office moves and resizes the text with its shape. Boundary headers are likewise written inside the boundary rectangle. Centered single-frame labels raise thin top/bottom padding toward 8 px only when the measured text still fits. A boundary with an icon becomes a nested PowerPoint group of its rectangle and picture. A node icon stays a separate sibling picture because AISlide connectors attach only to siblings; direct Office movement of only the node shape does not move that picture. Edge labels and badges remain separate objects because PowerPoint connectors cannot hold text. Logical boundary nesting is metadata, not nested PowerPoint groups. Graph-editor movement moves the complete node. Vendor colors and proportions remain unchanged, not live theme bindings.
 
 Operation batches contain 1-128 entries. `put_node`, `put_edge`, `put_group` carry a complete typed `node`, `edge` or `group`. `move` takes `{ids,dx,dy}`; `remove` takes `{ids}`; `align` takes `{ids,alignment}` with left/center/right/top/middle/bottom; `layout` takes `{columns}` in 1-8. Selection is 1-120 unique existing IDs. Alignment requires at least two nodes. Moving an ancestor moves every descendant once, including multi-selection. Removing a node removes incident edges; removing boundaries promotes direct children to the nearest remaining parent without changing absolute bounds. Grid preserves sizes and fails when they do not fit; with boundaries, all nodes must belong to a group. Grid is disabled/rejected for nested boundaries. Validation is atomic.
 

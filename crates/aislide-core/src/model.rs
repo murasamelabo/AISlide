@@ -109,7 +109,10 @@ pub(crate) fn preset_text_inset(element: &Element) -> Option<TextPadding> {
     let Element::Shape { preset, width, height, visual, .. } = element else { return None; };
     // Custom connection sites are written as custGeom whose text rectangle is the whole frame.
     if visual.as_ref().is_some_and(|style| !style.connection_sites.is_empty()) { return Some(TextPadding::default()); }
-    let (width, height) = (*width, *height);
+    // The frame as the file holds it, in whole EMU. A file is written from the frame of the model and read back with the frame in whole
+    // EMU, and both must find the same rectangle: its distances are rounded to whole EMU, and near half an EMU the two frames would round
+    // them apart. A circle of 42.796875px lost an EMU of its zero padding that way and came back with a negative inset.
+    let (width, height) = ((*width * 9525.0).round() / 9525.0, (*height * 9525.0).round() / 9525.0);
     let short = width.min(height);
     let adjustment = |default: f64| visual.as_ref().and_then(|style| style.adjustments.iter().find(|adjustment| adjustment.name == "adj")).map_or(default, |adjustment| f64::from(adjustment.value));
     let uniform = |inset: f64| TextPadding { left: inset, right: inset, top: inset, bottom: inset };

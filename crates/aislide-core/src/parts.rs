@@ -10,12 +10,14 @@ mod charts;
 mod diagrams;
 mod editorial;
 mod process;
+mod sequence;
 pub mod state;
 pub use briefing::{AgendaItem, BODY_SIZE_MAX, BODY_SIZE_MIN, Callout, CalloutRegion, IconCard, IconRow, PartMessage, ShiftRow, StepCard};
 pub use business::{BulletRow, HarveyRow, HeatmapRow, KpiCard, KpiStatus, ParetoItem, RaciTask, Risk, VarianceRow};
 pub use catalog::catalog;
 pub use editorial::{EditorialStep, FactColumn, IconColumn, ImageColumn, RoadmapPhase};
 pub use process::{ArchitectureElement, ArchitectureKind, ArchitectureRelation, FishboneCategory, FishboneCause, JourneyRow, SankeyLink, SankeyNode, StepShape, SwimlaneFlow, SwimlaneStep};
+pub use sequence::{SequenceMessage, SequenceParticipant};
 
 /// Allowed `body_size` (px) of a comparison panel; the briefing presets use `BODY_SIZE_MIN`/`BODY_SIZE_MAX`.
 pub const PANEL_BODY_SIZE_MIN: f64 = 16.0;
@@ -165,6 +167,11 @@ pub enum PartData {
         #[schemars(length(min = 2, max = 16))] steps: Vec<SwimlaneStep>,
         #[schemars(length(min = 1, max = 24))] flows: Vec<SwimlaneFlow>,
     },
+    /// A sequence diagram: `participants` in a row, a lifeline under each, and `messages` as arrows between two lifelines from top to bottom.
+    Sequence {
+        #[schemars(length(min = 2, max = 6))] participants: Vec<SequenceParticipant>,
+        #[schemars(length(min = 1, max = 12))] messages: Vec<SequenceMessage>,
+    },
     Sankey { #[schemars(length(min = 2, max = 16))] nodes: Vec<SankeyNode>, #[schemars(length(min = 1, max = 32))] links: Vec<SankeyLink>, #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 8))] unit: String, #[serde(default, skip_serializing_if = "Option::is_none")] message: Option<PartMessage> },
     Journey {
         #[schemars(length(min = 2, max = 6), inner(length(min = 1, max = 20)))] stages: Vec<String>,
@@ -263,7 +270,7 @@ fn validate_data(data: &PartData) -> Result<()> {
         PartData::IconCards { .. } | PartData::IconRows { .. } | PartData::ShiftRows { .. } | PartData::StepCards { .. } | PartData::Agenda { .. } | PartData::ScreenshotCallouts { .. }
         | PartData::OpenSteps { .. } | PartData::RailSteps { .. } | PartData::Roadmap { .. } | PartData::IconColumns { .. } | PartData::FactColumns { .. } | PartData::ImageColumns { .. }
         | PartData::KpiCards { .. } | PartData::BulletGraphs { .. } | PartData::Variance { .. } | PartData::HarveyMatrix { .. } | PartData::Heatmap { .. } | PartData::Raci { .. }
-        | PartData::RiskMatrix { .. } | PartData::Pareto { .. } | PartData::ControlChart { .. } | PartData::Fishbone { .. } | PartData::Swimlane { .. } | PartData::Sankey { .. }
+        | PartData::RiskMatrix { .. } | PartData::Pareto { .. } | PartData::ControlChart { .. } | PartData::Fishbone { .. } | PartData::Swimlane { .. } | PartData::Sequence { .. } | PartData::Sankey { .. }
         | PartData::Journey { .. } | PartData::Architecture { .. } => briefing::validate(data)?,
         PartData::Diagram { graph } => crate::graphs::validate(graph)?,
         PartData::Chart { categories, series, x_axis, y_axis } => {
@@ -508,10 +515,16 @@ pub(crate) fn create_located(id: &str, spec: &PartSpec, theme: &crate::design::T
 }
 
 fn graph_part(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec, theme: &crate::design::Theme, diagram_pointers: bool) -> std::result::Result<(Element, TextLocations), PartFailure> {
-    let Some(layout) = &spec.layout else { return crate::graphs::create_detailed(id, graph, theme, diagram_pointers); };
+    // A diagram names its nodes itself. A preset that the engine draws names the texts of its own spec, where it has names for them (the
+    // steps, lanes and flow labels of a swimlane).
+    let Some(layout) = &spec.layout else {
+        let (element, located) = crate::graphs::create_detailed(id, graph, theme, diagram_pointers)?;
+        let locations = if diagram_pointers { located } else { process::locations(spec, &crate::graphs::render_prefix(id, graph)?) };
+        return Ok((element, locations));
+    };
     let (graph_id, rendered_graph, content_height) = graph_context(id, spec, graph)?;
     let small_annotations = crate::graphs::small_annotation_ids(&graph_id, &rendered_graph)?;
-    let locations = if diagram_pointers { crate::graphs::node_locations(&graph_id, &rendered_graph)? } else { TextLocations::new() };
+    let locations = if diagram_pointers { crate::graphs::node_locations(&graph_id, &rendered_graph)? } else { process::locations(spec, &crate::graphs::render_prefix(&graph_id, &rendered_graph)?) };
     let (raw_h, raw_v) = (layout.width / 1152.0, layout.height / content_height);
     let (scale_x, scale_y) = if layout.fit == PartFit::Contain { let scale = raw_h.min(raw_v); (scale, scale) } else { (raw_h, raw_v) };
     let enlarged = scale_x > 1.0 + 1e-6 || scale_y > 1.0 + 1e-6;
@@ -842,6 +855,48 @@ pub(crate) fn part_overflow_details(preset: &str, overflows: Vec<LayoutOverflow>
 
 pub(crate) fn layout_overflow(element: &Element, theme: &crate::design::Theme) -> Result<Option<LayoutOverflow>> {
     Ok(layout_overflows(element, theme)?.into_iter().next())
+}
+
+/// How much the frame of a finished text element holds at the size and line height of its first paragraph: the number of lines, the
+/// number of full-width characters on one line, and that size. Counted with the measurement of the layout check, so text within both
+/// numbers is text that the check accepts. `None` for an element without a text frame, and where the frame holds no line or character.
+pub(crate) fn text_capacity(element: &Element, theme: &crate::design::Theme) -> Result<Option<(usize, usize, f64)>> {
+    let (Element::Text { width, height, font_size, bold, format, .. } | Element::Shape { width, height, font_size, bold, format, .. }) = element else { return Ok(None); };
+    let [_, _, frame_width, frame_height] = format.content_frame(*width, *height, matches!(element, Element::Shape { .. }));
+    if frame_width <= 0.0 || frame_height <= 0.0 { return Ok(None); }
+    // One paragraph like the first, holding `count` full-width characters, in a frame of the same width.
+    let probe = |count: usize| -> Result<crate::layout::Measurement> {
+        let text = "\u{3042}".repeat(count);
+        let mut format = format.clone();
+        format.paragraphs.truncate(1);
+        if let Some(paragraph) = format.paragraphs.first_mut() {
+            paragraph.runs.truncate(1);
+            paragraph.space_before = None; paragraph.space_after = None;
+            if let Some(run) = paragraph.runs.first_mut() { run.text = text.clone(); run.field = None; }
+        }
+        crate::layout::graph_rich_metrics(&text, frame_width, 4096.0, *font_size, *bold, &format, theme)
+    };
+    let fits_a_line = |count: usize| -> Result<bool> { let measured = probe(count)?; Ok(measured.lines == 1 && f64::from(measured.measured_width) <= frame_width + 1.0) };
+    let mut characters = 0;
+    while characters < 64 && fits_a_line(characters + 1)? { characters += 1; }
+    if characters == 0 { return Ok(None); }
+    let (one, two) = (probe(characters)?, probe(characters + 1)?);
+    let line = f64::from(one.measured_height);
+    // What a second line adds, which a text of more than one line pays for each further line.
+    let pitch = if two.lines == 2 && two.measured_height > one.measured_height { f64::from(two.measured_height) - line } else { line };
+    // The check accepts text up to a pixel beyond the frame.
+    if line <= 0.0 || frame_height + 1.0 < line { return Ok(None); }
+    let lines = 1 + ((frame_height + 1.0 - line) / pitch).floor() as usize;
+    let size = format.paragraphs.first().into_iter().flat_map(|paragraph| &paragraph.runs).filter_map(|run| run.style.font_size).fold(f64::NAN, f64::max);
+    Ok(Some((lines, characters, if size.is_nan() { *font_size } else { size })))
+}
+
+/// What the preset of a part says about one of its texts that does not fit the finished slide, in place of the general advice: how much
+/// the frame of the text holds and what to change. `pointer` is where the text is in the spec (`TextLocation::pointer`), `element` the
+/// finished element that shows it. `None` for a preset or a text without advice of its own.
+pub(crate) fn fit_advice(spec: &PartSpec, pointer: &str, element: &Element, theme: &crate::design::Theme) -> Result<Option<String>> {
+    if let Some(advice) = sequence::fit_advice(spec, pointer, element, theme)? { return Ok(Some(advice)); }
+    process::fit_advice(spec, pointer, element, theme)
 }
 
 pub(crate) struct Drawing { prefix: String, pub elements: Vec<Element>, places: std::collections::BTreeMap<String, String>, pointers: std::collections::BTreeMap<String, String>, theme: Option<crate::design::Theme> }
