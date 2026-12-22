@@ -539,6 +539,7 @@ fn decorate_part(parts: &mut BTreeMap<String, Vec<u8>>, path: &str, elements: &[
 }
 
 pub fn export_pptx(deck: &Deck) -> Result<Vec<u8>> {
+    let _phase = crate::timing::span(crate::timing::Phase::Save);
     validate_deck(deck)?;
     let mut fallback = Design::default(); fallback.layouts.truncate(1);
     let design = deck.design.as_ref().unwrap_or(&fallback);

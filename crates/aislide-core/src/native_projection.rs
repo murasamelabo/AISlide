@@ -8,7 +8,6 @@
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, VecDeque}, sync::Arc};
 
 const MAX_ORIGINS: usize = 8;
@@ -122,9 +121,9 @@ fn build(package: &Package, source: &NativeDeck) -> Result<ProjectionIndex> {
 }
 
 // Native verification already reads the origin, including in one-request CLI processes.
-pub(crate) fn remember(bytes: &[u8], package: &Package, source: &NativeDeck) -> Result<()> {
-    let hash = format!("{:x}", Sha256::digest(bytes));
-    if cached(&hash).is_none() { store(hash, build(package, source)?)?; }
+/// `sha256` is the digest of the bytes that `package` was opened from.
+pub(crate) fn remember(sha256: &str, package: &Package, source: &NativeDeck) -> Result<()> {
+    if cached(sha256).is_none() { store(sha256.to_owned(), build(package, source)?)?; }
     Ok(())
 }
 
@@ -157,10 +156,9 @@ fn append_color_warning(part: &ProjectionPart, page_index: usize, seen: &mut BTr
 fn origin_index(document: &Document) -> Result<Option<Arc<ProjectionIndex>>> {
     let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) else { return Ok(None); };
     if let Some(index) = cached(&origin.sha256) { return Ok(Some(index)); }
-    let bytes = STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("native origin encoding".into()))?;
-    if format!("{:x}", Sha256::digest(&bytes)) != origin.sha256 { return Err(Error::Conflict("import origin hash mismatch".into())); }
-    let package = Package::open(bytes)?;
-    let source = native::read(&package)?;
+    let decoded = crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("native origin encoding".into()))?);
+    if decoded.sha256() != origin.sha256 { return Err(Error::Conflict("import origin hash mismatch".into())); }
+    let (package, source) = decoded.native()?;
     Ok(Some(store(origin.sha256.clone(), build(&package, &source)?)?))
 }
 

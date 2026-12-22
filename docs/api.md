@@ -10,6 +10,43 @@ Requests default to fixed `large`: 256 slides, 8192 total elements, 32 MiB compl
 
 MCP defaults to the lightweight `compact` tool profile: JSON appears once in `content[0].text`, without a duplicate `structuredContent`. `--tool-profile full` retains legacy duplication for results up to 64 KiB. `authoring_capabilities` no longer repeats the part and graph schemas in `visual_authoring.revision_edit_schema` (the `update_part` and `update_graph` edits name `part_catalog` and `graph_catalog` as the source of their `spec` schema), so its response stays near 32 KiB and a core test keeps it under 48 KiB; under `--tool-profile full` it receives `structuredContent` like any other result below the limit. Callers should read `content[0].text`, which both profiles carry, and not depend on `structuredContent`. Both profiles retain the fully serialized response budget; tool profiles are independent of document capacity profiles.
 
+## Request Timing
+
+Any request object accepts `timing: true` beside `op`. The answer, when it is a JSON object, then carries one more member, `timing`, which tells where the time of that request went:
+
+```json
+{"timing":{"unit":"ms","total":412.6,"phases":{"read":3.1,"parse":21.4,"verify":96.0,"edit":18.2,"seal":101.7,"origin":88.3,"save":52.9,"check":14.0,"serialise":9.8,"other":7.2},"counts":{"read":1,"parse":2,"verify":1,"edit":2,"seal":1,"origin":3,"save":2,"check":1,"serialise":1}}}
+```
+
+`total` and every phase are milliseconds, rounded to a microsecond. `phases` lists only the phases that the request entered, and `counts` how often each was entered. The phases do not overlap: a phase that runs inside another one stops the clock of the outer phase, so the phases and `other` add up to `total`.
+
+| Phase | What it covers |
+| --- | --- |
+| `read` | Reading the request from standard input (CLI only). |
+| `parse` | Reading the JSON (CLI), checking the request against its budgets and reading it into its typed form. |
+| `verify` | Verifying the document that the request carries, without `origin` and `save`. |
+| `edit` | Applying the edit to the verified document. |
+| `seal` | Sealing a document that the request produced, without `origin` and `save`. |
+| `origin` | Decoding, digesting, opening and reading the presentation that a document was opened from. |
+| `save` | Writing a deck as a presentation: into its original package or as a generated one, with its metadata. |
+| `fonts` | Reading the installed fonts and preparing a font system. |
+| `build` | Building the slides of a guided presentation. |
+| `layout` | Walking a deck to measure its text and report layout issues. |
+| `measure` | Shaping text to measure it; the count is the number of texts measured. |
+| `weight` | Looking up the weight of a font face. |
+| `scene` | Building the drawing of a page. |
+| `raster` | Parsing the drawing of a page and rasterising it. |
+| `encode` | Encoding pages as PNG, JPEG or PDF, and fitting or joining preview images. |
+| `check` | Checking the answer against its budgets. |
+| `serialise` | Writing the answer as JSON (CLI only), measured by a pass that writes nowhere. |
+| `other` | The rest of `total`. |
+
+The time starts when the CLI begins to read its request and ends before it writes the answer, so starting the process and writing to the pipe are not in it. A caller of `execute_request` in the library gets the phases of the core without `read` and `serialise`. `timing` is added after the answer was checked against its budget, and is a few hundred bytes.
+
+Pages of a preview or a static export are drawn several at the same time (see static export below). The time that passed while they were drawn is then divided between `raster` and `encode` in the proportion in which the drawing threads spent theirs, so the phases still add up to `total`; they are not processor time. For a PDF that time is all in `encode`.
+
+A request without `timing`, or with `timing: false`, is not measured, and its answer has no `timing` member: it is byte for byte the answer that the request had before this option existed. Any other value of `timing` is refused. A request that fails answers with its error alone. The asynchronous entry that Studio uses (`execute_request_async`) does not take the member. The MCP server and the SDK do not send it.
+
 ## Single-file PPTX
 
 `open_presentation` takes `{id, base64}` for one nonencrypted standard Open XML PPTX and returns `{document, warnings, objects, format:"open_xml_pptx"}`. It reads current native slide, master, layout, theme, table, chart and picture XML. It never uses an external scene checkpoint as the source of content. The returned immutable origin identifies the original package for copy-through edits, not a second file the caller must retain.
@@ -149,7 +186,7 @@ labels. AISlide does not decrypt data, change protection or assert classificatio
 
 `export_static` accepts `{document, options}` and verifies the complete document before calling the shared `export_static::export_static` renderer. Stale source bindings reject. No file, original package, document revision or history is changed. Unknown request/options fields reject.
 
-Options are `format: "png" | "jpeg" | "pdf"` (default PNG), `page_indices?: number[] | null` (zero-based output order; omitted/null means all), `scale` (0.01-16, default 1), `transparent` (default false), `jpeg_quality` (1-100, default 90), `jpeg_matte` (three RGB bytes, default white), `max_output_bytes` (1-33554432; lower-only), and `deny_warnings` (default false). Selections contain 1-32 unique existing pages, including pages beyond 32 in a larger deck. Output edges are capped at 8192 px; the core also bounds working/cumulative raster allocation. Static bundles retain their separate legacy-sized envelope: usable binary output is less than 3 MiB even though the default general protocol is 96 MiB and core output may request 32 MiB. Oversized bundles fail without returning partial files; reduce scale or select fewer pages.
+Options are `format: "png" | "jpeg" | "pdf"` (default PNG), `page_indices?: number[] | null` (zero-based output order; omitted/null means all), `scale` (0.01-16, default 1), `transparent` (default false), `jpeg_quality` (1-100, default 90), `jpeg_matte` (three RGB bytes, default white), `max_output_bytes` (1-33554432; lower-only), and `deny_warnings` (default false). Selections contain 1-32 unique existing pages, including pages beyond 32 in a larger deck. Output edges are capped at 8192 px; the core also bounds working/cumulative raster allocation. The core draws up to four pages at the same time, each on a thread of its own, when the machine has the processors and three raster buffers per page fit the 64 MiB that the raster allocation leaves for them (four pages at 1280 x 720, three at 1600 x 900; a preview that may shrink keeps 16 MiB of that for its drawings, which makes it two at 1600 x 900). The pages of a PDF are converted up to four at the same time, at most two of them with effects to rasterise. Pages, warnings and errors come out as they do when pages are drawn one after another. Static bundles retain their separate legacy-sized envelope: usable binary output is less than 3 MiB even though the default general protocol is 96 MiB and core output may request 32 MiB. Oversized bundles fail without returning partial files; reduce scale or select fewer pages.
 
 The result is `{files, warnings, office_parity_verified:false, pdf_rasterized:false, pdf_text_outlined, pdf_editable_text:false, pdf_tagged, pdf_searchable_text, pdf_selectable_text, pdf_semantic_overlay, pdf_ua_certified:false}`. The five format-dependent flags are true for PDF and false for images. Each file has `{filename, base64, byte_length, mime_type, page_indices, width, height}`. PNG/JPEG produce one image per page, named `report-page-NNN.png` or `.jpg` using the original one-based page number. PDF produces `report.pdf` with all selected pages in order. PDF paper size is the scene size at 96 dpi, independent of preview scale. Visible text remains outlined, not editable; an invisible positioned Unicode layer provides search/selection. This is not PDF/A, PDF/UA or WCAG certification. Pictures remain embedded rasters and Office visual parity is unverified. Render warnings include code, page index, element ID and message.
 

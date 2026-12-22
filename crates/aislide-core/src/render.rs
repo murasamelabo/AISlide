@@ -276,6 +276,7 @@ pub(crate) fn render_with_effect_policy(
     scale: f64,
     policy: EffectPolicy,
 ) -> Result<RenderedSlide> {
+    let _phase = crate::timing::span(crate::timing::Phase::Scene);
     let budget = page_effect_budget(deck, page_index, scale)?;
     let mode = match policy {
         EffectPolicy::Strict => { budget.check(&deck.slides[page_index].id, scale)?; "strict" }

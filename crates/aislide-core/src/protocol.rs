@@ -159,7 +159,13 @@ enum Request {
     PatchText { base64: String, part: String, shape_id: String, run_index: usize, expected: String, text: String },
 }
 
-pub fn execute_request(value: Value) -> Result<Value> {
+pub fn execute_request(mut value: Value) -> Result<Value> {
+    // A request that asks for its timing gets it in its answer; any other request is answered as it always was (see `timing`).
+    let Some(timer) = crate::timing::begin(&mut value)? else { return execute_untimed(value); };
+    timer.finish(execute_untimed(value))
+}
+
+fn execute_untimed(value: Value) -> Result<Value> {
     let profile = capacity_profile(&value)?;
     checked_response(execute(parse_request(value, profile, None)?, profile)?, profile)
 }
@@ -195,6 +201,7 @@ fn capacity_profile(value: &Value) -> Result<crate::limits::CapacityProfile> {
 }
 
 fn checked_response(value: Value, profile: crate::limits::CapacityProfile) -> Result<Value> {
+    let _phase = crate::timing::span(crate::timing::Phase::Check);
     crate::preflight::value(&value, profile.limits(), None)?;
     crate::preflight::serialized_bytes(&value, profile.limits().request_bytes, "JSON response")?;
     if let Some(encoded) = value.get("base64").and_then(Value::as_str) {
@@ -204,6 +211,7 @@ fn checked_response(value: Value, profile: crate::limits::CapacityProfile) -> Re
 }
 
 fn parse_request(mut value: Value, profile: crate::limits::CapacityProfile, cancellation: Option<&CancellationToken>) -> Result<Request> {
+    let _phase = crate::timing::span(crate::timing::Phase::Parse);
     crate::preflight::value(&value, profile.limits(), cancellation)?;
     crate::preflight::serialized_bytes(&value, profile.limits().request_bytes, "JSON request")?;
     if let Some(encoded) = value.get("base64").and_then(Value::as_str) {

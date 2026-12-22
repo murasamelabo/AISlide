@@ -1103,7 +1103,8 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
     // One list in the order of the slides, whether a problem was found in a part or on a finished slide (a slide has only one kind).
     diagnostics.sort_by_key(|diagnostic|input.slides.iter().position(|slide|slide.id==diagnostic.slide_id).unwrap_or(usize::MAX));
     if !diagnostics.is_empty() {return Ok(None);}
-    let document=crate::document::create(id.into(),deck,Vec::new(),Vec::new(),None)?;
+    // The new document is edited as its seal left it: it is not verified in between.
+    let document=crate::document::create_sealed(id.into(),deck,Vec::new(),Vec::new(),None)?;
     let mut operations=Vec::new();
     if !parts.is_empty() {operations.push(json!({"op":"add","path":"/parts","value":parts}));}
     if input.authoring.as_ref().and_then(|settings|settings.ledger_notes).unwrap_or_default()!=LedgerNotes::Full {
@@ -1113,8 +1114,8 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
         validate_record(&record)?;
         operations.push(json!({"op":"add","path":"/guided_record","value":record}));
     }
-    if operations.is_empty() {return Ok(Some(document));}
-    let document=crate::document::transact(&document,crate::document::Transaction{expected_revision:document.revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!(operations))?})?.document;
+    if operations.is_empty() {return Ok(Some(document.into_document()));}
+    let document=crate::document::transact_verified(document.verified(),crate::document::Transaction{expected_revision:document.verified().revision,expected_hash:document.verified().hash.clone(),operations:serde_json::from_value(json!(operations))?})?.document;
     if document.guided_record.is_some() {
         crate::provenance::attach(crate::pptx::export_pptx(&document.deck)?,&document).map_err(|error|match error {
             Error::Limit(message)=>Error::Limit(format!("guided creation record and native metadata exceed provenance XML limits after XML escaping ({message}); shorten ledger/evidence text or use ledger_notes full")),
@@ -1131,6 +1132,7 @@ const MAX_DIAGNOSTICS:usize=200;
 fn is_zero(count:&usize)->bool {*count==0}
 
 fn evaluate(input:&GuidedInput,id:&str)->(Option<Document>,Review) {
+    let _phase=crate::timing::span(crate::timing::Phase::Build);
     let mut issues=checks(input);
     let mut diagnostics=Vec::new();
     let mut warnings=Vec::new();

@@ -29,19 +29,49 @@ fn json_bytes(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)
 }
 
+// Standard output flushes whatever it holds at each line end and holds only 1 KiB, and the serializer writes an answer in thousands of
+// small pieces, so an answer of megabytes went to the pipe in about a thousand writes per megabyte. The buffer makes that sixteen.
+const OUTPUT_BUFFER_BYTES: usize = 64 * 1024;
+
 fn print_json(value: &serde_json::Value) -> Result<()> {
-    let mut output = std::io::stdout().lock();
+    let mut output = std::io::BufWriter::with_capacity(OUTPUT_BUFFER_BYTES, std::io::stdout().lock());
     serde_json::to_writer(&mut output, value)?;
     writeln!(output)?;
+    // Dropping the buffer would write what is left and ignore a failure; the flush reports it.
+    output.flush()?;
     Ok(())
+}
+
+/// Counts what is written to it and keeps nothing.
+struct Counted(usize);
+
+impl Write for Counted {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { self.0 += bytes.len(); Ok(bytes.len()) }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map_or("request", String::as_str) {
         "request" if args.len() <= 1 => {
+            let started = std::time::Instant::now();
             let bytes = bounded_read(std::io::stdin().lock(), MAX_REQUEST_BYTES)?;
-            let response = execute_request(aislide_core::preflight::json(json_bytes(&bytes))?)?;
+            let read = started.elapsed();
+            let request = aislide_core::preflight::json(json_bytes(&bytes))?;
+            let parsed = started.elapsed() - read;
+            // The text of the request is not needed once it is read; it was kept until the answer was written.
+            drop(bytes);
+            let mut response = execute_request(request)?;
+            // Only the answer of a request that asked carries `timing` (see `aislide_core::timing`). It then also tells what this
+            // program spent around the core: reading the request, reading its JSON, and writing the answer as JSON. The last is
+            // measured by a pass that writes nowhere, because the answer cannot hold the time of its own writing.
+            if response.get("timing").is_some() {
+                aislide_core::timing::add_phase(&mut response, "read", read);
+                aislide_core::timing::add_phase(&mut response, "parse", parsed);
+                let started = std::time::Instant::now();
+                serde_json::to_writer(Counted(0), &response)?;
+                aislide_core::timing::add_phase(&mut response, "serialise", started.elapsed());
+            }
             print_json(&response)
         }
         "sample" if args.len() == 1 => print_json(&execute_request(serde_json::json!({"op":"sample"}))?),

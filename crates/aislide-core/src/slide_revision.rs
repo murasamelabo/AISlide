@@ -74,8 +74,8 @@ fn set_frame(elements: &mut [Element], id: &str, frame: [f64; 4]) -> Result<()> 
     Err(Error::Invalid("revision text frame not found".into()))
 }
 
-fn candidate(document: &Document, expected_revision: u64, expected_hash: &str, slide_id: &str, edits: &[RevisionEdit]) -> Result<TransactionResult> {
-    document::verify(document)?;
+fn candidate(verified: document::Verified<'_>, expected_revision: u64, expected_hash: &str, slide_id: &str, edits: &[RevisionEdit]) -> Result<TransactionResult> {
+    let document = verified.document();
     if document.revision != expected_revision || document.hash != expected_hash { return Err(Error::Conflict("stale revision preview base; preview again".into())); }
     if edits.is_empty() || edits.len() > 16 { return Err(Error::Limit("slide revision requires 1-16 typed edits".into())); }
     crate::preflight::serialized_bytes(&edits, 128 * 1024, "slide revision edits")?;
@@ -124,7 +124,7 @@ fn candidate(document: &Document, expected_revision: u64, expected_hash: &str, s
             return Err(Error::Unsupported("revision would modify another slide".into()));
         }
     }
-    let mut result = crate::authoring_ops::review_transaction(document, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!([
+    let mut result = crate::authoring_ops::review_transaction_verified(verified, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!([
         {"op":"replace","path":format!("/deck/slides/{slide_index}"),"value":working.deck.slides[slide_index]},
         {"op":"add","path":"/parts","value":working.parts},
         {"op":"replace","path":"/bindings","value":working.bindings}
@@ -135,7 +135,8 @@ fn candidate(document: &Document, expected_revision: u64, expected_hash: &str, s
 }
 
 pub fn preview_slide_revision(document: &Document, expected_revision: u64, expected_hash: &str, slide_id: &str, edits: &[RevisionEdit], max_dimension: Option<u32>) -> Result<RevisionPreview> {
-    let candidate = candidate(document, expected_revision, expected_hash, slide_id, edits)?.document;
+    let verified = document::verify(document)?;
+    let candidate = candidate(verified, expected_revision, expected_hash, slide_id, edits)?.document;
     let index = document.deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("revision slide not found".into()))?;
     let old: BTreeMap<_, _> = element_list(&document.deck.slides[index].elements).iter().map(|element| Ok((element.bounds().0.to_owned(), crate::canonical::bytes(element)?))).collect::<Result<_>>()?;
     let new: BTreeMap<_, _> = element_list(&candidate.deck.slides[index].elements).iter().map(|element| Ok((element.bounds().0.to_owned(), crate::canonical::bytes(element)?))).collect::<Result<_>>()?;
@@ -144,14 +145,14 @@ pub fn preview_slide_revision(document: &Document, expected_revision: u64, expec
     let result = RevisionPreview { slide_id: slide_id.into(), base_revision: document.revision, base_hash: document.hash.clone(), candidate_hash: candidate.hash.clone(),
         affected_ids, stale_part_ids: candidate.parts.iter().filter(|part| part.slide_id == slide_id && part.stale).map(|part| part.element_id.clone()).collect(),
         source_bindings_stale: candidate.bindings.iter().any(|binding| binding.stale), native_preservation_checked: document.origin.is_some(), office_visual_parity: false,
-        before: crate::export_static::preview_presentation(document, &options)?, after: crate::export_static::preview_presentation(&candidate, &options)?,
+        before: crate::export_static::preview_presentation_verified(verified, &options)?, after: crate::export_static::preview_presentation(&candidate, &options)?,
     };
     crate::preflight::serialized_bytes(&result, 4 * 1024 * 1024 - 65536, "revision preview response")?;
     Ok(result)
 }
 
 pub fn apply_slide_revision(document: &Document, expected_revision: u64, expected_hash: &str, slide_id: &str, edits: &[RevisionEdit], candidate_hash: &str) -> Result<TransactionResult> {
-    let result = candidate(document, expected_revision, expected_hash, slide_id, edits)?;
+    let result = candidate(document::verify(document)?, expected_revision, expected_hash, slide_id, edits)?;
     if result.document.hash != candidate_hash { return Err(Error::Conflict("revision candidate differs from preview; preview again".into())); }
     Ok(result)
 }
