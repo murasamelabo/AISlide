@@ -40,9 +40,11 @@ import { copyOffset } from './copy-offset'
 import { placeOnPage } from './place-on-page'
 import { visualOf } from './visual-render'
 import type { ElementBundle, SelectionOperation, SelectionEditResult, CombineShapesInput } from './types'
-import type { FormatSnapshot } from './types'
+import type { FormatSnapshot, Issue, TableOperation } from './types'
 import { chartNames } from './design'
 import { refitLook } from './chart-render'
+import { IssueList } from './IssueList'
+import { reportNotes } from './report-notes'
 import { AislideClient, DocumentSession } from '../../../packages/client/index.mjs'
 import type { CapacityProfile, SessionRecovery } from '../../../packages/client/index.mjs'
 import type { ReplaceOptions } from '../../../packages/client/index.mjs'
@@ -223,6 +225,7 @@ export default function Studio() {
   const [provider, setProvider] = useState<ProviderStatus | null>(null)
   const [designChoices, setDesignChoices] = useState<Pick<DesignPreset, 'id' | 'name'>[]>([])
   const [reportJson, setReportJson] = useState('')
+  const [notes, setNotes] = useState<Issue[]>([])
   const [inspection, setInspection] = useState<Inspection | null>(null)
   const [imported, setImported] = useState('')
   const [importedSlide, setImportedSlide] = useState(0)
@@ -434,18 +437,44 @@ export default function Studio() {
     setDocumentState(await session.current.replaceDeck(next, options))
     setStatus('Unsaved changes')
   }
+  // Another look for the whole deck, in one or more steps. The status bar says on which slides it has less room for a text, or a text keeps the look of the file.
+  async function redesign(...steps: { op: string; [field: string]: unknown }[]) {
+    if (!deck) throw new Error('No document is open')
+    let next = deck
+    const warnings: { code: string; page_index: number }[] = []
+    for (const step of steps) {
+      const answer = await core<{ deck: Deck; warnings: { code: string; page_index: number }[] }>({ deck: next, parts: documentState?.parts ?? [], ...file, include_warnings: true, ...step })
+      next = answer.deck; warnings.push(...answer.warnings)
+    }
+    await apply(next); setModal(null)
+    const slides = (kept: boolean) => [...new Set(warnings.filter((warning) => (warning.code === 'PRESET_TEXT_KEPT') === kept).map((warning) => warning.page_index + 1))].sort((a, b) => a - b).join(', ')
+    const [tight, kept] = [slides(false), slides(true)]
+    if (tight || kept) setStatus(['Unsaved changes', tight && `The new look has less room for the text on slide ${tight}`, kept && `Text formatted in PowerPoint keeps its look on slide ${kept}`].filter(Boolean).join(' / '))
+  }
   function replaceElement(next: Element) {
     if (!deck || !slide) return
     if (visualOf(slide.elements.find((item) => item.id === next.id) ?? next)?.locked) { setError('Unlock the object before editing'); return }
     if (next.type === 'text' && next.format?.inherit_layout) next = { ...next, format: { ...next.format, inherit_layout: false } }
     return run(() => apply({ ...deck, slides: deck.slides.map((item) => item.id === slide.id ? { ...item, elements: item.elements.map((old) => old.id === next.id ? next : old) } : item) }))
   }
-  async function editOnSlide(next: Element) {
+  async function editOnSlide(next: Element, operations?: TableOperation[]) {
     if (!deck || !slide || activeOperation.current || documentBusy) throw new Error('Another edit is in progress')
     if (visualOf(slide.elements.find((item) => item.id === next.id) ?? next)?.locked) throw new Error('Unlock the object before editing')
     activeOperation.current = true; setBusy(true); setError('')
-    try { await apply({ ...deck, slides: deck.slides.map((item) => item.id === slide.id ? { ...item, elements: item.elements.map((old) => old.id === next.id ? next : old) } : item) }) }
-    finally { activeOperation.current = false; setBusy(false) }
+    try {
+      if (operations && session.current) { setDocumentState(await session.current.editTable(slide.id, { id: next.id, operations })); setStatus('Unsaved changes') }
+      else await apply({ ...deck, slides: deck.slides.map((item) => item.id === slide.id ? { ...item, elements: item.elements.map((old) => old.id === next.id ? next : old) } : item) })
+    } finally { activeOperation.current = false; setBusy(false) }
+  }
+  async function compileReport() {
+    if (!session.current) throw new Error('No document is open')
+    setNotes([])
+    const { document, issues } = await session.current.updateReport(JSON.parse(reportJson))
+    setDocumentState(document); setStatus('Unsaved changes'); changeSlide(0)
+    const next = reportNotes(issues)
+    setNotes(next)
+    // They name their places in the report, so it stays open with them.
+    if (!next.length) setModal(null)
   }
   function changeSlide(index: number) { setSlideIndex(index); setSelected(null) }
   function selectElement(id: string, toggle = false) {
@@ -773,7 +802,7 @@ export default function Studio() {
         <Tool label="New presentation" disabled={disable} onClick={() => replacePresentation(newPresentation)}><FilePlus2 size={18} /></Tool>
         <Tool label="Sources" disabled={disable || importedMode} onClick={() => setModal('sources')}><Database size={18} /></Tool>
         <Tool className="secondary" label="Generate with AI" disabled={disable || hasOrigin} onClick={() => void run(async () => { setProvider(await core<ProviderStatus>({ op: 'provider_status' })); if (!designChoices.length) setDesignChoices((await core<DesignPreset[]>({ op: 'design_presets' })).map(({ id, name }) => ({ id, name }))); setModal('generate') })}><Sparkles size={20} /><span>Generate</span></Tool>
-        <Tool className="secondary" label="Report data" disabled={disable || hasOrigin || !report} onClick={() => { setReportJson(JSON.stringify(report, null, 2)); setError(''); setModal('report') }}><FileJson2 size={20} /><span>Report data</span></Tool>
+        <Tool className="secondary" label="Report data" disabled={disable || hasOrigin || !report} onClick={() => { setReportJson(JSON.stringify(report, null, 2)); setNotes([]); setError(''); setModal('report') }}><FileJson2 size={20} /><span>Report data</span></Tool>
         <Tool label="Open PPTX" disabled={disable} onClick={() => nativeInput.current?.click()}><FolderOpen size={19} /></Tool>
         <Tool label="Inspect PPTX" disabled={disable} onClick={() => pptxInput.current?.click()}><FileInput size={19} /></Tool>
         <Tool className="primary" label="Save PPTX" disabled={disable} onClick={() => void run(async () => { await savePresentation() })}><Save size={20} /><span>Save .pptx</span></Tool>
@@ -974,17 +1003,8 @@ export default function Studio() {
       const document = partEditing ? await session.current.updateGraph(slide.id, { id, spec }) : await session.current.addGraph(slide.id, { id, spec })
       setDocumentState(document); setSelected(id); setStatus('Unsaved graph changes'); setModal(null)
     }} /></Suspense></Modal>}
-    {modal === 'theme' && designDefaults && deck && <Modal title="Theme" onClose={closeModal}><ThemePanel theme={designDefaults.theme} onBusy={setBusy} onApply={async (theme) => {
-      await apply(await core<Deck>({ op: 'apply_theme', deck, theme, ...file })); setModal(null)
-    }} /></Modal>}
-    {modal === 'design' && designDefaults && deck && <Modal title="Masters and layouts" onClose={closeModal}><DesignPanel design={designDefaults} deck={deck} onBusy={setBusy} onSave={async (design, auxiliary_design) => { await apply(await core<Deck>({ op: 'update_design', deck: { ...deck, auxiliary_design }, design, ...file })); setModal(null) }} onPreset={async (preset_id, design) => {
-      const updated = await core<Deck>({ op: 'update_design', deck, design, ...file })
-      const applied = await core<{ deck: Deck; warnings: { code: string; page_index: number }[] }>({ op: 'apply_design_preset', deck: updated, preset_id, include_warnings: true, parts: documentState?.parts ?? [], ...file })
-      await apply(applied.deck); setModal(null)
-      const slides = (kept: boolean) => [...new Set(applied.warnings.filter((warning) => (warning.code === 'PRESET_TEXT_KEPT') === kept).map((warning) => warning.page_index + 1))].join(', ')
-      const [tight, kept] = [slides(false), slides(true)]
-      if (tight || kept) setStatus(['Unsaved changes', tight && `This design has less room for the text on slide ${tight}`, kept && `Text formatted in PowerPoint keeps its look on slide ${kept}`].filter(Boolean).join(' / '))
-    }} /></Modal>}
+    {modal === 'theme' && designDefaults && deck && <Modal title="Theme" onClose={closeModal}><ThemePanel theme={designDefaults.theme} onBusy={setBusy} onApply={(theme) => redesign({ op: 'apply_theme', theme })} /></Modal>}
+    {modal === 'design' && designDefaults && deck && <Modal title="Masters and layouts" onClose={closeModal}><DesignPanel design={designDefaults} deck={deck} onBusy={setBusy} onSave={(design, auxiliary_design) => redesign({ op: 'update_design', deck: { ...deck, auxiliary_design }, design })} onPreset={(preset_id, design) => redesign({ op: 'update_design', design }, { op: 'apply_design_preset', preset_id })} /></Modal>}
 
     {modal === 'sources' && <Modal title="Sources" onClose={closeModal}>
       <SourcePanel sources={documentState?.sources ?? []} onBusy={setBusy} onApply={async (result, source) => {
@@ -1001,7 +1021,7 @@ export default function Studio() {
     {modal === 'layout' && layoutReport && <Modal title="Layout validation" onClose={closeModal}>
       <div className="source-form"><div className="source-identity"><strong>{layoutReport.measurements.length} measured text frames/cells</strong><span>{layoutReport.engine}</span></div>
         <p className="warning">Office visual parity is not verified. Used fonts: {layoutReport.fonts.join(', ')}</p>
-        <ul className="layout-issues">{layoutReport.issues.map((issue, index) => <li key={index} className={issue.severity === 'error' ? 'error' : 'warning'}><strong>{issue.code}</strong><span>{issue.message}</span></li>)}</ul>
+        <IssueList issues={layoutReport.issues} />
       </div>
     </Modal>}
     {modal === 'import' && <Modal title="PPTX details" onClose={closeModal}>
@@ -1011,7 +1031,8 @@ export default function Studio() {
     {modal === 'report' && <Modal title="Report data" onClose={closeModal}>
       <label className="field report-field">Report JSON<textarea aria-label="Report JSON" className="code-input" value={reportJson} onChange={(event) => setReportJson(event.target.value)} rows={19} spellCheck={false} /></label>
       {error && <p className="error modal-error" role="alert">{error}</p>}
-      <div className="modal-actions"><label className="secondary upload-label"><FolderOpen size={16} />Open JSON<input type="file" accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void run(async () => { if (file.size > 2 * 1024 * 1024) throw new Error('JSON must be smaller than 2 MiB'); setReportJson((await file.text()).replace(/^\uFEFF/, '')) }) }} /></label><button className="primary" disabled={busy} onClick={() => void run(async () => { if (!session.current) throw new Error('No document is open'); setDocumentState((await session.current.updateReport(JSON.parse(reportJson))).document); setStatus('Unsaved changes'); changeSlide(0); setModal(null) })}><Check size={16} />Compile report</button></div>
+      {notes.length > 0 && <section className="source-form" role="status" aria-label="Report notes"><p className="warning">The slides have been made, but they do not show everything as the report has it:</p><IssueList issues={notes} /></section>}
+      <div className="modal-actions"><label className="secondary upload-label"><FolderOpen size={16} />Open JSON<input type="file" accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void run(async () => { if (file.size > 2 * 1024 * 1024) throw new Error('JSON must be smaller than 2 MiB'); setReportJson((await file.text()).replace(/^\uFEFF/, '')) }) }} /></label><button className="primary" disabled={busy} onClick={() => void run(compileReport)}><Check size={16} />Compile report</button></div>
     </Modal>}
 
     {modal === 'inspect' && <Modal title="PPTX text inspector" onClose={closeModal}>

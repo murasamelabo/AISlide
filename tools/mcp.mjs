@@ -873,18 +873,19 @@ const guidedInput = guidedInputSchema(partSpec, true);
 const lenientGuidedInput = guidedInputSchema(lenientPartSpec, false);
 
 // validate_guided_presentation keeps the inputs it has checked, newest last, so that a correction or the creation names one by input_id instead
-// of receiving the whole deck again. The id is the first 16 hex digits of the SHA-256 of the input's JSON.
+// of receiving the whole deck again. Beside each it keeps the outline, the same input with its icons by name. The id is the first 16 hex digits
+// of the SHA-256 of the outline's JSON.
 const MAX_GUIDED_INPUTS = 4;
 const MAX_GUIDED_INPUT_BYTES = 8 * 1048576;
 const guidedInputs = new Map();
 const guidedInputReference = z.string().regex(/^gi-[0-9a-f]{16}$/, 'Use the input_id that validate_guided_presentation returned');
 const strictGuidedCall = z.object({ input: guidedInput }).strict();
-function rememberGuidedInput(input) {
-	const bytes = Buffer.from(JSON.stringify(input));
-	if (bytes.length > MAX_GUIDED_INPUT_BYTES) return undefined;
-	const id = `gi-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}`;
+function rememberGuidedInput(input, outline) {
+	const json = JSON.stringify(input);
+	if (Buffer.byteLength(json) > MAX_GUIDED_INPUT_BYTES) return undefined;
+	const id = `gi-${createHash('sha256').update(outline === input ? json : JSON.stringify(outline)).digest('hex').slice(0, 16)}`;
 	guidedInputs.delete(id);
-	guidedInputs.set(id, input);
+	guidedInputs.set(id, { input, outline });
 	if (guidedInputs.size > MAX_GUIDED_INPUTS) guidedInputs.delete(guidedInputs.keys().next().value);
 	return id;
 }
@@ -896,11 +897,11 @@ function storedGuidedInput(input_id) {
 // The input a guided tool was given: sent whole, or stored by an earlier validation.
 function guidedInputArgument(input, input_id) {
 	if ((input === undefined) === (input_id === undefined)) throw new Error('Pass exactly one of input and input_id');
-	return input ?? storedGuidedInput(input_id);
+	return input ?? storedGuidedInput(input_id).input;
 }
 // A stored input for creation. Validation accepts an input that breaks document rules and reports them; creation does not.
 function creatableGuidedInput(input_id) {
-	const stored = storedGuidedInput(input_id);
+	const stored = storedGuidedInput(input_id).input;
 	const issues = documentRuleIssues(strictGuidedCall, { input: stored });
 	if (issues.length) throw new Error(`The stored input breaks ${issues.length === 1 ? 'a document rule' : `${issues.length} document rules`} that validate_guided_presentation listed as PART_INVALID (${issues[0].path.slice(1).join('/')}: ${issues[0].message}). Correct those slides with validate_guided_presentation (input_id and replace_slides), then create from the input_id it returns.`);
 	return stored;
@@ -1508,11 +1509,18 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 			if (Buffer.byteLength(JSON.stringify(input), 'utf8') > budget) throw new Error('JSON input exceeds selected capacity profile');
 			const drawn = nestedAssetTools.has(name) ? await coreTimings.run(timing, () => iconNames.resolve(name, input, extra.signal)) : input;
 			if (extra.signal.aborted) throw new Error('Operation cancelled');
-			const expanded = binary || nestedAssetTools.has(name) ? expandAssetReferences(drawn, name, Boolean(inputSchema.mime_type), budget) : input;
-			const { capacity_profile: _capacityProfile, ...parameters } = (lenientSchema ?? originalSchema).parse(expanded);
+			const expand = value => expandAssetReferences(value, name, Boolean(inputSchema.mime_type), budget);
+			const expanded = binary || nestedAssetTools.has(name) ? expand(drawn) : input;
+			const parse = value => {
+				const { capacity_profile: _capacityProfile, ...parameters } = (lenientSchema ?? originalSchema).parse(value);
+				return parameters;
+			};
+			const parameters = parse(expanded);
+			// The same parameters with the icons still by name, for an action that keeps them for a later call.
+			const byName = () => drawn === input ? parameters : parse(expand(input));
 			const documentRules = lenientSchema ? documentRuleIssues(originalSchema, expanded) : [];
 			stopProgress = managedProgress(name, readOnly, extra);
-			const result = await coreTimings.run(timing, () => action(parameters, extra.signal, { signal: extra.signal, capacityProfile: profile, documentRules, iconsByName: drawn !== input }));
+			const result = await coreTimings.run(timing, () => action(parameters, extra.signal, { signal: extra.signal, capacityProfile: profile, documentRules, iconsByName: drawn !== input, byName }));
 			if (readOnly && extra.signal.aborted) throw new Error('Operation cancelled');
 			const metadata = result?.[imageResult] ? result.metadata : result;
 			const deck_id = metadata?.deck_id ?? input.deck_id;
@@ -2333,12 +2341,18 @@ if (review) {
 }
 register('best_practice_profiles', 'List four evidence-led authoring profiles: consulting decisions, technical explanations, event talks and reports. English guides are retrieved separately; no file or model access.', {}, true, async (_input, signal) => client.bestPracticeProfiles({ signal }));
 register('best_practice_guide', 'Retrieve the English five-stage workflow, profile-specific guidance and strict creation schema. The consulting catalog retains 48 patterns with honest native-template, composition-required or guidance-only status. Read this before planning; guidance does not verify truth.', { profile_id: authoringProfile }, true, async ({ profile_id }, signal) => withAssetHandleSchema(await client.bestPracticeGuide(profile_id, { signal })));
-register('validate_guided_presentation', 'Dry-run a structured outline, clause-to-body evidence, numeric source declarations and native layout. ready means compilable, not semantically proven or Office-qualified. Returns unmet checks and human-review requirements; no deck handle or file is created. Every slide is compiled and measured as finished: each text that does not fit is listed in issues and diagnostics, so one call shows all of them. A text of a part carries the input slide ID and the part field path (JSON Pointer, e.g. r2 / /data/rows/0/from); a text of the slide itself carries field (section, headline, source, page), and the source line also the evidence_ids it lists. diagnostics codes: PART_TEXT_OVERFLOW and PART_MISSING_GLYPHS (the part alone, at its fixed size), LAYOUT_TEXT_OVERFLOW and LAYOUT_MISSING_GLYPHS (the finished slide, with measured_px and available_px), PART_INVALID (the part cannot be drawn; a diagram frame outside the canvas, a line rule or unpaired comparison panels name the node, group or field by path). warnings list what does not stop creation: SOURCE_LINE_SHORTENED (a source line that does not fit lists only the evidence IDs; give the evidence a short label), SMALL_TEXT (an edge label, edge badge or group heading below the body floor, with the font size to ask for) and, for a diagram/custom part, the graph findings GRAPH_LABEL_OVERLAP, GRAPH_LABEL_BORDER_OVERLAP, GRAPH_EDGE_LABEL_WRAPPED (an edge label broken into lines for want of a one-line position), GRAPH_NODE_LABEL_SHRINK_LIMIT, GRAPH_NODE_LABEL_SHRUNK and GRAPH_NODE_DETAIL_SHRUNK (node text drawn smaller than it asks for) and GRAPH_NODE_PADDING, with path at the edge label, node or font size. The one-line and three-line rules of part texts and the paired item counts of comparison panels are reported as PART_INVALID diagnostics here; create_guided_presentation rejects them. Choose the part of each slide by its relation: relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container rather than a list, and more icons do not replace them; an explicit no-diagram request wins. The response also returns expression, the part mix of the deck (slides per preset, longest runs, relationship diagrams), as information for review, not a quota. The response carries input_id for the input it checked, unless the input is larger than 8 MiB as JSON: such an input is not kept and is sent again. The server keeps the four inputs validated last until it restarts. Pass input_id to create_guided_presentation instead of sending the input again. To check a correction, pass input_id with replace_slides (whole slides, each replacing the slide with the same id) instead of the whole deck; add_slides, remove_slides, slide_order, put_evidence, remove_evidence and set change the rest. A deck too large for one call goes in parts: first the fields with some slides and their evidence, then add_slides with put_evidence on the input_id of the call before, and issues name what is still missing. With plan_id the response adds plan_alignment, a structural comparison with the plan from accept_proposal: a difference is a question for the user, not an error, and planned text-led pages, which guided creation cannot build, are listed in added_after_creation.', guidedValidationShape(guidedInput), true, async ({ input, input_id, plan_id, ...changes }, signal, { documentRules, iconsByName }) => {
+register('validate_guided_presentation', 'Dry-run a structured outline, clause-to-body evidence, numeric source declarations and native layout. ready means compilable, not semantically proven or Office-qualified. Returns unmet checks and human-review requirements; no deck handle or file is created. Every slide is compiled and measured as finished: each text that does not fit is listed in issues and diagnostics, so one call shows all of them. A text of a part carries the input slide ID and the part field path (JSON Pointer, e.g. r2 / /data/rows/0/from); a text of the slide itself carries field (section, headline, source, page), and the source line also the evidence_ids it lists. diagnostics codes: PART_TEXT_OVERFLOW and PART_MISSING_GLYPHS (the part alone, at its fixed size), LAYOUT_TEXT_OVERFLOW and LAYOUT_MISSING_GLYPHS (the finished slide, with measured_px and available_px), PART_INVALID (the part cannot be drawn; a diagram frame outside the canvas, a line rule or unpaired comparison panels name the node, group or field by path). warnings list what does not stop creation: SOURCE_LINE_SHORTENED (a source line that does not fit lists only the evidence IDs; give the evidence a short label), SMALL_TEXT (an edge label, edge badge or group heading below the body floor, with the font size to ask for) and, for a diagram/custom part, the graph findings GRAPH_LABEL_OVERLAP, GRAPH_LABEL_BORDER_OVERLAP, GRAPH_EDGE_LABEL_WRAPPED (an edge label broken into lines for want of a one-line position), GRAPH_NODE_LABEL_SHRINK_LIMIT, GRAPH_NODE_LABEL_SHRUNK and GRAPH_NODE_DETAIL_SHRUNK (node text drawn smaller than it asks for) and GRAPH_NODE_PADDING, with path at the edge label, node or font size. The one-line and three-line rules of part texts and the paired item counts of comparison panels are reported as PART_INVALID diagnostics here; create_guided_presentation rejects them. Choose the part of each slide by its relation: relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container rather than a list, and more icons do not replace them; an explicit no-diagram request wins. The response also returns expression, the part mix of the deck (slides per preset, longest runs, relationship diagrams), as information for review, not a quota. The response carries input_id for the input it checked, unless the input is larger than 8 MiB as JSON: such an input is not kept and is sent again. The server keeps the four inputs validated last until it restarts. Pass input_id to create_guided_presentation instead of sending the input again. To check a correction, pass input_id with replace_slides (whole slides, each replacing the slide with the same id) instead of the whole deck; add_slides, remove_slides, slide_order, put_evidence, remove_evidence and set change the rest. A deck too large for one call goes in parts: first the fields with some slides and their evidence, then add_slides with put_evidence on the input_id of the call before, and issues name what is still missing. With plan_id the response adds plan_alignment, a structural comparison with the plan from accept_proposal: a difference is a question for the user, not an error, and planned text-led pages, which guided creation cannot build, are listed in added_after_creation.', guidedValidationShape(guidedInput), true, async ({ input, input_id, plan_id, ...changes }, signal, { documentRules, byName }) => {
 	const changed = guidedChangeNames.filter(name => changes[name] !== undefined);
 	if (changed.length && input_id === undefined) throw new Error(`${changed.join(', ')} ${changed.length === 1 ? 'corrects' : 'correct'} a stored input: pass input_id with ${changed.length === 1 ? 'it' : 'them'}, or send the corrected input whole`);
 	const plan = plan_id === undefined ? undefined : storedPlan(plan_id);
-	const base = guidedInputArgument(input, input_id);
-	const checked = guidedNotes(changed.length ? changedGuidedInput(base, changes) : base, iconsByName);
+	let drawn = guidedInputArgument(input, input_id);
+	let outline = input === undefined ? storedGuidedInput(input_id).outline : byName().input;
+	if (changed.length) {
+		// The changes go into the outline, so that a new brand color reaches the icons of the slides that this call does not name.
+		outline = changedGuidedInput(outline, byName());
+		({ input: drawn } = await iconNames.resolve('validate_guided_presentation', { input: outline }, signal));
+	}
+	const checked = guidedNotes(drawn, drawn !== outline);
 	// The rules of a stored input are read from the input as it is checked now; those of an input sent whole came with the call.
 	const rules = input === undefined ? documentRuleIssues(strictGuidedCall, { input: checked }) : documentRules;
 	// The check of the input and its comparison with the plan do not depend on each other, so the core runs them side by side when it has
@@ -2346,7 +2360,7 @@ register('validate_guided_presentation', 'Dry-run a structured outline, clause-t
 	// and the call answers after both have left the core (see sendTogether).
 	const [validation, plan_alignment] = await sendTogether(signal, both => [client.validateGuidedPresentation(checked, { signal: both }), plan ? client.proposalAlignment(plan.brief, plan.selection, checked, { signal: both }) : undefined]);
 	const review = withRuleDiagnostics(validation, checked, rules);
-	const stored = rememberGuidedInput(checked);
+	const stored = rememberGuidedInput(checked, outline);
 	return { ...review, ...(stored ? { input_id: stored } : {}), ...(plan_alignment ? { plan_alignment } : {}) };
 }, guidedValidationShape(lenientGuidedInput));
 register('create_guided_presentation', 'Create a NEW evidence-led presentation after strict validation. Defaults: sentence headlines, 32 slides. input.authoring.headline_style="keyword" permits keyword headings; slide_limit explicitly raises the limit within 32..128. Evidence and numeric checks still apply. input.authoring.ledger_notes selects full (default, legacy notes), summary (speaker text first, readable summary; the default with icons by name, whose pictures full notes cannot hold), or none (speaker text only). Summary/none keep the complete creation record outside notes in document.guided_record and PPTX Custom XML; they do not redact evidence. Only consulting-decision multi-page decks require 3-6 issues, C02 summary and C03 close. Unknown numbers remain xx in qualitative content. Choose the part of each slide by its relation: relationships, boundaries and handoffs use diagram/custom, flow/swimlane or correlation/c4-container rather than a list, and more icons do not replace them; the expression field of the validation lists the part mix of the deck for review. No model call or file save; review actual rendering and export separately. Pass input_id from validate_guided_presentation instead of input to create exactly the validated input without sending it again. While proposal mode is on, plan_id is required; with plan_id the response adds plan_alignment.' + iconNameDescription, { input: guidedInput.optional(), input_id: guidedInputReference.describe('The input_id of a validate_guided_presentation response: creates that input without sending it again.').optional(), plan_id: planArgument }, false, async ({ input, input_id, plan_id }, signal, options) => {
@@ -2390,16 +2404,16 @@ register('apply_design_preset', 'Apply a core-owned design preset with revision 
 	const state = getDeck(deck_id); await state.applyDesignPreset(preset_id, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash, ...renderWarningMetadata(state) };
 });
 register('set_master_theme', 'Set one master theme, or null to inherit the default. Retains other owners and native unknown XML; shared theme parts are copied before editing. A font you name is always written, even when it equals the one get_document showed for an empty slot; send fonts.unset back unchanged to keep a slot empty. No font fetching or installation.', { ...mutationInput, master_id: slideId, theme: themeSchema.nullable() }, false, async ({ deck_id, expected_revision, master_id, theme }, signal) => {
-	const state = getDeck(deck_id); await state.setMasterTheme(master_id, theme, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
+	const state = getDeck(deck_id); await state.setMasterTheme(master_id, theme, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash, ...renderWarningMetadata(state) };
 });
 register('set_design_field', 'Create or update slide-number, datetime1 date, or footer placeholders for one master or layout and its slides. Explicit date, per-instance field UUIDs, one undoable revision. Notes and handout masters are unsupported; Office recalculation is unverified.', { ...mutationInput, field: z.object({ master_id: slideId, layout_id: optional(slideId), kind: z.enum(['slide_number', 'date', 'footer']), reference_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), text: z.string().max(4000).optional() }).strict() }, false, async ({ deck_id, expected_revision, field }, signal) => {
 	const state = getDeck(deck_id); await state.setDesignField(field, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
 });
 register('update_design', 'Replace the authored master/layout design, propagate linked placeholder geometry and formatting, and retain content. Unsupported changes to imported original packages are rejected. Revision and undo use the shared transaction engine.', { deck_id: handle, expected_revision: z.number().int().min(0), design: designSchema }, false, async ({ deck_id, expected_revision, design }, signal) => {
-	const state = getDeck(deck_id); await state.updateDesign(design, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash };
+	const state = getDeck(deck_id); await state.updateDesign(design, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, hash: state.hash, ...renderWarningMetadata(state) };
 });
 register('apply_theme', 'Apply twelve native theme color slots and heading/body/script fonts. Colors matching the previous theme become live references; unrelated custom colors are retained. A font you name is always written, even when it equals the one get_document showed for a slot the template leaves empty; send fonts.unset back unchanged to keep those slots empty (PowerPoint then chooses by language and installation, which preflight reports as THEME_FONT_UNSET). Set the theme before inserting managed parts/graphs: later changes can mark their metadata stale, and no automatic regeneration is performed. Never installs or fetches fonts.', { deck_id: handle, expected_revision: z.number().int().min(0), theme: themeSchema }, false, async ({ deck_id, expected_revision, theme }, signal) => {
-	const state = getDeck(deck_id); await state.applyTheme(theme, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision };
+	const state = getDeck(deck_id); await state.applyTheme(theme, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, ...renderWarningMetadata(state) };
 });
 register('assign_layout', 'Apply or reset a native slide layout using a document layout id or unambiguous name from get_deck_summary (not the inspected package-part source_id). Preserves existing matching text. Placeholder geometry and format follow later design edits until explicitly detached.', { deck_id: handle, expected_revision: z.number().int().min(0), slide_id: shortText, layout_id: z.string().min(1).max(100), preserve_freeform: z.boolean().optional() }, false, async ({ deck_id, expected_revision, slide_id, layout_id, preserve_freeform }, signal) => {
 	const state = getDeck(deck_id); await state.assignLayout(slide_id, layout_id, { signal, expectedRevision: expected_revision, preserveFreeform: preserve_freeform }); return { deck_id, revision: state.revision };

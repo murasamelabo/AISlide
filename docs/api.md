@@ -81,12 +81,12 @@ A shape from Insert > Shapes in PowerPoint states no fill, line or text color of
 - The parent of a placeholder is the one of its layout with the same `idx`, or else the only one there of its type, and the parent of that one is the placeholder of its type on the master. Dates, footers, slide numbers and pictures in placeholders have their frames from there.
 - A page with sides of 320-4096 px at 96 px per inch is read in this size: 10 x 5.625 inches are 960x540 px. Any other page is scaled into it. Slides and masters of a deck of another size can be imported once `resize_canvas` has given a copy of it the same page.
 - A group that was resized (`a:ext` is not `a:chExt`) has the size of its frame as `view_width` and `view_height`. The frames of the objects in it are stretched with it, at every depth, and their texts, lines and insets have the size that the file states. Where an object would not lie in the group then, as one that is turned askew at its edge, and where a table is in it, the group keeps the size of the file within itself and is drawn scaled with everything in it. So does a managed part.
-- An object of a group that the model cannot have, such as SmartArt, a picture that is only linked, or one that lies outside of its group, does not hide the rest of the group. One line in `warnings` names the group and what is missing in it. The rest can be edited, and the file keeps the missing object at its place in the group: it moves, stretches and goes with it. Such a group cannot be taken apart or copied, and no object can be moved into it or out of it, because the missing one would be lost or stand elsewhere. Duplicate its slide to have a second one. A managed part and a group with a table keep their size within themselves then: another frame draws them scaled, and an edit that resizes their content is refused. A group of which nothing can be shown is left out as a whole.
+- An object of a group that the model cannot have, such as SmartArt, a picture that is only linked, or one that lies outside of its group, does not hide the rest of the group. One line in `warnings` names the group and what is missing in it. The rest can be edited, and the file keeps the missing object at its place in the group: it moves, stretches and goes with it. Such a group cannot be taken apart or copied, and no object can be moved into it or out of it, because the missing one would be lost or stand elsewhere. Duplicate its slide to have a second one. A managed part and a group with a table keep their size within themselves then: another frame draws them scaled, and an edit that resizes their content is refused. A group of which nothing can be shown is left out as a whole. When the objects of a slide or a group are put into another order, one that the model cannot have goes on standing on the same object as before, or on the next one below it when that one was moved or removed. When all of those below it were moved, it keeps its place in the order.
 - An object that PowerPoint keeps in two forms (`mc:AlternateContent`), one for the versions of Office that know it and a picture for the others, is not read: a text with an equation of its own, ink, a chart of a newer kind, a 3-D model. A line in `warnings` names it, a preview reports it (`NATIVE_OBJECT_NOT_PREVIEWED`), and the file keeps both forms. The rest of the slide can be edited. A change of the page size leaves such an object as it is (`NATIVE_OBJECT_NOT_RESIZED`, see [Page Size](#page-size)).
 - Of two placeholders with the same `idx` on one layout or master only the first is read, and none with an `idx` above 255. A line in `warnings` names what is left out.
 - `showMasterSp="0"` hides on a slide the shapes of its layout and its master, and on a layout those of the master. In the model this is `hide_master_graphics`.
 
-An edit writes only what it changes. A new fill, line color, line width or effect goes into the shape, whose `p:style` stays, and a new background replaces the reference. A copy of an element, or an element in a new place, gets the colors that it shows. On another layout a picture that has its place from a placeholder keeps that place; its texts follow as described [above](#inherited-text-styles). What is drawn only nearly can be replaced as a whole, but not in part: a pattern takes a new color or gradient, and refuses an opacity.
+An edit writes only what it changes. A new fill, line color, line width or effect goes into the shape, whose `p:style` stays, and a new background replaces the reference. Where it writes several colors at once, as with the stops of a gradient or the words of a table cell, those that it leaves as they are go on naming the theme. Another color in a gradient, or another size of a shadow, leaves the rest of it as the file has it, such as whether it turns with the shape or is slanted. A gradient that gets another direction is written anew, and so is a shadow or a reflection of which more than one value is another than in the file. A copy of an element, or an element in a new place, gets the colors that it shows. On another layout a picture that has its place from a placeholder keeps that place; its texts follow as described [above](#inherited-text-styles). What is drawn only nearly can be replaced as a whole, but not in part: a pattern takes a new color or gradient, and refuses an opacity.
 
 The file keeps what the model does not have. A warning of each kind names it once for the whole deck. The first three also come with previews and with `preflight_presentation`:
 
@@ -94,7 +94,7 @@ The file keeps what the model does not have. A warning of each kind names it onc
 | --- | --- |
 | `TEXT_STYLE_APPROXIMATED` | The text styles named [above](#inherited-text-styles) |
 | `SHAPE_STYLE_APPROXIMATED` | Pattern and picture fills (a picture is drawn in the color of its style, in the middle of the two colors that it is recolored with, or in the gray `757575`); gradients along a path or with more than 16 colors; gradient, transparent, compound and very wide lines; other dashes and arrowheads; effects and 3-D formats; borders of pictures and recolored pictures; fills and lines of placeholders; outlines that the model lacks, drawn with the nearest one, or not at all around a text, and adjustments that are formulas; text warps |
-| `BACKGROUND_APPROXIMATED` | Gradients, pictures (as in shapes) and patterns behind a page. Contrast is checked against the one color that is drawn |
+| `BACKGROUND_APPROXIMATED` | Gradients, pictures (as in shapes) and patterns behind a page, and colors that are not opaque, which are drawn as if they were. Contrast is checked against the one color that is drawn |
 | `PAGE_SIZE_APPROXIMATED` | A page that had to be scaled: texts and lines keep their size, so they look larger or smaller than they are |
 
 These rules follow ECMA-376 and files that PowerPoint wrote. They have not been compared with what PowerPoint draws.
@@ -512,16 +512,19 @@ layout.
 
 Words on the accent color are white (`@lt1`) or dark (`@dk1`), whichever can be
 read on it at 4.5:1. That is chosen again when the theme changes, in the preset
-layouts and on the slides. A color that somebody gave to a text stays. The header
-of a table follows the same rule at the contrast that its text size needs.
+layouts and on the slides. Any other color that somebody gave to a text stays. The
+header of a table follows the same rule at the contrast that its text size needs.
 
 Some words have an accent color themselves: the numbers of metric tiles,
 emphasized sentences and, in designs whose cards have no area (`minimal`,
 `luxury`), the names of cards and lanes and the message. Where a pale or bright
-accent cannot be read on the page or the tile, they are dark instead, on new
-slides and after a change of the theme, and a theme whose accent can be read
-gives it back to them. In a presentation opened from a file only the numbers of
-tiles and the headers of tables get it back.
+accent cannot be read on the page or the tile, they are dark (`@dk1`) instead, on
+new slides and after a change of the theme, and the next theme whose accent can be
+read gives it back to them. A number, or a card with a name and an explanation,
+that somebody has set to `@dk1` stays so. A message, or a name alone, does not tell
+who has made it dark, and gets the accent as well. In a presentation opened from a
+file no text tells it. There only the numbers of tiles and the headers of tables
+get the accent back.
 
 Another preset (`apply_design_preset`) sets these slides again from their words,
 as composing with it would: color, size, line breaks and place, also of the
@@ -535,18 +538,26 @@ room gets smaller in steps down to 24px, any other text down to the smallest
 size of the design. So does a title or footer on the other slides. Words without
 a placeholder, such as the numbers of metric tiles and the text of cards, keep
 their size and place. Where the new typeface has no room for one of them, all
-texts of its slide that look the same get smaller together. The answer names each
-text that got smaller (`PRESET_TEXT_REDUCED`), and one that does not fit at that
-size either (`PRESET_TEXT_OVERFLOW`), also in a table or a group. A later preset
-with more room gives the headlines, the other texts with a placeholder and the
-numbers their size back. The text of cards and other words without a placeholder
-stay small: undo the change instead, or set their size again.
+texts of its slide that look the same get smaller together; on a slide without a
+layout of a preset, only those that `compose_slide` has set. The
+answer names each text that got smaller (`PRESET_TEXT_REDUCED`), and one that does
+not fit at that size either (`PRESET_TEXT_OVERFLOW`), also in a table or a group. A
+later preset with more room gives the headlines, the other texts with a
+placeholder and the numbers their size back. The text of cards and other words
+without a placeholder stay small: undo the change instead, or set their size
+again.
+
+Other fonts of the theme (`apply_theme`, `set_master_theme`, `update_design`) can
+leave texts without room in the same way. The numbers, cards and other words without
+a placeholder that `compose_slide` has set get smaller together. A text that somebody
+has put there keeps its size. With `include_warnings:true` the answer names both.
+
 In an opened presentation a text that PowerPoint gave formatting which
 AISlide cannot write anew, such as an equation among its words, stays as it is, and so
 does a table with such a text (`PRESET_TEXT_KEPT`). A deck with version 1 of the
-templates keeps its slides as they are. The gray of the thin frames around cards
-(`stylish`) is worked out from the colors of the theme and follows them in every
-deck.
+templates keeps its slides as they are, but for words without a placeholder that
+would have no room. The gray of the thin frames around cards (`stylish`) is worked
+out from the colors of the theme and follows them in every deck.
 
 ### Semantic Recipes
 
@@ -1156,6 +1167,12 @@ table with a cell of its own, such as `cells:[{row:0,column:0,style:{}}]`.
 `create_object` gives its table the same look. A table in a group, a raw
 `transaction`, `new_document` and an opened presentation keep what they say.
 
+An edit, another typeface or another size can put a number or a short word of
+such a table on a second line, or leave a row too low for its text. The other
+columns and rows then give it room, and the more one has to spare, the more it
+gives. The width and the height of the table stay. An edit that sets the columns or
+the rows itself is taken as it is.
+
 Table parts (`matrix/labeled`, `contrast/labeled`) record `TableHeaders::Both`
 automatically on creation and carry any existing `table_headers` setting (including
 explicit `set_table_headers` overrides) to the regenerated table slot on
@@ -1231,6 +1248,11 @@ neighbor, not its words. Behind the header the new row looks like the first row
 below it, behind the first column the new column like the second, and in the
 first place like the row or column that was there.
 
+These operations name the rows, columns and cells that they change, so every
+other cell keeps its look, whatever the words are afterwards. A `transaction`
+that replaces only the `rows` of a table with cell styles names none. There the
+words tell which row or column is new or missing, and the styles follow them.
+
 On a table opened from PPTX, `insert_row`, `remove_row`, `insert_column` and
 `remove_column` are saved as a local edit of the table XML when that row or
 column change is the table's only content change since the file was opened. The
@@ -1249,11 +1271,26 @@ both changed, or the text, style or font size of remaining cells changed as
 well) writes the whole table anew from the document, and no ID is kept. An edit
 that leaves the grid size unchanged patches cells in place and keeps every ID
 where it is. A table whose XML formatting the document does not represent
-rejects a change of its grid size and names the first differing XML path. What
-PowerPoint has given only words, such as a strikethrough or the mark of a
-Japanese keyboard, does not count: it stays with the remaining cells of a local
-edit. Only a change that would write such a cell or the whole table anew is
-rejected.
+rejects a change of its grid size and names the first differing XML path.
+
+Two things do not count there, because they stay with their cells: what
+PowerPoint has given only words, such as a strikethrough, a link or the mark of a
+Japanese keyboard, and a theme color with a change of its own, such as a tint.
+They go to the place that the cell has after the edit, also where rows change
+places, or where one goes and another comes so that the grid keeps its size. A row
+is known by its words, and some of them can change with the same edit or later: it
+is enough that it keeps its name, which is what it begins with, or more than half of
+its words. The same goes for a column and its heading. A cell color can stay at its
+place, as in a table where every other row has one. Where words have a strikethrough
+or the like, the rows and columns that stay keep their IDs with every edit. An edit
+is rejected where nothing tells to which row or column it belongs: when the file has
+a strikethrough in only one of two rows that look the same, and one of the two goes,
+or when nothing is left of the words in the row with the strikethrough and a new row
+comes beside it. Give one of the two other words in the first case, change the words
+and the rows one after the other in the second, and export and open the presentation
+again in between. In a document that an earlier version made these things stay at
+their place in a grid of the same size, whatever its cells say then: open the PPTX
+again before you change the order of its rows.
 
 Partial style updates do not bypass native text guards. Imported rich text can
 reject frame-default style changes even when the same partial update works on
@@ -1502,8 +1539,8 @@ and words, and cannot tell what a slide means.
 | `TITLE_REPEATED` | A text with the same words as the title |
 | `MANY_TEXT_SIZES` | More than six sizes of text outside groups and managed parts |
 | `CHART_DRAWN_BY_HAND` | Three or more boxes with one foot or one left edge whose lengths follow the numbers beside them, outside managed parts |
-| `NEARLY_ALIGNED` | Boxes of one kind and about one size that miss a common line by 1.5 to 12px |
-| `UNEVEN_GAPS` | Three or more such boxes in a row or column with gaps that differ by more than 4px and hold nothing else; texts without a box only where neither their left edges nor their middles are evenly apart |
+| `NEARLY_ALIGNED` | Boxes of one kind and about one size that miss a common line by 1.5 to 12px; not the texts that `compose_slide` sets in different sizes, or with and without a card |
+| `UNEVEN_GAPS` | Three or more such boxes in a row or column with gaps that differ by more than 4px and hold nothing else; texts without a box only where neither their left edges nor their middles are evenly apart. The gaps between the cards of one slot of a composed slide are compared with each other, and so are those between its slots |
 | `CLOSE_TO_EDGE` | Words less than 16px from the edge of the page |
 | `LINE_ENDS` | A text of two or three lines that divides a katakana word, a Latin word or a number and its unit, or leaves one or two characters for its last line |
 | `PICTURE_ENLARGED` | A picture shown at more than 1.5 times its own pixels |
@@ -1858,11 +1895,11 @@ SDK: `client.createPresentation(id,title?,options?)`, `session.editSlides(operat
 
 `resize_canvas` changes the width and the height of the page, 320-4096px each, in one revision with one Undo. SDK: `session.resizeCanvas({width,height,mode},options?)`. MCP: `resize_canvas({deck_id,expected_revision,width,height,mode})`. The `mode` decides about the content:
 
-- `scale` scales the masters, the layouts and every element of the slides to the new page: frames by the factor of each axis, and text sizes, stroke widths, tab stops, indents and fixed spacing by the smaller of the two. An object that is turned nearer to its side than upright has its width along the height of the page, and gets it by the factor of the height. A text on a slide that would leave the range of 8-120px is refused with its slide, its element and the size it would get. A size that a run states itself, such as that of the large number of a section slide, may be up to 400px and stops there. The text of a master or layout stops at the end of the range instead, and so does the text of a chart with the [designed look](authoring/chart-look.md), whose range is 8-40px.
+- `scale` scales the masters, the layouts and every element of the slides to the new page: frames by the factor of each axis, and text sizes, stroke widths, tab stops, indents and fixed spacing by the smaller of the two. An object that is turned nearer to its side than upright has its width along the height of the page, and gets it by the factor of the height. An element states a text size of 8-120px. A text on a slide that gets larger than that has its size at its words (`runs`) from then on, up to 400px, where it stops; `resize` of `edit_selection` does the same. A text that would get smaller than 8px, and a table whose text would leave the range, are refused with their slide, their element and the size they would get. The text of a master or layout stops at the end of the range instead, a text that follows a layout stops at 8px with it, and so does the text of a chart with the [designed look](authoring/chart-look.md), whose range is 8-40px.
   An object of an opened file that AISlide does not read keeps its place and its size, unless it stands in a group. `render_warnings` names each (`NATIVE_OBJECT_NOT_RESIZED`), to be moved in PowerPoint.
 - `keep` leaves the elements of the slides where they are. Masters and layouts stay as they are too as long as all of their elements fit the new page. When one does not, they are scaled to the page, together with the placeholders on the slides that take their frame from the layout. An element of a slide that would lie outside the page is refused with its slide, its ID, its frame and the new page size: move or resize it first, or use `scale`.
 
-`apply_design_preset` works on a page of any size. The templates of a preset are made for 1280x720 and come to another page as `scale` would bring them there; the slides follow as they do on the usual page. A slide that is composed on a page of another size has the colors and fonts of the preset, but the plain arrangement of a deck without one (`design_tokens` with `source:"default"`). To give such slides its cover, section slides and margins, compose them on a page of 1280x720 and change the size afterwards; the next paragraph says what that means for parts.
+`apply_design_preset` works on a page of any size. The templates of a preset are made for 1280x720 and come to another page as `scale` would bring them there; the slides follow as they do on the usual page, and the warnings name the sizes of this page. A slide that is composed on a page of another size has the colors and fonts of the preset, but the plain arrangement of a deck without one (`design_tokens` with `source:"default"`). To give such slides its cover, section slides and margins, compose them on a page of 1280x720 and change the size afterwards; the next paragraph says what that means for parts.
 
 Every managed part that `scale` changes becomes stale, because its definition does not draw what is on the slide any more, and `update_part` refuses it from then on. Set the page size before adding parts. Where parts are there already and must stay editable as parts, use `keep`, and `update_part` with a new `layout` for each part, which draws it for that frame: before the resize for a smaller page, after it for a larger one.
 
@@ -2166,7 +2203,7 @@ All profiles accept `native-part` with an existing `PartSpec`. Consulting multi-
 
 MCP exposes the same four operation names. It allocates an opaque new `deck_id` only after successful validation and cancellation checks, within the existing eight-deck limit. File output still requires a separate `export_pptx` call. SDK creation returns `{session,validation,profile_id,model_inference:false}` through `client.createGuidedPresentation(id,input,options?)`; getter/validator methods are `bestPracticeProfiles`, `bestPracticeGuide` and `validateGuidedPresentation`. Use the returned revision; creation and later manual edits are not a continuously maintained semantic-proof record.
 
-MCP also keeps the guided inputs it validated, so that a deck is sent once and a correction sends only the slides that change. `validate_guided_presentation` returns `input_id`: `gi-` and the first 16 hex digits of the SHA-256 of the input's JSON. The server keeps the four inputs validated last, each up to 8 MiB, in memory until it restarts; a larger input is validated and gets no `input_id`. `create_guided_presentation({input_id})` creates from the stored input. `validate_guided_presentation({input_id,replace_slides})` replaces whole slides of the stored input by `id` (1-32 slides), validates the result and stores it under a new `input_id`; the other slides and fields stay as stored. The same call takes the other changes, alone or together, in this order: `remove_slides` (IDs), `replace_slides`, `add_slides` (1-32 whole slides, at the end, after the slide that `add_after` names, or first with `add_after:null`), `slide_order` (the ID of every slide once), `remove_evidence` (IDs), `put_evidence` (entries that replace the one with the same `id` or are added) and `set` (`profile_id`, `title`, `audience`, `purpose`, `governing_message`, `language`, `brand_color` and `issues`, each replaced whole, and the named options of `authoring`). An input can therefore be sent in parts: the fields with the first slides and their evidence, then `add_slides` with `put_evidence` on the `input_id` of the call before; `issues` name what an unfinished input still lacks. A change that repeats an ID or names one that is not there is refused as a whole, and the stored input stays. An icon by name that an earlier call drew keeps its color when `set` changes `brand_color`; send its slide again to draw it in the new one. Each call takes exactly one of `input` and `input_id`, and an unknown `input_id` is refused with the instruction to send the input again. Validation reports an input that breaks a document rule and still stores it; creation from that `input_id` is refused with the rule and its path. The core operations and the SDK are unchanged, and core validates on every call: what the reuse saves is sending and writing the same input again. With `plan_id` both tools add `plan_alignment`; see [Proposal Mode](#proposal-mode).
+MCP also keeps the guided inputs it validated, so that a deck is sent once and a correction sends only the slides that change. `validate_guided_presentation` returns `input_id`: `gi-` and the first 16 hex digits of the SHA-256 of the input's JSON. The server keeps the four inputs validated last, each up to 8 MiB, in memory until it restarts; a larger input is validated and gets no `input_id`. `create_guided_presentation({input_id})` creates from the stored input. `validate_guided_presentation({input_id,replace_slides})` replaces whole slides of the stored input by `id` (1-32 slides), validates the result and stores it under a new `input_id`; the other slides and fields stay as stored. The same call takes the other changes, alone or together, in this order: `remove_slides` (IDs), `replace_slides`, `add_slides` (1-32 whole slides, at the end, after the slide that `add_after` names, or first with `add_after:null`), `slide_order` (the ID of every slide once), `remove_evidence` (IDs), `put_evidence` (entries that replace the one with the same `id` or are added) and `set` (`profile_id`, `title`, `audience`, `purpose`, `governing_message`, `language`, `brand_color` and `issues`, each replaced whole, and the named options of `authoring`). An input can therefore be sent in parts: the fields with the first slides and their evidence, then `add_slides` with `put_evidence` on the `input_id` of the call before; `issues` name what an unfinished input still lacks. A change that repeats an ID or names one that is not there is refused as a whole, and the stored input stays. Icons by name are kept by name beside their pictures: when `set` changes `brand_color`, the icons of every slide get the new color, as in the same input sent whole. Each call takes exactly one of `input` and `input_id`, and an unknown `input_id` is refused with the instruction to send the input again. Validation reports an input that breaks a document rule and still stores it; creation from that `input_id` is refused with the rule and its path. The core operations and the SDK are unchanged, and core validates on every call: what the reuse saves is sending and writing the same input again. With `plan_id` both tools add `plan_alignment`; see [Proposal Mode](#proposal-mode).
 
 ## Metadata Parts
 
@@ -2734,7 +2771,7 @@ Review operations `modern_comment`, `set_table_headers`, `check_accessibility`, 
 - `update_design`: `deck`, `design`; validates the complete design and propagates inherited placeholder geometry/style while preserving text.
 - `apply_theme`: `deck`, `theme`; binds previous-palette RGB values to theme slots and retains unrelated custom colors. A font you name is written even when it equals the one shown for a slot the template left empty; send `fonts.unset` back unchanged to keep a slot empty ([theme fonts](authoring/fonts.md#theme-fonts-a-template-leaves-empty)). Does not install fonts or fetch resources.
 - `set_master_theme` / `set_design_field`: owner-scoped theme overrides and dynamic-field/footer updates; see the [typed master-field contract](authoring/master-fields-themes.md#interfaces). `design_capabilities` reports the supported design subset and limitations.
-- `apply_design_preset`, `update_design`, `apply_theme` and `set_master_theme` also take the optional `origin` and `parts` of the document of an opened presentation. Send them with its deck, as the SDK does: a text whose look the file does not let AISlide write anew then stays as it is. Without them the edit of the document is refused because of that text. `apply_design_preset` takes the `parts` of any document: with them its warnings leave out the texts of [parts](#parts-with-boxes) that will be drawn again when the deck goes into the document.
+- `apply_design_preset`, `update_design`, `apply_theme` and `set_master_theme` also take the optional `origin` and `parts` of the document of an opened presentation. Send them with its deck, as the SDK does: a text whose look the file does not let AISlide write anew then stays as it is. Without them the edit of the document is refused because of that text. With `include_warnings:true` each of the four returns `{deck,warnings}`, whose warnings name the texts for which [other fonts](#cover-section-statement-and-closing-slides) have too little room. The `parts` may be those of any document: with them the warnings leave out the texts of [parts](#parts-with-boxes) that will be drawn again when the deck goes into the document.
 - `assign_layout`: `deck`, `slide_id`, `layout_id`; assigns/resets a layout, retains matching text, creates missing placeholders (with sample text or empty, as `insert` does) and detaches obsolete ones.
 - `create_picture`: `id`, `base64`, `mime_type`, `alt`; returns a decoded, fitted picture element.
 - `create_diagram`: `id`, `steps`; returns native rectangles, text and connected arrows in a group.

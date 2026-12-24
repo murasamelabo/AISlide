@@ -866,6 +866,96 @@ fn one_batch_makes_what_two_would() {
     }
 }
 
+/// The texts that need more room than their frame has.
+fn without_room(document: &Value) -> Vec<String> {
+    request(json!({"op":"measure_layout","deck":document["deck"]}))["measurements"].as_array().unwrap().iter().filter(|entry| entry["overflow"] == true).map(|entry| entry["element_id"].as_str().unwrap().to_owned()).collect()
+}
+
+fn on_page(document: &Value, [width, height]: [u32; 2], mode: &str) -> Value {
+    request(json!({"op":"resize_canvas","document":document,"expected_revision":document["revision"],"width":width,"height":height,"mode":mode}))["document"].clone()
+}
+
+fn measures() -> Vec<(&'static str, Value)> {
+    vec![("measures", json!({"title":"数字で見る","pattern":{"id":"columns/3"},"slots":{"column-1":metric("節約した額", "1,200万円", ""),"column-2":metric("見つかった割合", "94%", ""),"column-3":metric("減った時間", "45,900 時間", "")}}))]
+}
+
+/// The largest size in each number of the first slide.
+fn largest(document: &Value) -> Vec<f64> { numbers(document)[0].iter().map(|value| value.iter().copied().fold(0.0, f64::max)).collect() }
+
+/// The numbers of tiles follow no placeholder. They have room in the next design on a page of any size, also where they were composed there, and in a deck
+/// that had no design before. A warning names the sizes that a text has on that page.
+#[test]
+fn numbers_have_room_in_the_next_design_on_every_page() {
+    let (specs, large) = (measures(), [1920, 1080]);
+    // The typefaces of all designs run wider than this one, whichever of them the machine has.
+    let mut narrow = brand("trust", "1D5093");
+    for key in ["major", "minor", "east_asian"] { narrow["fonts"][key] = json!("Times New Roman"); }
+    let [usual, plain, narrow] = [preset("trust"), json!({}), json!({"design_preset":"trust","theme":narrow})].map(|setup| deck(setup, &specs));
+    let decks = [
+        ("scaled", on_page(&usual, large, "scale")), ("kept", on_page(&usual, large, "keep")), ("small", on_page(&usual, [960, 540], "scale")),
+        ("composed there", composed(&on_page(&empty(&preset("trust"), &specs), large, "scale"), &specs)), ("no design", plain.clone()), ("no design, scaled", on_page(&plain, large, "scale")),
+        ("narrow", on_page(&narrow, large, "scale")),
+    ];
+    for (name, document) in &decks {
+        assert_eq!(without_room(document), Vec::<String>::new(), "{name}");
+        for next in PRESETS {
+            let (there, warnings) = restyled(document, next);
+            assert_eq!(without_room(&there), Vec::<String>::new(), "{name} -> {next}");
+            file(&there).unwrap_or_else(|error| panic!("{name} -> {next}: {error}"));
+            let (now, was) = (largest(&there), largest(document));
+            assert!(now.iter().all(|size| *size == now[0]), "{name} -> {next}: {now:?}");
+            for warning in &warnings {
+                let id = warning["element_id"].as_str().unwrap();
+                assert!(warning["code"] == "PRESET_TEXT_REDUCED" && id.ends_with("-value"), "{name} -> {next}: {warning}");
+                assert!(warning["message"].as_str().unwrap().contains(&format!("at {}px, so it is {}px now", was[0], now[0])), "{name} -> {next}: {warning}, {was:?} and {now:?}");
+            }
+            assert_eq!(warnings.len(), if now[0] < was[0] { 3 } else { 0 }, "{name} -> {next}: {warnings:?}");
+            assert!(*name != "narrow" || now[0] < was[0], "{next}: {was:?} and {now:?}");
+        }
+    }
+}
+
+/// Another typeface of the theme needs more room as well, however it comes into the design. The numbers of a row get smaller together, a text that somebody
+/// has put there keeps its size, and the answer names them all where a client asks for it.
+#[test]
+fn another_typeface_of_the_theme_names_the_texts_without_room() {
+    let note = json!({"type":"text","id":"note","x":72,"y":600,"width":470,"height":34,"text":"1,200万円 (前年比 -12.5%) / Q3 FY2027","font_size":24,"color":"@dk1","bold":false});
+    for id in ["trust", "luxury"] {
+        let start = applied(&deck(preset(id), &measures()), json!([{"op":"add_elements","slide_id":"measures","elements":[note]}])).unwrap();
+        assert_eq!(without_room(&start), Vec::<String>::new(), "{id}");
+        let mut wide = brand(id, "1D5093");
+        for key in ["major", "minor", "east_asian"] { wide["fonts"][key] = json!("Verdana"); }
+        for document in [&start, &reopened(&start)] {
+            let mut design = document["deck"]["design"].clone();
+            let master = design["masters"].as_array().unwrap().last().unwrap()["id"].clone();
+            for own in std::iter::once("/theme".to_owned()).chain((0..design["masters"].as_array().unwrap().len()).map(|at| format!("/masters/{at}/theme"))) {
+                if let Some(theme) = design.pointer_mut(&own).filter(|theme| !theme.is_null()) { *theme = wide.clone(); }
+            }
+            for change in [json!({"op":"apply_theme","theme":wide}), json!({"op":"set_master_theme","master_id":master,"theme":wide}), json!({"op":"update_design","design":design})] {
+                let name = format!("{id} {}", change["op"]);
+                let answer = |told: bool| {
+                    let mut change = change.clone();
+                    change["deck"] = document["deck"].clone();
+                    for field in ["origin", "parts"] { if let Some(value) = document.get(field) { change[field] = value.clone(); } }
+                    if told { change["include_warnings"] = json!(true); }
+                    request(change)
+                };
+                let told = answer(true);
+                assert_eq!(told["deck"], answer(false), "{name}: the deck alone, as before");
+                let next = with_deck(document, &told["deck"]).unwrap_or_else(|error| panic!("{name}: {error}"));
+                let (now, was) = (largest(&next), largest(document));
+                assert!(now[0] < was[0] && now.iter().all(|size| *size == now[0]), "{name}: {was:?} and {now:?}");
+                assert_eq!((size(element(slide(&next, slides(document)[0]["id"].as_str().unwrap()), "note")), without_room(&next)), (24.0, vec!["note".to_owned()]), "{name}");
+                let mut named: Vec<(&str, &str)> = told["warnings"].as_array().unwrap().iter().map(|warning| (warning["element_id"].as_str().unwrap(), warning["code"].as_str().unwrap())).collect();
+                named.sort_unstable();
+                assert_eq!(named, [("c-column-1-value", "PRESET_TEXT_REDUCED"), ("c-column-2-value", "PRESET_TEXT_REDUCED"), ("c-column-3-value", "PRESET_TEXT_REDUCED"), ("note", "PRESET_TEXT_OVERFLOW")], "{name}");
+            }
+        }
+        let colors = request(json!({"op":"apply_theme","deck":start["deck"],"theme":brand(id, "FFD54F"),"include_warnings":true}));
+        assert_eq!(colors["warnings"], json!([]), "{id}: other colors need no more room");
+    }
+}
+
 /// Every word is wider or narrower in another typeface of the theme. The columns of a composed table follow it: amounts, dates and short words stay
 /// on one line, and the deck can be saved.
 #[test]

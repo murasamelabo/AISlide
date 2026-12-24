@@ -200,7 +200,7 @@ fn messages(found: &[Approximation; 3]) -> Vec<(usize, &'static str, String)> {
     let slides = |count: usize| if count == 1 { "1 slide".to_owned() } else { format!("{count} slides") };
     let text = |names: &str, _: usize| format!("the texts of this presentation have styles that AISlide does not model ({names}); they are drawn without them or with the nearest style, and the PPTX keeps them");
     let shape = |names: &str, count: usize| format!("shapes on {} have styles that AISlide does not model ({names}); they are drawn without them or with the nearest look, and the PPTX keeps them", slides(count));
-    let background = |names: &str, count: usize| format!("the background of {} is more than one plain color ({names}); it is drawn and checked in the one color that comes nearest, and the PPTX keeps it", slides(count));
+    let background = |names: &str, count: usize| format!("the background of {} is not one plain color ({names}); it is drawn and checked in the one color that comes nearest, and the PPTX keeps it", slides(count));
     let kinds: [(&'static str, &dyn Fn(&str, usize) -> String); 3] = [("TEXT_STYLE_APPROXIMATED", &text), ("SHAPE_STYLE_APPROXIMATED", &shape), ("BACKGROUND_APPROXIMATED", &background)];
     kinds.into_iter().zip(found).filter(|(_, found)| found.pages > 0).map(|((code, message), found)| (found.first, code, message(&found.names.iter().copied().collect::<Vec<_>>().join(", "), found.pages))).collect()
 }

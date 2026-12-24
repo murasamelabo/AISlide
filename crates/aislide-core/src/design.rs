@@ -467,10 +467,13 @@ pub fn master_theme<'a>(design: &'a Design, master_id: &str) -> &'a Theme {
 }
 
 pub fn slide_theme<'a>(slide: &Slide, design: Option<&'a Design>) -> Option<&'a Theme> {
-    design.map(|design| {
-        let layout = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first());
-        layout.map_or(&design.theme, |layout| master_theme(design, &layout.master_id))
-    })
+    design.map(|design| layout_theme(design, slide.layout_id.as_deref()))
+}
+
+/// The theme of the slides that name this layout, or none.
+pub(crate) fn layout_theme<'a>(design: &'a Design, id: Option<&str>) -> &'a Theme {
+    let layout = id.and_then(|id| design.layouts.iter().find(|layout| layout.id == id)).or_else(|| design.layouts.first());
+    layout.map_or(&design.theme, |layout| master_theme(design, &layout.master_id))
 }
 
 pub fn set_master_theme(mut deck: Deck, master_id: &str, theme: Option<Theme>) -> Result<Deck> {

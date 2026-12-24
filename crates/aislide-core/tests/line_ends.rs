@@ -341,6 +341,33 @@ fn the_space_that_somebody_sets_in_a_table_stays() {
     }
 }
 
+/// Rows that somebody has set stay so, even one that is too low for its text. When a text gets longer later, its row grows, and the others give the height,
+/// each as much as it has to spare.
+#[test]
+fn the_rows_that_somebody_sets_in_a_table_stay() {
+    let rows = |document: &Value| -> Vec<f64> { element(document, "page", "c-table")["format"]["row_heights"]["values"].as_array().unwrap().iter().map(|height| height.as_f64().unwrap()).collect() };
+    let without_room = |document: &Value| request(json!({"op":"measure_layout","deck":document["deck"]}))["measurements"].as_array().unwrap().iter().filter(|entry| entry["overflow"] == true).count();
+    for document in both(&deck("trust", &[("page", table())])) {
+        let height: f64 = rows(&document).iter().sum();
+        let set = |heights: [f64; 3]| {
+            let heights = [heights[0], heights[1], heights[2], height - heights.iter().sum::<f64>()];
+            (in_table(&document, json!([{"op":"update_format","format":{"row_heights":{"unit":"absolute","values":heights}}}])), heights)
+        };
+        for heights in [[36.0, 110.0, 70.0], [60.0, 90.0, 120.0], [44.0, 160.0, 44.0]] {
+            let (own, asked) = set(heights);
+            assert_eq!(rows(&own), asked);
+        }
+        let (own, had) = set([44.0, 160.0, 44.0]);
+        let longer = in_table(&own, json!([{"op":"set_cell_text","row":2,"column":1,"text":"追加の契約で増やせるが、使わない機能の費用もかかる"}]));
+        let has = rows(&longer);
+        assert_eq!((has.iter().sum::<f64>(), without_room(&longer)), (height, 0), "{has:?}");
+        assert!(has[2] > had[2] + 10.0 && has[1] > has[2] && had[1] - has[1] > had[0] - has[0] && had[1] - has[1] > had[3] - has[3], "the highest row gives the most: {had:?} and {has:?}");
+        // A row more has a height of its own, and the others are as high beside each other as before.
+        let more = in_table(&own, json!([{"op":"insert_row","index":4,"values":["開始までの期間","二か月","十か月"]}]));
+        assert!(rows(&more).len() == 5 && rows(&more)[1] > rows(&more)[0] * 2.0, "{:?}", rows(&more));
+    }
+}
+
 #[test]
 fn the_titles_of_a_report_without_a_design_end_their_lines_so_as_well() {
     let report = json!({"title":"Lines","subtitle":"Synthetic","period":"2026","source":"Synthetic","sections":[{"title":JAPANESE.concat(),"layout":"columns","body":["一つにまとめる","答えを集める"]}]});

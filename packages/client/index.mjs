@@ -57,7 +57,7 @@ function receiptLength(receipt) {
   return bytes;
 }
 
-// The operations that give a whole deck another look.
+// The operations that give a whole deck another look. Their answers say what it leaves without room.
 const REDESIGNS = new Set(['update_design', 'apply_theme', 'set_master_theme', 'apply_design_preset']);
 
 export class AislideClient {
@@ -557,26 +557,26 @@ export class DocumentSession {
   #expectRevision(options) {
     if (options.expectedRevision !== undefined && options.expectedRevision !== this.revision) throw new Error('Revision conflict');
   }
-  #transform(op, input, options = {}, read = deck => ({ deck })) {
+  #transform(op, input, options = {}) {
     return this.#run(async () => {
       this.#expectRevision(options);
       const { deck: current, origin, parts } = this.#document;
-      // An opened presentation sends its file along: a text that cannot be written anew in it keeps its look, instead of stopping the change. A preset
-      // names the texts that have no room any more, but for those of the parts that will be drawn again.
-      const file = { ...(origin && REDESIGNS.has(op) ? { origin } : {}), ...(parts && (origin && REDESIGNS.has(op) || op === 'apply_design_preset') ? { parts } : {}) };
-      const { deck, ...findings } = read(await this.#request({ ...input, ...file, op, deck: current }, { signal: options.signal }));
+      const redesign = REDESIGNS.has(op);
+      // An opened presentation sends its file along: a text that cannot be written anew in it keeps its look, instead of stopping the change. The
+      // warnings leave out the texts of the parts, which will be drawn again.
+      const file = redesign ? { include_warnings: true, ...(origin ? { origin } : {}), ...(parts ? { parts } : {}) } : {};
+      const answer = await this.#request({ ...input, ...file, op, deck: current }, { signal: options.signal });
       if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
-      return this.#commit([{ op: 'replace', path: '/deck', value: deck }], options, findings);
+      const { deck, warnings } = redesign ? answer : { deck: answer, warnings: [] };
+      return this.#commit([{ op: 'replace', path: '/deck', value: deck }], options, warnings.length ? { render_warnings: warnings } : {});
     }, options);
   }
+  // After these four renderWarnings names the texts for which the new look has too little room, and those that keep the one that they have in the file.
   updateDesign(design, options) { return this.#transform('update_design', { design }, options); }
   setMasterTheme(masterId, theme, options) { return this.#transform('set_master_theme', { master_id: masterId, theme }, options); }
-  setDesignField(field, options) { return this.#transform('set_design_field', { field }, options); }
-  // renderWarnings then names the texts for which the preset has too little room, and those that keep the look that they have in the file.
-  applyDesignPreset(presetId, options) {
-    return this.#transform('apply_design_preset', { preset_id: presetId, include_warnings: true }, options, ({ deck, warnings }) => ({ deck, ...(warnings.length ? { render_warnings: warnings } : {}) }));
-  }
+  applyDesignPreset(presetId, options) { return this.#transform('apply_design_preset', { preset_id: presetId }, options); }
   applyTheme(theme, options) { return this.#transform('apply_theme', { theme }, options); }
+  setDesignField(field, options) { return this.#transform('set_design_field', { field }, options); }
   assignLayout(slideId, layoutId, options) { return this.#transform('assign_layout', { slide_id: slideId, layout_id: layoutId, ...(options?.preserveFreeform === undefined ? {} : { preserve_freeform: options.preserveFreeform }) }, options); }
   addObject(slideId, input, options) { return this.#insert('create_object', slideId, input, options); }
   addAsset(slideId, input, options) { return this.#insert('create_asset', slideId, input, options); }

@@ -119,7 +119,9 @@ pub const VERSION: u32 = 1;
 /// Line spacing used by composed text; East Asian text keeps the same value for Office parity.
 const LINE_SPACING: u32 = 115;
 /// Matches the default visual preflight floor.
-const MINIMUM_SIZE: f64 = 16.0;
+pub(crate) const MINIMUM_SIZE: f64 = 16.0;
+/// The size of the text of a slide on the usual page without one of our designs.
+pub(crate) const PLAIN_BODY: f64 = 20.0;
 
 /// What a deck's design is, which decides how its opening, section, statement and closing slides are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,8 +238,10 @@ pub fn resolve(deck: &Deck) -> Result<DesignTokens> {
     Ok(match preset { Some(geometry) => preset_tokens(canvas, &geometry), None => default_tokens(canvas, deck) })
 }
 
-/// Height of the title in the briefing profile on a page of 720. The titles of our designs have more room, and nothing else on a slide tells how it was composed.
+/// Height of the title in the briefing profile on a page of 720, and without one of our designs on any page. The titles of our designs have more room,
+/// and nothing else on a slide tells how it was composed.
 pub(crate) const BRIEFING_TITLE: f64 = 60.0;
+pub(crate) const PLAIN_TITLE: f64 = 88.0;
 
 pub fn resolve_profile(deck: &Deck, profile: Option<ComponentProfile>) -> Result<DesignTokens> {
     let mut tokens = resolve(deck)?;
@@ -309,7 +313,8 @@ pub fn component_styles(deck: &Deck, profile: ComponentProfile) -> Result<serde_
     }, "emphasis_variants": emphasis_variants, "message_placements": message_placements, "emphasis_selection": "auto uses supplied strength and relationship: subtle -> inline; normal supporting or conditional -> rule; strong conditional, standalone or contrast -> outline; strong supporting -> tint. Closing and solid are never chosen automatically: select them explicitly for a conclusion (see message_placements). Explicit style overrides auto. These inputs do not verify semantic truth.", "use": "Use these roles before adding recipe, part or manual content. Keep short readings open, distinguish takeaways from source text, and choose emphasis by strength and relationship rather than always boxing or always removing boxes. Give each slide at most one conclusion and choose its placement from message_placements: lead for a claim read first, closing or solid after the body, a folded phrase for a qualifier. Use supplied meaningful icons for short peers. Resolve each body layout by its information relationship; role consistency does not require identical internal diagrams.", "office_visual_parity": false, "visual_quality_verified": false}))
 }
 
-fn preset_tokens(canvas: Canvas, preset: &Geometry) -> DesignTokens {
+/// The tokens of a preset on the usual page.
+pub(crate) fn preset_tokens(canvas: Canvas, preset: &Geometry) -> DesignTokens {
     let second = preset.version == crate::design_presets::Version::Second;
     let margin = preset.margin;
     let content = canvas.width as f64 - margin * 2.0;
@@ -335,9 +340,9 @@ fn default_tokens(canvas: Canvas, deck: &Deck) -> DesignTokens {
     let scale = height / 720.0;
     let margin = if wide { 48.0 } else { 40.0 };
     let content = width - margin * 2.0;
-    let title = frame(margin, 24.0, content, 88.0);
+    let title = frame(margin, 24.0, content, PLAIN_TITLE);
     let type_scale = TypeScale {
-        display: even(50.0 * scale.min(width / 960.0)).min(120.0), title: even(36.0 * scale), statement: even(32.0 * scale), metric: even(64.0 * scale), body: even(20.0 * scale), steps: [even(24.0 * scale), even(28.0 * scale)],
+        display: even(50.0 * scale.min(width / 960.0)).min(120.0), title: even(36.0 * scale), statement: even(32.0 * scale), metric: even(64.0 * scale), body: even(PLAIN_BODY * scale), steps: [even(24.0 * scale), even(28.0 * scale)],
         caption: even(16.0 * scale).max(MINIMUM_SIZE), minimum: MINIMUM_SIZE, line_spacing: LINE_SPACING,
     };
     let empty_layout = deck.design.as_ref().and_then(crate::design::Design::open_layout).map(|layout| layout.id.clone());

@@ -360,7 +360,23 @@ fn crowded(table: &Element, theme: &Theme) -> Result<usize> {
     }).count())
 }
 
-/// The table with these columns. Where a row is too low for its text then, all rows share what their texts leave of the height.
+/// The rows of a table as high as their texts need them (`least`), where some are too low for that. The others give the height: the more one has to spare,
+/// the more it gives. `None` where all have room, or too little is there.
+fn raised(least: &[f64], have: &[f64]) -> Option<Vec<f64>> {
+    let (count, total) = (least.len() as f64, have.iter().sum::<f64>());
+    let spare: Vec<f64> = have.iter().zip(least).map(|(have, least)| have - least).collect();
+    let (low, rest) = (spare.iter().filter(|spare| **spare < 0.0).count() as f64, spare.iter().sum::<f64>());
+    if low == 0.0 || rest < 0.0 { return None; }
+    // A row that grows gets the share of the air that all rows would have alike, but no more than the least that another one has.
+    let air = spare.iter().copied().filter(|spare| *spare >= 0.0).fold(rest / count, f64::min);
+    let given = spare.iter().filter(|spare| **spare >= 0.0).sum::<f64>();
+    let share = if given > 0.0 { (rest - air * low) / given } else { 0.0 };
+    let mut heights: Vec<f64> = least.iter().zip(&spare).map(|(least, spare)| (least + if *spare < 0.0 { air } else { spare * share } + 1e-6).floor()).collect();
+    heights[0] += total - heights.iter().sum::<f64>();
+    Some(heights)
+}
+
+/// The table with these columns, and with rows that have room for their texts then.
 fn with_columns(table: &Element, columns: Vec<f64>, theme: &Theme) -> Result<Element> {
     let mut table = table.clone();
     if let Element::Table { format, .. } = &mut table { format.column_widths = Some(pixels(columns)); }
@@ -370,26 +386,22 @@ fn with_columns(table: &Element, columns: Vec<f64>, theme: &Theme) -> Result<Ele
             let around = format.cell_style(row, column).padding.map_or(12.0, |padding| padding.top + padding.bottom);
             f64::from(cell.measured_height) + around + 2.0
         }).fold(0.0, f64::max).ceil()).collect();
-        let rest = *height - least.iter().sum::<f64>();
-        let low = least.iter().zip(tracks(format.row_heights.as_ref(), rows.len(), *height)?).any(|(least, height)| *least > height);
-        if low && rest >= 0.0 {
-            let mut heights: Vec<f64> = least.iter().map(|one| (one + rest / least.len() as f64).floor()).collect();
-            heights[0] += *height - heights.iter().sum::<f64>();
-            format.row_heights = Some(pixels(heights));
-        }
+        if let Some(heights) = raised(&least, &tracks(format.row_heights.as_ref(), rows.len(), *height)?) { format.row_heights = Some(pixels(heights)); }
     }
     Ok(table)
 }
 
 /// The table `now` with columns and rows that have room for its texts again, where an edit or another typeface has put a number or a short word on a second
 /// line, or a text into a row that is too low for it. The columns get what they need from those that have more, and where that does not help all of them
-/// are set as composing would set them. Columns that the edit itself has set stay, and so does a table that composing has not made.
+/// are set as composing would set them. A table whose columns or rows the edit itself has set stays, and so does one that composing has not made.
 fn refit([was, now]: [&Element; 2], [old, new]: [&Theme; 2]) -> Result<Option<Element>> {
-    let (Element::Table { width: before, rows: words, format: had, .. }, Element::Table { width, rows, font_size, format, .. }) = (was, now) else { return Ok(None); };
+    let (Element::Table { width: before, height: high, rows: words, format: had, .. }, Element::Table { width, height, rows, font_size, format, .. }) = (was, now) else { return Ok(None); };
     if !had.merges.is_empty() || !format.merges.is_empty() || !of_composing(had) { return Ok(None); }
     let count = rows[0].len();
     let columns = tracks(format.column_widths.as_ref(), count, *width)?;
-    if words[0].len() == count && tracks(had.column_widths.as_ref(), count, *before)?.iter().zip(&columns).any(|(had, have)| (had * width / before - have).abs() > 0.01) { return Ok(None); }
+    let set = |had: Vec<f64>, have: &[f64], stretch: f64| had.len() == have.len() && had.iter().zip(have).any(|(had, have)| (had * stretch - have).abs() > 0.01);
+    if set(tracks(had.column_widths.as_ref(), words[0].len(), *before)?, &columns, width / before) { return Ok(None); }
+    if set(tracks(had.row_heights.as_ref(), words.len(), *high)?, &tracks(format.row_heights.as_ref(), rows.len(), *height)?, height / high) { return Ok(None); }
     let mut left = crowded(now, new)?;
     if left == 0 || left <= crowded(was, old)? { return Ok(None); }
     let side = format.cells.iter().find_map(|cell| cell.style.padding.as_ref()).map_or(SIDE, |padding| padding.left);
@@ -675,6 +687,15 @@ mod tests {
             let columns = grid(&[&["部門", "件数", "前年比", "主な理由"], &["営業", "120件", "+12%", "問い合わせ窓口を一本化した"], &["開発", "98件", "-3%", "定期リリースに切り替えた"]], width, 26.0).columns;
             assert!(columns[1] == columns[2] && columns[1] < columns[3] / 2.0, "{width}: {columns:?}");
         }
+    }
+
+    #[test]
+    fn low_rows_get_their_height_from_what_the_others_have_to_spare() {
+        assert_eq!(raised(&[40.0, 40.0, 70.0, 40.0], &[58.0; 4]), Some(vec![52.0, 50.0, 80.0, 50.0]));
+        assert_eq!(raised(&[40.0, 40.0, 70.0], &[45.0, 130.0, 45.0]), Some(vec![44.0, 101.0, 75.0]), "a high row gives the most and stays high");
+        assert_eq!(raised(&[40.0, 60.0], &[60.0, 40.0]), Some(vec![40.0, 60.0]), "nothing is left over");
+        assert_eq!(raised(&[40.0, 40.0], &[58.0, 40.0]), None, "all have room");
+        assert_eq!(raised(&[40.0, 70.0], &[50.0, 50.0]), None, "the table is too low for its texts");
     }
 
     #[test]

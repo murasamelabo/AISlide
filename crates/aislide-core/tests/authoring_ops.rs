@@ -154,15 +154,16 @@ fn a_master_of_an_earlier_version_can_be_imported_and_one_with_other_text_styles
     let package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
     let path = "ppt/slideMasters/slideMaster1.xml";
     let xml = package.text(path).unwrap().to_owned();
-    let (start, end) = (xml.find("<p:bodyStyle>").unwrap(), xml.find("</p:bodyStyle>").unwrap());
-    let inspect = |style: &str| {
+    let inspect = |name: &str, style: &str| {
+        let (start, end) = (xml.find(&format!("<p:{name}>")).unwrap(), xml.find(&format!("</p:{name}>")).unwrap());
         let mut package = package.clone();
-        package.replace_part(path, format!("{}<p:bodyStyle>{style}{}", &xml[..start], &xml[end..]).into_bytes()).unwrap();
+        package.replace_part(path, format!("{}<p:{name}>{style}{}", &xml[..start], &xml[end..]).into_bytes()).unwrap();
         let bytes = STANDARD.encode(package.save().unwrap());
         (execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":bytes})).unwrap(), bytes)
     };
-    // The first versions stated the size of the first level and nothing else.
-    let (catalog, bytes) = inspect("<a:lvl1pPr><a:defRPr sz=\"2400\"/></a:lvl1pPr>");
+    let level = |size: u32, color: &str, font: &str| format!(r#"<a:lvl1pPr><a:defRPr sz="{size}"><a:solidFill><a:schemeClr val="{color}"/></a:solidFill><a:latin typeface="{font}"/></a:defRPr></a:lvl1pPr>"#);
+    // The versions before gave the bodies one level, as titles and other texts have it: its size, its color and its font.
+    let (catalog, bytes) = inspect("bodyStyle", &level(2400, "dk1", "+mn-lt"));
     assert_eq!(catalog["masters"][0]["importable"], true, "{catalog}");
     let target = fixture();
     let input = json!({"kind":"pptx","base64":bytes,"source_sha256":catalog["source_sha256"],"mode":"masters","ids":[catalog["masters"][0]["id"]],"prefix":"brand","name":"Brand"});
@@ -172,8 +173,20 @@ fn a_master_of_an_earlier_version_can_be_imported_and_one_with_other_text_styles
     let saved = aislide_core::package::Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
     assert!(saved.text("ppt/slideMasters/slideMaster2.xml").unwrap().contains("<a:lvl5pPr"), "the imported master has the text styles of this version");
 
-    let (catalog, _) = inspect("<a:lvl1pPr algn=\"r\"><a:defRPr sz=\"2400\"/></a:lvl1pPr>");
-    assert_eq!(catalog["masters"][0]["importable"], false, "{catalog}");
+    // PowerPoint names the same color of the theme in another way.
+    for (name, style) in [("bodyStyle", level(2400, "tx1", "+mn-lt")), ("titleStyle", level(3200, "tx1", "+mj-lt")), ("otherStyle", level(1800, "tx1", "+mn-lt"))] {
+        let (catalog, _) = inspect(name, &style);
+        assert_eq!(catalog["masters"][0]["importable"], true, "{name} {style}: {catalog}");
+    }
+    // A color, a font or a paragraph that somebody has set on the master would be lost.
+    for (name, size, font) in [("titleStyle", 3200, "+mj-lt"), ("bodyStyle", 2400, "+mn-lt"), ("otherStyle", 1800, "+mn-lt")] {
+        let own = level(size, "dk1", font);
+        for style in [level(size, "accent2", font), level(size, "dk1", "Georgia"), level(size + 200, "dk1", font), own.replace("<a:lvl1pPr>", "<a:lvl1pPr algn=\"r\">"), own.replace("<a:latin ", "<a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight><a:latin ")] {
+            let (catalog, _) = inspect(name, &style);
+            assert_eq!(catalog["masters"][0]["importable"], false, "{name} {style}: {catalog}");
+            assert!(catalog["masters"][0]["reason"].as_str().is_some_and(|reason| reason.contains("master text styles")), "{catalog}");
+        }
+    }
 }
 
 #[test]

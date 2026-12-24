@@ -661,6 +661,14 @@ fn drawn_charts<'a>(page: &Page<'a>, said: &mut Said<'a>) {
 	}
 }
 
+/// The slot with several blocks in which something stands, by the name that composing has given to it: "left" of "left-c2-value".
+fn slot(name: &str) -> Option<&str> {
+	name.rmatch_indices("-c").find(|(at, _)| {
+		let behind = name[at + 2..].trim_start_matches(|character: char| character.is_ascii_digit());
+		behind.len() < name.len() - at - 2 && (behind.is_empty() || behind.starts_with('-'))
+	}).map(|(at, _)| &name[..at])
+}
+
 /// Boxes of the same kind and about the same size that miss a common line by a little, and rows and columns of them with uneven gaps.
 fn alignment<'a>(page: &Page<'a>, deck: &Deck, said: &mut Said<'a>) {
 	type Box<'a> = (&'a str, &'a Element, Rect);
@@ -668,9 +676,14 @@ fn alignment<'a>(page: &Page<'a>, deck: &Deck, said: &mut Said<'a>) {
 		.filter(|(element, frame)| surface(element, *frame, deck) || !matches!(element, Element::Rect { .. } | Element::Shape { .. } | Element::Polygon { .. })).map(|(element, frame)| (element.bounds().0, *element, *frame)).collect();
 	let about = |left: f64, right: f64| (left - right).abs() < 0.25 * left.max(right);
 	let alike = |left: &Box<'_>, right: &Box<'_>| std::mem::discriminant(left.1) == std::mem::discriminant(right.1) && about(left.2.width(), right.2.width()) && about(left.2.height(), right.2.height());
+	// Composing sets a text without a card higher than the ones in the cards beside it, and a smaller number so that it stands on the line of the others.
+	let start = crate::composition_stage::start(&page.slide.elements);
+	let composed = |id: &'a str| start.and_then(|start| id.strip_prefix(start)?.strip_prefix('-'));
+	let place = |(id, element, _): &Box<'a>| match element { Element::Text { font_size, format, .. } => Some((slot(composed(id)?).is_some(), sizes(format, *font_size).into_iter().fold(0.0, f64::max))), _ => None };
+	let apart = |left: &Box<'a>, right: &Box<'a>| matches!((place(left), place(right)), (Some(one), Some(other)) if one != other);
 	let mut off: BTreeMap<&'a str, f64> = BTreeMap::new();
 	for (position, left) in boxes.iter().enumerate() {
-		for right in boxes[position + 1..].iter().filter(|right| alike(left, right)) {
+		for right in boxes[position + 1..].iter().filter(|right| alike(left, right) && !apart(left, right)) {
 			// Two boxes beside each other share a top line, two boxes below each other a left one.
 			let beside = left.2.x1.min(right.2.x1) <= left.2.x0.max(right.2.x0);
 			let below = left.2.y1.min(right.2.y1) <= left.2.y0.max(right.2.y0);
@@ -692,14 +705,21 @@ fn alignment<'a>(page: &Page<'a>, deck: &Deck, said: &mut Said<'a>) {
 			left = rest;
 			if row.len() < 3 { continue; }
 			row.sort_by(|a, b| span(&a.2).0.total_cmp(&span(&b.2).0));
-			let gaps: Vec<f64> = row.windows(2).map(|pair| span(&pair[1].2).0 - span(&pair[0].2).1).collect();
-			let (least, most) = (gaps.iter().copied().fold(f64::INFINITY, f64::min), gaps.iter().copied().fold(f64::NEG_INFINITY, f64::max));
-			// The edges of a text are not seen. Its words begin where its column does, or stand in the middle of it, however wide its frame is.
-			let spread = |place: &dyn Fn((f64, f64)) -> f64| {
-				let steps: Vec<f64> = row.windows(2).map(|pair| place(span(&pair[1].2)) - place(span(&pair[0].2))).collect();
-				steps.iter().copied().fold(f64::NEG_INFINITY, f64::max) - steps.iter().copied().fold(f64::INFINITY, f64::min)
-			};
-			let even = row.iter().all(|(_, element, _)| matches!(element, Element::Text { .. })) && spread(&|(from, _)| from).min(spread(&|(from, to)| (from + to) / 2.0)) <= UNEVEN_GAP;
+			// Composing leaves more room between two of its slots than between the blocks of one. Those are gaps of two kinds.
+			let within: Vec<bool> = row.windows(2).map(|pair| matches!((composed(pair[0].0).and_then(slot), composed(pair[1].0).and_then(slot)), (Some(one), Some(other)) if one == other)).collect();
+			let texts_only = row.iter().all(|(_, element, _)| matches!(element, Element::Text { .. }));
+			let uneven = [true, false].into_iter().find_map(|kind| {
+				let steps = |place: &dyn Fn(&Box<'a>, &Box<'a>) -> f64| -> (f64, f64) {
+					row.windows(2).zip(&within).filter(|(_, within)| **within == kind).map(|(pair, _)| place(pair[0], pair[1])).fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), step| (least.min(step), most.max(step)))
+				};
+				let (least, most) = steps(&|one, other| span(&other.2).0 - span(&one.2).1);
+				// The edges of a text are not seen. Its words begin where its column does, or stand in the middle of it, however wide its frame is.
+				let spread = |place: &dyn Fn((f64, f64)) -> f64| { let (least, most) = steps(&|one, other| place(span(&other.2)) - place(span(&one.2))); most - least };
+				let even = texts_only && spread(&|(from, _)| from).min(spread(&|(from, to)| (from + to) / 2.0)) <= UNEVEN_GAP;
+				// A gap much wider than the others separates groups.
+				(!even && least >= 0.0 && most - least > UNEVEN_GAP && most <= least * 2.0 + 24.0).then_some((least, most))
+			});
+			let Some((least, most)) = uneven else { continue; };
 			// Where something stands between two of them, such as the words below the head of a card, there is no gap.
 			let taken = row.windows(2).any(|pair| {
 				let ((_, from), (to, _), (across, extent)) = (span(&pair[0].2), span(&pair[1].2), line(&pair[0].2));
@@ -709,8 +729,7 @@ fn alignment<'a>(page: &Page<'a>, deck: &Deck, said: &mut Said<'a>) {
 			// Numbers and icons go with the texts beside them, which need not be equally long.
 			let marks = || row.iter().map(|(_, _, frame)| *frame).collect::<Vec<_>>();
 			let texts = || page.own.iter().filter(|(element, _)| matches!(element, Element::Text { .. })).map(|(_, frame)| *frame);
-			// A gap much wider than the others separates groups.
-			if !even && !taken && least >= 0.0 && most - least > UNEVEN_GAP && most <= least * 2.0 + 24.0 && !super::evenly_rowed(&marks(), texts(), horizontal) {
+			if !taken && !super::evenly_rowed(&marks(), texts(), horizontal) {
 				said.push(("UNEVEN_GAPS", row.iter().map(|(id, _, _)| *id).collect(), format!("The gaps between these {} boxes are {least:.0} to {most:.0} px wide", row.len()), vec!["Distribute them with edit_selection (distribute horizontal or vertical)"]));
 			}
 		}

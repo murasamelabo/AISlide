@@ -7,21 +7,25 @@ use crate::{
     composition_blocks::{contrast, LARGE, NAME},
     composition_stage::start,
     design::{rendered_background, slide_theme, Design, Theme},
-    design_tokens::{resolve, Setting, BRIEFING_TITLE},
+    design_presets::{recognize_on, Version},
+    design_tokens::{BRIEFING_TITLE, PLAIN_TITLE},
     model::{Deck, Element, TextFormat},
     rich_text::RichRun,
 };
 
 const INK: &str = "@dk1";
 const ACCENT: &str = "@accent1";
-/// The accent of an emphasized sentence in the briefing profile and in decks without one of our designs. Elsewhere it has the first one.
+/// The accent of an emphasized sentence in the briefing profile and without one of our designs. Elsewhere it has the first one.
 const SECOND: &str = "@accent2";
 
 /// Gives such words the color that they need in the theme that the deck has now. `previous` is the design before. In a presentation that was opened from
 /// a file (`native`) every word states its color, so nothing tells there which ink stands for an accent. Only numbers and headers get theirs back.
 pub(super) fn settle(previous: &Design, deck: &mut Deck, native: bool) {
-    let own = resolve(deck).is_ok_and(|tokens| tokens.setting == Setting::Second);
     let Some(design) = deck.design.take() else { return; };
+    let own = recognize_on(&design, (deck.width, deck.height)).is_some_and(|(geometry, _)| geometry.version == Version::Second);
+    // The deck may have come to its page after its slides were composed.
+    let down = [1.0, crate::canvas::from_usual((deck.width, deck.height)).1];
+    let other_title = |height: f64| [BRIEFING_TITLE, PLAIN_TITLE].iter().any(|title| down.iter().any(|down| (height - title * down).abs() < 1.0));
     let usual = Theme::default();
     for slide in &mut deck.slides {
         let themes = [previous, &design].map(|design| slide_theme(slide, Some(design)).unwrap_or(&usual));
@@ -33,8 +37,8 @@ pub(super) fn settle(previous: &Design, deck: &mut Deck, native: bool) {
             if let Element::Shape { id, stroke, .. } = element { if *stroke == frame && id.starts_with(&start) { stroke.clone_from(&other); } }
         }
         let page = rendered_background(slide, Some(&design)).to_owned();
-        let briefing = slide.elements.iter().any(|element| { let (id, .., height) = element.bounds(); id.strip_prefix(&start) == Some("title") && (height - BRIEFING_TITLE).abs() < 1.0 });
-        let voice = if own && !briefing { ACCENT } else { SECOND };
+        let others = slide.elements.iter().any(|element| { let (id, .., height) = element.bounds(); id.strip_prefix(&start) == Some("title") && other_title(height) });
+        let voice = if own && !others { ACCENT } else { SECOND };
         for index in 0..slide.elements.len() {
             let element = &slide.elements[index];
             if !matches!(element, Element::Text { .. } | Element::Shape { .. }) { continue; }
@@ -67,26 +71,28 @@ fn turn(element: &mut Element, name: &str, ground: &str, sentence: Option<&'stat
         let [was, now] = themes.map(|theme| contrast(accent, ground, theme) >= least);
         if color == accent && !now { Some(INK) } else if color == INK && !was && now { Some(accent) } else { None }
     };
+    // Composing writes the color of a number for its whole text, and leaves its words without one. In an opened file all of them repeat it. Elsewhere words that
+    // say the ink have it from somebody who has chosen it.
+    let chosen = |color: &str, format: &mut TextFormat| color == INK && !native && runs(format).any(|run| says(run, INK));
     match element {
         Element::Text { bold: true, color, format, .. } if name.ends_with("-value") && format.font_family.as_deref() == Some("@major") => {
-            let Some(to) = next(color, ACCENT, ground, LARGE) else { return; };
-            // In an opened file all words repeat the color of their text. Elsewhere those that say one have it for themselves.
+            let Some(to) = next(color, ACCENT, ground, LARGE).filter(|_| !chosen(color, format)) else { return; };
             let repeated = runs(format).all(|run| says(run, color));
-            for run in runs(format).filter(|run| repeated || to == INK && says(run, ACCENT)) { run.style.color = Some(to.into()); }
+            for run in runs(format).filter(|run| repeated || to == INK && says(run, ACCENT)) { run.style.color = native.then(|| to.into()); }
             *color = to.into();
         }
         // On the head of a card the number stands on a disc in the color of the page.
         Element::Shape { preset, fill, color, format, .. } if name.ends_with("-number") && preset == "ellipse" && fill == "@lt1" => {
-            let Some(to) = next(color, ACCENT, fill, NAME) else { return; };
-            for run in runs(format).filter(|run| says(run, color)) { run.style.color = Some(to.into()); }
+            let Some(to) = next(color, ACCENT, fill, NAME).filter(|_| !chosen(color, format)) else { return; };
+            for run in runs(format).filter(|run| says(run, color)) { run.style.color = native.then(|| to.into()); }
             *color = to.into();
         }
         Element::Text { bold, color, format, .. } if format.placeholder.is_none() && format.font_family.as_deref() != Some("@major") => {
             let heads: Vec<Option<String>> = format.paragraphs.iter().take_while(|line| line.runs.iter().all(heavy)).flat_map(|line| &line.runs).map(|run| run.style.color.clone()).collect();
             if let Some(Some(from)) = heads.first() {
                 // The name of a card, or an emphasized sentence. Where the ink stands for an accent, these words say it, though the
-                // whole text has it: see `composition_blocks::Page::meant`.
-                if heads.iter().any(|color| color.as_ref() != Some(from)) || from == INK && (native || color != INK) { return; }
+                // whole text has it: see `composition_blocks::Page::meant`. Where the words below a name say it too, somebody has given it to all of them.
+                if heads.iter().any(|color| color.as_ref() != Some(from)) || from == INK && (native || color != INK || runs(format).any(|run| !heavy(run) && says(run, INK))) { return; }
                 let accent = if from == SECOND { SECOND } else if from == INK { sentence.unwrap_or(ACCENT) } else { ACCENT };
                 let Some(to) = next(from, accent, ground, if sentence.is_some() || accent == SECOND { LARGE } else { NAME }) else { return; };
                 for run in runs(format).filter(|run| heavy(run) && says(run, from)) { run.style.color = Some(to.into()); }

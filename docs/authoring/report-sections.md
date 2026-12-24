@@ -75,7 +75,7 @@ Without a preset the seven layouts `cover`, `metrics`, `table`, `columns`, `stat
 
 ## Changing The Report Later
 
-A document that was made from a report keeps it. `update_report` (`compile_report` with `deck_id` over MCP, `session.updateReport(report)`, "Report data" in Studio) makes the slides anew from the whole changed report. It is one step that can be undone. Everything edited on the slides since is replaced, so use it before the fine work, and the usual edits after it.
+A document that was made from a report keeps it. `update_report` (`compile_report` with `deck_id` over MCP, `session.updateReport(report)`, "Report data" in Studio) makes the slides anew from the whole changed report. It is one step that can be undone. Everything edited on the slides since is replaced, so use it before the fine work, and the usual edits after it. The page size, the embedded fonts and the masters for notes and handouts stay. What the new slides leave out or change is named in `issues`, which Studio lists in the same dialog.
 
 The deck keeps its design, including colors that were changed since and what was added to the master. `design_preset` with the name of another preset changes to that one with its colors; what was added to the master stays, and the pages have to be 1280 x 720. Naming the design that the deck has already changes nothing.
 

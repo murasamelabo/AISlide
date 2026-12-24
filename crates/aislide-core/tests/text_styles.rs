@@ -1626,6 +1626,8 @@ fn cells_of_an_own_table_that_powerpoint_has_changed_take_edits() {
         ("the font of a cell", change(json!([{"op":"set_cell_style","row":1,"column":2,"style":{"text_style":{"font_family":"Meiryo"}}}])), [true; 3], "1,200万円"),
         ("a row at the end", change(json!([{"op":"insert_row","index":3,"values":["C","何もしない","0円"]}])), [true; 3], "1,200万円"),
         ("a row before it", change(json!([{"op":"insert_row","index":1,"values":["C","何もしない","0円"]}])), [true; 3], "0円"),
+        // The old header is a row like the others then, and its words are still struck through.
+        ("another header", change(json!([{"op":"insert_row","index":0,"values":["x","y","z"]}])), [true; 3], "費用"),
         ("another row less", change(json!([{"op":"remove_row","index":2}])), [true; 3], "1,200万円"),
         ("its row gone", change(json!([{"op":"remove_row","index":1}])), [false, true, false], "2,600万円"),
         ("a column more", change(json!([{"op":"insert_column","index":3,"values":["期間","6か月","3か月"]}])), [true; 3], "1,200万円"),
@@ -1639,7 +1641,4 @@ fn cells_of_an_own_table_that_powerpoint_has_changed_take_edits() {
         assert_eq!(drawn(&again), drawn(&edited), "{step}: the file says what the deck says");
         if !words.is_empty() { assert_eq!(table(&edited)["rows"][1][2], words, "{step}"); }
     }
-    // The row that becomes the header would be written anew, and lose it.
-    let error = execute_request(json!({"op":"edit_table","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":id,"operations":[{"op":"insert_row","index":0,"values":["x","y","z"]}]})).unwrap_err().to_string();
-    assert!(error.contains("custom native table formatting is preserved"), "{error}");
 }

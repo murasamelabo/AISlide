@@ -1,7 +1,9 @@
-﻿import { Fragment, useEffect, useRef, useState } from 'react'
+﻿import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Element, ElementPreview, RichParagraph, RichRun, RichSpacing, RunStyle, TextFormat, Theme, TextWarp } from './types'
 import { fontScale, runStyle } from './design'
+import { placeTabs, tabStops } from './tab-stops'
+import type { TabStop } from './tab-stops'
 import { core } from './api'
 
 let previewQueue = Promise.resolve()
@@ -141,32 +143,42 @@ function indents(paragraph: RichParagraph, format: TextFormat | null | undefined
   return [margin, Math.max(paragraph.indent == null ? size * hanging : paragraph.indent / 9525, -margin)]
 }
 
+/** A tab is a space of its own, which `placeTabs` makes as wide as its stop is far. */
+function withTabs(text: string): ReactNode {
+  return text.split('\t').map((part, index) => <Fragment key={index}>{index > 0 && <span className="document-tab"> </span>}{part}</Fragment>)
+}
+
 function runsContent(runs: RichRun[], size: number, theme?: Theme): ReactNode[] {
   return runs.map((run, index) => {
     const field = 'field' in run && run.field && typeof run.field === 'object' && 'kind' in run.field ? String(run.field.kind) : undefined
-    return <span key={index} lang={run.style?.language ?? undefined} data-field-kind={field} style={runStyle(run.style, theme, size)}>{run.text}</span>
+    return <span key={index} lang={run.style?.language ?? undefined} data-field-kind={field} style={runStyle(run.style, theme, size)}>{run.text.includes('\t') ? withTabs(run.text) : run.text}</span>
   })
 }
 
-/**
- * The runs of a paragraph. With tabs they are columns that start at the stops, as the core places them (`tabs.rs`): those of the paragraph,
- * its margin when the first line hangs out of it, as in a list whose numbers were typed by hand, and behind them whole inches. `first` is
- * how far from the margin the text of the first line starts.
- */
-function paragraphContent(paragraph: RichParagraph, size: number, theme: Theme | undefined, margin: number, first: number) {
-  if (!paragraph.runs.some((run) => run.text.includes('\t'))) return runsContent(paragraph.runs, size, theme)
-  const groups: RichRun[][] = [[]]
-  for (const run of paragraph.runs) {
-    run.text.split('\t').forEach((part, index) => { if (index) groups.push([]); groups[groups.length - 1].push({ ...run, text: part }) })
-  }
-  const start = margin + first
-  const own = (paragraph.tabs ?? []).map((tab) => ({ place: tab.position / 9525, alignment: tab.alignment }))
-  const stops = [...own, ...(first < 0 ? [{ place: margin, alignment: 'left' as const }] : [])].filter((stop) => stop.place > start).sort((one, other) => one.place - other.place)
-  while (stops.length < groups.length - 1) stops.push({ place: (Math.floor((stops.at(-1)?.place ?? start) / 96) + 1) * 96, alignment: 'left' })
-  const widths = groups.slice(1).map((_, index) => stops[index].place - (index ? stops[index - 1].place : start))
-  return <span className="document-tabs" style={{ width: `calc(100% - ${first}px)`, gridTemplateColumns: [...widths.map((width) => `${width}px`), 'minmax(0, 1fr)'].join(' ') }}>
-    {groups.map((runs, index) => { const alignment = index ? stops[index - 1].alignment : 'left'; return <span key={index} style={{ textAlign: alignment === 'decimal' ? 'right' : alignment }}>{runsContent(runs, size, theme)}</span> })}
-  </span>
+/** Runs with tabs. Where a tab ends hangs on the words in front of it as the browser lays them out, so the tabs are placed after that and before anything shows. */
+function TabbedRuns({ stops, margin, children }: { stops: TabStop[]; margin: number; children: ReactNode }) {
+  const host = useRef<HTMLSpanElement>(null)
+  // After every change: the look of the words may come from any element around them.
+  useLayoutEffect(() => {
+    const runs = host.current
+    const paragraph = runs?.closest('.document-paragraph')
+    if (!runs || !paragraph) return
+    let width = 0
+    const place = () => { width = placeTabs(runs, stops, margin) }
+    place()
+    // The height does not matter. It changes with the lines that the tabs make.
+    const observer = new ResizeObserver(([entry]) => { if (Math.abs(entry.contentRect.width - width) > 0.01) place() })
+    observer.observe(paragraph)
+    document.fonts.addEventListener('loadingdone', place)
+    return () => { observer.disconnect(); document.fonts.removeEventListener('loadingdone', place) }
+  })
+  return <span ref={host} className="document-tabs">{children}</span>
+}
+
+/** The runs of a paragraph whose lines start at `margin`, and its first one `indent` further. */
+function paragraphContent(paragraph: RichParagraph, size: number, theme: Theme | undefined, margin: number, indent: number) {
+  const runs = runsContent(paragraph.runs, size, theme)
+  return paragraph.runs.some((run) => run.text.includes('\t')) ? <TabbedRuns stops={tabStops(paragraph, margin, indent)} margin={margin}>{runs}</TabbedRuns> : runs
 }
 
 export function RichTextSurface({ text, format, size, theme, warp, baseStyle }: { text: string; format?: TextFormat | null; size: number; theme?: Theme; warp?: TextWarp | null; baseStyle?: RunStyle | null }) {
@@ -191,7 +203,7 @@ export function RichTextSurface({ text, format, size, theme, warp, baseStyle }: 
     const look = { ...first, underline: undefined, baseline: undefined, highlight: undefined, color: paragraph.bullet_color ?? first?.color }
     return <Fragment key={index}>{index > 0 && '\n'}<div className="document-paragraph" data-level={paragraph.level ?? 0} style={{ fontSize: largest, textAlign: paragraph.alignment ?? format?.alignment, marginLeft: margin, textIndent: indent, lineHeight: lineHeight(paragraph.line_spacing, format), marginTop: index > 0 ? spacing(paragraph.space_before, largest) : undefined, marginBottom: index < paragraphs.length - 1 ? spacing(paragraph.space_after, largest) : undefined }}>
       {marker && <span className="document-list-marker" style={{ ...runStyle(look, theme, drawn), minWidth: Math.max(0, -indent) }}>{marker}</span>}
-      {paragraphContent(paragraph, drawn, theme, margin, marker ? 0 : indent)}
+      {paragraphContent(paragraph, drawn, theme, margin, indent)}
       {paragraph.runs.every((run) => !run.text) && <br />}
     </div></Fragment>
   })}</>

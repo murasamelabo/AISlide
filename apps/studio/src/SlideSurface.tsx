@@ -1,6 +1,6 @@
 ﻿import { lazy, memo, Suspense, useEffect, useId, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import type { Design, Element, Slide, Theme, SelectionOperation } from './types'
+import type { Design, Element, Slide, Theme, SelectionOperation, TableOperation } from './types'
 import { InlineEditor } from './InlineEditor'
 import { ShapeSurface } from './ShapeSurface'
 import { cssColor, displayFieldElement, textStyle } from './design'
@@ -13,7 +13,7 @@ import './document-render.css'
 
 const ChartSurface = lazy(() => import('./ChartSurface').then((module) => ({ default: module.ChartSurface })))
 
-type Props = { slide: Slide; pageNumber?: number; design?: Design | null; width?: number; height?: number; disabled?: boolean; onBusy?: (busy: boolean) => void; selected?: string | null; selectedIds?: string[]; onSelect?: (id: string, toggle?: boolean) => void; onSelectMany?: (ids: string[]) => void; onSelectionTransform?: (operation: Extract<SelectionOperation, { op: 'translate' | 'resize' }>) => void | Promise<void>; onMove?: (id: string, x: number, y: number) => void | Promise<void>; onResize?: (id: string, width: number, height: number) => void | Promise<void>; onEdit?: (element: Element) => Promise<void>; editRequest?: { id: string; slideId: string; sequence: number }; onContextMenu?: (position: MenuPosition, id?: string) => void; onDraftChange?: (dirty: boolean) => void }
+type Props = { slide: Slide; pageNumber?: number; design?: Design | null; width?: number; height?: number; disabled?: boolean; onBusy?: (busy: boolean) => void; selected?: string | null; selectedIds?: string[]; onSelect?: (id: string, toggle?: boolean) => void; onSelectMany?: (ids: string[]) => void; onSelectionTransform?: (operation: Extract<SelectionOperation, { op: 'translate' | 'resize' }>) => void | Promise<void>; onMove?: (id: string, x: number, y: number) => void | Promise<void>; onResize?: (id: string, width: number, height: number) => void | Promise<void>; onEdit?: (element: Element, operations?: TableOperation[]) => Promise<void>; editRequest?: { id: string; slideId: string; sequence: number }; onContextMenu?: (position: MenuPosition, id?: string) => void; onDraftChange?: (dirty: boolean) => void }
 
 /** `mirrored` says that the groups around the element mirror it an odd number of times. */
 export const Content = memo(function ElementContent({ element: source, theme, pageNumber, mirrored = false }: { element: Element; theme?: Theme; pageNumber?: number; mirrored?: boolean }) {

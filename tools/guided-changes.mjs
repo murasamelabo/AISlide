@@ -67,7 +67,7 @@ export const guidedChangeNames = ['remove_slides', 'replace_slides', 'add_slides
 
 // The stored input with the changes of a call. The stored one stays as it is, so a refused change and a repeated call leave nothing behind.
 export function changedGuidedInput(stored, changes) {
-  // Of authoring only the named options change: the others hold choices of an earlier call, and of this server (guidedNotes in icon-names.mjs).
+  // Of authoring only the named options change: the others hold choices of an earlier call.
   const { authoring, ...fields } = changes.set ?? {};
   return {
     ...stored, ...fields,

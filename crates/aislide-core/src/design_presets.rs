@@ -82,9 +82,16 @@ fn geometry(style: &Style, version: Version) -> Geometry {
 }
 
 /// Geometry of the preset whose unmodified master and layouts the design carries.
-pub(crate) fn recognize(design: &Design) -> Option<Geometry> {
-    let (preset, version) = identify(design).ok().flatten()?;
-    STYLES.iter().find(|style| style.id == preset.id).map(|style| geometry(style, version))
+pub(crate) fn recognize(design: &Design) -> Option<Geometry> { Some(recognize_on(design, USUAL)?.0) }
+
+/// The same for a deck whose page has another size: the geometry on the usual page, and the page that the templates are made for. They came to that of
+/// the deck with it, or `resize_canvas` has kept them as they were.
+pub(crate) fn recognize_on(design: &Design, page: (u32, u32)) -> Option<(Geometry, (u32, u32))> {
+    let pages = [USUAL, page];
+    pages[..if page == USUAL { 1 } else { 2 }].iter().find_map(|page| {
+        let (preset, version) = identify_on(design, *page).ok().flatten()?;
+        STYLES.iter().find(|style| style.id == preset.id).map(|style| (geometry(style, version), *page))
+    })
 }
 
 /// Catalog preset by ID.
@@ -481,12 +488,13 @@ pub fn apply_with_warnings(deck: Deck, preset_id: &str) -> Result<(Deck, Vec<cra
     let page = (deck.width, deck.height);
     // `resize_canvas` with `keep` can leave the templates of a preset as they were on a larger page. The slides fit them, and those of another
     // preset take their place there.
-    if page == USUAL || deck.design.as_ref().is_some_and(|design| matches!(identify(design), Ok(Some(_)))) { return dress(deck, preset_id); }
+    if page == USUAL || deck.design.as_ref().is_some_and(|design| matches!(identify(design), Ok(Some(_)))) { return dress(deck, preset_id, 1.0); }
     // A preset is made for the usual page. The deck comes to that page and back, and what the preset leaves alone stays as it is.
     let mut usual = crate::canvas::to_usual(&deck);
     if let (Some(design), Some(own)) = (&mut usual.design, &deck.design) { settle_templates(design, own, page)?; }
     crate::design::follow_layouts(&mut usual);
-    let (mut dressed, warnings) = dress(usual.clone(), preset_id)?;
+    let (across, down) = crate::canvas::from_usual(page);
+    let (mut dressed, warnings) = dress(usual.clone(), preset_id, across.min(down))?;
     crate::canvas::return_to(&mut dressed, &usual, &deck)?;
     crate::model::validate_deck(&dressed)?;
     Ok((dressed, warnings))
@@ -521,8 +529,9 @@ fn settle_templates(design: &mut Design, own: &Design, page: (u32, u32)) -> Resu
     Ok(())
 }
 
-/// Applies a preset to a deck on the usual page.
-fn dress(deck: Deck, preset_id: &str) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)> {
+/// Applies a preset to a deck on the usual page, or to one whose templates have its size. The text of the deck is `by` times as large for its reader, whom
+/// the warnings tell its sizes.
+fn dress(deck: Deck, preset_id: &str, by: f64) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)> {
     let style = STYLES.iter().find(|style| style.id == preset_id).ok_or_else(|| Error::Invalid("design preset not found".into()))?;
     let mut preset = build(style, Version::Second)?;
     let previous_design = deck.design.clone().unwrap_or_default();
@@ -574,7 +583,7 @@ fn dress(deck: Deck, preset_id: &str) -> Result<(Deck, Vec<crate::export_static:
     }
     let mut deck = crate::design::update_design(deck, design)?;
     if pages.is_empty() { return Ok((deck, Vec::new())); }
-    let warnings = crate::restage::restage(&pages, &previous_design, &mut deck)?;
+    let warnings = crate::restage::restage(&pages, &previous_design, &mut deck, by)?;
     crate::model::validate_deck(&deck)?;
     Ok((deck, warnings))
 }

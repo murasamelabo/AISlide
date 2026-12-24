@@ -70,6 +70,30 @@ const lines = (part: HTMLElement | SVGElement) => {
   return [...starts].map(([top, left]) => ({ top, left }));
 };
 
+// The bullet and what stands between the tabs of a paragraph, each with the lines that its runs take, in pixels of the text box.
+const pieces = (paragraph: HTMLElement | SVGElement) => {
+  const box = paragraph.parentElement!;
+  const place = box.getBoundingClientRect();
+  const scale = place.width / box.offsetWidth;
+  const found: { top: number; left: number; right: number }[][] = [[]];
+  const texts = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const parent = texts.currentNode.parentElement!;
+    if (parent.matches('.document-tab')) { found.push([]); continue; }
+    const range = document.createRange();
+    range.selectNodeContents(texts.currentNode);
+    const lines = new Map<number, { top: number; left: number; right: number }>();
+    for (const rectangle of range.getClientRects()) {
+      const [top, left, right] = [(rectangle.top - place.top) / scale, (rectangle.left - place.left) / scale, (rectangle.right - place.left) / scale];
+      const line = lines.get(Math.round(top));
+      lines.set(Math.round(top), { top, left: Math.min(left, line?.left ?? left), right: Math.max(right, line?.right ?? right) });
+    }
+    found.at(-1)!.push(...lines.values());
+    if (parent.matches('.document-list-marker')) found.push([]);
+  }
+  return found;
+};
+
 test('list lines start below their text, and numbers and bullets follow the rules of the core', async ({ page }) => {
   const long = 'A first point that is long enough to need a second and a third line in this narrow text element';
   const paragraphs: RichParagraph[] = [
@@ -104,20 +128,80 @@ test('list lines start below their text, and numbers and bullets follow the rule
     expect(places.length).toBeGreaterThan(1);
     for (const line of places) expect(Math.abs(line.left - margin)).toBeLessThan(0.6);
   }
-  const columns = async (index: number) => {
-    const parts = await paragraph(index).locator('.document-list-marker, .document-tabs > span > span').all();
-    return Promise.all(parts.map(async (part) => (await part.evaluate(lines)).map(({ top, left }) => ({ top, left: Math.round(left) }))));
-  };
   // A number that was typed, with a tab behind it, hangs in the same way.
-  const [number, item] = await columns(8);
-  expect(number.map((line) => line.left)).toEqual([0]);
+  const [number, item] = await paragraph(8).evaluate(pieces);
+  expect(number.map((line) => Math.round(line.left))).toEqual([0]);
   expect(item.length).toBeGreaterThan(1);
-  expect(item.every((line) => line.left === 30)).toBe(true);
+  for (const line of item) expect(Math.abs(line.left - 30)).toBeLessThan(0.6);
   // Text with tabs stays on the line of its bullet.
-  const [marker, label, value] = await columns(9);
-  expect([marker[0].left, label[0].left, value[0].left]).toEqual([7, 24, 96]);
+  const [marker, label, value] = await paragraph(9).evaluate(pieces);
+  expect([marker[0].left, label[0].left, value[0].left].map(Math.round)).toEqual([7, 24, 96]);
   const tops = [marker, label, value].map((lines) => lines[0].top);
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(12);
+});
+
+// Where a tab ends depends on the words in front of it, and those are as wide as the browser draws them.
+test('text behind a tab starts at the next stop that the words in front of it leave free', async ({ page }) => {
+  const stop = (place: number, alignment?: 'center' | 'right' | 'decimal') => ({ position: place * 9525, alignment });
+  const hanging = { margin_left: 228600, indent: -228600 };
+  const long = 'and a value that is long enough to need a second line in this text element, which is as wide as many words';
+  const paragraphs: RichParagraph[] = [
+    { ...hanging, runs: [{ text: '1\tShort' }] },
+    // The margin is a stop for the line that hangs out of it. These words end behind it.
+    { ...hanging, runs: [{ text: 'Name:\tValue' }] },
+    { tabs: [stop(60), stop(400)], runs: [{ text: 'A longer name\tValue' }] },
+    { runs: [{ text: 'A\t\tB' }] },
+    { tabs: [stop(400, 'right')], runs: [{ text: 'Right\t1,200' }] },
+    { tabs: [stop(400, 'center')], runs: [{ text: 'Center\tMiddle' }] },
+    { tabs: [stop(400, 'decimal')], runs: [{ text: 'Decimal\t1,234' }, { text: '.56', style: { bold: true } }] },
+    { alignment: 'right', runs: [{ text: 'A\tB' }] },
+    { margin_left: 228600, runs: [{ text: `Long\t${long}` }] },
+    // No stop is left on the line.
+    { tabs: [stop(900)], runs: [{ text: 'Beyond\tNext line' }] },
+  ];
+  await render(page, [{ ...text, text: paragraphs.map((paragraph) => paragraph.runs.map((run) => run.text).join('')).join('\n'), format: { paragraphs } }]);
+  const shown = page.locator('.slide-stage .document-paragraph');
+  await expect(shown).toHaveCount(paragraphs.length);
+  const [short, name, longer, two, right, center, decimal, moved, wrapped, beyond] = await Promise.all(paragraphs.map((_, index) => shown.nth(index).evaluate(pieces)));
+  const near = (value: number, place: number) => expect(Math.abs(value - place)).toBeLessThan(0.6);
+  near(short[1][0].left, 24);
+  near(name[1][0].left, 96);
+  near(longer[1][0].left, 400);
+  near(two[2][0].left, 192);
+  near(right[1][0].right, 400);
+  near((center[1][0].left + center[1][0].right) / 2, 400);
+  near(decimal[1][0].right, 400);
+  near(decimal[1][1].left, 400);
+  // A line is laid out from its left end and moved as a whole.
+  near(moved[1][0].left - moved[0][0].left, 96);
+  near(moved[1][0].right, 800);
+  near(wrapped[1][0].left, 96);
+  expect(wrapped[1].length).toBeGreaterThan(1);
+  for (const line of wrapped[1].slice(1)) near(line.left, 24);
+  near(beyond[1][0].left, 0);
+  expect(beyond[1][0].top).toBeGreaterThan(beyond[0][0].top + 20);
+  // No words are broken for a tab, and all but the last two paragraphs take one line.
+  for (const paragraph of [short, name, longer, two, right, center, decimal, moved]) {
+    const all = paragraph.flat();
+    expect(Math.max(...all.map((line) => line.top)) - Math.min(...all.map((line) => line.top))).toBeLessThan(1);
+  }
+});
+
+test('a tab is as wide in a turned shape, in a scaled group and in a thumbnail', async ({ page }) => {
+  const label = { ...text, width: 300, height: 60, text: 'Name:\tValue\t12', format: { paragraphs: [{ tabs: [{ position: 2286000, alignment: 'right' as const }], margin_left: 228600, indent: -228600, runs: [{ text: 'Name:\tValue\t12' }] }] } };
+  await render(page, [
+    { ...label, id: 'upright' },
+    { ...label, id: 'turned', y: 300, visual: { rotation: 30, flip_v: true } },
+    { ...bounds, id: 'group', x: 600, width: 450, height: 240, type: 'group', view_width: 600, view_height: 480, visual: { rotation: -20 }, children: [{ ...label, id: 'child', x: 40, y: 60 }] },
+  ]);
+  const widths = async (place: string) => page.locator(`${place} .document-tab`).evaluateAll((tabs) => tabs.map((tab) => parseFloat(getComputedStyle(tab).letterSpacing)));
+  const [first, second, ...others] = await widths('.slide-stage');
+  expect(others).toHaveLength(4);
+  expect(Math.abs(first - second)).toBeGreaterThan(1);
+  others.forEach((width, index) => expect(Math.abs(width - (index % 2 ? second : first))).toBeLessThan(0.2));
+  const small = await widths('.thumbnail');
+  expect(small).toHaveLength(6);
+  small.forEach((width, index) => expect(Math.abs(width - (index % 2 ? second : first))).toBeLessThan(0.6));
 });
 
 // A line behind a line break, which Shift+Enter gives in PowerPoint, belongs to the paragraph before it.
@@ -289,6 +373,57 @@ test('an edit in Studio keeps the parts of a chart look that still fit the chart
   expect(looks).toEqual([{ text_size: 18, fall_color: '@accent6' }, { text_size: 18, highlight: [0], series_title: false }, { text_size: 18 }]);
 });
 
+test('a chart of another kind leaves behind what that kind does not have', async ({ page }) => {
+  await render(page, [text]);
+  const options = await page.evaluate(async () => {
+    const path = '/src/chart-render.ts';
+    const { refitLook } = await import(path);
+    const turn = (from: string, to: string, options: object) => {
+      const chart = { kind: from, categories: ['A', 'B'], series: [{ name: 'Series', color: '@accent1', values: [1, 2] }], options };
+      return JSON.parse(JSON.stringify(refitLook({ ...chart, kind: to }, chart).options));
+    };
+    const style = { text_size: 18 };
+    const own = { style, primary_axis: { label_position: 'hidden' }, data_labels: { show_value: true, show_percent: false } };
+    return [
+      // A pie has no axes.
+      turn('bar', 'doughnut', { style, category_axis: { reverse: false }, primary_axis: { min: 0 }, legend: 'right' }),
+      turn('combo', 'pie', { primary_axis: { max: 50 }, secondary_axis: { min: 0 }, data_labels: { show_value: true } }),
+      // The core takes back what the look has set for its bars, and gives a pie labels of its own. It does the same the other way round.
+      turn('column', 'pie3d', own),
+      turn('pie', 'column', { style, data_labels: { show_percent: true, show_value: false }, legend: 'bottom' }),
+      // It also turns the order of the categories.
+      turn('column', 'bar', { style, category_axis: { reverse: false } }),
+      // Columns have no shares of a whole, and each kind has its own places for its labels.
+      turn('pie', 'column', { style, data_labels: { show_percent: true, show_value: true, number_format: '0.0%', position: 'best_fit' } }),
+      turn('pie', 'bar', { data_labels: { show_percent: true, show_value: true, number_format: '#,##0', position: 'outside_end' } }),
+      turn('pie', 'line', { style, data_labels: { show_percent: true, show_category_name: true }, legend: 'right' }),
+      turn('pie', 'doughnut', { data_labels: { show_percent: true, position: 'outside_end' } }),
+      turn('column', 'stacked_column', { data_labels: { show_value: true, position: 'outside_end' } }),
+      turn('column', 'area', { data_labels: { show_value: true, position: 'center' } }),
+      // The axis of a stack of shares ends at 100 %.
+      turn('column', 'percent_stacked_column', { primary_axis: { min: 0, max: 200, number_format: '#,##0', label_position: 'low' } }),
+      // A funnel has neither axes nor labels that somebody can set.
+      turn('column', 'funnel', { ...own, legend: 'top' }),
+    ];
+  });
+  const style = { text_size: 18 };
+  expect(options).toEqual([
+    { style, legend: 'right' },
+    { data_labels: { show_value: true } },
+    { style, primary_axis: { label_position: 'hidden' }, data_labels: { show_value: true, show_percent: false } },
+    { style, data_labels: { show_percent: true, show_value: false }, legend: 'bottom' },
+    { style, category_axis: { reverse: false } },
+    { style, data_labels: { show_value: true } },
+    { data_labels: { show_value: true, number_format: '#,##0', position: 'outside_end' } },
+    { style, legend: 'right' },
+    { data_labels: { show_percent: true } },
+    { data_labels: { show_value: true } },
+    { data_labels: { show_value: true, position: 'center' } },
+    { primary_axis: { label_position: 'low' } },
+    { style, legend: 'top' },
+  ]);
+});
+
 test('all eighteen kinds remain bounded on desktop and mobile with fonts ready', async ({ page }, testInfo) => {
   const kinds: ChartKind[] = ['column', 'bar', 'line', 'pie', 'doughnut', 'area', 'scatter', 'stacked_column', 'stacked_bar', 'percent_stacked_column', 'percent_stacked_bar', 'combo', 'bubble', 'radar', 'radar_filled', 'column3d', 'bar3d', 'pie3d'];
   const errors = await render(page, kinds.map((kind, index) => ({ ...bounds, id: kind, type: 'chart', kind, x: 12 + index % 6 * 210, y: 12 + Math.floor(index / 6) * 230, width: 200, height: 210, categories: ['1', '2', '3'], series: [{ name: 'Series', values: [1, 2, 3], color: '087F73', kind: kind === 'combo' ? 'line' : undefined, bubble_sizes: kind === 'bubble' ? [1, 2, 3] : undefined }] })));
@@ -412,7 +547,7 @@ test('effects, masks, tabs and stored field text are rendered without navigation
   const content = page.locator('.slide-stage [data-element-id="content"]');
   await expect(content.locator('[data-field-kind="datetime1"]')).toHaveText('Stored');
   await expect(content.locator('script')).toHaveCount(0);
-  await expect(content.locator('.document-tabs')).toHaveCSS('grid-template-columns', '96px 704px');
+  expect((await content.locator('.document-paragraph').evaluate(pieces)).map(([line]) => Math.round(line.left))).toEqual([0, 96]);
   await expect(content.locator('.document-ink')).toHaveAttribute('title', /reflection-only blur/i);
   expect(await content.locator('.document-ink').evaluate((node) => getComputedStyle(node).filter)).toContain('drop-shadow');
   const radial = page.locator('.slide-stage [data-element-id="radial"]');

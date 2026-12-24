@@ -575,17 +575,16 @@ fn own_body_style(style: Node<'_, '_>) -> bool {
     roxmltree::Document::parse(&own).is_ok_and(|own| child(own.root_element(), P, "bodyStyle").is_some_and(|own| same_xml(own, style)))
 }
 
-/// Whether these are the text styles that AISlide gives a master of its own (`pptx::parts`): a size, a color and a font for the first
+/// Whether these are the text styles that AISlide gives a master of its own (`pptx::text_styles`): a size, a color and a font for the first
 /// level, and nothing about paragraphs but those of the bodies. The texts on such a master were written by AISlide, except those that someone
-/// added elsewhere.
+/// added elsewhere. A master whose texts got another color or font in PowerPoint is none of these any more.
 pub(crate) fn written_by_aislide(styles: Node<'_, '_>) -> bool {
-    let only = |node: Node<'_, '_>, name: &str| { let mut parts = node.children().filter(|node| node.is_element()); parts.next().filter(|part| part.has_tag_name((A, name)) && parts.next().is_none()).map(|part| part.id()) };
-    [("titleStyle", "3200"), ("bodyStyle", "2400"), ("otherStyle", "1800")].iter().all(|(name, size)| {
-        let Some(style) = child(styles, P, name) else { return false };
+    let own = crate::pptx::text_styles();
+    let Ok(own) = roxmltree::Document::parse(&own) else { return false };
+    ["titleStyle", "bodyStyle", "otherStyle"].into_iter().all(|name| {
+        let (Some(style), Some(own)) = (child(styles, P, name), child(own.root_element(), P, name)) else { return false };
         // The versions before gave the bodies no more than the other texts.
-        if *name == "bodyStyle" && own_body_style(style) { return true; }
-        let Some(level) = only(style, "lvl1pPr").and_then(|id| styles.document().get_node(id)).filter(|level| level.attributes().len() == 0) else { return false };
-        only(level, "defRPr").and_then(|id| styles.document().get_node(id)).is_some_and(|run| run.attributes().len() == 1 && run.attribute("sz") == Some(size))
+        name == "bodyStyle" && own_body_style(style) || same_xml(own, style)
     })
 }
 

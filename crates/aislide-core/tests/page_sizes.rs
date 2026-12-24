@@ -230,6 +230,40 @@ fn a_part_takes_a_frame_of_its_own_on_a_larger_page() {
     }
 }
 
+/// A frame says sizes up to 120 px. What gets larger than that with its page says it in its words, as far as 400 px, and has its size again on the page that it
+/// had before.
+#[test]
+fn a_large_text_takes_a_larger_page_and_the_first_one_again() {
+    let size = |element: &Value| element["format"]["paragraphs"].as_array().into_iter().flatten().flat_map(|paragraph| paragraph["runs"].as_array().unwrap()).filter_map(|run| run["style"]["font_size"].as_f64()).fold(number(element, "font_size"), f64::max);
+    let text = |id: &str, [x, y]: [f64; 2], words: &str, size: f64| json!({"type":"text","id":id,"x":x,"y":y,"width":560.0,"height":150.0,"text":words,"font_size":size,"color":"@dk1","bold":false});
+    let shape = json!({"type":"shape","id":"shape","preset":"rect","x":660.0,"y":60.0,"width":560.0,"height":150.0,"fill":"@lt2","stroke":"@dk1","stroke_width":1.0,"text":"45","font_size":110.0,"color":"@dk1","bold":true});
+    let group = json!({"type":"group","id":"group","x":660.0,"y":260.0,"width":560.0,"height":150.0,"view_width":560.0,"view_height":150.0,"children":[text("inside", [0.0, 0.0], "94%", 104.0)]});
+    let start = applied(&created(json!({})), json!([{"op":"add_elements","slide_id":"slide-1","elements":[text("number", [60.0, 60.0], "1,200", 100.0), shape, group, text("empty", [60.0, 460.0], "", 110.0)]}])).unwrap();
+    let texts = |document: &Value| [element(document, 0, "number").clone(), element(document, 0, "shape").clone(), element(document, 0, "group")["children"][0].clone()];
+    let sizes = |document: &Value| texts(document).map(|text| size(&text));
+    let near = |left: [f64; 3], right: [f64; 3]| left.iter().zip(right).all(|(left, right)| (left - right).abs() < 0.7);
+    for (page, factor) in [([1920, 1080], 1.5), ([2560, 1440], 2.0), ([3840, 2160], 3.0)] {
+        let large = resized(&start, page);
+        for document in [&large, &reopened(&large)] {
+            assert!(near(sizes(document), [100.0, 110.0, 104.0].map(|size| size * factor)), "{page:?}: {:?}", sizes(document));
+            assert!(texts(document).iter().all(|text| number(text, "font_size") <= 120.0), "{page:?}");
+            let back = resized(document, [1280, 720]);
+            assert!(near(sizes(&back), [100.0, 110.0, 104.0]), "{page:?} and back: {:?}", sizes(&back));
+            reopened(&back);
+        }
+        assert_eq!(number(element(&large, 0, "empty"), "font_size"), 120.0, "{page:?}: without words there is nothing to say it");
+    }
+    // A corner that somebody drags makes the words larger in the same way.
+    let operation = json!({"op":"resize","ids":["number"],"x":60.0,"y":60.0,"width":840.0,"height":225.0});
+    let dragged = request(json!({"op":"edit_selection","document":start,"expected_revision":start["revision"],"slide_id":"slide-1","operation":operation}))["transaction"]["document"].clone();
+    assert!(near(sizes(&dragged), [150.0, 110.0, 104.0]), "{:?}", sizes(&dragged));
+    // The words of a table have one size, which its frame says.
+    let table = json!({"type":"table","id":"table","x":60.0,"y":60.0,"width":1100.0,"height":400.0,"font_size":100.0,"rows":[["A","B"],["1","2"]]});
+    let start = applied(&created(json!({})), json!([{"op":"add_elements","slide_id":"slide-1","elements":[table]}])).unwrap();
+    let refused = execute_request(json!({"op":"resize_canvas","document":start,"expected_revision":start["revision"],"width":1920,"height":1080,"mode":"scale"})).unwrap_err().to_string();
+    assert!(refused.contains("table") && refused.contains("150px"), "{refused}");
+}
+
 /// A line gets thinner and thicker with its page, as far as a line can.
 #[test]
 fn a_line_stops_at_the_widths_that_it_can_have() {

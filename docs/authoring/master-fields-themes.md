@@ -118,6 +118,13 @@ The typed field input is `{ master_id, layout_id?, kind, reference_date, text? }
 Passing `null` to `setMasterTheme` restores default inheritance. Mutation helpers
 reuse the existing revision, cancellation, native preservation and Undo checks.
 
+Other fonts can leave texts without room. What `compose_slide` has set gets smaller,
+and what somebody has put there keeps its size
+([details](../api.md#cover-section-statement-and-closing-slides)). `renderWarnings` of
+the session, and of the answer of the MCP tool, names both, and Studio says on which
+slide it is. The core returns `{deck,warnings}` where a request has
+`include_warnings:true`.
+
 ## Limits And Verification
 
 Table fields, automatic locale inference, every date language/calendar,

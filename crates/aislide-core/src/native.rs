@@ -876,6 +876,8 @@ fn read_element_base(package: &Package, part: &str, node: Node<'_, '_>, scale: (
         if node.descendants().any(|node| node.has_tag_name((crate::chart_extended::NS, "chart"))) { return read_chart(package, part, node, id, bounds); }
         if let Some(table) = node.descendants().find(|node| node.has_tag_name((A, "tbl"))) {
             let (rows, font_size, format) = crate::table_format::read_native(table, width, height, theme)?;
+            // The deck is the same in both readings. What the file has for some words goes with them only in the second one.
+            if let Some(styles) = styles.filter(|_| crate::table_origins::marked(table)) { styles.looks.differ(); }
             return Ok(Element::Table { id, x, y, width, height, rows, font_size, format });
         }
         return read_chart(package, part, node, id, bounds);

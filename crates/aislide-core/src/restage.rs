@@ -14,13 +14,13 @@ mod loose;
 use crate::{
     composition::CompositionBlock,
     composition_pattern::{lines, overflowing, Chrome},
-    composition_stage::{compose, composed, shell},
-    design::{Design, SlideLayout, Theme},
+    composition_stage::{compose, composed},
+    design::{slide_theme, Design, SlideLayout, Theme},
     design_tokens::{DesignTokens, Setting},
     document::ImportedOrigin,
     export_static::RenderWarning,
     layout_patterns::Canvas,
-    line_ends::{authored, divide, join},
+    line_ends::{alike, authored, divide, join, same_fonts},
     model::{Bullet, Deck, Element, Placeholder, PlaceholderKind, TextFormat},
     parts::state::PartInstance,
     preset_stages::{Kind, ATTRIBUTION, MAIN, META, NUMERAL, TITLE},
@@ -90,14 +90,25 @@ pub(crate) fn remember(deck: &Deck) -> Vec<Page> {
     }).collect()
 }
 
+/// What gives a deck another design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    /// One of our presets, which sets the words of its slides.
+    Preset,
+    /// Other colors or fonts, or other masters and layouts. Composing has set the numbers and the cards of a slide for the fonts that it had. What
+    /// somebody put there keeps its size.
+    Theme,
+}
+
 /// Changes the design of a deck. `origin` and `parts` are those of its document, for a deck that was opened from a file. Where PowerPoint left
 /// more in a text than AISlide can write anew, a save refuses another look for it, and with it the whole change. Such a text keeps the look that
-/// it has, and a warning names it. With `told` the warnings also name the tables and groups that have no room for one of their texts any more.
-pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[PartInstance], told: bool, change: impl FnOnce(Deck) -> Result<(Deck, Vec<RenderWarning>)>) -> Result<(Deck, Vec<RenderWarning>)> {
+/// it has, and a warning names it. With `told` the warnings also name whatever else has no room for one of its texts any more.
+pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[PartInstance], told: bool, cause: Cause, change: impl FnOnce(Deck) -> Result<(Deck, Vec<RenderWarning>)>) -> Result<(Deck, Vec<RenderWarning>)> {
     let native = origin.is_some_and(|origin| origin.native);
     let change = |mut deck: Deck| -> Result<(Deck, Vec<RenderWarning>)> {
+        let texts = told.then(|| texts(&mut deck));
         let titles = join(&mut deck)?;
-        let (loose, tables, previous) = (loose::remember(&deck), crate::composition_table::tables(&mut deck), deck.design.clone().unwrap_or_default());
+        let (loose, tables, previous) = (loose::remember(&deck, cause), crate::composition_table::tables(&mut deck), deck.design.clone().unwrap_or_default());
         let groups = told.then(|| crate::parts::themes::groups(&mut deck));
         let (mut deck, mut warnings) = change(deck)?;
         divide(&mut deck, &titles)?;
@@ -105,11 +116,14 @@ pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[Par
         let found = loose::settle(&loose, &previous, &mut deck, &warnings)?;
         warnings.extend(found);
         crate::composition_table::follow(&tables, &mut deck);
-        if let Some(groups) = groups {
+        if let (Some(texts), Some(groups)) = (texts, groups) {
+            let found = overflowing_texts(&texts, &deck, &warnings)?;
+            warnings.extend(found);
             let without_room = |page_index, element_id, message| RenderWarning { code: "PRESET_TEXT_OVERFLOW".into(), page_index, element_id, element_ids: Vec::new(), scope: None, message };
             warnings.extend(crate::composition_table::overflowing(&tables, &deck).into_iter().map(|(page, id, cells)| without_room(page, id,
                 format!("In the new design the text of the cells {} (row, column) does not fit; shorten it, or give the table or their columns more room", cells.join(" ")))));
-            warnings.extend(crate::parts::themes::overflowing(&groups, &mut deck, parts, origin)?.into_iter().map(|(page, id, words)| without_room(page, id,
+            let found = match crate::parts::themes::overflowing(&groups, &mut deck, parts, origin) { Err(Error::Unsupported(_)) => Vec::new(), found => found? };
+            warnings.extend(found.into_iter().map(|(page, id, words)| without_room(page, id,
                 format!("In the new design a text in this group does not fit: '{words}'; shorten it or give it more room"))));
         }
         warnings.sort_by_key(|warning| warning.page_index);
@@ -158,39 +172,79 @@ fn wear(element: &mut Element, other: Element) {
     }
 }
 
+/// The text boxes and shapes of a deck whose words stay as large as they are, for `overflowing_texts`.
+fn texts(deck: &mut Deck) -> Deck {
+    let slides = deck.slides.iter_mut().map(|slide| crate::model::sketch(slide, fixed)).collect();
+    crate::model::sketched(deck, slides)
+}
+
+/// Whether an element has words that PowerPoint does not make smaller by itself. What a field says is not known here.
+fn fixed(element: &Element) -> bool {
+    matches!(element, Element::Text { text, format, .. } | Element::Shape { text, format, .. } if !text.trim().is_empty() && format.autofit.is_none()) && !crate::fields::has_fields(element)
+}
+
+/// Names the texts that had room in `before` and have none in `after`, but for those that the warnings name already. Another typeface does that, and so
+/// does a layout with a smaller frame.
+fn overflowing_texts(before: &Deck, after: &Deck, named: &[RenderWarning]) -> Result<Vec<RenderWarning>> {
+    let (mut found, usual) = (Vec::new(), Theme::default());
+    let told: BTreeSet<(usize, &str)> = named.iter().map(|warning| (warning.page_index, warning.element_id.as_str())).collect();
+    for (page, (previous, slide)) in before.slides.iter().zip(&after.slides).enumerate() {
+        let themes = [(previous, before), (slide, after)].map(|(slide, deck)| slide_theme(slide, deck.design.as_ref()).unwrap_or(&usual));
+        let same = same_fonts(themes);
+        let mut earlier = previous.elements.iter();
+        for now in slide.elements.iter().filter(|element| fixed(element)) {
+            let id = now.bounds().0;
+            // The elements stay in their order as a rule.
+            let Some(was) = earlier.find(|element| element.bounds().0 == id).or_else(|| { earlier = previous.elements.iter(); earlier.find(|element| element.bounds().0 == id) }) else { continue; };
+            if same && alike(was, now) || told.contains(&(page, id)) { continue; }
+            match fits(now, themes[1]) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                // Without a font nothing can be measured.
+                Err(Error::Unsupported(_)) => return Ok(found),
+                Err(error) => return Err(error),
+            }
+            if fits(was, themes[0])? { found.push(cramped(page, id, largest(now), None)); }
+        }
+    }
+    Ok(found)
+}
+
 /// What the answer says of a text for which the new design has too little room: its sizes before and after, or that it does not fit at the size
 /// that it has.
 fn cramped(page_index: usize, id: &str, size: f64, reduced: Option<(f64, f64)>) -> RenderWarning {
-    let (code, message) = match reduced {
-        None => ("PRESET_TEXT_OVERFLOW", format!("The text does not fit its frame in the new design preset at {size}px; shorten it or give it more room")),
-        Some((from, to)) => ("PRESET_TEXT_REDUCED", format!("The new design preset has no room for this text at {from}px, so it is {to}px now; shorten it and set it at {from}px for the look of the preset")),
+    let shown = |size: f64| (size * 100.0).round() / 100.0;
+    let (code, message) = match reduced.map(|(from, to)| (shown(from), shown(to))) {
+        None => ("PRESET_TEXT_OVERFLOW", format!("The text does not fit its frame in the new design at {}px; shorten it or give it more room", shown(size))),
+        Some((from, to)) => ("PRESET_TEXT_REDUCED", format!("The new design has no room for this text at {from}px, so it is {to}px now; shorten it and set it at {from}px for the look of the design")),
     };
     RenderWarning { code: code.into(), page_index, element_id: id.into(), element_ids: Vec::new(), scope: None, message }
 }
 
-/// One of the two presets: its layouts as the deck has them, and what composing takes from it.
+/// One of the two presets: its layouts as the deck has them, and what composing takes from it on the usual page, for which it is made.
 struct Side<'a> { design: &'a Design, theme: &'a Theme, tokens: DesignTokens }
 
 impl<'a> Side<'a> {
     /// `None` for a deck without the current templates, which has no slides of this kind.
-    fn new(design: &'a Design, canvas: Canvas) -> Result<Option<Self>> {
-        let tokens = crate::design_tokens::resolve(&shell(design.clone(), canvas))?;
-        Ok((tokens.setting == Setting::Second).then(|| Self { design, theme: crate::design::master_theme(design, "preset-master"), tokens }))
+    fn new(design: &'a Design) -> Option<Self> {
+        let ((width, height), geometry) = (crate::canvas::USUAL, crate::design_presets::recognize(design)?);
+        let tokens = crate::design_tokens::preset_tokens(Canvas { width, height }, &geometry);
+        (tokens.setting == Setting::Second).then(|| Self { design, theme: crate::design::master_theme(design, "preset-master"), tokens })
     }
 
     fn layout(&self, id: &str) -> Option<&'a SlideLayout> { self.design.layouts.iter().find(|layout| layout.id == id) }
 }
 
-/// Brings the texts of slides on preset layouts to the preset that the deck has now; `pages` and `previous` are from before.
-pub(crate) fn restage(pages: &[Page], previous: &Design, deck: &mut Deck) -> Result<Vec<RenderWarning>> {
-    let canvas = Canvas { width: deck.width, height: deck.height };
+/// Brings the texts of slides on preset layouts to the preset that the deck has now; `pages` and `previous` are from before. The reader of the deck
+/// has its text `by` times as large.
+pub(crate) fn restage(pages: &[Page], previous: &Design, deck: &mut Deck, by: f64) -> Result<Vec<RenderWarning>> {
     let mut warnings = Vec::new();
     let Some(design) = deck.design.take() else { return Ok(warnings); };
-    if let (Some(old), Some(new)) = (Side::new(previous, canvas)?, Side::new(&design, canvas)?) {
+    if let (Some(old), Some(new)) = (Side::new(previous), Side::new(&design)) {
         for page in pages {
             let Some(slide) = deck.slides.get_mut(page.index).filter(|slide| slide.layout_id.as_ref() == Some(&page.layout_id)) else { continue; };
             let (Some(before), Some(after)) = (old.layout(&page.layout_id), new.layout(&page.layout_id)) else { continue; };
-            match turn(page, &mut slide.elements, [&old, &new], [before, after]) {
+            match turn(page, &mut slide.elements, [&old, &new], [before, after], by) {
                 Ok(found) => warnings.extend(found),
                 // Without a font nothing can be measured, and the texts stay as their layouts have them.
                 Err(Error::Unsupported(_)) => break,
@@ -204,7 +258,7 @@ pub(crate) fn restage(pages: &[Page], previous: &Design, deck: &mut Deck) -> Res
 }
 
 /// Brings the texts of one slide from one preset to the other.
-fn turn(page: &Page, elements: &mut [Element], sides: [&Side<'_>; 2], layouts: [&SlideLayout; 2]) -> Result<Vec<RenderWarning>> {
+fn turn(page: &Page, elements: &mut [Element], sides: [&Side<'_>; 2], layouts: [&SlideLayout; 2], by: f64) -> Result<Vec<RenderWarning>> {
     let [old, new] = sides;
     let mut warnings = Vec::new();
     let mut set = match Kind::ALL.into_iter().find(|kind| kind.layout_id() == page.layout_id) { Some(kind) => stage(kind, page, elements, sides, layouts)?, None => BTreeMap::new() };
@@ -217,8 +271,8 @@ fn turn(page: &Page, elements: &mut [Element], sides: [&Side<'_>; 2], layouts: [
             None => match renew(was, now, sides, layouts)? { Some((element, reduced)) => { *now = element; reduced } None => continue },
         };
         // A text that was too long for its frame before is not one that the preset has to answer for.
-        if !fits(now, new.theme)? && fits(was, old.theme)? { warnings.push(cramped(page.index, id, size(now), None)); }
-        else if reduced.is_some() { warnings.push(cramped(page.index, id, size(now), reduced)); }
+        if !fits(now, new.theme)? && fits(was, old.theme)? { warnings.push(cramped(page.index, id, size(now) * by, None)); }
+        else if let Some((from, to)) = reduced { warnings.push(cramped(page.index, id, size(now) * by, Some((from * by, to * by)))); }
     }
     Ok(warnings)
 }
@@ -421,10 +475,16 @@ fn size(element: &Element) -> f64 {
     said.next().flatten().filter(|size| said.all(|other| other == Some(*size))).unwrap_or(*font_size)
 }
 
+/// The size of the largest words of a text box or a shape.
+fn largest(element: &Element) -> f64 {
+    let (Element::Text { text, font_size, format, .. } | Element::Shape { text, font_size, format, .. }) = element else { return 0.0; };
+    paragraphs(text, format).iter().flat_map(|line| &line.runs).filter(|run| !run.text.is_empty()).map(|run| run.style.font_size.unwrap_or(*font_size)).reduce(f64::max).unwrap_or(*font_size)
+}
+
 /// Says the size of a text, which is `worn` now, where it belongs: in its frame, or in its runs if the text follows a layout of another size or
 /// is larger than a frame can say. Runs with a size of their own keep it.
-fn say_size(element: &mut Element, worn: f64, size: f64) {
-    let Element::Text { text, font_size, format, .. } = element else { return; };
+pub(crate) fn say_size(element: &mut Element, worn: f64, size: f64) {
+    let (Element::Text { text, font_size, format, .. } | Element::Shape { text, font_size, format, .. }) = element else { return; };
     if !format.inherit_layout { *font_size = size.min(120.0); }
     let said = (size != *font_size).then_some(size);
     // A text without paragraphs is Japanese in the file, and stays so with those that it gets for its size.

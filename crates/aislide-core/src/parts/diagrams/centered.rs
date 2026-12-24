@@ -4,7 +4,7 @@
 //! They replace the drawings of the same presets in `diagrams`. A part that an earlier version made has no look (`PartLook`) and keeps its
 //! drawing there.
 use super::{accent, count, display, filled_arrow, node_positions, Drawing, PartData, PartItem};
-use crate::{model::{Element, TextAlign::{self, Center, Left, Right}, VerticalAlign::{self, Bottom, Middle, Top}}, parts::{look::{current, PartSurface}, PartSpec, PartTask}, Error, Result};
+use crate::{design::Theme, model::{Element, TextAlign::{self, Center, Left, Right}, TextFormat, VerticalAlign::{self, Bottom, Middle, Top}}, parts::{look::{current, PartSurface}, PartSpec, PartTask}, Error, Result};
 
 /// Whether a new part with this preset is drawn otherwise than one that an earlier version made: here, or in `diagrams` with other places for
 /// its words.
@@ -23,11 +23,11 @@ pub(crate) fn applies(spec: &PartSpec) -> bool {
 pub(crate) fn now() -> bool { current().surface != PartSurface::EdgeLine }
 
 /// Draws a new part, where its preset has a drawing here.
-pub(super) fn render(drawing: &mut Drawing, category: &str, variant: usize, data: &PartData) -> Option<Result<()>> {
+pub(super) fn render(drawing: &mut Drawing, category: &str, variant: usize, data: &PartData, theme: &Theme) -> Option<Result<()>> {
     if !now() || variant > 2 { return None; }
     Some(match (category, data) {
         ("matrix" | "contrast", _) if variant < 2 => cells(drawing, variant, data),
-        ("gantt-chart", PartData::Timeline { periods, tasks }) if variant < 2 => bars(drawing, periods, tasks, variant),
+        ("gantt-chart", PartData::Timeline { periods, tasks }) if variant < 2 => bars(drawing, periods, tasks, variant, theme),
         ("flow", PartData::Items { items, .. }) => across(drawing, items, variant),
         ("vertical-flow", PartData::Items { items, .. }) => down(drawing, items, variant),
         ("radiation", PartData::Items { items, center }) => around(drawing, items, center, variant),
@@ -48,9 +48,11 @@ pub(super) fn words(drawing: &mut Drawing, text: &str, frame: [f64; 4], (size, c
     if let Some(Element::Text { format, .. }) = drawing.elements.last_mut() { format.vertical = vertical; }
 }
 
-/// Bars over periods, each beside the name of its task. A percentage stands in the larger part of its bar: in what is done, or in what is left.
-fn bars(drawing: &mut Drawing, periods: &[String], tasks: &[PartTask], variant: usize) -> Result<()> {
+/// Bars over periods, each beside the name of its task. A percentage stands in the larger part of its bar: in what is done, or in what is left. Where that
+/// is too short for it, it stands behind the bar, or before one that ends at the last period.
+fn bars(drawing: &mut Drawing, periods: &[String], tasks: &[PartTask], variant: usize, theme: &Theme) -> Result<()> {
     let (column, row) = (832.0 / periods.len() as f64, 328.0 / tasks.len() as f64);
+    let format = TextFormat { font_family: Some("@minor".into()), ..Default::default() };
     for (index, period) in periods.iter().enumerate() {
         let left = 288.0 + index as f64 * column;
         words(drawing, period, [left, 98.0, column, 36.0], (16.0, "@dk2", "@lt1", false), Center, Top);
@@ -67,7 +69,14 @@ fn bars(drawing: &mut Drawing, periods: &[String], tasks: &[PartTask], variant: 
         drawing.rect([left, bar, width, height], "@lt2");
         drawing.rect([left, bar, done, height], &shade);
         let (from, room, ink, ground) = if task.progress >= 0.5 { (left, done, "@lt1", shade.as_str()) } else { (left + done, width - done, "@dk1", "@lt2") };
-        words(drawing, &format!("{}%", display(task.progress * 100.0)), [from + 2.0, bar, room - 4.0, height], (14.0, ink, ground, true), Center, Middle);
+        let share = format!("{}%", display(task.progress * 100.0));
+        // Without a font nothing can be measured, and it stands in its bar.
+        let long = crate::layout::text_width(&share, 14.0, true, &format, theme).map_or(0.0, |long| long + 1.0);
+        let (before, behind) = (left - 288.0, 1120.0 - left - width);
+        let (frame, look, alignment) = if long <= room - 4.0 { ([from + 2.0, bar, room - 4.0, height], (14.0, ink, ground, true), Center) }
+            else if long + 6.0 <= behind { ([left + width + 6.0, bar, behind - 6.0, height], (14.0, "@dk1", "@lt1", true), Left) }
+            else { ([288.0, bar, before - 6.0, height], (14.0, "@dk1", "@lt1", true), Right) };
+        words(drawing, &share, frame, look, alignment, Middle);
     }
     Ok(())
 }

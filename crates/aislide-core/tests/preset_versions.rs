@@ -157,6 +157,28 @@ fn replaced(document: &Value, deck: &Value) -> Value {
     execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}})).unwrap()["document"].clone()
 }
 
+/// The numbers of tiles have no placeholder. They have room in version 2 also on the slides of a deck that comes to it from version 1.
+#[test]
+fn numbers_of_a_version_1_deck_have_room_in_the_next_design() {
+    let metric = |value: &str, label: &str| json!({"kind":"metric","value":value,"label":label,"detail":""});
+    let spec = json!({"title":"数字で見る","pattern":{"id":"columns/3"},"slots":{"column-1":metric("1,200万円", "節約した額"),"column-2":metric("94%", "見つかった割合"),"column-3":metric("45,900 時間", "減った時間")}});
+    let fixture = fixture();
+    let designs = fixture["presets"].as_array().unwrap();
+    for from in designs {
+        let start = compose(&document(from), &spec);
+        for to in designs {
+            let name = format!("{} -> {}", from["id"], to["id"]);
+            let answer = execute_request(json!({"op":"apply_design_preset","deck":start["deck"],"preset_id":to["id"],"include_warnings":true})).unwrap();
+            let next = replaced(&start, &answer["deck"]);
+            let measured = execute_request(json!({"op":"measure_layout","deck":next["deck"]})).unwrap();
+            let over: Vec<&Value> = measured["measurements"].as_array().unwrap().iter().filter(|entry| entry["overflow"] == true).collect();
+            assert!(over.is_empty(), "{name}: {over:?}");
+            assert!(answer["warnings"].as_array().unwrap().iter().all(|warning| warning["code"] == "PRESET_TEXT_REDUCED"), "{name}: {}", answer["warnings"]);
+            reopened(&next);
+        }
+    }
+}
+
 #[test]
 fn both_versions_are_recognized_after_the_file_was_opened_again() {
     let fixture = fixture();

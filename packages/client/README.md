@@ -383,6 +383,8 @@ await session.applyTheme(theme, { expectedRevision: session.revision });
 console.log(catalog.charts);
 ```
 
+Other fonts can leave a text without room. After `applyTheme`, `setMasterTheme`, `updateDesign` and `applyDesignPreset`, `session.renderWarnings` names each text that got smaller or does not fit, or is `null`.
+
 A deck from an outline keeps its report, and `updateReport` makes its slides anew from a changed one, in the design that the deck has by then or in that of another preset (`designPreset`):
 
 ```js

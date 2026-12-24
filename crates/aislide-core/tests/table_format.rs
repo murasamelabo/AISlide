@@ -299,19 +299,18 @@ fn native_rich_cell_edits_and_merge_keep_native_content() {
 }
 
 #[test]
-fn custom_fills_and_fields_of_cells_fail_closed_and_what_only_the_words_have_stays() {
-    for (fragment, stays) in [("fill",None),("field",None),("unknown-run",Some("custom=\"keep\"")),("independent-font",Some("<a:ea typeface=\"Different font\"/>"))] {
+fn fields_of_cells_fail_closed_and_what_only_the_words_have_stays() {
+    for (fragment, stays) in [("field",None),("unknown-run",Some("custom=\"keep\"")),("independent-font",Some("<a:ea typeface=\"Different font\"/>"))] {
         let mut package = Package::open(export_table(table())).unwrap();
         let xml = package.text("ppt/slides/slide1.xml").unwrap();
         let xml = match fragment {
-            "fill" => xml.replacen("<a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill></a:tcPr>","<a:pattFill prst=\"pct50\"><a:fgClr><a:schemeClr val=\"accent1\"/></a:fgClr></a:pattFill></a:tcPr>",1),
             "field" => xml.replacen("<a:r>","<a:fld id=\"{00000000-0000-0000-0000-000000000001}\" type=\"slidenum\">",1).replacen("</a:r>","</a:fld>",1),
             "unknown-run" => xml.replacen("<a:rPr ","<a:rPr custom=\"keep\" ",1),
             _ => xml.replacen("<a:ea typeface=\"+mn-ea\"/>","<a:ea typeface=\"Different font\"/>",1),
         };
         package.replace_part("ppt/slides/slide1.xml",xml.into_bytes()).unwrap();
         let bytes = package.save().unwrap(); assert_ne!(bytes,export_table(table()),"{fragment}"); let document = open(&bytes); let mut next = current(&document);
-        next["format"] = if fragment == "fill" {json!({"cells":[{"row":0,"column":0,"style":{"fill":"123456"}}]})} else {json!({"cells":[{"row":0,"column":0,"style":{"text_style":{"italic":true}}}]})};
+        next["format"] = json!({"cells":[{"row":0,"column":0,"style":{"text_style":{"italic":true}}}]});
         let result = transact(&document,next);
         assert_eq!(export_document(&document),bytes);
         let Some(stays) = stays else { assert!(result.is_err(),"must preserve {fragment}"); continue; };
@@ -321,6 +320,27 @@ fn custom_fills_and_fields_of_cells_fail_closed_and_what_only_the_words_have_sta
         let table = current(&open(&saved)); let cell = table["format"]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 0 && cell["column"] == 0).unwrap();
         assert!(cell["style"].to_string().contains("\"italic\":true"),"{fragment}: {cell}");
     }
+}
+
+/// PowerPoint has given a cell of an own table a pattern, which the deck does not have. The pattern stays with every other edit, and a new fill takes its
+/// place, as in any table of PowerPoint.
+#[test]
+fn a_new_fill_takes_the_place_of_a_pattern() {
+    let mut package = Package::open(export_table(table())).unwrap();
+    let pattern = "<a:pattFill prst=\"pct50\"><a:fgClr><a:schemeClr val=\"accent1\"/></a:fgClr></a:pattFill>";
+    let plain = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let xml = plain.replacen("<a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill></a:tcPr>",&format!("{pattern}</a:tcPr>"),1);
+    assert_ne!(xml,plain);
+    package.replace_part("ppt/slides/slide1.xml",xml.into_bytes()).unwrap();
+    let bytes = package.save().unwrap(); let document = open(&bytes);
+    assert_eq!(export_document(&document),bytes);
+    let after = |style: Value| {
+        let mut next = current(&document); next["format"] = json!({"cells":[{"row":0,"column":0,"style":style}]});
+        let xml = Package::open(export_document(&transact(&document,next).unwrap()["document"])).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+        (xml.matches(pattern).count(),xml.matches("val=\"123456\"").count(),xml.matches(" i=\"1\"").count())
+    };
+    assert_eq!(after(json!({"text_style":{"italic":true}})),(1,0,1));
+    assert_eq!(after(json!({"fill":"123456"})),(0,1,0));
 }
 
 /// A theme color with a change of its own is a color that the deck has, so it can get another one.
@@ -813,6 +833,281 @@ fn rows_that_are_alike_and_words_with_a_format_stay_what_they_are() {
         let cell = now["format"]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 2 && cell["column"] == 0).unwrap();
         assert_eq!((&cell["style"]["text_format"]["paragraphs"][0]["runs"][0]["text"], &cell["style"]["text_format"]["paragraphs"][0]["runs"][0]["style"]["bold"]), (&json!("Tot"), &json!(true)));
     }
+}
+
+/// Whoever names the cells, the rows and the columns that change is taken at the word, whatever the words look like afterwards. Only for somebody who writes
+/// all the words anew they tell which row is which.
+#[test]
+fn an_edit_that_names_its_rows_and_columns_leaves_the_looks_where_they_are() {
+    let marked = json!({"type":"table","id":"table-1","x":40,"y":100,"width":600,"height":240,"font_size":18,"rows":[["Region", "Sales"], ["Tokyo", "1,200"], ["Osaka", "800"]],"format":{"cells":[{"row":1,"column":0,"style":{"fill":"FF4040"}}]}});
+    let text = |row: usize, column: usize, text: &str| json!({"op":"set_cell_text","row":row,"column":column,"text":text});
+    // The operations, the words that they give, and where a look is that follows the words. What is new looks like what is beside it.
+    let cases = [
+        ("a row less", json!([text(1, 0, "Osaka"), text(1, 1, "800"), {"op":"remove_row","index":2}]), json!([["Region", "Sales"], ["Osaka", "800"]]), vec![]),
+        ("a row more", json!([text(1, 0, "Kyoto"), text(1, 1, "600"), text(2, 0, "Tokyo"), text(2, 1, "1,200"), {"op":"insert_row","index":3,"values":["Osaka", "800"]}]), json!([["Region", "Sales"], ["Kyoto", "600"], ["Tokyo", "1,200"], ["Osaka", "800"]]), vec![(1, 0), (2, 0)]),
+        ("a column less", json!([text(0, 0, "Sales"), text(1, 0, "1,200"), text(2, 0, "800"), {"op":"remove_column","index":1}]), json!([["Sales"], ["1,200"], ["800"]]), vec![]),
+        ("a column more", json!([text(0, 0, "Area"), text(1, 0, "East"), text(2, 0, "West"), text(0, 1, "Region"), text(1, 1, "Tokyo"), text(2, 1, "Osaka"), {"op":"insert_column","index":2,"values":["Sales", "1,200", "800"]}]),
+            json!([["Area", "Region", "Sales"], ["East", "Tokyo", "1,200"], ["West", "Osaka", "800"]]), vec![(1, 0), (1, 1)]),
+    ];
+    let opened = open(&export_table(marked));
+    let made = execute_request(json!({"op":"new_document","id":"rows","deck":opened["deck"]})).unwrap();
+    let looks = |document: &Value| current(document)["format"]["cells"].as_array().into_iter().flatten().filter(|cell| cell["style"]["fill"] == "FF4040").map(|cell| (cell["row"].as_u64().unwrap(), cell["column"].as_u64().unwrap())).collect::<std::collections::BTreeSet<_>>();
+    for document in [&opened, &made] {
+        for (name, operations, rows, followed) in &cases {
+            let edited = execute_request(json!({"op":"edit_table","document":document,"expected_revision":document["revision"],"slide_id":document["deck"]["slides"][0]["id"],"id":current(document)["id"],"operations":operations})).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let mut next = current(document);
+            next["rows"] = rows.clone();
+            let rewritten = transact(document, next).unwrap_or_else(|error| panic!("{name}: {error}"));
+            for (changed, expected, kind) in [(&edited["document"], &vec![(1, 0)], "named"), (&rewritten["document"], followed, "written anew")] {
+                for (document, way) in [(changed.clone(), "after the edit"), (open(&export_document(changed)), "from its file")] {
+                    assert_eq!((&current(&document)["rows"], looks(&document)), (rows, expected.iter().copied().collect()), "{name}, {kind}, {way}");
+                }
+            }
+        }
+    }
+}
+
+/// The file of a table after somebody gave the words of some cells more in PowerPoint than the deck knows, such as `strike="sngStrike"`.
+fn marked(element: &Value, marks: &[(usize, usize, &str)]) -> Vec<u8> {
+    let mut package = Package::open(export_table(element.clone())).unwrap();
+    let mut xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    for (row, column, mark) in marks {
+        let place = {
+            let parsed = roxmltree::Document::parse(&xml).unwrap();
+            let row = parsed.descendants().filter(|node| node.tag_name().name() == "tr").nth(*row).unwrap();
+            let cell = row.children().filter(|node| node.tag_name().name() == "tc").nth(*column).unwrap();
+            cell.descendants().find(|node| node.tag_name().name() == "rPr").unwrap().range().start + "<a:rPr".len()
+        };
+        xml.insert_str(place, &format!(" {mark}"));
+    }
+    package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    package.save().unwrap()
+}
+const STRUCK: &str = "strike=\"sngStrike\"";
+
+/// The words that are struck through in a saved file.
+fn struck(bytes: &[u8]) -> Vec<String> {
+    let package = Package::open(bytes.to_vec()).unwrap();
+    let parsed = roxmltree::Document::parse(package.text("ppt/slides/slide1.xml").unwrap()).unwrap();
+    parsed.descendants().filter(|node| node.attribute("strike") == Some("sngStrike")).map(|node| node.next_siblings().find(|node| node.tag_name().name() == "t").and_then(|node| node.text()).unwrap().to_owned()).collect()
+}
+
+/// Each group of operations is one call of `edit_table`.
+fn edit_table(document: &Value, calls: &[Value]) -> aislide_core::Result<Value> {
+    calls.iter().try_fold(document.clone(), |document, operations| {
+        let request = json!({"op":"edit_table","document":document,"expected_revision":document["revision"],"slide_id":document["deck"]["slides"][0]["id"],"id":current(&document)["id"],"operations":operations});
+        Ok(execute_request(request)?["document"].clone())
+    })
+}
+
+/// Saves a document. Its table has to read back like one that AISlide writes anew.
+fn saved_table(document: &Value, step: &str) -> Vec<u8> {
+    let bytes = export_document(document);
+    assert_eq!(current(&open(&bytes)), current(&open(&export_table(current(document)))), "{step}");
+    bytes
+}
+
+fn goods() -> Value {
+    json!({"type":"table","id":"table-1","x":40,"y":100,"width":600,"height":240,"font_size":18,"rows":[["Item", "Price", "Note"], ["Apple", "1", "old"], ["Pear", "2", "gone"], ["Plum", "3", "new"]]})
+}
+
+/// The deck does not know that words are struck through. They stay so in the file, and at the other place that their row or column has after an edit.
+#[test]
+fn what_only_the_file_says_goes_with_its_row_and_its_column() {
+    let document = open(&marked(&goods(), &[(2, 0, STRUCK), (2, 1, STRUCK)]));
+    // Only a file with such marks says that an earlier version would leave them where they are.
+    assert_eq!((&document["origin"]["reading"], open(&marked(&goods(), &[]))["origin"].get("reading")), (&json!(2), None));
+    let text = |row: usize, column: usize, text: &str| json!({"op":"set_cell_text","row":row,"column":column,"text":text});
+    let row = |index: usize, values: &[&str]| json!({"op":"insert_row","index":index,"values":values});
+    let column = |index: usize, values: &[&str]| json!({"op":"insert_column","index":index,"values":values});
+    let without_row = |index: usize| json!({"op":"remove_row","index":index});
+    let without_column = |index: usize| json!({"op":"remove_column","index":index});
+    let kiwi = ["Kiwi", "4", "new"];
+    let cases: Vec<(&str, Vec<Value>, Value, &[&str])> = vec![
+        ("a row more", vec![row(1, &kiwi)], json!([["Item", "Price", "Note"], ["Kiwi", "4", "new"], ["Apple", "1", "old"], ["Pear", "2", "gone"], ["Plum", "3", "new"]]), &["Pear", "2"]),
+        ("a row less", vec![without_row(1)], json!([["Item", "Price", "Note"], ["Pear", "2", "gone"], ["Plum", "3", "new"]]), &["Pear", "2"]),
+        ("the struck row less", vec![without_row(2)], json!([["Item", "Price", "Note"], ["Apple", "1", "old"], ["Plum", "3", "new"]]), &[]),
+        // The table has as many rows as before.
+        ("one row less and another more", vec![without_row(1), row(3, &kiwi)], json!([["Item", "Price", "Note"], ["Pear", "2", "gone"], ["Plum", "3", "new"], ["Kiwi", "4", "new"]]), &["Pear", "2"]),
+        ("the struck row less and another more", vec![without_row(2), row(3, &kiwi)], json!([["Item", "Price", "Note"], ["Apple", "1", "old"], ["Plum", "3", "new"], ["Kiwi", "4", "new"]]), &[]),
+        ("another row above", vec![row(1, &kiwi), without_row(4)], json!([["Item", "Price", "Note"], ["Kiwi", "4", "new"], ["Apple", "1", "old"], ["Pear", "2", "gone"]]), &["Pear", "2"]),
+        // The rows of a table are sorted by writing all of its words.
+        ("two rows change their places", vec![text(1, 0, "Pear"), text(1, 1, "2"), text(1, 2, "gone"), text(2, 0, "Apple"), text(2, 1, "1"), text(2, 2, "old")], json!([["Item", "Price", "Note"], ["Pear", "2", "gone"], ["Apple", "1", "old"], ["Plum", "3", "new"]]), &["Pear", "2"]),
+        ("the first row less", vec![without_row(0)], json!([["Apple", "1", "old"], ["Pear", "2", "gone"], ["Plum", "3", "new"]]), &["Pear", "2"]),
+        ("the struck row becomes the first one", vec![without_row(0), without_row(0)], json!([["Pear", "2", "gone"], ["Plum", "3", "new"]]), &["Pear", "2"]),
+        ("a column more", vec![column(1, &["Kind", "a", "b", "c"])], json!([["Item", "Kind", "Price", "Note"], ["Apple", "a", "1", "old"], ["Pear", "b", "2", "gone"], ["Plum", "c", "3", "new"]]), &["Pear", "2"]),
+        ("a column less", vec![without_column(0)], json!([["Price", "Note"], ["1", "old"], ["2", "gone"], ["3", "new"]]), &["2"]),
+        ("one column less and another more", vec![without_column(0), column(2, &["Kind", "a", "b", "c"])], json!([["Price", "Note", "Kind"], ["1", "old", "a"], ["2", "gone", "b"], ["3", "new", "c"]]), &["2"]),
+        ("a row and a column more", vec![row(1, &kiwi), column(0, &["No.", "1", "2", "3", "4"])], json!([["No.", "Item", "Price", "Note"], ["1", "Kiwi", "4", "new"], ["2", "Apple", "1", "old"], ["3", "Pear", "2", "gone"], ["4", "Plum", "3", "new"]]), &["Pear", "2"]),
+        // Other words in the same edit.
+        ("a row less and other words", vec![without_row(1), text(2, 2, "newer")], json!([["Item", "Price", "Note"], ["Pear", "2", "gone"], ["Plum", "3", "newer"]]), &["Pear", "2"]),
+        ("a row more and another price", vec![row(1, &kiwi), text(3, 1, "20")], json!([["Item", "Price", "Note"], ["Kiwi", "4", "new"], ["Apple", "1", "old"], ["Pear", "20", "gone"], ["Plum", "3", "new"]]), &["Pear", "20"]),
+        ("only other words", vec![text(1, 0, "Quince"), text(3, 2, "newer")], json!([["Item", "Price", "Note"], ["Quince", "1", "old"], ["Pear", "2", "gone"], ["Plum", "3", "newer"]]), &["Pear", "2"]),
+    ];
+    for (name, operations, rows, expected) in cases {
+        let calls: Vec<_> = operations.iter().map(|operation| json!([operation])).collect();
+        for (calls, way) in [(vec![json!(operations)], "in one call"), (calls, "in a call each")] {
+            let edited = edit_table(&document, &calls).unwrap_or_else(|error| panic!("{name}, {way}: {error}"));
+            assert_eq!(current(&edited)["rows"], rows, "{name}, {way}");
+            assert_eq!(struck(&saved_table(&edited, name)), expected, "{name}, {way}");
+        }
+    }
+}
+
+/// Somebody gives a cell and its words a darker color of the theme in PowerPoint. The deck has the digits of these colors. In the file they go on naming the
+/// theme, wherever the cell is after an edit, and a new cell beside it that looks like it has the digits.
+#[test]
+fn the_changed_theme_colors_of_a_cell_go_with_its_row_and_its_column() {
+    let mut painted = goods();
+    painted["format"] = json!({"cells":[{"row":2,"column":1,"style":{"fill":"ABCDEF","text_style":{"color":"FEDCBA"}}}]});
+    let mut package = Package::open(export_table(painted)).unwrap();
+    let darker = |name: &str| format!("<a:schemeClr val=\"{name}\"><a:lumMod val=\"50000\"/></a:schemeClr>");
+    let xml = package.text("ppt/slides/slide1.xml").unwrap().replace("<a:srgbClr val=\"ABCDEF\"/>", &darker("accent1")).replace("<a:srgbClr val=\"FEDCBA\"/>", &darker("accent2"));
+    assert_eq!(xml.matches("lumMod").count(), 2);
+    package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    let document = open(&package.save().unwrap());
+    let look = |table: &Value, row: usize, column: usize| table["format"]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == row && cell["column"] == column).unwrap()["style"].clone();
+    let colors = look(&current(&document), 2, 1);
+    assert_eq!(colors["fill"], "04403A");
+    let row = |index: usize| json!({"op":"insert_row","index":index,"values":["Kiwi", "4", "new"]});
+    let column = |index: usize| json!({"op":"insert_column","index":index,"values":["Kind", "a", "b", "c"]});
+    let without_row = |index: usize| json!({"op":"remove_row","index":index});
+    let without_column = |index: usize| json!({"op":"remove_column","index":index});
+    let restyled = json!({"op":"set_cell_style","row":2,"column":1,"style":{"text_style":{"italic":true}}});
+    for (operations, place) in [
+        (vec![row(1)], (3, 1)), (vec![row(3)], (2, 1)), (vec![without_row(1)], (1, 1)), (vec![without_row(3)], (2, 1)), (vec![column(0)], (2, 2)), (vec![column(2)], (2, 1)), (vec![without_column(0)], (2, 0)), (vec![without_column(2)], (2, 1)),
+        (vec![without_row(1), row(3)], (1, 1)), (vec![without_column(0), column(2)], (2, 0)), (vec![without_row(1), json!({"op":"insert_column","index":0,"values":["Kind", "a", "b"]})], (1, 2)), (vec![without_row(0), without_row(0)], (0, 1)), (vec![restyled, row(1)], (3, 1)),
+    ] {
+        let step = json!(operations).to_string();
+        let edited = edit_table(&document, &[json!(operations)]).unwrap_or_else(|error| panic!("{step}: {error}"));
+        let now = look(&current(&edited), place.0, place.1);
+        assert_eq!((&now["fill"], &now["text_style"]["color"]), (&colors["fill"], &colors["text_style"]["color"]), "{step}");
+        let bytes = saved_table(&edited, &step);
+        let package = Package::open(bytes).unwrap();
+        let xml = package.text("ppt/slides/slide1.xml").unwrap();
+        let parsed = roxmltree::Document::parse(xml).unwrap();
+        let named = |node: roxmltree::Node<'_, '_>, name: &str| node.descendants().any(|node| node.tag_name().name() == name);
+        let cells: Vec<_> = parsed.descendants().filter(|node| node.tag_name().name() == "tc" && named(*node, "lumMod")).collect();
+        assert_eq!(cells.len(), 1, "{step}");
+        let cell = &xml[cells[0].range()];
+        assert!(cell.contains(">2</a:t>") && cell.contains(&darker("accent1")) && cell.contains(&darker("accent2")), "{step}: {cell}");
+    }
+}
+
+/// Some words of a row change when it moves, or later. The writer sees both at once, because it compares the deck with the file as it was opened.
+#[test]
+fn a_row_that_moved_is_known_by_the_words_that_it_has_left() {
+    let text = |row: usize, column: usize, text: &str| json!({"op":"set_cell_text","row":row,"column":column,"text":text});
+    let swap = || vec![text(1, 0, "Pear"), text(1, 1, "2"), text(1, 2, "gone"), text(2, 0, "Apple"), text(2, 1, "1"), text(2, 2, "old")];
+    let to_the_end = || vec![json!({"op":"remove_row","index":2}), json!({"op":"insert_row","index":3,"values":["Pear", "2", "gone"]})];
+    let column_to_the_end = || vec![json!({"op":"remove_column","index":1}), json!({"op":"insert_column","index":2,"values":["Price", "1", "2", "3"]})];
+    let cases = [
+        ("another price", swap(), vec![text(1, 1, "20")], json!([["Item", "Price", "Note"], ["Pear", "20", "gone"], ["Apple", "1", "old"], ["Plum", "3", "new"]]), ["Pear", "20"]),
+        ("another price in the other row", swap(), vec![text(2, 1, "10")], json!([["Item", "Price", "Note"], ["Pear", "2", "gone"], ["Apple", "10", "old"], ["Plum", "3", "new"]]), ["Pear", "2"]),
+        ("only the name is left", to_the_end(), vec![text(3, 1, "20"), text(3, 2, "sold")], json!([["Item", "Price", "Note"], ["Apple", "1", "old"], ["Plum", "3", "new"], ["Pear", "20", "sold"]]), ["Pear", "20"]),
+        ("another name", to_the_end(), vec![text(3, 0, "Quince")], json!([["Item", "Price", "Note"], ["Apple", "1", "old"], ["Plum", "3", "new"], ["Quince", "2", "gone"]]), ["Quince", "2"]),
+        ("another heading", column_to_the_end(), vec![text(0, 2, "Cost")], json!([["Item", "Note", "Cost"], ["Apple", "old", "1"], ["Pear", "gone", "2"], ["Plum", "new", "3"]]), ["Pear", "2"]),
+    ];
+    // In a table where every other row has a color, the words move and the colors stay.
+    let painted: Vec<_> = [1, 3].iter().flat_map(|row| (0..3).map(move |column| json!({"row":row,"column":column,"style":{"fill":"E8F0FE"}}))).collect();
+    let mut striped = goods();
+    striped["format"] = json!({"cells":painted});
+    for (table, looks) in [(goods(), "plain"), (striped, "striped")] {
+        let document = open(&marked(&table, &[(2, 0, STRUCK), (2, 1, STRUCK)]));
+        for (name, moved, changed, rows, expected) in &cases {
+            let together: Vec<_> = moved.iter().chain(changed).collect();
+            for (calls, way) in [(vec![json!(together)], "in one call"), (vec![json!(moved), json!(changed)], "one after the other")] {
+                let edited = edit_table(&document, &calls).unwrap_or_else(|error| panic!("{name}, {way}, {looks}: {error}"));
+                assert_eq!(&current(&edited)["rows"], rows, "{name}, {way}, {looks}");
+                assert_eq!(struck(&saved_table(&edited, name)), expected, "{name}, {way}, {looks}");
+            }
+        }
+    }
+}
+
+/// PowerPoint notes in which words somebody has typed. This says nothing about the table, and its rows and columns come and go as before. A link goes with
+/// its cell.
+#[test]
+fn rows_and_columns_come_and_go_beside_a_note_of_powerpoint_and_a_link() {
+    const LINK: &str = r#"<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>"#;
+    let noted = |note: &str| marked(&goods(), &[(2, 0, note)]);
+    let mut package = Package::open(noted("dirty=\"0\"")).unwrap();
+    let mut xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let at = xml.find("dirty=\"0\"").unwrap();
+    xml.insert_str(at + xml[at..].find("</a:rPr>").unwrap(), LINK);
+    package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    let linked = package.save().unwrap();
+    for (bytes, own, reading) in [(noted("dirty=\"0\""), "dirty=\"0\"", None), (noted("kumimoji=\"1\""), "kumimoji=\"1\"", None), (linked, LINK, Some(&json!(2)))] {
+        let document = open(&bytes);
+        assert_eq!(document["origin"].get("reading"), reading, "{own}");
+        for (operation, count) in [
+            (json!({"op":"insert_row","index":1,"values":["Kiwi", "4", "new"]}), [5, 3]), (json!({"op":"insert_row","index":4,"values":["Kiwi", "4", "new"]}), [5, 3]), (json!({"op":"remove_row","index":1}), [3, 3]),
+            (json!({"op":"insert_column","index":0,"values":["Kind", "a", "b", "c"]}), [4, 4]), (json!({"op":"remove_column","index":2}), [4, 2]),
+        ] {
+            let edited = edit_table(&document, &[json!([operation])]).unwrap_or_else(|error| panic!("{own}, {operation}: {error}"));
+            let package = Package::open(saved_table(&edited, own)).unwrap();
+            let xml = package.text("ppt/slides/slide1.xml").unwrap();
+            let parsed = roxmltree::Document::parse(xml).unwrap();
+            let cells: Vec<_> = parsed.descendants().filter(|node| node.tag_name().name() == "tc").map(|cell| &xml[cell.range()]).collect();
+            assert_eq!(cells.len(), count[0] * count[1], "{own}, {operation}");
+            let with: Vec<_> = cells.into_iter().filter(|cell| cell.contains(own)).collect();
+            assert!(with.len() == 1 && with[0].contains("<a:t>Pear</a:t>"), "{own}, {operation}: {with:?}");
+        }
+    }
+}
+
+/// Two rows look the same in the deck, and one of them is struck through in the file. When one goes, the deck does not tell which.
+#[test]
+fn it_is_not_guessed_which_of_two_equal_rows_an_edit_means() {
+    let mut twins = goods();
+    twins["rows"] = json!([["Item", "Price", "Note"], ["Pear", "2", "gone"], ["Pear", "2", "gone"], ["Plum", "3", "new"]]);
+    let remove = |index: usize| json!([{"op":"remove_row","index":index}]);
+    let copy = json!([{"op":"insert_row","index":1,"values":["Pear", "2", "gone"]}]);
+    for marks in [&[(1, 0, STRUCK)][..], &[(2, 0, STRUCK)]] {
+        let document = open(&marked(&twins, marks));
+        for operations in [remove(1), remove(2), copy.clone()] {
+            let error = edit_table(&document, &[operations.clone()]).unwrap_err().to_string();
+            assert!(error.contains("cannot be told to which rows") && error.contains("export and open the presentation again"), "{marks:?} {operations}: {error}");
+        }
+        // Where nothing of them moves, there is no question.
+        let edited = edit_table(&document, &[json!([{"op":"insert_row","index":4,"values":["Kiwi", "4", "new"]}, {"op":"set_cell_text","row":3,"column":2,"text":"newer"}])]).unwrap();
+        assert_eq!(struck(&saved_table(&edited, "a row at the end")), ["Pear"]);
+        let edited = edit_table(&document, &[json!([{"op":"set_cell_text","row":marks[0].0,"column":0,"text":"Quince"}])]).unwrap();
+        assert_eq!(struck(&saved_table(&edited, "other words")), ["Quince"]);
+    }
+    // It makes no difference where the file says the same of both, or nothing.
+    for (marks, left) in [(&[(1, 0, STRUCK), (2, 0, STRUCK)][..], 1), (&[(3, 0, STRUCK)], 0)] {
+        let document = open(&marked(&twins, marks));
+        for index in [1, 2] {
+            let bytes = saved_table(&edit_table(&document, &[remove(index)]).unwrap(), "a twin less");
+            assert_eq!(struck(&bytes).iter().filter(|text| *text == "Pear").count(), left, "{marks:?} {index}");
+        }
+    }
+    // A copy of a struck row is not struck, and it is not known which of the two is the copy.
+    let document = open(&marked(&goods(), &[(2, 0, STRUCK)]));
+    assert!(edit_table(&document, &[copy]).is_err());
+}
+
+/// PowerPoint writes a table with a style, and AISlide has only what is in the cells. Rows can be taken from such a table and put into it only in PowerPoint.
+/// Whoever sorts its words does not leave the marks of one line to another.
+#[test]
+fn the_marks_of_a_table_with_a_style_do_not_get_to_other_words() {
+    let mut package = Package::open(marked(&goods(), &[(2, 0, STRUCK)])).unwrap();
+    let xml = package.text("ppt/slides/slide1.xml").unwrap().replacen("<a:tblPr ", "<a:tblPr bandCol=\"1\" ", 1);
+    assert!(xml.contains("bandCol"));
+    package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    let document = open(&package.save().unwrap());
+    let words = |rows: [[&str; 3]; 2]| json!(rows.iter().enumerate().flat_map(|(row, texts)| texts.iter().enumerate().map(move |(column, text)| json!({"op":"set_cell_text","row":row + 1,"column":column,"text":text}))).collect::<Vec<_>>());
+    let error = edit_table(&document, &[words([["Pear", "2", "gone"], ["Apple", "1", "old"]])]).unwrap_err().to_string();
+    assert!(error.contains("custom native table formatting is preserved"), "{error}");
+    let edited = edit_table(&document, &[words([["Apple", "10", "old"], ["Pear", "20", "sold"]])]).unwrap();
+    assert_eq!(struck(&saved_words(&edited)), ["Pear"]);
+}
+/// Saves a table whose own format is not that of AISlide. Only its words have to read back.
+fn saved_words(document: &Value) -> Vec<u8> {
+    let bytes = export_document(document);
+    assert_eq!(current(&open(&bytes))["rows"], current(document)["rows"]);
+    bytes
 }
 
 /// A table that cannot be measured is refused with its place, whoever sends it and wherever it stands.

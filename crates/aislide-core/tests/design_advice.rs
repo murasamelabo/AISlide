@@ -372,6 +372,42 @@ fn boxes_with_a_strong_line_along_one_edge_are_named() {
     assert!(!codes(report["design_advice"].as_array().unwrap()).contains(&"BOXES_WITH_EDGE_LINE"));
 }
 
+/// Composing leaves more room between two slots than between the cards of one, sets a text without a card a little higher than the cards beside it, and a
+/// longer number smaller on the line of the others. None of that is a fault. What somebody moves on such a slide is one.
+#[test]
+fn what_composing_sets_apart_is_no_fault_and_what_somebody_moves_is_one() {
+    let words = |paragraphs: &[&str]| json!({"kind":"text","paragraphs":paragraphs.iter().map(|words| json!({"runs":[{"text":words}]})).collect::<Vec<_>>()});
+    let cards = |items: [(&str, &str); 2]| json!({"kind":"cards","items":items.map(|(label, detail)| json!({"label":label,"detail":detail}))});
+    let metric = |value: &str, label: &str| json!({"kind":"metric","value":value,"label":label,"detail":""});
+    let (first, second, third) = (("窓口をまとめる", "入口を一つにする。"), ("資料を整える", "新しい資料だけを残す。"), ("担当を決める", "部門ごとに一人を決める。"));
+    let specs = [
+        json!({"title":"検索の刷新で変わること","pattern":{"id":"split/1-1"},"slots":{"left":cards([first, second]),"right":cards([second, third])}}),
+        json!({"title":"検索の刷新で変わること","pattern":{"id":"split/1-3"},"slots":{"rail":words(&["入口を一つにする。", "新しい資料だけを残す。"]),"content":cards([first, second])}}),
+        json!({"title":"検索の刷新で変わること","pattern":{"id":"columns/5-compact"},"slots":{"item-1":metric("94%", "満足した人"),"item-2":metric("1,200万円", "年間の費用"),"item-3":metric("-47%", "問い合わせ"),"item-4":metric("2.4倍", "検索の回数"),"item-5":metric("45,900", "探した時間")}}),
+    ];
+    let places = |document: &Value| -> Vec<Value> {
+        let report = execute_request(json!({"op":"preflight_presentation","document":document,"options":{"page_indices":[0]}})).unwrap();
+        report["design_advice"].as_array().unwrap().iter().filter(|piece| ["NEARLY_ALIGNED", "UNEVEN_GAPS"].contains(&piece["code"].as_str().unwrap())).cloned().collect()
+    };
+    for preset in ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"] {
+        let new = execute_request(json!({"op":"create_presentation","id":"advice","title":"Advice","setup":{"design_preset":preset}})).unwrap();
+        for (index, spec) in specs.iter().enumerate() {
+            let document = execute_request(json!({"op":"apply_operations","document":new,"expected_revision":0,"expected_hash":new["hash"],"operations":[{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":spec}]})).unwrap()["document"].clone();
+            assert_eq!(places(&document), Vec::<Value>::new(), "{preset}, slide {index}");
+            if index > 0 { continue; }
+            for (x, y, code) in [(10.0, 0.0, "UNEVEN_GAPS"), (0.0, 7.0, "NEARLY_ALIGNED")] {
+                let slide = &document["deck"]["slides"][0];
+                let ids: Vec<&str> = slide["elements"].as_array().unwrap().iter().filter_map(|element| element["id"].as_str().filter(|id| id.starts_with("c-right-c1"))).collect();
+                let operation = json!({"op":"translate","ids":ids,"dx":-x,"dy":y});
+                let moved = execute_request(json!({"op":"edit_selection","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","operation":operation})).unwrap()["transaction"]["document"].clone();
+                // In a design with wide margins the cards of a slot stand below each other, and either move misses a common line.
+                let code = if preset == "luxury" { "NEARLY_ALIGNED" } else { code };
+                assert!(codes(&places(&moved)).contains(&code), "{preset}: {code} in {:?}", places(&moved));
+            }
+        }
+    }
+}
+
 #[test]
 fn slides_that_the_core_composes_have_no_box_with_an_edge_line() {
     for preset in ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"] {

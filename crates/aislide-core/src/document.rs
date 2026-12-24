@@ -459,11 +459,14 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
     Ok(json!({"document":document,"warnings":imported.warnings,"objects":[],"format":"open_xml_pptx"}))
 }
 
+/// An edit by somebody who writes into the document itself, and who may write all the rows of a table anew without a word about its cells
+/// (`table_format::follow_rows`).
 pub fn transact(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
-    transact_verified(verify(document)?, transaction)
+    transact_settled(verify(document)?, transaction, crate::table_format::follow_rows)
 }
 
-/// `transact` for a caller that has verified the document itself, for the checks it makes before it builds the transaction.
+/// An edit that the core has worked out itself. It says everything that changes. The caller has verified the document, for the checks it makes
+/// before it builds the transaction.
 pub fn transact_verified(document: Verified<'_>, transaction: Transaction) -> Result<TransactionResult> {
     transact_settled(document, transaction, |_, _| {})
 }
@@ -484,7 +487,6 @@ pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction,
             }
             if lines { set.set(crate::composition_stage::follow_size(&document.deck, deck) | crate::line_ends::follow(&document.deck, deck)?); }
             crate::parts::themes::follow(document, deck, &mut next.parts)?;
-            crate::table_format::follow_rows(&document.deck, deck);
             crate::table_format::follow_frames(&document.deck, deck);
             if lines && crate::composition_table::follow(&document.deck, deck) { set.set(true); }
             crate::chart_style::settle_deck(document, deck)?;
@@ -925,6 +927,34 @@ mod tests {
             let larger = crate::authoring_batch::apply_operations(&document, document.revision, &document.hash, &operations).unwrap().document;
             assert_eq!(slide_xml(&larger), xml.replace(r#" spc="300"/>"#, r#" spc="300" sz="2250"/>"#), "reading {}", document.origin.unwrap().reading);
         }
+    }
+
+    /// Somebody has struck a word of a table through in PowerPoint, which the deck does not have. An earlier version wrote the cells of a table where they
+    /// stood, and in its document other words can stand there now. In a document that is made today the mark goes with its word.
+    #[test]
+    fn a_document_of_an_earlier_version_keeps_its_edits_of_a_table_that_powerpoint_has_marked() {
+        use crate::model::Element;
+        let bytes = {
+            let mut document = crate::editing::create("table".into(), "Table".into()).unwrap();
+            let rows = [["Item", "Price"], ["Pear", "2"], ["Plum", "3"]].map(|row| row.map(str::to_owned).to_vec()).to_vec();
+            document.deck.slides[0].elements = vec![Element::Table { id: "table".into(), x: 40.0, y: 100.0, width: 600.0, height: 180.0, rows, font_size: 18.0, format: Default::default() }];
+            seal(&mut document).unwrap();
+            let mut package = crate::package::Package::open(STANDARD.decode(export_presentation(&document).unwrap()["base64"].as_str().unwrap()).unwrap()).unwrap();
+            let mut xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+            let place = xml[..xml.find("<a:t>Pear").unwrap()].rfind("<a:rPr").unwrap() + "<a:rPr".len();
+            xml.insert_str(place, r#" strike="sngStrike""#);
+            package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+            package.save().unwrap()
+        };
+        let sort = |deck: &mut Deck| match &mut deck.slides[0].elements[0] { Element::Table { rows, .. } => rows.swap(1, 2), other => panic!("{other:?}") };
+        let struck = |document: &Document| { let xml = slide_xml(document); let rest = &xml[xml.find("strike=").unwrap()..]; rest[..rest.find("</a:t>").unwrap()].rsplit('>').next().unwrap().to_owned() };
+        let older = opened_before(&bytes, sort);
+        verify(&older).unwrap();
+        let mut current = parsed(&open_presentation("before".into(), bytes).unwrap()["document"]);
+        assert_eq!(current.origin.as_ref().unwrap().reading, 2);
+        sort(&mut current.deck);
+        seal(&mut current).unwrap();
+        assert_eq!((struck(&older), struck(&current)), ("Plum".into(), "Pear".into()));
     }
 
     /// A project is a file and the document that it was saved from. An earlier version wrote its edits into the file in its own way.

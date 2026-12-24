@@ -87,7 +87,7 @@ async function mount(page: Page, mode: 'object' | 'review' | 'setup' | 'inline',
       const onDocument = (document) => { window.panelHarness.changes.push(document); setDocument(document); };
       window.panelHarness.replacePreviewElement = async (element) => onDocument(await session.transact([{ op: 'replace', path: '/deck/slides/0/elements/0', value: element }]));
       const props = { session, onDocument, onBusy: (busy) => window.panelHarness.busy.push(busy), onExport: async (bytes, filename, mime) => { window.panelHarness.exports.push({ bytes: Array.from(bytes), filename, mime }); return !window.panelHarness.cancelExport; } };
-      const control = ${JSON.stringify(mode)} === 'inline' ? React.createElement(InlineEditor, { element: document.deck.slides[0].elements[0], onCommit: async (element) => onDocument(await session.transact([{ op: 'replace', path: '/deck/slides/0/elements/0', value: element }], { expectedRevision: document.revision })), onCancel: () => window.panelHarness.cancelled = true, onBusy: props.onBusy }) : ${JSON.stringify(mode)} === 'object' ? React.createElement(ObjectToolsPanel, { ...props, element: document.deck.slides[0].elements[0], slideId: 'slide' }) : ${JSON.stringify(mode)} === 'review' ? React.createElement(ReviewPanel, { ...props, slideId: 'slide', selectedId: 'object', onNavigate: (...args) => window.panelHarness.navigation = args }) : React.createElement(DocumentSetupPanel, { ...props, onBeforeOpen: async () => { window.panelHarness.beforeOpen = true; return window.panelHarness.allowOpen !== false; }, onReplaceSession: (next) => { window.panelHarness.replacements.push(next.document); setSession(next); setDocument(next.document); } });
+      const control = ${JSON.stringify(mode)} === 'inline' ? React.createElement(InlineEditor, { element: document.deck.slides[0].elements[0], onCommit: async (element, operations) => onDocument(operations ? await session.editTable('slide', { id: element.id, operations }, { expectedRevision: document.revision }) : await session.transact([{ op: 'replace', path: '/deck/slides/0/elements/0', value: element }], { expectedRevision: document.revision })), onCancel: () => window.panelHarness.cancelled = true, onBusy: props.onBusy }) : ${JSON.stringify(mode)} === 'object' ? React.createElement(ObjectToolsPanel, { ...props, element: document.deck.slides[0].elements[0], slideId: 'slide' }) : ${JSON.stringify(mode)} === 'review' ? React.createElement(ReviewPanel, { ...props, slideId: 'slide', selectedId: 'object', onNavigate: (...args) => window.panelHarness.navigation = args }) : React.createElement(DocumentSetupPanel, { ...props, onBeforeOpen: async () => { window.panelHarness.beforeOpen = true; return window.panelHarness.allowOpen !== false; }, onReplaceSession: (next) => { window.panelHarness.replacements.push(next.document); setSession(next); setDocument(next.document); } });
       return React.createElement(React.Fragment, {}, control,
         ${real} && document.deck.slides[0].elements[0].type === 'chart' ? React.createElement('div', { 'data-testid': 'chart-preview', style: { width: 320, height: 220 } }, React.createElement(ChartSurface, { element: { ...document.deck.slides[0].elements[0], width: 320, height: 220 } })) : null,
         ${real} && document.deck.slides[0].elements[0].type === 'text' ? React.createElement('div', { 'data-testid': 'wordart-preview', style: { position: 'relative', width: 320, height: 180, color: '#087F73', fontWeight: 700 } }, React.createElement(RichTextSurface, { text: document.deck.slides[0].elements[0].text, format: document.deck.slides[0].elements[0].format, size: document.deck.slides[0].elements[0].font_size, warp: document.deck.slides[0].elements[0].visual?.text_warp })) : null,
@@ -429,6 +429,20 @@ test('reading order is acknowledgement gated and checker issues can navigate', a
   expect(await page.evaluate('window.panelHarness.navigation')).toEqual(['slide', 'object']);
 });
 
+test('actual core takes a bar chart whose axes have settings as a doughnut', async ({ page }) => {
+  const bar: Element = { ...bounds, type: 'chart', kind: 'bar', categories: ['A', 'B'], series: [{ name: 'Revenue', values: [20, 30], color: '@accent1' }], options: { category_axis: { reverse: false }, primary_axis: { min: 0, max: 40 }, style: { text_size: 16 } } };
+  const { errors } = await mount(page, 'object', bar, true);
+  await page.getByLabel('Chart kind').selectOption('doughnut');
+  await page.getByRole('button', { name: 'Apply chart', exact: true }).click();
+  await waitRevision(page, 1);
+  const [changed] = (await documentOf(page)).deck.slides[0].elements;
+  if (changed.type !== 'chart') throw new Error('no chart');
+  expect([changed.kind, changed.series[0].values, changed.options?.style?.text_size]).toEqual(['doughnut', [20, 30], 16]);
+  expect([changed.options?.category_axis, changed.options?.primary_axis]).toEqual([undefined, undefined]);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test('the design check lists advice apart from warnings and goes to the object it is about', async ({ page }) => {
   const { calls } = await mount(page, 'review', text);
   await page.getByLabel('Review section').selectOption('design');
@@ -449,6 +463,38 @@ test('the design check lists advice apart from warnings and goes to the object i
   await page.getByRole('button', { name: 'Reload review' }).click();
   await page.getByLabel('Review section').selectOption('design');
   await expect(advice).toHaveCount(0);
+});
+
+test('the design check asks for crowded slides one by one, and says when a list is not complete', async ({ page }) => {
+  const { calls } = await mount(page, 'review', text);
+  await page.evaluate(async () => {
+    const { initial } = (window as unknown as { panelHarness: { initial: { document: AislideDocument; transact(operations: object[]): Promise<unknown> } } }).panelHarness;
+    const [slide] = initial.document.deck.slides;
+    await initial.transact([{ op: 'replace', path: '/deck/slides', value: Array.from({ length: 9 }, (_, index) => ({ ...slide, id: index ? `slide-${index + 1}` : slide.id })) }]);
+  });
+  await page.getByRole('button', { name: 'Concurrent change' }).click();
+  await page.getByRole('button', { name: 'Reload review' }).click();
+  // The first eight slides have 40 warnings each, and the ninth has 260 of them.
+  let notice = false;
+  await page.route('**/api/core', async (route) => {
+    const request = route.request().postDataJSON();
+    if (request.op !== 'preflight_presentation') return route.fallback();
+    const all = request.options.page_indices.flatMap((index: number) => Array.from({ length: index === 8 ? 260 : 40 }, () => ({ code: 'SMALL_TEXT', severity: 'warning', affected_slide_ids: [index ? `slide-${index + 1}` : 'slide'], element_ids: ['object'], scopes: ['slide'], message: 'Small text', suggestions: [] })));
+    const findings = notice ? [{ ...all[0], severity: 'info' }] : all.slice(0, 256);
+    await route.fulfill({ json: { findings, ...(all.length > findings.length ? { findings_left_out: all.length - findings.length } : {}), design_advice: [] } });
+  });
+  await page.getByLabel('Review section').selectOption('design');
+  await page.getByRole('button', { name: 'Check design', exact: true }).click();
+  await expect(page.getByText('Design advice: 0. Layout warnings: 576.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('note')).toContainText('4 more findings on slide 9');
+  const asked = () => calls.filter((request) => request.op === 'preflight_presentation').map((request) => (request.options as { page_indices: number[] }).page_indices);
+  expect(asked()).toEqual([[0, 1, 2, 3, 4, 5, 6, 7], ...[0, 1, 2, 3, 4, 5, 6, 7, 8].map((index) => [index])]);
+  // The least severe are left out first, so nothing that the panel lists is missing beside a notice.
+  notice = true;
+  await page.getByRole('button', { name: 'Check design', exact: true }).click();
+  await expect(page.getByText('Design advice: 0. Layout warnings: 0.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('note')).toHaveCount(0);
+  expect(asked()).toHaveLength(12);
 });
 
 test('inspection exports only a confirmed new copy, never replaces the active session', async ({ page }) => {
@@ -592,7 +638,7 @@ test('actual core inline table keeps its look and its frame with a row that is a
   await page.getByLabel('Table row 4 column 2').fill('450');
   await page.getByRole('button', { name: 'Apply on-slide edit' }).click();
   await waitRevision(page, 1);
-  expect(calls.filter((request) => request.op === 'transaction')).toHaveLength(1);
+  expect(calls.filter((request) => ['edit_table', 'transaction'].includes(request.op)).map((request) => [request.op, request.operations])).toEqual([['edit_table', [{ op: 'insert_row', index: 3, values: ['Nagoya', '450'] }]]]);
   const [table] = (await documentOf(page)).deck.slides[0].elements;
   if (table.type !== 'table' || start.type !== 'table') throw new Error('no table');
   expect(table.rows).toEqual([...start.rows, ['Nagoya', '450']]);
@@ -605,6 +651,33 @@ test('actual core inline table keeps its look and its frame with a row that is a
   // The editor of the table lies above the button.
   await page.getByRole('button', { name: 'Undo test edit', exact: true }).dispatchEvent('click');
   await expect.poll(async () => (await documentOf(page)).hash).toBe(before.hash);
+  expect(errors).toEqual([]);
+});
+
+test('actual core inline table takes the rows and columns that were removed, whatever words the others have by then', async ({ page }) => {
+  const fills = ['1D5093', 'AAFFCC', 'FFCCAA', 'CCAAFF'];
+  const rows = [['Region', 'Sales', 'Plan'], ['A', '1', '2'], ['C', '3', '4'], ['B', '1', '2']];
+  const tracked: Element = { ...bounds, type: 'table', font_size: 20, rows, format: { cells: rows.flatMap((cells, row) => cells.map((_, column) => ({ row, column, style: { fill: fills[row] } }))) } };
+  const { calls, errors } = await mount(page, 'inline', tracked, true, true);
+  // By the words alone, the row of A would be the missing one.
+  await page.getByLabel('Table row 2 column 1').fill('B');
+  await page.getByRole('button', { name: 'Remove last table row', exact: true }).click();
+  await page.getByRole('button', { name: 'Remove last table column', exact: true }).click();
+  // Another column in the place of the last one makes a table of the same width.
+  await page.getByRole('button', { name: 'Add table column', exact: true }).click();
+  await page.getByLabel('Table row 1 column 3').fill('Change');
+  await page.getByLabel('Table row 2 column 3').fill('+8%');
+  await page.getByRole('button', { name: 'Apply on-slide edit' }).click();
+  await waitRevision(page, 1);
+  expect(calls.filter((request) => ['edit_table', 'transaction'].includes(request.op)).map((request) => [request.op, request.operations])).toEqual([['edit_table', [
+    { op: 'remove_row', index: 3 }, { op: 'remove_column', index: 2 },
+    { op: 'set_cell_text', row: 1, column: 0, text: 'B' },
+    { op: 'insert_column', index: 2, values: ['Change', '+8%', ''] },
+  ]]]);
+  const [table] = (await documentOf(page)).deck.slides[0].elements;
+  if (table.type !== 'table') throw new Error('no table');
+  expect(table.rows).toEqual([['Region', 'Sales', 'Change'], ['B', '1', '+8%'], ['C', '3', '']]);
+  expect(table.format?.cells?.filter((cell) => cell.column === 0).map((cell) => cell.style.fill)).toEqual(fills.slice(0, 3));
   expect(errors).toEqual([]);
 });
 

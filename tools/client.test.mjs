@@ -1850,6 +1850,25 @@ test('a design preset names the texts for which it has too little room', async (
   assert.deepEqual([session.document.hash, session.renderWarnings], [composed.hash, null], 'one step back');
 });
 
+test('other fonts name the texts for which they have too little room, however they come into the design', async () => {
+  const client = new AislideClient(requestCore);
+  const session = await client.createPresentation('theme-room', 'Room', { setup: { design_preset: 'trust' } });
+  const metric = (value, label) => ({ kind: 'metric', value, label, detail: '' });
+  await session.applyOperations([{ op: 'compose_slide', slide_id: 'slide-1', id: 'c', spec: { title: '数字で見る', pattern: { id: 'columns/3' }, slots: { 'column-1': metric('1,200万円', '節約した額'), 'column-2': metric('94%', '見つかった割合'), 'column-3': metric('45,900 時間', '減った時間') } } }]);
+  const { hash, document: { deck: { design } } } = session;
+  const wide = { ...design.theme, fonts: { ...design.theme.fonts, major: 'Verdana', minor: 'Verdana' } };
+  for (const change of [() => session.applyTheme(wide), () => session.setMasterTheme('preset-master', wide), () => session.updateDesign({ ...design, theme: wide })]) {
+    await change();
+    const { status, revision, warnings } = session.renderWarnings;
+    assert.deepEqual([status, revision], ['complete', session.revision]);
+    assert.deepEqual(warnings.map(({ code, page_index, element_id }) => [code, page_index, element_id]), [1, 2, 3].map(at => ['PRESET_TEXT_REDUCED', 0, `c-column-${at}-value`]));
+    await session.undo();
+    assert.deepEqual([session.hash, session.renderWarnings], [hash, null], 'one step back');
+  }
+  await session.applyTheme({ ...design.theme, colors: { ...design.theme.colors, accent1: 'AA5500' } });
+  assert.equal(session.renderWarnings, null, 'nothing to say about other colors');
+});
+
 test('a design preset is told of the diagrams, which are drawn again where the new typeface needs more room', async () => {
   const sent = [];
   const client = new AislideClient((request, options) => { sent.push(request); return requestCore(request, options); });

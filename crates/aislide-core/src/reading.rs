@@ -9,7 +9,9 @@
 //!    colors, the styles of shapes, backgrounds, frames of placeholders, and the page in its own size. Lists have the room for their numbers
 //!    and levels, bullets their colors, presets the text areas and the proportions that the standard gives them, and charts their look.
 //!
-//! Both give the same deck for most files that AISlide wrote. Such a document says nothing, and older versions read it.
+//! Both give the same deck for most files that AISlide wrote. Such a document says nothing, and older versions read it. It names the second reading
+//! too where the file has something for the words of a table that the deck does not have (`table_origins`): the versions before leave that at its place
+//! when the rows and the columns of the table change.
 
 use std::cell::Cell;
 

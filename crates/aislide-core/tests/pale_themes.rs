@@ -163,6 +163,35 @@ fn a_color_that_somebody_chose_stays_in_a_pale_theme() {
     }
 }
 
+/// A number, the number of a step and the name on a card have the accent. The dark ink that somebody gives them instead stays when a pale accent comes, for
+/// which composing would choose the same ink, and when a strong one comes back.
+#[test]
+fn the_ink_that_somebody_chose_stays_when_an_accent_can_be_read_again() {
+    let [(_, colors), ..] = palettes();
+    // The number of a step has the accent where it stands on a disc on the head of its card, and a name where cards have no area.
+    for (design, texts) in [(Some("trust"), vec![("cards", "c-column-3-value")]), (Some("minimal"), vec![("cards", "c-column-3-value"), ("cards", "c-column-1")]), (Some("luxury"), vec![("cards", "c-column-3-value"), ("cards", "c-column-1")]),
+        (Some("dynamic"), vec![("cards", "c-column-3-value"), ("steps", "c-step-1-number")])] {
+        let made = composed(setup(design, theme(design)));
+        let inks = |document: &Value| -> Vec<Value> { texts.iter().map(|(slide, id)| color(element(document, slide, id))).collect() };
+        assert_eq!(inks(&made), vec![json!("@accent1"); texts.len()], "{design:?}");
+        let own = applied(&made, texts.iter().map(|(slide, id)| json!({"op":"set_text_style","slide_id":slide,"ids":[id],"style":{"color":"@dk1"}})).collect());
+        let pale = themed(&own, &painted(design, &colors));
+        let back = themed(&pale, &theme(design));
+        for document in [&own, &pale, &back] { assert_eq!(inks(document), vec![json!("@dk1"); texts.len()], "{design:?}"); }
+        // What nobody has touched has the accent again. So has a number whose unit alone has another color.
+        assert_eq!(inks(&themed(&themed(&made, &painted(design, &colors)), &theme(design))), inks(&made), "{design:?}");
+        let mut unit = made["deck"].clone();
+        let slide = unit["slides"].as_array_mut().unwrap().iter_mut().find(|slide| slide["id"] == "cards").unwrap();
+        let number = slide["elements"].as_array_mut().unwrap().iter_mut().find(|element| element["id"] == "c-column-3-value").unwrap();
+        let runs = number["format"]["paragraphs"][0]["runs"].as_array_mut().unwrap();
+        let mut percent = runs[0].clone(); runs[0]["text"] = json!("42"); percent["text"] = json!("%"); percent["style"]["color"] = json!("B00020"); runs.push(percent);
+        let unit = request(json!({"op":"transaction","document":made,"transaction":{"expected_revision":made["revision"],"expected_hash":made["hash"],"operations":[{"op":"replace","path":"/deck","value":unit}]}}))["document"].clone();
+        let back = themed(&themed(&unit, &painted(design, &colors)), &theme(design));
+        let number = element(&back, "cards", "c-column-3-value");
+        assert_eq!((color(number), &number["format"]["paragraphs"][0]["runs"][1]["style"]["color"]), (json!("@accent1"), &json!("B00020")), "{design:?}");
+    }
+}
+
 #[test]
 fn an_opened_presentation_takes_a_pale_theme_and_another_one() {
     let [(_, colors), ..] = palettes();

@@ -366,7 +366,7 @@ fn again(paragraphs: Vec<RichParagraph>, short: &[bool], element: &Element, them
 }
 
 /// Whether two states of a text have all in common that its lines go by.
-fn alike(was: &Element, now: &Element) -> bool {
+pub(crate) fn alike(was: &Element, now: &Element) -> bool {
     let (Some((text, size, bold, format)), Some((words, now_size, now_bold, look))) = (content(was), content(now)) else { return false; };
     text == words && size == now_size && bold == now_bold && format.font_family == look.font_family && format.paragraphs == look.paragraphs && was.content_frame() == now.content_frame()
 }

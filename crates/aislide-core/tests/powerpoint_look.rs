@@ -443,6 +443,79 @@ fn a_table_keeps_the_changed_colors_that_an_edit_leaves_alone() {
     kept(&themed["document"], "another accent after an edit of a cell");
 }
 
+/// A changed color of the theme belongs to the place that names it. The digits that it shows are a color of their own wherever else somebody writes
+/// them, also right beside it in what the same edit writes anew.
+#[test]
+fn the_digits_of_a_changed_theme_color_are_a_color_of_their_own_at_another_place() {
+    let slide = |document: &Value| document["deck"]["slides"][0]["id"].clone();
+    let table = |document: &Value, operation: Value| execute_request(json!({"op":"edit_table","document":document,"expected_revision":document["revision"],"slide_id":slide(document),"id":"Table","operations":[operation]})).unwrap_or_else(|error| panic!("{error}"))["document"].clone();
+    let cells = |bytes: &[u8]| xml_of(bytes, &slide_part(1), "Table").split("<a:tc>").skip(1).map(str::to_owned).collect::<Vec<_>>();
+    let (fill, ink) = (written(&solid(LIGHT)), written(&solid("accent1 lumMod=50000")));
+
+    // In another cell. With another accent, only the first cell changes.
+    let deck = colored();
+    let before = cells(&deck.bytes());
+    let bytes = kept(&table(&deck.open(), json!({"op":"set_cell_style","row":0,"column":1,"style":{"fill":"D2E2F3","text_style":{"color":"18375B"}}})), "the digits in another cell");
+    let after = cells(&bytes);
+    assert!(after[0] == before[0] && after[1].contains(&written(&solid("D2E2F3"))) && after[1].contains(&written(&solid("18375B"))), "{after:?}");
+    let document = opened(&bytes);
+    let mut theme = document["deck"]["design"]["theme"].clone();
+    theme["colors"]["accent1"] = json!("C2410C");
+    let themed = with_deck(&document, json!({"op":"set_master_theme","master_id":document["deck"]["design"]["masters"][0]["id"],"theme":theme}))["document"].clone();
+    let colors = [0, 1].map(|cell| ["fill", "text_style/color"].map(|path| element(&themed, 1, "Table").pointer(&format!("/format/cells/{cell}/style/{path}")).cloned().unwrap_or_default()));
+    assert_eq!(json!(colors), json!([["FBD5C6", "612106"], ["D2E2F3", "18375B"]]));
+
+    // In another line of the cell. Words that were one run keep its color where they become two.
+    let deck = colored().replace(&slide_part(1), "<a:t>First</a:t></a:r></a:p>", &format!("<a:t>First</a:t></a:r></a:p>{}", paragraph("", &solid("C00000"), "More")));
+    let document = deck.open();
+    let run = |text: &str, italic: bool| json!({"text":text,"style":{"color":"18375B","italic":italic}});
+    let dressed = json!({"fill":"D2E2F3","text_format":{"paragraphs":[{"runs":[run("Fi", false), run("rst", true)]}, {"runs":[run("More", false)]}]}});
+    let lines = |bytes: &[u8]| cells(bytes)[0].split("<a:p>").skip(1).map(str::to_owned).collect::<Vec<_>>();
+    let bytes = kept(&table(&document, json!({"op":"set_cell_style","row":0,"column":0,"style":dressed})), "the digits in another line");
+    let after = lines(&bytes);
+    assert!(after.len() == 2 && after[0].matches(&ink).count() == 2 && !after[0].contains("srgbClr") && after[1].contains(&written(&solid("18375B"))) && after[1].contains(&fill), "{after:?}");
+    // Its words take it along when they go to another line.
+    let mut paragraphs = document["deck"]["slides"][0]["elements"][2]["format"]["cells"][0]["style"]["text_format"]["paragraphs"].as_array().unwrap().clone();
+    paragraphs.reverse();
+    let cell = "/deck/slides/0/elements/2";
+    let moved = transaction(&document, json!([{"op":"replace","path":format!("{cell}/rows/0/0"),"value":"More\nFirst"}, {"op":"replace","path":format!("{cell}/format/cells/0/style/text_format/paragraphs"),"value":paragraphs}]))["document"].clone();
+    let after = lines(&kept(&moved, "words that move"));
+    assert!(after.len() == 2 && after[0].contains("More") && after[0].contains(&written(&solid("C00000"))) && after[1].contains("First") && after[1].contains(&ink), "{after:?}");
+
+    // At the other end of a gradient. A stop that is moved is still the same.
+    let blend = |operations: Value, step: &str| xml_of(&kept(&transaction(&document, operations)["document"], step), &slide_part(1), "Blend");
+    let stops = "/deck/slides/0/elements/1/visual/gradient/stops";
+    for (operation, place, last, step) in [
+        (json!({"op":"replace","path":format!("{stops}/1/color"),"value":"BEC8DE"}), 0, r#"<a:gs pos="100000"><a:srgbClr val="BEC8DE">"#, "the digits at the other end of a gradient"),
+        (json!({"op":"replace","path":format!("{stops}/0/offset"),"value":0.25}), 25_000, r#"<a:gs pos="100000"><a:schemeClr val="accent1">"#, "a stop that is moved"),
+    ] {
+        let xml = blend(json!([operation]), step);
+        assert!(xml.contains(&written(&format!(r#"<a:gs pos="{place}">{}</a:gs>"#, color("accent1 tint=50000")))) && xml.contains(last), "{step}: {xml}");
+    }
+
+    // A line that is written as a whole still has the color that its style gives it.
+    let deck = Deck::new().on(&slide_part(1), &connector(2, "Line", &(frame([40, 300, 200, 100]) + &preset("line")), &style("1 accent1 shade=50000", "0 accent1", "0 accent1", "minor tx1")));
+    let document = deck.open();
+    let route = json!({"color":"204E84","stroke_width":1,"arrow":false,"routing":{"points":[[0.0,0.0],[0.25,0.75],[1.0,1.0]],"custom":true,"start_arrow":false,"dashed":false}});
+    let xml = xml_of(&kept(&edit(&document, json!([{"op":"set_connector","slide_id":slide(&document),"id":"Line","connector":route}])), "a route of its own"), &slide_part(1), "Line");
+    assert!(xml.contains(&written(&solid("accent1 shade=50000"))) && !xml.contains("srgbClr"), "{xml}");
+}
+
+/// The names of theme colors that one edit has kept are there for the next one, which writes them again.
+#[test]
+fn a_cell_with_a_changed_theme_color_can_be_edited_again_and_again() {
+    let mut bytes = colored().bytes();
+    for property in ["italic", "underline", "italic"] {
+        let document = opened(&bytes);
+        let mut style = json!({"fill":"D2E2F3","text_style":{"color":"18375B","bold":false}});
+        style["text_style"][property] = json!(true);
+        let edited = execute_request(json!({"op":"edit_table","document":document,"expected_revision":document["revision"],"slide_id":document["deck"]["slides"][0]["id"],"id":"Table","operations":[{"op":"set_cell_style","row":0,"column":0,"style":style}]})).unwrap_or_else(|error| panic!("{property}: {error}"));
+        bytes = kept(&edited["document"], property);
+        let xml = xml_of(&bytes, &slide_part(1), "Table");
+        assert!(xml.contains(&written(&solid(LIGHT))) && xml.contains(&written(&solid("accent1 lumMod=50000"))) && !xml.contains("srgbClr"), "{property}: {xml}");
+    }
+}
+
 /// A slide or a layout on another master has the colors, the lines and the effects of the theme there.
 #[test]
 fn a_slide_and_a_layout_show_what_another_master_gives_them() {
@@ -608,7 +681,7 @@ fn reference(index: u32, paint: &str) -> String { format!(r#"<p:bg><p:bgRef idx=
 fn stated(fill: &str) -> String { format!("<p:bg><p:bgPr>{fill}<a:effectLst/></p:bgPr></p:bg>") }
 
 /// ECMA-376 part 1, 19.3.1.3: a background by reference is a fill of the theme for backgrounds, with the color of the reference. The page has
-/// one color in the model, so a gradient, a picture and a pattern have the nearest one and are named.
+/// one color in the model, so a gradient, a picture and a pattern have the nearest one and are named, and so is a color that lets something through.
 #[test]
 fn a_background_by_reference_is_the_one_of_the_theme() {
     let map = r#"bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2""#;
@@ -626,13 +699,23 @@ fn a_background_by_reference_is_the_one_of_the_theme() {
     let halves = gradient(&[(0, "FF0000"), (100_000, "0000FF")], DOWN);
     let pattern = format!(r#"<a:pattFill prst="pct50"><a:fgClr>{}</a:fgClr><a:bgClr>{}</a:bgClr></a:pattFill>"#, color("000000"), color("FFFFFF"));
     let image = r#"<a:blipFill><a:blip r:embed="rIdShape2"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#;
-    for (background, expected, name) in [(stated(&halves), "800080", "gradients"), (stated(&pattern), "808080", "patterns"), (stated(image), "757575", "pictures"), (reference(1003, "accent1"), "769ACA", "gradients")] {
+    let fading = gradient(&[(0, "FF0000 alpha=0"), (100_000, "FF0000")], DOWN);
+    let veiled = gradient(&[(0, "FF0000 alpha=40000"), (100_000, "FF0000 alpha=40000")], DOWN);
+    let unknown = gradient(&[(0, "FF0000"), (100_000, "nothing")], DOWN);
+    for (background, expected, name) in [
+        (stated(&halves), "800080", "gradients"), (stated(&pattern), "808080", "patterns"), (stated(image), "757575", "pictures"), (reference(1003, "accent1"), "769ACA", "gradients"),
+        (stated(&fading), "FF0000", "gradients"), (stated(&veiled), "FF0000", "transparent colors"), (stated(&unknown), "FF0000", "gradients"),
+        (stated(&solid("FF0000 alpha=40000")), "FF0000", "transparent colors"), (reference(1001, "FF0000 alpha=40000"), "FF0000", "transparent colors"),
+    ] {
         let result = open_result(&Deck::new().page(&slide_part(1), &background).bytes());
         assert_eq!(result["document"]["deck"]["slides"][0]["background"], expected, "{name}");
         let warnings = named(&result["warnings"], "BACKGROUND_APPROXIMATED");
-        assert!(warnings.len() == 1 && warnings[0].contains(name) && warnings[0].contains("1 slide"), "{warnings:?}");
+        assert!(warnings.len() == 1 && warnings[0].contains(name) && warnings[0].contains("1 slide"), "{name}: {warnings:?}");
         assert_eq!(found(&result["document"], "BACKGROUND_APPROXIMATED").map(|messages| messages.len()), [1, 1]);
     }
+    // A gradient between two equal colors that let nothing through is one plain color.
+    let even = open_result(&Deck::new().page(&slide_part(1), &stated(&gradient(&[(0, "FF0000"), (100_000, "FF0000 alpha=100000")], DOWN))).bytes());
+    assert_eq!((&even["document"]["deck"]["slides"][0]["background"], named(&even["warnings"], "BACKGROUND_APPROXIMATED")), (&json!("FF0000"), Vec::<String>::new()));
 }
 
 /// Only a new background replaces the one of the file.
@@ -1298,6 +1381,107 @@ fn what_is_drawn_only_nearly_is_replaced_as_a_whole() {
     assert!(xml_of(&bytes, &slide_part(1), "Inner").contains("innerShdw") && xml_of(&bytes, &slide_part(1), "Inner").contains("outerShdw"));
 }
 
+/// The deck has the colors and the direction of a gradient, and not whether it turns with its shape. It has the size and the color of a shadow, and not that it is
+/// slanted. An edit of one of these values leaves everything else as PowerPoint wrote it. Two other values make another shadow.
+#[test]
+fn an_edit_of_a_gradient_or_a_shadow_keeps_what_only_the_file_says_about_it() {
+    const OPEN: &str = r#"<a:gradFill flip="none" rotWithShape="0">"#;
+    let filled = |way: &str| format!(r#"{OPEN}<a:gsLst><a:gs pos="0">{}</a:gs><a:gs pos="100000">{}</a:gs></a:gsLst>{way}</a:gradFill>"#, color("accent1"), color("accent2"));
+    let slanting = r#"<a:lin ang="2700000" scaled="0"/><a:tileRect/>"#;
+    let round = r#"<a:path path="circle"><a:fillToRect l="100000" t="100000"/></a:path><a:tileRect r="-100000" b="-100000"/>"#;
+    let shadow = |size: &str, paint: &str| format!(r#"<a:outerShdw {size} sx="103000" sy="23000" kx="-1200000" algn="bl" rotWithShape="0">{}</a:outerShdw>"#, color(paint));
+    let size = r#"blurRad="76200" dist="38100" dir="8100000""#;
+    let mirror = r#"<a:reflection blurRad="6350" stA="52000" endA="300" endPos="35000" dist="19050" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/>"#;
+    let deck = Deck::new().on(&slide_part(1), &[
+        shape(2, "Slanting", &(boxed([40, 40, 400, 200]) + &filled(slanting)), "", ""), shape(3, "Round", &(boxed([480, 40, 400, 200]) + &filled(round)), "", ""),
+        shape(4, "Shadow", &(boxed([40, 300, 200, 100]) + &solid("accent3") + "<a:effectLst>" + &shadow(size, "000000 alpha=40000") + "</a:effectLst>"), "", ""),
+        shape(5, "Mirror", &(boxed([300, 300, 200, 100]) + &solid("accent3") + "<a:effectLst>" + mirror + "</a:effectLst>"), "", ""),
+    ].concat());
+    let document = deck.open();
+    let edited = |name: &str, changes: Value| {
+        let at = document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["id"] == name).unwrap();
+        let operations: Vec<_> = changes.as_object().unwrap().iter().map(|(path, value)| json!({"op":"replace","path":format!("/deck/slides/0/elements/{at}/visual/{path}"),"value":value})).collect();
+        let step = format!("{name}: {changes}");
+        let xml = xml_of(&kept(&transaction(&document, json!(operations))["document"], &step), &slide_part(1), name);
+        assert_ne!(xml, xml_of(&deck.bytes(), &slide_part(1), name), "{step}");
+        xml
+    };
+    for (name, way) in [("Slanting", slanting), ("Round", round)] {
+        // The color of a stop, and its place.
+        for (path, value) in [("gradient/stops/1/color", json!("C00000")), ("gradient/stops/0/offset", json!(0.2))] {
+            let xml = edited(name, json!({path: value}));
+            assert!(xml.contains(OPEN) && xml.contains(&(written(way) + "</a:gradFill>")), "{xml}");
+        }
+    }
+    // A gradient that runs another way is the one of AISlide.
+    let xml = edited("Slanting", json!({"gradient/angle":90.0}));
+    assert!(xml.contains(r#"<a:gradFill rotWithShape="1">"#) && xml.contains(r#"<a:lin ang="5400000" scaled="1"/></a:gradFill>"#), "{xml}");
+    let xml = edited("Round", json!({"gradient/center":[0.5, 0.5]}));
+    assert!(xml.contains(r#"<a:gradFill rotWithShape="1">"#) && !xml.contains("tileRect"), "{xml}");
+
+    let of = |xml: &str, name: &str| -> BTreeMap<String, String> {
+        let wrapped = format!(r#"<x xmlns:a="a" xmlns:p="p" xmlns:r="r">{xml}</x>"#);
+        let parsed = roxmltree::Document::parse(&wrapped).unwrap();
+        let node = parsed.descendants().find(|node| node.tag_name().name() == name).unwrap();
+        let attributes = node.attributes().map(|attribute| (attribute.name().to_owned(), attribute.value().to_owned())).collect();
+        attributes
+    };
+    let with = |xml: &str, name: &str, changes: &[(&str, &str)]| { let mut all = of(xml, name); for (name, value) in changes { all.insert((*name).into(), (*value).into()); } all };
+    let slanted = shadow(size, "accent1");
+    assert_eq!(of(&edited("Shadow", json!({"shadow/color":"C00000"})), "outerShdw"), of(&slanted, "outerShdw"));
+    assert_eq!(of(&edited("Shadow", json!({"shadow/blur":10.0})), "outerShdw"), with(&slanted, "outerShdw", &[("blurRad", "95250")]));
+    assert_eq!(of(&edited("Mirror", json!({"reflection/start_opacity":0.3})), "reflection"), with(mirror, "reflection", &[("stA", "30000")]));
+    // Another shadow is not slanted. This is also so where it happens to have the size of the old one, as the usual one of Studio has here after the
+    // old one was taken off.
+    let usual = json!({"color":"000000","opacity":0.3,"blur":8.0,"distance":4.0,"angle":45.0});
+    for (changes, size) in [(json!({"shadow/blur":10.0, "shadow/angle":90.0}), ["95250", "5400000"]), (json!({"shadow":usual}), ["76200", "2700000"])] {
+        assert_eq!(json!(of(&edited("Shadow", changes), "outerShdw")), json!({"algn":"ctr","blurRad":size[0],"dir":size[1],"dist":"38100","rotWithShape":"1"}));
+    }
+    let plain = of(&edited("Mirror", json!({"reflection/blur":2.0, "reflection/distance":8.0})), "reflection");
+    assert_eq!([&plain["blurRad"], &plain["dist"], &plain["stPos"]], ["19050", "76200", "0"]);
+}
+
+/// SmartArt and an equation are not in the deck. They stay above the panel on which they stand, whatever else goes to another place.
+#[test]
+fn what_the_deck_does_not_have_stays_on_the_shape_that_it_stands_on() {
+    let block = |id: u32, name: &str, paint: &str| shape(id, name, &(boxed([150, 180, 700, 400]) + &solid(paint)), "", "");
+    let shapes = |foreign: String| [block(3, "Title", "accent1"), block(4, "Panel", "accent3"), foreign, block(5, "Label", "accent4")].concat();
+    // From the lowest to the highest.
+    let order = |bytes: &[u8], container: &str| {
+        let package = Package::open(bytes.to_vec()).unwrap();
+        let parsed = roxmltree::Document::parse(package.text(&slide_part(1)).unwrap()).unwrap();
+        let tree = parsed.descendants().find(|node| node.tag_name().name() == container).unwrap();
+        let named = |node: roxmltree::Node<'_, '_>| node.descendants().find(|node| node.tag_name().name() == "cNvPr").and_then(|node| node.attribute("name")).map(str::to_owned);
+        tree.children().filter(|node| !["nvGrpSpPr", "grpSpPr", "extLst"].contains(&node.tag_name().name())).filter_map(named).collect::<Vec<_>>().join(" ")
+    };
+    let cases: [(&str, &[&str], &str); 9] = [
+        ("the first one goes", &["Panel", "Label"], "Panel Foreign Label"),
+        ("the panel goes", &["Title", "Label"], "Title Foreign Label"),
+        ("the last one goes to the back", &["Label", "Title", "Panel"], "Label Title Panel Foreign"),
+        ("the first one goes to the front", &["Panel", "Label", "Title"], "Panel Foreign Label Title"),
+        // This is also what is left when the label goes below the panel. Nothing gets lost under a panel.
+        ("the panel goes to the front", &["Title", "Label", "Panel"], "Title Label Panel Foreign"),
+        ("the panel goes to the back", &["Panel", "Title", "Label"], "Panel Title Foreign Label"),
+        ("another one comes between", &["Title", "New", "Panel", "Label"], "Title New Panel Foreign Label"),
+        ("another one comes on top", &["Title", "Panel", "Label", "New"], "Title Panel Foreign Label New"),
+        ("only another one is left", &["New"], "Foreign New"),
+    ];
+    let at = [200, 220, 600, 300];
+    for foreign in [diagram(20, "Foreign", at), equation(20, "Foreign", at)] {
+        let alone = Deck::new().on(&slide_part(1), &shapes(foreign.clone())).open();
+        let within = Deck::new().on(&slide_part(1), &group(2, "Group", [100, 100, 800, 500], [100, 100, 800, 500], "", &shapes(foreign))).open();
+        for (document, path, container) in [(&alone, "/slides/0/elements", "spTree"), (&within, "/slides/0/elements/0/children", "grpSp")] {
+            assert_eq!(order(&kept(document, "unchanged"), container), "Title Panel Foreign Label");
+            let elements = document["deck"].pointer(path).unwrap().as_array().unwrap();
+            for (step, names, expected) in &cases {
+                let next: Vec<_> = names.iter().map(|name| elements.iter().find(|element| element["id"] == *name).cloned().unwrap_or_else(|| { let mut new = elements[0].clone(); new["id"] = json!(name); new })).collect();
+                let edited = transaction(document, json!([{"op":"replace","path":format!("/deck{path}"),"value":next}]))["document"].clone();
+                assert_eq!(order(&kept(&edited, step), container), *expected, "{step}, {container}");
+            }
+        }
+    }
+}
+
 /// A copy of a shape looks as the shape does, and a copy of a slide keeps the references to the theme.
 #[test]
 fn copies_keep_their_look() {
@@ -1653,7 +1837,7 @@ fn a_group_shows_the_rest_where_the_model_cannot_have_an_object() {
         for findings in found(document, "NATIVE_OBJECT_NOT_PREVIEWED") { let findings = findings.join(" "); assert!(["Linked", "Diagram", "Far"].iter().all(|name| findings.contains(name)), "{findings}"); }
         assert!(kept(document, "unchanged") == deck.bytes());
 
-        // What is missing stays as it is, at its place, whatever happens to the others.
+        // What is missing stays as it is, on what it stands on, whatever happens to the others.
         let slide = &document["deck"]["slides"][0]["id"];
         let children = element(document, 1, "Group")["children"].as_array().unwrap().clone();
         let mut new = children[0].clone();
@@ -1664,7 +1848,8 @@ fn a_group_shows_the_rest_where_the_model_cannot_have_an_object() {
         for (name, edited, order) in [
             ("a text", edit(document, json!([{"op":"set_text_style","slide_id":slide,"ids":["Words","Deep"],"style":{"bold":true}}])), ["Box", "Linked", "Words", "Inner", "Far"].as_slice()),
             ("a frame", edit(document, json!([{"op":"set_frame","slide_id":slide,"id":"Box","frame":{"x":30,"y":10,"width":90,"height":60}}])), &["Box", "Linked", "Words", "Inner", "Far"]),
-            ("another order", transaction(document, json!([{"op":"replace","path":path,"value":turned}]))["document"].clone(), &["Inner", "Linked", "Words", "Box", "Far"]),
+            // The lowest one and the highest one change places. The missing ones stay below and above the words, which are where they were.
+            ("another order", transaction(document, json!([{"op":"replace","path":path,"value":turned}]))["document"].clone(), &["Inner", "Linked", "Words", "Far", "Box"]),
             ("one less", transaction(document, json!([{"op":"remove","path":format!("{path}/1")}]))["document"].clone(), &["Box", "Linked", "Inner", "Far"]),
             ("one more", transaction(document, json!([{"op":"add","path":format!("{path}/-"),"value":new}]))["document"].clone(), &["Box", "Linked", "Words", "Inner", "Far", "New"]),
             ("a larger group", resize(view[0] * 1.2, 240.0), &["Box", "Linked", "Words", "Inner", "Far"]),

@@ -31,10 +31,14 @@ pub(crate) fn review_transaction_verified(document: Verified<'_>, transaction: T
 }
 
 /// A transaction that a client sends: the `transaction` request of Studio, the SDK, and MCP `replace_deck` and `apply_transaction`.
-/// A description that it writes is the user's (`review::settle_client_accessibility`). The core's own steps that write a slide through
-/// `review_transaction` (slide revisions) keep the descriptions that their part updates write.
+/// A description that it writes is the user's (`review::settle_client_accessibility`), and rows of a table that it writes anew mean the looks of
+/// the cells too (`table_format::follow_rows`). The core's own steps that write a slide through `review_transaction` (slide revisions) keep the
+/// descriptions that their part updates write.
 pub fn client_transaction(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
-    settled_review_transaction(document::verify(document)?, transaction, crate::review::settle_client_accessibility)
+    settled_review_transaction(document::verify(document)?, transaction, |before, deck| {
+        crate::review::settle_client_accessibility(before, deck);
+        crate::table_format::follow_rows(before, deck);
+    })
 }
 
 fn settled_review_transaction(verified: Verified<'_>, mut transaction: Transaction, settle: impl Fn(&Deck, &mut Deck)) -> Result<TransactionResult> {

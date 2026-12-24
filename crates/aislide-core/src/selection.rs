@@ -355,6 +355,7 @@ pub(crate) fn transform(element: &mut Element, origin: [f64; 2], destination: [f
         Element::Rect { .. } | Element::Picture { .. } => {}
     }
     detach(element);
+    crate::canvas::say_in_words(std::slice::from_mut(element));
     Ok(())
 }
 

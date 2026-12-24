@@ -26,6 +26,13 @@ test('a model draft is reviewed before application and can be undone', async ({ 
 });
 
 test('a design preset and output language reach generation and the draft keeps its design', async ({ page }) => {
+  await page.route('**/api/core', async (route) => {
+    if (route.request().postDataJSON().op !== 'generate') return route.fallback();
+    const response = await route.fetch();
+    const draft = await response.json();
+    draft.compiled.issues.push({ code: 'SECTION_ICONS_LEFT_OUT', severity: 'warning', message: 'report.sections[1].items: with icons the texts do not fit' });
+    await route.fulfill({ response, json: draft });
+  });
   await page.getByLabel('Brief', { exact: true }).fill('Prepare a concise data report');
   await page.getByLabel('Design', { exact: true }).selectOption('trust');
   await page.getByLabel('Output language', { exact: true }).selectOption('en');
@@ -36,6 +43,8 @@ test('a design preset and output language reach generation and the draft keeps i
   expect(input.language).toBe('en');
   await expect(page.locator('.generation-review')).toBeVisible();
   await expect(page.locator('.draft-preview')).toContainText('Fixture-generated analysis');
+  // What the slides leave out is said before the draft is applied.
+  await expect(page.locator('.generation-review .layout-issues').getByRole('listitem')).toHaveText([/report\.sections\[1\]\.items/]);
   await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(3);
   await expect(page.locator('.document-name strong')).toHaveText('Fixture-generated analysis');

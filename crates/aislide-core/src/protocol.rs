@@ -3,6 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use crate::generation::{CancellationToken, GenerationInput, generate_configured, generate_configured_async, provider_status};
+use crate::restage::Cause;
 
 pub const MAX_REQUEST_BYTES: usize = crate::limits::LARGE.request_bytes;
 
@@ -72,9 +73,9 @@ enum Request {
     UpdatePart { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, spec: crate::parts::PartSpec },
     DetachPart { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String },
     CreateObject { id: String, kind: crate::objects::ObjectKind, #[serde(default)] preset: Option<String>, #[serde(default)] rows: Option<usize>, #[serde(default)] columns: Option<usize>, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
-    UpdateDesign { deck: Deck, design: crate::design::Design, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
-    ApplyTheme { deck: Deck, theme: crate::design::Theme, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
-    SetMasterTheme { deck: Deck, master_id: String, theme: Option<crate::design::Theme>, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
+    UpdateDesign { deck: Deck, design: crate::design::Design, #[serde(default)] include_warnings: bool, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
+    ApplyTheme { deck: Deck, theme: crate::design::Theme, #[serde(default)] include_warnings: bool, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
+    SetMasterTheme { deck: Deck, master_id: String, theme: Option<crate::design::Theme>, #[serde(default)] include_warnings: bool, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
     SetDesignField { deck: Deck, field: crate::fields::DesignField },
     DesignCapabilities {},
     AssignLayout { deck: Deck, slide_id: String, layout_id: String, #[serde(default)] preserve_freeform: bool },
@@ -279,8 +280,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         }
         Request::ComponentStyles { deck, profile } => { validate_deck(&deck)?; crate::design_tokens::component_styles(&deck, profile) }
         Request::ApplyDesignPreset { deck, preset_id, include_warnings, origin, parts } => {
-            let (deck, warnings) = crate::restage::redesign(deck, origin.as_ref(), &parts, include_warnings, |deck| crate::design_presets::apply_with_warnings(deck, &preset_id))?;
-            Ok(if include_warnings { serde_json::json!({ "deck": deck, "warnings": warnings }) } else { serde_json::to_value(deck)? })
+            redesigned(deck, origin, parts, include_warnings, Cause::Preset, |deck| crate::design_presets::apply_with_warnings(deck, &preset_id))
         }
         Request::ObjectCatalog {} => Ok(crate::objects::catalog()),
         Request::ComputeChartPresentation { kind, categories, mut series, options } => { crate::chart_style::fill_colors(&mut series, &Default::default()); Ok(serde_json::to_value(crate::model::chart_format::compute_chart_presentation(kind, &categories, &series, &options)?)?) }
@@ -320,9 +320,9 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
             crate::canvas::place_object(&mut object, page)?;
             Ok(serde_json::to_value(object)?)
         }
-        Request::UpdateDesign { deck, design, origin, parts } => redesigned(deck, origin, parts, |deck| crate::design::update_design(deck, design)),
-        Request::ApplyTheme { deck, theme, origin, parts } => redesigned(deck, origin, parts, |deck| crate::design::apply_theme(deck, theme)),
-        Request::SetMasterTheme { deck, master_id, theme, origin, parts } => redesigned(deck, origin, parts, |deck| crate::design::set_master_theme(deck, &master_id, theme)),
+        Request::UpdateDesign { deck, design, include_warnings, origin, parts } => redesigned(deck, origin, parts, include_warnings, Cause::Theme, |deck| Ok((crate::design::update_design(deck, design)?, Vec::new()))),
+        Request::ApplyTheme { deck, theme, include_warnings, origin, parts } => redesigned(deck, origin, parts, include_warnings, Cause::Theme, |deck| Ok((crate::design::apply_theme(deck, theme)?, Vec::new()))),
+        Request::SetMasterTheme { deck, master_id, theme, include_warnings, origin, parts } => redesigned(deck, origin, parts, include_warnings, Cause::Theme, |deck| Ok((crate::design::set_master_theme(deck, &master_id, theme)?, Vec::new()))),
         Request::SetDesignField { deck, field } => Ok(serde_json::to_value(crate::fields::set_design_field(deck, field)?)?),
         Request::DesignCapabilities {} => Ok(crate::fields::capabilities()),
         Request::AssignLayout { deck, slide_id, layout_id, preserve_freeform } => Ok(serde_json::to_value(crate::design::assign_layout_with_options(deck, &slide_id, &layout_id, preserve_freeform)?)?),
@@ -490,9 +490,11 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
     }
 }
 
-/// A deck with another design or theme. `origin` and `parts` come with the deck of an opened presentation: see `restage::redesign`.
-fn redesigned(deck: Deck, origin: Option<crate::document::ImportedOrigin>, parts: Vec<crate::parts::state::PartInstance>, change: impl FnOnce(Deck) -> Result<Deck>) -> Result<Value> {
-    Ok(serde_json::to_value(crate::restage::redesign(deck, origin.as_ref(), &parts, false, |deck| Ok((change(deck)?, Vec::new())))?.0)?)
+/// A deck with another design or theme, and with `told` also what the change has too little room for. `origin` and `parts` come with the deck of an opened
+/// presentation: see `restage::redesign`.
+fn redesigned(deck: Deck, origin: Option<crate::document::ImportedOrigin>, parts: Vec<crate::parts::state::PartInstance>, told: bool, cause: Cause, change: impl FnOnce(Deck) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)>) -> Result<Value> {
+    let (deck, warnings) = crate::restage::redesign(deck, origin.as_ref(), &parts, told, cause, change)?;
+    Ok(if told { json!({ "deck": deck, "warnings": warnings }) } else { serde_json::to_value(deck)? })
 }
 
 fn decode(value: &str) -> Result<Vec<u8>> {

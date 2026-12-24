@@ -165,6 +165,19 @@ pub(crate) fn body_style(size: u32) -> String {
     String::from_utf8(xml("p:txStyles", |writer| { writer.start_element("p:bodyStyle"); body_levels(writer, size); writer.end_element(); })).unwrap_or_default()
 }
 
+/// The other text styles of a master, each with the size of its first level in hundredths of a point and its font. The bodies had one of these as well in the
+/// versions before `body_levels`.
+const TEXT_STYLES: [(&str, &str, &str); 3] = [("p:titleStyle", "3200", "+mj-lt"), ("p:bodyStyle", "2400", "+mn-lt"), ("p:otherStyle", "1800", "+mn-lt")];
+
+fn first_level(writer: &mut XmlWriter, size: &str, font: &str) {
+    writer.start_element("a:lvl1pPr"); writer.start_element("a:defRPr"); writer.write_attribute("sz", size); color(writer, "@dk1"); empty(writer, "a:latin", &[("typeface", font)]); writer.end_element(); writer.end_element();
+}
+
+/// `TEXT_STYLES` in a `p:txStyles`, for whoever has to know them again in a file.
+pub(crate) fn text_styles() -> String {
+    String::from_utf8(xml("p:txStyles", |writer| for (tag, size, font) in TEXT_STYLES { writer.start_element(tag); first_level(writer, size, font); writer.end_element(); })).unwrap_or_default()
+}
+
 /// The size of most body texts on the layouts of a master in hundredths of a point, and 24 pt where they have none.
 fn body_size(layouts: &[(usize, &crate::design::SlideLayout)]) -> u32 {
     let mut sizes: BTreeMap<u32, usize> = BTreeMap::new();
@@ -643,10 +656,10 @@ pub fn export_pptx(deck: &Deck) -> Result<Vec<u8>> {
             writer.start_element("p:spTree"); group(writer); for element in &master.elements { shape(writer, element, ids[element.bounds().0], &ids, crate::design::master_theme(&design, &master.id)); } writer.end_element(); writer.end_element();
             clr_map(writer); writer.start_element("p:sldLayoutIdLst");
             for (layout_index, _) in &layouts { empty(writer, "p:sldLayoutId", &[("id", &(2147483648u64 + design.masters.len() as u64 + *layout_index as u64).to_string()), ("r:id", &format!("rIdLayout{}", layout_index + 1))]); } writer.end_element();
-            writer.start_element("p:txStyles"); for (tag, size) in [("p:titleStyle", "3200"), ("p:bodyStyle", "2400"), ("p:otherStyle", "1800")] {
+            writer.start_element("p:txStyles"); for (tag, size, font) in TEXT_STYLES {
                 writer.start_element(tag);
-                if tag == "p:bodyStyle" && !crate::rich_text::earlier() { body_levels(writer, body_size(&layouts)); writer.end_element(); continue; }
-                writer.start_element("a:lvl1pPr"); writer.start_element("a:defRPr"); writer.write_attribute("sz", size); color(writer, "@dk1"); empty(writer, "a:latin", &[("typeface", if tag == "p:titleStyle" { "+mj-lt" } else { "+mn-lt" })]); writer.end_element(); writer.end_element(); writer.end_element();
+                if tag == "p:bodyStyle" && !crate::rich_text::earlier() { body_levels(writer, body_size(&layouts)); } else { first_level(writer, size, font); }
+                writer.end_element();
             } writer.end_element();
         }));
         decorate_part(&mut parts, &path, &elements, &ids)?;

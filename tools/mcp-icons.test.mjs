@@ -186,6 +186,36 @@ test('a guided presentation with icons by name is validated, corrected and creat
   });
 });
 
+test('a correction of a stored outline draws its icons as the same outline sent whole does, also in another brand color', async () => {
+  await realServer(async (server) => {
+    const { call } = server;
+    const validated = async (input) => { const { input_id, issues } = await call('validate_guided_presentation', input); assert.deepEqual(issues, []); return input_id; };
+    const created = async (input_id) => (await call('get_document', { deck_id: (await call('create_guided_presentation', { input_id })).deck_id })).deck;
+    const colors = async (input_id) => Promise.all((await created(input_id)).slides.map(({ elements }) => inks(elements)));
+    // A picture that the client has prepared itself keeps its color. Its handle is released before the correction.
+    const { icons: [{ icon: { asset_id } }] } = await call('lucide_icon_assets', { icons: [{ name: 'Coins', color: '2E4057' }] });
+    const slides = (more = []) => [guidedSlide('first', 'The platform covers prevention and recovery in one place', rows({ name: 'shield-check' }, { asset_id })),
+      guidedSlide('second', 'The platform watches its services and its users', rows({ name: 'radar', color: '@accent2' }, { name: 'users-round' })), ...more];
+    const outline = (brand_color, more) => guidedInput(null, { brand_color, slides: slides(more) });
+    const third = guidedSlide('third', 'The platform keeps a copy of the data', rows({ name: 'database-backup' }, { name: 'cloud', color: 'AA00AA' }));
+    const stored = await validated({ input: outline('1B5E20') });
+    const [recolored, extended, both] = await Promise.all([outline('8E24AA'), outline('1B5E20', [third]), outline('8E24AA', [third])].map((input) => validated({ input })));
+    await call('close_asset', { asset_id });
+
+    assert.equal(await validated({ input_id: stored, set: { brand_color: '8E24AA' } }), recolored);
+    assert.equal(server.coreCalls, 1, 'the icons are drawn already');
+    assert.deepEqual(await colors(recolored), [['8E24AA', '2E4057'], [guidedThemeColors('8E24AA').accent2, '8E24AA']]);
+    assert.equal(await validated({ input_id: stored, add_slides: [third] }), extended);
+    assert.equal(await validated({ input_id: extended, set: { brand_color: '8E24AA' } }), both);
+
+    // Without icons by name nothing asks for the short notes any more.
+    const plain = slides().map((slide) => ({ ...slide, part: rows(null, null) }));
+    const cleared = await validated({ input_id: stored, replace_slides: plain });
+    assert.equal(cleared, await validated({ input: { ...outline('1B5E20'), slides: plain } }));
+    assert.match((await created(cleared)).slides[0].notes, /^Profile: technical-explainer\n/);
+  });
+});
+
 test('a revision preview and its application draw an icon by name once and agree on the result', async () => {
   await realServer(async (server) => {
     const { call } = server;

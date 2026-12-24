@@ -233,6 +233,18 @@ test('MCP design presets share the native catalog and guarded application', asyn
     const composed = await call('compose_slide', { deck_id: long.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'c', spec });
     const { renderWarnings } = await call('apply_design_preset', { deck_id: long.deck_id, expected_revision: composed.revision, preset_id: 'dynamic' });
     assert.deepEqual(renderWarnings.warnings.map(({ code, page_index, element_id }) => [code, page_index, element_id]), [['PRESET_TEXT_REDUCED', 0, 'c-title']]);
+    // So do the answers of the tools that change its fonts.
+    const { deck_id: figures } = await call('create_presentation', { title: 'Figures', setup: { design_preset: 'trust' } });
+    const metric = (value, label) => ({ kind: 'metric', value, label, detail: '' });
+    const slots = { 'column-1': metric('1,200万円', '節約した額'), 'column-2': metric('94%', '見つかった割合'), 'column-3': metric('45,900 時間', '減った時間') };
+    let { revision } = await call('compose_slide', { deck_id: figures, expected_revision: 0, slide_id: 'slide-1', id: 'c', spec: { title: '数字で見る', pattern: { id: 'columns/3' }, slots } });
+    const { design } = await call('get_deck', { deck_id: figures });
+    const theme = { ...design.theme, fonts: { ...design.theme.fonts, major: 'Verdana', minor: 'Verdana' } };
+    for (const [name, input] of [['apply_theme', { theme }], ['set_master_theme', { master_id: 'preset-master', theme }], ['update_design', { design: { ...design, theme } }]]) {
+      const answer = await call(name, { deck_id: figures, expected_revision: revision, ...input });
+      assert.deepEqual(answer.renderWarnings?.warnings.map(({ code, element_id }) => [code, element_id]), [1, 2, 3].map((at) => ['PRESET_TEXT_REDUCED', `c-column-${at}-value`]), name);
+      ({ revision } = await call('undo', { deck_id: figures }));
+    }
   } finally { await client.close(); }
 });
 

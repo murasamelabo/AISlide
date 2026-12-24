@@ -14,7 +14,7 @@ use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 /// What a file states about shapes and backgrounds and the model does not have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Loss { Pattern, PictureFill, Gradient, LineColor, LineWidth, LineTransparency, Compound, Dash, Arrowhead, Effects, ThreeD, PictureBorder, Recolor, Placeholder, Outline, Warp, Color, BackgroundGradient, BackgroundPicture, BackgroundPattern }
+pub(crate) enum Loss { Pattern, PictureFill, Gradient, LineColor, LineWidth, LineTransparency, Compound, Dash, Arrowhead, Effects, ThreeD, PictureBorder, Recolor, Placeholder, Outline, Warp, Color, BackgroundGradient, BackgroundPicture, BackgroundPattern, BackgroundTransparency }
 
 impl Loss {
     pub(crate) fn name(self) -> &'static str {
@@ -22,7 +22,7 @@ impl Loss {
             Self::Pattern => "pattern fills", Self::PictureFill => "picture fills", Self::Gradient => "gradients with a path or many colors", Self::LineColor => "gradient lines", Self::LineWidth => "line widths",
             Self::LineTransparency => "transparent lines", Self::Compound => "compound lines", Self::Dash => "dash styles", Self::Arrowhead => "arrowheads", Self::Effects => "effects", Self::ThreeD => "3-D formats",
             Self::PictureBorder => "borders and fills of pictures", Self::Recolor => "recolored pictures", Self::Placeholder => "fills and lines of placeholders", Self::Outline => "shape geometries", Self::Warp => "text warps", Self::Color => "color changes",
-            Self::BackgroundGradient => "gradients", Self::BackgroundPicture => "pictures", Self::BackgroundPattern => "patterns",
+            Self::BackgroundGradient => "gradients", Self::BackgroundPicture => "pictures", Self::BackgroundPattern => "patterns", Self::BackgroundTransparency => "transparent colors",
         }
     }
 
@@ -97,6 +97,16 @@ impl Blend {
             weights[after - 1] += area * (1.0 - part); weights[after] += area * part;
         }
         Paint::mean(&paints.into_iter().map(|(_, paint)| paint).zip(weights).collect::<Vec<_>>())
+    }
+}
+
+/// Whether two gradients run the same way as far as the model goes: at the same angle, or around the same point.
+pub(crate) fn run_alike(one: Node<'_, '_>, other: Node<'_, '_>) -> bool {
+    let near = |one: f64, other: f64| (one - other).abs() < 1e-6;
+    match (Blend::read(one).geometry, Blend::read(other).geometry) {
+        (Geometry::Linear(one), Geometry::Linear(other)) => near(one, other),
+        (Geometry::Round(one), Geometry::Round(other)) => near(one[0], other[0]) && near(one[1], other[1]),
+        _ => false,
     }
 }
 
@@ -464,13 +474,16 @@ pub(crate) fn background(root: Node<'_, '_>, scheme: &Scheme) -> Option<(String,
         (fill.clone(), Color::read(reference).and_then(|color| color.resolve(None)))
     };
     let named = |paint: Option<Paint>| paint.map_or_else(|| open.clone(), |paint| paint.value());
+    let thin = |paint: Option<&Paint>| paint.is_some_and(|paint| paint.alpha < 1.0).then_some(Loss::BackgroundTransparency);
     Some(match &fill {
         Fill::None => (open, None),
-        Fill::Solid(color) => (named(color.as_ref().and_then(|color| color.resolve(paint.as_ref()))), None),
+        Fill::Solid(color) => { let color = color.as_ref().and_then(|color| color.resolve(paint.as_ref())); let lost = thin(color.as_ref()); (named(color), lost) }
         Fill::Gradient(blend) => {
             let paints = blend.paints(paint.as_ref());
-            let plain = paints.windows(2).all(|pair| pair[0].1.value() == pair[1].1.value());
-            (named(blend.mean(paint.as_ref())), (!plain).then_some(Loss::BackgroundGradient))
+            // A stop whose color is not known may have any.
+            let known = blend.whole && paints.len() == blend.stops.len();
+            let even = known && paints.windows(2).all(|pair| pair[0].1.value() == pair[1].1.value() && pair[0].1.alpha == pair[1].1.alpha);
+            (named(blend.mean(paint.as_ref())), if even { thin(paints.first().map(|(_, paint)| paint)) } else { Some(Loss::BackgroundGradient) })
         }
         Fill::Picture { .. } => (fill.surface(paint.as_ref(), &open, &mut BTreeSet::new()).fill, Some(Loss::BackgroundPicture)),
         Fill::Pattern { .. } => (fill.surface(paint.as_ref(), &open, &mut BTreeSet::new()).fill, Some(Loss::BackgroundPattern)),

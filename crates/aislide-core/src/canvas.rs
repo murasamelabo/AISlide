@@ -30,7 +30,7 @@ pub fn resize(mut deck: Deck, width: u32, height: u32, mode: ResizeMode) -> Resu
         for element in &mut slide.elements {
             let inherits = templates && matches!(element, Element::Text { format, .. } if format.inherit_layout);
             if scale || inherits { scale_elements(std::slice::from_mut(element), factors); }
-            if inherits { limit_font_sizes(std::slice::from_mut(element)); }
+            if inherits { hold_font_sizes(std::slice::from_mut(element)); } else if scale { say_in_words(std::slice::from_mut(element)); }
         }
         let outside: Vec<_> = slide.elements.iter().filter(|element| !scale && !fits(element, canvas)).collect();
         if let Some((id, x, y, element_width, element_height)) = outside.first().map(|element| element.bounds()) {
@@ -58,12 +58,19 @@ fn scale_templates(design: &mut Design, factors: (f64, f64), uniform: f64) {
 /// The page for which presets, parts and new objects are made.
 pub(crate) const USUAL: (u32, u32) = (1280, 720);
 
-fn from_usual((width, height): (u32, u32)) -> (f64, f64) { (f64::from(width) / f64::from(USUAL.0), f64::from(height) / f64::from(USUAL.1)) }
+pub(crate) fn from_usual((width, height): (u32, u32)) -> (f64, f64) { (f64::from(width) / f64::from(USUAL.0), f64::from(height) / f64::from(USUAL.1)) }
 
 /// Brings templates from the usual page to one of another size, as `resize` does.
 pub(crate) fn fit_templates(design: &mut Design, page: (u32, u32)) {
     let factors = from_usual(page);
     if page != USUAL { scale_templates(design, factors, factors.0.min(factors.1)); }
+}
+
+/// Brings slides that were made for the usual page to one of another size, as `fit_templates` does with templates.
+pub(crate) fn fit_slides(deck: &mut Deck, page: (u32, u32)) {
+    let factors = from_usual(page);
+    if page != USUAL { for slide in &mut deck.slides { scale_elements(&mut slide.elements, factors); hold_font_sizes(&mut slide.elements); } }
+    (deck.width, deck.height) = page;
 }
 
 /// The deck on the usual page, as if it had come to its own from there. Sizes stop at what a text can have: `return_to` takes up again what
@@ -73,7 +80,7 @@ pub(crate) fn to_usual(deck: &Deck) -> Deck {
     let (factors, uniform) = ((1.0 / across, 1.0 / down), 1.0 / across.min(down));
     let mut usual = deck.clone();
     (usual.width, usual.height) = USUAL;
-    for slide in &mut usual.slides { scale_elements_with_styles(&mut slide.elements, factors, uniform); limit_font_sizes(&mut slide.elements); }
+    for slide in &mut usual.slides { scale_elements_with_styles(&mut slide.elements, factors, uniform); hold_font_sizes(&mut slide.elements); }
     if let Some(design) = &mut usual.design { scale_templates(design, factors, uniform); }
     usual
 }
@@ -81,31 +88,31 @@ pub(crate) fn to_usual(deck: &Deck) -> Deck {
 /// Brings a deck back to the page of `own`, which `usual` shows on the usual page as it was before the change.
 pub(crate) fn return_to(changed: &mut Deck, usual: &Deck, own: &Deck) -> Result<()> {
     let factors = from_usual((own.width, own.height));
-    let back = |elements: &mut [Element], before: &[Element], own: &[Element]| -> Result<()> {
+    let back = |elements: &mut [Element], before: &[Element], own: &[Element], hold: fn(&mut [Element])| -> Result<()> {
         for element in elements {
             let id = element.bounds().0;
             let find = |list: &[Element]| list.iter().find(|entry| entry.bounds().0 == id).cloned();
             let kept = match find(before) { Some(before) => serde_json::to_value(&before)? == serde_json::to_value(&*element)?, None => false };
             match find(own).filter(|_| kept) {
                 Some(own) => *element = own,
-                None => { scale_elements(std::slice::from_mut(element), factors); limit_font_sizes(std::slice::from_mut(element)); }
+                None => { scale_elements(std::slice::from_mut(element), factors); hold(std::slice::from_mut(element)); }
             }
         }
         Ok(())
     };
     (changed.width, changed.height) = (own.width, own.height);
-    for ((slide, before), own) in changed.slides.iter_mut().zip(&usual.slides).zip(&own.slides) { back(&mut slide.elements, &before.elements, &own.elements)?; }
+    for ((slide, before), own) in changed.slides.iter_mut().zip(&usual.slides).zip(&own.slides) { back(&mut slide.elements, &before.elements, &own.elements, hold_font_sizes)?; }
     let Some(design) = &mut changed.design else { return Ok(()); };
     let (before, own) = (usual.design.clone().unwrap_or_default(), own.design.clone().unwrap_or_default());
     for master in &mut design.masters {
         let find = |list: &[crate::design::Master]| list.iter().find(|entry| entry.id == master.id).map(|entry| entry.elements.clone()).unwrap_or_default();
         let (before, own) = (find(&before.masters), find(&own.masters));
-        back(&mut master.elements, &before, &own)?;
+        back(&mut master.elements, &before, &own, limit_font_sizes)?;
     }
     for layout in &mut design.layouts {
         let find = |list: &[crate::design::SlideLayout]| list.iter().find(|entry| entry.id == layout.id).map(|entry| entry.elements.clone()).unwrap_or_default();
         let (before, own) = (find(&before.layouts), find(&own.layouts));
-        back(&mut layout.elements, &before, &own)?;
+        back(&mut layout.elements, &before, &own, limit_font_sizes)?;
     }
     // One of the two may be as it was while the other one was made anew.
     crate::design::follow_layouts(changed);
@@ -135,7 +142,25 @@ fn unreadable_size(element: &Element) -> Option<f64> {
     }
 }
 
-/// Holds the text of masters and layouts at sizes that a deck can have: their scaled text is only a pattern for new slides.
+/// Puts a size that a frame cannot say into the words, which may be larger, as composing does with the numeral of a section. A layout cannot say it
+/// either, so the words of a text that follows one say it as well.
+pub(crate) fn say_in_words(elements: &mut [Element]) {
+    for element in elements {
+        match element {
+            Element::Text { text, font_size, .. } | Element::Shape { text, font_size, .. } if *font_size > *FONT_SIZES.end() => {
+                let size = std::mem::replace(font_size, *FONT_SIZES.end());
+                if !text.trim().is_empty() { crate::restage::say_size(element, size, size.min(*RUN_SIZES.end())); }
+            }
+            Element::Group { children, .. } => say_in_words(children),
+            _ => {}
+        }
+    }
+}
+
+/// Holds the texts of slides at sizes that they can have, where a page of another size is no reason to refuse them.
+fn hold_font_sizes(elements: &mut [Element]) { say_in_words(elements); limit_font_sizes(elements); }
+
+/// Holds text at sizes that a frame can say: in masters and layouts, whose scaled text is only a pattern for new slides, and what is left on slides.
 fn limit_font_sizes(elements: &mut [Element]) {
     let limit = |size: &mut f64| *size = size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
     for element in elements {
@@ -277,7 +302,7 @@ pub(crate) fn place_object(object: &mut Element, page: Option<Canvas>) -> Result
     let (across, down) = share((f64::from(width), f64::from(height)));
     if across > 1.0 {
         scale_elements(std::slice::from_mut(object), (across, down));
-        limit_font_sizes(std::slice::from_mut(object));
+        hold_font_sizes(std::slice::from_mut(object));
         return Ok(());
     }
     let (_, x, y, wide, high) = object.bounds();

@@ -55,6 +55,41 @@ fn native_group_and_ungroup_preserve_original_fragments_and_byte_undo() {
     assert_eq!(save(&undone["document"]), original);
 }
 
+/// SmartArt stands between the shapes of a slide, and the deck does not have it. Whatever happens to the others, it stays on what it stands on.
+#[test]
+fn an_object_that_the_deck_does_not_have_stays_on_what_it_stands_on() {
+    let unread = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="90" name="SmartArt"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="1905000" y="381000"/><a:ext cx="952500" cy="762000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"/></a:graphic></p:graphicFrame>"#;
+    let mut package = fixture(json!([rect("title", 20.0), rect("panel", 160.0), rect("label", 300.0)]));
+    let xml = package.text(SLIDE).unwrap().to_owned();
+    let (at, end) = xml.match_indices("</p:sp>").nth(1).unwrap();
+    let (below, above) = xml.split_at(at + end.len());
+    package.replace_part(SLIDE, [below, unread, above].concat().into_bytes()).unwrap();
+    let document = open(&package.save().unwrap());
+    assert!(document["origin"]["reading"].is_null(), "the versions before read this file in the same way");
+    let elements = document["deck"]["slides"][0]["elements"].as_array().unwrap().clone();
+    let [title, panel, label] = elements.as_slice() else { panic!("{elements:?}") };
+    let new = rect("new", 440.0);
+    for (name, next, order) in [
+        ("the lowest one goes", json!([panel, label]), vec!["panel", "SmartArt", "label"]),
+        ("the one below it goes", json!([title, label]), vec!["title", "SmartArt", "label"]),
+        ("all below it go", json!([label]), vec!["SmartArt", "label"]),
+        ("the highest one goes to the bottom", json!([label, title, panel]), vec!["label", "title", "panel", "SmartArt"]),
+        ("the one below it and the one above it change places", json!([title, label, panel]), vec!["title", "label", "panel", "SmartArt"]),
+        ("the lowest one and the highest one change places", json!([label, panel, title]), vec!["label", "panel", "SmartArt", "title"]),
+        ("a new one at the bottom", json!([new, title, panel, label]), vec!["new", "title", "panel", "SmartArt", "label"]),
+        ("a new one on top", json!([title, panel, label, new]), vec!["title", "panel", "SmartArt", "label", "new"]),
+    ] {
+        let edited = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],
+            "operations":[{"op":"replace","path":"/deck/slides/0/elements","value":next}]}})).unwrap_or_else(|error| panic!("{name}: {error}"))["document"].clone();
+        let saved = Package::open(save(&edited)).unwrap();
+        let parsed = roxmltree::Document::parse(saved.text(SLIDE).unwrap()).unwrap();
+        let tree = parsed.descendants().find(|node| node.has_tag_name((P, "spTree"))).unwrap();
+        let names: Vec<_> = tree.children().filter(|node| !node.has_tag_name((P, "nvGrpSpPr"))).filter_map(|node| node.descendants().find(|node| node.has_tag_name((P, "cNvPr"))).and_then(|node| node.attribute("name"))).collect();
+        assert_eq!(names, order, "{name}");
+        assert!(saved.text(SLIDE).unwrap().contains(unread), "{name}");
+    }
+}
+
 #[test]
 fn native_preservation_rejects_ungroup_with_retained_animation_target() {
     let group = json!({"type":"group","id":"animated-group","x":0,"y":0,"width":400,"height":200,"view_width":400,"view_height":200,"children":[rect("child",20.0)]});

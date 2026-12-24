@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 pub(super) mod centered;
 
 pub(super) fn render(drawing: &mut Drawing, category: &str, variant: usize, data: &PartData, theme: &crate::design::Theme) -> Result<()> {
-    if let Some(drawn) = centered::render(drawing, category, variant, data) { return drawn; }
+    if let Some(drawn) = centered::render(drawing, category, variant, data, theme) { return drawn; }
     match category {
         "tree" => tree(drawing,variant,data),
         "correlation" => network(drawing,variant,data),

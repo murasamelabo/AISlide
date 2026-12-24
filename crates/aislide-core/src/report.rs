@@ -402,8 +402,11 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&st
             shell.slides.clear();
         }
     }
-    if shell.design.is_none() { return compile_report(report); }
-    crate::report_design::compile_in(report, shell)
+    if shell.design.is_some() { return crate::report_design::compile_in(report, shell); }
+    let mut compiled = compile_report(report)?;
+    crate::canvas::fit_slides(&mut compiled.deck, (deck.width, deck.height));
+    (compiled.deck.embedded_fonts, compiled.deck.auxiliary_design) = (shell.embedded_fonts, shell.auxiliary_design);
+    Ok(compiled)
 }
 
 pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {

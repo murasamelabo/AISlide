@@ -249,15 +249,16 @@ impl Paint {
 /// The color below `parent` for the second reading, and `None` for the first one or where nothing readable stands there.
 pub(crate) fn read(parent: Node<'_, '_>) -> Option<Paint> { Palette::scoped()?; Color::read(parent)?.resolve(None) }
 
-/// Gives the colors of `written`, which AISlide made from the model, the form that they have in `original`: where that is a changed color of
-/// the theme, such as in a table cell whose text is written anew, they go on following it.
-pub(crate) fn keep_names(xml: &str, original: Node<'_, '_>, mut written: String) -> String {
-    if Palette::scoped().is_none() { return written; }
-    for node in original.descendants().filter(|node| node.has_tag_name((A, "schemeClr")) && node.children().any(|node| node.is_element())) {
-        let Some(paint) = node.parent().and_then(read).filter(|paint| paint.name.is_none() && paint.exact && paint.alpha == 1.0) else { continue };
-        written = written.replace(&format!("<a:srgbClr val=\"{}\"/>", paint.value()), &crate::native_save::fragment(xml, node));
-    }
-    written
+/// Whether this names a color of the theme and changes it.
+pub(crate) fn is_changed(node: Node<'_, '_>) -> bool { node.has_tag_name((A, "schemeClr")) && node.children().any(|node| node.is_element()) }
+
+/// The color below `parent` where that is a changed color of the theme: what it shows, and its XML for an element that AISlide writes.
+pub(crate) fn changed(parent: Node<'_, '_>) -> Option<(Paint, String)> {
+    let node = Color::below(parent).next().filter(|node| is_changed(*node))?;
+    let paint = read(parent).filter(|paint| paint.name.is_none() && paint.exact)?;
+    let value = |node: Node<'_, '_>| node.attribute("val").map_or_else(String::new, |value| format!(" val=\"{}\"", quick_xml::escape::escape(value)));
+    let changes: String = node.children().filter(|node| node.is_element()).map(|change| format!("<a:{}{}/>", change.tag_name().name(), value(change))).collect();
+    Some((paint, format!("<a:schemeClr{}>{changes}</a:schemeClr>", value(node))))
 }
 
 /// The names of `a:prstClr` are those of CSS, some of them shortened: `dkBlue`, `ltGray`, `medOrchid`.

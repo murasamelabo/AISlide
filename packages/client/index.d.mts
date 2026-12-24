@@ -146,6 +146,7 @@ export class DocumentSession {
   readonly busy: boolean
   readonly fieldWarnings: string[]
   readonly graphDiagnostics: GraphDiagnosticsSnapshot | null
+  /** Set by the latest accepted operation only: null unless the core had something to say of it, such as the texts for which another design or theme has too little room. */
   readonly renderWarnings: import('./types').RenderWarningsSnapshot | null
   /** Set by the latest accepted operation only: null unless remove_elements removed something. Lists group children and attached connectors removed in addition to the requested IDs. */
   readonly removedElements: import('./types').RemovedElementsSnapshot | null

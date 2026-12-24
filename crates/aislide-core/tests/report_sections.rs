@@ -518,6 +518,41 @@ fn a_report_can_be_made_anew_in_another_design() {
     assert!(update(&references(&cited, json!([])), None).is_ok());
 }
 
+/// A report without a design is made for pages of 1280 x 720 pixels. Its presentation may have others by now, and a master for its notes.
+#[test]
+fn a_report_without_a_design_is_made_anew_for_the_page_of_its_presentation() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let sections = json!([
+        {"title": "Search at work", "layout": "cover", "body": ["A plan for one year"]},
+        {"title": "The effect", "layout": "metrics", "metrics": [{"label": "Found at all", "value": "87%"}, {"label": "Users", "value": "1,280"}]},
+        {"title": "Two ways", "layout": "columns", "body": ["Search everywhere", "Search in one place"]},
+        {"title": "The numbers", "layout": "table", "rows": [["Team", "Hours"], ["Sales", "12"], ["Support", "18"]]},
+        {"title": "The hours", "layout": "chart", "chart": {"kind": "column", "categories": ["Sales", "Support"], "series": [{"name": "Hours", "values": [12, 18]}]}},
+        {"title": "The steps", "layout": "process", "body": ["Collect", "Sort", "Publish"]},
+        {"title": "Yes", "layout": "statement", "body": ["We start in November."]}
+    ]);
+    let input = report(sections.clone());
+    let made = document(&run(json!({"op":"compile","report":input})), &input);
+    let resized = |width: u32, height: u32, mode: &str| run(json!({"op":"resize_canvas","document":made,"expected_revision":0,"width":width,"height":height,"mode":mode}))["document"].clone();
+    let update = |document: &Value| run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":document["report"]}))["document"].clone();
+    let size = |document: &Value| (document["deck"]["width"].as_u64().unwrap(), document["deck"]["height"].as_u64().unwrap());
+    // The same report on the same page gives the slides that are there.
+    for (width, height) in [(1280, 720), (960, 540), (1280, 960), (1600, 900)] {
+        let before = resized(width, height, "scale");
+        let after = update(&before);
+        assert_eq!(size(&after), (u64::from(width), u64::from(height)));
+        assert_eq!(after["deck"]["slides"], before["deck"]["slides"], "{width}x{height}");
+    }
+    // On a very large page the title of the cover stops at the largest size of a text.
+    let large = update(&resized(2560, 1440, "keep"));
+    assert_eq!((size(&large), &element(&large["deck"]["slides"][0], "title")["font_size"], &element(&large["deck"]["slides"][1], "title")["font_size"], &element(&large["deck"]["slides"][0], "field")["width"]), ((2560, 1440), &json!(120.0), &json!(84.0), &json!(2560.0)));
+
+    let theme = run(json!({"op":"design_defaults"}))["theme"].clone();
+    let notes = json!({"width":720,"height":960,"notes_master":{"name":"Notes","background":"@lt1","theme":theme,"elements":[]}});
+    let noted = run(json!({"op":"update_auxiliary_design","document":made,"expected_revision":0,"design":notes}))["document"].clone();
+    assert!(noted["deck"]["auxiliary_design"].is_object() && update(&noted)["deck"]["auxiliary_design"] == noted["deck"]["auxiliary_design"]);
+}
+
 #[test]
 fn the_body_of_a_closing_slide_stands_between_its_title_and_the_next_steps() {
     for preset in PRESETS {

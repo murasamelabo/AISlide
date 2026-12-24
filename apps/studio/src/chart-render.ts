@@ -1,8 +1,13 @@
-﻿import type { AxisOptions, ChartData, ChartDataLabels, ChartKind, ChartSeries } from './types'
+﻿import type { AxisOptions, ChartData, ChartDataLabels, ChartKind, ChartOptions, ChartSeries } from './types'
 
 const extendedKinds: ChartKind[] = ['funnel', 'waterfall', 'histogram', 'box_whisker', 'treemap', 'sunburst']
-const horizontalKinds: ChartKind[] = ['bar', 'bar3d', 'stacked_bar', 'percent_stacked_bar']
+const polarKinds: ChartKind[] = ['pie', 'doughnut', 'pie3d']
 const highlightKinds: ChartKind[] = ['column', 'bar', 'line', 'pie', 'doughnut', 'column3d', 'bar3d', 'pie3d']
+/** Where the labels of a kind can stand besides the middle of their marks. The core refuses any other place. */
+const labelPlaces: Partial<Record<ChartKind, ChartDataLabels['position'][]>> = {
+  column: ['inside_end', 'outside_end'], bar: ['inside_end', 'outside_end'], stacked_column: ['inside_end'], stacked_bar: ['inside_end'],
+  percent_stacked_column: ['inside_end'], percent_stacked_bar: ['inside_end'], pie: ['inside_end', 'outside_end', 'best_fit'], pie3d: ['inside_end', 'best_fit'],
+}
 
 /** A document always holds a color for a series; only the input of the core may leave it out. */
 export const seriesColor = (series: ChartSeries): string => series.color ?? '@accent1'
@@ -16,14 +21,51 @@ export function freeAccent(series: ChartSeries[]): string {
 /** Whether categories of this chart can be highlighted: one series of columns, bars, a line or slices. */
 export const canHighlight = (chart: ChartData): boolean => chart.series.length === 1 && highlightKinds.includes(chart.kind)
 
-/** Keeps the designed look of a chart valid after an edit of its kind or data. The core refuses a look that does not fit, so what no longer fits goes; bars keep reading from the top when columns become bars. */
-export function refitLook<Chart extends ChartData>(next: Chart, previous: ChartData): Chart {
+/** What a group of settings says, without the ones that say nothing. */
+const said = (settings: object | null | undefined): string => JSON.stringify(Object.entries(settings ?? {}).filter(([, value]) => value != null && value !== false).sort())
+
+/**
+ * A pie has no axes, and the core refuses one that still has the settings of an axis. The exception is the value axis that the look has hidden behind the
+ * values on the bars: the core takes back both and gives the pie labels of its own.
+ */
+function withoutAxes(options: ChartOptions): ChartOptions {
+  const own = options.style && said(options.primary_axis) === said({ label_position: 'hidden' }) && said(options.data_labels) === said({ show_value: true })
+  return { ...options, category_axis: undefined, secondary_axis: undefined, ...(own ? {} : { primary_axis: undefined }) }
+}
+
+/**
+ * The labels of a chart that has become one of another kind. Only a slice has a share of the whole. Labels that told these and not the values go, because
+ * the names alone stand at the axis.
+ */
+function labelsFor(kind: ChartKind, given: ChartDataLabels): ChartDataLabels | undefined {
+  const labels = given.position && given.position !== 'center' && !labelPlaces[kind]?.includes(given.position) ? { ...given, position: undefined } : given
+  if (!labels.show_percent || polarKinds.includes(kind)) return labels
+  return labels.show_value ? { ...labels, show_percent: undefined, number_format: labels.number_format?.includes('%') ? undefined : labels.number_format } : undefined
+}
+
+/** The settings of a chart after a change of its kind, without those that the new kind cannot have. */
+function turned(kind: ChartKind, before: ChartKind, options: ChartOptions): ChartOptions {
+  if (extendedKinds.includes(kind)) return { ...options, primary_axis: undefined, secondary_axis: undefined, category_axis: undefined, data_labels: undefined }
+  const next = polarKinds.includes(kind) && !polarKinds.includes(before) ? withoutAxes(options) : { ...options }
+  // An axis of amounts has other numbers than one of shares.
+  const shares = (name: ChartKind) => name.startsWith('percent_')
+  if (next.primary_axis && shares(kind) !== shares(before)) next.primary_axis = { ...next.primary_axis, min: undefined, max: undefined, major_unit: undefined, minor_unit: undefined, log_base: undefined, number_format: undefined }
+  // The core gives columns labels of their own for the shares that the look has written on the slices.
+  const own = options.style && said(options.data_labels) === said({ show_percent: true })
+  return next.data_labels && !own ? { ...next, data_labels: labelsFor(kind, next.data_labels) } : next
+}
+
+/**
+ * Keeps a chart valid after an edit of its kind or data. The core refuses a look that does not fit, so what no longer fits goes. Which way the categories
+ * run is left to the core, which turns their order when columns become bars, unless a person has set it.
+ */
+export function refitLook<Chart extends ChartData>(edited: Chart, previous: ChartData): Chart {
+  const next = edited.options && edited.kind !== previous.kind ? { ...edited, options: turned(edited.kind, previous.kind, edited.options) } : edited
   const { style, ...options } = next.options ?? {}
   if (!style) return next
   if (extendedKinds.includes(next.kind)) return { ...next, options: { ...options, style: { text_size: style.text_size, text_color: style.text_color, gridlines: style.gridlines, fall_color: style.fall_color } } }
   const highlight = canHighlight(next) ? style.highlight?.filter((index) => index < next.categories.length) : undefined
-  const turned = horizontalKinds.includes(next.kind) !== horizontalKinds.includes(previous.kind) && Boolean(options.category_axis?.reverse) === Boolean(previous.options?.category_axis?.reverse)
-  return { ...next, options: { ...options, ...(turned ? { category_axis: { ...options.category_axis, reverse: !options.category_axis?.reverse } } : {}), style: { ...style, highlight: highlight?.length ? highlight : undefined } } }
+  return { ...next, options: { ...options, style: { ...style, highlight: highlight?.length ? highlight : undefined } } }
 }
 
 export function numberFormat(value: unknown, format?: string | null): string {

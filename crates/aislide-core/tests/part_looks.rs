@@ -486,6 +486,31 @@ fn the_progress_of_a_task_stands_where_its_bar_has_room() {
     assert!(places(element(&new, "new")).iter().zip(&has).any(|(new, has)| (new.1[0] - has.1[0]).abs() > 1.0 || (new.1[1] - has.1[1]).abs() > 1.0));
 }
 
+/// Neither part of a short bar has room for a percentage with decimals. It stands on one line behind the bar then, or before one that ends with the last
+/// period.
+#[test]
+fn a_percentage_stands_beside_a_bar_that_is_too_short_for_it() {
+    let tasks = [(0, 1, 0.3333), (4, 5, 0.505), (11, 12, 0.6667), (2, 9, 0.505), (6, 7, 1.0)];
+    let entries: Vec<Value> = tasks.iter().enumerate().map(|(at, (start, end, share))| json!({"label":format!("Task {at}"),"start":start,"end":end,"progress":share})).collect();
+    let spec = json!({"version":1,"preset":"gantt-chart/focus","title":"Plan","data":{"kind":"timeline","periods":(1..=12).map(|month| format!("{month}月")).collect::<Vec<_>>(),"tasks":entries}});
+    let part = drawn(&spec, "tint");
+    let bars: Vec<[f64; 4]> = pieces(&part).into_iter().filter(|piece| piece["type"] == "rect" && piece["fill"] == "@lt2" && number(piece, "width") > 2.0).map(frame).collect();
+    let texts: Vec<&Value> = pieces(&part).into_iter().filter(|piece| piece["text"].as_str().is_some_and(|text| text.ends_with('%'))).collect();
+    assert_eq!((bars.len(), texts.len()), (tasks.len(), tasks.len()));
+    let side = |text: &Value, bar: [f64; 4]| { let [left, _, across, _] = frame(text); if left >= bar[0] + bar[2] { "behind" } else if left + across <= bar[0] { "before" } else { "in" } };
+    let looks: Vec<(&str, &str, Value)> = texts.iter().zip(&bars).map(|(text, bar)| (text["text"].as_str().unwrap(), side(text, *bar), text["format"]["alignment"].clone())).collect();
+    assert_eq!(looks, [("33.33%", "behind", json!("left")), ("50.50%", "behind", json!("left")), ("66.67%", "before", json!("right")), ("50.50%", "in", json!("center")), ("100%", "in", json!("center"))]);
+    // Each is as high as its bar, and on one line.
+    let mut deck = presentation("trust")["deck"].clone();
+    deck["slides"][0]["elements"] = json!([part]);
+    let measured = request(json!({"op":"measure_layout","deck":deck}));
+    for (text, bar) in texts.iter().zip(&bars) {
+        assert_eq!([frame(text)[1], frame(text)[3]], [bar[1], bar[3]], "{}", text["text"]);
+        let entry = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["element_id"] == text["id"]).unwrap_or_else(|| panic!("{} in {measured}", text["id"]));
+        assert_eq!(entry["lines"], 1, "{}", text["text"]);
+    }
+}
+
 /// Earlier versions took a line break in the label of a chart, where PowerPoint shows none. Such a part can still be changed, and a new break is refused.
 #[test]
 fn a_chart_with_a_broken_label_from_an_earlier_version_can_be_changed() {

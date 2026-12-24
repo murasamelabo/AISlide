@@ -180,8 +180,9 @@ impl TableFormat {
     }
 }
 
-/// Whoever gives a table other rows and says nothing about its cells, as somebody does who writes only `rows`, means them too. A new row or column looks
-/// like the one beside it, one that goes takes its look along, and other words in a cell get the look of those that were there.
+/// Whoever writes only the `rows` of a table into a document and says nothing about its cells means them too. The words tell then which row or column is
+/// new or missing: a new one looks like the one beside it, one that goes takes its look along, and other words in a cell get the look of those that were
+/// there. An edit that names its rows and columns, as `edit_table` does, is taken at its word and does not come here.
 pub(crate) fn follow_rows(before: &crate::model::Deck, deck: &mut crate::model::Deck) {
     fn styled(element: &Element) -> bool {
         match element { Element::Table { format, .. } => !format.is_default(), Element::Group { children, .. } => children.iter().any(styled), _ => false }
