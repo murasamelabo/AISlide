@@ -552,13 +552,30 @@ pub(crate) fn compile(report: &ReportInput, preset: &str) -> Result<CompiledRepo
 }
 
 /// Compiles onto the pages of a deck without slides that has a design, for example that of a preset with the colors of a company.
-pub(crate) fn compile_in(report: &ReportInput, mut deck: Deck) -> Result<CompiledReport> {
+pub(crate) fn compile_in(report: &ReportInput, deck: Deck) -> Result<CompiledReport> {
     crate::report::validate_header(report)?;
+    let tokens = crate::design_tokens::resolve(&deck)?;
+    let Some(own) = crate::design_tokens::of_edited(&deck, &tokens) else { return arrange(report, deck, &tokens, None); };
+    // The plain arrangement has room for texts that have none in the layouts as somebody has changed them. A report that is wrong is wrong in both.
+    arrange(report, deck.clone(), &own, None).or_else(|error| {
+        let reason = match &error { Error::Invalid(reason) => reason.clone(), other => other.to_string() };
+        arrange(report, deck, &tokens, Some(&reason)).map_err(|_| error)
+    })
+}
+
+/// Sets every section of the report with these tokens. `reason` says why the arrangement of the design could not be had.
+fn arrange(report: &ReportInput, mut deck: Deck, tokens: &DesignTokens, reason: Option<&str>) -> Result<CompiledReport> {
     deck.title = report.title.clone();
     let design = deck.design.clone().ok_or_else(|| Error::Invalid("the presentation has no design".into()))?;
-    let tokens = crate::design_tokens::resolve(&deck)?;
-    let setting = Setting { report, preset: tokens.source.strip_prefix("preset:").unwrap_or("present"), tokens: &tokens, theme: &design.theme, layouts: &design.layouts };
+    let setting = Setting { report, preset: tokens.source.strip_prefix("preset:").unwrap_or("present"), tokens, theme: &design.theme, layouts: &design.layouts };
     let (mut parts, mut issues) = (Vec::new(), vec![crate::report::font_parity_issue()]);
+    if tokens.setting == crate::design_tokens::Setting::Foreign {
+        let message = match reason {
+            Some(reason) => format!("the report does not fit in the layouts of this presentation as they were changed, so the slides have the plain arrangement ({reason}); restore the layouts, or change that text, to have that of the design"),
+            None => "the layouts of this presentation are not those of a design preset, or they were changed so much that a text has no place in them any more, so the slides have the plain arrangement; restore the layouts, or compile the report as a new presentation, to have that of a preset".into(),
+        };
+        issues.push(Issue { severity: "warning".into(), code: "DESIGN_ARRANGEMENT_PLAIN".into(), message });
+    }
     for (index, section) in report.sections.iter().enumerate() {
         crate::report::validate_section(index, section)?;
         check_icons(section, index)?;
@@ -568,7 +585,7 @@ pub(crate) fn compile_in(report: &ReportInput, mut deck: Deck) -> Result<Compile
         deck.slides.push(Slide { background: "@lt1".into(), inherit_background: true, notes: blank.notes.trim_start().into(), ..blank });
         if section.layout == Layout::Cover {
             let built = setting.cover(section, index)?;
-            place(&mut deck, &mut parts, index, &format!("s{}", index + 1), built, tokens.layout_id.clone(), &tokens, &design.theme, &mut NativeRegenerationGuard::unbound())?;
+            place(&mut deck, &mut parts, index, &format!("s{}", index + 1), built, tokens.layout_id.clone(), tokens, &design.theme, &mut NativeRegenerationGuard::unbound())?;
         } else { issues.extend(setting.content(&mut deck, &mut parts, section, index)?); }
     }
     crate::chart_style::complete_deck(&mut deck);

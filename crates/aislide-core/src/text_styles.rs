@@ -21,7 +21,7 @@ mod edits;
 pub(crate) use edits::complete_edits;
 
 /// The insets of a text that nobody states, in EMU: left, right, top and bottom (ECMA-376 part 1, 21.1.2.1.1). In the first reading there are none.
-const INSETS: [i64; 4] = [91_440, 91_440, 45_720, 45_720];
+pub(crate) const INSETS: [i64; 4] = [91_440, 91_440, 45_720, 45_720];
 
 /// The levels of a list style, `a:lvl1pPr` to `a:lvl9pPr`. The model has as many.
 const LEVELS: usize = 9;
@@ -166,6 +166,20 @@ impl Level {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look { pub alignment: TextAlign, pub marker: Marker, pub marker_color: Option<String>, pub margin: i32, pub indent: i32, pub line: Option<Spacing>, pub before: Option<Spacing>, pub after: Option<Spacing>, pub tabs: Vec<TabStop>, pub run: RunStyle }
 
+impl Look {
+    /// This look on a page of another size: what is measured in it has grown by `factor` there, as in the texts (`canvas::resize`). A size
+    /// stays within those that a run can have.
+    fn scaled(mut self, factor: f64) -> Self {
+        let measure = |value: i32| (f64::from(value) * factor).round() as i32;
+        let spacing = |spacing: Option<Spacing>| spacing.map(|spacing| match spacing { Spacing::Points(value) => Spacing::Points((f64::from(value) * factor).round() as u32), percent => percent });
+        (self.margin, self.indent) = (measure(self.margin), measure(self.indent));
+        (self.line, self.before, self.after) = (spacing(self.line), spacing(self.before), spacing(self.after));
+        for tab in &mut self.tabs { tab.position = measure(tab.position); }
+        self.run.font_size = self.run.font_size.map(|size| (size * factor).clamp(8.0, 400.0));
+        self
+    }
+}
+
 /// A run with every value that shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Run { pub text: String, pub style: RunStyle, pub field: Option<crate::fields::Field> }
@@ -197,6 +211,23 @@ impl Frame {
     }
 
     fn size(&self) -> f64 { self.run.font_size.unwrap_or(DEFAULT_SIZE) }
+
+    /// This frame with the size that a file has for it.
+    pub(crate) fn written(mut self) -> Self { self.run.font_size = self.run.font_size.map(file_size); self }
+}
+
+/// A size as a file has it, in hundredths of a point. On a page of another size a text of the deck is as large as the page makes it, and what its parents give it
+/// is as large as its file says.
+fn file_size(size: f64) -> f64 { (size * 75.0).round() / 75.0 }
+
+fn same_size(one: Option<f64>, other: Option<f64>) -> bool { one.map(file_size) == other.map(file_size) }
+
+/// Whether two margins or indents are one. The way over a page of another size rounds them, in the deck otherwise than in its file.
+pub(crate) fn same_length(one: i32, other: i32) -> bool { one.abs_diff(other) <= 2 }
+
+/// `same_length` for the distances between lines and paragraphs.
+pub(crate) fn same_spacing(one: Option<Spacing>, other: Option<Spacing>) -> bool {
+    match (one, other) { (Some(Spacing::Points(one)), Some(Spacing::Points(other))) => one.abs_diff(other) <= 1, _ => one == other }
 }
 
 /// The margin and the indent of a paragraph of the model: those that it states, and what the model gives a paragraph of its kind and level.
@@ -225,12 +256,14 @@ fn look(paragraph: &RichParagraph, frame: &Frame) -> Look {
     }
 }
 
-/// The paragraphs of a text of the model with every value that shows.
+/// The paragraphs of a text of the model with every value that shows, and with the sizes that a file has for them.
 pub(crate) fn expand(text: &str, frame: &Frame, format: &TextFormat) -> Vec<Paragraph> {
+    let frame = &frame.clone().written();
     crate::rich_text::shown(text, format).into_iter().map(|paragraph| {
         let runs = paragraph.runs.iter().map(|run| {
             let mut style = frame.run.clone();
             style.overlay(&run.style);
+            style.font_size = style.font_size.map(file_size);
             style.baseline = style.baseline.filter(|value| *value != 0);
             style.highlight = style.highlight.filter(|value| value != "none");
             Run { text: run.text.clone(), style, field: run.field.clone() }
@@ -281,7 +314,7 @@ pub(crate) fn settle_all(paragraphs: &mut [RichParagraph], frame: &Frame, levels
 fn settle_run(style: &mut RunStyle, frame: &Frame, first: &RunStyle, level: &RunStyle) {
     macro_rules! fill { ($($field:ident),*) => { $(if style.$field.is_none() && frame.run.$field == first.$field && level.$field != frame.run.$field { style.$field = level.$field.clone(); })* }; }
     fill!(bold, italic, underline, color, font_family);
-    if style.font_size.is_none() && frame.run.font_size == first.font_size.map(frame_size) && level.font_size != frame.run.font_size { style.font_size = level.font_size; }
+    if style.font_size.is_none() && same_size(frame.run.font_size, first.font_size.map(frame_size)) && !same_size(level.font_size, frame.run.font_size) { style.font_size = level.font_size; }
 }
 
 /// A frame holds 8 to 120 px. A run holds more, so its text keeps the size that it has.
@@ -373,10 +406,10 @@ fn referenced(shape: Node<'_, '_>) -> Option<Characters> {
 }
 
 /// Whether a run states a size and a font that a presentation can have. A text that states others is not read at all: `native` leaves it out of
-/// the deck and in the file.
+/// the deck and in the file. A font without a name is none.
 fn valid(run: Node<'_, '_>) -> bool {
     let Some(node) = child(run, A, "rPr") else { return true };
-    integer(node, "sz").is_none_or(|size| (100..=400_000).contains(&size)) && child(node, A, "latin").and_then(|node| node.attribute("typeface")).is_none_or(|typeface| family(typeface).is_some())
+    integer(node, "sz").is_none_or(|size| (100..=400_000).contains(&size)) && child(node, A, "latin").and_then(|node| node.attribute("typeface")).is_none_or(|typeface| typeface.is_empty() || family(typeface).is_some())
 }
 
 /// What `a:pPr` or a level of a list style states, with the default run properties that stand in it.
@@ -751,11 +784,12 @@ struct OwnParagraph { level: usize, own: Level, runs: Vec<OwnRun>, continued: bo
 impl OwnParagraph { fn shows(&self) -> bool { self.runs.iter().any(|run| !run.text.is_empty()) } }
 
 /// What a text states itself.
-struct Own { reference: Option<Characters>, list: Option<Levels>, body: Body, paragraphs: Vec<OwnParagraph>, breaks: bool, fields: bool, objects: bool, readable: bool, valid: bool }
+struct Own { reference: Option<Characters>, list: Option<Levels>, body: Body, paragraphs: Vec<OwnParagraph>, breaks: bool, objects: bool, valid: bool }
 
 impl Own {
     fn read(body: Node<'_, '_>) -> Self {
-        let mut result = Self { reference: body.parent().and_then(referenced), list: levels(child(body, A, "lstStyle")), body: Body::read(body), paragraphs: Vec::new(), breaks: false, fields: false, objects: false, readable: true, valid: true };
+        let mut result = Self { reference: body.parent().and_then(referenced), list: levels(child(body, A, "lstStyle")), body: Body::read(body), paragraphs: Vec::new(), breaks: false, objects: false, valid: true };
+        let mut fields = BTreeSet::new();
         for node in body.children().filter(|node| node.has_tag_name((A, "p"))) {
             let properties = child(node, A, "pPr");
             let at = properties.and_then(|node| integer(node, "lvl")).unwrap_or(0).clamp(0, LEVELS as i64 - 1) as usize;
@@ -767,8 +801,8 @@ impl Own {
                     let next = OwnParagraph { level: at, own: current.own.clone(), runs: Vec::new(), continued: true };
                     result.paragraphs.push(std::mem::replace(&mut current, next));
                 } else if part.has_tag_name((A, "r")) || part.has_tag_name((A, "fld")) {
-                    let field = crate::fields::read_field(part).unwrap_or_else(|_| { result.readable = false; None });
-                    result.fields |= part.has_tag_name((A, "fld")); result.valid &= valid(part);
+                    let field = crate::fields::known(part, &mut fields);
+                    result.valid &= valid(part);
                     let text: String = part.children().filter(|node| node.has_tag_name((A, "t"))).filter_map(|node| node.text()).collect();
                     let mut own = child(part, A, "rPr").map(characters).unwrap_or_default();
                     if has_symbols(part, &text) { note(&mut own.lost, Loss::Symbols, true); }
@@ -783,12 +817,14 @@ impl Own {
 
     /// Whether the text states what AISlide states for every text it writes. AISlide leaves out the margin and the indent of a paragraph
     /// without a bullet, and gives an empty paragraph no more than its size. The space around a paragraph and the color of its bullet it
-    /// states where `parents`, which a placeholder has, would give another one.
+    /// states where `parents`, which a placeholder has, would give another one. PowerPoint leaves a shape without words with nothing but a size as well:
+    /// the words that come into it take their color and their font from the style of the shape.
     fn complete(&self, parents: Option<&Parents>) -> bool {
+        let open = self.reference.is_some() && !self.paragraphs.iter().any(OwnParagraph::shows);
         self.paragraphs.iter().all(|paragraph| {
             let level = match &self.list { Some(list) => paragraph.own.clone().or(&list[paragraph.level]), None => paragraph.own.clone() };
             let style = |run: &OwnRun| run.own.clone().or(&level.run).style;
-            if !paragraph.shows() { return paragraph.runs.iter().all(|run| style(run).font_size.is_some()); }
+            if !paragraph.shows() { return paragraph.runs.iter().map(style).all(|style| style.font_size.is_some() && (!open || style.color.is_some() && style.font_family.is_some())); }
             let listed = match level.marker { None => return false, Some(Marker::None) => true, Some(_) => level.margin.is_some() && level.indent.is_some() && level.symbol_font().is_none() };
             let given = parents.map(|parents| &parents.levels[paragraph.level]);
             let spaced = given.is_none_or(|given| (level.before.is_some() || given.before.is_none()) && (level.after.is_some() || given.after.is_none()));
@@ -947,7 +983,7 @@ pub(crate) fn style(element: &Element) -> Option<(&str, Style)> {
 pub(crate) fn same(text: &str, plain: &Style, chained: &Style, frame: bool) -> bool {
     let languages = !plain.3.paragraphs.is_empty();
     let shown = |(size, color, bold, format): &Style| {
-        let style = Frame::new(*size, color, *bold, format);
+        let style = Frame::new(*size, color, *bold, format).written();
         let mut paragraphs = expand(text, &style, format);
         for paragraph in &mut paragraphs {
             if !frame { paragraph.look.run = RunStyle::default(); }
@@ -1076,12 +1112,9 @@ impl TextStyles {
             hyperlink: plain.3.hyperlink.clone(), padding: plain.3.padding.clone(), autofit, ..Default::default()
         };
         let text = crate::native::body_text(body);
-        // A field is written back by its place among the runs of the file, which a text that is split at its line breaks does not keep.
-        if own.readable && !(own.breaks && own.fields) {
-            let paragraphs: Vec<_> = resolved.iter().map(|paragraph| sparse(paragraph, &frame, &parents.looks)).collect();
-            let open = |paragraph: &RichParagraph| paragraph.runs.len() == 1 && *paragraph == RichParagraph { runs: vec![RichRun { text: paragraph.runs[0].text.clone(), ..Default::default() }], ..Default::default() };
-            if !paragraphs.iter().all(open) && crate::rich_text::validate_paragraphs(&paragraphs).is_ok() && crate::rich_text::plain_text(&paragraphs) == text { format.paragraphs = paragraphs; }
-        }
+        let paragraphs: Vec<_> = resolved.iter().map(|paragraph| sparse(paragraph, &frame, &parents.looks)).collect();
+        let open = |paragraph: &RichParagraph| paragraph.runs.len() == 1 && *paragraph == RichParagraph { runs: vec![RichRun { text: paragraph.runs[0].text.clone(), ..Default::default() }], ..Default::default() };
+        if !paragraphs.iter().all(open) && crate::rich_text::validate_paragraphs(&paragraphs).is_ok() && crate::rich_text::plain_text(&paragraphs) == text { format.paragraphs = paragraphs; }
         let chained = (frame.size(), frame.run.color.clone().unwrap_or_else(text_color), frame.run.bold.unwrap_or(false), format);
         // On a master of AISlide the older reading stays wherever it shows the same.
         let frame = !(chain.plain && tag == "sld");
@@ -1118,17 +1151,18 @@ fn follow(paragraph: &mut RichParagraph, own: Option<&OwnParagraph>, look: &Look
     };
     if paragraph.bullet_color.is_some() && paragraph.bullet_color == look.marker_color && !states(|own| own.marker_color.is_some()) { paragraph.bullet_color = None; }
     if marker.as_ref() == Some(&look.marker) && !states(|own| own.marker.is_some()) { paragraph.bullet = None; paragraph.bullet_character = None; paragraph.numbering = None; paragraph.number_start = None; }
-    if paragraph.margin_left == Some(look.margin) && !states(|own| own.margin.is_some()) { paragraph.margin_left = None; }
-    if paragraph.indent == Some(look.indent) && !states(|own| own.indent.is_some()) { paragraph.indent = None; }
-    if paragraph.line_spacing == look.line && !states(|own| own.line.is_some()) { paragraph.line_spacing = None; }
-    if paragraph.space_before == Some(spacing(look.before)) && !states(|own| own.before.is_some()) { paragraph.space_before = None; }
-    if paragraph.space_after == Some(spacing(look.after)) && !states(|own| own.after.is_some()) { paragraph.space_after = None; }
+    if paragraph.margin_left.is_some_and(|margin| same_length(margin, look.margin)) && !states(|own| own.margin.is_some()) { paragraph.margin_left = None; }
+    if paragraph.indent.is_some_and(|indent| same_length(indent, look.indent)) && !states(|own| own.indent.is_some()) { paragraph.indent = None; }
+    if same_spacing(paragraph.line_spacing, look.line) && !states(|own| own.line.is_some()) { paragraph.line_spacing = None; }
+    if same_spacing(paragraph.space_before, Some(spacing(look.before))) && !states(|own| own.before.is_some()) { paragraph.space_before = None; }
+    if same_spacing(paragraph.space_after, Some(spacing(look.after))) && !states(|own| own.after.is_some()) { paragraph.space_after = None; }
     if paragraph.tabs == look.tabs && !states(|own| own.tabs.is_some()) { paragraph.tabs = Vec::new(); }
     let count = paragraph.runs.len();
     for (index, run) in paragraph.runs.iter_mut().enumerate() {
         let own = own.filter(|own| own.runs.len() == count).map(|own| &own.runs[index].own.style);
         macro_rules! open { ($($field:ident),*) => { $(if run.style.$field == look.run.$field && own.is_none_or(|own| own.$field.is_none()) { run.style.$field = None; })* }; }
-        open!(bold, italic, underline, font_size, color, font_family);
+        open!(bold, italic, underline, color, font_family);
+        if same_size(run.style.font_size, look.run.font_size) && own.is_none_or(|own| own.font_size.is_none()) { run.style.font_size = None; }
     }
 }
 

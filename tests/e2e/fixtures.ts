@@ -1,11 +1,22 @@
 ﻿import { expect, test } from '@playwright/test'
-import type { Page, Request, Response } from '@playwright/test'
+import type { Locator, Page, Request, Response } from '@playwright/test'
 
 export async function waitForCoreOperation(page: Page, operation: string) {
   const response = await page.waitForResponse(response => response.url().endsWith('/api/core')
     && response.request().method() === 'POST' && response.request().postDataJSON().op === operation)
   expect(response.ok()).toBe(true)
   expect(await response.finished()).toBeNull()
+}
+
+/** The labels of the buttons that have a frame of their own in high contrast, where the browser drops shadows and gives all buttons the same colors. */
+export async function framedInHighContrast(page: Page, buttons: Locator) {
+  await page.emulateMedia({ forcedColors: 'active' })
+  const labels = await buttons.evaluateAll((nodes) => nodes.filter((node) => {
+    const frame = getComputedStyle(node, '::after')
+    return frame.content !== 'none' && frame.position === 'absolute' && frame.borderTopStyle === 'solid' && parseFloat(frame.borderTopWidth) >= 3
+  }).map((node) => node.getAttribute('aria-label')))
+  await page.emulateMedia({ forcedColors: null })
+  return labels
 }
 
 /** What the picture of a chart with the designed look shows. The core draws such a chart as one SVG, so the page itself has no bars or lines to count. */

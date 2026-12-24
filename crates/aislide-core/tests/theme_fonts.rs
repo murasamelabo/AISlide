@@ -426,3 +426,21 @@ fn issue78_a_slot_an_edit_named_is_no_longer_reported_as_unset() {
     assert_eq!(report["theme_fonts"][0]["minor"]["complex_script"]["state"], "empty");
     assert_eq!(report["theme_fonts"][0]["notes"].as_array().unwrap().len(), 2, "only the two complex-script slots are still empty: {report}");
 }
+
+
+/// A theme says how a typeface looks, so that a program that does not have it takes a similar one. That is not so of another typeface.
+#[test]
+fn another_typeface_does_not_keep_what_the_theme_says_about_the_former_one() {
+    let fonts = |latin: &str| {
+        let look = r#"panose="020F0502020204030204" pitchFamily="34" charset="0""#;
+        format!(r#"<a:latin typeface="{latin}" {look}/><a:ea typeface="Meiryo" {look}/><a:cs typeface="Arial"/>"#)
+    };
+    let document = opened(&fonts("Contoso Display"), &fonts("Contoso Text"));
+    let mut theme = theme_of(&document);
+    theme.fonts.major = "Other Display".into();
+    let theme = exported_theme(&change(&document, design::apply_theme(document.deck.clone(), theme).unwrap()));
+    let parsed = roxmltree::Document::parse(&theme).unwrap();
+    let said: Vec<_> = parsed.descendants().filter(|node| matches!(node.tag_name().name(), "majorFont" | "minorFont")).flat_map(|node| node.children().filter(|child| child.is_element()))
+        .map(|font| (font.attribute("typeface").unwrap(), font.attributes().len())).collect();
+    assert_eq!(said, [("Other Display", 1), ("Meiryo", 4), ("Arial", 1), ("Contoso Text", 4), ("Meiryo", 4), ("Arial", 1)]);
+}

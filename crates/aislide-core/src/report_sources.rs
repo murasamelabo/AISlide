@@ -5,51 +5,72 @@ use crate::{canonical::equal, data_report::{source_note, SourceBinding}, documen
 use serde_json::{json, Value};
 use std::{cmp::Reverse, collections::{btree_map::Entry, BTreeMap, BTreeSet}, mem::discriminant};
 
-/// Gives each of the old ones a new one that no other has, the best pairs first.
-fn paired<K: Ord>(old: usize, mut pairs: Vec<(K, usize, usize)>) -> Vec<Option<usize>> {
-    pairs.sort();
+/// Gives each of the old ones a new one that no other has: the best pairs first, and of several that are as good the nearest. Two that could as well have the
+/// new one of each other stay in their order: with one more in front of them, the nearest is that of the next.
+pub(crate) fn paired<K: Ord>(old: usize, pairs: Vec<(K, usize, usize)>) -> Vec<Option<usize>> {
+    let known: BTreeMap<(usize, usize), K> = pairs.into_iter().map(|(key, left, right)| ((left, right), key)).collect();
+    let mut order: Vec<(&K, usize, usize, usize)> = known.iter().map(|((left, right), key)| (key, left.abs_diff(*right), *left, *right)).collect();
+    order.sort();
     let (mut found, mut taken) = (vec![None; old], BTreeSet::new());
-    for (_, left, right) in pairs { if found[left].is_none() && taken.insert(right) { found[left] = Some(right); } }
+    for (_, _, left, right) in order { if found[left].is_none() && taken.insert(right) { found[left] = Some(right); } }
+    // Each change brings two more into their order, so there is an end.
+    let mut changed = true;
+    while std::mem::take(&mut changed) {
+        for left in 0..old {
+            for next in left + 1..old {
+                let Some((one, other)) = found[left].zip(found[next]).filter(|(one, other)| one > other) else { continue };
+                let Some((here, there)) = known.get(&(left, other)).zip(known.get(&(next, one))) else { continue };
+                let (mut was, mut now) = ([&known[&(left, one)], &known[&(next, other)]], [here, there]);
+                was.sort();
+                now.sort();
+                if now <= was { found.swap(left, next); changed = true; }
+            }
+        }
+    }
     found
 }
 
-/// How many entries two sorted lists have in common.
-fn in_common(left: &[String], right: &[String]) -> usize {
-    let (mut at, mut common) = (0, 0);
+/// The entries that two sorted lists have in common.
+pub(crate) fn in_common<'a>(left: &'a [String], right: &[String]) -> Vec<&'a str> {
+    let (mut at, mut common) = (0, Vec::new());
     for entry in left {
         while right.get(at).is_some_and(|other| other < entry) { at += 1; }
-        if right.get(at) == Some(entry) { common += 1; at += 1; }
+        if right.get(at) == Some(entry) { common.push(entry.as_str()); at += 1; }
     }
     common
 }
 
-/// The words and the numbers of a section, sorted. It is known again by them.
-fn said(section: &Section) -> Vec<String> {
+/// The words and the numbers that a section has beside its title, sorted. It is known again by them. What only names the form of a picture or a diagram, or
+/// the place of a box, is no part of them.
+pub(crate) fn said(section: &Section) -> Vec<String> {
     fn collect(value: &Value, found: &mut Vec<String>) {
         match value {
             Value::Array(values) => values.iter().for_each(|value| collect(value, found)),
-            Value::Object(fields) => fields.values().for_each(|value| collect(value, found)),
+            Value::Object(fields) => fields.iter().filter(|(name, _)| !["id", "kind", "mime_type", "version"].contains(&name.as_str())).for_each(|(_, value)| collect(value, found)),
             Value::String(text) if !text.is_empty() => found.push(text.clone()),
             Value::Number(number) => found.push(number.to_string()),
             _ => {}
         }
     }
     let chart = section.chart.as_ref().map(|chart| (&chart.categories, chart.series.iter().map(|series| (&series.name, &series.values)).collect::<Vec<_>>()));
+    let graph = section.graph.as_ref().map(|graph| json!([graph.nodes.iter().map(|node| (&node.label, &node.detail)).collect::<Vec<_>>(), graph.edges.iter().map(|edge| &edge.label).collect::<Vec<_>>(), graph.groups.iter().map(|group| &group.label).collect::<Vec<_>>()]));
+    let part = section.part.as_ref().map(|part| &part.data);
     let mut found = Vec::new();
-    collect(&json!([section.title, section.body, section.rows, section.metrics, section.items, section.part, section.graph, section.image, section.notes, chart]), &mut found);
+    collect(&json!([section.body, section.rows, section.metrics, section.items, part, graph, section.image, section.notes, chart]), &mut found);
     found.sort();
     found
 }
 
 /// Which section of the changed report each old one has become: one of the same layout that says most of what it said, and of several the nearest.
-fn sections(old: &[Section], new: &[Section]) -> Vec<Option<usize>> {
-    let [was, now] = [old, new].map(|sections| sections.iter().map(said).collect::<Vec<_>>());
+pub(crate) fn sections(old: &[Section], new: &[Section]) -> Vec<Option<usize>> {
+    let with_title = |section: &Section| { let mut said = said(section); if !section.title.is_empty() { said.push(section.title.clone()); said.sort(); } said };
+    let [was, now] = [old, new].map(|sections| sections.iter().map(with_title).collect::<Vec<_>>());
     let kind = |section: &Section| section.chart.as_ref().map(|chart| chart.kind);
     let mut pairs = Vec::new();
     for (left, section) in old.iter().enumerate() {
         for (right, other) in new.iter().enumerate().filter(|(_, other)| other.layout == section.layout) {
-            let common = in_common(&was[left], &now[right]);
-            if common > 0 { pairs.push(((Reverse(common), kind(section) != kind(other), left.abs_diff(right)), left, right)); }
+            let common = in_common(&was[left], &now[right]).len();
+            if common > 0 { pairs.push(((Reverse(common), kind(section) != kind(other)), left, right)); }
         }
     }
     paired(old.len(), pairs)
@@ -70,7 +91,7 @@ fn lines(old: &[Line], new: &[Line], renamed: bool) -> Vec<Option<usize>> {
     let mut pairs = Vec::new();
     for (left, (name, values)) in old.iter().enumerate() {
         for (right, (other, others)) in new.iter().enumerate() {
-            if name == other || renamed && left == right { pairs.push(((name != other, Reverse(in_common(values, others)), left.abs_diff(right)), left, right)); }
+            if name == other || renamed && left == right { pairs.push(((name != other, Reverse(in_common(values, others).len())), left, right)); }
         }
     }
     paired(old.len(), pairs)

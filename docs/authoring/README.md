@@ -625,7 +625,7 @@ current; to give it another size, call `updatePart` with a new `layout`, which
 fits its text to the frame. Stale parts must retain manual edits or be
 replaced by a separately inserted part, not silently regenerated. See
 [Page Size](../api.md#page-size) for `resizeCanvas`, which makes the parts stale
-that it scales.
+that it scales until the page has its former size again.
 An earlier child edit followed by `update_part` / `update_graph` in the same
 batch can also fail the render fingerprint check and roll back that batch.
 
@@ -738,10 +738,10 @@ inline ([Accessibility Of Managed Parts](#accessibility-of-managed-parts)); a se
 After a timeout, inspect the current document/recovery state before deciding
 whether to retry. Do not fall back to unmanaged groups to bypass a timeout.
 
-Apply the theme before adding managed parts or graphs. A later `apply_theme`
-can change child font/color representation and invalidate the stored render
-fingerprint. This guard prevents silently overwriting manual edits. Automatic
-regeneration of unchanged managed diagrams after theme changes is not implemented.
+Managed parts and graphs go along with a theme that is applied later and stay
+current ([Parts With Boxes](../api.md#parts-with-boxes)). Apply it before adding
+icons all the same: the picture of an icon keeps the color that it was drawn in.
+A part that was edited by hand is stale and keeps its fixed colors.
 
 All three Venn variants accept `layout.show_title:false`. The three-set
 `venn/focus` body starts at 80px rather than the usual 88px, so titleless
@@ -1068,10 +1068,12 @@ bytes; existing font and target capacity budgets apply.
 
 Source `origin` must be absent (`None`); opening a native file does not satisfy
 that rule. Arbitrary native cross-package copying is unsupported, and native
-targets still enforce preservation. Stale parts/bindings, native part/slide
-references, modern comment threads, conflicting source hashes and differing
-source notes/handout masters reject. Target compiled-report metadata is
-cleared. A successful import is one Undo and leaves the source unchanged.
+targets still enforce preservation. Parts that were changed by hand, stale
+bindings, native part/slide references, modern comment threads, conflicting
+source hashes and differing source notes/handout masters reject. A part that is
+stale only because its page got another size comes along. Target compiled-report
+metadata is cleared. A successful import is one Undo and leaves the source
+unchanged.
 This is slide reuse, not the separate master-import workflow below; MCP
 accepts handles, not source paths or arbitrary source document JSON.
 

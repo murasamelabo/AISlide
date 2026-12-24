@@ -224,7 +224,7 @@ pub(crate) fn validate_header(report: &ReportInput) -> Result<()> {
     validate_text_at(&report.period, 80, "report.period")?;
     validate_text_at(&report.source, 1200, "report.source")?;
     if report.title.trim().is_empty() || report.sections.is_empty() || report.sections.len() > crate::limits::LARGE.slides {
-        return Err(Error::Invalid("a title and 1-128 sections are required".into()));
+        return Err(Error::Invalid(format!("a title and 1-{} sections are required", crate::limits::LARGE.slides)));
     }
     Ok(())
 }
@@ -387,14 +387,15 @@ pub fn compile_report_with(report: &ReportInput, options: &CompileOptions) -> Re
 }
 
 /// Compiles a report for the pages of a deck that was made from an earlier state of it: in the design that the deck has by now, or in that of
-/// another `preset`, which leaves what was added to the master.
+/// another `preset`, which leaves what was added to the master. Our designs are composed on the usual page, and the slides come from there to the page
+/// of the deck as with `resize_canvas`.
 pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&str>) -> Result<CompiledReport> {
     crate::report_pictures::require(report)?;
+    let page = (deck.width, deck.height);
     let mut shell = Deck { version: deck.version, title: String::new(), width: deck.width, height: deck.height, slides: Vec::new(), design: deck.design.clone(), embedded_fonts: deck.embedded_fonts.clone(), auxiliary_design: deck.auxiliary_design.clone() };
     if let Some(preset) = preset.filter(|preset| !deck.design.as_ref().is_some_and(|design| crate::design_presets::is_of(design, preset))) {
-        let chosen = crate::design_presets::preset(preset)?;
-        if (deck.width, deck.height) != (1280, 720) { return Err(Error::Invalid("a design preset is made for pages of 1280 x 720 pixels; leave design_preset out to keep the design of this presentation, or compile the report as a new one".into())); }
-        if deck.design.is_none() { shell.design = Some(chosen.design); }
+        let mut chosen = crate::design_presets::preset(preset)?;
+        if deck.design.is_none() { crate::canvas::fit_templates(&mut chosen.design, page); shell.design = Some(chosen.design); }
         else {
             // A preset is applied to slides, of which this deck has none yet.
             shell.slides.extend(report.sections.first().map(|section| Slide { title: "Blank".into(), notes: String::new(), ..slide(report, section, 0) }));
@@ -402,10 +403,23 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&st
             shell.slides.clear();
         }
     }
-    if shell.design.is_some() { return crate::report_design::compile_in(report, shell); }
-    let mut compiled = compile_report(report)?;
-    crate::canvas::fit_slides(&mut compiled.deck, (deck.width, deck.height));
-    (compiled.deck.embedded_fonts, compiled.deck.auxiliary_design) = (shell.embedded_fonts, shell.auxiliary_design);
+    if shell.design.is_none() {
+        let mut compiled = compile_report(report)?;
+        crate::canvas::fit_slides(&mut compiled.deck, page);
+        (compiled.deck.embedded_fonts, compiled.deck.auxiliary_design) = (shell.embedded_fonts, shell.auxiliary_design);
+        return Ok(compiled);
+    }
+    let Some((usual, scaled)) = crate::design_presets::composing_page(&shell)? else { return crate::report_design::compile_in(report, shell); };
+    let mut compiled = crate::report_design::compile_in(report, usual)?;
+    if scaled {
+        crate::canvas::fit_slides(&mut compiled.deck, page);
+        crate::parts::state::resized(&mut compiled.parts, &compiled.deck, crate::canvas::from_usual(page))?;
+    } else { (compiled.deck.width, compiled.deck.height) = page; }
+    compiled.deck.design = shell.design;
+    crate::design::follow_layouts(&mut compiled.deck);
+    if scaled && !compiled.parts.is_empty() {
+        compiled.issues.push(Issue { severity: "info".into(), code: "PARTS_SCALED".into(), message: format!("the diagrams were drawn for a page of {} x {} pixels and came to this one with their slides, so update_part refuses them; change them in the report", crate::canvas::USUAL.0, crate::canvas::USUAL.1) });
+    }
     Ok(compiled)
 }
 

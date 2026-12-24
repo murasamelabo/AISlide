@@ -299,13 +299,18 @@ fn a_line_break_is_written_into_its_paragraph() {
     // The words went behind the break, and what stood there starts a paragraph.
     assert_eq!(write("One\nand more\ngoes on\n\nTwo"), "1-1-1");
     assert_eq!(write("goes on\n\nTwo"), "1-1");
+    // The number of a slide can stand behind a break, and beside an empty line.
+    let field = json!({"id":"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}","kind":"slidenum"});
+    let numbered = broken(json!([{"runs":[{"text":"Page"}]},{"continued":true,"runs":[{"text":"1","style":{"bold":true},"field":field}]},{"continued":true,"runs":[{"text":""}]},{"runs":[{"text":""}]}]));
+    let bytes = export_deck(deck(numbered.clone()));
+    let document = open(&bytes);
+    let element = &document["deck"]["slides"][0]["elements"][0];
+    assert_eq!((picture(element), &element["format"]["paragraphs"][1]["runs"][0]["field"]), (picture(&numbered), &field));
+    assert_eq!(export_document(&document), bytes);
     // What cannot be written is refused.
     let refused = |element: Value| execute_request(json!({"op":"export","deck":deck(element)})).unwrap_err().to_string();
     let first = refused(broken(json!([{"continued":true,"runs":[{"text":"One"}]}])));
     assert!(first.contains("continued"), "{first}");
-    let field = json!({"id":"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}","kind":"slidenum"});
-    let mixed = refused(broken(json!([{"runs":[{"text":"Page"}]},{"continued":true,"runs":[{"text":"1","field":field}]}])));
-    assert!(mixed.contains("continued"), "{mixed}");
     let table = json!({"type":"table","id":"table-1","x":40,"y":40,"width":600,"height":200,"rows":[["One\nmore"]],"font_size":16,"format":{"cells":[{"row":0,"column":0,"style":{"text_format":{"paragraphs":[{"runs":[{"text":"One"}]},{"continued":true,"runs":[{"text":"more"}]}]}}}]}});
     let cell = refused(table);
     assert!(cell.contains("table cells"), "{cell}");

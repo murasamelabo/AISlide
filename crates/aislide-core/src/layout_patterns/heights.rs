@@ -82,16 +82,33 @@ pub(crate) struct Settled {
     pub natural: f64,
 }
 
+/// What things that stand on each other ask for together.
+fn stacked(needs: &[Option<Need>], gap: f64) -> Option<Need> {
+    let needs: Vec<Need> = needs.iter().flatten().copied().collect();
+    let gaps = gap * needs.len().checked_sub(1)? as f64;
+    let sum = |value: fn(&Need) -> f64| needs.iter().map(value).sum::<f64>() + gaps;
+    Some(Need { least: sum(|need| need.least), natural: sum(|need| need.natural), ample: sum(|need| need.ample), most: sum(|need| need.most), boxed: needs.iter().all(|need| need.boxed) })
+}
+
+/// What the tiers of a stack ask for, and the gap between them.
+struct Tiers { needs: Vec<Option<Need>>, gap: f64 }
+
 struct Walk<'a> { context: Context, need: &'a dyn Fn(&str) -> Option<Need>, rows: BTreeMap<String, [f64; 2]>, fits: bool }
 
 impl Walk<'_> {
     /// What the children of a row or a stack ask for. `None` where nothing stands: empty space, an optional slot without content, and an arrow
     /// or a number in a row, which follows its neighbors.
     fn needs(&self, node: &Node, vertical: bool, items: &[(Size, &Node, String)]) -> Vec<Option<Need>> {
-        let mut needs: Vec<Option<Need>> = items.iter().map(|(size, child, suffix)| match (child, size) {
+        let tiers = if vertical { Vec::new() } else { self.tiers(items) };
+        let mut needs: Vec<Option<Need>> = items.iter().enumerate().map(|(index, (size, child, suffix))| match (child, size) {
             (Node::Slot(_, Kind::Marker), Size::Fixed(height)) if vertical => Some(Need::fixed(*height)),
             (Node::Slot(_, Kind::Marker), _) => None,
-            _ => self.asked(child, suffix),
+            _ => {
+                let asked = self.asked(child, suffix)?;
+                // Where that does not fit, the tiers need not be in line.
+                let common = tiers.get(index).and_then(Option::as_ref).and_then(|tiers| stacked(&tiers.needs, tiers.gap));
+                Some(common.map_or(asked, |common| Need { least: asked.least, ..common }))
+            }
         }).collect();
         // Rows of the same kind below each other read as one set when they are equally tall.
         if matches!(node, Node::Repeat { vertical: true, .. }) {
@@ -102,20 +119,33 @@ impl Walk<'_> {
         needs
     }
 
+    /// Stacks of one form beside each other have their tiers in line: the headings above some charts, or the pictures above their cards, are as tall as
+    /// the one of them that needs most. `None` for every child of a row that is no such stack.
+    fn tiers(&self, items: &[(Size, &Node, String)]) -> Vec<Option<Tiers>> {
+        let mut stacks: Vec<Option<Tiers>> = items.iter().map(|(_, child, suffix)| {
+            let (vertical, gap, tiers) = children(child, &self.context, suffix)?;
+            vertical.then(|| Tiers { needs: self.needs(child, true, &tiers), gap })
+        }).collect();
+        let form = |tiers: &Tiers| tiers.needs.iter().map(Option::is_some).collect::<Vec<_>>();
+        let forms: Vec<Vec<bool>> = stacks.iter().flatten().map(form).collect();
+        if forms.len() < 2 || forms.iter().any(|other| *other != forms[0]) { return items.iter().map(|_| None).collect(); }
+        let common: Vec<Option<Need>> = (0..forms[0].len()).map(|tier| level(&stacks.iter().flatten().filter_map(|tiers| tiers.needs[tier]).collect::<Vec<_>>())).collect();
+        for tiers in stacks.iter_mut().flatten() { tiers.needs.clone_from(&common); }
+        stacks
+    }
+
     fn asked(&self, node: &Node, suffix: &str) -> Option<Need> {
         if let Node::Slot(id, _) | Node::Optional(id, _) = node { return (self.need)(&format!("{id}{suffix}")); }
         let (vertical, gap, items) = children(node, &self.context, suffix)?;
-        let needs: Vec<Need> = self.needs(node, vertical, &items).into_iter().flatten().collect();
-        if !vertical { return level(&needs); }
-        let gaps = gap * needs.len().checked_sub(1)? as f64;
-        let sum = |value: fn(&Need) -> f64| needs.iter().map(value).sum::<f64>() + gaps;
-        Some(Need { least: sum(|need| need.least), natural: sum(|need| need.natural), ample: sum(|need| need.ample), most: sum(|need| need.most), boxed: needs.iter().all(|need| need.boxed) })
+        let needs = self.needs(node, vertical, &items);
+        if vertical { stacked(&needs, gap) } else { level(&needs.into_iter().flatten().collect::<Vec<_>>()) }
     }
 
-    fn set(&mut self, node: &Node, suffix: &str, top: f64, height: f64) {
+    /// `tiers` is what the tiers of a stack ask for that has others beside it.
+    fn set(&mut self, node: &Node, suffix: &str, top: f64, height: f64, tiers: Option<Tiers>) {
         if let Node::Slot(id, _) | Node::Optional(id, _) = node { self.rows.insert(format!("{id}{suffix}"), [top, height]); return; }
         let Some((vertical, gap, items)) = children(node, &self.context, suffix) else { return };
-        let needs = self.needs(node, vertical, &items);
+        let needs = tiers.map_or_else(|| self.needs(node, vertical, &items), |tiers| tiers.needs);
         let present: Vec<Need> = needs.iter().flatten().copied().collect();
         if vertical {
             let weights: Vec<f64> = items.iter().zip(&needs).filter(|(_, need)| need.is_some()).map(|((size, ..), _)| match size { Size::Weight(weight) => *weight, Size::Fixed(_) => 1.0 }).collect();
@@ -125,21 +155,22 @@ impl Walk<'_> {
             for ((_, child, suffix), height) in items.iter().zip(&needs).filter(|(_, need)| need.is_some()).map(|(item, _)| item).zip(heights) {
                 // Whole pixels, and gaps that stay exactly as wide as the design says.
                 let (from, to) = (position.round(), (position + height).round());
-                self.set(child, suffix, from, to - from);
+                self.set(child, suffix, from, to - from, None);
                 position += height + gap;
             }
             return;
         }
         // Boxes beside a chart or a picture follow its height as far as they can bear it, all of them alike, and else stand at its middle.
         let boxes = level(&present.iter().filter(|need| need.boxed).copied().collect::<Vec<_>>()).filter(|_| present.iter().any(Need::grows));
-        for ((_, child, suffix), need) in items.iter().zip(&needs) {
+        for (((_, child, suffix), need), tiers) in items.iter().zip(&needs).zip(self.tiers(&items)) {
             let mut frame = [top, height];
             if let Some(boxes) = boxes.filter(|_| need.is_some_and(|need| need.boxed)) {
                 let bearable = boxes.most.min(height).floor();
                 frame = [top + ((height - bearable) / 2.0).round(), bearable];
             }
             if need.is_some_and(|need| need.least > frame[1] + 0.5) { self.fits = false; }
-            if need.is_some() || matches!(child, Node::Slot(_, Kind::Marker)) { self.set(child, suffix, frame[0], frame[1]); }
+            let tiers = tiers.filter(|tiers| stacked(&tiers.needs, tiers.gap).is_some_and(|need| need.least <= frame[1] + 0.5));
+            if need.is_some() || matches!(child, Node::Slot(_, Kind::Marker)) { self.set(child, suffix, frame[0], frame[1], tiers); }
         }
     }
 }
@@ -163,7 +194,7 @@ pub(crate) fn settle(pattern_id: &str, [top, height]: [f64; 2], gaps: GapScale, 
     let mut walk = Walk { context: Context { gaps, count }, need, rows: BTreeMap::new(), fits: true };
     let Some(asked) = walk.asked(&root, "") else { return Ok(Settled { rows: BTreeMap::new(), fits: true, natural: 0.0 }) };
     let (top, room) = (top.round(), height.round());
-    walk.set(&root, "", top, if asked.grows() { room } else { stretched(&asked, room, stretch) });
+    walk.set(&root, "", top, if asked.grows() { room } else { stretched(&asked, room, stretch) }, None);
     Ok(Settled { rows: walk.rows, fits: walk.fits, natural: asked.natural })
 }
 
@@ -248,6 +279,29 @@ mod tests {
         assert!(uneven.rows["cell-1-1"][1] >= 281.0 && uneven.rows["cell-2-1"][1] >= 111.0, "{uneven:?}");
         assert_eq!(uneven.rows["cell-2-1"][0] + uneven.rows["cell-2-1"][1], 640.0);
         assert!(!grid(300.0).fits);
+    }
+
+    #[test]
+    fn stacks_beside_each_other_have_their_tiers_in_line_as_long_as_that_fits() {
+        let count = |count: usize| ResolveOptions { count: Some(count), ..Default::default() };
+        let rows = |settled: &Settled, role: &str, count: usize| (1..=count).map(|index| settled.rows[&format!("{role}-{index}")]).collect::<Vec<_>>();
+        // The heading of the second chart takes two lines.
+        let headed = |least: f64| settled("compare/visuals", count(3), move |id| Some(match id { "heading-2" => Need::fixed(60.0), "visual-1" => Need::filling(least), id if id.starts_with("visual") => Need::filling(150.0), _ => Need::fixed(30.0) }));
+        let even = headed(150.0);
+        assert!(even.fits);
+        assert_eq!(rows(&even, "heading", 3), [[192.0, 60.0]; 3]);
+        assert_eq!(rows(&even, "visual", 3), [[268.0, 372.0]; 3]);
+        // The first chart needs what the line would take from it.
+        let uneven = headed(390.0);
+        assert!(uneven.fits && uneven.rows["heading-1"] == [192.0, 30.0] && uneven.rows["visual-1"][1] >= 390.0 && uneven.rows["heading-2"][1] == 60.0, "{uneven:?}");
+        // The instructions below three screens, and arrows between them that follow the row.
+        let steps = settled("media/image-steps", count(3), |id| Some(match id { "step-3" => card(140.0), id if id.starts_with("image") => Need::filling(100.0), _ => card(60.0) }));
+        assert!(steps.fits);
+        assert_eq!(rows(&steps, "step", 3), [[640.0 - 191.0, 191.0]; 3]);
+        assert_eq!(rows(&steps, "image", 3), [[192.0, 448.0 - 16.0 - 191.0]; 3]);
+        // So do the notes on both sides of a picture, and what stands beside one stack only does not move.
+        let notes = settled("compound/center-corners", ResolveOptions::default(), |id| Some(match id { "center" => Need::filling(200.0), "note-right-2" => card(150.0), _ => card(60.0) }));
+        assert!(notes.fits && (1..=2).all(|index| notes.rows[&format!("note-left-{index}")] == notes.rows[&format!("note-right-{index}")]), "{notes:?}");
     }
 
     #[test]

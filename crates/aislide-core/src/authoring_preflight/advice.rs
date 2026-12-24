@@ -6,7 +6,7 @@
 //! has a limit that well-made slides keep, and a test on both sides of it.
 
 use super::{foot_line, Object};
-use crate::{balanced_lines::{class, Class}, design::{hue, resolve_color, slide_theme, Theme}, document::Document, model::{Deck, Element, PlaceholderKind, Slide, TextFormat}, render::RenderedText, rich_text::RichRun};
+use crate::{balanced_lines::{class, pauses, Class, UNSOUND}, design::{hue, resolve_color, slide_theme, Theme}, document::Document, model::{Deck, Element, PlaceholderKind, Slide, TextFormat}, render::RenderedText, rich_text::RichRun};
 use kurbo::Rect;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -775,6 +775,9 @@ fn paragraph_ends(text: &str, format: &TextFormat, drawn: &RenderedText) -> Vec<
 	result
 }
 
+/// Up to so many characters a line is as short as that of a name in a narrow box.
+const SHORT_LINE: usize = 12;
+
 /// Lines of short texts that end where a reader would not pause: inside a katakana word, a Latin word or a number, or with one or two
 /// characters left for the last line. In running text of more lines nobody minds.
 fn line_ends<'a>(page: &Page<'a>, rendered: &[RenderedText], said: &mut Said<'a>) {
@@ -799,8 +802,11 @@ fn line_ends<'a>(page: &Page<'a>, rendered: &[RenderedText], said: &mut Said<'a>
 				else if latin(before) && latin(behind) { found.push((words.id, format!("divides \"{}\"", word(&latin)))); }
 				else if class(before) == Class::Digit && "年月日時分秒件社名人倍円万億兆割%％".contains(behind) { found.push((words.id, format!("parts a number from \"{behind}\""))); }
 			}
-			let last = &characters[ends[ends.len() - 2]..];
-			if last.len() <= 2 && last.iter().any(japanese) { found.push((words.id, format!("leaves \"{}\" alone on its last line", last.iter().collect::<String>()))); }
+			let start = ends[ends.len() - 2];
+			let (last, above) = (&characters[start..], start - ends.len().checked_sub(3).map_or(0, |line| ends[line]));
+			// A word of its own below a short line, as in "請求書の / 発行".
+			let word = || last.len() == 2 && above <= SHORT_LINE && pauses(&characters.iter().collect::<String>()).iter().any(|(at, cost)| *at == start && *cost < UNSOUND);
+			if last.len() <= 2 && last.iter().any(japanese) && !word() { found.push((words.id, format!("leaves \"{}\" alone on its last line", last.iter().collect::<String>()))); }
 		}
 	}
 	if found.is_empty() { return; }

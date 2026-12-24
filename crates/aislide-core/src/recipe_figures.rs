@@ -150,8 +150,8 @@ pub(crate) fn first_choice(relationship: RecipeRelationship, goal: Option<Reader
     }
 }
 
-/// The entries of the recipe catalog. `items_max` is the capacity of a variant that holds less than the recipe, `requires` what it needs beyond
-/// the fields of the recipe.
+/// The entries of the recipe catalog. `items_max` is the capacity of a variant that holds less than the recipe, `limits` has the other limits in
+/// which it takes less, and `requires` what it needs beyond the fields of the recipe.
 pub(crate) fn catalog() -> Vec<Value> {
     let Value::Array(entries) = json!([
         {
@@ -162,7 +162,7 @@ pub(crate) fn catalog() -> Vec<Value> {
             "limits": {"items_min": 2, "items_max": 8, "criteria_max": 8, "label_chars": 24, "criterion_chars": 48, "cell_chars": 12},
             "variants": [
                 {"id": "check-matrix", "pattern": "focus/full", "part": "matrix/checks", "items_max": 5, "reason": "Up to five options side by side with a mark or a short fact for each of up to eight criteria; highlight tints the recommended option.", "fallback": "rated-matrix"},
-                {"id": "rated-matrix", "pattern": "focus/full", "part": "matrix/harvey-balls", "requires": ["scale"], "reason": "Up to eight options rated from 0 to 4 on two to six criteria with labels of at most 24 characters; the five words of the supplied scale stay visible.", "fallback": "split-content"}
+                {"id": "rated-matrix", "pattern": "focus/full", "part": "matrix/harvey-balls", "limits": {"criteria_max": 6, "criterion_chars": 24}, "requires": ["scale"], "reason": "Up to eight options rated from 0 to 4 on two to six criteria with labels of at most 24 characters; the five words of the supplied scale stay visible.", "fallback": "split-content"}
             ]
         },
         {
@@ -173,7 +173,7 @@ pub(crate) fn catalog() -> Vec<Value> {
             "limits": {"items_min": 2, "items_max": 10, "label_chars": 40, "detail_chars": 100},
             "variants": [
                 {"id": "milestone-axis", "pattern": "focus/full", "part": "flow/milestones", "items_max": 8, "reason": "Two to eight events on one axis with their dates and a short explanation; one of them can carry the message.", "fallback": "split-content"},
-                {"id": "dated-schedule", "pattern": "focus/full", "part": "gantt-chart/schedule", "requires": ["tasks"], "reason": "Up to ten tasks as bars from their first to their last day with up to six events above them, and the line of today where it is supplied. Dates are YYYY-MM-DD.", "fallback": "milestone-axis"}
+                {"id": "dated-schedule", "pattern": "focus/full", "part": "gantt-chart/schedule", "limits": {"events_max": 6, "label_chars": 24}, "requires": ["tasks"], "reason": "Up to ten tasks as bars from their first to their last day with up to six events above them, and the line of today where it is supplied. Dates are YYYY-MM-DD.", "fallback": "milestone-axis"}
             ]
         },
         {

@@ -3043,7 +3043,7 @@ function assertFeedbackWorkflow(prompt, resource) {
     /prefer apply_operations with add_part\/add_graph and explicit layouts/, /create_part\/create_graph plus add_elements ONLY as an explicit unmanaged choice/,
     /never automatically fall back.*timeout/, /128 metadata entries.*capacity limits/, /Reduce chunk size for progress and cancellation/,
     /batch update_graph has no layout field and preserves the existing PartLayout/, /corner_label.*48 Unicode scalars.*default empty/,
-    /Set theme before add_part\/add_graph/, /no automatic theme-driven regeneration/,
+    /Set the theme before you add icons/, /parts and graphs go along with a theme.*stay current/,
     /set_accessibility after its target exists.*same apply_operations batch/, /at least 65 seconds.*size-aware.*180 seconds.*opt-in MCP progress/,
     /Batch update_notes.*set_table_headers.*set_accessibility across slides in one Undo/, /Serialize core-backed AISlide calls/,
     /compile_report section says what its slide is about.*items.*highlight.*part or graph.*asset_id.*agenda/, /_meta.aislide_timing.*handler_elapsed_ms.*core_calls.*core_roundtrip_ms/,

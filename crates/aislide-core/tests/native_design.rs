@@ -612,7 +612,7 @@ fn issue23_subpixel_repair_does_not_relax_preset_font_text_path_or_visual_guards
         issue23_edit_shape(&mut package, "ppt/slides/slide1.xml", "candidate", |fragment| {
             let value = match label {
                 "preset" => fragment.replace("prst=\"rect\"", "prst=\"not-supported\""),
-                "font-family" => fragment.replace("typeface=\"Aptos\"", "typeface=\"\""),
+                "font-family" => fragment.replace("typeface=\"Aptos\"", &format!("typeface=\"{}\"", "A".repeat(200))),
                 "font-size" => fragment.replace("sz=\"1800\"", "sz=\"999999\""),
                 "text" => fragment.replace("TINY", &"X".repeat(4001)),
                 "path" => fragment.replacen("<a:pt x=\"0\" y=\"0\"/>", "<a:pt x=\"999999999999\" y=\"0\"/>", 1),

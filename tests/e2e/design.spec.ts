@@ -225,6 +225,21 @@ test('master import invalidates drafts and exposes core rejections while guardin
   expect(await savedPresentation(page)).toEqual(original)
 })
 
+test('a preset keeps what was changed on the notes master in the same dialog', async ({ page }) => {
+  const dialog = page.getByRole('dialog', { name: 'Masters and layouts', exact: true })
+  await page.getByRole('button', { name: 'Edit masters and layouts', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Notes master', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Add common text', exact: true }).click()
+  await dialog.getByLabel('Design element text', { exact: true }).fill('Notes master footer')
+  await dialog.getByRole('button', { name: 'Browse presets', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Preset Trusted report', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Use preset', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.getByRole('button', { name: 'Edit masters and layouts', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Notes master', exact: true }).click()
+  await expect(dialog.locator('.design-canvas').getByText('Notes master footer', { exact: true })).toBeVisible()
+})
+
 for (const width of [1440, 390]) {
   test(`G25 G27 auxiliary masters and rich notes are editable at ${width}px`, async ({ page }) => {
     test.setTimeout(90_000)

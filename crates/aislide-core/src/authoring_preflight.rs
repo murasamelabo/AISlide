@@ -526,7 +526,7 @@ fn evenly_rowed(marks: &[Rect], texts: impl Iterator<Item = Rect>, across: bool)
 fn numbered_sequence_findings(report: &mut PreflightReport, document: &Document, page: usize, slide: &str, objects: &[Object<'_>]) -> Result<()> {
 	let pictures: Vec<Rect> = objects.iter().filter(|object| object.picture).map(|object| object.bounds).collect();
 	let placed_by_part = |object: &Object<'_>| object.scope == "slide"
-		&& object.owner.is_some_and(|owner| document.parts.iter().any(|part| !part.stale && part.slide_id == slide && part.element_id == owner));
+		&& object.owner.is_some_and(|owner| document.parts.iter().any(|part| !part.edited() && part.slide_id == slide && part.element_id == owner));
 	let badges: Vec<&Object<'_>> = objects.iter()
 		.filter(|object| object.numbered_badge && !placed_by_part(object) && !pictures.iter().any(|picture| picture.contains(object.bounds.center()))).collect();
 	for vertical in [true, false] {
@@ -679,7 +679,7 @@ fn inspect(document: crate::document::Verified<'_>, selected: Vec<usize>, option
 		id: slide.id.clone(), presets: document.parts.iter().filter(|part| part.slide_id == slide.id).map(|part| part.spec.preset.clone()).collect(),
 	}).collect();
 	let mut report = PreflightReport { revision: document.revision, hash: document.hash.clone(), page_indices: selected.clone(), findings: Vec::new(), findings_left_out: 0,
-		deck_composition: crate::composition_mix::mix(&composition, document.parts.iter().filter(|part| part.stale).count()), design_advice: Vec::new(),
+		deck_composition: crate::composition_mix::mix(&composition, document.parts.iter().filter(|part| part.edited()).count()), design_advice: Vec::new(),
 		checks: ["renderer_warnings", "off_slide", "text_overlap", "connector_label_interference", "connector_badge_overlap", "container_clearance", "small_text", "density"].map(String::from).to_vec(),
 		limitations: ["Static renderer, not Office visual parity or semantic truth verification", "Text overlap uses transformed shaped-glyph metric bounds with alignment, padding and clipping, not exact ink intersection; warped text conservatively uses its content frame", "Connector checks exclude attached endpoint nodes and verified managed graph badge/own-edge pairs; other compact opaque numbered ellipses remain informational, not an automatic visual approval", "Generic chart parity notices are summarized per page as info (include_preview_notices:false omits them); specific chart presentation limits remain individual warnings", "Container clearance infers the smallest earlier rounded rectangle in the same drawing scope; frame corners and an 8px text inset are heuristics, not clipping or ownership proof", "Density and font floors are heuristics; charts, orphan lines, contrast and full accessibility require separate review", "Unsupported renderer content fails closed; no partial all-clear report"].map(String::from).to_vec(),
 		office_visual_parity: false, semantic_truth_verified: false, include_inherited: options.include_inherited, page_parts: BTreeSet::new() };
@@ -893,8 +893,10 @@ fn inspect(document: crate::document::Verified<'_>, selected: Vec<usize>, option
 						.is_some_and(|shares| { let ends = shares.map(|share| segment[0].lerp(segment[1], share)); !between.iter().any(|surface| surface.hides(ends)) }))
 				};
 				if crosses {
-					if object.numbered_badge && index > connector_index && object.scope == connector.scope && route_crosses_badge_center(object, connector) {
-						if object.scope == "slide" && known_badges.contains(&(object.id.into(), connector.id.into())) { continue; }
+					let above = index > connector_index && object.scope == connector.scope;
+					// The number of a line of a managed diagram stands on it by design, also where a small frame draws it smaller than a badge is elsewhere.
+					if above && object.scope == "slide" && known_badges.contains(&(object.id.into(), connector.id.into())) { continue; }
+					if above && object.numbered_badge && route_crosses_badge_center(object, connector) {
 						push_finding(&mut report, page, &slide.id, &[object, connector], "CONNECTOR_BADGE_OVERLAP", "info", "heuristic", "A compact opaque numbered badge covers a connector near its center; this may be intentional", &["Keep the connector behind the badge", "Confirm that the number and nearby labels remain readable in the preview"])?;
 					} else {
 						push_finding(&mut report, page, &slide.id, &[object, connector], "CONNECTOR_LABEL_INTERFERENCE", "warning", "geometry", "A connector crosses a text or label frame; a label fill may hide the line", &["Place the label above, below or beside the route", "Reserve a separate label region with clearance from connectors and badges"])?;

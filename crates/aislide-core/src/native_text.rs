@@ -244,6 +244,7 @@ impl Writer<'_> {
             changes.attributes.push(("algn", write.then(|| match want.alignment { TextAlign::Left => "l", TextAlign::Center => "ctr", TextAlign::Right => "r", TextAlign::Justify => "just" }.into())));
         }
         for (name, was, want, shown, before, inherited, stated) in [("marL", was.margin, want.margin, shown.margin, before.margin, inherited.margin, own.margin.is_some()), ("indent", was.indent, want.indent, shown.indent, before.indent, inherited.indent, own.indent.is_some())] {
+            let want = [shown, inherited].into_iter().find(|value| text_styles::same_length(*value, want)).unwrap_or(want);
             if let Some(write) = self.decide(self.kept(same, was == want, stated, before == inherited), &want, &[&shown], &[&inherited], stated) { changes.attributes.push((name, write.then(|| want.to_string()))); }
         }
         if !self.kept(same, was.line == want.line, own.line.is_some(), before.line == inherited.line) {
@@ -261,6 +262,7 @@ impl Writer<'_> {
             ("spcBef", &["spcBef"][..], was.before, want.before, shown.before, before.before, inherited.before, own.before.is_some()),
             ("spcAft", &["spcAft"][..], was.after, want.after, shown.after, before.after, inherited.after, own.after.is_some()),
         ] {
+            let want = [shown, inherited].into_iter().find(|value| text_styles::same_spacing(*value, want)).unwrap_or(want);
             if let Some(write) = self.decide(self.kept(same, was == want, stated, before == inherited), &want, &[&shown], &[&inherited], stated) { changes.children.push((names, write.then(|| self.spacing(name, want.unwrap_or(Spacing::Points(0)))))); }
         }
         if let Some(write) = self.decide(self.kept(same, was.marker == want.marker, own.states_marker(), before.marker == inherited.marker), &want.marker, &[&shown.marker], &[&inherited.marker], own.states_marker()) {
@@ -370,7 +372,8 @@ impl Writer<'_> {
         self.element(node, name, &CHARACTERS, changes)
     }
 
-    /// The runs of a paragraph with fields: those of the file one by one, the empty ones included, for its words did not change.
+    /// The runs of a paragraph with fields: those of the file one by one, the empty ones included, for its words did not change. A field that is a word for the
+    /// model (`fields::known`) stays one.
     fn field_runs(&self, piece: &Piece<'_, '_>, above: &Above, was: &Paragraph, want: &Paragraph, marks: bool) -> Result<String> {
         let mut result = String::new();
         for (index, run) in want.runs.iter().enumerate() {
@@ -385,9 +388,9 @@ impl Writer<'_> {
                 None => format!("<a:t{}>{}</a:t>", self.declaration, quick_xml::escape::escape(run.text.as_str())),
             };
             result.push_str(&match (&run.field, node.filter(|node| node.has_tag_name((A, "fld")))) {
-                (Some(_), Some(node)) => self.field(node, properties, content)?,
+                (_, Some(node)) => self.field(node, properties, content)?,
                 (Some(field), None) => format!("<a:fld{} id=\"{}\" type=\"{}\">{properties}{content}</a:fld>", self.declaration, quick_xml::escape::escape(&field.id), quick_xml::escape::escape(&field.kind)),
-                (None, _) => format!("<a:r{}>{properties}{content}</a:r>", self.declaration),
+                (None, None) => format!("<a:r{}>{properties}{content}</a:r>", self.declaration),
             });
         }
         Ok(result)
@@ -611,6 +614,46 @@ fn list_changes(writer: &mut Writer<'_>, body: Node<'_, '_>, inherited: &Inherit
     writer.element(list, "lstStyle", &LIST, changes).map(Some)
 }
 
+/// Brings every level of the titles and the bodies of a master or a layout to another size (`canvas::text_factor`): the list styles of its placeholders and the text
+/// styles of a master. The model has no more of them than its texts show. The answer is false for a master with the text styles of AISlide, whose texts
+/// state their look themselves: there only what somebody types into a body in PowerPoint takes it from the master. `ours` leaves all others as they are.
+pub(crate) fn scale_levels(package: &mut Package, path: &str, factor: f64, ours: bool) -> Result<bool> {
+    let xml = package.text(path)?.to_owned();
+    let document = parse(&xml)?;
+    let root = document.root_element();
+    let styles = child(root, P, "txStyles");
+    let own = styles.is_some_and(text_styles::written_by_aislide);
+    let mut edits = Edits::new();
+    if own {
+        let body = styles.and_then(|styles| child(styles, P, "bodyStyle")).filter(|body| [("a", A), ("p", P)].iter().all(|(prefix, namespace)| body.lookup_namespace_uri(Some(*prefix)) == Some(*namespace)));
+        if let Some((body, size)) = body.and_then(|body| Some((body, text_styles::own_body_size(body)?))) {
+            let next = crate::pptx::body_style((f64::from(size) * factor).round().clamp(100.0, 400_000.0) as u32);
+            if let Some(style) = child(parse(&next)?.root_element(), P, "bodyStyle") { edits.push((body.range(), next[style.range()].to_owned())); }
+        }
+    } else if !ours {
+        let lists = styles.into_iter().flat_map(|styles| styles.children()).filter(|node| node.has_tag_name((P, "titleStyle")) || node.has_tag_name((P, "bodyStyle")))
+            .chain(root.descendants().filter(|node| crate::native::is_placeholder(*node)).filter_map(|shape| child(child(shape, P, "txBody")?, A, "lstStyle")));
+        for level in lists.flat_map(|list| list.children()).filter(|node| LIST[..10].contains(&node.tag_name().name())) {
+            for node in level.descendants() {
+                let (names, least, most): (&[&str], f64, f64) = match node.tag_name().name() {
+                    "defRPr" => (&["sz"], 100.0, 400_000.0),
+                    "buSzPts" => (&["val"], 100.0, 400_000.0),
+                    "spcPts" => (&["val"], 0.0, 158_400.0),
+                    "tab" => (&["pos"], -51_206_400.0, 51_206_400.0),
+                    _ if node == level => (&["marL", "marR", "indent", "defTabSz"], -51_206_400.0, 51_206_400.0),
+                    _ => continue,
+                };
+                for attribute in node.attributes().filter(|attribute| attribute.namespace().is_none() && names.contains(&attribute.name())) {
+                    let Ok(value) = attribute.value().trim().parse::<f64>() else { continue };
+                    edits.push((attribute.range_value(), ((value * factor).round().clamp(least, most) as i64).to_string()));
+                }
+            }
+        }
+    }
+    if !edits.is_empty() { package.replace_part(path, crate::native_save::apply(xml, edits)?)?; }
+    Ok(!own && !ours)
+}
+
 const SIDES: [&str; 4] = ["lIns", "rIns", "tIns", "bIns"];
 
 fn anchor(value: VerticalAlign) -> &'static str { match value { VerticalAlign::Top => "t", VerticalAlign::Middle => "ctr", VerticalAlign::Bottom => "b" } }
@@ -763,11 +806,12 @@ pub(crate) fn keeps_position(shape: Node<'_, '_>, generated: Node<'_, '_>, old: 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn patch(xml: &str, shape: Node<'_, '_>, body: Node<'_, '_>, generated: Node<'_, '_>, next: Node<'_, '_>, old: &Element, new: &Element, around: &Surroundings<'_>, hyperlinks: &BTreeMap<String, String>, way: Way, edits: &mut Edits) -> Result<bool> {
     let (Some((old_text, was_frame, old_format)), Some((text, frame, format))) = (Frame::of(old), Frame::of(new)) else { return Ok(false) };
+    let (was_frame, frame) = (was_frame.written(), frame.written());
     let edited = old_format.placeholder != format.placeholder;
     let cell = way == Way::Cell;
     // `fields` writes the value of a date or a number that changes alone, and leaves everything around it as it is. Here such a text gets another style, or
     // the one that it would lose with other parents. Its words and its fields have to be the same.
-    let content = |text: &str, format: &crate::model::TextFormat| crate::rich_text::paragraphs(text, format).into_iter().map(|paragraph| paragraph.runs.into_iter().map(|run| (run.field.is_none().then_some(run.text), run.field)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let content = |text: &str, format: &crate::model::TextFormat| crate::rich_text::paragraphs(text, format).into_iter().map(|paragraph| (paragraph.continued, paragraph.runs.into_iter().map(|run| (run.field.is_none().then_some(run.text), run.field)).collect::<Vec<_>>())).collect::<Vec<_>>();
     let fields = crate::fields::has_fields(old) || crate::fields::has_fields(new) || body.descendants().any(|node| node.has_tag_name((A, "fld")));
     let values = fields && !around.moved && !edited && crate::fields::values_alone(old, new)?;
     if fields && (cell || !around.styled || values || content(old_text, old_format) != content(text, format)) { return Ok(false); }
@@ -890,7 +934,7 @@ pub(crate) fn compose(generated: String, element: &Element, around: &Surrounding
     let link = format.hyperlink.as_ref().map(|_| shape.descendants().find(|node| node.has_tag_name((A, "hlinkClick"))).and_then(|node| node.attribute((R, "id"))).map(str::to_owned));
     let writer = Writer { xml: &generated, broken: true, styled: around.styled, cell: false, states: false, same_parents: true, before: parent.above().clone(), parents: parent.above().clone(), declaration: String::new(), link, whole_link: None };
     // What an earlier version read from the layout is no edit of the text.
-    let template = around.templates.iter().filter(|_| !around.styled).filter_map(Frame::of).find(|(_, _, template)| template.placeholder == format.placeholder).map(|(_, frame, _)| frame);
+    let template = around.templates.iter().filter(|_| !around.styled).filter_map(Frame::of).find(|(_, _, template)| template.placeholder == format.placeholder).map(|(_, frame, _)| frame.written());
     let mut content = String::new();
     let empty = Piece { paragraph: None, runs: Vec::new(), line_break: None, of: 0, whole: true };
     let want = text_styles::expand(text, &frame, format);

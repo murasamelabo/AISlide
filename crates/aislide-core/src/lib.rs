@@ -18,6 +18,7 @@ pub mod table_format;
 pub mod report;
 mod report_design;
 mod report_pictures;
+mod report_reviews;
 mod report_sources;
 pub mod pptx;
 pub mod protocol;

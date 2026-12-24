@@ -1,5 +1,5 @@
 ﻿import { test, expect } from '@playwright/test';
-import { openSample } from './fixtures';
+import { framedInHighContrast, openSample } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 import sharp from 'sharp';
 import type { PartCatalog } from '../../apps/studio/src/types';
@@ -113,6 +113,9 @@ for (const width of [1440,390]) {
     await expect(dialog.locator('.part-preview svg').first()).toBeVisible();
     await expect(dialog.locator('.part-preset.active')).toHaveCSS('border-left-color', 'rgb(0, 23, 193)');
     await expect(dialog.locator('.part-preset.active strong')).toHaveCSS('font-size', '16px');
+    const insets = await dialog.locator('.part-preset').evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).padding));
+    expect([...new Set(insets)]).toEqual([width === 390 ? '12px' : '16px']);
+    expect(await framedInHighContrast(page, dialog.locator('.part-preset'))).toEqual(['Global locations']);
     await page.evaluate(() => document.fonts.ready);
     expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     const results = await new AxeBuilder({page}).include('.parts-panel').analyze();

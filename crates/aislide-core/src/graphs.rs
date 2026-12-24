@@ -1037,7 +1037,7 @@ fn offset_endpoint(node: &GraphNode, port: Port, other: &GraphNode, offset: Opti
 
 /// The smallest width or height of a connector frame. A straight or elbow route keeps to the frame's corners and edges only when the
 /// endpoints are this far apart on each axis or exactly aligned on it, so `edge_points` aligns endpoints that are closer than this.
-const MIN_CONNECTOR_EXTENT: f64 = 0.01;
+pub(crate) const MIN_CONNECTOR_EXTENT: f64 = 0.01;
 
 pub fn edge_points(source: &GraphNode, target: &GraphNode, edge: &GraphEdge) -> Vec<[f64; 2]> {
     let start = offset_endpoint(source, edge.source_port, target, edge.source_offset);
@@ -1918,35 +1918,30 @@ pub(crate) fn managed_badge_pairs(document: &crate::document::Document, slide_id
             let edge_id = format!("{prefix}-e-{}", edge.id);
             let Some(badge) = children.iter().find(|element| element.bounds().0 == badge_id) else { continue; };
             let Some(connector) = children.iter().find(|element| element.bounds().0 == edge_id) else { continue; };
-            if badge_pair_matches(&prefix, &spec, edge, badge, connector, scale) { pairs.insert((badge_id, edge_id)); }
+            if badge_pair_matches(&prefix, edge, badge, connector, scale[0].min(scale[1])) { pairs.insert((badge_id, edge_id)); }
         }
     }
     pairs
 }
 
-fn badge_pair_matches(prefix: &str, spec: &GraphSpec, edge: &GraphEdge, element: &Element, connector: &Element, scale: [f64; 2]) -> bool {
+/// Whether `element` is the number of this edge as its diagram draws it, on its own line.
+fn badge_pair_matches(prefix: &str, edge: &GraphEdge, element: &Element, connector: &Element, scale: f64) -> bool {
     let Some(badge) = &edge.badge else { return false; };
-    let Some(source) = spec.nodes.iter().find(|node| node.id == edge.source) else { return false; };
-    let Some(target) = spec.nodes.iter().find(|node| node.id == edge.target) else { return false; };
-    let points = edge_points(source, target, edge);
-    let Ok((center, _)) = route_anchor(&points, badge.position) else { return false; };
     let Element::Shape { preset, text, fill, stroke, color, bold, rotation, format, .. } = element else { return false; };
     if preset != "ellipse" || text != &badge.number.to_string() || fill != &badge.fill || stroke != &edge.color || color != &badge.color
         || !bold || *rotation != 0.0 || format.alignment != TextAlign::Center || format.vertical != VerticalAlign::Middle
         || !format.paragraphs.is_empty() || format.italic || format.underline
         || element.visual().is_some() || connector.visual().is_some() { return false; }
-    let (_, left, top, width, height) = element.bounds();
-    let expected = [(center[0] - badge.size / 2.0) * scale[0], (center[1] - badge.size / 2.0) * scale[1], badge.size * scale[0], badge.size * scale[1]];
-    let tolerance = 1.0 / 9525.0 + WIDTH.max(HEIGHT) * scale[0].max(scale[1]) * 0.000001;
-    if [left, top, width, height].iter().zip(expected).any(|(actual, expected)| (actual - expected).abs() > tolerance) { return false; }
     let Element::Connector { x, y, width, height, color, arrow, flip_v, start, end, routing: Some(routing), .. } = connector else { return false; };
     if color != &edge.color || *arrow != edge.arrow || *flip_v || routing.start_arrow != edge.start_arrow || routing.dashed != edge.dashed
-        || routing.custom != (edge.route == Route::Manual) || routing.points.len() != points.len()
-        || start.as_ref().is_none_or(|binding| binding.element_id != format!("{prefix}-n-{}", source.id))
-        || end.as_ref().is_none_or(|binding| binding.element_id != format!("{prefix}-n-{}", target.id)) { return false; }
-    routing.points.iter().zip(points).all(|(actual, expected)|
-        (x + actual[0] * width - expected[0] * scale[0]).abs() <= tolerance
-        && (y + actual[1] * height - expected[1] * scale[1]).abs() <= tolerance)
+        || routing.custom != (edge.route == Route::Manual)
+        || start.as_ref().is_none_or(|binding| binding.element_id != format!("{prefix}-n-{}", edge.source))
+        || end.as_ref().is_none_or(|binding| binding.element_id != format!("{prefix}-n-{}", edge.target)) { return false; }
+    let points: Vec<[f64; 2]> = routing.points.iter().map(|point| [x + point[0] * width, y + point[1] * height]).collect();
+    let (_, left, top, width, height) = element.bounds();
+    let center = [left + width / 2.0, top + height / 2.0];
+    let (_, on) = foot(&points, center);
+    [width - badge.size * scale, height - badge.size * scale, on[0] - center[0], on[1] - center[1]].iter().all(|off| off.abs() < 0.02)
 }
 
 pub(crate) fn small_annotation_ids(id: &str, spec: &GraphSpec) -> Result<BTreeSet<String>> {
@@ -2256,6 +2251,166 @@ pub(crate) fn create_with_label_boxes_fitted(id: &str, spec: &GraphSpec, theme: 
     Ok(result)
 }
 
+/// Puts the texts and the icons of small circles and squares where their shapes are. Such a shape keeps its form in a frame of another one
+/// (`parts::aspect::restore_marker`) and is then smaller than the place that its node has there, and they were put into that place. Where the texts have
+/// no room in the shape, they and the icon stay in that place.
+pub(crate) fn settle_markers(id: &str, spec: &GraphSpec, children: &mut [Element], scale: [f64; 2], theme: &Theme) -> Result<()> {
+    let prefix = render_prefix(id, spec)?;
+    for (index, node) in spec.nodes.iter().enumerate() {
+        let at = |role: &str| { let id = format!("{prefix}-{role}-{}", node.id); children.iter().position(|child| child.bounds().0 == id) };
+        let Some(shape) = at("n") else { continue; };
+        let (icon, heading, detail) = (at("ni"), at("nt"), at("nd"));
+        let (_, left, top, width, height) = children[shape].bounds();
+        let share = [width / (node.width * scale[0]), height / (node.height * scale[1])];
+        if share.iter().all(|share| (share - 1.0).abs() < 1e-6) { continue; }
+        let center = [left + width / 2.0, top + height / 2.0];
+        let inward = |axis: usize, value: f64| center[axis] + (value - center[axis]) * share[axis];
+        if let Some(heading) = heading {
+            let (_, x, y, across, down) = children[heading].bounds();
+            let below = detail.map(|detail| { let (_, _, top, _, height) = children[detail].bounds(); [top, top + height] });
+            let end = below.map_or(y + down, |below| below[1]);
+            let even = [inward(0, x), inward(1, y), inward(0, x + across), inward(1, end)];
+            // The place of the texts as far as it lies in the shape, and the part of it that the icon leaves where that moves along.
+            let kept = [x.max(left), y.max(top), (x + across).min(left + width), end.min(top + height)];
+            let full = if icon.is_some() { [even[0], kept[1], kept[2], kept[3]] } else { kept };
+            let size = |text: usize| if let Element::Text { font_size, .. } = &children[text] { *font_size } else { node.font_size };
+            let (heading_size, detail_cap) = (size(heading), detail.map_or(node.font_size, size));
+            let measured = |frame: &[f64; 4]| -> Result<(Vec<usize>, f64)> {
+                let measure = |text: &str, size: f64, bold: bool| crate::layout::graph_text_metrics(text, frame[2] - frame[0], 4096.0, size, bold, theme);
+                let (label, _) = measure(&node.label, heading_size, node.heading_bold)?;
+                let mut lines = vec![label.lines];
+                if let Some(text) = &node.detail { lines.push(measure(text, detail_cap, false)?.0.lines); }
+                Ok((lines, f64::from(label.measured_height)))
+            };
+            // As far from the outline as in the drawing where that takes no more lines, or else as far as the shape goes. A caller that makes the text larger
+            // (`text_hint`) needs all the room that there is, and so does a label that shrinks to one line.
+            let spare = crate::parts::text_hint().is_none() && {
+                let ((lines, tall), (fewest, _)) = (measured(&even)?, measured(&full)?);
+                lines == fewest && (lines[0] <= 1 || node.label_fit != GraphLabelFit::Shrink) && (detail.is_some() || tall <= even[3] - even[1])
+            };
+            let mut texts = Vec::new();
+            if let (Some(detail), Some(text), Some(below)) = (detail, &node.detail, below) {
+                let gap = (below[0] - y - down).clamp(4.0, 8.0);
+                for [from_x, from_y, to_x, to_y] in if spare { vec![even, full] } else { vec![full] } {
+                    let Ok(part) = measure_detail_node(&prefix, index, node, text, to_x - from_x, to_y - from_y, gap, detail_cap, theme, false)? else { continue; };
+                    let below = from_y + part.heading_box + part.gap;
+                    texts = vec![(heading, [from_x, from_y, to_x, from_y + part.heading_box], part.heading_size), (detail, [from_x, below, to_x, below + part.detail_box], part.detail_size)];
+                    break;
+                }
+            } else {
+                let fits = |frame: &[f64; 4], size: f64, whole: bool| -> Result<bool> {
+                    let (wide, tall) = (frame[2] - frame[0], frame[3] - frame[1]);
+                    if wide < 1.0 || tall < 1.0 { return Ok(false); }
+                    let (label, _) = crate::layout::graph_text_metrics(&node.label, wide, tall, size, node.heading_bold, theme)?;
+                    Ok(!label.overflow && label.missing_glyphs == 0 && !(whole && arrange::divides_word(&node.label, node.heading_bold, wide / size, theme)))
+                };
+                if spare && fits(&even, heading_size, true)? { texts.push((heading, even, heading_size)); }
+                // A smaller label is better than one with a word in two pieces, and that is only worth it where the label had no better place before.
+                for whole in [true, false] {
+                    if !texts.is_empty() || !whole && fits(&kept, heading_size, true)? { break; }
+                    for size in std::iter::successors(Some(heading_size), |size| (*size > 12.0).then_some((size - 1.0).max(12.0))) {
+                        if fits(&full, size, whole)? { texts.push((heading, full, size)); break; }
+                    }
+                }
+            }
+            if texts.is_empty() { continue; }
+            for (text, [from_x, from_y, to_x, to_y], size) in texts {
+                if let Element::Text { x, y, width, height, font_size, .. } = &mut children[text] { (*x, *y, *width, *height, *font_size) = (from_x, from_y, to_x - from_x, to_y - from_y, size); }
+            }
+        }
+        if let Some(Element::Picture { x, y, width, height, .. }) = icon.map(|icon| &mut children[icon]) {
+            *x = inward(0, *x + *width / 2.0) - *width / 2.0;
+            *y = inward(1, *y + *height / 2.0) - *height / 2.0;
+        }
+    }
+    Ok(())
+}
+
+/// Takes the icons of small circles and squares along that kept their form in a stretched drawing. `places` has the frames that these would have otherwise.
+pub(crate) fn settle_icons(id: &str, spec: &GraphSpec, children: &mut [Element], places: &BTreeMap<String, [f64; 4]>) -> Result<()> {
+    let prefix = render_prefix(id, spec)?;
+    for node in spec.nodes.iter().filter(|node| node.icon.is_some()) {
+        let at = |role: &str| { let id = format!("{prefix}-{role}-{}", node.id); children.iter().position(|child| child.bounds().0 == id) };
+        let (Some(shape), Some(icon)) = (at("n"), at("ni")) else { continue; };
+        let (id, left, top, width, height) = children[shape].bounds();
+        let Some([_, _, across, down]) = places.get(id) else { continue; };
+        let (center, share) = ([left + width / 2.0, top + height / 2.0], [width / across, height / down]);
+        if let Element::Picture { x, y, width, height, .. } = &mut children[icon] {
+            *x += (*x + *width / 2.0 - center[0]) * (share[0] - 1.0);
+            *y += (*y + *height / 2.0 - center[1]) * (share[1] - 1.0);
+        }
+    }
+    Ok(())
+}
+
+/// The point of a line that is the nearest to `at`, behind the number of the run that it lies on.
+fn foot(points: &[[f64; 2]], at: [f64; 2]) -> (usize, [f64; 2]) {
+    let away = |point: [f64; 2]| (point[0] - at[0]).hypot(point[1] - at[1]);
+    points.windows(2).map(|run| {
+        let way = [run[1][0] - run[0][0], run[1][1] - run[0][1]];
+        let length = way[0] * way[0] + way[1] * way[1];
+        let share = if length > 0.0 { (((at[0] - run[0][0]) * way[0] + (at[1] - run[0][1]) * way[1]) / length).clamp(0.0, 1.0) } else { 0.0 };
+        [run[0][0] + way[0] * share, run[0][1] + way[1] * share]
+    }).enumerate().min_by(|left, right| away(left.1).total_cmp(&away(right.1))).unwrap_or((0, at))
+}
+
+/// Takes the numbers and the labels of lines along with lines that went to shapes that keep their form. `before` has the points that these lines had, and
+/// `size` is that of the frame of the diagram. A number stays on its line. A label keeps its distance from its line. Where that brings it onto something
+/// else, it goes to the other side of the line, and where that has no room either, it stays.
+pub(crate) fn settle_annotations(id: &str, spec: &GraphSpec, children: &mut [Element], size: [f64; 2], before: &BTreeMap<String, Vec<[f64; 2]>>) -> Result<()> {
+    if before.is_empty() { return Ok(()); }
+    let prefix = render_prefix(id, spec)?;
+    let top = Surface::of(spec, size).top;
+    let lines: BTreeMap<String, [Vec<[f64; 2]>; 2]> = children.iter().filter_map(|child| {
+        let Element::Connector { id, x, y, width, height, routing: Some(routing), .. } = child else { return None; };
+        let now: Vec<[f64; 2]> = routing.points.iter().map(|point| [x + point[0] * width, y + point[1] * height]).collect();
+        Some((id.clone(), [before.get(id).unwrap_or(&now).clone(), now]))
+    }).collect();
+    let placed = |children: &[Element], role: &str, edge: &GraphEdge| -> Option<(usize, [f64; 4])> {
+        let id = format!("{prefix}-{role}-{}", edge.id);
+        let index = children.iter().position(|child| child.bounds().0 == id)?;
+        let (_, x, y, width, height) = children[index].bounds();
+        Some((index, [x, y, width, height]))
+    };
+    // Where the point of its line that is the nearest to `at` was, and where it is by now.
+    let followed = |edge: &GraphEdge, at: [f64; 2]| {
+        let [was, now] = lines.get(&format!("{prefix}-e-{}", edge.id))?;
+        let (run, from) = foot(was, at);
+        Some([from, foot(if was.len() == now.len() { &now[run..run + 2] } else { now }, from).1])
+    };
+    // What a label touches in this frame: other content of the diagram, and lines through its words, as these were (0) or are by now (1).
+    let touched = |children: &[Element], edge: &GraphEdge, frame: [f64; 4], state: usize| -> [BTreeSet<String>; 2] {
+        let (own, words) = (format!("{prefix}-et-{}", edge.id), [frame[0] + 4.0, frame[1] + 4.0, frame[2] - 8.0, frame[3] - 8.0]);
+        let content = label_obstacles(&prefix, spec, children).into_iter().filter(|(id, other)| *id != own && label_overlap(frame, *other, 0.0)).map(|(id, _)| id).collect();
+        [content, lines.iter().filter(|(_, points)| points[state].windows(2).any(|run| crate::parts::crosses_box(run[0], run[1], words))).map(|(id, _)| id.clone()).collect()]
+    };
+    let labels: Vec<_> = spec.edges.iter().filter(|edge| !edge.label.is_empty())
+        .filter_map(|edge| placed(children, "et", edge).map(|(index, frame)| (edge, index, frame, touched(children, edge, frame, 0)))).collect();
+    for edge in &spec.edges {
+        let Some((index, [x, y, width, height])) = placed(children, "eb", edge) else { continue; };
+        let Some([from, to]) = followed(edge, [x + width / 2.0, y + height / 2.0]) else { continue; };
+        if let Element::Shape { x, y, .. } = &mut children[index] { *x += to[0] - from[0]; *y += to[1] - from[1]; }
+    }
+    for (edge, index, frame, known) in labels {
+        let [x, y, width, height] = frame;
+        let center = [x + width / 2.0, y + height / 2.0];
+        let Some([from, to]) = followed(edge, center) else { continue; };
+        let beside = |side: f64| [to[0] + (center[0] - from[0]) * side - width / 2.0, to[1] + (center[1] - from[1]) * side - height / 2.0, width, height];
+        let (along, other) = (if from == to { frame } else { beside(1.0) }, beside(-1.0));
+        let strict = edge.label_placement.as_ref().is_some_and(|placement| placement.on_overlap == GraphLabelOverlap::Error);
+        // An author who has placed a label has chosen its side as well.
+        let best = if edge.label_placement.is_some() { [along, frame, other] } else { [along, other, frame] }.into_iter()
+            .filter(|place| *place == frame || place[0] >= 0.0 && place[1] >= top && place[0] + width <= size[0] && place[1] + height <= size[1])
+            .min_by_key(|place| {
+                let [content, crossing] = touched(children, edge, *place, 1);
+                let content = content.difference(&known[0]).count();
+                (strict && content > 0, content + crossing.difference(&known[1]).count())
+            });
+        if let (Some(place), Element::Text { x, y, .. }) = (best, &mut children[index]) { (*x, *y) = (place[0], place[1]); }
+    }
+    Ok(())
+}
+
 /// Prepares `detail` nodes on a `PartLayout` that widens horizontally (`scale_x > 1.0`) while compressing vertically (`scale_y < 1.0`):
 /// partitions each `detail` node at its widened width and uncompressed height (`total_height / scale_y`) and scales the resulting heading/gap/detail
 /// bands by `scale_y`, so widening a vertically compressed diagram applies the exact same vertical-compression fitting rules without regressing.
@@ -2493,9 +2648,10 @@ pub(crate) fn draw(id: &str, spec: &GraphSpec, theme: &Theme, size: [f64; 2]) ->
         } else { relationship_label_bounds(spec, surface, edge, &points, width, size, &obstacles, theme)? };
         children.push(text(format!("{prefix}-et-{}", edge.id), bounds, &edge.label, size, edge.label_color.as_deref().unwrap_or("@dk1"), TextAlign::Center, false));
     }
-    let [left, top] = if size == [WIDTH, HEIGHT] { [64.0, 144.0] } else { [0.0, 0.0] };
+    // In a frame of its own a diagram can be larger than the usual page. The edit checks the place on its page.
+    let ([left, top], page) = if size == [WIDTH, HEIGHT] { ([64.0, 144.0], (1280.0, 720.0)) } else { ([0.0, 0.0], (4096.0, 4096.0)) };
     let result = Element::Group { visual: None, id: id.into(), x: left, y: top, width: surface.width, height: surface.height, view_width: surface.width, view_height: surface.height, children };
-    validate_elements(std::slice::from_ref(&result), (1280.0, 720.0), 0, &mut BTreeSet::new(), &mut 0, &mut 0)?;
+    validate_elements(std::slice::from_ref(&result), page, 0, &mut BTreeSet::new(), &mut 0, &mut 0)?;
     Ok(result)
 }
 
@@ -2661,7 +2817,7 @@ pub fn apply(document: &crate::document::Document, expected_revision: u64, slide
     let theme = slide.and_then(|slide| crate::design::slide_theme(slide, document.deck.design.as_ref())).unwrap_or(&fallback);
     let next = transform_on(graph, operations, &Stage::of_part(graph, part.spec.layout.as_ref(), theme))?;
     if crate::canonical::bytes(graph)? == crate::canonical::bytes(&next)? {
-        if part.stale { return Err(crate::parts::state::stale(slide_id, id)); }
+        if part.stale { return Err(crate::parts::state::stale(part, (document.deck.width, document.deck.height))); }
         let current = document.deck.slides.iter().find(|slide| slide.id == slide_id).and_then(|slide| slide.elements.iter().find(|element| element.bounds().0 == id)).ok_or_else(|| Error::Conflict("part element missing".into()))?;
         if crate::model::element_list(std::slice::from_ref(current)).iter().any(|element| element.visual().is_some_and(|visual| visual.locked || visual.hidden)) {
             return Err(Error::Unsupported("unlock and show the managed part before updating".into()));

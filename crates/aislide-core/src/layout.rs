@@ -57,7 +57,20 @@ pub struct Measurement {
     pub slide_id: String, pub element_id: String, pub width: f64, pub height: f64,
     pub measured_width: f32, pub measured_height: f32, pub lines: usize, pub overflow: bool,
     pub missing_glyphs: usize, pub requested_family: String, pub fonts: Vec<String>,
+    /// Whether a paragraph has no width left beside its indents.
+    #[serde(skip)] exhausted: bool,
 }
+
+impl Measurement {
+    /// Whether the text is wider or higher than its frame by more than `spare` pixels.
+    fn exceeds(&self, spare: f64) -> bool { f64::from(self.measured_width) > self.width + spare || f64::from(self.measured_height) > self.height + spare }
+}
+
+/// By how many pixels a text may exceed its frame on the usual page, for other fonts and roundings.
+const SPARE: f64 = 1.0;
+
+/// The same on the page of a deck. What has room on the usual page has it on a larger one as well.
+fn spare(deck: &Deck) -> f64 { let (across, down) = crate::canvas::from_usual((deck.width, deck.height)); SPARE * across.min(down).max(1.0) }
 
 #[derive(Serialize)]
 pub struct LayoutReport { pub engine: String, pub office_parity_verified: bool, pub measurements: Vec<Measurement>, pub fonts: Vec<String>, pub issues: Vec<Issue> }
@@ -111,8 +124,10 @@ fn shape_plain(fonts: &mut FontSystem, slide: &str, id: &str, text: &str, width:
             if let Some(face) = fonts.db().face(glyph.font_id) { if let Some((name, _)) = face.families.iter().find(|(name, _)| name.eq_ignore_ascii_case(family)).or_else(|| face.families.first()) { used.insert(name.clone()); } }
         }
     }
-    (Measurement { slide_id: slide.into(), element_id: id.into(), width, height, measured_width, measured_height, lines,
-        overflow: !text.is_empty() && (measured_width as f64 > width + 1.0 || measured_height as f64 > height + 1.0), missing_glyphs: missing, requested_family: family.into(), fonts: used.into_iter().collect() }, soft_cjk_orphan)
+    let mut measurement = Measurement { slide_id: slide.into(), element_id: id.into(), width, height, measured_width, measured_height, lines, overflow: false,
+        missing_glyphs: missing, requested_family: family.into(), fonts: used.into_iter().collect(), exhausted: false };
+    measurement.overflow = !text.is_empty() && measurement.exceeds(SPARE);
+    (measurement, soft_cjk_orphan)
 }
 
 pub(crate) fn graph_text_metrics(text: &str, width: f64, height: f64, size: f64, bold: bool, theme: &Theme) -> Result<(Measurement, bool)> {
@@ -191,11 +206,14 @@ fn shape_rich(fonts: &mut FontSystem, slide: &str, id: &str, text: &str, width: 
         let after = paragraph.space_after.filter(|_| index + 1 < paragraphs.len()).map_or(0.0, |spacing| spacing_pixels(spacing, maximum_size));
         measured_height += paragraph_height + (raise + lower + before + after) as f32;
     }
-    Measurement { slide_id: slide.into(), element_id: id.into(), width, height, measured_width, measured_height, lines,
-        overflow: !text.is_empty() && (exhausted_width || measured_width as f64 > width + 1.0 || measured_height as f64 > height + 1.0), missing_glyphs: missing, requested_family: requested, fonts: used.into_iter().collect() }
+    let mut measurement = Measurement { slide_id: slide.into(), element_id: id.into(), width, height, measured_width, measured_height, lines, overflow: false,
+        missing_glyphs: missing, requested_family: requested, fonts: used.into_iter().collect(), exhausted: exhausted_width };
+    measurement.overflow = !text.is_empty() && (exhausted_width || measurement.exceeds(SPARE));
+    measurement
 }
 
-fn visit(fonts: &mut FontSystem, slide: &str, elements: &[Element], measurements: &mut Vec<Measurement>, characters: &mut usize, theme: &Theme, visible_only: bool) -> Result<()> {
+fn visit(fonts: &mut FontSystem, slide: &str, elements: &[Element], measurements: &mut Vec<Measurement>, characters: &mut usize, theme: &Theme, visible_only: bool, spare: f64) -> Result<()> {
+    let allowed = |measurement: &mut Measurement| measurement.overflow &= measurement.exhausted || measurement.exceeds(spare);
     for element in elements {
     if visible_only && element.visual().is_some_and(|visual| visual.hidden) { continue; }
         let element = &*if matches!(element, Element::Group { .. }) { std::borrow::Cow::Borrowed(element) } else { crate::autofit::drawn(element) };
@@ -207,6 +225,7 @@ fn visit(fonts: &mut FontSystem, slide: &str, elements: &[Element], measurements
                 if *characters > 200_000 { return Err(Error::Limit("layout measurement > 200000 characters".into())); }
                 let bounds = element.content_frame();
                 let mut measurement = measure(fonts, slide, id, text, bounds[2], bounds[3], *font_size, *bold, format, theme);
+                allowed(&mut measurement);
                 if measurement.overflow && crate::preset_shapes::holds(element, [f64::from(measurement.measured_width), f64::from(measurement.measured_height)]) { measurement.overflow = false; }
                 measurements.push(measurement);
             }
@@ -225,11 +244,12 @@ fn visit(fonts: &mut FontSystem, slide: &str, elements: &[Element], measurements
                     *characters += text.chars().count();
                     if *characters > 200_000 { return Err(Error::Limit("layout measurement > 200000 characters".into())); }
                     let mut measurement = measure(fonts, slide, &format!("{id}[{},{}]", row_index + 1, column + 1), text, text_width, text_height, *font_size, row_index == 0, &style.text(text), theme);
+                    allowed(&mut measurement);
                     if !text.is_empty() && (text_width <= 0.0 || text_height <= 0.0) { measurement.overflow = true; }
                     measurements.push(measurement);
                 } }
             }
-            Element::Group { children, .. } => visit(fonts, slide, children, measurements, characters, theme, visible_only)?,
+            Element::Group { children, .. } => visit(fonts, slide, children, measurements, characters, theme, visible_only, spare)?,
             _ => {}
         }
     }
@@ -237,14 +257,19 @@ fn visit(fonts: &mut FontSystem, slide: &str, elements: &[Element], measurements
 }
 
 pub fn measure_layout(deck: &Deck) -> Result<LayoutReport> {
-    measure_layout_scope(deck, false)
+    measure_layout_scope(deck, false, spare(deck))
 }
 
 pub(crate) fn measure_visible_layout(deck: &Deck) -> Result<LayoutReport> {
-    measure_layout_scope(deck, true)
+    measure_layout_scope(deck, true, spare(deck))
 }
 
-fn measure_layout_scope(deck: &Deck, visible_only: bool) -> Result<LayoutReport> {
+/// Measures what is drawn for the usual page, on a page of any size that only holds it.
+pub(crate) fn measure_drawing(deck: &Deck) -> Result<LayoutReport> {
+    measure_layout_scope(deck, false, SPARE)
+}
+
+fn measure_layout_scope(deck: &Deck, visible_only: bool, spare: f64) -> Result<LayoutReport> {
     let _phase = crate::timing::span(crate::timing::Phase::Layout);
     validate_deck(deck)?;
     let mut fonts = lock_installed().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
@@ -253,7 +278,7 @@ fn measure_layout_scope(deck: &Deck, visible_only: bool) -> Result<LayoutReport>
     if fonts.db().faces().next().is_none() { return Err(Error::Unsupported("no installed fonts available for measurement".into())); }
     let mut measurements = Vec::new(); let mut characters = 0;
     let fallback = Theme::default();
-    for slide in &deck.slides { visit(fonts, &slide.id, &slide.elements, &mut measurements, &mut characters, crate::design::slide_theme(slide, deck.design.as_ref()).unwrap_or(&fallback), visible_only)?; }
+    for slide in &deck.slides { visit(fonts, &slide.id, &slide.elements, &mut measurements, &mut characters, crate::design::slide_theme(slide, deck.design.as_ref()).unwrap_or(&fallback), visible_only, spare)?; }
     if let Some(design) = &deck.design {
         let mut active_layouts = BTreeSet::new();
         let mut active_masters = BTreeSet::new();
@@ -268,14 +293,14 @@ fn measure_layout_scope(deck: &Deck, visible_only: bool) -> Result<LayoutReport>
             if visible_only && !active_masters.contains(&master.id) { continue; }
             for element in &master.elements {
                 if visible_only && matches!(element, Element::Text { format, .. } if format.placeholder.is_some()) { continue; }
-                visit(fonts, &format!("master:{}", master.id), std::slice::from_ref(element), &mut measurements, &mut characters, crate::design::master_theme(design, &master.id), visible_only)?;
+                visit(fonts, &format!("master:{}", master.id), std::slice::from_ref(element), &mut measurements, &mut characters, crate::design::master_theme(design, &master.id), visible_only, spare)?;
             }
         }
         for layout in &design.layouts {
             if visible_only && !active_layouts.contains(&layout.id) { continue; }
             for element in &layout.elements {
                 if visible_only && matches!(element, Element::Text { format, .. } if format.placeholder.is_some()) { continue; }
-                visit(fonts, &format!("layout:{}", layout.id), std::slice::from_ref(element), &mut measurements, &mut characters, crate::design::master_theme(design, &layout.master_id), visible_only)?;
+                visit(fonts, &format!("layout:{}", layout.id), std::slice::from_ref(element), &mut measurements, &mut characters, crate::design::master_theme(design, &layout.master_id), visible_only, spare)?;
             }
         }
     }
@@ -365,7 +390,7 @@ pub(crate) fn text_height(text: &str, width: f64, size: f64, bold: bool, format:
 pub(crate) fn cells(table: &Element, theme: &Theme) -> Result<Vec<Measurement>> {
     let mut fonts = installed_fonts()?;
     let (mut measurements, mut characters) = (Vec::new(), 0);
-    visit(&mut fonts, "probe", std::slice::from_ref(table), &mut measurements, &mut characters, theme, false)?;
+    visit(&mut fonts, "probe", std::slice::from_ref(table), &mut measurements, &mut characters, theme, false, SPARE)?;
     Ok(measurements)
 }
 
@@ -373,7 +398,7 @@ pub(crate) fn cells(table: &Element, theme: &Theme) -> Result<Vec<Measurement>> 
 pub(crate) fn first_overflow(elements: &[Element], theme: &Theme) -> Result<Option<String>> {
     let mut fonts = installed_fonts()?;
     let (mut measurements, mut characters) = (Vec::new(), 0);
-    visit(&mut fonts, "probe", elements, &mut measurements, &mut characters, theme, false)?;
+    visit(&mut fonts, "probe", elements, &mut measurements, &mut characters, theme, false, SPARE)?;
     Ok(measurements.into_iter().find(|measurement| measurement.overflow).map(|measurement| measurement.element_id))
 }
 
@@ -586,7 +611,7 @@ mod tests {
         assert_eq!(key(&own, false, "text", &theme), None);
         // What is kept stays within its bound: a full memo starts again.
         forget();
-        let measurement = Measurement { slide_id: String::new(), element_id: String::new(), width: 1.0, height: 1.0, measured_width: 1.0, measured_height: 1.0, lines: 1, overflow: false, missing_glyphs: 0, requested_family: String::new(), fonts: Vec::new() };
+        let measurement = Measurement { slide_id: String::new(), element_id: String::new(), width: 1.0, height: 1.0, measured_width: 1.0, measured_height: 1.0, lines: 1, overflow: false, missing_glyphs: 0, requested_family: String::new(), fonts: Vec::new(), exhausted: false };
         let long = "x".repeat(MAX_REMEMBERED_BYTES / 8);
         for index in 0..20 { remember(format!("{index}{long}"), &measurement, false); }
         REMEMBERED.with(|remembered| {
@@ -605,7 +630,7 @@ mod tests {
         assert!(fit_part_text(&mut padded, &Theme::default()).unwrap().is_none());
         let mut fonts = FontSystem::new();
         let mut measurements = Vec::new();
-        visit(&mut fonts, "slide", &padded, &mut measurements, &mut 0, &Theme::default(), false).unwrap();
+        visit(&mut fonts, "slide", &padded, &mut measurements, &mut 0, &Theme::default(), false, SPARE).unwrap();
         assert!(!measurements[0].overflow);
         assert_eq!(measurements[0].width, 144.0);
         assert_eq!(measurements[0].height, 56.0);

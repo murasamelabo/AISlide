@@ -94,6 +94,50 @@ pub(crate) fn recognize_on(design: &Design, page: (u32, u32)) -> Option<(Geometr
     })
 }
 
+/// Geometry of the preset that a design comes from, also where somebody has changed its templates since, and its layout for content slides: as long as
+/// every text of a composed slide has a place in the layouts that holds a line of some words.
+pub(crate) fn recognize_edited(design: &Design) -> Option<(Geometry, &SlideLayout)> {
+    let style = style_of(design)?;
+    let made = build(style, Version::Second).ok()?.design;
+    let own = |id: &str| design.layouts.iter().find(|layout| layout.id == id && layout.master_id == "preset-master");
+    let holds = |element: &Element, template: &Element| match (element, template) {
+        (Element::Text { width, height, font_size, format, .. }, Element::Text { format: offered, .. }) => format.placeholder == offered.placeholder
+            && (offered.placeholder.as_ref().is_some_and(|placeholder| placeholder.index == crate::preset_stages::NUMERAL) || *width >= 8.0 * font_size && *height >= 1.15 * font_size),
+        _ => false,
+    };
+    let filled = |template: &Element| matches!(template, Element::Text { format, .. } if format.placeholder.is_some()) && crate::fields::special(template).is_none();
+    let complete = |id: &str| made.layouts.iter().find(|layout| layout.id == id).zip(own(id))
+        .is_some_and(|(made, own)| made.elements.iter().filter(|template| filled(template)).all(|template| own.elements.iter().any(|element| holds(element, template))));
+    let content = own("preset-title-only")?;
+    Kind::ALL.iter().map(|kind| kind.layout_id()).chain([content.id.as_str()]).all(complete).then(|| (geometry(style, Version::Second), content))
+}
+
+/// How many templates of a preset a design has where they are made for this page.
+fn in_place(design: &Design, made: &Design, page: (u32, u32)) -> usize {
+    let mut made = std::borrow::Cow::Borrowed(made);
+    if page != USUAL { crate::canvas::fit_templates(made.to_mut(), page); }
+    let frame = |element: &Element| { let (_, x, y, width, height) = element.bounds(); [x, y, width, height] };
+    let count = |own: &[Element], templates: &[Element]| templates.iter().filter(|template| own.iter().any(|element| {
+        element.bounds().0 == template.bounds().0 && frame(element).iter().zip(frame(template)).all(|(own, made)| (own - made).abs() <= 0.01)
+    })).count();
+    design.masters.iter().filter(|master| master.id == "preset-master").map(|master| count(&master.elements, &made.masters[0].elements)).sum::<usize>()
+        + made.layouts.iter().filter_map(|template| Some(count(&design.layouts.iter().find(|layout| layout.id == template.id)?.elements, &template.elements))).sum::<usize>()
+}
+
+/// A deck without slides on the usual page, for which slides are composed in our designs, and whether they come to its own page from there by scaling:
+/// `resize_canvas` with `keep` leaves templates and slides as they are where they fit. `None` for a deck of the usual page, and for one with another design.
+pub(crate) fn composing_page(deck: &Deck) -> Result<Option<(Deck, bool)>> {
+    let page = (deck.width, deck.height);
+    let Some((own, style)) = deck.design.as_ref().filter(|_| page != USUAL).and_then(|design| Some((design, style_of(design)?))) else { return Ok(None); };
+    let made = build(style, Version::Second)?.design;
+    if page.0 >= USUAL.0 && page.1 >= USUAL.1 && in_place(own, &made, USUAL) >= in_place(own, &made, page) {
+        return Ok(Some((Deck { width: USUAL.0, height: USUAL.1, ..deck.clone() }, false)));
+    }
+    let mut usual = crate::canvas::to_usual(deck);
+    if let Some(design) = &mut usual.design { settle_resized(design, own, page, USUAL)?; }
+    Ok(Some((usual, true)))
+}
+
 /// Catalog preset by ID.
 pub(crate) fn preset(id: &str) -> Result<Preset> {
     build(STYLES.iter().find(|style| style.id == id).ok_or_else(|| Error::Invalid(format!("design preset {id} not found; call design_presets for preset IDs")))?, Version::Second)
@@ -491,7 +535,11 @@ pub fn apply_with_warnings(deck: Deck, preset_id: &str) -> Result<(Deck, Vec<cra
     if page == USUAL || deck.design.as_ref().is_some_and(|design| matches!(identify(design), Ok(Some(_)))) { return dress(deck, preset_id, 1.0); }
     // A preset is made for the usual page. The deck comes to that page and back, and what the preset leaves alone stays as it is.
     let mut usual = crate::canvas::to_usual(&deck);
-    if let (Some(design), Some(own)) = (&mut usual.design, &deck.design) { settle_templates(design, own, page)?; }
+    if let (Some(design), Some(own)) = (&mut usual.design, &deck.design) {
+        // `resize_canvas` with `keep` leaves the templates of a new deck as they were on a larger page too.
+        if is_starter(own, USUAL)? { settle_starter(design, USUAL); }
+        settle_templates(design, own, page, USUAL)?;
+    }
     crate::design::follow_layouts(&mut usual);
     let (across, down) = crate::canvas::from_usual(page);
     let (mut dressed, warnings) = dress(usual.clone(), preset_id, across.min(down))?;
@@ -500,17 +548,27 @@ pub fn apply_with_warnings(deck: Deck, preset_id: &str) -> Result<(Deck, Vec<cra
     Ok((dressed, warnings))
 }
 
-/// Templates that came to the usual page with their deck, as they are made for it: a size that stopped at the end of its range on the other
-/// page, or was rounded in a file, comes back as another one.
-fn settle_templates(design: &mut Design, own: &Design, page: (u32, u32)) -> Result<()> {
-    if is_starter(own, page)? || is_starter(own, USUAL)? {
-        let made = Design::default();
-        design.masters.iter_mut().filter(|master| master.id == STARTER).for_each(|master| master.elements.clone_from(&made.masters[0].elements));
-        for layout in design.layouts.iter_mut().filter(|layout| layout.master_id == STARTER) {
-            if let Some(template) = made.layouts.iter().find(|template| template.id == layout.id) { layout.elements.clone_from(&template.elements); }
-        }
+/// Gives the master and the layouts of a new deck what they are made of on this page.
+fn settle_starter(design: &mut Design, page: (u32, u32)) {
+    let mut made = Design::default();
+    crate::canvas::fit_templates(&mut made, page);
+    design.masters.iter_mut().filter(|master| master.id == STARTER).for_each(|master| master.elements.clone_from(&made.masters[0].elements));
+    for layout in design.layouts.iter_mut().filter(|layout| layout.master_id == STARTER) {
+        if let Some(template) = made.layouts.iter().find(|template| template.id == layout.id) { layout.elements.clone_from(&template.elements); }
     }
-    let Some((preset, _)) = identify_on(own, page)? else { return Ok(()); };
+}
+
+/// `settle_templates` for a deck whose page gets another size. Templates that somebody has edited, and those of others, are only scaled.
+pub(crate) fn settle_resized(design: &mut Design, own: &Design, from: (u32, u32), to: (u32, u32)) -> Result<()> {
+    match settle_templates(design, own, from, to) { Err(Error::Conflict(_)) => Ok(()), settled => settled }
+}
+
+/// Templates that came to another page with their deck, as they are made for it: a size that stopped at the end of its range on the page before,
+/// or was rounded in a file, comes back as another one. `own` has them as they were there.
+fn settle_templates(design: &mut Design, own: &Design, from: (u32, u32), to: (u32, u32)) -> Result<()> {
+    if is_starter(own, from)? { settle_starter(design, to); }
+    let Some((mut preset, _)) = identify_on(own, from)? else { return Ok(()); };
+    crate::canvas::fit_templates(&mut preset.design, to);
     let settle = |elements: &mut [Element], templates: &[Element]| {
         for template in templates {
             let Some(element) = elements.iter_mut().find(|element| element.bounds().0 == template.bounds().0) else { continue; };

@@ -45,6 +45,8 @@ fn differences(left: &Value, right: &Value, path: &str) -> Vec<String> {
         (Value::Object(one), Value::Object(other)) => one.keys().chain(other.keys().filter(|key| !one.contains_key(*key))).flat_map(|key| differences(&left[key], &right[key], &format!("{path}/{key}"))).collect(),
         (Value::Array(one), Value::Array(other)) if one.len() == other.len() => one.iter().zip(other).enumerate().flat_map(|(at, (one, other))| differences(one, other, &format!("{path}/{at}"))).collect(),
         (Value::Number(one), Value::Number(other)) if (one.as_f64().unwrap() - other.as_f64().unwrap()).abs() < 0.03 => Vec::new(),
+        // Margins and indents are whole EMU.
+        (Value::Number(one), Value::Number(other)) if one.as_i64().zip(other.as_i64()).is_some_and(|(one, other)| one.abs() > 9525 && one.abs_diff(other) == 1) => Vec::new(),
         _ if left == right => Vec::new(),
         _ => vec![format!("{path}: {left} and {right}")],
     }
@@ -69,6 +71,74 @@ fn composed(design: &str) -> Value {
         {"op":"compose_slide","slide_id":"slide-3","id":"c","spec":{"title":"結論","pattern":{"id":"focus/statement"},"slots":{"statement":{"kind":"statement","text":"遅れは出発前の準備で半分に減らせる"}}}},
         {"op":"add_elements","slide_id":"slide-2","elements":own()}
     ])).unwrap()
+}
+
+/// Slides without a preset are composed on a page of any size, with their title, a source and the slide number. On a narrow page the text is as large as
+/// its width allows.
+#[test]
+fn a_slide_is_composed_on_a_page_of_any_size() {
+    let card = |label: &str| json!({"kind":"cards","items":[{"label":label,"detail":"A short text"}]});
+    let start = created(json!({}));
+    for (page, scale) in [([960, 540], 0.75), ([1280, 720], 1.0), ([960, 720], 1.0), ([1920, 1080], 1.5), ([2048, 1152], 1.6), ([2560, 1440], 2.0), ([3840, 2160], 3.0), ([4096, 3072], 4.2667), ([1080, 1350], 1.125), ([1080, 1920], 1.125), ([720, 1280], 0.75), ([2480, 3508], 2.5833)] {
+        let document = resized(&start, page);
+        let [width, height] = page.map(f64::from);
+        let tokens = request(json!({"op":"design_tokens","deck":document["deck"]}));
+        let sizes = |name: &str| number(&tokens["type_scale"], name);
+        assert!((sizes("title") - 36.0 * scale).abs() < 1.01 && (sizes("body") - 20.0 * scale).abs() < 1.01, "{page:?}: {}", tokens["type_scale"]);
+        let [title, body, footer] = ["title", "body", "footer"].map(|name| frame(&tokens["frames"][name]));
+        assert!(title[3] >= sizes("title") * 1.15 && footer[3] >= sizes("caption") * 1.15, "{page:?}: a line fits: {}", tokens["frames"]);
+        assert!(title[1] + title[3] <= body[1] && body[1] + body[3] <= footer[1] && footer[1] + footer[3] <= height, "{page:?}: {}", tokens["frames"]);
+        assert!(body[3] > height * 0.6, "{page:?}: {}", tokens["frames"]);
+        for (pattern, slots) in [("text/reading", json!({"body":paragraph("A few words")})), ("stack/1-1", json!({"top":card("One"),"bottom":card("Two")}))] {
+            let name = format!("{pattern} on {page:?}");
+            let made = applied(&document, json!([{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":{"title":"A short title","footer":"Source: own","pattern":{"id":pattern},"slots":slots}}])).unwrap_or_else(|error| panic!("{name}: {error}"));
+            for id in ["c-title", "c-footer", "c-page"] {
+                let [x, y, wide, high] = frame(element(&made, 0, id));
+                assert!(x >= 0.0 && y >= 0.0 && x + wide <= width && y + high <= height, "{name}: {id}");
+            }
+            assert!((number(element(&made, 0, "c-title"), "font_size") - sizes("title")).abs() < 0.01 || sizes("title") > 120.0, "{name}");
+            reopened(&made);
+        }
+        // Frames of the briefing profile follow the page, and its text the same scale.
+        let styles = request(json!({"op":"component_styles","deck":document["deck"],"profile":"technical_briefing"}));
+        assert!((number(&styles["roles"]["title"], "font_size") - 40.0 * scale).abs() < 0.1, "{page:?}: {}", styles["roles"]["title"]);
+    }
+}
+
+/// Slides without the sizes that words repeat of their frame. A frame says 120 px at most, so words that were larger on another page have a size of their own since.
+fn said_once(slides: &Value) -> Value {
+    match slides {
+        Value::Object(fields) => {
+            let mut fields: serde_json::Map<_, _> = fields.iter().map(|(name, value)| (name.clone(), said_once(value))).collect();
+            let size = fields.get("font_size").cloned();
+            for paragraph in fields.get_mut("format").and_then(|format| format.get_mut("paragraphs")).and_then(Value::as_array_mut).into_iter().flatten() {
+                for run in paragraph["runs"].as_array_mut().unwrap() { if size.is_some() && run["style"].get("font_size") == size.as_ref() { run["style"].as_object_mut().unwrap().remove("font_size"); } }
+            }
+            Value::Object(fields)
+        }
+        Value::Array(entries) => entries.iter().map(said_once).collect(),
+        other => other.clone(),
+    }
+}
+
+/// Text of a layout stops at 120 px. The page that the deck had before has it as it was, so the preset is still known as this one.
+#[test]
+fn a_deck_that_comes_back_from_another_page_has_its_design_again() {
+    let bare = created(json!({}));
+    let presets = ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"].map(|preset| (preset, composed(preset)));
+    for (name, start) in presets.into_iter().chain([("no preset", bare)]) {
+        // The way back from a page in portrait format leaves the texts of a slide a third of their size, which is less than a text can have.
+        for page in PAGES.into_iter().chain([[3840, 2160]]).chain((name == "no preset").then_some([1080, 1920])) {
+            let back = resized(&resized(&start, page), [1280, 720]);
+            assert_eq!(back["deck"]["design"], start["deck"]["design"], "{name} over {page:?}");
+            // On a page of other proportions the text takes the smaller factor, and there is no saying afterwards what it was before.
+            if page[0] * 9 == page[1] * 16 && page[1] < 2160 { assert_eq!(differences(&said_once(&back["deck"]["slides"]), &said_once(&start["deck"]["slides"]), ""), Vec::<String>::new(), "{name} over {page:?}"); }
+        }
+        // One way or two ways make no difference either.
+        let (over, straight) = (resized(&resized(&start, [2560, 1440]), [960, 720]), resized(&start, [960, 720]));
+        assert_eq!(over["deck"]["design"], straight["deck"]["design"], "{name}");
+        designed(&over, "stylish");
+    }
 }
 
 /// The page and the design of a deck can be changed in any order, also when the design is the one that the deck has.
@@ -166,6 +236,44 @@ fn a_new_picture_lies_on_the_page() {
     }
 }
 
+/// A picture and a process of which nobody has said how large they shall be take as much room on every page, and all of it in proportion.
+#[test]
+fn a_fitted_picture_and_a_process_take_as_much_room_as_on_the_usual_page() {
+    let base64 = |width: u32, height: u32| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(width, height, image::Rgb([51, 102, 153]))).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        STANDARD.encode(bytes.into_inner())
+    };
+    let steps = |count: usize| json!(["Collect", "Verify", "Publish", "Measure", "Improve", "Repeat"][..count]);
+    let picture = |width, height| json!({"op":"create_picture","base64":base64(width, height),"mime_type":"image/png","alt":"A plain area"});
+    for input in [picture(160, 90), picture(64, 64), picture(60, 90), json!({"op":"create_diagram","steps":steps(2)}), json!({"op":"create_diagram","steps":steps(6)})] {
+        let make = |page: Option<[u32; 2]>| { let mut value = input.clone(); value["id"] = json!("new"); if let Some([width, height]) = page { value["page"] = json!({"width":width,"height":height}); } request(value) };
+        let usual = make(None);
+        assert_eq!(make(Some([1280, 720])), usual);
+        for page in PAGES.into_iter().chain([[720, 1280], [1080, 1080], [1920, 800], [400, 400]]) {
+            let (made, name) = (make(Some(page)), format!("{} on {page:?}", usual["type"]));
+            let [across, down] = [f64::from(page[0]) / 1280.0, f64::from(page[1]) / 720.0];
+            let even = across.min(down);
+            let [across, down] = if even > 1.0 { [even, even] } else { [across.min(1.0), down.min(1.0)] };
+            let ([x, y, width, height], [left, top, wide, high]) = (frame(&made), frame(&usual));
+            assert!((x - left * across).abs() < 0.01 && (y - top * down).abs() < 0.01 && x + width <= f64::from(page[0]) && y + height <= f64::from(page[1]), "{name}: {:?}", frame(&made));
+            if usual["type"] == "picture" { assert!((width - wide * even).abs() < 0.01 && (height - high * even).abs() < 0.01, "{name}: {width} x {height}"); }
+            else {
+                assert!((width - wide * across).abs() < 0.01 && made["view_width"] == made["width"] && made["view_height"] == made["height"], "{name}");
+                for (child, before) in made["children"].as_array().unwrap().iter().zip(usual["children"].as_array().unwrap()).filter(|(child, _)| child["type"] == "text") { assert!((number(child, "font_size") - (number(before, "font_size") * even).max(8.0)).abs() < 0.01, "{name}: {child}"); }
+            }
+            let document = resized(&created(json!({})), page);
+            let changed = applied(&document, json!([{"op":"add_elements","slide_id":"slide-1","elements":[made]}])).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let found = request(json!({"op":"preflight_presentation","document":changed,"options":{"page_indices":[0]}}))["findings"].clone();
+            assert!(found.as_array().unwrap().iter().all(|finding| finding["code"] != "TEXT_OVERFLOW" && finding["code"] != "OFF_SLIDE"), "{name}: {found}");
+            if usual["type"] != "picture" { continue; }
+            let mut operation = input.clone();
+            for (field, value) in [("op", "add_picture"), ("slide_id", "slide-1"), ("id", "new")] { operation[field] = json!(value); }
+            assert_eq!(element(&applied(&document, json!([operation])).unwrap(), 0, "new"), element(&changed, 0, "new"), "{name}");
+        }
+    }
+}
+
 fn example(id: &str) -> Value { request(json!({"op":"part_catalog"}))["presets"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["example"].clone() }
 
 fn inserted(document: &Value, spec: &Value) -> Value {
@@ -212,7 +320,8 @@ fn a_part_takes_a_frame_of_its_own_on_a_larger_page() {
     let layout = json!({"x":96,"y":216,"width":1728,"height":768,"show_title":true});
     let nodes = json!([{"id":"a","label":"Alpha","x":40,"y":120,"width":320,"height":160},{"id":"b","label":"Beta","x":730,"y":120,"width":320,"height":160}]);
     let graph = json!({"version":1,"title":"Path","show_title":false,"nodes":nodes,"edges":[{"id":"e","source":"a","target":"b"}]});
-    let mut operations = vec![json!({"op":"add_graph","slide_id":"slide-1","id":"part","layout":layout,"spec":graph})];
+    let arranged = request(json!({"op":"layout_graph","input":{"version":1,"title":"Path","nodes":[{"id":"a","label":"Alpha"},{"id":"b","label":"Beta"},{"id":"c","label":"Gamma"}],"edges":[{"id":"ab","source":"a","target":"b"},{"id":"bc","source":"b","target":"c"}]}}));
+    let mut operations: Vec<_> = [graph, arranged].into_iter().map(|graph| json!({"op":"add_graph","slide_id":"slide-1","id":"part","layout":layout,"spec":graph})).collect();
     for id in ["flow/balanced", "flow/swimlane", "correlation/c4-container", "matrix/labeled"] {
         let mut spec = example(id);
         spec["layout"] = layout.clone();
@@ -293,6 +402,209 @@ fn a_page_number_stays_a_field_when_its_deck_is_resized_and_saved_again() {
         for page in [[960, 540], [1280, 720], [1920, 1080]] {
             document = reopened(&resized(&reopened(&document), page));
             assert_eq!(numbers(&document), expected, "{setup} {page:?}");
+        }
+    }
+}
+
+
+/// The colors of an element and of all that is in it, in their order.
+fn colors(element: &Value) -> Vec<String> {
+    match element {
+        Value::Object(fields) => fields.values().flat_map(colors).collect(),
+        Value::Array(entries) => entries.iter().flat_map(colors).collect(),
+        Value::String(text) if text.starts_with('@') || text.len() == 6 && text.bytes().all(|byte| byte.is_ascii_hexdigit()) => vec![text.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the part is stale, and how many times as wide and as high as its definition it is, in hundredths.
+fn state(document: &Value, part: usize) -> (bool, Option<[i64; 2]>) {
+    let part = &document["parts"][part];
+    (part["stale"].as_bool().unwrap(), part.get("scaled").map(|scaled| ["across", "down"].map(|side| (number(scaled, side) * 100.0).round() as i64)))
+}
+
+fn renamed(document: &Value, part: usize) -> Result<Value, String> {
+    let part = &document["parts"][part];
+    let mut spec = part["spec"].clone();
+    spec["title"] = json!("Another title");
+    execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":part["slide_id"],"id":part["element_id"],"spec":spec})).map(|answer| answer["document"].clone()).map_err(|error| error.to_string())
+}
+
+fn drawing(document: &Value, part: usize) -> &Value {
+    let part = &document["parts"][part];
+    let slide = document["deck"]["slides"].as_array().unwrap().iter().position(|slide| slide["id"] == part["slide_id"]).unwrap();
+    element(document, slide, part["element_id"].as_str().unwrap())
+}
+
+/// A diagram that came to another page with its slide is what it was, only larger or smaller. It has the colors of another design as on the usual page, and back
+/// there it can be changed again, also when the file was saved and opened on the way.
+#[test]
+fn a_diagram_goes_to_another_page_and_back_with_its_definition() {
+    let pages = [([1920, 1080], [150, 150]), ([960, 540], [75, 75]), ([1366, 768], [107, 107]), ([960, 720], [75, 100])];
+    for (index, id) in ["flow/cards", "list-horizontal/icon-cards", "cycle/labeled", "matrix/swot", "tree/org-chart", "list/agenda"].into_iter().enumerate() {
+        let made = inserted(&created(json!({"design_preset":"public"})), &example(id));
+        let expected = colors(drawing(&designed(&made, "pop").0, 0));
+        // The first one goes to all pages, and the others to one of them each.
+        for (page, factors) in pages.into_iter().enumerate().filter(|(at, _)| index == 0 || index % pages.len() == *at).map(|(_, page)| page) {
+            let place = format!("{id} {page:?}");
+            let there = resized(&made, page);
+            assert_eq!(state(&there, 0), (true, Some(factors)), "{place}");
+            // On a page of other proportions the way back would make the texts of the deck smaller, so nobody is sent there.
+            let refused = renamed(&there, 0).unwrap_err();
+            assert!(refused.contains("part metadata is stale") && refused.contains("a page of 1280 x 720") == (page != [960, 720]) && refused.contains("a page of other proportions") == (page == [960, 720]), "{place}: {refused}");
+            let colored = designed(&there, "pop").0;
+            assert_eq!(colors(drawing(&colored, 0)), expected, "{place}");
+            // This one has nothing but colors of the theme, which are the same words in every design.
+            assert!(id == "cycle/labeled" || colors(drawing(&there, 0)) != expected, "{place}");
+            for (name, document) in [("there", &there), ("saved", &reopened(&there)), ("colored", &colored), ("saved twice", &reopened(&reopened(&colored)))] {
+                assert_eq!(state(document, 0), state(&there, 0), "{place} {name}");
+                let back = resized(document, [1280, 720]);
+                assert_eq!(state(&back, 0), (false, None), "{place} {name}");
+                let changed = renamed(&back, 0).unwrap_or_else(|error| panic!("{place} {name}: {error}"));
+                assert_eq!(state(&changed, 0), (false, None), "{place} {name}");
+                if name == "there" && matches!(page, [1920, 1080] | [960, 540]) { assert_eq!(differences(drawing(&back, 0), drawing(&made, 0), ""), Vec::<String>::new(), "{place}"); }
+            }
+            // What somebody has changed by hand stays theirs.
+            let mut own = drawing(&there, 0).clone();
+            own["children"][0]["width"] = json!(number(&own["children"][0], "width") - 1.0);
+            let at = there["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["id"] == own["id"]).unwrap();
+            let operations = json!([{"op":"replace","path":format!("/deck/slides/0/elements/{at}"),"value":own}]);
+            let answer = request(json!({"op":"transaction","document":there,"transaction":{"expected_revision":there["revision"],"expected_hash":there["hash"],"operations":operations}}));
+            let edited = &answer["document"];
+            let back = resized(edited, [1280, 720]);
+            for document in [edited, &back] {
+                assert_eq!(state(document, 0), (true, None), "{place}");
+                assert!(renamed(document, 0).unwrap_err().contains("Undo that edit"), "{place}");
+            }
+            let undone = request(json!({"op":"undo_transaction","document":edited,"expected_revision":edited["revision"],"receipt":answer["receipt"]}))["document"].clone();
+            assert_eq!(undone["parts"], there["parts"], "{place}");
+        }
+    }
+}
+
+/// None of the steps that follow an edit changes a diagram that goes along with its page.
+#[test]
+fn every_diagram_keeps_its_definition_on_another_page() {
+    const SLIDES: usize = 22;
+    let one = created(json!({"design_preset":"trust"}));
+    let copies: Vec<_> = (2..=SLIDES).map(|slide| json!({"op":"duplicate","slide_id":"slide-1","id":format!("slide-{slide}")})).collect();
+    let start = request(json!({"op":"edit_slides","document":one,"expected_revision":one["revision"],"operations":copies}))["document"].clone();
+    for presets in request(json!({"op":"part_catalog"}))["presets"].as_array().unwrap().chunks(SLIDES) {
+        // One on each slide, for a deck takes about as long as its diagrams together.
+        let added: Vec<_> = presets.iter().enumerate().map(|(slide, preset)| json!({"op":"add_part","slide_id":format!("slide-{}", slide + 1),"id":"part","spec":preset["example"]})).collect();
+        let made = applied(&start, json!(added)).unwrap();
+        for (name, document) in [("made", &made), ("opened", &reopened(&made))] {
+            let there = resized(document, [1920, 1080]);
+            let back = resized(&there, [1280, 720]);
+            for (part, preset) in presets.iter().enumerate() {
+                assert_eq!([&there, &back].map(|document| state(document, part)), [(true, Some([150, 150])), (false, None)], "{} {name}", preset["id"]);
+            }
+        }
+    }
+}
+
+/// Copies of a diagram on another page are managed parts too, wherever they come from, and an edit of its words says what it does to the part.
+#[test]
+fn a_diagram_on_another_page_is_copied_with_its_definition() {
+    let made = inserted(&created(json!({"design_preset":"public"})), &example("flow/cards"));
+    let there = resized(&made, [1920, 1080]);
+    let id = there["parts"][0]["element_id"].clone();
+    let ask = |document: &Value, mut value: Value| { value["document"] = document.clone(); value["expected_revision"] = document["revision"].clone(); execute_request(value) };
+    let element = json!({"op":"edit_elements","slide_id":"slide-1","operations":[{"op":"duplicate","id":id,"new_id":"second"}]});
+    let slide = json!({"op":"edit_slides","operations":[{"op":"duplicate","slide_id":"slide-1","id":"second"}]});
+    let clipboard = ask(&there, json!({"op":"edit_selection","slide_id":"slide-1","operation":{"op":"copy","ids":[id],"format":"keep_source_formatting"}})).unwrap()["clipboard"].clone();
+    let paste = json!({"op":"edit_selection","slide_id":"slide-1","operation":{"op":"paste","id_prefix":"second","dx":0,"dy":0},"clipboard":clipboard});
+    for (name, copy) in [("element", &element), ("slide", &slide), ("clipboard", &paste)] {
+        let answer = ask(&there, copy.clone()).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let copied = answer.get("transaction").unwrap_or(&answer)["document"].clone();
+        assert_eq!([state(&copied, 0), state(&copied, 1)], [(true, Some([150, 150])); 2], "{name}");
+        let back = resized(&copied, [1280, 720]);
+        for part in 0..2 { assert_eq!(state(&renamed(&back, part).unwrap(), part), (false, None), "{name}"); }
+    }
+    // Slides of the usual page come to a presentation with a larger one, as `import_slides` says that they can.
+    let target = resized(&created(json!({"design_preset":"trust"})), [1920, 1080]);
+    let imported = ask(&target, json!({"op":"import_slides","expected_hash":target["hash"],"source":there,"source_slide_ids":["slide-1"],"prefix":"in"})).unwrap()["document"].clone();
+    assert_eq!(state(&imported, 0), (true, Some([150, 150])));
+    assert_eq!(state(&renamed(&resized(&imported, [1280, 720]), 0).unwrap(), 0), (false, None));
+    let word = made["parts"][0]["spec"]["data"]["steps"][0]["label"].as_str().unwrap();
+    let replaced = ask(&there, json!({"op":"replace_text","options":{"search":{"query":word},"replacement":"New","replace_all":true}})).unwrap();
+    assert!(replaced["render_warnings"].as_array().unwrap().iter().any(|warning| warning["code"] == "MANAGED_PART_STALE"), "{}", replaced["render_warnings"]);
+    assert_eq!(state(&replaced["document"], 0), (true, None));
+}
+
+/// A version that does not know the size of a part passes over it and takes the part for one that was changed by hand, as it always did.
+#[test]
+fn the_size_of_a_diagram_does_not_keep_an_earlier_version_from_opening_the_file() {
+    let there = resized(&inserted(&created(json!({"design_preset":"public"})), &example("flow/cards")), [1920, 1080]);
+    let saved = STANDARD.decode(request(json!({"op":"export_presentation","document":there}))["base64"].as_str().unwrap()).unwrap();
+    let mut package = aislide_core::package::Package::open(saved).unwrap();
+    let path = package.parts().keys().find(|path| path.starts_with("customXml/aislide-provenance")).unwrap().clone();
+    let record = package.text(&path).unwrap().to_owned();
+    let (before, scaled) = record.split_once(" scaled=\"").unwrap();
+    let (scaled, after) = scaled.split_once('"').unwrap();
+    assert!(scaled.contains("render_sha256") && !record.contains("name=\"scaled\""), "{scaled}");
+    package.replace_part(&path, format!("{before}{after}").into_bytes()).unwrap();
+    let opened = request(json!({"op":"open_presentation","id":"earlier","base64":STANDARD.encode(package.save().unwrap())}))["document"].clone();
+    assert_eq!(state(&opened, 0), (true, None));
+    assert!(renamed(&opened, 0).unwrap_err().contains("Undo that edit"));
+}
+
+
+/// Somebody can keep the deck of before, or the diagram alone, and put it back into a presentation whose page got another size since. It is what the definition
+/// draws, and the presentation can be worked with.
+#[test]
+fn a_diagram_that_is_put_back_is_what_its_definition_draws() {
+    let made = inserted(&created(json!({"design_preset":"public"})), &example("flow/cards"));
+    let there = resized(&made, [1920, 1080]);
+    let at = there["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["id"] == "part").unwrap();
+    for (name, path, value) in [("the deck", "/deck".to_owned(), &made["deck"]), ("the diagram", format!("/deck/slides/0/elements/{at}"), drawing(&made, 0))] {
+        let answer = request(json!({"op":"transaction","document":there,"transaction":{"expected_revision":there["revision"],"expected_hash":there["hash"],"operations":[{"op":"replace","path":path,"value":value}]}}));
+        let back = answer["document"].clone();
+        assert_eq!((state(&back, 0), state(&reopened(&back), 0)), ((false, None), (false, None)), "{name}");
+        request(json!({"op":"export_project","document":back}));
+        assert_eq!(state(&renamed(&back, 0).unwrap(), 0), (false, None), "{name}");
+        let undone = request(json!({"op":"undo_transaction","document":back,"expected_revision":back["revision"],"receipt":answer["receipt"]}))["document"].clone();
+        assert_eq!((&undone["deck"], &undone["parts"]), (&there["deck"], &there["parts"]), "{name}");
+    }
+}
+
+/// By how much a text may be higher than its frame, for other fonts and roundings, grows with the page. What has room on the usual page has it on a larger one.
+#[test]
+fn a_text_with_room_on_the_usual_page_has_it_on_a_larger_one() {
+    let overflows = |document: &Value| request(json!({"op":"measure_layout","deck":document["deck"]}))["measurements"].as_array().unwrap().iter().find(|text| text["element_id"] == "line").unwrap()["overflow"].as_bool().unwrap();
+    // A line of 20 px is 23 px high, in whatever font.
+    for (missing, expected) in [(0.0, false), (0.8, false), (1.5, true)] {
+        let line = json!({"type":"text","id":"line","x":100.0,"y":100.0,"width":300.0,"height":23.0 - missing,"text":"One line","font_size":20.0,"color":"@dk1","bold":false,"format":{"padding":{"left":0,"right":0,"top":0,"bottom":0}}});
+        let usual = applied(&created(json!({})), json!([{"op":"add_elements","slide_id":"slide-1","elements":[line]}])).unwrap();
+        assert_eq!(overflows(&usual), expected, "{missing}");
+        for page in [[1920, 1080], [3840, 2160]] { assert_eq!(overflows(&resized(&usual, page)), expected, "{missing} {page:?}"); }
+    }
+}
+
+/// A file has its sizes in hundredths of a point, and those of the levels in halves of one. The presentation is known by them on the page that it was saved on, so
+/// all levels go along with it from there.
+#[test]
+fn a_file_with_rounded_sizes_takes_all_its_levels_to_another_page() {
+    let levels = |document: &Value| -> Vec<f64> {
+        let saved = STANDARD.decode(request(json!({"op":"export_presentation","document":document}))["base64"].as_str().unwrap()).unwrap();
+        let package = aislide_core::package::Package::open(saved).unwrap();
+        let master = package.text("ppt/slideMasters/slideMaster1.xml").unwrap();
+        let body = master.split_once("<p:bodyStyle>").unwrap().1.split_once("</p:bodyStyle>").unwrap().0;
+        body.split("<a:defRPr").skip(1).filter_map(|level| level.split_once('>')?.0.split_once(" sz=\"")?.1.split_once('"')?.0.parse().ok()).collect()
+    };
+    // With words in a star the file is one of those that are read with all that their texts take from the master. A plain one shows the same without that.
+    let star = json!({"type":"shape","id":"star","preset":"star5","x":100,"y":200,"width":400,"height":200,"fill":"@accent1","stroke":"@accent1","stroke_width":1,"text":"Words","font_size":20,"color":"@lt1","bold":false});
+    let plain = created(json!({"design_preset":"trust"}));
+    let starred = applied(&plain, json!([{"op":"add_elements","slide_id":"slide-1","elements":[star]}])).unwrap();
+    for (made, reading) in [(&plain, Value::Null), (&starred, json!(2))] {
+        let usual = levels(made);
+        assert!(usual.len() > 2, "{usual:?}");
+        for page in [[960, 540], [1000, 700], [1058, 595]] {
+            let there = reopened(&resized(made, page));
+            assert_eq!(there["origin"]["reading"], reading, "{page:?}");
+            for (target, factor) in [([1280, 720], 1.0), ([1920, 1080], 1.5)] {
+                for (now, usual) in levels(&resized(&there, target)).into_iter().zip(&usual) { assert!((now - usual * factor).abs() < 90.0, "{page:?} {target:?}: {now} for {}", usual * factor); }
+            }
         }
     }
 }

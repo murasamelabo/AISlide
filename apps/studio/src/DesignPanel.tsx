@@ -8,7 +8,7 @@ import { Tool } from './Tool'
 import type { AuxiliaryDesign, Deck, Design, DesignField, DesignPreset, Element, Placeholder, Slide, Theme } from './types'
 
 type Target = { kind: 'master' | 'layout' | 'notes_master' | 'handout_master'; id: string }
-export function DesignPanel({ design, deck, preserveStructure = false, onSave, onPreset, onBusy }: { design: Design; deck: Deck; preserveStructure?: boolean; onSave: (design: Design, auxiliary: AuxiliaryDesign | null) => Promise<void>; onPreset: (id: string, draft: Design) => Promise<void>; onBusy: (busy: boolean) => void }) {
+export function DesignPanel({ design, deck, preserveStructure = false, onSave, onPreset, onBusy }: { design: Design; deck: Deck; preserveStructure?: boolean; onSave: (design: Design, auxiliary: AuxiliaryDesign | null) => Promise<void>; onPreset: (id: string, draft: Design, auxiliary: AuxiliaryDesign | null) => Promise<void>; onBusy: (busy: boolean) => void }) {
   const [draft, setDraft] = useState(structuredClone(design))
   const [auxiliary, setAuxiliary] = useState<AuxiliaryDesign | null>(structuredClone(deck.auxiliary_design ?? null))
   const [presets, setPresets] = useState<DesignPreset[]>([])
@@ -123,7 +123,7 @@ export function DesignPanel({ design, deck, preserveStructure = false, onSave, o
       </div>
       {!allowed && <p role="status">This imported presentation has no preset master. Create a new presentation to add the preset layouts.</p>}
       {error && <p className="error modal-error" role="alert">{error}</p>}
-      <div className="modal-actions"><span>{preset.design.layouts.length} layouts</span><button type="button" className="primary" disabled={busy || !allowed} onClick={() => void perform(() => onPreset(preset.id, draft))}><Check size={18} />Use preset</button></div>
+      <div className="modal-actions"><span>{preset.design.layouts.length} layouts</span><button type="button" className="primary" disabled={busy || !allowed} onClick={() => void perform(() => onPreset(preset.id, draft, auxiliary))}><Check size={18} />Use preset</button></div>
     </div>
   }
   const preview: Slide = { id: target.id, title: active.name, background: active.background ?? ownerMaster.background, elements: active.elements, notes: '', hide_master_graphics: Boolean(auxiliaryKey) || target.kind === 'master', layout_id: target.kind === 'layout' ? target.id : draft.layouts.find((layout) => layout.master_id === owner)?.id }
@@ -145,7 +145,7 @@ export function DesignPanel({ design, deck, preserveStructure = false, onSave, o
         </div>
         <input ref={imageInput} hidden type="file" aria-label="Design picture file" accept="image/png,image/jpeg" onChange={(event) => {
           const file = event.target.files?.[0]; event.target.value = ''; if (!file) return
-          void perform(async () => { if (file.size > 1024 * 1024) throw new Error('Picture must be at most 1 MiB'); const picture = await core<Element>({ op: 'create_picture', id: `logo-${crypto.randomUUID().slice(0, 8)}`, base64: await fileBase64(file), mime_type: file.type, alt: file.name }); const factor = Math.min(200 / picture.width, 100 / picture.height); const next = { ...picture, x: Math.max(0, deck.width - 280), y: 40, width: picture.width * factor, height: picture.height * factor }; editTarget({ elements: [...active.elements, next] }); setSelected(next.id) })
+          void perform(async () => { if (file.size > 1024 * 1024) throw new Error('Picture must be at most 1 MiB'); const picture = await core<Element>({ op: 'create_picture', id: `logo-${crypto.randomUUID().slice(0, 8)}`, base64: await fileBase64(file), mime_type: file.type, alt: file.name }); const factor = Math.min(200 / picture.width, 100 / picture.height); const next = { ...picture, x: Math.max(0, pageSize.width - 280), y: 40, width: picture.width * factor, height: picture.height * factor }; editTarget({ elements: [...active.elements, next] }); setSelected(next.id) })
         }} />
         {auxiliaryKey && <label className="field">Preview page<input aria-label="Auxiliary preview page" type="number" min={1} max={128} value={previewPage} onChange={(event) => setPreviewPage(Math.min(128, Math.max(1, event.currentTarget.valueAsNumber || 1)))} /></label>}
         <div style={auxiliaryKey ? { width: '100%', maxWidth: `${pageSize.width / pageSize.height * 58}vh`, marginInline: 'auto' } : undefined}><SlideSurface slide={preview} design={previewDesign} width={pageSize.width} height={pageSize.height} pageNumber={auxiliaryKey ? previewPage : undefined} selected={selected} onSelect={setSelected} onMove={(id, x, y) => { const element = active.elements.find((entry) => entry.id === id); if (element) replaceElement({ ...element, x, y }) }} onResize={(id, width, height) => { const element = active.elements.find((entry) => entry.id === id); if (element) replaceElement({ ...element, width, height }) }} onEdit={async (element) => replaceElement(element)} /></div>

@@ -4135,3 +4135,73 @@ fn issue163_a_part_subtitle_that_does_not_fit_is_a_diagnostic_with_its_path() {
         assert!(found["message"].as_str().unwrap().contains("shorten it"), "{name}: {found}");
     }
 }
+
+
+/// The diagram of a guided slide keeps the text sizes of its deck on another page. With another design it has the colors there that it has on the usual page.
+#[test]
+fn a_guided_diagram_takes_the_colors_of_a_design_on_another_page() {
+    let asked = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let resized = |document: &Value, width: u32, height: u32| asked(json!({"op":"resize_canvas","document":document,"expected_revision":document["revision"],"width":width,"height":height,"mode":"scale"}))["document"].clone();
+    let designed = |document: &Value| {
+        let deck = asked(json!({"op":"apply_design_preset","deck":document["deck"],"origin":document["origin"],"parts":document["parts"],"preset_id":"pop","include_warnings":true}))["deck"].clone();
+        asked(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}}))["document"].clone()
+    };
+    let shape = |document: &Value| { let mut fills = Vec::new(); collect_fills(&first_part(document), &mut fills); fills };
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"guided-page","input":issue148_input("reading")})).unwrap()["document"].clone();
+    let there = resized(&created, 1920, 1080);
+    let (usual, large) = (designed(&created), designed(&there));
+    assert_eq!(shape(&large), shape(&usual));
+    assert_ne!(large["deck"]["design"]["theme"], there["deck"]["design"]["theme"]);
+    assert_eq!((&large["parts"][0]["stale"], &large["parts"][0]["scaled"]["across"], &large["parts"][0]["text_finish"]), (&json!(true), &json!(1.5), &created["parts"][0]["text_finish"]));
+    let back = resized(&large, 1280, 720);
+    let mut spec = back["parts"][0]["spec"].clone();
+    spec["data"]["graph"]["nodes"][1]["label"] = json!("変換と検査");
+    assert_eq!(update_first_part(&back, &spec).unwrap()["document"]["parts"][0]["stale"], false);
+}
+
+fn collect_fills(element: &Value, fills: &mut Vec<Value>) {
+    for field in ["fill", "stroke", "color"] { if let Some(color) = element.get(field) { fills.push(color.clone()); } }
+    for child in element["children"].as_array().into_iter().flatten() { collect_fills(child, fills); }
+}
+
+
+/// Guided creation fits a part to the body of its slide, which may have another shape than the frame that the part was drawn for. The lines of a diagram go with
+/// its small circles there too, with their numbers, and so does an icon in a circle.
+#[test]
+fn the_lines_of_a_diagram_go_with_its_circles_into_the_body_of_a_guided_slide() {
+    let node = |id: &str, label: &str, x: i32, y: i32| json!({"id":id,"label":label,"kind":"ellipse","x":x,"y":y,"width":110,"height":110,"font_size":14});
+    let mut marked = node("d", "済", 900, 100);
+    marked["icon"] = json!({"base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==","mime_type":"image/png","alt":"Synthetic mark"});
+    let graph = json!({"version":1,"title":"流れ","show_title":false,"nodes":[node("a", "受付", 100, 100), node("b", "確認", 100, 360), node("c", "送付", 500, 100), marked],
+        "edges":[{"id":"down","source":"a","target":"b"},{"id":"across","source":"a","target":"c","source_port":"top","target_port":"bottom","route":"straight","badge":{"number":1,"position":0.3}},{"id":"bent","source":"b","target":"c","route":"elbow","source_port":"right","target_port":"bottom"}]});
+    for (name, settings) in ISSUE139_CONTEXTS.iter().take(2) {
+        for (width, height) in [(1152, 512), (900, 512), (760, 480)] {
+            let part = json!({"version":1,"preset":"diagram/custom","title":"流れ","data":{"kind":"diagram","graph":graph},"layout":{"x":64,"y":144,"width":width,"height":height,"show_title":false}});
+            let created = execute_request(json!({"op":"create_guided_presentation","id":"circles","input":issue140_input(part, "/data/graph/nodes/0/label", serde_json::from_str(settings).unwrap())})).unwrap_or_else(|error| panic!("{name} {width}x{height}: {error}"));
+            let part = issue140_part(&created);
+            let field = |element: &Value, name: &str| element[name].as_f64().unwrap();
+            let lines = issue139_children(&part, "connector");
+            assert_eq!(lines.len(), 3);
+            for line in lines {
+                let points = line["routing"]["points"].as_array().unwrap();
+                for (end, point) in [("start", &points[0]), ("end", points.last().unwrap())] {
+                    let circle = part["children"].as_array().unwrap().iter().find(|child| child["id"] == line[end]["element_id"]).unwrap();
+                    let away = |at: usize, start: &str, extent: &str| (field(line, start) + point[at].as_f64().unwrap() * field(line, extent) - field(circle, start)) / field(circle, extent) * 2.0 - 1.0;
+                    let reach = away(0, "x", "width").hypot(away(1, "y", "height"));
+                    assert!((reach - 1.0).abs() < 0.01, "{name} {width}x{height}: {} {end} is {reach:.3} of the way to the outline", line["id"]);
+                }
+            }
+            let named = |ending: &str| part["children"].as_array().unwrap().iter().find(|child| child["id"].as_str().unwrap().ends_with(ending)).unwrap();
+            let middle = |element: &Value| [field(element, "x") + field(element, "width") / 2.0, field(element, "y") + field(element, "height") / 2.0];
+            let (line, number) = (named("-e-across"), middle(named("-eb-across")));
+            let [start, end] = [0, 1].map(|index| { let point = &line["routing"]["points"][index]; [field(line, "x") + point[0].as_f64().unwrap() * field(line, "width"), field(line, "y") + point[1].as_f64().unwrap() * field(line, "height")] });
+            let way = [end[0] - start[0], end[1] - start[1]];
+            let beside = (way[0] * (number[1] - start[1]) - way[1] * (number[0] - start[0])).abs() / way[0].hypot(way[1]);
+            assert!(beside < 0.05, "{name} {width}x{height}: the number is {beside:.2} beside its line");
+            let (circle, icon) = (named("-n-d"), named("-ni-d"));
+            let corners = [0.0, 1.0].into_iter().flat_map(|right| [0.0, 1.0].map(|below| [field(icon, "x") + field(icon, "width") * right, field(icon, "y") + field(icon, "height") * below]));
+            let radius = field(circle, "width") / 2.0;
+            assert!(corners.into_iter().all(|corner| (corner[0] - middle(circle)[0]).hypot(corner[1] - middle(circle)[1]) < radius), "{name} {width}x{height}: the icon is not in its circle");
+        }
+    }
+}

@@ -734,6 +734,39 @@ fn dashboards_headed_visuals_profiles_logos_and_larger_grids_are_set_in_every_de
 }
 
 #[test]
+fn stacks_beside_each_other_stay_in_line_when_one_of_them_has_a_longer_text() {
+    type Slots = serde_json::Map<String, Value>;
+    let label = |text: &str| json!({"kind":"label","text":text});
+    let chart = json!({"kind":"chart","chart":{"kind":"column","categories":["4月","5月","6月"],"series":[{"name":"件数","values":[20, 40, 30],"color":"@accent1"}]}});
+    let photo = json!({"kind":"image","base64":picture(480, 320, image::ImageFormat::Png),"mime_type":"image/png","alt":"見本"});
+    let names = ["件数", "六月までの問い合わせの件数と前の年の同じ月との比較", "費用"];
+    let steps = [("画面を開く", "案内のメールにあるリンクを使う。"), ("内容を入力する", "期間と理由を入力し、必要な書類を添付してから、上長の名前を選んで送る。"), ("結果を待つ", "承認されるとメールが届く。")];
+    let row = |role: &str, count: usize, content: &dyn Fn(usize) -> Value| (0..count).map(|index| (format!("{role}-{}", index + 1), content(index))).collect::<Slots>();
+    let visuals = |role: &str, count: usize, visual: &Value| row(role, count, &|_| visual.clone());
+    let metrics = row("metric", 3, &|index| { let (value, name) = [("12件", "障害"), ("4.8%", "解約率"), ("1,240", "問い合わせ")][index]; json!({"kind":"metric","value":value,"label":name}) });
+    let pages: [(&str, [&str; 2], usize, Vec<Slots>); 4] = [
+        ("compare/visuals", ["heading", "visual"], 3, vec![row("heading", 3, &|index| label(names[index])), visuals("visual", 3, &chart)]),
+        ("media/gallery-3", ["caption", "image"], 3, vec![row("caption", 3, &|index| label(names[index])), visuals("image", 3, &photo)]),
+        ("media/image-steps", ["step", "image"], 3, vec![row("step", 3, &|index| card(steps[index].0, steps[index].1)), visuals("image", 3, &photo)]),
+        ("compound/dashboard", ["heading", "chart"], 2, vec![metrics, row("heading", 2, &|index| label(["件数", "六月までの問い合わせの件数と、前の年の同じ月と比べた増え方"][index])), visuals("chart", 2, &chart)]),
+    ];
+    for preset in DESIGNS {
+        for (pattern, roles, count, slots) in &pages {
+            let slots: Slots = slots.iter().flatten().map(|(slot, content)| (slot.clone(), content.clone())).collect();
+            let result = compose(&document(preset), &json!({"title":"上期の対応の状況","pattern":{"id":pattern,"count":3},"slots":slots})).unwrap_or_else(|error| panic!("{preset:?} {pattern}: {error}"));
+            let measured = execute_request(json!({"op":"measure_layout","deck":result["document"]["deck"]})).unwrap();
+            let lines = |index: usize| measured["measurements"].as_array().unwrap().iter().find(|text| text["element_id"] == format!("c-{}-{index}", roles[0]).as_str()).unwrap()["lines"].as_u64().unwrap();
+            assert!(lines(2) > lines(1), "{preset:?} {pattern}");
+            for role in roles {
+                let frames: Vec<_> = (1..=*count).map(|index| { let [_, y, _, height] = frame(element(slide(&result), &format!("c-{role}-{index}"))); [y, height] }).collect();
+                // The columns are whole pixels wide, not all of them the same, and the height of a picture goes by its width.
+                assert!(frames.iter().all(|other| other.iter().zip(frames[0]).all(|(one, other)| (one - other).abs() < 1.0)), "{preset:?} {pattern} {role}: {frames:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_words_around_a_number_are_smaller_than_the_number() {
     let metric = |value: &str, label: &str| json!({"kind":"metric","value":value,"label":label});
     for preset in DESIGNS {

@@ -7,7 +7,7 @@
 //! Generate the operation contract with `schemars::schema_for!(SelectionOperation)`;
 //! the separate serde `ElementBundle` carries structural elements and source theme.
 
-use crate::{design::{Theme, resolve_color, slide_theme}, model::{Deck, Element, TextFormat, element_list, validate_deck, valid_text}, Error, Result};
+use crate::{design::{Theme, resolve_color, slide_theme}, model::{Deck, Element, TextFormat, TextPadding, element_list, validate_deck, valid_text}, Error, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -384,12 +384,61 @@ pub(crate) enum Resizing {
     Stretched,
 }
 
-/// Gives a group the size of its frame within itself, and everything in it the frame that it has on the page then.
-fn stretch(group: &mut Element) {
+/// Gives a group the size of its frame within itself, and everything in it the frame that it has on the page then. In a deck that was opened, the
+/// insets stay those of the file.
+fn stretch(group: &mut Element, opened: bool) {
     let Element::Group { width, height, view_width, view_height, children, .. } = group else { return };
     let scale = [*width / *view_width, *height / *view_height];
     (*view_width, *view_height) = (*width, *height);
-    for child in children { put(child, scale); stretch(child); }
+    for child in children {
+        let before = (opened && matches!(child, Element::Shape { .. })).then(|| child.clone());
+        put(child, scale);
+        if let Some(before) = &before { keep_insets(before, child); }
+        stretch(child, opened);
+    }
+}
+
+/// Keeps the insets that the file has for the text of a shape whose frame or form was changed (`before`). PowerPoint measures them from the text
+/// rectangle of the form, which goes with the frame, and the model measures its padding from the frame, so that one follows. A padding that the edit
+/// has set stays as it is.
+pub(crate) fn keep_insets(before: &Element, shape: &mut Element) {
+    let (Element::Shape { format: was, .. }, Element::Shape { format, width, height, .. }) = (before, &*shape) else { return };
+    let Some(padding) = was.padding.as_ref().filter(|_| was.padding == format.padding) else { return };
+    let (Some(from), Some(to), Some(insets)) = (crate::model::preset_text_inset(before), crate::model::preset_text_inset(shape), crate::model::drawing_text_insets(before)) else { return };
+    if from == to { return; }
+    let emu = |padding: &TextPadding| [padding.left, padding.right, padding.top, padding.bottom].map(|value| (value * 9525.0).round() as i64);
+    let (stated, insets) = (emu(padding), emu(&insets));
+    // Where the insets left no room in the form, the padding is these insets themselves (`native::shown_insets`).
+    let bare = (stated == crate::text_styles::INSETS || insets.iter().any(|value| *value < 0)) && emu(&crate::native::shown_insets(before, stated, [0.0; 4])) == stated;
+    let mut next = crate::native::shown_insets(shape, if bare { stated } else { insets }, [0.0; 4]);
+    for side in [&mut next.left, &mut next.right, &mut next.top, &mut next.bottom] { *side = side.max(0.0); }
+    let fits = next.validate(*width, *height).is_ok();
+    if let (true, Element::Shape { format, .. }) = (fits, shape) { format.padding = Some(next); }
+}
+
+/// `keep_insets` for all the shapes of a deck that an edit has changed by hand. A part sets the insets of its shapes itself; `managed` tells whether an
+/// element of a slide is one.
+pub(crate) fn settle_insets(before: &Deck, deck: &mut Deck, managed: &dyn Fn(&str, &str) -> bool) {
+    fn page(before: &[Element], after: &mut [Element], managed: &dyn Fn(&str) -> bool) {
+        let shapes: BTreeMap<&str, &Element> = element_list(before).into_iter().filter(|element| matches!(element, Element::Shape { .. })).map(|element| (element.bounds().0, element)).collect();
+        if !shapes.is_empty() { visit(&shapes, after, managed); }
+    }
+    fn visit(shapes: &BTreeMap<&str, &Element>, elements: &mut [Element], managed: &dyn Fn(&str) -> bool) {
+        for element in elements {
+            if managed(element.bounds().0) { continue; }
+            if let Some(before) = shapes.get(element.bounds().0) { keep_insets(before, element); }
+            if let Element::Group { children, .. } = element { visit(shapes, children, managed); }
+        }
+    }
+    let Deck { slides, design, .. } = deck;
+    for slide in slides {
+        let Some(source) = crate::text_styles::source(before, slide) else { continue };
+        let id = slide.id.clone();
+        page(&source.elements, &mut slide.elements, &|element| managed(&id, element));
+    }
+    let (Some(design), Some(source)) = (design, &before.design) else { return };
+    for master in &mut design.masters { if let Some(source) = source.masters.iter().find(|source| source.id == master.id) { page(&source.elements, &mut master.elements, &|_| false); } }
+    for layout in &mut design.layouts { if let Some(source) = source.layouts.iter().find(|source| source.id == layout.id) { page(&source.elements, &mut layout.elements, &|_| false); } }
 }
 
 /// The size of the frame of a group, and its size within itself.
@@ -404,7 +453,7 @@ fn settle_page<'a>(before: impl Iterator<Item = &'a Element>, mut waiting: Vec<&
         let resized = uneven(element).is_some_and(|now| match before.get(element.bounds().0) { Some(was) => was[2..] == now[2..] && was[..2] != now[..2] || opened && *was != now, None => opened });
         if resized {
             found.set(true);
-            match resizing { Resizing::Scaled => transform(element, [0.0, 0.0], [0.0, 0.0], [1.0, 1.0])?, Resizing::Stretched => stretch(element) }
+            match resizing { Resizing::Scaled => transform(element, [0.0, 0.0], [0.0, 0.0], [1.0, 1.0])?, Resizing::Stretched => stretch(element, opened) }
         } else if let Element::Group { children, .. } = element { waiting.extend(children); }
     }
     Ok(())

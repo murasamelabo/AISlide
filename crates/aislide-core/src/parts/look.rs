@@ -44,6 +44,12 @@ impl PartLook {
     /// What a part without a recorded look was drawn with.
     pub(crate) const EDGE_LINE: Self = Self { surface: PartSurface::EdgeLine, radius: 0.0 };
 
+    /// The look of the cards on the slides of `deck`, for a part that is drawn `factor` times smaller than it will stand there.
+    pub(crate) fn on(deck: &crate::model::Deck, factor: f64) -> Self {
+        let canvas = crate::layout_patterns::Canvas { width: deck.width, height: deck.height };
+        Self::of(deck.design.as_ref(), 720.0 * crate::design_tokens::scale(canvas) / factor)
+    }
+
     /// The look of the cards on slides of `design` that are `height` px high.
     pub(crate) fn of(design: Option<&Design>, height: f64) -> Self { Self::from(&CardStyle::new(crate::design_presets::surface_of(design, height), 0.0)) }
 

@@ -203,6 +203,38 @@ fn both_versions_are_recognized_after_the_file_was_opened_again() {
     }
 }
 
+/// A cover of version 1 and an arrow with words, whose frame the versions before read otherwise. Such a file takes every other preset like one without the
+/// arrow, and its title looks the same in both.
+#[test]
+fn a_version_1_cover_beside_what_is_read_anew_takes_another_preset() {
+    let arrow = json!({"type":"shape","id":"arrow","x":100,"y":600,"width":200,"height":60,"preset":"rightArrow","fill":"@accent1","stroke":"@accent1","stroke_width":1,"rotation":0,"text":"Go","font_size":16,"color":"@lt1","bold":false});
+    let designs = ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"];
+    for (index, preset) in fixture()["presets"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(preset["id"], designs[index]);
+        let layout = preset["design"]["layouts"].as_array().unwrap().iter().find(|layout| layout["id"] == "preset-cover").unwrap();
+        let mut texts: Vec<Value> = layout["elements"].as_array().unwrap().iter().filter(|element| !element["format"]["placeholder"].is_null()).cloned().collect();
+        for (index, (text, words)) in texts.iter_mut().zip(["A title", "Words below"]).enumerate() { text["id"] = json!(format!("own-{index}")); text["text"] = json!(words); }
+        assert_eq!(texts.len(), 2);
+        let opened = |arrow: Option<&Value>| {
+            let mut deck = document(preset)["deck"].clone();
+            deck["slides"][0]["layout_id"] = json!("preset-cover");
+            deck["slides"][0]["elements"] = texts.iter().chain(arrow).cloned().collect();
+            reopened(&execute_request(json!({"op":"new_document","id":"cover","deck":deck})).unwrap())
+        };
+        let [plain, read] = [opened(None), opened(Some(&arrow))];
+        assert_eq!((&plain["origin"]["reading"], &read["origin"]["reading"]), (&Value::Null, &json!(2)), "{}", preset["id"]);
+        // Each design comes to two others, and two come to each.
+        for target in [1, 4].map(|step| designs[(index + step) % designs.len()]) {
+            let [plain, read] = [&plain, &read].map(|document| {
+                let answer = execute_request(json!({"op":"apply_design_preset","deck":document["deck"],"preset_id":target,"include_warnings":true,"origin":document["origin"]})).unwrap();
+                reopened(&replaced(document, &answer["deck"]))
+            });
+            assert_eq!(tokens(&read["deck"])["source"], format!("preset:{target}"), "{} -> {target}", preset["id"]);
+            for index in 0..2 { assert!(same(&read["deck"]["slides"][0]["elements"][index], &plain["deck"]["slides"][0]["elements"][index]), "{} -> {target}: {}\nwithout the arrow {}", preset["id"], read["deck"]["slides"][0]["elements"][index], plain["deck"]["slides"][0]["elements"][index]); }
+        }
+    }
+}
+
 #[test]
 fn a_layout_leaves_out_the_shapes_of_its_master_on_screen_and_in_the_file() {
     // Dark text on a master that covers the page in black: only a layout that hides it leaves the text readable.

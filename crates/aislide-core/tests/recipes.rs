@@ -30,6 +30,33 @@ fn catalog_exposes_initial_and_specialized_information_relationships() {
 }
 
 #[test]
+fn a_variant_that_takes_less_than_its_recipe_says_so_in_the_catalog() {
+    let document = create_with_setup("limits".into(), "Synthetic recipes".into(), &PresentationSetup::default()).unwrap();
+    let catalog = recipes::catalog();
+    let limit = |recipe: &str, variant: &str, name: &str| {
+        let entry = |list: &Value, id: &str| list.as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
+        entry(&entry(&catalog["recipes"], recipe)["variants"], variant)["limits"][name].as_u64().unwrap() as usize
+    };
+    let page = |data: Value| serde_json::from_value::<RecipeInput>(json!({"version": 1, "title": "Synthetic choice", "source_caption": "Synthetic layout fixture", "takeaway": "Choose after the pilot.", "data": data})).unwrap();
+    let named = |index: usize, length: usize| format!("{index} of the names that have more letters").chars().take(length).collect::<String>();
+    let rated = |count: usize, length: usize| {
+        let criteria: Vec<Value> = (0..count).map(|index| json!({"label": named(index, length), "cells": ["1", "3"]})).collect();
+        page(json!({"kind": "option_comparison", "options": [{"label": "Plan A"}, {"label": "Plan B"}], "criteria": criteria, "scale": ["None", "Low", "Fair", "Good", "Full"]}))
+    };
+    let dated = |count: usize, length: usize| {
+        let events: Vec<Value> = (0..count).map(|index| json!({"date": format!("2027-0{}-15", index + 1), "label": named(index, length)})).collect();
+        page(json!({"kind": "milestone_plan", "events": events, "tasks": [{"label": "Design", "start": "2027-01-05", "end": "2027-01-30"}, {"label": "Build", "start": "2027-02-01", "end": "2027-08-10"}]}))
+    };
+    let rated_limits = ["criteria_max", "criterion_chars"].map(|name| limit("option-comparison", "rated-matrix", name));
+    let dated_limits = ["events_max", "label_chars"].map(|name| limit("milestone-plan", "dated-schedule", name));
+    for (variant, make, [count, length]) in [("rated-matrix", &rated as &dyn Fn(usize, usize) -> RecipeInput, rated_limits), ("dated-schedule", &dated, dated_limits)] {
+        for (input, taken) in [(make(count, 4), true), (make(2, length), true), (make(count + 1, 4), false), (make(2, length + 1), false)] {
+            assert_eq!(recipes::prepare(&document.deck, &input, variant).map_err(|error| error.to_string()).err().is_none(), taken, "{variant}: {}", serde_json::to_string(&input.data).unwrap());
+        }
+    }
+}
+
+#[test]
 fn recommendations_select_by_relationship_and_expose_missing_inputs() {
     let intent = RecipeIntent { relationship: RecipeRelationship::EvidenceReading, item_count: 2, has_source_image: false, has_measurement_conditions: false, ..Default::default() };
     let candidates = recipes::recommend(&intent).unwrap();

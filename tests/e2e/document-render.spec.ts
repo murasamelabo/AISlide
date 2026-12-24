@@ -566,6 +566,19 @@ test('visual transforms preserve legacy shape rotation, child coordinates and ed
   expect(await child.evaluate((node) => { let parent = node.parentElement; while (parent && parent.style.left !== '40px') parent = parent.parentElement; return parent?.style.top; })).toBe('60px');
 });
 
+// A pentagon leaves room for its words at one side only. In a mirrored group that room changes sides and the words keep their width, so they can reach over the
+// frame, where a padding would have to be negative.
+test('the words of a shape in a mirrored group move with its form and keep their width', async ({ page }) => {
+  const step = (id: string, y: number, format?: Extract<Element, { type: 'shape' }>['format']): Element => ({ id, type: 'shape', preset: 'homePlate', x: 0, y, width: 200, height: 100, text: 'One step of the way', font_size: 22, bold: false, color: '000000', rotation: 0, fill: 'AAFFCC', stroke: 'CC0000', stroke_width: 0, ...(format ? { format } : {}) });
+  await render(page, [{ ...bounds, id: 'group', type: 'group', width: 200, height: 220, view_width: 200, view_height: 220, visual: { flip_h: true }, children: [step('own', 0, { padding: { left: 0, top: 0, right: 0, bottom: 0 } }), step('usual', 120)] }]);
+  const words = await page.locator('.slide-stage [data-element-id="group"] .slide-text').evaluateAll((nodes) => nodes.map((node) => {
+    const [box, frame, style] = [node.getBoundingClientRect(), node.closest('.document-ink')!.getBoundingClientRect(), getComputedStyle(node)];
+    const scale = frame.width / 200;
+    return { start: Math.round((box.left - frame.left) / scale), width: Math.round(box.width / scale), padding: [style.paddingLeft, style.paddingRight] };
+  }));
+  expect(words).toEqual([{ start: 25, width: 200, padding: ['0px', '0px'] }, { start: 25, width: 200, padding: ['0px', '25px'] }]);
+});
+
 test('chart calculations are bounded and preserve actual labels, asymmetric errors and fitted values', async ({ page }) => {
   await render(page, [text]);
   const result = await page.evaluate(async () => {

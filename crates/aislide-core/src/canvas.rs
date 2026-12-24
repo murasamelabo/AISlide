@@ -25,7 +25,11 @@ pub fn resize(mut deck: Deck, width: u32, height: u32, mode: ResizeMode) -> Resu
     // their own but take the one of their layout.
     let templates = scale || deck.design.as_ref().is_some_and(|design| design.masters.iter().map(|master| &master.elements)
         .chain(design.layouts.iter().map(|layout| &layout.elements)).flatten().any(|element| !fits(element, canvas)));
-    if let Some(design) = deck.design.as_mut().filter(|_| templates) { scale_templates(design, factors, factors.0.min(factors.1)); }
+    if let Some(design) = deck.design.as_mut().filter(|_| templates) {
+        let own = design.clone();
+        scale_templates(design, factors, factors.0.min(factors.1));
+        crate::design_presets::settle_resized(design, &own, (deck.width, deck.height), (width, height))?;
+    }
     for slide in &mut deck.slides {
         for element in &mut slide.elements {
             let inherits = templates && matches!(element, Element::Text { format, .. } if format.inherit_layout);
@@ -44,6 +48,7 @@ pub fn resize(mut deck: Deck, width: u32, height: u32, mode: ResizeMode) -> Resu
         }
     }
     deck.width = width; deck.height = height;
+    if templates { crate::design::follow_layouts(&mut deck); }
     validate_deck(&deck).map_err(|error| match error { Error::Invalid(message) => Error::Invalid(format!("resize_canvas to {width}x{height}: {message}")), other => other })?;
     Ok(deck)
 }
@@ -53,6 +58,42 @@ fn scale_templates(design: &mut Design, factors: (f64, f64), uniform: f64) {
         scale_elements_with_styles(elements, factors, uniform);
         limit_font_sizes(elements);
     }
+}
+
+/// The sizes of the texts of the masters and the layouts.
+fn template_sizes(design: &Design) -> std::collections::BTreeMap<(&str, &str), f64> {
+    let parts = design.masters.iter().map(|master| (master.id.as_str(), &master.elements)).chain(design.layouts.iter().map(|layout| (layout.id.as_str(), &layout.elements)));
+    parts.flat_map(|(part, elements)| crate::model::element_list(elements).into_iter().filter_map(move |element| match element {
+        // At the ends of its range a size does not say what it would be without them.
+        Element::Text { id, font_size, .. } if *font_size > *FONT_SIZES.start() && *font_size < *FONT_SIZES.end() => Some(((part, id.as_str()), *font_size)),
+        _ => None,
+    })).collect()
+}
+
+/// How many times as large as in the file (`read`) the texts of the masters and the layouts are by now because the page got another size. The pages do not tell:
+/// after one of other proportions the texts are smaller on the old page too. So it is what most of the texts have in common, and on the old page all of them.
+pub(crate) fn text_factor(read: &Design, now: &Design, same_page: bool) -> f64 {
+    /// The file has sizes in hundredths of a point, so one can be off by half of that.
+    const ROUNDED: f64 = 0.005 / 0.75;
+    let (read, now) = (template_sizes(read), template_sizes(now));
+    // Each factor with what it can be off by, which is least for the largest text.
+    let mut factors: Vec<(f64, f64)> = now.iter().filter_map(|(text, size)| { let read = read.get(text)?; Some((size / read, 1e-6 + size / read * ROUNDED / read)) }).collect();
+    factors.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+    // What more than half of them have stands in the middle.
+    let Some(middle) = factors.get(factors.len() / 2).copied() else { return 1.0; };
+    let same = |one: (f64, f64), other: (f64, f64)| (one.0 - other.0).abs() <= one.1 + other.1;
+    let shared: Vec<(f64, f64)> = factors.iter().copied().filter(|factor| same(*factor, middle)).collect();
+    let agreed = if same_page { shared.len() == factors.len() && shared.len() > 2 } else { shared.len() * 2 > factors.len() };
+    let exact = shared.into_iter().min_by(|(_, one), (_, other)| one.total_cmp(other)).unwrap_or(middle);
+    if agreed && !same(exact, (1.0, 0.0)) { exact.0 } else { 1.0 }
+}
+
+/// `text_factor` after an edit that has left the page as it was. An edit of one text says nothing about the page: as long as most of the texts have the size that
+/// they had `before`, the others are as large as they were there.
+pub(crate) fn text_factor_since(read: &Design, before: &Design, after: &Design, same_page: bool) -> f64 {
+    let (was, now) = (template_sizes(before), template_sizes(after));
+    let left = now.iter().filter(|(text, size)| was.get(*text) == Some(*size)).count();
+    text_factor(read, if left * 2 > now.len() { before } else { after }, same_page)
 }
 
 /// The page for which presets, parts and new objects are made.
@@ -295,12 +336,13 @@ pub(crate) fn share((width, height): (f64, f64)) -> (f64, f64) {
 }
 
 /// Brings a new object to a page of another size than the one it is made for. On a smaller page it has the same share of the sides; its text
-/// keeps its size, and the rows of a table their height as long as the page has room for them. On a larger page all of it is larger.
+/// keeps its size, and the rows of a table their height as long as the page has room for them. On a larger page all of it is larger. A group is a
+/// drawing, and all of it goes along with the page.
 pub(crate) fn place_object(object: &mut Element, page: Option<Canvas>) -> Result<()> {
     let Some(Canvas { width, height }) = page else { return Ok(()); };
     validate_size(width, height)?;
     let (across, down) = share((f64::from(width), f64::from(height)));
-    if across > 1.0 {
+    if across > 1.0 || matches!(object, Element::Group { .. }) {
         scale_elements(std::slice::from_mut(object), (across, down));
         hold_font_sizes(std::slice::from_mut(object));
         return Ok(());
@@ -310,6 +352,16 @@ pub(crate) fn place_object(object: &mut Element, page: Option<Canvas>) -> Result
     let high = if matches!(object, Element::Table { .. }) { high.min(656.0 * down - top) } else { (high * down).max(1.0) };
     set_sides(object, [x * across, top, wide * across, high]);
     if let Element::Table { width, height, format, .. } = object { format.follow_frame(*width, *height); }
+    Ok(())
+}
+
+/// Brings a new picture of no size in particular to a page of another size, where it takes as much room as on the usual one.
+pub(crate) fn place_picture(picture: &mut Element, page: Option<Canvas>) -> Result<()> {
+    let Some(Canvas { width, height }) = page else { return Ok(()); };
+    validate_size(width, height)?;
+    let ((across, down), (_, x, y, wide, high)) = (share((f64::from(width), f64::from(height))), picture.bounds());
+    let even = across.min(down);
+    set_sides(picture, [x * across, y * down, wide * even, high * even]);
     Ok(())
 }
 

@@ -296,3 +296,19 @@ fn content_addin_export_is_explicit_readonly_and_preserves_both_fallback_layers(
         let opened=execute_request(json!({"op":"open_presentation","id":"office-readonly","base64":result["base64"]})).unwrap();
         assert_eq!(execute_request(json!({"op":"export_presentation","document":opened["document"]})).unwrap()["base64"],result["base64"]);
 }
+
+
+/// An interactive part that got another size with its page cannot be exported as it was made. The refusal names the page to go back to, where there is one.
+#[test]
+fn an_interactive_part_on_another_page_names_the_way_back() {
+    let catalog=execute_request(json!({"op":"part_catalog"})).unwrap();
+    let mut spec=catalog["presets"].as_array().unwrap().iter().find(|entry|entry["id"]=="interactive/summary").unwrap()["example"].clone();
+    spec["layout"]=json!({"x":0,"y":0,"width":1280,"height":720,"show_title":true});
+    let document=execute_request(json!({"op":"create_presentation","id":"page","title":"Synthetic page"})).unwrap();
+    let made=execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec})).unwrap()["document"].clone();
+    for (width,height,advice) in [(1920,1080,"Bring the page back to 1280 x 720 with resize_canvas"),(1280,960,"came from a page of other proportions. Undo the change of the page")] {
+        let there=execute_request(json!({"op":"resize_canvas","document":made,"expected_revision":1,"width":width,"height":height,"mode":"scale"})).unwrap()["document"].clone();
+        let error=execute_request(json!({"op":"export_copilot_interactive","document":there,"acknowledged_experimental":true})).unwrap_err().to_string();
+        assert!(error.contains("part on slide slide-1") && error.contains(advice) && error.contains("or insert the part again"),"{width} x {height}: {error}");
+    }
+}

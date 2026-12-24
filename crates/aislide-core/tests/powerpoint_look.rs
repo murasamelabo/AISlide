@@ -190,7 +190,8 @@ fn opened(bytes: &[u8]) -> Value { open_result(bytes)["document"].clone() }
 fn saved(document: &Value) -> Vec<u8> { STANDARD.decode(execute_request(json!({"op":"export_presentation","document":document})).unwrap()["base64"].as_str().unwrap()).unwrap() }
 
 fn request(document: &Value, mut request: Value) -> Result<Value, String> {
-    request["document"] = document.clone(); request["expected_revision"] = document["revision"].clone(); request["expected_hash"] = document["hash"].clone();
+    request["document"] = document.clone(); request["expected_revision"] = document["revision"].clone();
+    if !["resize_canvas", "refresh_fields", "edit_elements", "replace_text_content"].iter().any(|op| request["op"] == *op) { request["expected_hash"] = document["hash"].clone(); }
     execute_request(request).map_err(|error| error.to_string())
 }
 fn edit(document: &Value, operations: Value) -> Value { request(document, json!({"op":"apply_operations","operations":operations})).unwrap_or_else(|error| panic!("{error}"))["document"].clone() }
@@ -238,6 +239,11 @@ fn paragraphs(element: &Value) -> Vec<Value> {
     let stated = format["paragraphs"].as_array().filter(|paragraphs| !paragraphs.is_empty()).cloned().unwrap_or_else(|| element["text"].as_str().unwrap().split('\n').map(|text| json!({"runs":[{"text":text}]})).collect());
     stated.into_iter().map(|mut paragraph| {
         for (key, value) in [("alignment", or(&format["alignment"], json!("left"))), ("bullet", or(&format["bullet"], json!("none"))), ("line_spacing", json!({"kind":"percent","value":115_000}))] { if paragraph[key].is_null() { paragraph[key] = value; } }
+        // A bullet stands so far in front of its words where the paragraph does not say it: seven tenths of the size, as long as the margin leaves so much.
+        // A page of another size rounds the margin and the indent each for itself.
+        if let (true, Some(margin), Some(size), Some(indent)) = (paragraph["bullet"] == "bullet", paragraph["margin_left"].as_f64(), element["font_size"].as_f64(), paragraph["indent"].as_f64()) {
+            if (indent - (size * -0.7 * 9525.0).round().max(-margin)).abs() <= 2.0 { paragraph["indent"] = Value::Null; }
+        }
         let runs: Vec<_> = paragraph["runs"].as_array().unwrap().iter().filter(|run| run["text"] != "" || !run["field"].is_null()).map(|run| {
             let mut style = frame.clone();
             // Japanese is what a text of the model has that names no language.
@@ -267,6 +273,8 @@ fn shown(document: &Value) -> Value {
             if ["left", "right", "top", "bottom"].iter().all(|side| value["format"]["padding"][side] == json!(0.0)) { value["format"]["padding"] = Value::Null; }
         }
         if value["stroke_width"] == json!(0.0) { value["stroke"] = Value::Null; }
+        // The first level is the one of a paragraph that names none.
+        if value["level"] == json!(0) { value["level"] = Value::Null; }
         match &value {
             Value::Object(fields) => Value::Object(fields.iter().filter(|(key, _)| !["native_source_id", "source_id", "base64"].contains(&key.as_str())).map(|(key, value)| (key.clone(), tidy(value))).filter(|(_, value)| !value.is_null() && *value != json!({}) && *value != json!([]) && *value != json!(false)).collect()),
             Value::Array(items) => items.iter().map(tidy).collect(),
@@ -305,7 +313,8 @@ fn difference(left: &Value, right: &Value, loss: f64, path: String) -> String {
     match (left, right) {
         (Value::Object(one), Value::Object(other)) => one.keys().chain(other.keys()).collect::<BTreeSet<_>>().into_iter().filter(|key| one.get(*key) != other.get(*key)).map(|key| difference(&left[key], &right[key], loss, format!("{path}.{key}"))).collect(),
         (Value::Array(one), Value::Array(other)) if one.len() == other.len() => (0..one.len()).filter(|index| one[*index] != other[*index]).map(|index| difference(&one[index], &other[index], loss, format!("{path}[{index}]"))).collect(),
-        (Value::Number(one), Value::Number(other)) if (one.as_f64().unwrap() - other.as_f64().unwrap()).abs() <= loss => String::new(),
+        // Margins and the distances between paragraphs are whole units. A page of another size rounds them, in the deck otherwise than in its file.
+        (Value::Number(one), Value::Number(other)) if (one.as_f64().unwrap() - other.as_f64().unwrap()).abs() <= if [".margin_left", ".indent", ".value"].iter().any(|unit| path.ends_with(unit)) { loss * 200.0 } else { loss } => String::new(),
         _ => format!("{path}: file {left}\n{}deck {right}\n", " ".repeat(path.len() + 2)),
     }
 }
@@ -880,6 +889,171 @@ fn a_new_slide_shows_the_date_the_footer_and_the_number_of_its_neighbour() {
     // An edit of something else gives no slide a footer.
     let titled = edit(&document, json!([{"op":"set_slide_background","slide_id":ids[0],"color":"@accent1"}]));
     assert_eq!([1, 2, 3].map(|slide| foot(&titled, slide)), [vec![], all("2"), vec!["3".to_owned()]]);
+}
+
+/// Somebody has pressed Enter behind a date or a number. The empty line has nothing in the file but the end of its paragraph, and no edit fails for it,
+/// on whichever page it stands.
+#[test]
+fn an_empty_line_beside_a_date_or_a_number_leaves_a_deck_open_to_edits() {
+    let empty = r#"<a:p><a:endParaRPr lang="en-US"/></a:p>"#;
+    let own = |lines: &str| placeholder(2, "Title", r#"type="title""#, "", &plain("A title")) + &placeholder(3, "Content", r#"idx="1""#, "", lines);
+    let numbered = |page: &str| placeholder(4, "Slide Number Placeholder", r#"type="sldNum" sz="quarter" idx="12""#, "", &(number(page) + empty));
+    let dated = format!("{}{empty}{}", plain("Status on ").replace("</a:p>", &format!("{}</a:p>", today(""))), plain("All well"));
+    for (name, deck) in [
+        ("a slide", Deck::new().on(&slide_part(1), &(own(&dated) + &numbered("1")))),
+        ("a layout", Deck::new().on(&slide_part(1), &own(&plain("A text"))).with(&layout_part(1), |xml| xml.replacen(&number("‹#›"), &(number("‹#›") + empty), 1))),
+        ("a master", Deck::new().on(&slide_part(1), &own(&plain("A text"))).with(MASTER, |xml| xml.replacen(&number("‹#›"), &(number("‹#›") + empty), 1))),
+    ] {
+        let document = deck.open();
+        assert!(kept(&document, name) == deck.bytes(), "{name}");
+        let slide = &document["deck"]["slides"][0]["id"];
+        let moved = edit(&document, json!([{"op":"set_frame","slide_id":slide,"id":"Title","frame":{"x":100,"y":60,"width":800,"height":90}}]));
+        assert_eq!(changed(&deck.bytes(), &kept(&moved, name)), [slide_part(1)], "{name}");
+        // The number counts on where its slide moves, and the empty line stays.
+        let last = slides(&document, json!([{"op":"move","slide_id":slide,"index":2}]));
+        let bytes = kept(&last, name);
+        if name == "a slide" {
+            assert_eq!(foot(&last, 3), ["3\n"]);
+            assert!(xml_of(&bytes, &slide_part(1), "Slide Number Placeholder").contains(&written(&(number("3") + empty))), "{}", xml_of(&bytes, &slide_part(1), "Slide Number Placeholder"));
+            let bold = edit(&document, json!([{"op":"set_text_style","slide_id":slide,"ids":["Content"],"style":{"bold":true}}]));
+            kept(&bold, "a bold text with a date and an empty line");
+        }
+    }
+}
+
+/// The date of today as a field with these properties of its own.
+fn today(attributes: &str) -> String { format!(r#"<a:fld id="{{5BCAD085-E8A6-8845-BD4E-CB4CCA059FC4}}" type="datetime1"><a:rPr lang="en-US"{attributes}/><a:t>5/5/2026</a:t></a:fld>"#) }
+
+/// A name and behind a line break the date, as they stand under the title of a talk: one paragraph, whose words and whose date have a look of their own. Both
+/// keep it in every edit, whether it is one of the text or of what the text takes its look from.
+#[test]
+fn a_date_behind_a_line_break_keeps_its_look_and_that_of_the_words() {
+    let words = format!(r#"<a:p><a:r><a:rPr lang="en-US" sz="2000">{}</a:rPr><a:t>A. Person</a:t></a:r><a:br><a:rPr lang="en-US"/></a:br>{}</a:p>"#, solid("accent2"), today(r#" b="1""#));
+    let title = placeholder(2, "Title", r#"type="title""#, "", &plain("A title"));
+    let look = |element: &Value| paragraphs(element).iter().map(|line| { let run = &line["runs"][0]; json!([line["continued"] == true, run["text"], run["field"]["kind"], run["style"]["font_size"], run["style"]["color"], run["style"]["bold"]]) }).collect::<Vec<_>>();
+    for (name, text) in [("a placeholder", placeholder(3, "Content", r#"idx="1""#, "", &words)), ("a text box", text_box(3, "Content", &boxed([100, 300, 400, 80]), &words))] {
+        let deck = Deck::new().on(&slide_part(1), &(title.clone() + &text));
+        let (document, bytes) = (deck.open(), deck.bytes());
+        let (slide, content) = (&document["deck"]["slides"][0]["id"], element(&document, 1, "Content"));
+        let own = content["font_size"].as_f64().unwrap();
+        assert_eq!(look(content), [json!([false, "A. Person", null, 2000.0 / 75.0, "@accent2", false]), json!([true, "5/5/2026", "datetime1", own, "@dk1", true])], "{name}");
+        assert!(kept(&document, name) == bytes, "{name}");
+        let xml = |bytes: &[u8]| { let xml = xml_of(bytes, &slide_part(1), "Content"); xml[xml.find("<a:p>").unwrap()..].to_owned() };
+        let red = kept(&edit(&document, json!([{"op":"set_text_style","slide_id":slide,"ids":["Content"],"style":{"color":"FF0000"}}])), "another color");
+        assert_eq!(xml(&red), xml(&bytes).replace(&written(&solid("accent2")), &written(&solid("FF0000"))).replace(r#"b="1"/>"#, &format!(r#"b="1">{}</a:rPr>"#, written(&solid("FF0000")))), "{name}");
+        // Its layout and its master get other looks, and the words and the date have none of them.
+        let other = with_deck(&document, json!({"op":"assign_layout","slide_id":slide,"layout_id":layout(&document, 2)["id"]}))["document"].clone();
+        assert_eq!(xml(&kept(&other, "another layout")).matches("<a:br").count(), 1, "{name}");
+        assert_eq!(look(element(&other, 1, "Content"))[0], look(content)[0], "{name}");
+        let masters = &document["deck"]["design"]["masters"][0]["elements"];
+        let body = masters.as_array().unwrap().iter().position(|element| element["format"]["placeholder"]["kind"] == "body").unwrap();
+        let larger = transaction(&document, json!([{"op":"replace","path":format!("/deck/design/masters/0/elements/{body}/font_size"),"value":30}]))["document"].clone();
+        assert_eq!(changed(&bytes, &kept(&larger, "a larger text on the master")), [MASTER], "{name}");
+        // On a smaller page all of it is as much smaller.
+        let page = request(&document, json!({"op":"resize_canvas","width":960,"height":540,"mode":"scale"})).unwrap()["document"].clone();
+        assert_eq!(look(element(&page, 1, "Content")), [json!([false, "A. Person", null, 20.0, "@accent2", false]), json!([true, "5/5/2026", "datetime1", own * 0.75, "@dk1", true])], "{name}");
+        kept_scaled(&page, "a smaller page");
+        // The date is one still, and goes on alone.
+        let later = request(&document, json!({"op":"refresh_fields","reference_date":"2026-12-24"})).unwrap()["document"].clone();
+        assert_eq!(xml(&kept(&later, "another day")), xml(&bytes).replace("5/5/2026", "12/24/2026"), "{name}");
+        if name == "a text box" {
+            let copied = request(&document, json!({"op":"edit_elements","slide_id":slide,"operations":[{"op":"duplicate","id":"Content","new_id":"Copy"}]})).unwrap()["document"].clone();
+            assert_eq!(look(element(&copied, 1, "Copy")), look(content));
+            kept(&copied, "a copy");
+        }
+    }
+}
+
+/// Two fields of a text can have one ID, and a field one that is none. The model has them as words, and they keep their look and stay in the file.
+#[test]
+fn a_field_that_cannot_be_told_from_another_one_stays_in_the_file() {
+    let styled = |fields: &str| format!(r#"<a:p><a:r><a:rPr lang="en-US" sz="2000">{}</a:rPr><a:t>Pages </a:t></a:r>{fields}</a:p>"#, solid("accent2"));
+    let twice = today(r#" b="1""#) + r#"<a:r><a:rPr lang="en-US"/><a:t> and </a:t></a:r>"# + &today(r#" i="1""#);
+    for (name, fields, known) in [("one ID twice", twice.clone(), 1), ("no ID", today(r#" b="1""#).replace("{5BCAD085-E8A6-8845-BD4E-CB4CCA059FC4}", "5BCAD085"), 0)] {
+        let deck = Deck::new().on(&slide_part(1), &text_box(3, "Content", &boxed([100, 300, 600, 80]), &styled(&fields)));
+        let (document, bytes) = (deck.open(), deck.bytes());
+        let (slide, content) = (&document["deck"]["slides"][0]["id"], element(&document, 1, "Content"));
+        let runs = content["format"]["paragraphs"][0]["runs"].as_array().unwrap();
+        assert_eq!(runs.iter().filter(|run| !run["field"].is_null()).count(), known, "{name}");
+        assert_eq!(runs[0]["style"]["color"], "@accent2", "{name}");
+        assert!(kept(&document, name) == bytes, "{name}");
+        let count = |bytes: &[u8]| xml_of(bytes, &slide_part(1), "Content").matches("<a:fld ").count();
+        for step in [
+            edit(&document, json!([{"op":"set_text_style","slide_id":slide,"ids":["Content"],"style":{"color":"FF0000"}}])),
+            request(&document, json!({"op":"resize_canvas","width":960,"height":540,"mode":"scale"})).unwrap()["document"].clone(),
+            slides(&document, json!([{"op":"move","slide_id":slide,"index":2}])),
+        ] { assert_eq!(count(&kept_scaled(&step, name)), count(&bytes), "{name}"); }
+        // Only one of the dates could have another day, and a copy would have a word in the place of the field.
+        assert!(request(&document, json!({"op":"refresh_fields","reference_date":"2026-12-24"})).is_err(), "{name}");
+        assert!(request(&document, json!({"op":"edit_elements","slide_id":slide,"operations":[{"op":"duplicate","id":"Content","new_id":"Copy"}]})).is_err(), "{name}");
+    }
+}
+
+/// PowerPoint leaves a shape without words with nothing but the size that somebody has chosen for them. The words that come into it have the color of its style.
+#[test]
+fn words_in_an_empty_shape_have_the_color_of_its_style() {
+    for (name, empty) in [("a size alone", r#"<a:p><a:endParaRPr lang="en-US" sz="2000"/></a:p>"#), ("nothing", r#"<a:p><a:endParaRPr lang="en-US"/></a:p>"#)] {
+        let document = Deck::new().on(&slide_part(1), &shape(3, "Box", &boxed([100, 300, 300, 120]), &usual(), empty)).open();
+        let typed = request(&document, json!({"op":"replace_text_content","slide_id":document["deck"]["slides"][0]["id"],"id":"Box","text":"New words"})).unwrap()["document"].clone();
+        assert_eq!(ink(element(&typed, 1, "Box")), "@lt1", "{name}");
+        kept(&typed, name);
+    }
+}
+
+/// The master has a size, a margin and a distance for each level of a body, and a layout may have others. On a page of another size all of them go along, also those
+/// that no text of the master and the layout shows: the slides that are there keep their proportions without saying anything themselves, and new ones have the same.
+#[test]
+fn a_page_of_another_size_brings_every_level_of_a_body_along() {
+    let level = |number: usize, size: u32, margin: u32, before: u32| format!(r#"<a:lvl{number}pPr marL="{margin}" indent="-228600"><a:spcBef><a:spcPts val="{before}"/></a:spcBef><a:buChar char="•"/><a:defRPr sz="{size}">{}<a:latin typeface="+mn-lt"/></a:defRPr></a:lvl{number}pPr>"#, solid("tx1"));
+    let levels = [level(1, 2800, 228_600, 1000), level(2, 2400, 685_800, 500), level(3, 2000, 1_143_000, 500)].concat();
+    let words: String = ["One", "Two", "Three"].iter().enumerate().map(|(level, text)| plain(text).replacen("<a:p>", &format!(r#"<a:p><a:pPr lvl="{level}"/>"#), 1)).collect();
+    let body = |paragraphs: &str| placeholder(3, "Content", r#"idx="1""#, "", paragraphs);
+    let title = placeholder(2, "Title", r#"type="title""#, "", &plain("Click to edit"));
+    // The second layout has a second level of its own.
+    let own = body(&plain("Click to edit")).replace("<a:lstStyle/>", r#"<a:lstStyle><a:lvl2pPr><a:defRPr sz="1800"/></a:lvl2pPr></a:lstStyle>"#);
+    let deck = Deck::new().with(MASTER, |xml| between(&xml, "<p:bodyStyle>", "</p:bodyStyle>", &levels)).on(&layout_part(2), &(title + &own)).on(&slide_part(1), &body(&words));
+    let (document, bytes) = (deck.open(), deck.bytes());
+    let resized = |document: &Value, [width, height]: [u32; 2]| request(document, json!({"op":"resize_canvas","width":width,"height":height,"mode":"scale"})).unwrap()["document"].clone();
+    // What each paragraph shows: its size, its margin and the space before it.
+    let look = |element: &Value| paragraphs(element).iter().map(|paragraph| [paragraph["runs"][0]["style"]["font_size"].as_f64().unwrap() * 0.75, paragraph["margin_left"].as_f64().unwrap_or(0.0), paragraph["space_before"]["value"].as_f64().unwrap_or(0.0)]).collect::<Vec<_>>();
+    let there = resized(&document, [960, 720]);
+    let and_back = resized(&there, [1280, 720]);
+    assert_eq!(and_back["deck"]["width"], document["deck"]["width"]);
+    let odd = resized(&document, [1058, 595]);
+    let and_on = resized(&odd, [1366, 768]);
+    let at = document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["id"] == "Content").unwrap();
+    let title = document["deck"]["design"]["masters"][0]["elements"].as_array().unwrap().iter().position(|element| element["format"]["placeholder"]["kind"] == "title").unwrap();
+    for (name, page, factor) in [("4:3", there, 0.75), ("4:3 and back", and_back, 0.75), ("larger", resized(&document, [1920, 1080]), 1.5), ("odd", odd, 595.0 / 720.0), ("odd and on", and_on, 768.0 / 720.0)] {
+        assert_eq!(xml_of(&kept_scaled(&page, name), &slide_part(1), "Content"), xml_of(&bytes, &slide_part(1), "Content"), "{name}");
+        // A paragraph that somebody moves to another level looks as those of that one do.
+        let moved = transaction(&page, json!([{"op":"replace","path":format!("/deck/slides/0/elements/{at}/format/paragraphs/1/level"),"value":2}]))["document"].clone();
+        let levels = look(element(&moved, 1, "Content"));
+        assert!(levels[1].iter().zip(levels[2]).all(|(one, other)| (one - other).abs() <= 2.0) && (levels[1][0] - levels[2][0]).abs() < 0.011, "{name}: {levels:?}");
+        kept_scaled(&moved, name);
+        // An edit of one text of the master says nothing about the page: the words on the slides stay as large as they are, in the deck and in its file.
+        let retitled = transaction(&page, json!([{"op":"replace","path":format!("/deck/design/masters/0/elements/{title}/font_size"),"value":45}]))["document"].clone();
+        let [was, is] = [&page, &retitled].map(|document| look(element(document, 1, "Content")));
+        assert!(was.len() == is.len() && was.iter().zip(&is).all(|(one, other)| (one[0] - other[0]).abs() < 0.011 && (1..3).all(|at| (one[at] - other[at]).abs() <= 2.0)), "{name}: {was:?} {is:?}");
+        kept_scaled(&retitled, name);
+        for (number, second) in [(1, 24.0), (2, 18.0)] {
+            let new = slides(&page, json!([{"op":"insert","id":"new","title":"New","layout_id":layout(&page, number)["id"]}]));
+            let at = new["deck"]["slides"].as_array().unwrap().iter().position(|slide| slide["id"] == "new").unwrap() + 1;
+            let id = new["deck"]["slides"][at - 1]["elements"].as_array().unwrap().iter().find(|element| element["format"]["placeholder"]["kind"] == "body").unwrap()["id"].as_str().unwrap().to_owned();
+            let paragraphs: Vec<_> = (0..3).map(|level| json!({"level":level,"runs":[{"text":format!("Level {level}"),"style":{}}]})).collect();
+            let filled = edit(&new, json!([{"op":"set_rich_text","slide_id":"new","id":id,"paragraphs":paragraphs}]));
+            let again = opened(&kept_scaled(&filled, name));
+            for (state, document) in [("in the deck", &filled), ("in the file", &again)] {
+                for (shown, wanted) in look(element(document, at, &id)).into_iter().zip([[28.0, 228_600.0, 1000.0], [second, 685_800.0, 500.0], [20.0, 1_143_000.0, 500.0]]) {
+                    for (shown, wanted) in shown.into_iter().zip(wanted) { assert!((shown - wanted * factor).abs() <= 0.51_f64.max(shown * 1e-4), "{name}, layout {number}, {state}: {shown} for {wanted}"); }
+                }
+            }
+        }
+    }
+    // A larger text on the master alone is an edit of that text: the other levels stay.
+    let at = document["deck"]["design"]["masters"][0]["elements"].as_array().unwrap().iter().position(|element| element["format"]["placeholder"]["kind"] == "body").unwrap();
+    let larger = transaction(&document, json!([{"op":"replace","path":format!("/deck/design/masters/0/elements/{at}/font_size"),"value":44}]))["document"].clone();
+    let master = Package::open(kept(&larger, "a larger text on the master")).unwrap().text(MASTER).unwrap().to_owned();
+    assert!(master.contains(&level(2, 2400, 685_800, 500)) && master.contains(r#"sz="3300""#), "{master}");
 }
 
 /// A new slide says only what it has of its own. A changed color of the theme that its layout gives it is not repeated, so that it follows the
@@ -1821,6 +1995,55 @@ fn unselected(document: &Value, operation: Value) -> String {
     execute_request(json!({"op":"edit_selection","document":document,"expected_revision":document["revision"],"slide_id":document["deck"]["slides"][0]["id"],"operation":operation})).map(|_| String::new()).unwrap_or_else(|error| error.to_string())
 }
 
+/// PowerPoint measures the insets of a text from the text rectangle of its form. A shape that gets another size or another form keeps them in the file,
+/// however small it gets, and the padding that the deck measures from the frame goes with the form.
+#[test]
+fn a_shape_keeps_the_insets_of_its_text_in_another_size() {
+    const KINDS: [&str; 9] = ["ellipse", "roundRect", "hexagon", "chevron", "homePlate", "rightArrow", "triangle", "diamond", "rect"];
+    let settings = ["<a:bodyPr/>", r#"<a:bodyPr lIns="0" tIns="19050" rIns="38100" bIns="0" anchor="ctr"/>"#];
+    let own = |bytes: &[u8], name: &str| { let xml = xml_of(bytes, &slide_part(1), name); xml[xml.find("<a:bodyPr").unwrap()..xml.find("<a:p>").unwrap()].to_owned() };
+    for settings in settings {
+        let shapes: String = KINDS.iter().enumerate().map(|(at, kind)| shape(8 + at as u32, kind, &(frame([20 + 245 * (at as i64 % 5), 20 + 180 * (at as i64 / 5), 230, 150]) + &preset(kind)), &usual(), &plain("Go")).replace("<a:bodyPr/>", settings)).collect();
+        let deck = Deck::new().on(&slide_part(1), &shapes);
+        let (document, bytes) = (deck.open(), deck.bytes());
+        let slide = &document["deck"]["slides"][0]["id"];
+        let padding = |document: &Value, kind: &str| ["left", "right", "top", "bottom"].map(|side| element(document, 1, kind)["format"]["padding"][side].as_f64().unwrap());
+        for size in [[460, 300], [230, 60], [92, 150], [115, 75], [46, 30]] {
+            let [width, height] = size;
+            let framed = edit(&document, json!(KINDS.map(|kind| json!({"op":"set_frame","slide_id":slide,"id":kind,"frame":{"x":40,"y":340,"width":width,"height":height}}))));
+            let dragged = transaction(&document, json!((0..KINDS.len()).flat_map(|at| [("x", 40), ("y", 340), ("width", width), ("height", height)].map(|(name, value)| json!({"op":"replace","path":format!("/deck/slides/0/elements/{at}/{name}"),"value":value}))).collect::<Vec<_>>()))["document"].clone();
+            assert_eq!(framed["deck"], dragged["deck"], "{size:?}");
+            let saved = kept(&framed, "another size");
+            for kind in KINDS { assert_eq!(own(&saved, kind), own(&bytes, kind), "{kind} {size:?}"); }
+        }
+        // The text rectangle of a triangle begins at a quarter of its width.
+        let larger = edit(&document, json!([{"op":"set_frame","slide_id":slide,"id":"triangle","frame":{"x":40,"y":340,"width":460,"height":300}}]));
+        assert!((padding(&larger, "triangle")[0] - padding(&document, "triangle")[0] - 57.5).abs() < 0.01, "{:?}", padding(&larger, "triangle"));
+        assert_eq!(padding(&larger, "ellipse"), padding(&document, "ellipse"));
+
+        // So does one with another form, and with rounder corners.
+        let formed = transaction(&document, json!([{"op":"replace","path":"/deck/slides/0/elements/8/preset","value":"ellipse"}]))["document"].clone();
+        let rounder = edit(&document, json!([{"op":"set_shape_adjustment","slide_id":slide,"id":"roundRect","adjustment":{"name":"adj","value":50000}}]));
+        for (edited, kind) in [(&formed, "rect"), (&rounder, "roundRect")] {
+            assert_eq!(own(&kept(edited, kind), kind), own(&bytes, kind), "{kind}");
+            assert!(padding(edited, kind)[0] > padding(&document, kind)[0] + 1.0, "{kind}: {:?}", padding(edited, kind));
+        }
+
+        // A padding that the same call sets is the one that counts, also where it is the old one.
+        let old = &element(&document, 1, "ellipse")["format"]["padding"];
+        let set = edit(&document, json!([{"op":"set_frame","slide_id":slide,"id":"ellipse","frame":{"x":40,"y":340,"width":460,"height":300}},{"op":"set_text_padding","slide_id":slide,"ids":["ellipse"],"padding":old}]));
+        assert_eq!(padding(&set, "ellipse"), padding(&document, "ellipse"));
+        assert_ne!(own(&kept(&set, "a padding"), "ellipse"), own(&bytes, "ellipse"));
+
+        // In a group the frames go alone where the words would get too small.
+        let [group, _] = grouped(&document, &["hexagon", "chevron"], 1.5);
+        let at = group["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["type"] == "group").unwrap();
+        let small = transaction(&group, json!([{"op":"replace","path":format!("/deck/slides/0/elements/{at}/width"),"value":120},{"op":"replace","path":format!("/deck/slides/0/elements/{at}/height"),"value":30}]))["document"].clone();
+        let saved = kept_scaled(&small, "a small group");
+        for kind in ["hexagon", "chevron"] { assert_eq!(own(&saved, kind), own(&bytes, kind), "{kind} in a group"); }
+    }
+}
+
 /// One object that the model cannot have is no reason to hide the others of its group. A single line names what is missing, the file keeps it where it is, and
 /// it goes with the group when that gets another size.
 #[test]
@@ -1855,7 +2078,7 @@ fn a_group_shows_the_rest_where_the_model_cannot_have_an_object() {
             ("a larger group", resize(view[0] * 1.2, 240.0), &["Box", "Linked", "Words", "Inner", "Far"]),
             ("a wider group", resize(view[0] * 1.25, 200.0), &["Box", "Linked", "Words", "Inner", "Far"]),
             ("a dragged group", transaction(document, json!([{"op":"replace","path":"/deck/slides/0/elements/0/width","value":450}]))["document"].clone(), &["Box", "Linked", "Words", "Inner", "Far"]),
-            // The words would get too small, so the frames alone are stretched, and the insets of the round box are not those of the file any more.
+            // The words would get too small, so the frames alone are stretched.
             ("a small group", transaction(document, json!([{"op":"replace","path":"/deck/slides/0/elements/0/width","value":150},{"op":"replace","path":"/deck/slides/0/elements/0/height","value":60}]))["document"].clone(), &["Box", "Linked", "Words", "Inner", "Far"]),
         ] {
             let bytes = kept_scaled(&edited, name);
@@ -2161,9 +2384,43 @@ fn an_object_in_two_forms_stays_and_leaves_the_rest_of_its_slide_to_edits() {
 
         let left: Vec<Value> = resized("scale")["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "NATIVE_OBJECT_NOT_RESIZED").cloned().collect();
         let [warning] = left.as_slice() else { panic!("{kind}: {left:?}") };
-        assert!(warning["page_index"] == 0 && names.iter().all(|name| warning["message"].as_str().unwrap().contains(name)), "{warning}");
+        let message = warning["message"].as_str().unwrap();
+        assert!(warning["page_index"] == 0 && warning["scope"] == "slide" && message.contains(" on slide 1 ") && names.iter().all(|name| message.contains(name)), "{warning}");
         assert!(resized("keep")["render_warnings"].as_array().is_none_or(|warnings| warnings.iter().all(|warning| warning["code"] != "NATIVE_OBJECT_NOT_RESIZED")), "{kind}: a page that grows around its content moves nothing");
     }
+}
+
+/// An object of a layout or a master is on all of its slides. The change of the page names it once, with the place where PowerPoint has it.
+#[test]
+fn what_keeps_its_size_on_a_layout_or_a_master_is_named_with_its_place() {
+    let more = |path: &str, deck: Deck, objects: &str| deck.with(path, |xml| xml.replace("</p:spTree>", &format!("{objects}</p:spTree>")));
+    let deck = more(&layout_part(1), Deck::new().on(&slide_part(3), &equation(20, "Formula", [700, 100, 300, 120])), &equation(40, "Mark", [900, 20, 200, 60]));
+    let deck = more(MASTER, deck, &(equation(41, "Seal", [20, 20, 200, 60]) + &equation(42, "Sign", [240, 20, 200, 60])));
+    let document = deck.open();
+    let id = |value: &Value| value["id"].as_str().unwrap().to_owned();
+    let (layout, master) = (id(layout(&document, 1)), &document["deck"]["design"]["masters"][0]);
+    let named = |name: &str, kind: &str, id: &str| format!("on {kind} '{name}' ({id})");
+    let one = "is not read by AISlide, so it keeps the place and the size that it had; move and resize it in PowerPoint";
+    let page = request(&document, json!({"op":"resize_canvas","width":960,"height":540,"mode":"scale"})).unwrap();
+    let said: Vec<_> = page["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "NATIVE_OBJECT_NOT_RESIZED").map(|warning| ["page_index", "element_id", "scope", "message"].map(|key| warning[key].clone())).collect();
+    assert_eq!(said, [
+        [json!(0), json!("Mark"), json!(format!("layout:{layout}")), json!(format!("Mark {} {one}", named("Content", "layout", &layout)))],
+        [json!(0), json!(""), json!(format!("master:{}", id(master))), json!(format!("Seal, Sign {} are not read by AISlide, so they keep the places and the sizes that they had; move and resize them in PowerPoint", named(master["name"].as_str().unwrap(), "master", &id(master))))],
+        [json!(2), json!("Formula"), json!("slide"), json!(format!("Formula on slide 3 {one}"))],
+    ]);
+}
+
+/// The second master has a theme of its own, and its slides take their fonts from there.
+#[test]
+fn another_font_goes_to_the_themes_of_all_masters() {
+    let document = Deck::new().laid_out(2, 5).open();
+    let fonts = |document: &Value| [&document["deck"]["design"]["theme"], &document["deck"]["design"]["masters"][1]["theme"]].map(|theme| theme["fonts"]["minor"].clone());
+    let [font, second] = fonts(&document);
+    assert_eq!(font, second);
+    let edited = execute_request(json!({"op":"replace_font","document":document,"expected_revision":document["revision"],"from":font,"to":"Verdana"})).unwrap()["document"].clone();
+    assert_eq!(fonts(&edited), ["Verdana", "Verdana"]);
+    let package = Package::open(kept(&edited, "another font of both themes")).unwrap();
+    for path in [THEME, OTHER_THEME] { assert!(package.text(path).unwrap().contains(r#"typeface="Verdana""#), "{path}"); }
 }
 
 /// The same within a group, which shows its other objects and scales all of them.

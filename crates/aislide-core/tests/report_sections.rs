@@ -6,11 +6,20 @@ use serde_json::{json, Value};
 
 const PRESETS: [&str; 7] = ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"];
 
-/// A picture in one color, of a size of its own so that no two pictures of a report are the same.
-fn picture(width: u32, height: u32) -> Value {
+fn encoded(pixels: image::RgbImage) -> Value {
     let mut bytes = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(width, height, image::Rgb([64, 112, 160]))).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    image::DynamicImage::ImageRgb8(pixels).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     json!({"base64": STANDARD.encode(bytes.into_inner()), "mime_type": "image/png"})
+}
+
+/// A picture in one color, of a size of its own so that no two pictures of a report are the same.
+fn picture(width: u32, height: u32) -> Value { encoded(image::RgbImage::from_pixel(width, height, image::Rgb([64, 112, 160]))) }
+
+/// A picture that does not get smaller when it is compressed.
+fn noise(width: u32, height: u32) -> Value {
+    let mut state = 1u32;
+    let mut next = || { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (state >> 24) as u8 };
+    encoded(image::RgbImage::from_fn(width, height, |_, _| image::Rgb([next(), next(), next()])))
 }
 
 fn with(mut value: Value, more: Value) -> Value { value.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); value }
@@ -508,14 +517,346 @@ fn a_report_can_be_made_anew_in_another_design() {
     assert_eq!((&designed["slides"], &designed["design"]), (&compiled(fixed.clone(), "trust")["deck"]["slides"], &compiled(fixed, "trust")["deck"]["design"]));
 
     assert!(update(&edited, Some("unknown")).unwrap_err().contains("design preset unknown not found"));
-    let small = run(json!({"op":"resize_canvas","document":made,"expected_revision":0,"width":960,"height":540,"mode":"scale"})).unwrap()["document"].clone();
-    assert!(update(&small, Some("trust")).unwrap_err().contains("pages of 1280 x 720 pixels; leave design_preset out"));
+    // On a page of another size these are the slides that a presentation in that design has there.
+    let small = |document: &Value| run(json!({"op":"resize_canvas","document":document,"expected_revision":0,"width":960,"height":540,"mode":"scale"})).unwrap()["document"].clone();
+    let (updated, expected) = (update(&small(&made), Some("trust")).unwrap()["document"]["deck"].clone(), small(&document(&compiled(sections.clone(), "trust"), &report(sections.clone())))["deck"].clone());
+    assert_eq!((&updated["width"], &updated["slides"], &updated["design"]), (&json!(960), &expected["slides"], &expected["design"]));
+    let designed = update(&small(&plain), Some("trust")).unwrap()["document"]["deck"].clone();
+    assert_eq!((&designed["slides"], &designed["design"]), (&small(&document(&compiled(plain["report"]["sections"].clone(), "trust"), &report(plain["report"]["sections"].clone())))["deck"]["slides"], &expected["design"]));
     let longer = run(json!({"op":"edit_slides","document":made,"expected_revision":0,"operations":[{"op":"insert","id":"extra","title":"Extra"}]})).unwrap()["document"].clone();
     assert!(update(&longer, None).unwrap_err().contains("or its slides were added, moved or removed since"));
+    // It is the same in a transaction, unless that brings a report of its own. An undo brings back the report too.
+    let slides = |document: &Value, operations: Value| run(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}})).unwrap();
+    let mut own = made["deck"]["slides"][1].clone();
+    own["id"] = json!("own");
+    for (index, operations) in [
+        json!([{"op":"add","path":"/deck/slides/-","value":own}]), json!([{"op":"remove","path":"/deck/slides/0"}]), json!([{"op":"move","from":"/deck/slides/1","path":"/deck/slides/0"}]),
+    ].into_iter().enumerate() {
+        let changed = slides(&made, operations.clone());
+        assert!(changed["document"]["report"].is_null() && update(&changed["document"], None).unwrap_err().contains("or its slides were added, moved or removed since"), "{index}");
+        let undone = run(json!({"op":"undo_transaction","document":changed["document"],"expected_revision":1,"receipt":changed["receipt"]})).unwrap()["document"].clone();
+        assert_eq!((&undone["hash"], &undone["report"]), (&made["hash"], &made["report"]), "{index}");
+        let mut brought = operations;
+        brought.as_array_mut().unwrap().push(json!({"op":"replace","path":"/report","value":made["report"]}));
+        assert_eq!(slides(&made, brought)["document"]["report"], made["report"], "{index}");
+    }
+    assert_eq!(slides(&made, json!([{"op":"replace","path":"/deck/slides/0/title","value":"Another title"}]))["document"]["report"], made["report"]);
     let references = |document: &Value, entries: Value| run(json!({"op":"set_references","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"options":{"title":"References","entries":entries}})).unwrap()["document"].clone();
     let cited = references(&made, json!([{"id":"one","name":"Synthetic source","url":"https://example.com/source","slide_ids":["slide-1"],"publish":true}]));
     assert!(update(&cited, None).unwrap_err().contains("clear them with set_references and entries: []"));
     assert!(update(&references(&cited, json!([])), None).is_ok());
+    // The pages for the references end nothing, but those that are ordinary slides by now do.
+    assert!(cited["deck"]["slides"].as_array().unwrap().len() > made["deck"]["slides"].as_array().unwrap().len() && cited["report"] == made["report"]);
+    let detached = run(json!({"op":"set_references","document":cited,"expected_revision":cited["revision"],"expected_hash":cited["hash"],"options":{"entries":[],"detach_managed":true}})).unwrap()["document"].clone();
+    assert!(detached["report"].is_null() && update(&detached, None).unwrap_err().contains("or its slides were added, moved or removed since"));
+}
+
+/// The report of a presentation names its pictures in a few bytes, and each slide made from it holds the picture itself. A small report could ask for
+/// slides of any size that way, so it is refused before they are made.
+#[test]
+fn a_report_that_names_a_large_picture_many_times_is_refused() {
+    let run = |request: Value| execute_request(with(request, json!({"capacity_profile": "legacy"}))).map_err(|error| error.to_string());
+    let sections = json!([{"title": "Page 1", "layout": "image", "image": with(noise(300, 300), json!({"alt": "Noise"}))}]);
+    let made = run(json!({"op":"new_document","id":"report","deck":compiled(sections.clone(), "trust")["deck"],"report":report(sections),"parts":[]})).unwrap();
+    let update = |pages: usize| {
+        let mut report = made["report"].clone();
+        report["sections"] = (1..=pages).map(|page| with(report["sections"][0].clone(), json!({"title": format!("Page {page}")}))).collect();
+        assert!(report.to_string().len() < 4000);
+        run(json!({"op":"update_report","document":made,"expected_revision":0,"report":report}))
+    };
+    assert_eq!(update(4).unwrap()["document"]["deck"]["slides"].as_array().unwrap().len(), 4);
+    for pages in [8, 12] { let error = update(pages).unwrap_err(); assert!(error.contains("the pictures that the report names would take") && error.contains("show them in fewer sections"), "{error}"); }
+}
+
+/// The slides of a design are made for the usual page and come to that of the presentation as `resize_canvas` brings them there.
+#[test]
+fn a_designed_report_is_made_anew_for_the_page_of_its_presentation() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let resized = |document: &Value, [width, height]: [u32; 2], mode: &str| run(json!({"op":"resize_canvas","document":document,"expected_revision":document["revision"],"width":width,"height":height,"mode":mode}))["document"].clone();
+    let update = |document: &Value| run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":document["report"]}));
+    for preset in ["trust", "dynamic", "luxury"] {
+        let made = document(&compiled(sections(), preset), &report(sections()));
+        for (page, mode) in [([960, 540], "scale"), ([1280, 960], "scale"), ([1920, 1080], "scale"), ([1920, 1080], "keep")] {
+            let before = resized(&made, page, mode);
+            let output = update(&before);
+            let after = &output["document"];
+            let place = format!("{preset} {page:?} {mode}");
+            for (index, (after, before)) in after["deck"]["slides"].as_array().unwrap().iter().zip(before["deck"]["slides"].as_array().unwrap()).enumerate() { assert_eq!(after, before, "{place} {index}"); }
+            assert_eq!((&after["deck"]["design"], &after["deck"]["width"], &after["deck"]["height"]), (&before["deck"]["design"], &json!(page[0]), &json!(page[1])), "{place}");
+            // A diagram that was scaled is not what its definition draws.
+            let parts = after["parts"].as_array().unwrap();
+            assert!(!parts.is_empty() && parts.iter().all(|part| part["stale"].as_bool().unwrap_or(false) == (mode == "scale")), "{place}");
+            assert_eq!(codes(&output).contains(&"PARTS_SCALED"), mode == "scale", "{place}");
+        }
+        let back = update(&resized(&resized(&made, [1920, 1080], "scale"), [1280, 720], "scale"));
+        assert_eq!((&back["document"]["deck"], &back["document"]["parts"]), (&made["deck"], &made["parts"]), "{preset}");
+        assert!(!codes(&back).contains(&"PARTS_SCALED"));
+    }
+}
+
+/// Somebody may give a layout a lower title or take an ornament away. The slides keep the arrangement of the design then, around what was changed.
+#[test]
+fn a_design_with_changed_layouts_keeps_its_arrangement() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    // Six stages stand beside each other only as long as they have all the room below the usual title.
+    let mut own = sections();
+    own.as_array_mut().unwrap().retain(|section| section["title"] != "Six stages");
+    let made = document(&compiled(own.clone(), "trust"), &report(own));
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut design = made["deck"]["design"].clone();
+        change(&mut design);
+        let deck = run(json!({"op":"update_design","deck":made["deck"],"design":design}));
+        run(json!({"op":"transaction","document":made,"transaction":{"expected_revision":0,"expected_hash":made["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}}))["document"].clone()
+    };
+    fn list<'a>(design: &'a mut Value, id: &str) -> &'a mut Vec<Value> { design["layouts"].as_array_mut().unwrap().iter_mut().find(|layout| layout["id"] == id).unwrap()["elements"].as_array_mut().unwrap() }
+    fn placeholder<'a>(design: &'a mut Value, id: &str, kind: &str) -> &'a mut Value { list(design, id).iter_mut().find(|element| element["format"]["placeholder"]["kind"] == kind).unwrap() }
+    let update = |document: &Value| run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":document["report"]}));
+    // The shapes within a diagram have names that go by its frame.
+    let names = |document: &Value| document["deck"]["slides"].as_array().unwrap().iter().map(|slide| (slide["layout_id"].clone(), slide["elements"].as_array().unwrap().iter().map(|element| element["id"].clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+    let lower = |design: &mut Value| { let title = placeholder(design, "preset-title-only", "title"); title["y"] = json!(number(&title["y"]) + 16.0); };
+    let changes: [&dyn Fn(&mut Value); 5] = [
+        &lower,
+        &|design| { let title = placeholder(design, "preset-title-only", "title"); title["font_size"] = json!(36.0); },
+        &|design| { let title = placeholder(design, "preset-cover", "title"); title["y"] = json!(number(&title["y"]) - 24.0); },
+        &|design| list(design, "preset-section").retain(|element| element["type"] == "text"),
+        &|design| design["masters"][0]["background"] = json!("F7F9FC"),
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let edited = changed(change);
+        let output = update(&edited);
+        assert!(!codes(&output).contains(&"DESIGN_ARRANGEMENT_PLAIN"), "{index}");
+        assert_eq!((names(&output["document"]), &output["document"]["deck"]["design"]), (names(&made), &edited["deck"]["design"]), "{index}");
+    }
+    // What stands below the title goes along with it.
+    let title = |document: &Value| edges(element(&document["deck"]["slides"][4], "s5-title"));
+    let first = |document: &Value| document["deck"]["slides"][4]["elements"].as_array().unwrap().iter().filter(|element| element["format"]["placeholder"].is_null()).map(|element| number(&element["y"])).fold(f64::INFINITY, f64::min);
+    let edited = update(&changed(&lower))["document"].clone();
+    assert!(title(&edited)[1] == title(&made)[1] + 16.0 && first(&edited) >= title(&edited)[3] && first(&edited) > first(&made), "{} {}", first(&edited), first(&made));
+    // On another page the slides are arranged for the usual one too.
+    let wide = run(json!({"op":"resize_canvas","document":changed(&lower),"expected_revision":1,"width":1920,"height":1080,"mode":"scale"}))["document"].clone();
+    let output = update(&wide);
+    assert!(names(&output["document"]) == names(&made) && title(&output["document"])[1] == title(&edited)[1] * 1.5);
+
+    // Without a number on the layout the slides have none. A master that is somebody else's has the plain arrangement, and the answer says so.
+    let numbered = |document: &Value| document["deck"]["slides"].as_array().unwrap().iter().filter(|slide| slide["layout_id"] == "preset-title-only" && elements(slide).iter().any(|element| element["format"]["placeholder"]["kind"] == "slide_number")).count();
+    let unnumbered = update(&changed(&|design| { list(design, "preset-title-only").retain(|element| element["format"]["placeholder"]["kind"] != "slide_number"); design["masters"][0]["elements"].as_array_mut().unwrap().retain(|element| element["format"]["placeholder"]["kind"] != "slide_number"); }));
+    assert!(numbered(&made) > 0 && numbered(&unnumbered["document"]) == 0);
+    let foreign = update(&changed(&|design| { design["masters"][0]["name"] = json!("Our template"); lower(design); }));
+    assert!(codes(&foreign).contains(&"DESIGN_ARRANGEMENT_PLAIN") && names(&foreign["document"]) != names(&made));
+    // With another name alone it is known by its layouts.
+    let named = update(&changed(&|design| design["masters"][0]["name"] = json!("Our template")));
+    assert!(!codes(&named).contains(&"DESIGN_ARRANGEMENT_PLAIN") && names(&named["document"]) == names(&made));
+}
+
+/// A long title may have no room in a layout that somebody has changed. The report is not refused for that: its slides have the plain arrangement, and the answer
+/// says why.
+#[test]
+fn a_report_without_room_in_changed_layouts_has_the_plain_arrangement() {
+    let run = |request: Value| execute_request(request).map_err(|error| error.to_string());
+    let bare = |text: &str| text.split_whitespace().collect::<String>();
+    for title in ["Three measures that all warehouses start by next April to halve late deliveries, and what they cost", "配送の遅れを減らすために来年の四月までに全国の倉庫で始める三つの対策と費用の見通し"] {
+        let sections = json!([{"title": "Deliveries", "layout": "cover"}, {"title": title, "layout": "columns", "items": items(3, "One short sentence.")}]);
+        let made = document(&compiled(sections.clone(), "trust"), &report(sections));
+        for (field, value) in [("width", 700.0), ("font_size", 60.0)] {
+            let mut design = made["deck"]["design"].clone();
+            let layout = design["layouts"].as_array_mut().unwrap().iter_mut().find(|layout| layout["id"] == "preset-title-only").unwrap();
+            layout["elements"].as_array_mut().unwrap().iter_mut().find(|element| element["format"]["placeholder"]["kind"] == "title").unwrap()[field] = json!(value);
+            let deck = run(json!({"op":"update_design","deck":made["deck"],"design":design})).unwrap();
+            let edited = run(json!({"op":"transaction","document":made,"transaction":{"expected_revision":0,"expected_hash":made["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}})).unwrap()["document"].clone();
+            let update = |report: &Value| run(json!({"op":"update_report","document":edited,"expected_revision":1,"report":report}));
+            let output = update(&edited["report"]).unwrap_or_else(|error| panic!("{field}: {error}"));
+            let issue = output["issues"].as_array().unwrap().iter().find(|issue| issue["code"] == "DESIGN_ARRANGEMENT_PLAIN").unwrap_or_else(|| panic!("{field}: {}", output["issues"]));
+            assert!(issue["message"].as_str().unwrap().contains("(report.sections[1].title is too long for the trust design"), "{field}: {issue}");
+            assert!(bare(&words(&output["document"]["deck"]["slides"][1])).contains(&bare(title)), "{field}");
+            // What is wrong in any arrangement is said as it is for the design.
+            let mut wrong = edited["report"].clone();
+            wrong["sections"][1] = json!({"title": "Hours", "layout": "table"});
+            assert_eq!(update(&wrong).unwrap_err(), run(json!({"op":"update_report","document":made,"expected_revision":0,"report":wrong})).unwrap_err(), "{field}");
+        }
+    }
+}
+
+/// Comments belong to a slide, and settings to what it shows. When the slides are made anew, both go to where that is now.
+#[test]
+fn comments_and_settings_stay_with_what_they_are_about() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let sections = json!([
+        {"title": "The effect", "layout": "metrics", "metrics": [{"label": "Found at all", "value": "87%"}, {"label": "Users", "value": "1,280"}]},
+        {"title": "Hours", "layout": "table", "rows": [["Team", "Hours"], ["Sales", "12"], ["Support", "18"]]},
+        {"title": "Growth", "layout": "chart", "chart": {"kind": "column", "categories": ["Q1", "Q2"], "series": [{"name": "Users", "values": [4, 7]}]}},
+        {"title": "The page", "layout": "image", "image": with(picture(320, 180), json!({"alt": "A page with results"}))},
+        {"title": "Yes", "layout": "statement", "body": ["We start in November."]}
+    ]);
+    let made = document(&compiled(sections.clone(), "trust"), &report(sections.clone()));
+    let of = |document: &Value, slide: usize, kind: &str| elements(&document["deck"]["slides"][slide]).into_iter().find(|element| element["type"] == kind).unwrap_or_else(|| panic!("no {kind} on slide {slide}"))["id"].as_str().unwrap().to_owned();
+    let step = |document: &Value, more: Value| { let request = with(json!({"document":document,"expected_revision":document["revision"]}), more); run(request)["document"].clone() };
+    let comment = |id: &str| json!({"id":id,"author":"Reviewer","initials":"R","timestamp":"2026-12-01T09:00:00Z","text":"Please check","x":10,"y":10});
+    let mut noted = made.clone();
+    for (index, id) in ["one", "two", "three", "four", "five"].into_iter().enumerate() { noted = step(&noted, json!({"op":"add_comment","slide_id":format!("slide-{}", index + 1),"comment":comment(id)})); }
+    noted = step(&noted, json!({"op":"modern_comment","slide_id":"slide-2","operation":{"type":"create","draft":{"author_name":"Reviewer","created":"2026-12-01T09:00:00Z","body":[{"runs":[{"text":"Is this per week?"}]}]},"anchor":{"kind":"unknown"}}}));
+    noted = step(&noted, json!({"op":"set_table_headers","slide_id":"slide-2","element_id":of(&made, 1, "table"),"policy":"both"}));
+    for (slide, kind) in [(1, "table"), (2, "chart"), (3, "picture")] { noted = step(&noted, json!({"op":"set_accessibility","slide_id":format!("slide-{}", slide + 1),"element_id":of(&made, slide, kind),"metadata":{"description":format!("What the {kind} shows")}})); }
+    let mut order: Vec<Value> = made["deck"]["slides"][3]["elements"].as_array().unwrap().iter().map(|element| element["id"].clone()).collect();
+    order.reverse();
+    noted = step(&noted, json!({"op":"set_reading_order","slide_id":"slide-4","order":order}));
+
+    let update = |document: &Value, sections: &Value, preset: Option<&str>| {
+        let mut request = json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report(sections.clone())});
+        if let Some(preset) = preset { request["design_preset"] = json!(preset); }
+        run(request)
+    };
+    // The same report leaves everything where it is.
+    let same = update(&noted, &sections, None);
+    assert_eq!((&same["document"]["deck"], codes(&same)), (&noted["deck"], Vec::new()));
+    // Another description in the report is a later word about the picture than the one that was set.
+    let mut described = sections.clone();
+    described[3]["image"]["alt"] = json!("A page with twelve results");
+    let output = update(&noted, &described, None);
+    assert_eq!((&element(&output["document"]["deck"]["slides"][3], &of(&output["document"], 3, "picture"))["alt"], codes(&output)), (&json!("A page with twelve results"), Vec::new()));
+
+    let review = |document: &Value, slide: usize| document["deck"]["slides"][slide]["review"].clone();
+    let said = |document: &Value, slide: usize| review(document, slide)["comments"].as_array().into_iter().flatten().map(|comment| comment["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    // Another slide comes first, the table has one more row, and the statement is a list by now.
+    let mut changed = sections.clone();
+    changed[1]["rows"].as_array_mut().unwrap().push(json!(["Finance", "9"]));
+    changed[4] = json!({"title": "Yes", "layout": "columns", "items": items(3, "One short sentence.")});
+    changed.as_array_mut().unwrap().insert(0, json!({"title": "Search at work", "layout": "cover"}));
+    let output = update(&noted, &changed, None);
+    let after = &output["document"];
+    assert_eq!((0..6).map(|slide| said(after, slide)).collect::<Vec<_>>(), [vec![], vec!["one".to_owned()], vec!["two".to_owned()], vec!["three".to_owned()], vec!["four".to_owned()], vec!["five".to_owned()]]);
+    assert_eq!(review(after, 2)["modern_threads"], review(&noted, 1)["modern_threads"]);
+    // The headers are those of the table with its new row, but its description may not be true any more.
+    assert_eq!(review(after, 2)["table_headers"], json!({of(after, 2, "table"): "both"}));
+    assert!(review(after, 2)["accessibility"][of(after, 2, "table")].is_null());
+    assert_eq!(review(after, 3)["accessibility"][of(after, 3, "chart")]["description"], "What the chart shows");
+    // The description of a picture is a part of it, and the elements stand in the order in which they are read.
+    assert_eq!(element(&after["deck"]["slides"][4], &of(after, 4, "picture"))["alt"], "What the picture shows");
+    let standing: Vec<Value> = after["deck"]["slides"][4]["elements"].as_array().unwrap().iter().map(|element| element["id"].clone()).collect();
+    assert_eq!((review(after, 4)["reading_order"].clone(), standing.len()), (json!(standing), noted["deck"]["slides"][3]["elements"].as_array().unwrap().len()));
+    assert_eq!(codes(&output), ["SLIDE_REVIEW_REMOVED"]);
+    assert!(output["issues"].as_array().unwrap().iter().any(|issue| issue["message"].as_str().unwrap().contains(&format!("the description of {} on slide 2; set again", of(&made, 1, "table")))), "{}", output["issues"]);
+    // In another design a chart has another ID, and it is the only one of its slide.
+    let other = update(&noted, &sections, Some("stylish"));
+    assert_eq!(review(&other["document"], 2)["accessibility"][of(&other["document"], 2, "chart")]["description"], "What the chart shows");
+    // Two slides less take their comments with them.
+    let shorter = json!([sections[0], sections[1], sections[2]]);
+    let output = update(&noted, &shorter, None);
+    let message = output["issues"].as_array().unwrap().iter().find(|issue| issue["code"] == "SLIDE_REVIEW_REMOVED").unwrap()["message"].as_str().unwrap().to_owned();
+    assert!(["1 comment on slide 4", "the reading order on slide 4 and 1 more"].iter().all(|part| message.contains(part)), "{message}");
+    // An undo brings back all of it.
+    let undone = run(json!({"op":"undo_transaction","document":output["document"],"expected_revision":output["document"]["revision"],"receipt":output["receipt"]}))["document"].clone();
+    assert_eq!(undone["deck"], noted["deck"]);
+    // Studio sets the description of a picture in the picture itself. It stays as well, also where nothing else was set on any slide.
+    let at = made["deck"]["slides"][3]["elements"].as_array().unwrap().iter().position(|element| element["type"] == "picture").unwrap();
+    let own = run(json!({"op":"transaction","document":made,"transaction":{"expected_revision":0,"expected_hash":made["hash"],"operations":[{"op":"replace","path":format!("/deck/slides/3/elements/{at}/alt"),"value":"Two results"}]}}))["document"].clone();
+    let alt = |output: &Value| element(&output["document"]["deck"]["slides"][3], &of(&output["document"], 3, "picture"))["alt"].clone();
+    let mut later = sections.clone();
+    later[4]["body"] = json!(["We start in December."]);
+    let mut other = sections.clone();
+    other[3]["image"] = with(picture(300, 200), json!({"alt": "Another page"}));
+    for (name, document, sections, expected, said) in [("later", &own, &later, "Two results", vec![]), ("described", &own, &described, "A page with twelve results", vec![]), ("other", &own, &other, "Another page", vec!["SLIDE_REVIEW_REMOVED"]), ("the words of the report", &made, &other, "Another page", vec![])] {
+        let output = update(document, sections, None);
+        assert_eq!((alt(&output), codes(&output)), (json!(expected), said), "{name}");
+    }
+}
+
+/// Several slides can be as much like one of the new ones as like another. They stay in their order then, also when a slide comes in front of them.
+#[test]
+fn comments_stay_in_the_order_of_slides_that_are_alike() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let numbers = |first: u32| json!({"title": "Results", "layout": "metrics", "metrics": [{"label": "Sales", "value": first.to_string()}, {"label": "Costs", "value": (first + 10).to_string()}]});
+    let said = |first: u32| json!({"title": "Yes", "layout": "statement", "body": [format!("We start in week {first}.")]});
+    let cover = json!({"title": "Search at work", "layout": "cover"});
+    for (name, section) in [("numbers", &numbers as &dyn Fn(u32) -> Value), ("statements", &said as &dyn Fn(u32) -> Value)] {
+        for count in 2..=4 {
+            let before: Vec<Value> = (0..count).map(|index| section(11 + index)).collect();
+            let mut noted = document(&compiled(json!(before), "trust"), &report(json!(before)));
+            for index in 1..=count {
+                let comment = json!({"id":format!("c{index}"),"author":"Reviewer","initials":"R","timestamp":"2026-12-01T09:00:00Z","text":"Please check","x":10,"y":10});
+                noted = run(json!({"op":"add_comment","document":noted,"expected_revision":noted["revision"],"slide_id":format!("slide-{index}"),"comment":comment}))["document"].clone();
+            }
+            let after: Vec<Value> = std::iter::once(cover.clone()).chain((0..count).map(|index| section(31 + index))).collect();
+            let output = run(json!({"op":"update_report","document":noted,"expected_revision":noted["revision"],"report":report(json!(after))}));
+            let found: Vec<&Value> = output["document"]["deck"]["slides"].as_array().unwrap().iter().map(|slide| &slide["review"]["comments"][0]["id"]).collect();
+            let expected: Vec<Value> = std::iter::once(Value::Null).chain((1..=count).map(|index| json!(format!("c{index}")))).collect();
+            assert_eq!(found, expected.iter().collect::<Vec<_>>(), "{name} {count}");
+        }
+    }
+}
+
+/// A comment is about the subject of its slide. It goes along where that stands at another place, has another title or another form. Where the subject is gone,
+/// the comment is named as lost, and it does not go to a slide that only looks alike.
+#[test]
+fn a_comment_goes_with_the_subject_of_its_slide() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let (cover, end) = (json!({"title": "Search at work", "layout": "cover"}), json!({"title": "Yes", "layout": "statement", "body": ["We start in November."]}));
+    let quarters = |title: &str, name: &str, first: u32| json!({"title": title, "layout": "chart", "chart": {"kind": "column", "categories": ["Q1", "Q2", "Q3", "Q4"], "series": [{"name": name, "values": [first, first + 2, first + 3, first + 5]}]}});
+    let table = |title: &str, rows: Value| json!({"title": title, "layout": "table", "rows": rows});
+    let prices = |title: &str| table(title, json!([["Item", "Price in euros"], ["Bread", "3"], ["Milk", "1"]]));
+    let hours = table("Hours", json!([["Day", "Open"], ["Monday", "8-18"], ["Sunday", "-"]]));
+    let staff = table("Staff", json!([["Shop", "People"], ["North", "3"], ["South", "9"]]));
+    let results = |quarter: u32| json!({"title": format!("Results of quarter {quarter}"), "layout": "metrics", "metrics": [{"label": "Sales in thousands of euros", "value": (quarter * 11).to_string()}, {"label": "Costs in thousands of euros", "value": (quarter * 7).to_string()}]});
+    let other = json!({"title": "Our offices", "layout": "statement", "body": ["Two of them are new."]});
+    let decided = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
+    for (case, before, after, slide, expected) in [
+        ("another chart comes later", json!([cover, quarters("Revenue by quarter", "Revenue", 11), end]), json!([cover, end, quarters("Sick days by quarter", "Sick days", 30)]), 2, None),
+        ("a table for a chart", json!([cover, quarters("Revenue by quarter", "Revenue", 11), end]), json!([cover, table("Revenue by quarter", json!([["Quarter", "Revenue"], ["First", "11"]])), quarters("Sick days by quarter", "Sick days", 30), end]), 2, Some(2)),
+        ("tables with one number in common", json!([cover, prices("Prices"), hours, end]), json!([cover, hours, staff, end]), 2, None),
+        ("another title at another place", json!([cover, prices("Prices"), hours, end]), json!([cover, hours, end, prices("What it costs")]), 2, Some(4)),
+        ("another subject and another form at the same place", json!([cover, prices("Prices"), end]), json!([cover, other, end]), 2, None),
+        ("the first of a row goes, another one comes", json!([cover, results(1), results(2), results(3)]), json!([cover, results(2), results(3), results(4)]), 2, None),
+        ("the second of that row", json!([cover, results(1), results(2), results(3)]), json!([cover, results(2), results(3), results(4)]), 3, Some(2)),
+        ("another language", json!([cover, decided("Decision", "We start in November."), decided("Next", "Each team names one person.")]), json!([{"title": "社内検索", "layout": "cover"}, decided("決定", "11 月に始めます。"), decided("次の一歩", "各チームが 1 人を決めます。")]), 3, Some(3)),
+    ] {
+        let made = document(&compiled(before.clone(), "trust"), &report(before));
+        let comment = json!({"id":"note","author":"Reviewer","initials":"R","timestamp":"2026-12-01T09:00:00Z","text":"Please check","x":10,"y":10});
+        let noted = run(json!({"op":"add_comment","document":made,"expected_revision":0,"slide_id":format!("slide-{slide}"),"comment":comment}))["document"].clone();
+        let output = run(json!({"op":"update_report","document":noted,"expected_revision":noted["revision"],"report":report(after)}));
+        let found: Vec<usize> = output["document"]["deck"]["slides"].as_array().unwrap().iter().enumerate().filter(|(_, slide)| slide["review"]["comments"][0]["id"] == "note").map(|(index, _)| index + 1).collect();
+        assert_eq!(found, expected.into_iter().collect::<Vec<_>>(), "{case}");
+        let lost = output["issues"].as_array().unwrap().iter().any(|issue| issue["code"] == "SLIDE_REVIEW_REMOVED" && issue["message"].as_str().unwrap().contains(&format!("1 comment on slide {slide}")));
+        assert_eq!(lost, expected.is_none(), "{case}: {}", output["issues"]);
+    }
+}
+
+/// What somebody has set on a picture holds as long as the report says the same about that picture, however often it shows it. A chart that is marked as a
+/// decoration loses that with its numbers, which is named.
+#[test]
+fn what_was_set_on_a_picture_or_a_chart_is_kept_or_named() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let set = |document: &Value, slide: usize, id: &Value, metadata: Value| run(json!({"op":"set_accessibility","document":document,"expected_revision":document["revision"],"slide_id":format!("slide-{slide}"),"element_id":id,"metadata":metadata}))["document"].clone();
+    let update = |document: &Value, sections: Value| run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report(sections)}));
+    let pictures = |document: &Value| elements(&document["deck"]["slides"][0]).into_iter().filter(|element| element["type"] == "picture").cloned().collect::<Vec<_>>();
+
+    let steps = |count: usize| json!([{"title": "How it goes", "layout": "process", "items": (1..=count).map(|index| with(item(&format!("Step {index}"), "One short sentence."), json!({"icon": icon(40)}))).collect::<Vec<_>>()}]);
+    let made = document(&compiled(steps(3), "trust"), &report(steps(3)));
+    let described = set(&made, 1, &pictures(&made)[0]["id"], json!({"description":"A hand that signs"}));
+    let output = update(&described, steps(4));
+    assert_eq!((pictures(&output["document"]).len(), &pictures(&output["document"])[0]["alt"], codes(&output)), (4, &json!("A hand that signs"), Vec::new()));
+
+    let growth = |last: u32| json!([{"title": "Growth", "layout": "chart", "chart": {"kind": "column", "categories": ["Q1", "Q2"], "series": [{"name": "Users", "values": [4, last]}]}}]);
+    let made = document(&compiled(growth(7), "trust"), &report(growth(7)));
+    let chart = elements(&made["deck"]["slides"][0]).into_iter().find(|element| element["type"] == "chart").unwrap()["id"].clone();
+    let output = update(&set(&made, 1, &chart, json!({"decorative":true})), growth(8));
+    let message = output["issues"].as_array().unwrap().iter().find(|issue| issue["code"] == "SLIDE_REVIEW_REMOVED").map(|issue| issue["message"].as_str().unwrap().to_owned()).unwrap_or_default();
+    assert!(message.contains(&format!("the mark of {} as a decoration on slide 1", chart.as_str().unwrap())), "{message}");
+}
+
+/// The core records the headers of a table that a diagram draws. Nobody has set them, so nothing is lost when the diagram is taken out.
+#[test]
+fn only_headers_that_somebody_has_set_are_named_as_lost() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let catalog = run(json!({"op":"part_catalog"}));
+    let data = &catalog["presets"].as_array().unwrap().iter().find(|preset| preset["id"] == "matrix/labeled").unwrap()["example"]["data"];
+    let sections = json!([{"title": "Options", "layout": "diagram", "part": {"preset": "matrix/labeled", "data": data}}, {"title": "Yes", "layout": "statement", "body": ["We start in November."]}]);
+    let made = document(&compiled(sections.clone(), "trust"), &report(sections.clone()));
+    let (table, headers) = made["deck"]["slides"][0]["review"]["table_headers"].as_object().unwrap().iter().next().unwrap();
+    assert_eq!(headers, "both");
+    let set = run(json!({"op":"set_table_headers","document":made,"expected_revision":0,"slide_id":"slide-1","element_id":table,"policy":"first_row"}))["document"].clone();
+    for (document, expected) in [(&made, vec![]), (&set, vec!["SLIDE_REVIEW_REMOVED"])] {
+        let output = run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report(json!([sections[1]]))}));
+        assert_eq!(codes(&output), expected, "{}", output["issues"]);
+    }
 }
 
 /// A presentation that `data_report` makes from a file with four cities. Each number of its three charts and its table is linked to its cell.

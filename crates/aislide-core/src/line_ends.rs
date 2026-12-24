@@ -81,7 +81,7 @@ fn whole(lines: &[RichParagraph]) -> Vec<RichParagraph> {
     let mut paragraphs: Vec<RichParagraph> = Vec::new();
     for line in lines {
         let Some(paragraph) = paragraphs.last_mut().filter(|_| line.continued) else { paragraphs.push(line.clone()); continue; };
-        for run in &line.runs { append(&mut paragraph.runs, run.text.clone(), run.style.clone()); }
+        for run in &line.runs { if run.field.is_some() { paragraph.runs.push(run.clone()); } else { append(&mut paragraph.runs, run.text.clone(), run.style.clone()); } }
     }
     paragraphs
 }

@@ -77,7 +77,11 @@ pub(crate) struct Shown { masters: BTreeMap<String, Arc<Part>>, layouts: BTreeMa
 pub(crate) fn shown(origin: &Origin, native: &NativeDeck, deck: &Deck) -> Result<Option<Arc<Shown>>> {
     let environment = Environment::of(&native.deck, deck);
     if environment.is_empty() { return Ok(None); }
-    let key = crate::origin_cache::digest(&serde_json::to_vec(&environment)?);
+    let Some(design) = &deck.design else { return Ok(None) };
+    // Besides these differences a reading goes by the whole themes, by the masters that the file does not have, and by the layouts to which slides have moved.
+    let masters: Vec<_> = design.masters.iter().map(|master| (&master.background, master_theme(design, &master.id))).collect();
+    let layouts: Vec<_> = design.layouts.iter().filter(|layout| environment.slides.values().any(|(_, id)| *id == layout.id)).collect();
+    let key = crate::origin_cache::digest(&serde_json::to_vec(&(&environment, masters, layouts))?);
     if let Some(shown) = origin.shown(&key) { return Ok(Some(shown)); }
     let shown = Arc::new(Shown::read(origin.package()?, native, deck, &environment)?);
     origin.remember_shown(key, &shown);
@@ -117,7 +121,9 @@ impl Shown {
             let binding = native.slides.iter().find(|part| part.id == before.id).ok_or_else(|| Error::Invalid("native slide missing".into()))?;
             let mut layout = layout.clone();
             if let Some(part) = result.layouts.get(&layout.id) { layout.elements = part.elements.clone(); }
-            let read = |package: &Package, styles: &TextStyles| crate::native::read_slide(package, &binding.path, slide.id.clone(), scale, &layout, &mut Vec::new(), native.metadata.as_ref(), canvas, master_theme(design, &layout.master_id), Some(styles));
+            // A text that did not follow its layout when the file was read does not begin to because the slide has another one.
+            let follows = crate::design_presets::is_second(&layout) && layout_of(before, old).is_some_and(crate::design_presets::is_second);
+            let read = |package: &Package, styles: &TextStyles| crate::native::read_slide(package, &binding.path, slide.id.clone(), scale, &layout, follows, &mut Vec::new(), native.metadata.as_ref(), canvas, master_theme(design, &layout.master_id), Some(styles));
             let (_, background, elements, _) = if moved {
                 let mut package = package.clone();
                 let target = topology.layouts.iter().find(|part| part.id == layout.id).ok_or_else(|| Error::Unsupported("native slide layout missing".into()))?;
@@ -366,5 +372,37 @@ fn recolor(value: &mut Value, colors: &BTreeMap<String, Option<String>>) {
         Value::Array(value) => for value in value { recolor(value, colors); },
         Value::String(color) => if let Some(Some(next)) = colors.get(color.as_str()) { color.clone_from(next); },
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slide that moved to a layout which the file does not have takes the places of its texts from the layout of the deck. The same request may have
+    /// read the file with that layout before an edit and reads it again after the edit.
+    #[test]
+    fn a_reading_that_is_kept_belongs_to_the_layout_to_which_a_slide_has_moved() {
+        let deck = crate::design::assign_layout(crate::editing::create("moved".into(), "Moved".into()).unwrap().deck, "slide-1", "title-content").unwrap();
+        let document: crate::document::Document = serde_json::from_value(crate::execute_request(json!({"op":"new_document","id":"moved","deck":deck})).unwrap()).unwrap();
+        let origin = Origin::new(crate::document::presentation_bytes(&document).unwrap());
+        let (_, native) = origin.native().unwrap();
+        let moved = |left: f64| {
+            let mut deck = native.deck.clone();
+            let design = deck.design.as_mut().unwrap();
+            let mut layout = layout_of(&deck.slides[0], design).unwrap().clone();
+            layout.id = "another".into();
+            for element in &mut layout.elements { if let Element::Text { x, width, .. } = element { (*x, *width) = (left, 400.0); } }
+            design.layouts.push(layout);
+            deck.slides[0].layout_id = Some("another".into());
+            deck
+        };
+        let decks = [80.0, 240.0].map(moved);
+        let read = |deck: &Deck| shown(&origin, &native, deck).unwrap().unwrap();
+        let fresh = decks.each_ref().map(|deck| format!("{:?}", read(deck)));
+        assert_ne!(fresh[0], fresh[1]);
+        let _request = crate::origin_cache::keeping();
+        assert_eq!(decks.each_ref().map(|deck| format!("{:?}", read(deck))), fresh);
+        assert!(Arc::ptr_eq(&read(&decks[1]), &read(&decks[1])), "the same deck is read once");
     }
 }

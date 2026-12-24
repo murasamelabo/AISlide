@@ -82,7 +82,8 @@ fn target<'a>(elements: &'a mut [Element], id: &str) -> Result<&'a mut Element> 
     Err(Error::Invalid(format!("element not found: {id}")))
 }
 
-fn frame(element: &mut Element, destination: &Frame) -> Result<()> {
+/// Gives an element another frame. `opened` tells that the deck shows a file as PowerPoint does: its shapes keep the insets of their texts.
+fn frame(element: &mut Element, destination: &Frame, opened: bool) -> Result<()> {
     destination.validate(element)?;
     if element.visual().is_some_and(|visual| visual.locked || visual.hidden) { return Err(Error::Unsupported("unlock and show the target and its parent groups before editing".into())); }
     let (_, previous_x, previous_y, previous_width, previous_height) = element.bounds();
@@ -95,13 +96,14 @@ fn frame(element: &mut Element, destination: &Frame) -> Result<()> {
                 let (_, x, y, width, height) = child.bounds();
                 let [x, y, width, height] = if crate::native::lies_on_side(crate::model::turn(child), scale) { crate::model::placed(child, scale) }
                     else { [x * destination.width / *view_width, y * destination.height / *view_height, width * destination.width / *view_width, height * destination.height / *view_height] };
-                frame(child, &Frame { x, y, width, height })?;
+                frame(child, &Frame { x, y, width, height }, opened)?;
             }
             *view_width = destination.width; *view_height = destination.height;
         }
         Element::Table { format, .. } => format.follow_frame(destination.width, destination.height),
         _ => {}
     }
+    let before = (opened && matches!(element, Element::Shape { .. })).then(|| element.clone());
     match element {
         Element::Text { x, y, width, height, .. } | Element::Rect { x, y, width, height, .. }
         | Element::Polygon { x, y, width, height, .. } | Element::Shape { x, y, width, height, .. }
@@ -111,6 +113,7 @@ fn frame(element: &mut Element, destination: &Frame) -> Result<()> {
             *x = destination.x; *y = destination.y; *width = destination.width; *height = destination.height;
         }
     }
+    if let Some(before) = &before { crate::selection::keep_insets(before, element); }
     Ok(())
 }
 
@@ -146,7 +149,8 @@ fn position_picture(element: &mut Element, destination: Option<&Frame>, crop: &C
         }
     }
     fitted_crop.validate()?;
-    frame(element, &destination)?;
+    // A picture has no text.
+    frame(element, &destination, false)?;
     if let Element::Picture { crop: current, .. } = element { *current = fitted_crop; }
     Ok(())
 }
@@ -289,7 +293,9 @@ fn apply(
     let page = chart_page(deck, &deck.slides[index], operation, caption)?;
     let tables = matches!(operation, Operation::AddElements { elements, .. } if crate::composition_table::plain(elements))
         .then(|| (crate::design::slide_theme(&deck.slides[index], deck.design.as_ref()).cloned().unwrap_or_default(), deck.height as f64 / 720.0));
+    let canvas = crate::layout_patterns::Canvas { width: deck.width, height: deck.height };
     let slide = &mut deck.slides[index];
+    let opened = native_guard.second_reading();
     match operation {
         Operation::ComposeSlide { id, spec, .. } => crate::composition::compose(deck, parts, slide_id, id, spec, native_guard)?,
         Operation::AddElements { elements, .. } => {
@@ -321,7 +327,7 @@ fn apply(
             let (d, w) = crate::parts::state::change_in_deck(deck, parts, slide_id, id, &part, true, native_guard)?;
             dropped_review.extend(d); part_warnings.extend(w);
         }
-        Operation::SetFrame { id, frame: destination, .. } => frame(target(&mut slide.elements, id)?, destination)?,
+        Operation::SetFrame { id, frame: destination, .. } => frame(target(&mut slide.elements, id)?, destination, opened)?,
         Operation::SetTextStyle { ids, style, .. } => {
             if ids.is_empty() || ids.len() > 128 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() { return Err(Error::Limit("set_text_style requires 1-128 distinct IDs".into())); }
             if *style == RunStyle::default() { return Err(Error::Invalid("set_text_style requires at least one supplied property".into())); }
@@ -368,7 +374,7 @@ fn apply(
             let Element::Connector { color, stroke_width, arrow, flip_v, start, end, routing, .. } = element else { return Err(Error::Unsupported("set_connector requires a connector".into())); };
             *color = connector.color.clone(); *stroke_width = connector.stroke_width; *arrow = connector.arrow; *flip_v = connector.flip_v;
             *start = connector.start.clone(); *end = connector.end.clone(); *routing = connector.routing.clone();
-            if let Some(destination) = destination { frame(element, destination)?; }
+            if let Some(destination) = destination { frame(element, destination, opened)?; }
         }
         Operation::SetPictureCrop { id, crop, .. } => {
             let Element::Picture { crop: current, .. } = target(&mut slide.elements, id)? else { return Err(Error::Unsupported("set_picture_crop requires a picture".into())); };
@@ -386,14 +392,17 @@ fn apply(
         Operation::SetShapeAdjustment { id, adjustment, .. } => {
             let element = target(&mut slide.elements, id)?;
             if !matches!(element, Element::Shape { .. }) { return Err(Error::Unsupported("set_shape_adjustment requires a shape".into())); }
+            let before = opened.then(|| element.clone());
             let visual = element.visual_mut().ok_or_else(|| Error::Unsupported("shape visual properties".into()))?.get_or_insert_with(Default::default);
             match visual.adjustments.iter_mut().find(|entry| entry.name == adjustment.name) {
                 Some(entry) => entry.value = adjustment.value,
                 None => visual.adjustments.push(adjustment.clone()),
             }
+            if let Some(before) = &before { crate::selection::keep_insets(before, element); }
         }
         Operation::AddPicture { id, base64, mime_type, alt, frame: destination, crop, fit, .. } => {
             let mut element = crate::media::create_picture(id, base64.clone(), mime_type, alt)?;
+            if destination.is_none() { crate::canvas::place_picture(&mut element, Some(canvas))?; }
             position_picture(&mut element, destination.as_ref(), crop, *fit)?;
             slide.elements.push(element);
         }
@@ -419,7 +428,9 @@ fn apply(
                     // An opened chart may have a line break in a label: the request may leave that one as it is.
                     let before: BTreeSet<String> = crate::model::chart_format::labels(current_categories, current_series, current_options).into_iter().map(|(_, label)| label.to_owned()).collect();
                     let colors: Vec<_> = current_series.iter().map(|entry| entry.color.clone()).collect();
-                    let chosen = crate::chart_style::Chosen::of(*current_kind, current_categories, current_series, current_options);
+                    let chosen = crate::chart_style::Chosen::of(*current_kind, current_categories, current_series, current_options, [width, height]);
+                    // Other data are judged by the frame that the same call gives.
+                    let room = destination.as_ref().filter(|_| kind.is_some() || categories.is_some() || series.is_some()).map_or([width, height], |frame| [frame.width, frame.height]);
                     if let Some(next_kind) = kind { *current_kind = *next_kind; }
                     if let Some(next_categories) = categories { *current_categories = next_categories.clone(); }
                     if let Some(next_series) = series { *current_series = next_series.clone(); }
@@ -427,7 +438,7 @@ fn apply(
                     let lost = current_options.style.as_mut().and_then(|style| crate::chart_style::fit(*current_kind, current_categories.len(), current_series.len(), style));
                     let look = current_options.style.clone();
                     // What the look chose by itself follows the new kind and data first, so that the options of this call come over it.
-                    crate::chart_style::follow(&chosen, *current_kind, current_categories, current_series, current_options, [width, height]);
+                    crate::chart_style::follow(&chosen, *current_kind, current_categories, current_series, current_options, room);
                     if *replace_options {
                         *current_options = options.clone().unwrap_or_default();
                         if look.is_some() && current_kind.is_horizontal() { current_options.category_axis.reverse = true; }
@@ -455,7 +466,7 @@ fn apply(
             if kind.is_some() || categories.is_some() || series.is_some() || options.is_some() || *replace_options {
                 for binding in bindings.iter_mut().filter(|b| b.slide_id == *slide_id && b.element_id == *id) { binding.stale = true; }
             }
-            if let Some(destination) = destination { frame(element, destination)?; }
+            if let Some(destination) = destination { frame(element, destination, opened)?; }
         }
         Operation::RemoveElements { ids, .. } => {
             if ids.is_empty() || ids.len() > 128 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {

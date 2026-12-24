@@ -338,7 +338,8 @@ impl<'a> Board<'a, '_> {
         let Some(ring) = self.best(&rings, |ring, sizes| {
             let (bands, mut need) = self.plan_rows(room(*ring), &form(ring.split), sizes, steps(ring.split, sizes))?;
             // A ring that is too small for its name is no better than rows without room.
-            if self.middle(self.ratio(variant == 1), [self.fit.wide(ring.side) / 2.0, self.fit.tall(ring.side) / 2.0], center)?.is_some_and(|(_, name)| !name.fits()) { need.available *= 0.5; }
+            let ratio = self.ratio(variant == 1);
+            if self.middle(ratio, self.circled(ratio, [self.fit.wide(ring.side) / 2.0, self.fit.tall(ring.side) / 2.0]).0, center)?.is_some_and(|(_, name)| !name.fits()) { need.available *= 0.5; }
             Ok((bands, need))
         })?.map(|(ring, _)| *ring) else { return Err(Error::Invalid("cycle requires a larger part frame".into())); };
         let (beside, room, form) = (ring.beside, room(ring), form(ring.split));
@@ -357,6 +358,21 @@ impl<'a> Board<'a, '_> {
     /// The radius of the space inside a ring, as a part of that of the ring.
     fn ratio(&self, strong: bool) -> f64 { match (self.look.surface, strong) { (_, true) => 0.64, (PartSurface::Open, _) => 0.78, _ => 0.72 } }
 
+    /// The radius that a ring can have in this space, the size of the numbers on its arrows, and half of the frame of a number. A frame is no wider than the
+    /// arrow under it, for a number at the side of the ring would lead out of the part. Where it needs more than that, the ring gives way to it.
+    fn circled(&self, ratio: f64, space: [f64; 2]) -> ([f64; 2], f64, [f64; 2]) {
+        let size = (space[0] / self.fit.wide(1.0) * (1.0 - ratio) * 0.52).clamp(12.0, 24.0).round();
+        let own = self.fit.size(size);
+        let mut half = [self.fit.wide(own), self.fit.tall(own)];
+        let mut share = 1.0_f64;
+        for (half, space) in half.iter_mut().zip(space) {
+            *half = half.min((space * (1.0 - ratio) * 0.499).max(*half * 0.8));
+            // A number stands in the middle of its arrow.
+            share = share.min((1.0 - *half * 1.001 / space) * 2.0 / (1.0 + ratio));
+        }
+        (space.map(|radius| radius * share), size, half)
+    }
+
     /// The name of a cycle in the space inside its ring: its size, half of the frame it has, and what it needs of that.
     fn middle(&self, ratio: f64, radius: [f64; 2], name: &str) -> Result<Option<((f64, [f64; 2]), Need)>> {
         if name.trim().is_empty() { return Ok(None); }
@@ -370,13 +386,11 @@ impl<'a> Board<'a, '_> {
     }
 
     /// Arrows that follow each other in a circle, each with the number of its step, around the name of the cycle.
-    fn ring(&mut self, center: [f64; 2], radius: [f64; 2], steps: usize, strong: bool, name: &str) -> Result<()> {
+    fn ring(&mut self, center: [f64; 2], space: [f64; 2], steps: usize, strong: bool, name: &str) -> Result<()> {
         let ratio = self.ratio(strong);
+        let (radius, size, [half, high]) = self.circled(ratio, space);
         let step = 2.0 * PI / steps as f64;
         let ink = crate::preset_stages::ink(self.fit.theme());
-        let finished = radius[0] / self.fit.wide(1.0);
-        let size = (finished * (1.0 - ratio) * 0.52).clamp(12.0, 24.0).round();
-        let own = self.fit.size(size);
         for index in 0..steps {
             let begin = -PI / 2.0 + index as f64 * step + 0.04;
             let (end, shoulder) = (begin + step - 0.1, begin + step - 0.26);
@@ -387,7 +401,6 @@ impl<'a> Board<'a, '_> {
             points.extend((0..=24).rev().map(|sample| point(along(sample), ratio)));
             self.drawing.polygon(points, "@accent1", "@accent1");
             let [x, y] = point((begin + shoulder) / 2.0, (1.0 + ratio) / 2.0);
-            let (half, high) = (self.fit.wide(own), self.fit.tall(own));
             self.words(&Line::name(&(index + 1).to_string(), size, format!("items[{index}]")).colored(ink), [x - half, y - high, 2.0 * half, 2.0 * high], "@accent1", TextAlign::Center)?;
         }
         let Some(((size, [half, high]), _)) = self.middle(ratio, radius, name)? else { return Ok(()); };

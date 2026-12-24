@@ -296,6 +296,7 @@ pub(crate) fn complete_edits(origin: &ImportedOrigin, parts: &[PartInstance], be
     if after.slides.is_empty() { return Ok(()); }
     // Another page size brings the layouts and the texts on them to another size alike.
     let resized = (before.width, before.height) != (after.width, after.height);
+    let growth = (f64::from(after.width) / f64::from(before.width)).min(f64::from(after.height) / f64::from(before.height));
     let restyled = if resized { BTreeSet::new() } else { restyled_layouts(before.design.as_ref(), after.design.as_ref())? };
     let mut edited = Vec::new();
     for (index, slide) in after.slides.iter().enumerate() {
@@ -317,7 +318,7 @@ pub(crate) fn complete_edits(origin: &ImportedOrigin, parts: &[PartInstance], be
     let drafted = if restyled.is_empty() { None } else {
         // A design that cannot be written is refused with the whole edit, which says why.
         if after.design.as_ref().is_none_or(|design| crate::design::validate_design_on_canvas(design, after.width, after.height).is_err()) { return Ok(()); }
-        let Ok(mut draft) = DesignDraft::masters(&opened, Reading::Second, after) else { return Ok(()) };
+        let Ok(mut draft) = DesignDraft::masters(&opened, Reading::Second, before, after) else { return Ok(()) };
         sent = after.design.clone();
         if let (Some(saved), Some(before), Some(design)) = (&saved, &before.design, &mut after.design) { complete_layouts(saved, &native, &draft, page, before, design)?; }
         if draft.layouts(after).is_err() { return Ok(()); }
@@ -371,6 +372,8 @@ pub(crate) fn complete_edits(origin: &ImportedOrigin, parts: &[PartInstance], be
             let list = levels(body.and_then(|body| child(body, A, "lstStyle")));
             let above = chain.parents.below(shape.and_then(referenced));
             let parents = above.with(list.as_ref());
+            // These are the parents on the page as it was. A text that has come to another one is as large as they are there.
+            let looks = if resized { parents.looks.iter().map(|look| look.clone().scaled(growth)).collect() } else { std::borrow::Cow::Borrowed(&parents.looks[..]) };
             if let Some(old) = old { rewrite(old, element)?; }
             let mut frame = Frame::of(element).map(|(_, frame, _)| frame).ok_or_else(|| Error::Invalid("text missing".into()))?;
             frame.run.font_family.get_or_insert_with(|| "@minor".into());
@@ -389,14 +392,13 @@ pub(crate) fn complete_edits(origin: &ImportedOrigin, parts: &[PartInstance], be
                     } else if was.len() == paragraphs.len() {
                         let (levels, old) = (crate::rich_text::levels(&paragraphs), crate::rich_text::levels(&was));
                         for (index, (paragraph, was)) in paragraphs.iter_mut().zip(&was).enumerate().filter(|(_, (paragraph, was))| words(paragraph) == words(was)) {
-                            let look = &parents.looks[old[index]];
                             // A paragraph on another level takes the style of that one, but for what it states itself.
-                            if levels[index] != old[index] { follow(paragraph, own(index), look); }
-                            cleared |= paragraph.tabs.is_empty() && !was.tabs.is_empty() && was.tabs == look.tabs;
+                            if levels[index] != old[index] { follow(paragraph, own(index), &looks[old[index]]); }
+                            cleared |= paragraph.tabs.is_empty() && !was.tabs.is_empty() && was.tabs == parents.looks[old[index]].tabs;
                         }
                     }
                 }
-                settle_all(&mut paragraphs, &frame, &parents.looks);
+                settle_all(&mut paragraphs, &frame, &looks);
                 if !format.paragraphs.is_empty() || !paragraphs.iter().all(open) { store(format, paragraphs); }
             }
             // A paragraph cannot say that it has no tab stops where its parents have some.

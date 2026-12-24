@@ -515,6 +515,16 @@ pub struct RenderWarning {
     pub message: String,
 }
 
+/// Where the elements stand that a warning is about: its `scope`, and the words for its message. A layout or a master is on several pages, and the
+/// `page_index` of its warning is only one of them.
+pub(crate) struct Owner { pub scope: String, pub words: String }
+
+impl Owner {
+    pub(crate) fn slide(page_index: usize) -> Self { Self { scope: "slide".into(), words: format!("on slide {}", page_index + 1) } }
+    /// `kind` is "layout" or "master".
+    pub(crate) fn shared(kind: &str, id: &str, name: &str) -> Self { Self { scope: format!("{kind}:{id}"), words: format!("on {kind} '{name}' ({id})") } }
+}
+
 #[derive(Debug)]
 /// One image per selected page, or one multipage PDF. width/height are the
 /// requested preview pixel dimensions, also for PDF. PDF MediaBox dimensions

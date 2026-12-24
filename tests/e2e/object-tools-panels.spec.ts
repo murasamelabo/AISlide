@@ -536,6 +536,42 @@ test('document setup resizes, exports through callback and guards template selec
   expect(calls.filter((request) => request.op === 'import_template')).toHaveLength(0);
 });
 
+test('a new page size names what only PowerPoint can resize, on slides, layouts and masters', async ({ page }) => {
+  await mount(page, 'setup');
+  const keeps = 'is not read by AISlide, so it keeps the place and the size that it had; move and resize it in PowerPoint';
+  const said = [`Formula on slide 1 ${keeps}`, `Mark on layout 'Content' (layout-1) ${keeps}`, `Seal on master 'master-1' (master-1) ${keeps}`];
+  let kept = said;
+  await page.route('**/api/core', async (route) => {
+    const request = route.request().postDataJSON();
+    if (request.op !== 'resize_canvas') return route.fallback();
+    const { deck, ...document } = request.document;
+    await route.fulfill({ json: {
+      document: { ...document, revision: document.revision + 1, hash: `resized-${document.revision + 1}`, deck: { ...deck, width: request.width, height: request.height } }, receipt: null,
+      render_warnings: kept.map((message) => ({ code: 'NATIVE_OBJECT_NOT_RESIZED', page_index: 0, element_id: message.split(' ')[0], scope: message.includes('slide') ? 'slide' : 'layout:layout-1', message })),
+    } });
+  });
+  const list = page.getByRole('region', { name: 'Objects to resize in PowerPoint', exact: true });
+  const resize = async (preset: string) => {
+    await page.getByRole('combobox', { name: 'Preset', exact: true }).selectOption(preset);
+    await page.getByRole('button', { name: 'Apply page size', exact: true }).click();
+  };
+  await resize('4:3');
+  await expect(page.getByRole('status')).toHaveText('Page size applied. What only PowerPoint can edit keeps its place and size:');
+  await expect(list.getByRole('listitem')).toHaveText(said);
+  const result = await new AxeBuilder({ page }).include('.object-tools-panel').withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(result.violations).toEqual([]);
+  // The core names 256 at most.
+  kept = Array.from({ length: 256 }, (_, index) => `Formula on slide ${index + 1} ${keeps}`);
+  await resize('portrait');
+  await expect(list.getByRole('listitem')).toHaveCount(257);
+  await expect(list.getByRole('listitem').last()).toHaveText('There may be more.');
+  kept = [];
+  await resize('16:9');
+  await waitRevision(page, 3);
+  await expect(list).toHaveCount(0);
+  await expect(page.getByRole('status')).toHaveCount(0);
+});
+
 test('standalone panels fit narrow viewports and expose accessible controls', async ({ page }, testInfo) => {
   for (const mode of ['object', 'review', 'setup'] as const) {
     const { errors } = await mount(page, mode, text);

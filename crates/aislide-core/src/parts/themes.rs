@@ -13,7 +13,7 @@ pub(crate) fn follow(before: &Document, deck: &mut Deck, parts: &mut Vec<PartIns
     let mut crowded = Vec::new();
     for part in parts.iter_mut() {
         let Some(known) = before.parts.iter().find(|known| known.slide_id == part.slide_id && known.element_id == part.element_id) else { continue; };
-        if known.stale || known.render_sha256 != part.render_sha256 { continue; }
+        if known.edited() || known.digest() != part.digest() { continue; }
         let Some(source) = before.deck.slides.iter().find(|slide| slide.id == part.slide_id) else { continue; };
         let Some(slide) = slides.iter_mut().find(|slide| slide.id == part.slide_id) else { continue; };
         let was = slide_theme(source, before.deck.design.as_ref()).unwrap_or(&default);
@@ -42,7 +42,7 @@ pub(crate) fn follow(before: &Document, deck: &mut Deck, parts: &mut Vec<PartIns
         }
         *element = serde_json::from_value(shown)?;
         if was.colors != now.colors { crate::composition_table::settle_ink(element, [was, now]); }
-        part.render_sha256 = render_hash(element)?;
+        *part.digest_mut() = render_hash(element)?;
         if typefaces(was) != typefaces(now) && crate::layout::first_overflow(std::slice::from_ref(&*element), now)?.is_some() { crowded.push((part.slide_id.clone(), part.element_id.clone())); }
     }
     for (slide, id) in crowded { state::draw_again(before, deck, parts, &slide, &id); }
@@ -90,10 +90,12 @@ pub(crate) fn overflowing(before: &Deck, after: &mut Deck, parts: &[PartInstance
 
 fn same(was: &Theme, now: &Theme) -> bool { was.colors == now.colors && was.name == now.name && typefaces(was) == typefaces(now) }
 
-/// The part as it is drawn in `theme`, for the size and with the look and the text sizes that it has, but for the ink of a header.
+/// The part as it is drawn in `theme`, for the size and with the look and the text sizes that it has, but for the ink of a header. One that came to another page
+/// with its slide is drawn as on the former one.
 fn drawn(part: &PartInstance, shown: &Element, theme: &Theme) -> Option<Value> {
+    let (across, down) = part.scaled.as_ref().map_or((1.0, 1.0), |scaled| (scaled.across, scaled.down));
     let hint = match (&part.text_finish, shown) {
-        (Some(rules), Element::Group { view_width, view_height, .. }) => crate::guided::finish_hint(rules, &part.spec, *view_width, *view_height),
+        (Some(rules), Element::Group { view_width, view_height, .. }) => crate::guided::finish_hint(rules, &part.spec, view_width / across, view_height / down),
         _ => None,
     };
     let look = PartLook::kept(&part.spec, part.look, PartLook::default());

@@ -1143,7 +1143,8 @@ pub(crate) fn shown_insets(element: &Element, insets: [i64; 4], overhang: [f64; 
 
 /// Whether a copy of an object of the file that AISlide writes shows what the object shows: nothing of it is drawn only nearly, and it has
 /// nothing that the deck does not say, such as a link of a part of its text or an equation. What the slide keeps beside its elements, such as an
-/// alternative text, comes with the copy (`review::copy_settings`). A placeholder has no copy.
+/// alternative text, comes with the copy (`review::copy_settings`). A placeholder has no copy, and neither has a text with a date or a number that is a word for the
+/// model (`fields::known`).
 pub(crate) fn understood(package: &Package, path: &str, node: Node<'_, '_>, ids: &BTreeMap<String, String>, theme: &Theme) -> bool {
     let Ok(links) = hyperlink_targets(package, path) else { return false };
     let silent = |shape: Node<'_, '_>| {
@@ -1158,6 +1159,7 @@ pub(crate) fn understood(package: &Package, path: &str, node: Node<'_, '_>, ids:
         !shape.has_tag_name((P, "graphicFrame")) && !is_placeholder(shape)
             && properties(shape).is_some_and(|own| !linked(own))
             && settings.is_none_or(|node| node.attributes().all(|attribute| attribute.namespace().is_some() || usual(attribute.name(), attribute.value())))
+            && body.is_none_or(|body| { let mut fields = BTreeSet::new(); body.descendants().filter(|node| node.has_tag_name((A, "fld"))).all(|node| crate::fields::known(node, &mut fields).is_some()) })
             && body.is_none_or(|body| crate::native_save::uniform_hyperlinks(body, &links) && body.children().filter(|node| node.has_tag_name((A, "p"))).all(|paragraph| crate::native_text::check_content(paragraph).is_ok()))
     };
     if !node.descendants().filter(|node| is_shape(*node)).all(silent) { return false; }
@@ -1403,12 +1405,12 @@ pub(crate) fn read_part(package: &Package, path: &str, id: String, scale: (f64, 
     Ok((name, bg.or_else(|| synthesized_bg(package, path)), elements, binding))
 }
 
-/// `read_part` for a slide on this layout.
+/// `read_part` for a slide on this layout. `follows` is whether its texts can follow it: with the templates of version 1 they have a look of their own.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn read_slide(package: &Package, path: &str, id: String, scale: (f64, f64), layout: &SlideLayout, warnings: &mut Vec<String>, metadata: Option<&crate::provenance::Metadata>, canvas: (u32, u32), theme: &Theme, styles: Option<&TextStyles>) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
+pub(crate) fn read_slide(package: &Package, path: &str, id: String, scale: (f64, f64), layout: &SlideLayout, follows: bool, warnings: &mut Vec<String>, metadata: Option<&crate::provenance::Metadata>, canvas: (u32, u32), theme: &Theme, styles: Option<&TextStyles>) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
     let (name, background, mut elements, binding) = read_part(package, path, id, scale, &layout.elements, warnings, metadata, canvas, theme, styles)?;
     // The versions before read such a text as one with a look of its own.
-    if let Some(styles) = styles.filter(|_| crate::design_presets::is_second(layout)) {
+    if let Some(styles) = styles.filter(|_| follows) {
         let xml = parse(package.text(path)?)?;
         let hyperlinks = hyperlink_targets(package, path)?;
         let before = crate::canonical::bytes(&elements)?;
@@ -1686,7 +1688,7 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
         let layout = targets.values().next().and_then(|path| layout_parts.iter().position(|entry| &entry.path == path)).map(|position| &design.layouts[position]).ok_or_else(|| Error::Unsupported("slide layout unavailable".into()))?;
         let id = identity(path, format!("slide-{}", index + 1));
         let slide_theme = design.masters.iter().find(|m| m.id == layout.master_id).and_then(|m| m.theme.as_ref()).unwrap_or(&design.theme);
-        let (name, background, elements, binding) = read_slide(package, path, id.clone(), scale, layout, &mut warnings, metadata.as_ref(), canvas, slide_theme, styles)?;
+        let (name, background, elements, binding) = read_slide(package, path, id.clone(), scale, layout, crate::design_presets::is_second(layout), &mut warnings, metadata.as_ref(), canvas, slide_theme, styles)?;
         let xml = parse(package.text(path)?)?;
         let note_targets = relationship_targets(package, path, "notesSlide")?;
         let mut notes_paragraphs = Vec::new();
@@ -1841,8 +1843,9 @@ fn design_only(deck: &Deck) -> Deck {
 pub(crate) struct DesignDraft { pub package: Package, original: NativeDeck, reading: Reading, pub parts: crate::native_save::DesignParts }
 
 impl DesignDraft {
-    /// The draft with the masters of the deck. Its layouts are still those of the origin, but for new ones.
-    pub(crate) fn masters(origin: &crate::origin_cache::Origin, reading: Reading, deck: &Deck) -> Result<Self> {
+    /// The draft with the masters of the deck after an edit that has left the page as it was, and `before` is the deck before it. Its layouts are still those of
+    /// the origin, but for new ones.
+    pub(crate) fn masters(origin: &crate::origin_cache::Origin, reading: Reading, before: &Deck, deck: &Deck) -> Result<Self> {
         let (mut package, source) = origin.native_for(reading)?;
         let mut original = NativeDeck {
             deck: design_only(&source.deck), slides: Vec::new(), masters: source.masters.clone(), layouts: source.layouts.clone(), warnings: Vec::new(), metadata: None,
@@ -1861,7 +1864,9 @@ impl DesignDraft {
         };
         prepare_clipped_design_edits(&package, &mut original, next.design.as_ref(), expected.as_ref(), &read, scale, looks.as_ref())?;
         if let Some(shown) = shown { shown.expect(&mut original, &source, &designs)?; }
-        let parts = crate::native_save::save_masters(&mut package, &original, &next, reading)?;
+        let same_page = (deck.width, deck.height) == (original.deck.width, original.deck.height);
+        let factor = before.design.as_ref().zip(next.design.as_ref()).map(|(before, after)| crate::canvas::text_factor_since(&read, before, after, same_page));
+        let parts = crate::native_save::save_masters(&mut package, &original, &next, reading, factor)?;
         Ok(Self { package, original, reading, parts })
     }
 

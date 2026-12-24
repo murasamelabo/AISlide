@@ -576,6 +576,17 @@ fn graph_context(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec) ->
     Ok((format!("part-{}", &identity[..24]), rendered_graph, canvas))
 }
 
+/// Takes the icons, the labels and the numbers of a diagram along where its drawing was stretched as a whole and its small circles and squares kept their form.
+/// Their texts are in them by then. No other part has such lines.
+pub(crate) fn settle_fitted(id: &str, spec: &PartSpec, element: &mut Element, kept: &aspect::Kept, theme: &crate::design::Theme) -> Result<()> {
+    if kept.places.is_empty() { return Ok(()); }
+    let graph = match &spec.data { PartData::Diagram { graph } => Some(graph.clone()), _ => process::graph(spec, theme)? };
+    let (Some(graph), Element::Group { view_width, view_height, children, .. }) = (graph, element) else { return Ok(()); };
+    let (id, graph, _) = graph_context(id, spec, &graph)?;
+    crate::graphs::settle_icons(&id, &graph, children, &kept.places)?;
+    crate::graphs::settle_annotations(&id, &graph, children, [*view_width, *view_height], &kept.lines)
+}
+
 pub fn create_with_theme(id: &str, spec: &PartSpec, theme: &crate::design::Theme) -> Result<Element> {
     let mut element = create_detailed(id, spec, theme).map_err(PartFailure::into_error)?;
     end_lines(&mut element, spec, theme)?;
@@ -688,9 +699,13 @@ fn graph_part(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec, theme
         crate::graphs::create_with_label_boxes_fitted(&graph_id, &rendered_graph, theme, diagram_pointers)?
     };
     if let Element::Group { id: root_id, .. } = &mut result { *root_id = id.into(); }
-    adopt_layout_geometry(&mut result, layout, 0.0, content_height)
+    let moved = adopt_layout_geometry(&mut result, layout, 0.0, content_height)
         .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
     if let Element::Group { children, .. } = &mut result {
+        if !arranged {
+            crate::graphs::settle_markers(&graph_id, &rendered_graph, children, [scale_x, scale_y], theme)?;
+            crate::graphs::settle_annotations(&graph_id, &rendered_graph, children, [layout.width, layout.height], &moved)?;
+        }
         if enlarged && !vertical_compressed {
             crate::graphs::finish_fitted_graph(&graph_id, &rendered_graph, children, theme, diagram_pointers)?;
         } else {
@@ -783,7 +798,8 @@ fn minimum_layout_text(text: &str, size: f64, format: &TextFormat, minimum: f64)
     Ok(())
 }
 
-fn adopt_layout_geometry(element: &mut Element, layout: &PartLayout, content_top: f64, content_height: f64) -> Result<()> {
+/// Puts a drawing into the frame of its layout, and answers with the lines that went along with shapes that keep their form (`aspect::follow_markers`).
+fn adopt_layout_geometry(element: &mut Element, layout: &PartLayout, content_top: f64, content_height: f64) -> Result<std::collections::BTreeMap<String, Vec<[f64; 2]>>> {
     layout.validate()?;
     let Element::Group { x, y, width, height, view_width, view_height, children, .. } = element else {
         return Err(Error::Invalid("part layout requires a group".into()));
@@ -794,14 +810,19 @@ fn adopt_layout_geometry(element: &mut Element, layout: &PartLayout, content_top
         let scale = horizontal.min(vertical);
         (scale, scale, (layout.width - *view_width * scale) / 2.0, (layout.height - content_height * scale) / 2.0)
     } else { (horizontal, vertical, 0.0, 0.0) };
+    let mut places = std::collections::BTreeMap::new();
     for (child, marker) in children.iter_mut().zip(markers) {
         transform_layout_element(child, horizontal, vertical, content_top)?;
         offset_layout_element(child, offset_x, offset_y);
-        if marker { aspect::restore_marker(child, horizontal, vertical); }
+        if marker {
+            places.insert(child.bounds().0.to_owned(), aspect::frame(child));
+            aspect::restore_marker(child, horizontal, vertical);
+        }
     }
+    let moved = aspect::follow_markers(children, &places);
     *x = layout.x; *y = layout.y; *width = layout.width; *height = layout.height;
     *view_width = layout.width; *view_height = layout.height;
-    Ok(())
+    Ok(moved)
 }
 
 fn check_minimum_layout_text(children: &[Element], small_annotations: &BTreeSet<String>) -> Result<()> {
@@ -876,7 +897,7 @@ pub(crate) fn measurement_deck(element: &Element, theme: &crate::design::Theme) 
 }
 
 fn measured_slack(element: &Element, theme: &crate::design::Theme, ids: &[String]) -> Result<f64> {
-    let measured = crate::layout::measure_layout(&measurement_deck(element, theme))?;
+    let measured = crate::layout::measure_drawing(&measurement_deck(element, theme))?;
     let slack = measured.measurements.iter().filter(|measurement| ids.contains(&measurement.element_id))
         .map(|measurement| if measurement.overflow { 0.0 } else { measurement.height - f64::from(measurement.measured_height) }).fold(f64::INFINITY, f64::min);
     Ok(if slack.is_finite() { slack.min(enlarge::slack(element, theme, ids)?).max(0.0) } else { 0.0 })
@@ -981,7 +1002,7 @@ impl PartFailure {
 
 /// Every text of the part (including table cells) that overflows its frame or lacks glyphs, in drawing order.
 pub(crate) fn layout_overflows(element: &Element, theme: &crate::design::Theme) -> Result<Vec<LayoutOverflow>> {
-    let measured = crate::layout::measure_layout(&measurement_deck(element, theme))?;
+    let measured = crate::layout::measure_drawing(&measurement_deck(element, theme))?;
     let elements = crate::model::element_list(std::slice::from_ref(element));
     Ok(measured.measurements.iter().filter(|measurement| measurement.overflow || measurement.missing_glyphs > 0).map(|measurement| {
         let cell = measurement.element_id.strip_suffix(']').and_then(|rest| rest.rsplit_once('[')).and_then(|(table, coords)| {

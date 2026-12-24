@@ -259,6 +259,13 @@ fn lines_that_end_inside_a_word_or_leave_one_character_are_named() {
     let alone = drawn("新しい店を春に開きます", 250.0);
     assert!(piece(&alone, "LINE_ENDS")["message"].as_str().unwrap().contains("note leaves \"す\" alone on its last line"), "{alone:?}");
     for words in ["インフラストラクチャー", "新しい店を春に開きます", "New shops open in spring"] { assert!(!codes(&drawn(words, 600.0)).contains(&"LINE_ENDS"), "{words}"); }
+    // A word of its own below a short line is where a reader pauses, but it is lost below a long one.
+    for (words, characters) in [("請求書の発行", 4.5), ("問い合わせの受付", 6.5), ("内容を示す", 3.5)] {
+        let said = drawn(words, 24.0 * characters);
+        assert!(!codes(&said).contains(&"LINE_ENDS"), "{words}: {said:?}");
+    }
+    let lost = drawn("新しい仕組みによる毎月の請求書の発行", 24.0 * 16.5);
+    assert!(piece(&lost, "LINE_ENDS")["message"].as_str().unwrap().contains("note leaves \"発行\" alone on its last line"), "{lost:?}");
     // A list keeps its mark out of the comparison, and a break between two words is one where a reader pauses.
     let mut listed = text("note", [48.0, 130.0, 220.0, 120.0], "New shops open in spring", 24.0);
     listed["format"] = json!({"bullet": "bullet"});

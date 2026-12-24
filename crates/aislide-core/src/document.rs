@@ -356,20 +356,21 @@ pub struct ReportUpdate {
 
 /// Makes the slides of a document anew from a changed report, in the design that the document has by now or in that of another preset.
 /// Everything that was edited on the slides since is replaced, in one step that can be undone. The links to the cells of source files go with their values
-/// (`report_sources`).
+/// (`report_sources`), and comments and settings with what they are about (`report_reviews`).
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, design_preset: Option<&str>) -> Result<ReportUpdate> {
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
-    if document.report.is_none() || document.origin.is_some() {
+    let Some(before) = document.report.as_ref().filter(|_| document.origin.is_none()) else {
         return Err(Error::Invalid("this presentation was not made from a report, or its slides were added, moved or removed since, which ends the link to it; compile the report as a new presentation".into()));
-    }
+    };
     // Its entries name slides by an ID that belongs to another section as soon as one is added in front of it.
     if document.references.is_some() {
         return Err(Error::Conflict("the references of this presentation name slides that are made anew; clear them with set_references and entries: [], update the report, and set them again".into()));
     }
-    crate::report_pictures::restore(&mut report, &document.deck)?;
+    crate::report_pictures::restore(&mut report, &document.deck, document.capacity_profile.limits().document_bytes)?;
     let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset)?;
     crate::report_pictures::name(&mut report, &compiled.deck)?;
+    crate::report_reviews::carry(&document.deck, &document.parts, &before.sections, &report.sections, &mut compiled);
     let bindings = crate::report_sources::carry(document, &report, &mut compiled)?;
     let change = |path: &str, value: Value| json!({"op":"add","path":path,"value":value});
     let operations = serde_json::from_value(json!([
@@ -461,10 +462,19 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
     Ok(json!({"document":document,"warnings":imported.warnings,"objects":[],"format":"open_xml_pptx"}))
 }
 
-/// An edit by somebody who writes into the document itself, and who may write all the rows of a table anew without a word about its cells
-/// (`table_format::follow_rows`).
+/// An edit by somebody who writes into the document itself (`complete_writing`).
 pub fn transact(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
-    transact_settled(verify(document)?, transaction, crate::table_format::follow_rows)
+    transact_settled(verify(document)?, transaction, complete_writing)
+}
+
+/// What goes with the words of somebody who writes into the document itself. They may write all the rows of a table anew without a word about its cells
+/// (`table_format::follow_rows`), and give a shape of a file of PowerPoint another size without one about its padding (`selection::settle_insets`).
+pub(crate) fn complete_writing(document: &Document, next: &mut Document) {
+    let Document { deck, parts, .. } = next;
+    crate::table_format::follow_rows(&document.deck, deck);
+    if document.origin.as_ref().is_some_and(|origin| !crate::reading::is_first(&origin.reading)) {
+        crate::selection::settle_insets(&document.deck, deck, &|slide, element| parts.iter().any(|part| part.slide_id == slide && part.element_id == element));
+    }
 }
 
 /// An edit that the core has worked out itself. It says everything that changes. The caller has verified the document, for the checks it makes
@@ -473,15 +483,15 @@ pub fn transact_verified(document: Verified<'_>, transaction: Transaction) -> Re
     transact_settled(document, transaction, |_, _| {})
 }
 
-/// `transact_verified` with one more step over the edited deck before it is checked and sealed: `settle(previous, next)`.
-pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction, settle: impl Fn(&Deck, &mut Deck)) -> Result<TransactionResult> {
+/// `transact_verified` with one more step over the edited document before it is checked and sealed: `settle(previous, next)`.
+pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction, settle: impl Fn(&Document, &mut Document)) -> Result<TransactionResult> {
     use crate::selection::Resizing;
     let once = |resizing: Option<Resizing>, lines: bool| {
         let (resized, set) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
         let result = commit(document, &transaction, |document, next| {
+            crate::model::measurable(&next.deck)?;
+            settle(document, next);
             let deck = &mut next.deck;
-            crate::model::measurable(deck)?;
-            settle(&document.deck, deck);
             let second = document.origin.as_ref().filter(|origin| !crate::reading::is_first(&origin.reading));
             if let Some(resizing) = resizing {
                 let among = |parts: &[crate::parts::state::PartInstance], slide: &str, element: &str| parts.iter().any(|part| part.slide_id == slide && part.element_id == element);
@@ -517,6 +527,11 @@ pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction,
     attempt(None).0
 }
 
+/// The slides of a document in their order, without the pages of its references.
+fn authored(document: &Document) -> impl Iterator<Item = &String> {
+    document.deck.slides.iter().map(|slide| &slide.id).filter(|id| document.references.as_ref().is_none_or(|references| !references.slides.contains(id)))
+}
+
 /// Applies the operations, lets `settle` complete the edited document, checks and seals it. An undo settles nothing: the receipt of the edit before it only
 /// fits a state that comes back exactly as it was.
 fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce(&Document, &mut Document) -> Result<()>) -> Result<TransactionResult> {
@@ -526,8 +541,10 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
     if transaction.operations.0.is_empty() || transaction.operations.0.len() > 128 { return Err(Error::Limit("transaction requires 1-128 operations".into())); }
     let original = serde_json::to_value(content_ref(document))?;
     let mut working = original.clone();
+    let mut reported = false;
     for operation in &transaction.operations.0 {
         let encoded = serde_json::to_value(operation)?;
+        reported |= encoded["path"].as_str().is_some_and(|path| path.is_empty() || path == "/report" || path.starts_with("/report/"));
         for field in ["path", "from"] { if encoded.get(field).and_then(Value::as_str).is_some_and(|path| path.len() > 2048) { return Err(Error::Limit("transaction path > 2048 bytes".into())); } }
         json_patch::patch(&mut working, &Patch(vec![operation.clone()])).map_err(|_| Error::Conflict("transaction precondition or path failed; no changes applied".into()))?;
         crate::preflight::value(&working, document.capacity_profile.limits(), None)?;
@@ -545,6 +562,9 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
     if document.deck.slides.iter().map(|slide| &slide.id).ne(updated.deck.slides.iter().map(|slide| &slide.id)) {
         crate::fields::refresh_pagination(&mut updated.deck, Some(&document.deck));
     }
+    // The report does not say these slides, and `update_report` would make them anew from it, without those that were added. The pages that
+    // `set_references` adds go away with the references, which it asks for, unless they are ordinary slides by now.
+    if !reported && authored(document).ne(authored(&updated)) { updated.report = None; }
     crate::guided::sync_slide_titles(&document.deck, &mut updated.deck);
     settle(document, &mut updated)?;
     crate::references::refresh(&mut updated)?;

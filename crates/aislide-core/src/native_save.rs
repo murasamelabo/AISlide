@@ -2057,7 +2057,11 @@ pub(crate) fn patch_theme(package: &mut Package, path: &str, before: &crate::des
                 // font the file specifies is never emptied.
                 if old == new && !(was.is_some() && state == Some(UnsetFont::Written)) { continue; }
                 match child(collection, A, script.element()) {
-                    Some(font) => set_attribute(&xml, font, "typeface", new, &mut edits)?,
+                    Some(font) => {
+                        set_attribute(&xml, font, "typeface", new, &mut edits)?;
+                        // These say how the former typeface looks, for a program that does not have it and takes a similar one.
+                        for attribute in font.attributes().filter(|attribute| !crate::rich_text::earlier() && matches!(attribute.name(), "panose" | "pitchFamily" | "charset")) { edits.push((attribute.range(), String::new())); }
+                    }
                     None => missing.push((script, new)),
                 }
             }
@@ -2298,8 +2302,9 @@ fn patch_notes(package: &mut Package, main: &str, slide_path: &str, slide: &crat
     package.replace_part(path, apply(xml, edits)?)
 }
 
-/// What a save has made of the design: the path of the presentation part, the EMU of a pixel, and the parts of the masters and layouts.
-pub(crate) struct DesignParts { pub main: String, pub scale: (f64, f64), pub topology: Topology }
+/// What a save has made of the design: the path of the presentation part, the EMU of a pixel, and the parts of the masters and layouts. `levels` has how many times as
+/// large their texts are on another page (`canvas::text_factor`), and the masters that give more of it to their texts than the model has.
+pub(crate) struct DesignParts { pub main: String, pub scale: (f64, f64), pub topology: Topology, levels: (f64, BTreeSet<String>) }
 
 fn designs<'a>(original: &'a NativeDeck, deck: &'a Deck) -> Result<(&'a Design, &'a Design)> {
     let old = original.deck.design.as_ref().ok_or_else(|| Error::Unsupported("native design missing".into()))?;
@@ -2310,14 +2315,15 @@ fn designs<'a>(original: &'a NativeDeck, deck: &'a Deck) -> Result<(&'a Design, 
 /// `managed` names the managed parts, by the slide and the element that they are in `original`, and tells whether their XML may be written anew.
 /// `slides` has those slides of `deck` that the file shows otherwise than `original` does, as they are before their edits (`environment`).
 pub(crate) fn save(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<String, Slide>, deck: &Deck, managed: &BTreeMap<(String, String), bool>, reading: crate::reading::Reading) -> Result<Vec<u8>> {
-    let parts = save_masters(package, original, deck, reading)?;
+    let parts = save_masters(package, original, deck, reading, None)?;
     save_layouts(package, original, deck, &parts, reading)?;
     save_slides(package, original, slides, deck, &parts, managed, reading)?;
     package.save()
 }
 
-/// The first step of `save`: the page, the masters with their themes, and the parts of new layouts.
-pub(crate) fn save_masters(package: &mut Package, original: &NativeDeck, deck: &Deck, reading: crate::reading::Reading) -> Result<DesignParts> {
+/// The first step of `save`: the page, the masters with their themes, and the parts of new layouts. `factor` says how large their texts are on this page,
+/// where the caller knows it better than the deck shows it (`canvas::text_factor`).
+pub(crate) fn save_masters(package: &mut Package, original: &NativeDeck, deck: &Deck, reading: crate::reading::Reading, factor: Option<f64>) -> Result<DesignParts> {
     let (old, design) = designs(original, deck)?;
     if !equal(old, design)? { crate::review::ensure_unprotected(package)?; }
     let main = crate::pptx::relationship_targets(package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
@@ -2330,14 +2336,22 @@ pub(crate) fn save_masters(package: &mut Package, original: &NativeDeck, deck: &
     crate::native_design::patch_auxiliary(package, original, deck, main)?;
     let topology = crate::native_design::prepare(package, original, deck, main)?;
     crate::native_design::patch_themes(package, design, &topology.masters)?;
+    let same_page = (deck.width, deck.height) == (original.deck.width, original.deck.height);
+    // Where both readings show a file alike, no text of it takes its look from the text styles that AISlide writes. They go along with the page there too.
+    let alike = reading == crate::reading::Reading::First && !original.first;
+    let follow = reading == crate::reading::Reading::Second || alike && !same_page;
+    let mut levels = (if follow { factor.unwrap_or_else(|| crate::canvas::text_factor(old, design, same_page)) } else { 1.0 }, BTreeSet::new());
     for (after, binding) in design.masters.iter().zip(&topology.masters) {
         let before = old.masters.iter().find(|before| before.id == after.id);
+        // Then the text of the master takes another style than the file was read with, as that of a layout does with another master.
+        let moved = levels.0 != 1.0 && before.is_some() && crate::native_text::scale_levels(package, &binding.path, levels.0, alike)?;
+        if moved { levels.1.insert(after.id.clone()); }
         // The text styles are read anew for each part here: the masters and the layouts change on the way.
         let styles = crate::text_styles::TextStyles::default();
-        patch_part_with(package, binding, before.map(|before| before.elements.as_slice()).unwrap_or(&[]), &after.elements, crate::design::master_theme(design, &after.id), before.is_some_and(|before| before.name != after.name).then_some(after.name.as_str()), before.is_some_and(|before| before.background != after.background).then_some(Some(after.background.as_str())), scale, BTreeMap::new(), Some(PartTexts { reading, styles: &styles, moved: false, templates: &[], page: (deck.width, deck.height) }))?;
+        patch_part_with(package, binding, before.map(|before| before.elements.as_slice()).unwrap_or(&[]), &after.elements, crate::design::master_theme(design, &after.id), before.is_some_and(|before| before.name != after.name).then_some(after.name.as_str()), before.is_some_and(|before| before.background != after.background).then_some(Some(after.background.as_str())), scale, BTreeMap::new(), Some(PartTexts { reading, styles: &styles, moved, templates: &[], page: (deck.width, deck.height) }))?;
         crate::fields::write_part(package, &binding.path, &after.elements, Some(binding))?;
     }
-    Ok(DesignParts { main: main.to_owned(), scale, topology })
+    Ok(DesignParts { main: main.to_owned(), scale, topology, levels })
 }
 
 /// The second step of `save`: the layouts.
@@ -2348,8 +2362,10 @@ pub(crate) fn save_layouts(package: &mut Package, original: &NativeDeck, deck: &
     for (after, binding) in design.layouts.iter().zip(&topology.layouts) {
         let before = old.layouts.iter().find(|before| before.id == after.id);
         let styles = crate::text_styles::TextStyles::default();
+        let scaled = before.is_some_and(|before| parts.levels.1.contains(&before.master_id));
+        if scaled { crate::native_text::scale_levels(package, &binding.path, parts.levels.0, false)?; }
         // With another master, or with one that was edited, a text of the layout takes another style than the file was read with.
-        let moved = reading == crate::reading::Reading::Second && before.is_some_and(|before| before.master_id != after.master_id || masters.contains(&after.master_id));
+        let moved = scaled || reading == crate::reading::Reading::Second && before.is_some_and(|before| before.master_id != after.master_id || masters.contains(&after.master_id));
         let templates = design.masters.iter().find(|master| moved && master.id == after.master_id).map_or(&[][..], |master| &master.elements);
         patch_part_with(package, binding, before.map(|before| before.elements.as_slice()).unwrap_or(&[]), &after.elements, crate::design::master_theme(design, &after.master_id), before.is_some_and(|before| before.name != after.name).then_some(after.name.as_str()), before.is_some_and(|before| before.background != after.background).then_some(after.background.as_deref()), scale, BTreeMap::new(), Some(PartTexts { reading, styles: &styles, moved, templates, page: (deck.width, deck.height) }))?;
         crate::fields::write_part(package, &binding.path, &after.elements, Some(binding))?;
@@ -2363,7 +2379,7 @@ pub(crate) fn save_layouts(package: &mut Package, original: &NativeDeck, deck: &
 
 /// The last step of `save`: the slides, and what a removed layout or link leaves behind.
 fn save_slides(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<String, Slide>, deck: &Deck, parts: &DesignParts, managed: &BTreeMap<(String, String), bool>, reading: crate::reading::Reading) -> Result<()> {
-    let DesignParts { main, scale, topology } = parts; let scale = *scale;
+    let DesignParts { main, scale, topology, .. } = parts; let scale = *scale;
     let (old, design) = designs(original, deck)?;
     if let Some(slide) = deck.slides.iter().find(|slide| !slide.notes.is_empty() && slide.native_source_id.is_none() && !original.slides.iter().any(|binding| binding.id == slide.id)) {
         ensure_notes_master(package, main, &crate::design::ColorMap::default().scope(|| notes_template(slide, deck))?)?;

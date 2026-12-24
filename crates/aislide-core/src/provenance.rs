@@ -220,7 +220,7 @@ fn escape(text: &str, attribute: bool) -> String {
 
 /// Fields that were added to the record after its first release. A version that does not know a field refuses the record, and the presentation
 /// with it, but it skips attributes: such a field is written as one, as JSON, on the object that has it.
-const LATER_FIELDS: &[&str] = &["text_finish", "text_up_to", "look"];
+const LATER_FIELDS: &[&str] = &["text_finish", "text_up_to", "look", "scaled"];
 
 fn write_value(writer: &mut XmlWriter, value: &Value) {
     let later = |name: &str| LATER_FIELDS.contains(&name);
@@ -383,10 +383,10 @@ pub(crate) fn renew_parts(parts: &mut [crate::parts::state::PartInstance], deck:
     fn drawing<'a>(deck: &'a crate::model::Deck, part: &PartInstance) -> Option<&'a crate::model::Element> {
         deck.slides.iter().find(|slide| slide.id == part.slide_id)?.elements.iter().find(|element| element.bounds().0 == part.element_id)
     }
-    let mut others: Vec<_> = parts.iter_mut().filter_map(|part| drawing(deck, part).filter(|now| !render_matches(now, &part.render_sha256)).map(|now| (part, now))).collect();
+    let mut others: Vec<_> = parts.iter_mut().filter_map(|part| drawing(deck, part).filter(|now| !render_matches(now, part.digest())).map(|now| (part, now))).collect();
     let Some(other) = (!others.is_empty()).then(other).flatten() else { return Ok(()); };
     for (part, now) in &mut others {
-        if drawing(&other.deck, part).is_some_and(|before| render_matches(before, &part.render_sha256)) { part.render_sha256 = render_hash(now)?; }
+        if drawing(&other.deck, part).is_some_and(|before| render_matches(before, part.digest())) { *part.digest_mut() = render_hash(now)?; }
     }
     Ok(())
 }
@@ -396,7 +396,7 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
     let mut stored = read_stored(&package)?;
     // A version that does not know a later field passes over it: its document is without the field, and a record that says the same but for that
     // stays as it is.
-    if let Some((_, record)) = stored.as_mut().filter(|_| crate::rich_text::earlier()) { for part in &mut record.parts { (part.text_finish, part.text_up_to, part.look) = (None, None, None); } }
+    if let Some((_, record)) = stored.as_mut().filter(|_| crate::rich_text::earlier()) { for part in &mut record.parts { (part.text_finish, part.text_up_to, part.look, part.scaled) = (None, None, None, None); } }
     let existing = stored.clone().map(|(path, mut metadata)| restore_media(&mut metadata, &package, MAX_RESTORED_BASE64).map(|()| (path, metadata))).transpose()?;
     // The record of an earlier version has the digests of the reading that it knew.
     let native = if crate::rich_text::earlier() { crate::native::read_first(&package)? } else { crate::native::read_for(&package, document)? };
@@ -411,11 +411,11 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
     }
     let mut parts=document.parts.clone();
     for part in &mut parts {
-        if !part.stale {
+        if !part.edited() {
             let slide_index=document.deck.slides.iter().position(|slide|slide.id==part.slide_id).ok_or_else(||Error::Invalid("part slide identity".into()))?;
             let native_slide=&native.deck.slides[slide_index];
             let element=native_slide.elements.iter().find(|element|element.bounds().0==part.element_id).ok_or_else(||Error::Invalid("exported part cannot be reopened".into()))?;
-            part.render_sha256=crate::parts::state::render_hash(element)?;
+            *part.digest_mut()=crate::parts::state::render_hash(element)?;
             part.native_sha256=Some(crate::parts::state::native_hash(&package,&native,&native_slide.id,&part.element_id)?);
         } else if let Some(old)=existing.as_ref().and_then(|(_,metadata)|metadata.parts.iter().find(|old|old.slide_id==part.slide_id && old.element_id==part.element_id)) {part.stale=old.stale;}
     }

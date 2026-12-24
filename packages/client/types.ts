@@ -46,8 +46,8 @@ export type RecipeInput = { version: 1; title: string; source_caption: string; t
 export type RecipeSelection = { id: string; input: RecipeInput; variant: string }
 export type RecipeRecommendation = { recipe_id: string; variant: string; reason: string; missing_inputs: string[]; fallback: string; avoid_when?: string; decision_checks?: string[] }
 export type RecipeRecommendationReport = { candidates: RecipeRecommendation[]; status?: 'candidates_ready' | 'missing_inputs' | 'no_suitable_recipe'; rejected?: { recipe_id: string; code: string; reason: string; alternative: string }[]; next_steps?: string[]; semantic_classification_verified?: false; visual_quality_verified?: false }
-/** `items_max` of a variant is given where it holds less than its recipe, `requires` where it needs more fields than the recipe. */
-export type RecipeCatalogEntry = { id: string; relationship?: RecipeRelationship; use_when: string; avoid_when: string; required: string[]; limits: Record<string, unknown>; variants: { id: string; reason: string; fallback: string; pattern?: string; part?: string; items_max?: number; requires?: string[] }[] }
+/** `items_max` and `limits` of a variant are given where it takes less than its recipe, `requires` where it needs more fields than the recipe. */
+export type RecipeCatalogEntry = { id: string; relationship?: RecipeRelationship; use_when: string; avoid_when: string; required: string[]; limits: Record<string, unknown>; variants: { id: string; reason: string; fallback: string; pattern?: string; part?: string; items_max?: number; limits?: Record<string, unknown>; requires?: string[] }[] }
 export type RecipeCatalog = { version: 1; visual_quality_verified: false; recipes: RecipeCatalogEntry[] }
 export type RecipePreview = { recipe_id: string; variant: string; base_revision: number; base_hash: string; candidate_hash: string; layout_checked: true; semantic_truth_verified: false; office_visual_parity_verified: false; preview: PresentationPreview }
 export type RecipeApplyOptions = { expectedRevision: number; expectedHash: string; candidateHash: string }
@@ -491,7 +491,9 @@ export type PartTextFinish = { kind: 'preset' } | { kind: 'event_talk' } | { kin
 /** How the boxes of a part look: like the cards of a design (`card.surface` and `card.radius` of `design_tokens`), or with a line along one edge as earlier versions drew them. */
 export type PartLook = { surface: DesignTokens['card']['surface'] | 'edge_line'; radius?: number }
 /** `look` is missing where the preset has no boxes, and where an earlier version drew them: those keep their line along one edge. */
-export type PartInstance = { slide_id: string; element_id: string; spec: PartSpec; render_sha256: string; native_sha256?: string | null; stale: boolean; text_finish?: PartTextFinish; text_up_to?: number; look?: PartLook }
+export type PartInstance = { slide_id: string; element_id: string; spec: PartSpec; render_sha256: string; native_sha256?: string | null; stale: boolean; text_finish?: PartTextFinish; text_up_to?: number; look?: PartLook; scaled?: PartScale }
+/** How many times as large as its definition draws it a part is on a page of another size, and the hash of what it looks like there. */
+export type PartScale = { across: number; down: number; render_sha256: string }
 
 export type AuthoringProfile = 'consulting-decision' | 'technical-explainer' | 'event-talk' | 'status-report'
 export type GuidedEvidence = { id: string; kind: 'source' | 'assumption' | 'unknown'; reference: string; statement: string; /** What the source line at the foot of a slide that cites this evidence shows instead of `reference`: one line of 1-60 Unicode scalars. */ label?: string | null }

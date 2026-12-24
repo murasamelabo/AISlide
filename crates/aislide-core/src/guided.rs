@@ -532,7 +532,8 @@ pub(crate) fn finish_part(element:&mut Element,element_id:&str,spec:&PartSpec,fi
         *frame_width=width;*frame_height=height;
         fit=(width/ *view_width).min(height/ *view_height);
     }
-    crate::parts::state::resize_canvas(element,width,height)?;
+    let kept=crate::parts::state::resize_canvas(element,width,height)?;
+    crate::parts::settle_fitted(element_id,spec,element,&kept,theme)?;
     minimum_text(element,&fixed,matches!(spec.data,PartData::Diagram{..}),fit);
     match finish {
         TextFinish::Preset=>{}
@@ -1033,7 +1034,7 @@ pub(crate) fn finished_overflow(slide_id:&str,element:&Element,spec:&PartSpec,fi
     let mut element=element.clone();
     if matches!(finish,TextFinish::Authored(_)) {measurement_cells(&mut element)?;}
     let deck=crate::parts::measurement_deck(&element,theme);
-    let report=crate::layout::measure_layout(&deck)?;
+    let report=crate::layout::measure_drawing(&deck)?;
     let Some(measurement)=report.measurements.iter().find(|measurement|measurement.overflow || measurement.missing_glyphs>0) else {return Ok(None);};
     let (page,element_id)=(deck.slides[0].id.as_str(),measurement.element_id.as_str());
     let location=locations.get(element_id);
@@ -1149,7 +1150,7 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
                     notices.push(Diagnostic{preset:Some(spec.preset.clone()),path:crate::graphs::author_pointer(&graph,&finding).map(|pointer|format!("/data/graph{pointer}")),..Diagnostic::new(code,&slide.id,crate::graphs::author_message(&element_id,&finding))});
                 }
             }
-            part=Some(PartInstance{slide_id:slide.id.clone(),element_id,spec:spec.clone(),render_sha256:crate::parts::state::render_hash(&element)?,native_sha256:None,stale:false,text_finish:Some(finish),text_up_to:None,look:look.recorded(spec)});
+            part=Some(PartInstance{slide_id:slide.id.clone(),element_id,spec:spec.clone(),render_sha256:crate::parts::state::render_hash(&element)?,native_sha256:None,stale:false,text_finish:Some(finish),text_up_to:None,look:look.recorded(spec),scaled:None});
             elements.push(element);
         } else {
             let closing=slide.pattern_id=="C03";

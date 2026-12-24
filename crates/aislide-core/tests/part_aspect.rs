@@ -179,3 +179,187 @@ fn issue15_rendered_scale_agrees_with_the_preflight_profile() {
         assert!((node["height"].as_f64().unwrap() - expected).abs() < 0.5, "node height {} should be {expected}", node["height"]);
     }
 }
+
+
+/// The ends of lines that are not at the outline of the shape they are fixed to, and those that leave it neither level nor upright.
+fn loose_ends(part: &Value) -> Vec<String> {
+    let number = |value: &Value| value.as_f64().unwrap();
+    let mut loose = Vec::new();
+    for line in children(part).iter().filter(|child| child["type"] == "connector" && !child["routing"].is_null()) {
+        let [x, y, width, height] = ["x", "y", "width", "height"].map(|field| number(&line[field]));
+        let points: Vec<[f64; 2]> = line["routing"]["points"].as_array().unwrap().iter().map(|point| [x + number(&point[0]) * width, y + number(&point[1]) * height]).collect();
+        for (end, point, next) in [("start", points[0], points[1]), ("end", points[points.len() - 1], points[points.len() - 2])] {
+            let shape = children(part).iter().find(|child| child["id"] == line[end]["element_id"]).unwrap();
+            let across = (point[0] - number(&shape["x"])) / number(&shape["width"]) * 2.0 - 1.0;
+            let down = (point[1] - number(&shape["y"])) / number(&shape["height"]) * 2.0 - 1.0;
+            let reach = match shape["preset"].as_str().unwrap() { "ellipse" => across.hypot(down), "diamond" => across.abs() + down.abs(), _ => across.abs().max(down.abs()) };
+            if (reach - 1.0).abs() > 0.01 { loose.push(format!("{} {end}: {reach:.3} of the way to the outline", line["id"])); }
+            if (point[0] - next[0]).abs() > 0.05 && (point[1] - next[1]).abs() > 0.05 { loose.push(format!("{} {end}: neither level nor upright", line["id"])); }
+        }
+    }
+    loose
+}
+
+/// A small circle or square keeps its form in a frame of another shape, and what belongs to it goes with it: lines end at its outline and stay where they are
+/// otherwise, its icon lies in it, and its text keeps its distance from the outline. An icon that stands for a node keeps the place of the node.
+#[test]
+fn what_belongs_to_a_small_round_or_square_node_goes_with_it() {
+    let icon = json!({"base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==","mime_type":"image/png","alt":"Synthetic mark"});
+    let edges = json!([
+        {"id":"one","source":"a","target":"b"}, {"id":"two","source":"a","target":"c"}, {"id":"three","source":"c","target":"e"}, {"id":"four","source":"b","target":"e","route":"elbow"},
+        {"id":"five","source":"e","target":"f","route":"elbow","source_port":"right","target_port":"bottom"},
+        {"id":"six","source":"f","target":"c","source_port":"left","target_port":"right","source_offset":0.3,"target_offset":-0.25,"route":"manual","waypoints":[[720,283],[720,127.5]]},
+        {"id":"beside","source":"wide","target":"f","source_port":"top","target_port":"bottom","target_offset":25.0 / 110.0},
+        {"id":"bent","source":"e","target":"wide","source_port":"right","target_port":"left","route":"elbow"}
+    ]);
+    let looks = [
+        ("round", [("ellipse", json!({})), ("ellipse", json!({})), ("rectangle", json!({})), ("diamond", json!({}))]),
+        ("detail", [("rectangle", json!({"detail":"At the gate"})), ("rounded_rectangle", json!({"detail":"By hand"})), ("rectangle", json!({"detail":"Hall 2"})), ("rectangle", json!({}))]),
+        ("icon", [("rectangle", json!({"icon":icon})), ("rounded_rectangle", json!({"icon":icon})), ("rectangle", json!({"icon":icon,"presentation":"icon"})), ("ellipse", json!({}))]),
+    ];
+    let places = [("a", "Receive", 100, 100), ("b", "Check", 100, 360), ("c", "Store", 500, 100), ("e", "Send", 500, 360), ("f", "Pay", 900, 195)];
+    for (look, kinds) in looks {
+        let mut nodes: Vec<Value> = places.iter().zip(kinds.iter().chain([&("ellipse", json!({}))])).map(|((id, label, x, y), (kind, more))| {
+            let mut node = json!({"id":id,"label":label,"kind":kind,"x":x,"y":y,"width":110,"height":110,"font_size":14});
+            node.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            node
+        }).collect();
+        nodes.push(json!({"id":"wide","label":"Books","kind":"rectangle","x":880,"y":400,"width":200,"height":60,"font_size":14}));
+        let spec = json!({"version":1,"preset":"diagram/custom","title":"Way of the goods","data":{"kind":"diagram","graph":{"version":1,"title":"Way of the goods","show_title":false,"nodes":nodes,"edges":edges}}});
+        for [width, height] in [[1152.0, 512.0], [900.0, 480.0], [1152.0, 360.0], [760.0, 460.0]] {
+            let case = format!("{look} {width}x{height}");
+            let mut spec = spec.clone();
+            spec["layout"] = json!({"x":60,"y":150,"width":width,"height":height,"show_title":false});
+            let part = execute_request(json!({"op":"create_part","id":"probe","spec":spec})).unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(loose_ends(&part), Vec::<String>::new(), "{case}");
+            for (edge, point, expected) in [("beside", 0, 980.0), ("beside", 1, 980.0), ("bent", 1, 745.0), ("bent", 2, 745.0), ("six", 1, 720.0), ("six", 2, 720.0)] {
+                let line = children(&part).iter().find(|child| child["id"].as_str().unwrap().ends_with(&format!("-e-{edge}"))).unwrap();
+                let at = line["x"].as_f64().unwrap() + line["routing"]["points"][point][0].as_f64().unwrap() * line["width"].as_f64().unwrap();
+                assert!((at - expected * width / 1152.0).abs() < 0.02, "{case}: {edge} went from {} to {at}", expected * width / 1152.0);
+            }
+            for (index, (id, _, x, y)) in places.iter().enumerate() {
+                let named = |role: &str| children(&part).iter().find(|child| child["id"].as_str().unwrap().ends_with(&format!("-{role}-{id}")));
+                let shape = named("n").unwrap();
+                let [left, top, wide, tall] = ["x", "y", "width", "height"].map(|field| shape[field].as_f64().unwrap());
+                let center = [f64::from(*x) + 55.0, f64::from(*y) + 55.0].iter().zip([width / 1152.0, height / 512.0]).map(|(at, scale)| at * scale).collect::<Vec<_>>();
+                assert!((left + wide / 2.0 - center[0]).abs() < 0.01 && (top + tall / 2.0 - center[1]).abs() < 0.01, "{case}: {id} is not in the middle of its place");
+                if look == "icon" && index == 2 {
+                    assert!((wide - 110.0 * width / 1152.0).abs() < 0.01 && (tall - 110.0 * height / 512.0).abs() < 0.01, "{case}: {shape}");
+                    continue;
+                }
+                assert!((wide - tall).abs() < 0.01, "{case}: {id} lost its form: {wide} x {tall}");
+                if let Some(icon) = named("ni") {
+                    let [x, y, width, height] = ["x", "y", "width", "height"].map(|field| icon[field].as_f64().unwrap());
+                    assert!(x >= left + 4.0 && y >= top + 4.0 && x + width <= left + wide - 4.0 && y + height <= top + tall - 4.0, "{case}: the icon of {id} is not in it");
+                }
+                if look == "detail" && index < 3 {
+                    let [above, before] = ["top", "left"].map(|side| shape["format"]["padding"][side].as_f64().unwrap());
+                    assert!(above >= tall * 0.07 && before >= wide * 0.07, "{case}: the text of {id} is {above} and {before} from the outline of {wide}");
+                }
+            }
+        }
+    }
+}
+
+/// What can be added can be exported. The text of a small circle has the room of that circle and not that of its place in the stretched diagram, and where it does
+/// not fit, the edit says so.
+#[test]
+fn a_part_that_is_added_is_one_that_an_export_takes() {
+    let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
+    let mut spec = catalog["presets"].as_array().unwrap().iter().find(|preset| preset["id"] == "flow/swimlane").unwrap()["example"].clone();
+    let created = execute_request(json!({"op":"create_presentation","id":"lanes","title":"Lanes","setup":{"design_preset":"trust"}})).unwrap();
+    let mut taken = 0;
+    for width in [420, 480, 560, 600, 640, 760] {
+        for height in [360, 420, 480] {
+            spec["layout"] = json!({"x":60,"y":170,"width":width,"height":height,"show_title":false});
+            match execute_request(json!({"op":"apply_operations","document":created,"expected_revision":created["revision"],"expected_hash":created["hash"],"operations":[{"op":"add_part","slide_id":"slide-1","id":"lanes","spec":spec}]})) {
+                Ok(added) => { taken += 1; execute_request(json!({"op":"export_presentation","document":added["document"]})).unwrap_or_else(|error| panic!("{width}x{height}: {error}")); }
+                Err(error) => assert!(error.to_string().contains("does not fit"), "{width}x{height}: {error}"),
+            }
+        }
+    }
+    assert!(taken >= 6, "only {taken} were added");
+}
+
+
+/// The frame of an element in its part.
+fn frame(element: &Value) -> [f64; 4] { ["x", "y", "width", "height"].map(|field| element[field].as_f64().unwrap()) }
+
+/// The points of a line in its part.
+fn route(line: &Value) -> Vec<[f64; 2]> {
+    let [x, y, width, height] = frame(line);
+    line["routing"]["points"].as_array().unwrap().iter().map(|point| [x + point[0].as_f64().unwrap() * width, y + point[1].as_f64().unwrap() * height]).collect()
+}
+
+/// How far a point is from a line.
+fn away(points: &[[f64; 2]], at: [f64; 2]) -> f64 {
+    points.windows(2).map(|run| {
+        let way = [run[1][0] - run[0][0], run[1][1] - run[0][1]];
+        let share = (((at[0] - run[0][0]) * way[0] + (at[1] - run[0][1]) * way[1]) / (way[0] * way[0] + way[1] * way[1]).max(1e-9)).clamp(0.0, 1.0);
+        (run[0][0] + way[0] * share - at[0]).hypot(run[0][1] + way[1] * share - at[1])
+    }).fold(f64::INFINITY, f64::min)
+}
+
+/// Two lines between two small circles that move together when the circles keep their form: each takes its number and its label along, which stays on its side.
+#[test]
+fn labels_and_numbers_go_with_the_lines_of_small_circles() {
+    let node = |id: &str, x: i32| json!({"id":id,"label":"A","kind":"ellipse","x":x,"y":190,"width":130,"height":130,"font_size":14});
+    let spec = |width: f64, height: f64| json!({"version":1,"preset":"diagram/custom","title":"Both ways","data":{"kind":"diagram","graph":{"version":1,"title":"Both ways","show_title":false,
+        "nodes":[node("a", 100), node("b", 900)],
+        "edges":[
+            {"id":"there","source":"a","target":"b","source_port":"right","target_port":"left","source_offset":-0.35,"target_offset":-0.35,"label":"go","label_placement":{"position":0.3,"side":"above","offset":6},"badge":{"number":1,"position":0.5,"size":36}},
+            {"id":"back","source":"b","target":"a","source_port":"left","target_port":"right","source_offset":0.35,"target_offset":0.35,"label":"up","label_placement":{"position":0.3,"side":"above","offset":6},"badge":{"number":2,"position":0.5,"size":36}}
+        ]}},"layout":{"x":60,"y":150,"width":width,"height":height,"show_title":false}});
+    let drawn = |width: f64, height: f64| execute_request(json!({"op":"create_part","id":"probe","spec":spec(width, height)})).unwrap_or_else(|error| panic!("{width}x{height}: {error}"));
+    let named = |part: &Value, role: &str, id: &str| children(part).iter().find(|child| child["id"].as_str().unwrap().ends_with(&format!("-{role}-{id}"))).unwrap().clone();
+    let side = |part: &Value, edge: &str| { let ([_, top, _, height], line) = (frame(&named(part, "et", edge)), route(&named(part, "e", edge))); top + height / 2.0 - line[0][1] };
+    let usual = drawn(1152.0, 512.0);
+    // Between two circles of half the width the lines stand closer together than in the drawing.
+    for [width, height] in [[600.0, 512.0], [520.0, 460.0], [1152.0, 360.0]] {
+        let part = drawn(width, height); let case = format!("{width}x{height}");
+        assert_eq!(loose_ends(&part), Vec::<String>::new(), "{case}");
+        for edge in ["there", "back"] {
+            let line = route(&named(&part, "e", edge));
+            let [x, y, wide, tall] = frame(&named(&part, "eb", edge));
+            assert!(away(&line, [x + wide / 2.0, y + tall / 2.0]) < 0.05, "{case}: the number of {edge} is not on its line");
+            assert_eq!(side(&part, edge) < 0.0, side(&usual, edge) < 0.0, "{case}: the label of {edge} went to the other side");
+            let [x, y, wide, tall] = frame(&named(&part, "et", edge));
+            for other in ["there", "back"] {
+                let at = route(&named(&part, "e", other))[0][1];
+                assert!(at <= y + 4.0 || at >= y + tall - 4.0, "{case}: {other} at {at} runs through the label of {edge}, {y} to {}", y + tall);
+            }
+            assert!(away(&line, [x + wide / 2.0, y + tall / 2.0]) <= tall / 2.0 + 12.0, "{case}: the label of {edge} stayed behind");
+        }
+    }
+}
+
+/// A text that has no room in a small shape that keeps its form stays in the place of the shape, where it always was, and the part is not refused for it.
+#[test]
+fn a_small_shape_without_room_for_its_text_is_no_reason_to_refuse_a_part() {
+    let icon = json!({"base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==","mime_type":"image/png","alt":"Synthetic mark"});
+    for kind in ["rectangle", "ellipse", "cylinder"] {
+        for [width, height] in [[1152.0, 200.0], [1152.0, 260.0], [420.0, 512.0]] {
+            let spec = json!({"version":1,"preset":"diagram/custom","title":"Small","data":{"kind":"diagram","graph":{"version":1,"title":"Small","show_title":false,"edges":[],
+                "nodes":[{"id":"a","label":"Payment","kind":kind,"x":100,"y":100,"width":116,"height":116,"font_size":16,"icon":icon}]}},"layout":{"x":60,"y":150,"width":width,"height":height,"show_title":false}});
+            let part = execute_request(json!({"op":"create_part","id":"probe","spec":spec})).unwrap_or_else(|error| panic!("{kind} {width}x{height}: {error}"));
+            let named = |role: &str| children(&part).iter().find(|child| child["id"].as_str().unwrap().ends_with(&format!("-{role}-a"))).unwrap();
+            let ([_, _, wide, tall], [_, _, across, down]) = (frame(named("n")), frame(named("ni")));
+            assert!((wide - tall).abs() < 0.01 && across > 0.0 && (across - down).abs() < 0.01, "{kind} {width}x{height}: {wide} x {tall}, {across} x {down}");
+        }
+    }
+}
+
+/// The number of a line stands on it by design, also in a frame that has another shape than the drawing.
+#[test]
+fn preflight_does_not_take_the_number_of_a_line_for_an_overlap_in_a_stretched_diagram() {
+    let node = |id: &str, x: i32| json!({"id":id,"label":"A","kind":"ellipse","x":x,"y":190,"width":120,"height":120,"font_size":14});
+    let created = execute_request(json!({"op":"create_presentation","id":"way","title":"Way","setup":{"design_preset":"trust"}})).unwrap();
+    // The first number is drawn with 24 px, the second one with 15 px, which is smaller than what counts as a badge elsewhere.
+    for (size, font) in [(40, 14), (25, 9)] {
+        let spec = json!({"version":1,"preset":"diagram/custom","title":"One way","data":{"kind":"diagram","graph":{"version":1,"title":"One way","show_title":false,"nodes":[node("a", 100), node("b", 900)],
+            "edges":[{"id":"there","source":"a","target":"b","source_port":"right","target_port":"left","badge":{"number":1,"position":0.4,"size":size,"font_size":font}}]}},"layout":{"x":60,"y":150,"width":700,"height":500,"show_title":false}});
+        let added = execute_request(json!({"op":"apply_operations","document":created,"expected_revision":created["revision"],"expected_hash":created["hash"],"operations":[{"op":"add_part","slide_id":"slide-1","id":"way","spec":spec}]})).unwrap_or_else(|error| panic!("{size}: {error}"));
+        let report = execute_request(json!({"op":"preflight_presentation","document":added["document"]})).unwrap();
+        assert!(report["findings"].as_array().unwrap().iter().all(|finding| !["CONNECTOR_BADGE_OVERLAP", "CONNECTOR_LABEL_INTERFERENCE"].contains(&finding["code"].as_str().unwrap())), "{size}: {}", report["findings"]);
+    }
+}

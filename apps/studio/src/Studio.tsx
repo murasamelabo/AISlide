@@ -52,6 +52,15 @@ import type { ReplaceOptions } from '../../../packages/client/index.mjs'
 import type { AislideDocument, Deck, Element, Compiled, Exported, Report, Inspection, ProviderStatus, LayoutReport, Design, DesignPreset, ObjectCatalog, Theme } from './types'
 
 const client = new AislideClient(core)
+
+/** Why the definition of a part cannot be edited, and what can be done about it. */
+function staleReason({ scaled }: PartInstance) {
+  if (!scaled) return 'Part data is out of sync with native edits.'
+  // The way back from a page of other proportions makes the texts of the whole deck smaller, or is refused for them.
+  if (Math.abs(scaled.across / scaled.down - 1) > 0.005) return 'This part came from a page of other proportions. Undo the change of the page or insert the part again to edit it.'
+  return 'This part got another size with its page. Bring the page back to its former size to edit the part.'
+}
+
 type PanelSizes = { slides: number; inspector: number; notes: number }
 const panelDefaults: PanelSizes = { slides: 192, inspector: 288, notes: 44 }
 const panelStorageKey = 'aislide.workspace-panels.v1'
@@ -641,7 +650,9 @@ export default function Studio() {
   async function openParts(part: PartInstance | null) {
     if (!deck) return
     const { card } = await client.designTokens({ ...deck, slides: deck.slides.slice(0, 1) })
-    setCardLook({ surface: card.surface, radius: card.radius }); setPartCatalog(await client.partCatalog()); setPartEditing(part); setModal('parts')
+    // A new part is drawn for the usual page, and its corners grow with it on a larger one.
+    const larger = Math.max(1, Math.min(deck.width / 1280, deck.height / 720))
+    setCardLook({ surface: card.surface, radius: Math.round(card.radius / larger) }); setPartCatalog(await client.partCatalog()); setPartEditing(part); setModal('parts')
   }
   function editMetadata(part: PartInstance) {
     void run(async () => {
@@ -656,12 +667,11 @@ export default function Studio() {
     const document = session.current.document
     const index = document.deck.slides.findIndex((entry) => entry.id === slide.id)
     if (index < 0) throw new Error('The destination slide is no longer available')
-    const elements: Element[] = []
+    const elements: Element[] = [], { width, height } = document.deck
     for (const [offset, asset] of assets.entries()) {
-      const element = await client.createAsset(asset)
-      if (location) { element.x = Math.max(0, Math.min(document.deck.width - element.width, location.x + offset * 24)); element.y = Math.max(0, Math.min(document.deck.height - element.height, location.y + offset * 24)) }
-      else { element.x += offset * 24; element.y += offset * 24 }
-      elements.push(element)
+      const element = await client.createAsset({ ...asset, page: { width, height } })
+      const { x, y } = location ?? element
+      elements.push({ ...element, x: Math.max(0, Math.min(width - element.width, x + offset * 24)), y: Math.max(0, Math.min(height - element.height, y + offset * 24)) })
     }
     const next = await session.current.transact(elements.map((element) => ({ op: 'add', path: `/deck/slides/${index}/elements/-`, value: element })), { expectedRevision: document.revision })
     setDocumentState(next); setSelected(elements.at(-1)?.id ?? null); setStatus('Unsaved asset changes')
@@ -848,7 +858,7 @@ export default function Studio() {
         <Tool label="Architecture diagram" disabled={disable || importedMode} onClick={() => void run(async () => { setGraphCatalog(await client.graphCatalog()); setPartEditing(null); setModal('graph') })}><Network size={18} /></Tool>
         <Tool label="Add process diagram" disabled={disable} onClick={() => void run(async () => {
           if (!deck || !slide) return
-          const next = await core<Element>({ op: 'create_diagram', id: `process-${crypto.randomUUID().slice(0, 8)}`, steps: ['Collect', 'Verify', 'Publish'] })
+          const next = await core<Element>({ op: 'create_diagram', id: `process-${crypto.randomUUID().slice(0, 8)}`, steps: ['Collect', 'Verify', 'Publish'], page: { width: deck.width, height: deck.height } })
           await apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, elements: [...entry.elements, next] } : entry) })
           setSelected(next.id)
         })}><Workflow size={18} /></Tool>
@@ -860,7 +870,7 @@ export default function Studio() {
         const target = pictureTarget.current
         void run(async () => {
           if (file.size > 1024 * 1024) throw new Error('Picture must be at most 1 MiB')
-          const next = await core<Element>({ op: 'create_picture', id: target ?? `picture-${crypto.randomUUID().slice(0, 8)}`, base64: await fileBase64(file), mime_type: file.type, alt: file.name })
+          const next = await core<Element>({ op: 'create_picture', id: target ?? `picture-${crypto.randomUUID().slice(0, 8)}`, base64: await fileBase64(file), mime_type: file.type, alt: file.name, page: { width: deck.width, height: deck.height } })
           await apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, elements: target ? entry.elements.map((old) => old.id === target ? { ...next, x: old.x, y: old.y, width: old.width, height: old.height } : old) : [...entry.elements, next] } : entry) })
           setSelected(next.id)
         })
@@ -928,7 +938,7 @@ export default function Studio() {
         <div className="panel-tabs" role="tablist" aria-label="Inspector views"><button role="tab" disabled={busy || hasDrafts} aria-selected={panel === 'elements'} onClick={() => setPanel('elements')}><Layers size={16} />Elements</button><button role="tab" disabled={busy || hasDrafts} aria-selected={panel === 'notes'} onClick={() => setPanel('notes')}><FileText size={16} />Notes</button></div>
         {panel === 'elements' ? <>
           <div className="layer-list">{slide?.elements.map((item) => <div className="selection-layer" key={item.id}><button disabled={busy} className={selectedIds.includes(item.id) ? 'active' : ''} aria-label={`Select ${item.id}`} aria-pressed={selectedIds.includes(item.id)} onClick={(event) => selectElement(item.id, event.shiftKey || event.ctrlKey || event.metaKey)} onContextMenu={(event) => handleContext(event, 'element', slide.id, item.id)} onKeyDown={(event) => handleContext(event, 'element', slide.id, item.id)}>{item.type === 'text' ? <Type size={15} /> : item.type === 'table' ? <Table2 size={15} /> : <Square size={15} />}<span>{item.id}</span></button><Tool label={`${visualOf(item)?.hidden ? 'Show' : 'Hide'} ${item.id}`} disabled={busy || hasDrafts || item.type === 'table' || item.type === 'chart'} onClick={() => toggleLayer(item, 'hidden')}>{visualOf(item)?.hidden ? <EyeOff /> : <Eye />}</Tool><Tool label={`${visualOf(item)?.locked ? 'Unlock' : 'Lock'} ${item.id}`} disabled={busy || hasDrafts || item.type === 'table' || item.type === 'chart'} onClick={() => toggleLayer(item, 'locked')}>{visualOf(item)?.locked ? <Lock /> : <Unlock />}</Tool></div>)}</div>
-          {selectedPart && <div className="part-data-action"><button className="secondary" aria-label={selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'} disabled={busy || selectedPart.stale} onClick={() => editMetadata(selectedPart)}><Blocks size={16} />{selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'}</button>{selectedPart.stale && <p>Part data is out of sync with native edits.</p>}</div>}
+          {selectedPart && <div className="part-data-action"><button className="secondary" aria-label={selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'} disabled={busy || selectedPart.stale} onClick={() => editMetadata(selectedPart)}><Blocks size={16} />{selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'}</button>{selectedPart.stale && <p>{staleReason(selectedPart)}</p>}</div>}
           {element && selectedIds.length === 1 ? <><div className="selection-heading"><strong>{element.id}</strong><span>{element.type}</span></div><Properties key={JSON.stringify(element)} element={element} theme={deck?.design?.theme} width={deck?.width ?? 1280} height={deck?.height ?? 720} busy={busy || selectionLocked || Boolean(visualOf(element)?.hidden)} onTextBusy={setPropertiesWorking} onDraftChange={setPropertiesDraft} onApply={async (value) => editOnSlide(value.type === 'text' && value.format?.inherit_layout ? { ...value, format: { ...value.format, inherit_layout: false } } : value)} onReplaceImage={() => { pictureTarget.current = element.id; pictureInput.current?.click() }} /></> : <div className="empty-properties"><Layers size={24} /><p>{selectedIds.length ? `${selectedIds.length} elements selected` : 'No element selected'}</p></div>}
           {slide && deck && <div className="slide-design-properties"><ColorField label="Slide background" value={slide.background} theme={deck.design?.theme} onChange={(background) => void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, background, inherit_background: false } : entry) }))} />{deck.design && <><label className="checkbox"><input type="checkbox" disabled={busy} checked={Boolean(slide.inherit_background)} onChange={(event) => { const inherit_background = event.target.checked; void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, inherit_background } : entry) })) }} />Use layout background</label><label className="checkbox"><input type="checkbox" disabled={busy} checked={!slide.hide_master_graphics} onChange={(event) => { const hide_master_graphics = !event.target.checked; void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, hide_master_graphics } : entry) })) }} />Show master graphics</label></>}</div>}
           <div className="slide-order"><span>Slide order</span><Tool label="Move slide up" disabled={disable || importedMode || slideIndex === 0} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex - 1 }]) }}><ArrowUp size={16} /></Tool><Tool label="Move slide down" disabled={disable || importedMode || !deck || slideIndex >= deck.slides.length - 1} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex + 1 }]) }}><ArrowDown size={16} /></Tool></div>
@@ -1006,7 +1016,7 @@ export default function Studio() {
       setDocumentState(document); setSelected(id); setStatus('Unsaved graph changes'); setModal(null)
     }} /></Suspense></Modal>}
     {modal === 'theme' && designDefaults && deck && <Modal title="Theme" onClose={closeModal}><ThemePanel theme={designDefaults.theme} onBusy={setBusy} onApply={(theme) => redesign({ op: 'apply_theme', theme })} /></Modal>}
-    {modal === 'design' && designDefaults && deck && <Modal title="Masters and layouts" onClose={closeModal}><DesignPanel design={designDefaults} deck={deck} onBusy={setBusy} onSave={(design, auxiliary_design) => redesign({ op: 'update_design', deck: { ...deck, auxiliary_design }, design })} onPreset={(preset_id, design) => redesign({ op: 'update_design', design }, { op: 'apply_design_preset', preset_id })} /></Modal>}
+    {modal === 'design' && designDefaults && deck && <Modal title="Masters and layouts" onClose={closeModal}><DesignPanel design={designDefaults} deck={deck} onBusy={setBusy} onSave={(design, auxiliary_design) => redesign({ op: 'update_design', deck: { ...deck, auxiliary_design }, design })} onPreset={(preset_id, design, auxiliary_design) => redesign({ op: 'update_design', deck: { ...deck, auxiliary_design }, design }, { op: 'apply_design_preset', preset_id })} /></Modal>}
 
     {modal === 'sources' && <Modal title="Sources" onClose={closeModal}>
       <SourcePanel sources={documentState?.sources ?? []} onBusy={setBusy} onApply={async (result, source) => {

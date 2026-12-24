@@ -439,7 +439,7 @@ pub fn prepare(deck: &Deck, input: &RecipeInput, variant: &str) -> Result<Prepar
             if *font_size < minimum { return Err(Error::Invalid("recipe table would shrink; choose annotated-layers or split the content".into())); }
         }
     }
-    let look = crate::parts::PartLook::of(deck.design.as_ref(), deck.height as f64);
+    let look = crate::parts::PartLook::on(deck, 1.0);
     for (id, spec) in &built.parts {
         let element = crate::parts::with_look(look, || crate::parts::create_with_theme(id, spec, &theme))?;
         let expected: Vec<(&str, f64)> = match &input.data {

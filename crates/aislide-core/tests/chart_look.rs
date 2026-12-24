@@ -767,6 +767,19 @@ fn percentages_and_shares_stand_on_the_parts_when_the_product_makes_the_chart() 
     // Values that do not add up to a hundred are not percentages, so nothing may say that they are.
     let parts = compose(json!({"kind":"percent_stacked_column","categories":["2026","2027"],"series":[series("Yes", json!([6, 7])), series("No", json!([4, 9]))]}));
     assert!(parts["options"]["data_labels"].is_null());
+    // On bars that are narrower or lower than the numbers these would run over the edges, so the axis tells the shares. Whole numbers need less room.
+    let months = |kind: &str, count: usize, first: f64| {
+        let values = |share: f64| (0..count).map(|month| share + (month % 5) as f64 * if share < 50.0 { -1.0 } else { 1.0 }).collect::<Vec<_>>();
+        let made = compose(json!({"kind":kind,"categories":(1..=count).map(|month| format!("{month}")).collect::<Vec<_>>(),"series":[series("Yes", json!(values(first))), series("No", json!(values(100.0 - first)))]}));
+        let told = (made["options"]["data_labels"]["show_value"] == true, made["options"]["primary_axis"]["label_position"] == "hidden");
+        let left_out = codes(&preview(&made, Value::Null)).contains(&"CHART_LABEL_LAYOUT");
+        (told, left_out)
+    };
+    for (kind, few, many) in [("percent_stacked_column", 12, 32), ("percent_stacked_bar", 8, 24)] {
+        assert_eq!(months(kind, few, 62.0), ((true, true), false), "{kind}: {few}");
+        assert_eq!(months(kind, many, 62.0), ((false, false), false), "{kind}: {many}");
+    }
+    assert_eq!((months("percent_stacked_column", 20, 62.0).0, months("percent_stacked_column", 20, 62.5).0), ((true, true), (false, false)));
 }
 
 #[test]
@@ -791,6 +804,19 @@ fn the_look_chooses_again_when_the_kind_or_the_data_of_a_chart_changes() {
     let reset = update(&bars, json!({"options":{},"replace_options":true})).unwrap();
     assert_eq!((state(&reset), &style(first(&reset))["text_size"]), ((false, false, false, true), &style(first(&bars))["text_size"]));
 
+    // More bars than their numbers have room for bring the axis back, and more names than have room beside a pie go below it.
+    let regions = |count: usize| json!({"categories":(1..=count).map(|region| format!("Region {region}")).collect::<Vec<_>>(),"series":[series("Orders", json!((1..=count).map(|region| region * 7 % 11 + 2).collect::<Vec<_>>()))]});
+    let many = update(&columns, regions(30)).unwrap();
+    assert_eq!(state(&many), (false, false, false, false));
+    assert_eq!(state(&update(&many, regions(5)).unwrap()), (false, false, false, false), "an axis stays, for nobody can tell whether somebody wanted it");
+    assert_eq!(state(&update(&update(&columns, json!({"options":{"data_labels":{"show_value":true,"position":"inside_end"}}})).unwrap(), regions(30)).unwrap()), (true, false, true, false), "labels of the author stay");
+    let legend = |document: &Value| first(document)["options"]["legend"].clone();
+    let round = compose(json!({"kind":"pie","categories":["North","South","East"],"series":[series("Orders", json!([4, 9, 6]))]}));
+    let slices = update(&round, regions(24)).unwrap();
+    assert_eq!((state(&slices), legend(&round), legend(&slices)), ((false, false, false, false), Value::Null, json!("bottom")));
+    // The frame of a pie is as wide as the pie with its names beside it. They stay there while they have room, also when the pie becomes a ring.
+    for fields in [regions(5), json!({"kind":"doughnut"})] { assert_eq!(legend(&update(&round, fields.clone()).unwrap()), Value::Null, "{fields}"); }
+
     // Labels may call values percentages only while every category adds up to a hundred.
     let whole = compose(json!({"kind":"percent_stacked_bar","categories":["2026","2027"],"series":[series("Yes", json!([60, 72])), series("No", json!([40, 28]))]}));
     assert_eq!(first(&whole)["options"]["data_labels"]["number_format"], "0\"%\"");
@@ -807,6 +833,27 @@ fn the_look_chooses_again_when_the_kind_or_the_data_of_a_chart_changes() {
         let undone = execute_request(json!({"op":"undo_transaction","document":edited["document"],"expected_revision":edited["document"]["revision"],"receipt":edited["receipt"]})).unwrap();
         assert_eq!(undone["document"]["hash"], document["hash"], "{field}");
     }
+}
+
+#[test]
+fn columns_that_stand_closer_than_their_numbers_are_wide_keep_their_axis() {
+    let (millions, thousands) = (json!([1234567, 1198450, 1305220, 1420980, 1388000, 1502340, 1611870, 1700450]), json!([1234, 1198, 1305, 1420, 1388, 1502, 1611, 1700]));
+    let bare = |kind: &str, values: &Value| json!({"kind":"chart","chart":{"kind":kind,"categories":["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov"],"series":[series("Orders", values.clone())]}});
+    let compose = |pattern: &str, slots: Value| apply(&new_deck(None), json!([{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":{"title":"Orders by month","pattern":{"id":pattern},"slots":slots}}]));
+    let half = |kind: &str, values: &Value| compose("split/1-1", json!({"left":bare(kind, values),"right":{"kind":"text","paragraphs":[{"runs":[{"text":"Words"}]}]}}));
+    for (document, expected, case) in [
+        (half("column", &millions), (false, false), "seven digits in half of a page"),
+        (half("column", &thousands), (true, true), "four digits in half of a page"),
+        (half("bar", &millions), (true, true), "numbers below one another"),
+        (compose("focus/full", json!({"primary":bare("column", &millions)})), (true, true), "seven digits on the whole page"),
+    ] {
+        assert_eq!(labels_and_axis(first(&document)), expected, "{case}");
+        let shown = preview(first(&document), json!(null)); assert!(!codes(&shown).contains(&"CHART_LABEL_LAYOUT"), "{case}: {:?}", codes(&shown));
+    }
+    // The look chooses again when the numbers grow.
+    let small = half("column", &thousands); let id = first(&small)["id"].as_str().unwrap();
+    let grown = update(&small, id, json!({"series":[series("Orders", millions)]})).unwrap();
+    assert_eq!(labels_and_axis(first(&grown["document"])), (false, false));
 }
 
 #[test]

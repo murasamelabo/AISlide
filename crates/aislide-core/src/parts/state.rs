@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Serialize, Deserialize};
 use serde_json::json;
 use sha2::{Digest,Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +20,38 @@ pub struct PartInstance {
     /// How the boxes of the part look, where its preset has any: like the cards of the design that its deck had. An update keeps that. A part
     /// with boxes that has none was drawn by an earlier version, with a line in an accent color along one edge of each.
     #[serde(default,skip_serializing_if="Option::is_none")] pub look:Option<PartLook>,
+    /// The size of the part where its page has another one than when the part was drawn.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub scaled:Option<PartScale>,
+}
+
+/// How many times as wide and as high as its definition draws it a part is because its page got another size (`canvas::resize`), and the digest of what it
+/// looks like there. Such a part is stale, for an update would draw it for the former page. But nobody has changed it by hand: it takes the colors of another
+/// theme, can be copied, and is current again on the former page. `PartInstance::render_sha256` stays that of the former size, so a version that does not know
+/// this takes the part for one that was edited, as before.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartScale { pub across:f64, pub down:f64, pub render_sha256:String }
+
+impl PartInstance {
+    /// Whether the part was changed since it was drawn, other than by the size of its page.
+    pub(crate) fn edited(&self)->bool {self.stale && self.scaled.is_none()}
+    /// The digest of the part as its slide shows it.
+    pub(crate) fn digest(&self)->&str {self.scaled.as_ref().map_or(&self.render_sha256,|scaled|&scaled.render_sha256)}
+    pub(crate) fn digest_mut(&mut self)->&mut String {match &mut self.scaled {Some(scaled)=>&mut scaled.render_sha256,None=>&mut self.render_sha256}}
+}
+
+/// Takes down that `deck` came to a page that is `across` times as wide and `down` times as high, with its parts. Those that were changed by hand stay what
+/// they are.
+pub(crate) fn resized(parts:&mut [PartInstance],deck:&Deck,(across,down):(f64,f64))->Result<()> {
+    if (across,down)==(1.0,1.0) {return Ok(());}
+    for part in parts.iter_mut().filter(|part|!part.edited()) {
+        let Some(element)=deck.slides.iter().find(|slide|slide.id==part.slide_id).and_then(|slide|slide.elements.iter().find(|element|element.bounds().0==part.element_id)) else {continue;};
+        let render_sha256=render_hash(element)?;
+        let (across,down)=part.scaled.as_ref().map_or((across,down),|scaled|(scaled.across*across,scaled.down*down));
+        part.stale=[across,down].iter().any(|factor|(factor-1.0).abs()>1e-6);
+        if part.stale {part.scaled=Some(PartScale {across,down,render_sha256});} else {(part.scaled,part.render_sha256)=(None,render_sha256);}
+    }
+    Ok(())
 }
 
 /// How guided creation finished the text of a part after fitting the part to the body frame of its slide (`guided::finish_part`). It is kept
@@ -52,6 +84,8 @@ pub(crate) struct NativeRegenerationGuard<'a> {
     /// What the texts of `original` inherit, read once for all the texts of a batch.
     text_styles: crate::text_styles::TextStyles,
     checked: BTreeSet<(String, String)>,
+    /// Whether an export measures the texts of the deck and refuses one without room, as it does where no file is behind the deck.
+    measured: bool,
     // The language of the deck where the document says it: that of its guided creation record. `update_part` writes the generated
     // descriptions of a part again in it (see `guided::rebuilt_description_form`).
     record_language: Option<&'a str>,
@@ -63,12 +97,15 @@ impl<'a> NativeRegenerationGuard<'a> {
     }
 
     /// The guard of a deck with the file that it was opened from, for a caller that has no document.
-    pub(crate) fn of(origin: Option<&'a ImportedOrigin>) -> Self { Self { origin: origin.filter(|origin| origin.native), ..Self::unbound() } }
+    pub(crate) fn of(origin: Option<&'a ImportedOrigin>) -> Self { Self { origin: origin.filter(|origin| origin.native), measured: origin.is_none(), ..Self::unbound() } }
 
     /// The guard of a deck that is made from nothing: there is no file behind it whose content could be lost.
     pub(crate) fn unbound() -> Self {
-        Self { origin: None, original: None, text_styles: Default::default(), checked: BTreeSet::new(), record_language: None }
+        Self { origin: None, original: None, text_styles: Default::default(), checked: BTreeSet::new(), measured: true, record_language: None }
     }
+
+    /// Whether the deck shows its file as PowerPoint does (`reading::Reading::Second`).
+    pub(crate) fn second_reading(&self) -> bool { self.origin.is_some_and(|origin| !crate::reading::is_first(&origin.reading)) }
 
     fn load_original(&mut self) -> Result<()> {
         let Some(origin) = self.origin else { return Ok(()); };
@@ -168,9 +205,10 @@ pub(crate) fn native_hash(package:&Package,native:&NativeDeck,slide_id:&str,elem
 fn validate_instances(parts:&[PartInstance])->Result<()> {
     if parts.len()>128 {return Err(Error::Limit("more than 128 metadata parts".into()));}
     let mut identities=BTreeSet::new();
+    let digest=|text:&str|text.len()==64 && text.bytes().all(|byte|byte.is_ascii_hexdigit());
     for part in parts {
         crate::model::valid_text(&part.slide_id,80)?;crate::model::valid_text(&part.element_id,40)?;
-        if !identities.insert((&part.slide_id,&part.element_id)) || part.render_sha256.len()!=64 || !part.render_sha256.bytes().all(|byte|byte.is_ascii_hexdigit()) {return Err(Error::Invalid("part metadata identity/hash".into()));}
+        if !identities.insert((&part.slide_id,&part.element_id)) || !digest(&part.render_sha256) {return Err(Error::Invalid("part metadata identity/hash".into()));}
         if let Some(TextFinish::Authored(text))=&part.text_finish {
             // What the typography settings of a guided input can resolve to, with the bounds that a rich paragraph puts on a font family.
             if !(12.0..=40.0).contains(&text.body_floor) || !(100_000..=200_000).contains(&text.line_spacing) || text.paragraph_spacing>200_000 {return Err(Error::Invalid("part metadata text sizes".into()));}
@@ -178,6 +216,7 @@ fn validate_instances(parts:&[PartInstance])->Result<()> {
         }
         if part.text_up_to.is_some_and(|size|!(8.0..=120.0).contains(&size)) {return Err(Error::Invalid("part metadata text sizes".into()));}
         if let Some(look)=part.look {look.validate()?;}
+        if part.scaled.as_ref().is_some_and(|scaled|!digest(&scaled.render_sha256) || ![scaled.across,scaled.down].iter().all(|factor|(0.01..=100.0).contains(factor))) {return Err(Error::Invalid("part metadata size".into()));}
     }
     Ok(())
 }
@@ -241,7 +280,10 @@ pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&Import
             Some(expected)=>original.as_ref().is_none_or(|(package,native)|native_hash(package,native,&part.slide_id,&part.element_id).map_or(true,|hash|&hash!=expected)),
             None=>original.as_ref().is_some_and(|(_,native)|native.slides.iter().any(|slide|slide.id==part.slide_id && slide.nodes.contains_key(&part.element_id))),
         };
-        part.stale=native_changed || !element.is_some_and(|element|render_matches(element,&part.render_sha256));
+        let shows=|digest:&str|!native_changed && element.is_some_and(|element|render_matches(element,digest));
+        // Somebody may also have put back what the definition draws, which is no drawing of another page any more.
+        if part.scaled.is_some() && !shows(part.digest()) {part.scaled=None;}
+        part.stale=part.scaled.is_some() || !shows(&part.render_sha256);
     }
     Ok(())
 }
@@ -267,20 +309,21 @@ pub fn detach(document:&Document,expected_revision:u64,slide_id:&str,id:&str)->R
     crate::document::transact_verified(verified,Transaction {expected_revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!([{"op":"remove","path":format!("/parts/{index}")}]))?})
 }
 
-pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_height: f64) -> Result<()> {
-    let Element::Group { view_width, view_height, .. } = element else { return Ok(()); };
+/// Stretches a drawing to a canvas of another size. The labels, the numbers and the icons of a diagram need `parts::settle_fitted` afterwards.
+pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_height: f64) -> Result<super::aspect::Kept> {
+    let Element::Group { view_width, view_height, .. } = element else { return Ok(Default::default()); };
     let horizontal = target_width / *view_width;
     let vertical = target_height / *view_height;
-    fn markers(element: &Element, area: f64, output: &mut BTreeSet<String>) {
-        if super::aspect::is_marker(element, area) { output.insert(element.bounds().0.into()); }
+    fn markers(element: &Element, area: f64, output: &mut BTreeMap<String, [f64; 4]>) {
+        if super::aspect::is_marker(element, area) { output.insert(element.bounds().0.into(), super::aspect::frame(element)); }
         if let Element::Group { children, view_width, view_height, .. } = element {
             for child in children { markers(child, view_width * view_height, output); }
         }
     }
-    let mut marker_ids = BTreeSet::new();
-    markers(element, 0.0, &mut marker_ids);
-    fn scale(value: &mut serde_json::Value, horizontal: f64, vertical: f64, markers: &BTreeSet<String>) -> Result<()> {
-        let uniform = if value["type"] == "picture" || value["id"].as_str().is_some_and(|id| markers.contains(id)) {
+    let mut marker_frames = BTreeMap::new();
+    markers(element, 0.0, &mut marker_frames);
+    fn scale(value: &mut serde_json::Value, horizontal: f64, vertical: f64, markers: &BTreeMap<String, [f64; 4]>) -> Result<()> {
+        let uniform = if value["type"] == "picture" || value["id"].as_str().is_some_and(|id| markers.contains_key(id)) {
             let coordinate = |name: &str| value.get(name).and_then(serde_json::Value::as_f64).ok_or_else(|| Error::Invalid(format!("part marker {name} is missing or invalid")));
             Some((coordinate("x")?, coordinate("y")?, coordinate("width")?, coordinate("height")?))
         } else { None };
@@ -327,10 +370,21 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
         Ok(())
     }
     let mut value = serde_json::to_value(&*element)?;
-    if let Some(children) = value.get_mut("children").and_then(serde_json::Value::as_array_mut) { for child in children { scale(child, horizontal, vertical, &marker_ids)?; } }
+    if let Some(children) = value.get_mut("children").and_then(serde_json::Value::as_array_mut) { for child in children { scale(child, horizontal, vertical, &marker_frames)?; } }
     value["view_width"] = json!(target_width); value["view_height"] = json!(target_height);
     *element = serde_json::from_value(value)?;
-    Ok(())
+    fn follow(element: &mut Element, kept: &mut super::aspect::Kept) {
+        let Element::Group { children, .. } = element else { return; };
+        kept.lines.append(&mut super::aspect::follow_markers(children, &kept.places));
+        for child in children { follow(child, kept); }
+    }
+    let mut kept = super::aspect::Kept::default();
+    if horizontal != vertical {
+        for [x, y, width, height] in marker_frames.values_mut() { *x *= horizontal; *y *= vertical; *width *= horizontal; *height *= vertical; }
+        kept.places = marker_frames;
+        follow(element, &mut kept);
+    }
+    Ok(kept)
 }
 
 pub fn change(document:&Document,expected_revision:u64,slide_id:&str,id:&str,spec:&PartSpec,update:bool)->Result<TransactionResult> {
@@ -521,14 +575,16 @@ pub(crate) fn declare_decoration(review: &mut Option<crate::review::SlideReview>
     }
 }
 
-/// Records semantic table headers for tables drawn by a part whose structure fixes header rows and columns (`matrix/labeled` and
-/// `contrast/labeled` draw column headings across the first row and row headings down the first column). Preserves any explicit policy
-/// already recorded on the table (for example, carried over across `update_part`).
+/// The headers that the tables of a part have by its structure: `matrix/labeled` and `contrast/labeled` draw column headings across the first row and row
+/// headings down the first column.
+pub(crate) fn declared_headers(spec: &PartSpec) -> Option<crate::review::TableHeaders> {
+    matches!(spec.data, super::PartData::Matrix { .. }).then_some(crate::review::TableHeaders::Both)
+}
+
+/// Records these headers for the tables of a part. Preserves any explicit policy already recorded on the table (for example, carried over across
+/// `update_part`).
 pub(crate) fn declare_table_headers(review: &mut Option<crate::review::SlideReview>, spec: &PartSpec, element: &Element) {
-    let Some(default_policy) = (match &spec.data {
-        super::PartData::Matrix { .. } => Some(crate::review::TableHeaders::Both),
-        _ => None,
-    }) else { return; };
+    let Some(default_policy) = declared_headers(spec) else { return; };
     for child in crate::model::element_list(std::slice::from_ref(element)) {
         if let Element::Table { id, .. } = child {
             review.get_or_insert_with(Default::default).table_headers.entry(id.clone()).or_insert(default_policy);
@@ -536,9 +592,25 @@ pub(crate) fn declare_table_headers(review: &mut Option<crate::review::SlideRevi
     }
 }
 
-/// The refusal to draw a part again that is no longer what its definition drew, with the ways on. Many get here by giving a part another size
-/// with an edit of its frame, which an update could have done.
-pub(crate) fn stale(slide_id:&str,id:&str)->Error {
+/// The page to go back to for a part that got another size with its page, which is `page` by now: there it is what its definition draws. From a page of other
+/// proportions there is no such way: it makes the texts of the whole deck smaller, or is refused for them.
+pub(crate) fn former_page(part:&PartInstance,page:(u32,u32))->Option<(u32,u32)> {
+    let scaled=part.scaled.as_ref().filter(|scaled|(scaled.across/scaled.down-1.0).abs()<=0.005)?;
+    let side=|side:u32,factor:f64|Some((f64::from(side)/factor).round()).filter(|former|(former*factor-f64::from(side)).abs()<1e-3).map(|former|former as u32);
+    let former=(side(page.0,scaled.across)?,side(page.1,scaled.down)?);
+    crate::canvas::validate_size(former.0,former.1).is_ok().then_some(former)
+}
+
+/// The refusal to draw a part again that is no longer what its definition drew, with the ways on. `page` is that of its deck. Many get here by giving a part
+/// another size with an edit of its frame, which an update could have done.
+pub(crate) fn stale(part:&PartInstance,page:(u32,u32))->Error {
+    let (slide_id,id)=(&part.slide_id,&part.element_id);
+    if let Some((width,height))=former_page(part,page) {
+        return Error::Conflict(format!("part metadata is stale: {id} on slide {slide_id} got another size with its page, and an update would draw it for a page of {width} x {height}. Bring the page back to that size with resize_canvas and mode scale, update the part and resize the page again, or insert a new part"));
+    }
+    if part.scaled.is_some() {
+        return Error::Conflict(format!("part metadata is stale: {id} on slide {slide_id} came from a page of other proportions, and an update would draw it for that page. Undo the change of the page, leave the part as it is, or insert a new part"));
+    }
     Error::Conflict(format!("part metadata is stale: {id} on slide {slide_id} was edited or scaled after it was drawn, and an update would discard that. Undo that edit, retain manual edits and leave the part as it is, or insert a new part. To give a part another size, update it with a new layout instead of using set_frame or resize_canvas"))
 }
 
@@ -569,7 +641,7 @@ pub(crate) fn change_with_text(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide
     let recorded=parts.iter().find(|part|update && part.slide_id==slide_id && part.element_id==id);
     // A new part without a place of its own is drawn for the usual page, and its corners grow with the rest of it.
     let factor=if update || spec.layout.is_some() {1.0} else {crate::canvas::share((f64::from(deck.width),f64::from(deck.height))).0.max(1.0)};
-    let cards=PartLook::of(deck.design.as_ref(),f64::from(deck.height)/factor);
+    let cards=PartLook::on(deck,factor);
     let look=recorded.map_or(cards,|part|PartLook::kept(&part.spec,part.look,cards));
     let labels=recorded.map(|part|super::charts::broken(&part.spec)).unwrap_or_default();
     super::with_look(look,||super::charts::keeping(labels,||change_with_look(deck,parts,slide_id,id,spec,update,text_up_to,look,native_guard)))
@@ -589,7 +661,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
     let mut finish=None;
     if update {
         let index=existing.ok_or_else(||Error::Invalid("part metadata missing".into()))?;
-        if parts[index].stale {return Err(stale(slide_id,id));}
+        if parts[index].stale {return Err(stale(&parts[index],(deck.width,deck.height)));}
         let current=slide.elements.iter().find(|element|element.bounds().0==id).ok_or_else(||Error::Conflict("part element missing".into()))?;
         if !render_matches(current,&parts[index].render_sha256) {return Err(Error::Conflict(format!("part metadata is stale after an earlier edit in this batch: {id} on slide {slide_id}. Update the part before that edit, or leave the edit out")));}
         if crate::model::element_list(std::slice::from_ref(current)).iter().any(|element|element.visual().is_some_and(|visual|visual.locked || visual.hidden)) {return Err(Error::Unsupported("unlock and show the managed part before updating".into()));}
@@ -653,14 +725,20 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
             }
         }
     }
-    if finish.is_none() { super::end_lines(&mut element,&effective_spec,&slide_theme)?; }
+    if finish.is_none() {
+        super::end_lines(&mut element,&effective_spec,&slide_theme)?;
+        // The label and the detail of a node are one text by now, in the frame of its shape. A diagram that an export would refuse for that is refused here.
+        if is_diagram && native_guard.measured {
+            if let Some(overflow)=super::layout_overflow(&element,&slide_theme)? {return Err(Error::Invalid(super::frame_clipping_message(&overflow,&locations)));}
+        }
+    }
     let native_sha256=existing.and_then(|index|parts[index].native_sha256.clone());
     if native_sha256.is_some() && finish.is_none() { explicit_native_padding(&mut element); }
     let mut dropped = Vec::new();
     let mut warnings = Vec::new();
     if update {
         let index=existing.ok_or_else(||Error::Invalid("part metadata missing".into()))?;
-        if parts[index].stale {return Err(stale(slide_id,id));}
+        if parts[index].stale {return Err(stale(&parts[index],(deck.width,deck.height)));}
         let target_frame = slide.elements.iter().find(|element| element.bounds().0 == id)
             .ok_or_else(|| Error::Conflict("part element missing".into()))?
             .clone();
@@ -671,7 +749,10 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
             if let (true,Element::Group{x,y,width,height,..})=(*same_layout,&mut element) {let bounds=target_frame.bounds();*x=bounds.1;*y=bounds.2;*width=bounds.3;*height=bounds.4;}
             if let Some(message)=crate::guided::finished_overflow(slide_id,&element,&effective_spec,rules,&locations,&slide_theme)? {return Err(Error::Invalid(message));}
         } else if effective_spec.layout.is_none() {
-            if let Element::Group { view_width, view_height, .. } = &target_frame { resize_canvas(&mut element, *view_width, *view_height)?; }
+            if let Element::Group { view_width, view_height, .. } = &target_frame {
+                let kept=resize_canvas(&mut element, *view_width, *view_height)?;
+                super::settle_fitted(id,&effective_spec,&mut element,&kept,&slide_theme)?;
+            }
             if let Element::Group{x,y,width,height,..}=&mut element {let bounds=target_frame.bounds();*x=bounds.1;*y=bounds.2;*width=bounds.3;*height=bounds.4;}
             // The part is drawn again at its canvas size and scaled into the frame it has, so the padding floor is restored again too.
             crate::graphs::restore_part_padding(&mut element, is_diagram, &slide_theme)?;
@@ -693,7 +774,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
         declare_table_headers(&mut slide.review,&effective_spec,&element);
     }
     let look=look.recorded(&effective_spec);
-    let instance=PartInstance {slide_id:slide_id.into(),element_id:id.into(),spec:effective_spec,render_sha256:render_hash(&element)?,native_sha256,stale:false,text_finish:finish.map(|(rules,..)|rules),text_up_to,look};
+    let instance=PartInstance {slide_id:slide_id.into(),element_id:id.into(),spec:effective_spec,render_sha256:render_hash(&element)?,native_sha256,stale:false,text_finish:finish.map(|(rules,..)|rules),text_up_to,look,scaled:None};
     if let Some(index)=existing {parts[index]=instance;} else {parts.push(instance);}
     Ok((dropped, warnings))
 }

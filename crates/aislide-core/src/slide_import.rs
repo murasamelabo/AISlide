@@ -237,7 +237,7 @@ pub fn import(
     let mut parts = document.parts.clone();
     for part in &source.parts {
         let Some(slide_id) = slide_mapping.get(&part.slide_id) else { continue; };
-        if part.stale || part.native_sha256.is_some() {
+        if part.edited() || part.native_sha256.is_some() {
             return Err(Error::Conflict("stale or native source part metadata cannot be imported".into()));
         }
         let mut copied = part.clone();

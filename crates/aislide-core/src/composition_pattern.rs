@@ -197,13 +197,15 @@ fn furniture(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>
     let caption = Look { size: tokens.type_scale.caption, color: tokens.colors.muted, bold: false, major: false, align: TextAlign::Left, vertical: VerticalAlign::Middle };
     let mut elements = Vec::new();
     let [x, y, mut width, height] = frame_of(tokens.frames.footer);
-    let number = match chrome.number {
+    // Whoever takes the number out of a layout of our designs wants none on its slides.
+    let removed = tokens.setting == Setting::Second && tokens.source.starts_with("preset:") && layout.is_some() && offered(PlaceholderKind::SlideNumber).is_none();
+    let number = match chrome.number.filter(|_| !removed) {
         Some((slide, number)) => Some(if let Some(template) = offered(PlaceholderKind::SlideNumber) {
             let mut element = crate::fields::instantiate(template, &format!("slide:{slide}"), number);
             if let Element::Text { id: name, format, .. } = &mut element { *name = format!("{id}-page"); format.inherit_layout = true; }
             element
         } else {
-            let size = (96.0 * f64::from(tokens.canvas.height) / 720.0).round();
+            let size = (96.0 * crate::design_tokens::scale(tokens.canvas)).round();
             width -= size + 16.0;
             let paragraphs = vec![crate::fields::slide_number(&format!("slide:{slide}"), &format!("{id}-page"), &number.to_string())];
             // The briefing profile sets its source line smaller than 16, which is too small for a number that people look for.
@@ -309,6 +311,8 @@ pub(crate) fn build(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chr
     // the table that repeats them.
     let part_text = (tokens.source != "component:technical_briefing" && paired.is_none()).then_some(tokens.type_scale.body);
     let box_text = if paired.is_some() { PAIRED.min(tokens.type_scale.body) } else { tokens.type_scale.body };
+    // On a very large page a title or a number is larger than a frame can say.
+    crate::canvas::say_in_words(&mut elements);
     Ok(Built { elements, parts, part_text, box_text, layout_id: staged.layout_id, background: staged.background, decorative })
 }
 

@@ -2,7 +2,22 @@
 import { readFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
 import { icons as lucideIcons } from 'lucide-react';
-import { openSample, waitForCoreOperation } from './fixtures';
+import sharp from 'sharp';
+import { framedInHighContrast, openSample, waitForCoreOperation } from './fixtures';
+import type { Page } from '@playwright/test';
+
+async function setPageSize(page: Page, width: number, height: number) {
+  await page.getByRole('button', { name: 'Document setup', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Document setup', exact: true });
+  await dialog.getByRole('combobox', { name: 'Preset', exact: true }).selectOption('custom');
+  await dialog.getByLabel('Page width', { exact: true }).fill(String(width));
+  await dialog.getByLabel('Page height', { exact: true }).fill(String(height));
+  const resized = waitForCoreOperation(page, 'resize_canvas');
+  await dialog.getByRole('button', { name: 'Apply page size', exact: true }).click();
+  await resized;
+  await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await expect(page.locator('.slide-stage .slide-page')).toHaveCSS('width', `${width}px`);
+}
 
 test('startup opens a clean blank presentation and the sample is explicit', async ({ page }) => {
   const operations: string[] = [];
@@ -92,6 +107,8 @@ test('Properties Apply prepares rich text and preserves IME, errors, in-flight b
   await openSample(page);
   await page.getByRole('button', { name: 'Select title', exact: true }).click();
   const field = page.getByRole('textbox', { name: 'Text content', exact: true });
+  await expect(field).toBeVisible();
+  expect(await framedInHighContrast(page, page.locator('.layer-list button[aria-label^="Select "]'))).toEqual(['Select title']);
   const original = await field.inputValue();
   const apply = page.getByRole('button', { name: 'Apply changes', exact: true });
   await page.getByRole('button', { name: 'Paragraph align right', exact: true }).click();
@@ -244,6 +261,80 @@ test('all seven master presets have fitted native previews and accessible contro
     await expect(apply).toBeInViewport({ ratio: 1 });
     await dialog.screenshot({ path: testInfo.outputPath(`preset-controls-${width}.png`) });
   }
+});
+
+for (const [width, height] of [[480, 360], [400, 900], [1920, 1080]]) {
+  test(`new objects lie on a page of ${width} x ${height}`, async ({ page }) => {
+    await page.goto('/');
+    await setPageSize(page, width, height);
+    const object = (kind: string) => page.locator(`.slide-stage [data-element-id^="${kind}-"]`).first();
+    await page.getByRole('button', { name: 'Add process diagram', exact: true }).click();
+    await expect(object('process')).toBeVisible();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Add picture', exact: true }).click();
+    await (await chooser).setFiles({ name: 'synthetic-pixels.png', mimeType: 'image/png', buffer: await sharp({ create: { width: 160, height: 90, channels: 3, background: '#087F73' } }).png().toBuffer() });
+    await expect(object('picture')).toBeVisible();
+    await page.getByRole('button', { name: 'Insert icons', exact: true }).click();
+    const icons = page.getByRole('dialog', { name: 'Icons and assets', exact: true });
+    await icons.getByLabel('Asset size', { exact: true }).fill('640');
+    await icons.getByRole('button', { name: 'Insert icon', exact: true }).click();
+    await expect(icons).toHaveCount(0);
+    await expect(object('asset')).toBeVisible();
+    const slide = (await page.locator('.slide-stage .slide-page').boundingBox())!;
+    for (const kind of ['process', 'picture', 'asset']) {
+      const box = (await object(kind).boundingBox())!;
+      const sides = [box.x - slide.x, box.y - slide.y, slide.x + slide.width - box.x - box.width, slide.y + slide.height - box.y - box.height];
+      expect(Math.min(...sides), `${kind}: ${sides}`).toBeGreaterThan(-1);
+    }
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+}
+
+test('the preview of a part has the corners that the part gets on a larger page', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Edit masters and layouts', exact: true }).click();
+  const design = page.getByRole('dialog', { name: 'Masters and layouts', exact: true });
+  await design.getByRole('button', { name: 'Browse presets', exact: true }).click();
+  await design.getByRole('button', { name: 'Preset Color play', exact: true }).click();
+  await design.getByRole('button', { name: 'Use preset', exact: true }).click();
+  await expect(design).toHaveCount(0);
+  await setPageSize(page, 1920, 1080);
+  await page.getByRole('button', { name: 'Parts library', exact: true }).click();
+  const parts = page.getByRole('dialog', { name: 'Parts library', exact: true });
+  await parts.getByLabel('Part category', { exact: true }).selectOption('list-horizontal');
+  const drawn = page.waitForRequest((request) => request.url().endsWith('/api/core') && request.postDataJSON()?.spec?.preset === 'list-horizontal/kpi-cards');
+  await parts.getByRole('button', { name: 'KPI cards', exact: true }).click();
+  const { look } = (await drawn).postDataJSON();
+  const added = page.waitForResponse((response) => response.url().endsWith('/api/core') && response.request().postDataJSON()?.op === 'insert_part');
+  await parts.getByRole('button', { name: 'Insert part', exact: true }).click();
+  const { document } = await (await added).json();
+  expect(look).toEqual({ surface: 'tint', radius: 24 });
+  expect(document.parts[0].look).toMatchObject(look);
+});
+
+test('a part can be edited again when its page has the former size again', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Parts library', exact: true }).click();
+  const parts = page.getByRole('dialog', { name: 'Parts library', exact: true });
+  await parts.getByRole('button', { name: 'Insert part', exact: true }).click();
+  await expect(parts).toHaveCount(0);
+  const edit = page.getByRole('button', { name: 'Edit part data', exact: true });
+  const reason = page.getByText('This part got another size with its page.');
+  await expect(edit).toBeEnabled();
+  for (const [width, height, changed] of [[1920, 1080, true], [1280, 720, false]] as const) {
+    await setPageSize(page, width, height);
+    await page.getByRole('button', { name: /^Select part-/ }).click();
+    await expect(edit).toBeEnabled({ enabled: !changed });
+    await expect(reason).toHaveCount(changed ? 1 : 0);
+  }
+  // From a page of other proportions nobody is sent back: that would make the texts of the deck smaller.
+  await setPageSize(page, 960, 720);
+  await page.getByRole('button', { name: /^Select part-/ }).click();
+  await expect(edit).toBeDisabled();
+  await expect(page.getByText('This part came from a page of other proportions. Undo the change of the page')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await page.getByRole('button', { name: /^Select part-/ }).click();
+  await expect(edit).toBeEnabled();
 });
 
 test('icon categories intersect search and reset pages in both pickers', async ({ page }) => {

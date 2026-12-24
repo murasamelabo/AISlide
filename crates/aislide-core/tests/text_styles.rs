@@ -1441,17 +1441,27 @@ fn dates_and_numbers_of_an_opened_deck_take_looks_and_stay_fields() {
     assert!(error.contains("slide_id slide-3, element Mixed") && error.contains("a:fld"), "{error}");
 }
 
-/// Another font goes to every text that can be written. A text with more in it than AISlide can write keeps its font, stays as the file has it, and is named.
+/// Another font goes to every text that can be written. A text with more in it than AISlide can write keeps its font, stays as the file has it, and is named with
+/// its place.
 #[test]
 fn a_font_is_replaced_everywhere_but_in_a_text_that_cannot_be_written() {
     let words = |words: &str, more: &str| format!(r#"<a:p><a:r><a:rPr lang="en-US"><a:latin typeface="Georgia"/></a:rPr><a:t>{words}</a:t></a:r>{more}</a:p>"#);
     let at = |id: u32, name: &str, y: i64, text: String| shape(id, name, None, Some([838_200, y, 5_000_000, 600_000]), "", &text);
-    let deck = Deck { slide: at(4, "Words", 1_000_000, words("Words", "")) + &at(5, "Formula", 2_000_000, words("Area ", FORMULA)) + &at(6, "Last", 3_000_000, words("Last", "")), ..Deck::default() };
+    let deck = Deck {
+        slide: at(4, "Words", 1_000_000, words("Words", "")) + &at(5, "Formula", 2_000_000, words("Area ", FORMULA)) + &at(6, "Last", 3_000_000, words("Last", "")),
+        layout: Deck::default().layout + &at(9, "Motto", 5_500_000, words("Motto ", FORMULA)), ..Deck::default()
+    };
     let document = deck.open();
     let result = execute_request(json!({"op":"replace_font","document":document,"expected_revision":document["revision"],"from":"Georgia","to":"Verdana"})).unwrap();
-    let kept: Vec<_> = result["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "FONT_TEXT_KEPT").collect();
-    let [warning] = kept.as_slice() else { panic!("{}", result["render_warnings"]) };
-    assert_eq!((&warning["element_id"], &warning["page_index"]), (&json!("Formula"), &json!(index(&document))));
+    let mut kept: Vec<_> = result["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "FONT_TEXT_KEPT").map(|warning| ["element_id", "page_index", "scope", "message"].map(|key| warning[key].clone())).collect();
+    kept.sort_by_key(|warning| warning[0].to_string());
+    let page = slide(&document)["layout_id"].as_str().unwrap();
+    let place = format!("'{}' ({page})", document["deck"]["design"]["layouts"].as_array().unwrap().iter().find(|layout| layout["id"] == page).unwrap()["name"].as_str().unwrap());
+    let said = |name: &str, at: &str| format!("PowerPoint gave the text of {name} {at} formatting that AISlide cannot write anew, so it keeps the font Georgia; change it in PowerPoint");
+    assert_eq!(kept, [
+        [json!("Formula"), json!(index(&document)), json!("slide"), json!(said("Formula", &format!("on slide {}", index(&document) + 1)))],
+        [json!("Motto"), json!(0), json!(format!("layout:{page}")), json!(said("Motto", &format!("on layout {place}")))],
+    ]);
     let bytes = saved(&result["document"]);
     let fonts = |name: &str| ["Georgia", "Verdana"].map(|font| body(&bytes, SLIDE, name).contains(&format!(r#"typeface="{font}""#)));
     assert_eq!((fonts("Words"), fonts("Last")), ([false, true], [false, true]));

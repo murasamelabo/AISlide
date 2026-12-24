@@ -193,6 +193,40 @@ pub(crate) fn read_field(node: roxmltree::Node<'_, '_>) -> Result<Option<Field>>
     Ok(Some(field))
 }
 
+/// A date or a number of the file as the model has it, for a text in which those of `seen` stand before it. One whose ID is none, or is that of another one of
+/// its text, is a word for the model. A save leaves it where it is.
+pub(crate) fn known(node: roxmltree::Node<'_, '_>, seen: &mut std::collections::BTreeSet<[u8; 16]>) -> Option<Field> {
+    read_field(node).ok().flatten().filter(|field| parse_id(&field.id).is_ok_and(|id| seen.insert(id)))
+}
+
+fn is_run(node: &roxmltree::Node<'_, '_>) -> bool { node.has_tag_name((crate::native::A, "r")) || node.has_tag_name((crate::native::A, "fld")) }
+
+fn said(node: roxmltree::Node<'_, '_>) -> String { node.children().filter(|node| node.has_tag_name((crate::native::A, "t"))).filter_map(|node| node.text()).collect() }
+
+/// What the file has for each run of a line: nothing for the empty run of an empty line.
+fn written_line<'a, 'input>(natives: Vec<roxmltree::Node<'a, 'input>>, line: &crate::rich_text::RichParagraph) -> Result<Vec<Option<roxmltree::Node<'a, 'input>>>> {
+    if natives.is_empty() && matches!(line.runs.as_slice(), [run] if run.text.is_empty() && run.field.is_none()) { return Ok(vec![None]); }
+    if natives.len() != line.runs.len() { return Err(Error::Conflict("field run count mismatch".into())); }
+    Ok(natives.into_iter().map(Some).collect())
+}
+
+/// `written_line` for all the runs of a text, in their order. A line behind a line break (`continued`) stands in the paragraph before it in the file.
+fn written_runs<'a, 'input>(body: roxmltree::Node<'a, 'input>, paragraphs: &[crate::rich_text::RichParagraph]) -> Result<Vec<Option<roxmltree::Node<'a, 'input>>>> {
+    use crate::native::A;
+    let mut lines: Vec<(bool, Vec<_>)> = Vec::new();
+    for paragraph in body.children().filter(|node| node.has_tag_name((A, "p"))) {
+        let mut line = (false, Vec::new());
+        for node in paragraph.children() {
+            if node.has_tag_name((A, "br")) { lines.push(std::mem::replace(&mut line, (true, Vec::new()))); } else if is_run(&node) { line.1.push(node); }
+        }
+        lines.push(line);
+    }
+    if lines.len() != paragraphs.len() || lines.iter().zip(paragraphs).any(|((continued, _), paragraph)| *continued != paragraph.continued) { return Err(Error::Conflict("field paragraph count mismatch".into())); }
+    let mut runs = Vec::new();
+    for ((_, natives), paragraph) in lines.into_iter().zip(paragraphs) { runs.extend(written_line(natives, paragraph)?); }
+    Ok(runs)
+}
+
 fn write_cache(xml: &str, field: roxmltree::Node<'_, '_>, value: &str, edits: &mut Vec<(std::ops::Range<usize>, String)>) -> Result<()> {
     use crate::native::A;
     valid_text(value, 4000)?;
@@ -219,14 +253,12 @@ pub(crate) fn patch_paragraph_cache(xml: &str, node: roxmltree::Node<'_, '_>, be
         if previous.field.as_ref().is_some_and(|field| supported_kind(&field.kind)) { next.text = previous.text.clone(); }
     }
     if before != &normalized { return Ok(false); }
-    let runs: Vec<_> = node.children().filter(|node| node.has_tag_name((crate::native::A, "r")) || node.has_tag_name((crate::native::A, "fld"))).collect();
-    if runs.len() != before.runs.len() { return Err(Error::Conflict("notes field run count mismatch".into())); }
+    let runs = written_line(node.children().filter(is_run).collect(), before)?;
     let mut pending = Vec::new();
     for ((previous, next), native) in before.runs.iter().zip(&after.runs).zip(runs) {
-        if previous.text == next.text { continue; }
+        let Some(native) = native.filter(|_| previous.text != next.text) else { continue };
         if read_field(native)? != previous.field { return Err(Error::Conflict("notes field identity/type changed".into())); }
-        let cached: String = native.children().filter(|node| node.has_tag_name((crate::native::A, "t"))).filter_map(|node| node.text()).collect();
-        if cached != previous.text { return Err(Error::Conflict("notes field cache changed".into())); }
+        if said(native) != previous.text { return Err(Error::Conflict("notes field cache changed".into())); }
         write_cache(xml, native, &next.text, &mut pending)?;
     }
     edits.extend(pending);
@@ -264,19 +296,16 @@ pub(crate) fn patch_text_cache(xml: &str, node: roxmltree::Node<'_, '_>, old: &c
     if !values_alone(old, new)? { return Ok(false); }
     let (Element::Text { format: before, .. } | Element::Shape { format: before, .. }, Element::Text { format: after, .. } | Element::Shape { format: after, .. }) = (old, new) else { return Ok(false) };
     let body = child(node, P, "txBody").ok_or_else(|| Error::Conflict("field text body missing".into()))?;
-    let paragraphs: Vec<_> = body.children().filter(|node| node.has_tag_name((A, "p"))).collect();
-    if paragraphs.len() != before.paragraphs.len() { return Err(Error::Conflict("field paragraph count mismatch".into())); }
     let mut pending = Vec::new();
-    for ((previous, next), paragraph) in before.paragraphs.iter().zip(&after.paragraphs).zip(paragraphs) {
-        let runs: Vec<_> = paragraph.children().filter(|node| node.has_tag_name((A, "r")) || node.has_tag_name((A, "fld"))).collect();
-        if runs.len() != previous.runs.len() { return Err(Error::Conflict("field run count mismatch".into())); }
-        for ((previous, next), native) in previous.runs.iter().zip(&next.runs).zip(runs) {
-            if read_field(native)? != previous.field { return Err(Error::Conflict("native field identity/type changed".into())); }
-            if previous.text != next.text {
-                let cached: String = native.children().filter(|node| node.has_tag_name((A, "t"))).flat_map(|node| node.children()).filter_map(|node| node.text()).collect();
-                if cached != previous.text { return Err(Error::Conflict("native field cache changed".into())); }
-                write_cache(xml, native, &next.text, &mut pending)?;
-            }
+    let runs = |format: &'_ crate::model::TextFormat| format.paragraphs.iter().flat_map(|paragraph| paragraph.runs.clone()).collect::<Vec<_>>();
+    for ((previous, next), native) in runs(before).into_iter().zip(runs(after)).zip(written_runs(body, &before.paragraphs)?) {
+        let Some(native) = native else { continue };
+        // The model has a word for a date or a number that it does not know, and `values_alone` lets that one be.
+        if read_field(native).ok().flatten() != previous.field && (previous.field.is_some() || previous.text != next.text) { return Err(Error::Conflict("native field identity/type changed".into())); }
+        if previous.text != next.text {
+            let cached: String = native.children().filter(|node| node.has_tag_name((A, "t"))).flat_map(|node| node.children()).filter_map(|node| node.text()).collect();
+            if cached != previous.text { return Err(Error::Conflict("native field cache changed".into())); }
+            write_cache(xml, native, &next.text, &mut pending)?;
         }
     }
     edits.extend(pending);
@@ -313,22 +342,19 @@ pub(crate) fn write_part(package: &mut crate::package::Package, path: &str, elem
             let numeric = binding.and_then(|binding| binding.nodes.get(element.bounds().0));
             let shape = parsed.descendants().find(|node| crate::native::is_shape(*node) && crate::native::properties(*node).is_some_and(|props| if let Some(numeric) = numeric { props.attribute("id") == Some(numeric) } else { props.attribute("name") == Some(element.bounds().0) })).ok_or_else(|| Error::Conflict("field shape missing".into()))?;
             let body = crate::native::child(shape, crate::native::P, "txBody").ok_or_else(|| Error::Conflict("field text body missing".into()))?;
-            if body.children().filter(|node| node.has_tag_name((crate::native::A, "p"))).count() != format.paragraphs.len() { return Err(Error::Conflict("field paragraph count mismatch".into())); }
-            for (paragraph, node) in format.paragraphs.iter().zip(body.children().filter(|node| node.has_tag_name((crate::native::A, "p")))) {
-                let natives: Vec<_> = node.children().filter(|node| node.has_tag_name((crate::native::A, "r")) || node.has_tag_name((crate::native::A, "fld"))).collect();
-                if natives.len() != paragraph.runs.len() { return Err(Error::Conflict("field run count mismatch".into())); }
-                for (run, native) in paragraph.runs.iter().zip(natives) {
-                    if let Some(field) = &run.field {
-                        if native.has_tag_name((crate::native::A, "fld")) {
-                            if read_field(native)?.as_ref() != Some(field) { return Err(Error::Unsupported("native field identity/type cannot be overwritten".into())); }
-                            write_cache(&xml, native, &run.text, &mut edits)?;
-                            continue;
-                        }
-                        let content: String = native.children().filter(|node| node.is_element()).map(|node| &xml[node.range()]).collect();
-                        edits.push((native.range(), format!("<a:fld xmlns:a=\"{}\" id=\"{}\" type=\"{}\">{content}</a:fld>", crate::native::A, quick_xml::escape::escape(&field.id), quick_xml::escape::escape(&field.kind))));
+            for (run, native) in format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).zip(written_runs(body, &format.paragraphs)?) {
+                let Some(native) = native else { continue };
+                if let Some(field) = &run.field {
+                    if native.has_tag_name((crate::native::A, "fld")) {
+                        if read_field(native)?.as_ref() != Some(field) { return Err(Error::Unsupported("native field identity/type cannot be overwritten".into())); }
+                        write_cache(&xml, native, &run.text, &mut edits)?;
+                        continue;
                     }
-                    else if native.has_tag_name((crate::native::A, "fld")) { return Err(Error::Unsupported("native field cannot be silently flattened".into())); }
+                    let content: String = native.children().filter(|node| node.is_element()).map(|node| &xml[node.range()]).collect();
+                    edits.push((native.range(), format!("<a:fld xmlns:a=\"{}\" id=\"{}\" type=\"{}\">{content}</a:fld>", crate::native::A, quick_xml::escape::escape(&field.id), quick_xml::escape::escape(&field.kind))));
                 }
+                // One that is a word for the model (`known`) says the same as that.
+                else if native.has_tag_name((crate::native::A, "fld")) && said(native) != run.text { return Err(Error::Unsupported("native field cannot be silently flattened".into())); }
             }
         }
         if !edits.is_empty() { package.replace_part(&path, crate::native_save::apply(xml, edits)?)?; }

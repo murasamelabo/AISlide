@@ -1,4 +1,4 @@
-﻿use crate::{document::{self, Document, Transaction, TransactionResult, Verified}, model::Deck, text_ops, Error, Result};
+﻿use crate::{document::{self, Document, Transaction, TransactionResult, Verified}, export_static::Owner, model::Deck, text_ops, Error, Result};
 use serde_json::json;
 use serde::{Deserialize, Serialize};
 use crate::{model::{Element, element_list}, rich_text::{RichParagraph, RunStyle}, selection::{ElementBundle, SelectionOperation, SelectionEffects}, table_format::{self, TableFormat, TableFormatPatch, CellStyle, CellStylePatch, MergeRegion}};
@@ -31,17 +31,17 @@ pub(crate) fn review_transaction_verified(document: Verified<'_>, transaction: T
 }
 
 /// A transaction that a client sends: the `transaction` request of Studio, the SDK, and MCP `replace_deck` and `apply_transaction`.
-/// A description that it writes is the user's (`review::settle_client_accessibility`), and rows of a table that it writes anew mean the looks of
-/// the cells too (`table_format::follow_rows`). The core's own steps that write a slide through `review_transaction` (slide revisions) keep the
+/// A description that it writes is the user's (`review::settle_client_accessibility`), and what it writes means more than it says
+/// (`document::complete_writing`). The core's own steps that write a slide through `review_transaction` (slide revisions) keep the
 /// descriptions that their part updates write.
 pub fn client_transaction(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
-    settled_review_transaction(document::verify(document)?, transaction, |before, deck| {
-        crate::review::settle_client_accessibility(before, deck);
-        crate::table_format::follow_rows(before, deck);
+    settled_review_transaction(document::verify(document)?, transaction, |before, next| {
+        crate::review::settle_client_accessibility(&before.deck, &mut next.deck);
+        document::complete_writing(before, next);
     })
 }
 
-fn settled_review_transaction(verified: Verified<'_>, mut transaction: Transaction, settle: impl Fn(&Deck, &mut Deck)) -> Result<TransactionResult> {
+fn settled_review_transaction(verified: Verified<'_>, mut transaction: Transaction, settle: impl Fn(&Document, &mut Document)) -> Result<TransactionResult> {
     let document = verified.document();
     if document.revision != transaction.expected_revision { return Err(Error::Conflict("stale document revision".into())); }
     if document.hash != transaction.expected_hash { return Err(Error::Conflict("stale document content hash".into())); }
@@ -141,11 +141,11 @@ fn overflow_warnings_for_targets(deck: &Deck, targets: &[(usize, String)]) -> Re
 
 fn newly_stale_parts(before: &Document, after: &Document) -> Vec<text_ops::StalePartNotice> {
     let was_stale: std::collections::BTreeSet<(&str, &str)> = before.parts.iter()
-        .filter(|part| part.stale)
+        .filter(|part| part.edited())
         .map(|part| (part.slide_id.as_str(), part.element_id.as_str()))
         .collect();
     after.parts.iter()
-        .filter(|part| part.stale && !was_stale.contains(&(part.slide_id.as_str(), part.element_id.as_str())))
+        .filter(|part| part.edited() && !was_stale.contains(&(part.slide_id.as_str(), part.element_id.as_str())))
         .map(|part| text_ops::StalePartNotice { slide_id: part.slide_id.clone(), part_id: part.element_id.clone() })
         .collect()
 }
@@ -189,35 +189,35 @@ pub fn replace_font(document: &Document, expected_revision: u64, from: &str, to:
     let kept = keep_refused(document, &mut next)?;
     if kept.is_empty() { return Err(Error::Unsupported(refusal)); }
     let mut result = replace_deck(verified, expected_revision, next)?;
-    result.render_warnings.extend(kept.into_iter().take(256).map(|(page_index, element_id, place)| crate::export_static::RenderWarning {
-        code: "FONT_TEXT_KEPT".into(), page_index, element_id, element_ids: Vec::new(), scope: None,
-        message: format!("PowerPoint gave this text{place} formatting that AISlide cannot write anew, so it keeps the font {from}; change it in PowerPoint"),
+    result.render_warnings.extend(kept.into_iter().take(256).map(|(page_index, element_id, owner)| crate::export_static::RenderWarning {
+        message: format!("PowerPoint gave the text of {element_id} {} formatting that AISlide cannot write anew, so it keeps the font {from}; change it in PowerPoint", owner.words),
+        code: "FONT_TEXT_KEPT".into(), page_index, element_id, element_ids: Vec::new(), scope: Some(owner.scope),
     }));
     Ok(result)
 }
 
 /// Puts the texts of an opened file back as they were for which a save refuses what `next` makes of them, because PowerPoint has given them something that
-/// AISlide cannot write anew. Answers each with its page and, for one that is on no slide, where it is.
-fn keep_refused(document: &Document, next: &mut Deck) -> Result<Vec<(usize, String, String)>> {
+/// AISlide cannot write anew. Answers each with its page, its ID and where it stands.
+fn keep_refused(document: &Document, next: &mut Deck) -> Result<Vec<(usize, String, Owner)>> {
     let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) else { return Ok(Vec::new()); };
     let file = crate::preflight::decode_origin(&origin.base64, crate::limits::LARGE.archive_bytes, None)?;
     // Whatever else is wrong with the edit is for the edit itself to say.
     let (_, refused) = crate::native_save::with_refused_texts(|| crate::native::save_origin(&file, crate::reading::Reading::of(origin), next, &document.parts));
-    fn scenes(deck: &mut Deck) -> Vec<(usize, String, String, &mut Vec<Element>)> {
-        let mut scenes: Vec<_> = deck.slides.iter_mut().enumerate().map(|(index, slide)| (index, slide.id.clone(), String::new(), &mut slide.elements)).collect();
+    fn scenes(deck: &mut Deck) -> Vec<(usize, String, Owner, &mut Vec<Element>)> {
+        let mut scenes: Vec<_> = deck.slides.iter_mut().enumerate().map(|(index, slide)| (index, slide.id.clone(), Owner::slide(index), &mut slide.elements)).collect();
         if let Some(design) = &mut deck.design {
-            scenes.extend(design.masters.iter_mut().map(|master| (0, master.id.clone(), format!(" on the master {}", master.id), &mut master.elements)));
-            scenes.extend(design.layouts.iter_mut().map(|layout| (0, layout.id.clone(), format!(" on the layout {}", layout.id), &mut layout.elements)));
+            scenes.extend(design.masters.iter_mut().map(|master| (0, master.id.clone(), Owner::shared("master", &master.id, &master.name), &mut master.elements)));
+            scenes.extend(design.layouts.iter_mut().map(|layout| (0, layout.id.clone(), Owner::shared("layout", &layout.id, &layout.name), &mut layout.elements)));
         }
         scenes
     }
     let mut before = document.deck.clone();
     let (mut old, mut new, mut kept) = (scenes(&mut before), scenes(next), Vec::new());
     for (scene, id) in refused {
-        let (Some((.., was)), Some((page, _, place, now))) = (old.iter_mut().find(|entry| entry.1 == scene), new.iter_mut().find(|entry| entry.1 == scene)) else { continue; };
+        let (Some((.., was)), Some((page, _, owner, now))) = (old.iter_mut().find(|entry| entry.1 == scene), new.iter_mut().find(|entry| entry.1 == scene)) else { continue; };
         let (Some(was), Some(now)) = (find_element(was, &id), find_element(now, &id)) else { continue; };
         *now = was.clone();
-        kept.push((*page, id, place.clone()));
+        kept.push((*page, id, Owner { scope: owner.scope.clone(), words: owner.words.clone() }));
     }
     Ok(kept)
 }
@@ -422,8 +422,13 @@ pub fn edit_table(document: &Document, expected_revision: u64, slide_id: &str, i
 
 pub fn resize_canvas(document: &Document, expected_revision: u64, width: u32, height: u32, mode: crate::canvas::ResizeMode) -> Result<TransactionResult> {
     let verified = check(document, expected_revision)?;
-    let mut result = replace_deck(verified, expected_revision, crate::canvas::resize(document.deck.clone(), width, height, mode)?)?;
-    if matches!(mode, crate::canvas::ResizeMode::Scale) { result.render_warnings.extend(crate::native_projection::unresized(document)?); }
+    let deck = crate::canvas::resize(document.deck.clone(), width, height, mode)?;
+    if matches!(mode, crate::canvas::ResizeMode::Keep) { return replace_deck(verified, expected_revision, deck); }
+    let mut parts = document.parts.clone();
+    crate::parts::state::resized(&mut parts, &deck, (f64::from(width) / f64::from(document.deck.width), f64::from(height) / f64::from(document.deck.height)))?;
+    let mut result = document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(),
+        operations: serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck}, {"op":"add","path":"/parts","value":parts}]))? })?;
+    result.render_warnings.extend(crate::native_projection::unresized(document)?);
     Ok(result)
 }
 
@@ -483,7 +488,7 @@ fn check_copy(document: &Document, slide_id: &str, ids: &[String]) -> Result<()>
         let element = slide.elements.iter().find(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid(format!("clipboard source element not found: {id}")))?;
         crate::native_save::check_duplicate(document, slide_id, element)?;
         let descendants = element_list(std::slice::from_ref(element));
-        if let Some(part) = document.parts.iter().find(|part| part.slide_id == slide_id && part.stale && descendants.iter().any(|element| element.bounds().0 == part.element_id)) {
+        if let Some(part) = document.parts.iter().find(|part| part.slide_id == slide_id && part.edited() && descendants.iter().any(|element| element.bounds().0 == part.element_id)) {
             return Err(Error::Conflict(format!("stale managed part cannot be copied: {} on slide {slide_id} was edited after it was drawn. Undo that edit, or keep it and detach metadata explicitly with detach_part", part.element_id)));
         }
     }
@@ -551,7 +556,7 @@ fn commit_selection(verified: Verified<'_>, expected_revision: u64, slide_id: &s
             for part in document.parts.iter().filter(|part| metadata_current && part.slide_id == bundle.source_slide_id && result.effects.id_map.contains_key(&part.element_id)) {
                 let mut copied = part.clone(); copied.slide_id = slide_id.into(); copied.element_id = result.effects.id_map[&part.element_id].clone(); copied.native_sha256 = None;
                 let element = target.elements.iter().find(|element| element.bounds().0 == copied.element_id).ok_or_else(|| Error::Conflict("copied part root missing".into()))?;
-                copied.render_sha256 = crate::parts::state::render_hash(element)?; parts.push(copied);
+                *copied.digest_mut() = crate::parts::state::render_hash(element)?; parts.push(copied);
             }
             for binding in document.bindings.iter().filter(|binding| metadata_current && binding.slide_id == bundle.source_slide_id && result.effects.id_map.contains_key(&binding.element_id)) {
                 let mut copied = binding.clone(); copied.slide_id = slide_id.into(); copied.element_id = result.effects.id_map[&binding.element_id].clone(); bindings.push(copied);

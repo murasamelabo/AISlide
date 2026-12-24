@@ -8,7 +8,7 @@ use crate::{
     composition_stage::start,
     design::{rendered_background, slide_theme, Design, Theme},
     design_presets::{recognize_on, Version},
-    design_tokens::{BRIEFING_TITLE, PLAIN_TITLE},
+    design_tokens::{plain_title, BRIEFING_TITLE, PLAIN_TITLE},
     model::{Deck, Element, TextFormat},
     rich_text::RichRun,
 };
@@ -25,7 +25,8 @@ pub(super) fn settle(previous: &Design, deck: &mut Deck, native: bool) {
     let own = recognize_on(&design, (deck.width, deck.height)).is_some_and(|(geometry, _)| geometry.version == Version::Second);
     // The deck may have come to its page after its slides were composed.
     let down = [1.0, crate::canvas::from_usual((deck.width, deck.height)).1];
-    let other_title = |height: f64| [BRIEFING_TITLE, PLAIN_TITLE].iter().any(|title| down.iter().any(|down| (height - title * down).abs() < 1.0));
+    let titles = [BRIEFING_TITLE, PLAIN_TITLE].map(|title| down.map(|down| title * down)).concat();
+    let other_title = |height: f64| titles.iter().chain([&plain_title((deck.width, deck.height))]).any(|title| (height - title).abs() < 1.0);
     let usual = Theme::default();
     for slide in &mut deck.slides {
         let themes = [previous, &design].map(|design| slide_theme(slide, Some(design)).unwrap_or(&usual));

@@ -3,7 +3,7 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import type { Design, Element, Slide, Theme, SelectionOperation, TableOperation } from './types'
 import { InlineEditor } from './InlineEditor'
 import { ShapeSurface } from './ShapeSurface'
-import { cssColor, displayFieldElement, textStyle } from './design'
+import { cssColor, displayFieldElement, mirroredShift, textStyle } from './design'
 import { moveLimits } from './move-limits'
 import type { MenuPosition } from './ContextMenu'
 import { RichTextSurface } from './RichTextSurface'
@@ -47,9 +47,11 @@ export const Content = memo(function ElementContent({ element: source, theme, pa
   if (element.type === 'polygon') return <svg width={element.width} height={element.height} viewBox={`0 0 ${element.width} ${element.height}`} aria-hidden="true">{definitions}{visual?.path ? <path d={pathData(visual.path, element.width, element.height)} fill={fill(element.fill)} fillOpacity={visual.opacity ?? undefined} stroke={cssColor(element.stroke, theme)} strokeWidth={element.stroke_width} /> : <polygon points={element.points.map(([horizontal, vertical]) => `${horizontal * element.width},${vertical * element.height}`).join(' ')} fill={fill(element.fill)} fillOpacity={visual?.opacity ?? undefined} stroke={cssColor(element.stroke, theme)} strokeWidth={element.stroke_width} />}</svg>
   if (element.type === 'rect') return <svg width="100%" height="100%" aria-hidden="true">{definitions}<rect width="100%" height="100%" fill={fill(element.fill)} fillOpacity={visual?.opacity ?? undefined} /></svg>
   if (element.type === 'table') return readable(<TableSurface element={element} theme={theme} />)
+  const shift = mirrored ? mirroredShift(element) : 0
+  const placed = [words, shift ? `translateX(${shift}px)` : undefined].filter(Boolean).join(' ') || undefined
   return <>
     {element.type === 'shape' && <ShapeSurface preset={element.preset} fill={fill(element.fill)} stroke={cssColor(element.stroke, theme)} strokeWidth={element.stroke_width} fillOpacity={visual?.opacity ?? undefined} adjustments={visual?.adjustments} width={element.width} height={element.height}>{definitions}</ShapeSurface>}
-    <div className="slide-text" style={{ ...textStyle(element, theme, mirrored), textDecoration: 'none', transform: words, justifyContent: element.format?.vertical === 'middle' ? 'center' : element.format?.vertical === 'bottom' ? 'flex-end' : 'flex-start' }}><RichTextSurface text={element.text} format={element.format} size={element.font_size} theme={theme} warp={visual?.text_warp} /></div>
+    <div className="slide-text" style={{ ...textStyle(element, theme), textDecoration: 'none', transform: placed, justifyContent: element.format?.vertical === 'middle' ? 'center' : element.format?.vertical === 'bottom' ? 'flex-end' : 'flex-start' }}><RichTextSurface text={element.text} format={element.format} size={element.font_size} theme={theme} warp={visual?.text_warp} /></div>
   </>
   })()
   const transform = element.type === 'shape' ? elementTransform({ ...element, rotation: 0 }) : elementTransform(element)

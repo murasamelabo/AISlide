@@ -318,6 +318,35 @@ fn a_small_frame_takes_every_part_that_it_took_before() {
     assert!(taken >= 90, "{taken}");
 }
 
+/// A cycle has two to six steps, and its numbers stand at other places in each. None leads out of the part, whatever design and frame it has.
+#[test]
+fn a_cycle_takes_every_number_of_steps() {
+    let items: Vec<Value> = ["計画", "実行", "確認", "改善", "共有", "定着"].iter().map(|label| json!({"label":label,"detail":""})).collect();
+    let spec = |preset: &str, steps: usize, [width, height]: [f64; 2]| json!({"version":1,"preset":preset,"title":"","subtitle":"","data":{"kind":"items","items":items[..steps]},"layout":{"x":40,"y":40,"width":width,"height":height,"show_title":false}});
+    let mut smallest = f64::INFINITY;
+    for (preset, steps, size) in ["cycle/balanced", "cycle/focus", "cycle/labeled"].iter().flat_map(|preset| (2..=6).flat_map(move |steps| [[1136.0, 448.0], [544.0, 448.0], [700.0, 300.0], [360.0, 448.0]].map(|size| (preset, steps, size)))) {
+        for look in LOOKS {
+            let part = execute_request(json!({"op":"create_part","id":"part","spec":spec(preset, steps, size),"look":{"surface":look,"radius":0}})).unwrap_or_else(|error| panic!("{preset} with {steps} steps, {look}, {size:?}: {error}"));
+            let numbers: Vec<&Value> = pieces(&part).into_iter().filter(|piece| piece["text"].as_str().is_some_and(|text| text.parse::<usize>().is_ok())).collect();
+            // The steps are numbered on the ring, and in some looks in their boxes as well.
+            assert!(numbers.len() >= steps, "{preset} {look} {size:?}: {}", numbers.len());
+            // A line of a font with high letters needs one and a half times its size.
+            for number_of in numbers { assert!(number(number_of, "height") >= 1.5 * number(number_of, "font_size"), "{preset} with {steps} steps, {look}, {size:?}: {number_of}"); smallest = smallest.min(number(number_of, "height")); }
+        }
+    }
+    assert!(smallest < 24.0, "some of the rings are small: {smallest}");
+    // The pattern that is made for a cycle.
+    for design in ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"] {
+        let document = presentation(design);
+        for steps in [2, 3, 5, 6] {
+            let mut part = spec("cycle/balanced", steps, [1.0, 1.0]);
+            part.as_object_mut().unwrap().remove("layout");
+            let slide = json!({"title":"改善の回し方","pattern":{"id":"sequence/cycle"},"slots":{"cycle":{"kind":"part","show_title":false,"spec":part},"explanation":{"kind":"text","paragraphs":[{"runs":[{"text":"一年で回す。"}]}]}}});
+            execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":slide}]})).unwrap_or_else(|error| panic!("{design} with {steps} steps: {error}"));
+        }
+    }
+}
+
 fn panels(rows: usize, more: [Value; 2]) -> Value {
     let statement = |side: &str, row: usize| json!({"text":format!("{side} statement {} says what happens to the synthetic records of a week", row + 1)});
     let panel = |side: &str, more: &Value| {

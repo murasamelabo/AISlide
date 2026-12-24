@@ -22,10 +22,10 @@ enum Request {
     TextAssist { input: crate::text_assist::Input },
     ApplyTextAssist { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, expected_text: String, candidate: crate::text_assist::Candidate },
     Compile { report: ReportInput, #[serde(default)] options: crate::report::CompileOptions },
-    CreatePicture { id: String, base64: String, mime_type: String, alt: String },
+    CreatePicture { id: String, base64: String, mime_type: String, alt: String, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
     InspectRaster { base64: String, mime_type: String },
     CreateAsset { id: String, base64: String, mime_type: String, alt: String, size: f64, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
-    CreateDiagram { id: String, steps: Vec<String> },
+    CreateDiagram { id: String, steps: Vec<String>, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
     GraphCatalog {},
     ArchitectureIcons {},
     ArchitectureIconAssets { ids: Vec<String> },
@@ -243,14 +243,22 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::TextAssist { input } => Ok(serde_json::to_value(crate::text_assist::configured(&input, CancellationToken::new())?)?),
         Request::ApplyTextAssist { document, expected_revision, slide_id, id, expected_text, candidate } => Ok(serde_json::to_value(crate::text_assist::apply(&document, expected_revision, &slide_id, &id, &expected_text, &candidate)?)?),
         Request::Compile { report, options } => Ok(serde_json::to_value(compile_report_with(&report, &options)?)?),
-        Request::CreatePicture { id, base64, mime_type, alt } => Ok(serde_json::to_value(crate::media::create_picture(&id, base64, &mime_type, &alt)?)?),
+        Request::CreatePicture { id, base64, mime_type, alt, page } => {
+            let mut picture = crate::media::create_picture(&id, base64, &mime_type, &alt)?;
+            crate::canvas::place_picture(&mut picture, page)?;
+            Ok(serde_json::to_value(picture)?)
+        }
         Request::InspectRaster { base64, mime_type } => Ok(serde_json::to_value(crate::media::inspect_raster(&base64, &mime_type)?)?),
         Request::CreateAsset { id, base64, mime_type, alt, size, page } => {
             let mut asset = crate::media::create_asset(&id, base64, &mime_type, &alt, size)?;
             crate::canvas::place_asset(&mut asset, page)?;
             Ok(serde_json::to_value(asset)?)
         }
-        Request::CreateDiagram { id, steps } => Ok(serde_json::to_value(crate::graphics::create_diagram(&id, &steps)?)?),
+        Request::CreateDiagram { id, steps, page } => {
+            let mut diagram = crate::graphics::create_diagram(&id, &steps)?;
+            crate::canvas::place_object(&mut diagram, page)?;
+            Ok(serde_json::to_value(diagram)?)
+        }
         Request::GraphCatalog {} => Ok(crate::graphs::catalog()),
         Request::ArchitectureIcons {} => Ok(serde_json::to_value(crate::architecture_icons::catalog()?)?),
         Request::ArchitectureIconAssets { ids } => Ok(serde_json::to_value(crate::architecture_icons::assets(&ids)?)?),

@@ -219,7 +219,6 @@ pub(crate) fn validate_paragraphs_with_limit(paragraphs: &[RichParagraph], limit
     let mut count = paragraphs.len().saturating_sub(1);
     let mut field_ids = std::collections::BTreeSet::new();
     if paragraphs.first().is_some_and(|paragraph| paragraph.continued) { return Err(Error::Invalid("the first line of a text has no paragraph before it to go on with (continued)".into())); }
-    if paragraphs.iter().any(|paragraph| paragraph.continued) && paragraphs.iter().flat_map(|paragraph| &paragraph.runs).any(|run| run.field.is_some()) { return Err(Error::Unsupported("a text with dynamic fields has no lines behind a line break (continued); give each line a paragraph of its own".into())); }
     for paragraph in paragraphs {
         if paragraph.level.is_some_and(|level| level > 8) || paragraph.margin_left.is_some_and(|value| !(0..=51_206_400).contains(&value)) || paragraph.indent.is_some_and(|value| !(-51_206_400..=51_206_400).contains(&value)) { return Err(Error::Invalid("invalid rich paragraph indentation".into())); }
         if paragraph.number_start.is_some_and(|value| !(1..=32767).contains(&value)) || paragraph.numbering.as_ref().is_some_and(|value| !NUMBERING.contains(&value.as_str())) { return Err(Error::Invalid("invalid rich paragraph numbering".into())); }

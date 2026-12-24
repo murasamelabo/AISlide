@@ -41,7 +41,6 @@
   .parts-count { display: none; }
   .parts-presets { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
   .part-preset { flex: 0 0 176px; min-height: 96px; padding: 12px; }
-  .part-preset.active { padding-left: 9px; }
   .part-editor { padding: 12px 12px 0; }
   .part-title-fields { grid-template-columns: minmax(0, 1fr); }
   .part-actions > span { display: none; }

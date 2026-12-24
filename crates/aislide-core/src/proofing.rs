@@ -226,9 +226,9 @@ pub fn apply_format(mut deck: Deck, slide_id: &str, ids: &[String], style: &Form
         match (style,&mut *element) {
             (ObjectSnapshot::Filled { surface,effects },target) => { surface.apply(target)?; effects.apply(target)?; }
             (ObjectSnapshot::Picture { opacity,effects },target @ Element::Picture { .. }) => { effects.apply(target)?; target.visual_mut().unwrap().get_or_insert_with(Default::default).opacity = *opacity; }
-            (ObjectSnapshot::Chart { colors,legend,data_labels,axis_formats,style },Element::Chart { kind,categories,series,options,.. }) => {
+            (ObjectSnapshot::Chart { colors,legend,data_labels,axis_formats,style },Element::Chart { kind,categories,series,options,width,height,.. }) => {
                 if colors.len() != series.len() { return Err(Error::Unsupported("chart format requires matching series counts".into())); }
-                let chosen = crate::chart_style::Chosen::of(*kind, categories, series, options);
+                let chosen = crate::chart_style::Chosen::of(*kind, categories, series, options, [*width, *height]);
                 for (series,color) in series.iter_mut().zip(colors) { series.color = color.clone(); }
                 options.legend = *legend; options.data_labels = data_labels.clone();
                 options.primary_axis.number_format = axis_formats[0].clone(); options.secondary_axis.number_format = axis_formats[1].clone(); options.category_axis.number_format = axis_formats[2].clone();

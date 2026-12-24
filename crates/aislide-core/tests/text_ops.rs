@@ -485,11 +485,23 @@ fn rich_font_replacement_visits_runs_cell_defaults_and_master_layout_content() {
     let mut design = Design::default();
     design.masters[0].elements = vec![serde_json::from_value(group("master-group", vec![body.clone(), styled_table()])).unwrap()];
     design.layouts[0].elements = vec![serde_json::from_value(body).unwrap()];
+    // Another master with a theme of its own, whose slides take their fonts from there.
+    let mut second = design.masters[0].clone();
+    second.id = "second".into();
+    second.elements = vec![];
+    second.theme = Some(design.theme.clone());
+    second.theme.as_mut().unwrap().fonts.minor = "Arial".into();
+    design.masters.push(second);
+    let mut layout = design.layouts[0].clone();
+    (layout.id, layout.master_id, layout.elements) = ("second-layout".into(), "second".into(), vec![]);
+    design.layouts.push(layout);
     original.design = Some(design);
     let target = "TextOps Fixture Font";
     let result = replace_font(original.clone(), "Arial", target).unwrap();
     validate_deck(&result).unwrap();
     let value = serde_json::to_value(&result).unwrap();
+    assert_eq!((&value["design"]["theme"]["fonts"]["complex_script"], &value["design"]["theme"]["fonts"]["minor"]), (&json!(target), &json!("Aptos")));
+    assert_eq!((&value["design"]["masters"][1]["theme"]["fonts"]["complex_script"], &value["design"]["masters"][1]["theme"]["fonts"]["minor"]), (&json!(target), &json!(target)));
     for path in ["/slides/0/elements/0", "/design/masters/0/elements/0/children/0", "/design/layouts/0/elements/0"] {
         let element = value.pointer(path).unwrap();
         assert_eq!(element["text"], "Arial unchanged");

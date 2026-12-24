@@ -339,6 +339,42 @@ test('search options invalidate old matches and font replacement commits through
   await expect.poll(async () => JSON.parse(await page.getByTestId('document').innerText()).deck.slides[0].elements[0].format.font_family).toBe('Georgia');
 });
 
+test('a font replacement says whether it changed anything and which texts keep their font', async ({ page }) => {
+  await mountEditor(page, 'panel');
+  const said = (index: number) => `PowerPoint gave the text of Formula ${index + 1} on slide 1 formatting that AISlide cannot write anew, so it keeps the font Arial; change it in PowerPoint`;
+  let kept = 0;
+  await page.route('**/api/core', async (route) => {
+    if (route.request().postDataJSON().op !== 'replace_font') return route.fallback();
+    const response = await route.fetch();
+    const render_warnings = Array.from({ length: kept }, (_, index) => ({ code: 'FONT_TEXT_KEPT', page_index: 0, element_id: `Formula ${index + 1}`, scope: 'slide', message: said(index) }));
+    await route.fulfill({ response, json: { ...await response.json(), render_warnings } });
+  });
+  const status = page.locator('#text-find-view > [role=status]');
+  const texts = page.getByRole('region', { name: 'Texts that keep their font', exact: true }).getByRole('listitem');
+  const replace = async (from: string, to: string) => {
+    await page.getByRole('textbox', { name: 'From font', exact: true }).fill(from);
+    await page.getByRole('textbox', { name: 'To font', exact: true }).fill(to);
+    await page.getByRole('button', { name: 'Replace font', exact: true }).click();
+  };
+  await replace('arial', 'Verdana');
+  await expect(status).toHaveText('No font was replaced: no text, master, layout or theme has a font named exactly "arial".');
+  await expect(texts).toHaveCount(0);
+  kept = 1;
+  await replace('arial', 'Verdana');
+  await expect(status).toHaveText('No font was replaced. Texts formatted in PowerPoint that keep their font: 1.');
+  await expect(texts).toHaveText([said(0)]);
+  // The core names 256 at most.
+  kept = 256;
+  await replace('Arial', 'Verdana');
+  await expect(status).toHaveText('Font replacement applied. Texts formatted in PowerPoint that keep their font: at least 256.');
+  await expect(texts).toHaveCount(257);
+  await expect(texts.last()).toHaveText('There may be more.');
+  kept = 0;
+  await replace('Verdana', 'Georgia');
+  await expect(status).toHaveText('Font replacement applied.');
+  await expect(texts).toHaveCount(0);
+});
+
 test('inspector whole-text formatting updates rich runs rather than only their frame default', async ({ page }) => {
   await mountEditor(page, 'inspector');
   await page.getByRole('button', { name: 'Bold', exact: true }).click();

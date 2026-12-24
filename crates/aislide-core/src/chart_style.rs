@@ -707,7 +707,7 @@ pub(crate) fn dress(kind: ChartKind, categories: &[String], series: &mut [ChartS
     if kind.is_extended() { return fill_label_colors(kind, categories, series, options, setting.theme, setting.background); }
     // A list of bars is read from the top, but Office starts at the bottom.
     if kind.is_horizontal() { options.category_axis.reverse = true; }
-    choose(kind, categories, series, options, size, setting.direct);
+    choose(kind, categories, series, options, size, setting.direct, false);
     fill_label_colors(kind, categories, series, options, setting.theme, setting.background);
 }
 
@@ -720,31 +720,80 @@ fn direct_labels(kind: ChartKind, categories: &[String], series: &[ChartSeries])
     else { None }
 }
 
+/// `direct_labels` for a chart of this size, `None` where they have no room: beside many bars, over columns that stand closer than their numbers are
+/// wide, on many parts, or on the bars of a stack that are narrower than the numbers. Then the value axis says how large the marks are.
+fn direct_labels_in(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &ChartOptions, size: [f64; 2]) -> Option<DataLabels> {
+    let labels = direct_labels(kind, categories, series)?;
+    let look = Look::of(kind, categories, series, options);
+    let room = if kind.is_polar() { categories.len() <= DIRECT_SLICES }
+        else if kind.is_percent() { look.is_none_or(|look| on_bars(&look, &labels, size)) }
+        else { categories.len() <= DIRECT_BARS && look.is_none_or(|look| over_columns(&look, size[0])) };
+    room.then_some(labels)
+}
+
+/// Whether the numbers over the columns of one series have room beside one another. One that is wider than the way from a column to the next runs into
+/// the number or the column beside it: the preview leaves one of the two numbers out, and Office writes them over each other. Beside horizontal bars
+/// the numbers stand below one another.
+fn over_columns(look: &Look<'_>, width: f64) -> bool {
+    if look.kind.is_horizontal() { return true; }
+    let (size, format) = (look.style.text_size, look.label_format(ChartAxis::Primary));
+    // A comma or a point is half as wide as a digit.
+    let wide = |text: &str| ems(text) - 0.28 * text.matches([',', '.']).count() as f64;
+    let widest = look.series.iter().flat_map(|entry| &entry.values).map(|value| wide(&numbers::shown(*value, format.as_deref()).0)).fold(0.0, f64::max);
+    (widest + 0.2) * size <= (width - size * 0.6) / look.categories.len() as f64
+}
+
+/// Whether the numbers of a stack have room on its bars. The preview leaves out one that is wider or higher than its bar, and Office writes it over
+/// the edges.
+fn on_bars(look: &Look<'_>, labels: &DataLabels, [width, height]: [f64; 2]) -> bool {
+    let size = look.style.text_size;
+    let bar = |length: f64| length / look.categories.len() as f64 / (1.0 + look.gap(1) / 100.0);
+    // The legend stands above the bars.
+    if look.kind.is_horizontal() { return size * 0.95 <= bar(height - size * 2.4); }
+    let widest = look.series.iter().flat_map(|entry| &entry.values).map(|value| {
+        let text = numbers::shown(*value, labels.number_format.as_deref()).0;
+        // The sign of a percentage is nearly as wide as the text is high.
+        ems(&text) + if text.ends_with('%') { 0.34 } else { 0.0 }
+    }).fold(0.0, f64::max);
+    (widest - 0.3) * size <= bar(width - size * 0.6)
+}
+
+/// Whether the names of a pie or ring go below it. Beside a narrow ring they would take the width that the ring needs, and beside a low one many of
+/// them have no room. Without its names nobody knows what a part stands for. Labels that carry the names leave a legend nothing to say. Where the names
+/// stand `beside` the ring already, its frame may be narrow because it was made for them.
+fn names_below(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &ChartOptions, size: [f64; 2], beside: bool) -> bool {
+    let named = options.data_labels.as_ref().is_some_and(|labels| labels.show_category_name);
+    kind.is_polar() && !named && (!beside && size[0] < size[1] * 1.25 || Look::of(kind, categories, series, options).is_some_and(|look| !listed(&look, size)))
+}
+
 /// Sets what depends on the kind and the data, where the author says nothing: direct labels if the product makes the chart, and the legend of a ring.
-fn choose(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &mut ChartOptions, size: [f64; 2], direct: bool) {
-    let most = if kind.is_polar() { DIRECT_SLICES } else if kind.is_percent() { usize::MAX } else { DIRECT_BARS };
-    if direct && categories.len() <= most && options.data_labels.is_none() && options.primary_axis.is_default() {
-        options.data_labels = direct_labels(kind, categories, series);
+fn choose(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &mut ChartOptions, size: [f64; 2], direct: bool, beside: bool) {
+    if direct && options.data_labels.is_none() && options.primary_axis.is_default() {
+        options.data_labels = direct_labels_in(kind, categories, series, options, size);
         if options.data_labels.is_some() && !kind.is_polar() { options.primary_axis.label_position = Some(AxisLabelPosition::Hidden); }
     }
-    // Beside a narrow ring the names would take the width that the ring needs, and beside a low one many of them have no room. Without its names nobody
-    // knows what a part stands for. Labels that carry the names leave a legend nothing to say.
-    let named = options.data_labels.as_ref().is_some_and(|labels| labels.show_category_name);
-    let below = || size[0] < size[1] * 1.25 || Look::of(kind, categories, series, options).is_some_and(|look| !listed(&look, size));
-    if kind.is_polar() && options.legend.is_none() && !named && below() { options.legend = Some(LegendPosition::Bottom); }
+    if options.legend.is_none() && names_below(kind, categories, series, options, size, beside) { options.legend = Some(LegendPosition::Bottom); }
 }
 
 /// What the look has chosen by itself in a chart, taken before an edit. A setting that differs from the look's own choice is the author's. `told` is no
 /// such choice: it says that the labels tell the values and the value axis is hidden, whoever arranged it.
-pub(crate) struct Chosen { kind: ChartKind, labels: Option<DataLabels>, direct: bool, ordered: bool, below: bool, told: bool }
+pub(crate) struct Chosen { kind: ChartKind, labels: Option<DataLabels>, direct: bool, ordered: bool, below: bool, told: bool, size: [f64; 2], beside: bool, usual: Usual }
+
+/// What the look chooses for a chart where the author says nothing: its direct labels, and whether the names of a ring go below it.
+type Usual = (Option<DataLabels>, bool);
+
+fn usual(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &ChartOptions, size: [f64; 2], beside: bool) -> Usual {
+    (direct_labels_in(kind, categories, series, options, size), names_below(kind, categories, series, options, size, beside))
+}
 
 impl Chosen {
-    pub fn of(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &ChartOptions) -> Self {
+    pub fn of(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &ChartOptions, size: [f64; 2]) -> Self {
         let labels = direct_labels(kind, categories, series);
         let hidden = AxisOptions { label_position: Some(AxisLabelPosition::Hidden), ..Default::default() };
         let direct = labels.is_some() && options.data_labels == labels && (kind.is_polar() || options.primary_axis == hidden);
         let told = options.style.is_some() && options.primary_axis.label_position == Some(AxisLabelPosition::Hidden) && shows_values(options);
-        Self { kind, labels, direct, ordered: options.category_axis.reverse == kind.is_horizontal(), below: kind.is_polar() && options.legend == Some(LegendPosition::Bottom), told }
+        let (below, beside) = (kind.is_polar() && options.legend == Some(LegendPosition::Bottom), kind.is_polar() && options.legend.is_none());
+        Self { kind, labels, direct, ordered: options.category_axis.reverse == kind.is_horizontal(), below, told, size, beside, usual: usual(kind, categories, series, options, size, beside) }
     }
 }
 
@@ -773,19 +822,21 @@ impl Asked {
 
 impl Drop for Asked { fn drop(&mut self) { ASKED.take(); } }
 
-/// Lets the look choose again after an edit of what its choices hang on: the kind of the chart, and whether its values are shares of a whole. Without
-/// this a labelled column chart could not become a pie, and a stack could call its values percentages that are none. Settings of the author stay.
+/// Lets the look choose again after an edit of what its choices hang on: the kind of the chart, whether its values are shares of a whole, and how many
+/// categories it has. Without this a labelled column chart could not become a pie, a stack could call its values percentages that are none, and thirty
+/// bars would write their numbers over each other. Settings of the author stay.
 pub(crate) fn follow(before: &Chosen, kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &mut ChartOptions, size: [f64; 2]) {
     let turned = before.kind != kind;
     if options.style.is_none() || kind.is_extended() || categories.is_empty() || series.is_empty() { return; }
-    if !turned && before.labels == direct_labels(kind, categories, series) { return; }
+    let beside = before.beside && before.size == size;
+    if !turned && before.labels == direct_labels(kind, categories, series) && before.usual == usual(kind, categories, series, options, size, beside) { return; }
     let direct = before.direct && options.data_labels == before.labels;
     if direct { options.data_labels = None; if !before.kind.is_polar() { options.primary_axis.label_position = None; } }
     if turned {
         turn(before, kind, options);
         if before.below && !kind.is_polar() && options.legend == Some(LegendPosition::Bottom) { options.legend = None; }
     }
-    choose(kind, categories, series, options, size, direct);
+    choose(kind, categories, series, options, size, direct, beside);
 }
 
 /// Bars are read from the top, so the look reverses their axis. Columns that kept this after a change of kind would show their categories backwards.
@@ -962,7 +1013,7 @@ pub(crate) fn settle_deck(document: &crate::document::Document, deck: &mut Deck)
                         // The same holds for the falls of a waterfall and the accents of the earlier theme.
                         if style.fall_color == was.fall_color && was.fall_color.as_deref().is_some_and(|fall| fall == counterpart(&old.theme)) { style.fall_color = None; }
                     }
-                    let (chosen, asked) = (Chosen::of(*before, names, values, chosen), Asked::of(&slide.id, id));
+                    let (chosen, asked) = (Chosen::of(*before, names, values, chosen, size), Asked::of(&slide.id, id));
                     // A call that names the chart has turned it already, and what the call says about the order comes over that.
                     if asked.is_none() && options.style.is_some() { turn(&chosen, kind, options); }
                     repair(&chosen, kind, categories, series, options, size);

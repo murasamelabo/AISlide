@@ -41,11 +41,11 @@ All fields of `options.style` are optional on input.
 
 Where AISlide makes the chart and the author gives neither `data_labels` nor settings for the value axis:
 
-- One series of up to eight columns or bars shows its values on the marks and hides the value axis.
+- One series of up to eight columns or bars shows its values on the marks and hides the value axis. Columns that stand closer than their numbers are wide keep the axis, for example eight months with seven digits each in half of a slide.
 - A pie or doughnut with up to eight parts shows percentages.
-- A 100 % stack shows percentages when the values of every category add up to 100 or to 1. Otherwise it keeps its axis.
+- A 100 % stack shows percentages when the values of every category add up to 100 or to 1 and its bars are wide enough for the numbers. Otherwise it keeps its axis.
 
-These settings are stored in `data_labels` and `primary_axis.label_position`, and an author can change them. After a change of kind or data with `update_chart` the look chooses again, but only what it had chosen itself. A labelled column chart can therefore become a pie, and a stack loses its percentage labels when its values are no longer shares. Settings that differ from the look's own choice stay as they are.
+These settings are stored in `data_labels` and `primary_axis.label_position`, and an author can change them. After a change of kind or data with `update_chart` the look chooses again, but only what it had chosen itself. A labelled column chart can therefore become a pie, and a stack loses its percentage labels when its values are no longer shares. Columns that become more than eight, or whose numbers no longer have room beside one another, get their axis back, and the names of a pie go below it when they no longer all have room beside it. Settings that differ from the look's own choice stay as they are.
 
 An edit that takes the values from the marks of a chart with a hidden value axis brings the axis back, because nothing else would say how large the marks are. This holds for `update_chart`, the format painter and raw transactions. For a chart with neither, send both settings in one `update_chart`: `data_labels:{show_value:false}` and `primary_axis:{label_position:"hidden"}`. In Studio or with a raw transaction, hide the axis in a second step.
 

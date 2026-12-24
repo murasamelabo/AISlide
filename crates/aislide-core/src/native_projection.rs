@@ -1,6 +1,6 @@
 ﻿use crate::{
     document::Document,
-    export_static::RenderWarning,
+    export_static::{Owner, RenderWarning},
     model::{element_list, Deck, Element, PlaceholderKind},
     native::{self, NativeDeck, NativePart, P},
     package::Package,
@@ -257,25 +257,30 @@ pub(crate) fn warnings(document: &Document, pages: &[usize]) -> Result<Vec<Rende
 }
 
 /// What a change of the page size does not reach: the objects that the deck does not have. The file keeps them where they are and as large as they are. One that
-/// stands in a group goes with the group.
+/// stands in a group goes with the group. Names those of a layout or a master once, with the first slide on it.
 pub(crate) fn unresized(document: &Document) -> Result<Vec<RenderWarning>> {
     let Some(index) = origin_index(document)? else { return Ok(Vec::new()); };
     let deck = &document.deck;
-    let mut parts: Vec<(usize, &ProjectionPart)> = Vec::new();
+    let mut parts: Vec<(usize, &ProjectionPart, Owner)> = Vec::new();
     for (page, slide) in deck.slides.iter().enumerate() {
-        parts.extend(index.slides.get(slide.native_source_id.as_deref().unwrap_or(&slide.id)).map(|part| (page, part)));
-        let layout = deck.design.as_ref().and_then(|design| design.layouts.iter().find(|layout| slide.layout_id.as_ref() == Some(&layout.id)).or_else(|| design.layouts.first()));
-        let Some(layout) = layout else { continue; };
-        for part in [index.layouts.get(&layout.id), index.masters.get(&layout.master_id)].into_iter().flatten() {
-            if !parts.iter().any(|(_, known)| known.path == part.path) { parts.push((page, part)); }
+        parts.extend(index.slides.get(slide.native_source_id.as_deref().unwrap_or(&slide.id)).map(|part| (page, part, Owner::slide(page))));
+        let Some(design) = &deck.design else { continue; };
+        let Some(layout) = design.layouts.iter().find(|layout| slide.layout_id.as_ref() == Some(&layout.id)).or_else(|| design.layouts.first()) else { continue; };
+        let master = design.masters.iter().find(|master| master.id == layout.master_id);
+        let shared = [
+            index.layouts.get(&layout.id).map(|part| (part, Owner::shared("layout", &layout.id, &layout.name))),
+            master.and_then(|master| Some((index.masters.get(&master.id)?, Owner::shared("master", &master.id, &master.name)))),
+        ];
+        for (part, owner) in shared.into_iter().flatten() {
+            if !parts.iter().any(|(_, known, _)| known.path == part.path) { parts.push((page, part, owner)); }
         }
     }
-    Ok(parts.into_iter().filter(|(_, part)| !part.loose.is_empty()).take(256).map(|(page_index, part)| {
+    Ok(parts.into_iter().filter(|(_, part, _)| !part.loose.is_empty()).take(256).map(|(page_index, part, owner)| {
         let (names, count) = (part.loose.iter().take(4).map(String::as_str).collect::<Vec<_>>().join(", "), part.loose.len());
         let rest = if count > 4 { format!(" and {} more", count - 4) } else { String::new() };
-        let kept = if count == 1 { "is not read by AISlide and keeps the place and the size that it has on the page before; move and resize it in PowerPoint" }
-            else { "are not read by AISlide and keep the places and the sizes that they have on the page before; move and resize them in PowerPoint" };
-        RenderWarning { code: "NATIVE_OBJECT_NOT_RESIZED".into(), page_index, element_id: if count == 1 { names.clone() } else { String::new() }, element_ids: Vec::new(), scope: None, message: format!("{names}{rest} in {} {kept}", part.path) }
+        let kept = if count == 1 { "is not read by AISlide, so it keeps the place and the size that it had; move and resize it in PowerPoint" }
+            else { "are not read by AISlide, so they keep the places and the sizes that they had; move and resize them in PowerPoint" };
+        RenderWarning { code: "NATIVE_OBJECT_NOT_RESIZED".into(), page_index, element_id: if count == 1 { names.clone() } else { String::new() }, element_ids: Vec::new(), scope: Some(owner.scope), message: format!("{names}{rest} {} {kept}", owner.words) }
     }).collect())
 }
 

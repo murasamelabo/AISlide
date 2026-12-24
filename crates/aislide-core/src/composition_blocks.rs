@@ -269,7 +269,7 @@ impl<'a> Page<'a> {
         }
     }
 
-    pub(crate) fn vertical(&self) -> f64 { f64::from(self.tokens.canvas.height) / 720.0 }
+    pub(crate) fn vertical(&self) -> f64 { crate::design_tokens::scale(self.tokens.canvas) }
 
     pub(crate) fn briefing(&self) -> bool { self.tokens.source == "component:technical_briefing" }
 

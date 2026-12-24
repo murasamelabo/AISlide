@@ -31,23 +31,25 @@ export function formInsets(element: Extract<Element, { type: 'text' | 'shape' }>
   return Boolean(element.visual?.flip_h) === Boolean(element.visual?.flip_v) ? form : { ...form, left: form.right, right: form.left }
 }
 
-/**
- * The room between a frame and its words: the padding, or for a shape without one what its form leaves (`Element::content_frame_in` in the core).
- * `mirrored` says that the groups around the element mirror it an odd number of times.
- */
-function textInsets(element: Extract<Element, { type: 'text' | 'shape' }>, mirrored: boolean): Insets | undefined {
+/** The room between a frame and its words: the padding, or for a shape without one what its form leaves (`Element::content_frame_in` in the core). */
+function textInsets(element: Extract<Element, { type: 'text' | 'shape' }>): Insets | undefined {
   const padding = element.format?.padding
-  const given = padding ? { left: padding.left ?? 0, top: padding.top ?? 0, right: padding.right ?? 0, bottom: padding.bottom ?? 0 } : undefined
-  if (element.type === 'text' || element.visual?.connection_sites?.length) return given
-  const form = formInsets(element)
-  const { left, right } = form
-  const { top, bottom, ...sides } = given ?? form
-  const moved = mirrored ? right - left : 0
-  return { left: sides.left + moved, top, right: sides.right - moved, bottom }
+  if (padding) return { left: padding.left ?? 0, top: padding.top ?? 0, right: padding.right ?? 0, bottom: padding.bottom ?? 0 }
+  return element.type === 'text' || element.visual?.connection_sites?.length ? undefined : formInsets(element)
 }
 
-export function textStyle(element: Extract<Element, { type: 'text' | 'shape' }>, theme?: Theme, mirrored = false): CSSProperties {
-  const insets = textInsets(element, mirrored)
+/**
+ * How far the words of an element stand from where their padding leaves them, when the groups around it mirror it an odd number of times: the room that the
+ * form leaves changes sides, and the words keep their width (`Element::content_frame_in` in the core). They can reach over the frame then, which no padding
+ * can say.
+ */
+export function mirroredShift(element: Extract<Element, { type: 'text' | 'shape' }>): number {
+  const form = formInsets(element)
+  return form.right - form.left
+}
+
+export function textStyle(element: Extract<Element, { type: 'text' | 'shape' }>, theme?: Theme): CSSProperties {
+  const insets = textInsets(element)
   return { fontSize: element.font_size * fontScale(element.format), fontFamily: fontFamily(element.format?.font_family, theme), color: cssColor(element.color, theme), fontWeight: element.bold ? 700 : 400, fontStyle: element.format?.italic ? 'italic' : 'normal', textDecoration: element.format?.underline ? 'underline' : 'none', textAlign: element.format?.alignment ?? 'left', ...(insets ? { paddingLeft: insets.left, paddingRight: insets.right, paddingTop: insets.top, paddingBottom: insets.bottom } : {}) }
 }
 

@@ -1,6 +1,6 @@
 ﻿import { test, expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { openSample, waitForCoreOperation } from './fixtures';
+import { framedInHighContrast, openSample, waitForCoreOperation } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 import { readFile } from 'node:fs/promises';
 import { icons as lucideIcons } from 'lucide-react';
@@ -204,6 +204,7 @@ test('a press held on a graph library button while the first preview finishes st
   await expect(button).toHaveClass(/active/);
   await expect(dialog.getByLabel('Node label', { exact: true })).toHaveValue('Client');
   expect(await button.boundingBox()).toEqual(box);
+  expect(await framedInHighContrast(page, dialog.locator('.graph-entities button'))).toEqual(['Select node user']);
 });
 
 // A graph with findings: a label that wraps in its node, and an edge label on a group border.
