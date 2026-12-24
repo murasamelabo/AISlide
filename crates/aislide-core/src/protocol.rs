@@ -302,7 +302,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::ApplyRecipe { document, expected_revision, expected_hash, slide_id, id, input, variant, candidate_hash } => Ok(serde_json::to_value(crate::recipes::apply(&document, expected_revision, &expected_hash, &slide_id, &id, &input, &variant, &candidate_hash)?)?),
         Request::LayoutPatterns {} => crate::layout_patterns::catalog(),
         Request::RankLayoutPatterns { part, canvas, part_title } => crate::layout_patterns::rank(&part, canvas, part_title),
-        Request::PartAspect { spec } => Ok(serde_json::to_value(crate::parts::aspect::profile(&spec)?)?),
+        Request::PartAspect { spec } => Ok(serde_json::to_value(crate::parts::aspect::checked_profile(&spec)?)?),
         Request::ResolveLayoutPattern { pattern_id, canvas, body, design, options } => crate::layout_patterns::resolve(&pattern_id, canvas, body, design.as_ref(), &options),
         Request::BestPracticeProfiles {} => Ok(crate::guided::profiles()),
         Request::BestPracticeGuide { profile_id } => crate::guided::guide(&profile_id),

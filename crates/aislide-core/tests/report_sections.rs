@@ -518,6 +518,129 @@ fn a_report_can_be_made_anew_in_another_design() {
     assert!(update(&references(&cited, json!([])), None).is_ok());
 }
 
+/// A presentation that `data_report` makes from a file with four cities. Each number of its three charts and its table is linked to its cell.
+fn bound() -> Value {
+    let csv = "City,Sales,Cost\nTokyo,1200,700\nOsaka,800,520\nNagoya,640,410\nKobe,270,180\n";
+    let source = execute_request(json!({"op":"ingest","input":{"name":"cities.csv","format":"csv","base64":STANDARD.encode(csv),"attribution":{"citation":"Synthetic cities","url":"https://example.com/cities","license":"CC0"}}})).unwrap();
+    let mapping = json!({"title":"Cities","period":"2026","table_index":0,"category_column":0,"value_columns":[1, 2],"row_start":0,"row_count":4,"chart_kind":"column"});
+    let made = execute_request(json!({"op":"data_report","source":source,"mapping":mapping})).unwrap();
+    execute_request(json!({"op":"new_document","id":"cities","deck":made["compiled"]["deck"],"sources":[source],"bindings":made["bindings"],"report":made["report"]})).unwrap()
+}
+
+/// The links of a document: the section, the names of the row and the column that the value has on its slide now, and those that its cell has in the file.
+/// Each of them holds.
+fn links(document: &Value) -> Vec<(usize, [String; 2], [String; 2])> {
+    let table = &document["sources"][0]["tables"][0];
+    let text = |value: &Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    document["bindings"].as_array().unwrap().iter().map(|binding| {
+        assert_eq!(binding["stale"], false, "{binding}");
+        let slides = document["deck"]["slides"].as_array().unwrap();
+        let section = slides.iter().position(|slide| slide["id"] == binding["slide_id"]).unwrap();
+        let (element, field) = (element(&slides[section], binding["element_id"].as_str().unwrap()), binding["field"].as_str().unwrap());
+        let steps: Vec<_> = field.split('/').skip(1).collect();
+        let shown = match steps[..] {
+            ["categories", row] => [text(&element["categories"][row.parse::<usize>().unwrap()]), "City".into()],
+            ["series", column, "values", row] => [text(&element["categories"][row.parse::<usize>().unwrap()]), text(&element["series"][column.parse::<usize>().unwrap()]["name"])],
+            ["rows", row, column] => [text(&element["rows"][row.parse::<usize>().unwrap()][0]), text(&element["rows"][0][column.parse::<usize>().unwrap()])],
+            _ => panic!("{field}"),
+        };
+        let cell = table["locators"].as_array().unwrap().iter().enumerate().find_map(|(row, locators)| Some((row, locators.as_array().unwrap().iter().position(|locator| *locator == binding["locator"])?))).unwrap();
+        (section, shown, [text(&table["rows"][cell.0][0]), text(&table["columns"][cell.1])])
+    }).collect()
+}
+
+/// What the answer says about links that are gone.
+fn unlinked(output: &Value) -> &str {
+    let mut found = output["issues"].as_array().unwrap().iter().filter(|issue| issue["code"] == "SOURCE_BINDINGS_REMOVED" && issue["severity"] == "warning").map(|issue| issue["message"].as_str().unwrap());
+    (found.next().unwrap_or_default(), assert!(found.next().is_none())).0
+}
+
+/// A value of a slide that comes from a file is linked to its cell. When the slides are made anew the link goes with the value, and never to another one.
+#[test]
+fn the_values_of_a_changed_report_stay_linked_to_the_cells_that_they_come_from() {
+    let made = bound();
+    let update = |document: &Value, preset: Option<&str>, edit: &dyn Fn(&mut Value)| {
+        let mut report = document["report"].clone();
+        edit(&mut report);
+        let mut request = json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report});
+        if let Some(preset) = preset { request["design_preset"] = json!(preset); }
+        execute_request(request).unwrap_or_else(|error| panic!("{preset:?}: {error}"))
+    };
+    let notes = |document: &Value| document["deck"]["slides"].as_array().unwrap().iter().map(|slide| slide["notes"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let all = links(&made);
+    assert!(all.len() == 48 && all.iter().all(|(_, shown, cell)| shown == cell) && notes(&made).iter().all(|notes| notes.contains("Source ID: sha256:") && notes.contains("License: CC0")));
+    // Another title is no reason to forget where the numbers come from.
+    let titled = update(&made, None, &|report| { report["title"] = json!("Cities, second edition"); for section in [3, 6] { report["sections"][section]["title"] = json!("All cities"); } });
+    assert_eq!((&titled["document"]["bindings"], &titled["document"]["sources"], notes(&titled["document"]), codes(&titled).len()), (&made["bindings"], &made["sources"], notes(&made), 0));
+    assert!(execute_request(json!({"op":"export_presentation","document":titled["document"]})).is_ok());
+    let undone = execute_request(json!({"op":"undo_transaction","document":titled["document"],"expected_revision":1,"receipt":titled["receipt"]})).unwrap()["document"].clone();
+    assert_eq!((&undone["bindings"], &undone["sources"], &undone["report"]), (&made["bindings"], &made["sources"], &made["report"]));
+    // The elements have other IDs in a design, and the slides behind a new one other numbers.
+    for preset in PRESETS {
+        let designed = update(&made, Some(preset), &|_| {});
+        assert_eq!((links(&designed["document"]), notes(&designed["document"]), codes(&designed).len()), (all.clone(), notes(&made), 0), "{preset}");
+        let longer = update(&designed["document"], None, &|report| report["sections"].as_array_mut().unwrap().insert(1, json!({"title":"In short","layout":"statement","body":["Four cities, two numbers each."]})));
+        let behind: Vec<_> = all.iter().cloned().map(|(section, shown, cell)| (section + 1, shown, cell)).collect();
+        assert_eq!((links(&longer["document"]), codes(&longer).len()), (behind, 0), "{preset}");
+        let new = &notes(&longer["document"]);
+        assert!(!new[1].contains("Source ID") && new.iter().filter(|notes| notes.contains("Source ID")).count() == 12, "{preset}");
+    }
+
+    // The rows of the first chart are sorted, its columns change places, one row is gone and one number is another.
+    let sorted = update(&made, None, &|report| {
+        let chart = &mut report["sections"][3]["chart"];
+        chart["categories"] = json!(["Kobe", "Osaka", "Tokyo"]);
+        chart["series"] = json!([{"name":"Cost","values":[180, 530, 700]}, {"name":"Sales","values":[270, 800, 1200]}]);
+    });
+    let left = links(&sorted["document"]);
+    assert!(left.len() == 44 && left.iter().all(|(_, shown, cell)| shown == cell) && left.iter().filter(|(section, ..)| *section == 3).count() == 8, "{left:?}");
+    assert_eq!(unlinked(&sorted), "4 of the 48 values that come from cells of cities.csv are not linked to them any more, for the changed report has others in their place, names them otherwise or leaves them out: record:3/column:3 in report.sections[3], record:4/column:2 in report.sections[3], record:4/column:3 in report.sections[3] and 1 more. The file itself stays in the presentation");
+    // A name in another language is not in the file. The numbers beside it are.
+    let translated = update(&made, Some("trust"), &|report| {
+        report["sections"][4]["title"] = json!("都市ごとの値");
+        report["sections"][4]["chart"]["categories"] = json!(["東京", "大阪", "名古屋", "神戸"]);
+        for (row, name) in ["都市", "東京", "大阪", "名古屋", "神戸"].iter().enumerate() { report["sections"][6]["rows"][row][0] = json!(name); }
+    });
+    let left = links(&translated["document"]);
+    let names = |section: usize| left.iter().filter(|(found, ..)| *found == section).map(|(_, shown, cell)| format!("{}={}", shown[0], cell[0])).collect::<std::collections::BTreeSet<_>>();
+    for section in [4, 6] { assert_eq!(names(section), ["東京=Tokyo", "大阪=Osaka", "名古屋=Nagoya", "神戸=Kobe"].map(String::from).into(), "{section}"); }
+    let told = unlinked(&translated);
+    assert!(left.len() == 40 && told.starts_with("8 of the 48 values") && told.contains(": record:2/column:1 in report.sections[4], record:3/column:1 in report.sections[4], record:4/column:1 in report.sections[4] and 5 more"), "{told}");
+}
+
+/// Whoever takes a value out of the report, or puts others into it, gets no link that says where they come from.
+#[test]
+fn a_value_that_is_not_from_the_file_is_not_linked_to_it() {
+    let made = bound();
+    let update = |document: &Value, edit: &dyn Fn(&mut Value)| {
+        let mut report = made["report"].clone();
+        edit(&mut report);
+        execute_request(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report})).unwrap()
+    };
+    // The second chart is gone, or another one of the same form stands in its place.
+    let shorter = update(&made, &|report| { report["sections"].as_array_mut().unwrap().remove(4); });
+    assert_eq!(links(&shorter["document"]).len(), 36);
+    assert!(unlinked(&shorter).starts_with("12 of the 48 values") && unlinked(&shorter).contains(": record:2/column:2, record:2/column:3, record:2/column:1 and 9 more."), "{}", unlinked(&shorter));
+    let other = json!({"title":"Visitors","layout":"chart","chart":{"kind":"line","categories":["Sapporo", "Sendai"],"series":[{"name":"Visitors","values":[1200, 800]}]}});
+    let replaced = update(&made, &|report| report["sections"][4] = other.clone());
+    assert_eq!((links(&replaced["document"]).iter().filter(|(section, ..)| *section == 4).count(), links(&replaced["document"]).len()), (0, 36));
+    assert!(!replaced["document"]["deck"]["slides"][4]["notes"].as_str().unwrap().contains("Source ID"));
+    // All links are gone. The file stays, and so does one that nothing was linked to.
+    let without = update(&made, &|report| report["sections"].as_array_mut().unwrap().retain(|section| section["layout"] == "statement"));
+    assert_eq!((&without["document"]["bindings"], &without["document"]["sources"]), (&json!([]), &made["sources"]));
+    let attached = execute_request(json!({"op":"new_document","id":"attached","deck":made["deck"],"sources":made["sources"],"report":made["report"]})).unwrap();
+    let again = update(&attached, &|report| report["title"] = json!("Again"));
+    assert_eq!((&again["document"]["sources"], &again["document"]["bindings"], codes(&again).len()), (&made["sources"], &json!([]), 0));
+    // Somebody changed a number on the slide, so its link did not hold any more. The report still has the number of the file.
+    let mut chart = element(&made["deck"]["slides"][3], "data-chart").clone();
+    chart["series"][0]["values"][0] = json!(1);
+    let transaction = json!({"expected_revision":0,"expected_hash":made["hash"],"operations":[{"op":"replace","path":format!("/deck/slides/3/elements/{}", made["deck"]["slides"][3]["elements"].as_array().unwrap().iter().position(|element| element["id"] == "data-chart").unwrap()),"value":chart}]});
+    let edited = execute_request(json!({"op":"transaction","document":made,"transaction":transaction})).unwrap()["document"].clone();
+    assert_eq!(edited["bindings"].as_array().unwrap().iter().filter(|binding| binding["stale"] == true).count(), 1);
+    let back = update(&edited, &|_| {});
+    assert_eq!((&back["document"]["bindings"], unlinked(&back)), (&made["bindings"], ""));
+}
+
 /// A report without a design is made for pages of 1280 x 720 pixels. Its presentation may have others by now, and a master for its notes.
 #[test]
 fn a_report_without_a_design_is_made_anew_for_the_page_of_its_presentation() {

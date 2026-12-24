@@ -47,6 +47,38 @@ fn every_catalog_part_profiles_its_geometry_keeps_markers_square_and_contains_un
     }
 }
 
+/// The parts that are made for their frame are not drawn to find their profile. Data that such a preset cannot show is refused all the same.
+#[test]
+fn a_part_that_cannot_be_drawn_has_no_profile() {
+    let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
+    let presets = catalog["presets"].as_array().unwrap();
+    let data = |id: &str| presets.iter().find(|preset| preset["id"] == id).unwrap()["example"]["data"].clone();
+    let (items, matrix) = (data("list/balanced"), data("matrix/balanced"));
+    let run = |op: &str, spec: &Value| execute_request(json!({"op":op,"id":"probe","spec":spec})).map(|_| ()).map_err(|error| error.to_string());
+    let profile = |spec: &Value| execute_request(json!({"op":"part_aspect","spec":spec})).map(|profile| profile["layout"].as_str().unwrap().to_owned()).map_err(|error| error.to_string());
+    let mut refused = 0;
+    for preset in presets {
+        let (id, example) = (preset["id"].as_str().unwrap(), &preset["example"]);
+        let native = profile(example).unwrap() == "native";
+        for other in [&items, &matrix, &data("contrast/panels"), &data("list/icon-rows")] {
+            if other["kind"] == example["data"]["kind"] { continue; }
+            let mut wrong = example.clone();
+            wrong["data"] = other.clone();
+            let (asked, made) = (profile(&wrong).map(|_| ()), run("create_part", &wrong));
+            // Only a text that is too long for the frame does not matter here.
+            let long = asked.is_ok() && made.as_ref().is_err_and(|error| error.contains(" does not fit"));
+            assert!(asked == made || long, "{id} with {}: {asked:?}, {made:?}", other["kind"]);
+            refused += usize::from(native && profile(&wrong).is_err());
+        }
+    }
+    assert!(refused > 40, "{refused}");
+    let mut panels = presets.iter().find(|preset| preset["id"] == "contrast/panels").unwrap()["example"].clone();
+    panels["data"] = items;
+    assert!(profile(&panels).unwrap_err().contains("contrast/panels requires comparison_panels data"));
+    panels["preset"] = json!("contrast/pannels");
+    assert!(profile(&panels).unwrap_err().contains("part_catalog lists the preset IDs"));
+}
+
 #[test]
 fn preflight_flags_stretching_beyond_each_parts_measured_tolerance() {
     let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();

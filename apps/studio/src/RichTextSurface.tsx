@@ -1,23 +1,29 @@
-﻿import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+﻿import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Element, ElementPreview, RichParagraph, RichRun, RichSpacing, RunStyle, TextFormat, Theme, TextWarp } from './types'
 import { fontScale, runStyle } from './design'
 import { placeTabs, tabStops } from './tab-stops'
 import type { TabStop } from './tab-stops'
 import { core } from './api'
+import { PreviewsLater, queuePreview } from './preview-queue'
 
-let previewQueue = Promise.resolve()
 const previewCache = new Map<string, ElementPreview>()
 
 export function CoreElementPreview({ element, theme, label }: { element: Extract<Element, { type: 'chart' | 'text' | 'shape' }>; theme?: Theme; label: string }) {
   const key = JSON.stringify({ element, theme })
   const content = JSON.stringify({ element: { ...element, width: 0, height: 0 }, theme })
   const [state, setState] = useState<{ key: string; content: string; result?: ElementPreview; error?: string }>()
+  const host = useRef<HTMLDivElement>(null)
+  const later = useContext(PreviewsLater)
   useEffect(() => {
     let disposed = false
-    const task = async () => {
-      if (disposed) return
+    let observer: IntersectionObserver | undefined
+    let leave: (() => void) | undefined
+    const show = (result: ElementPreview) => { if (!disposed) setState({ key, content, result }) }
+    const draw = async () => {
+      observer?.disconnect()
       try {
+        // The slide and its small picture show the same chart, so the first of them has asked for both.
         let result = previewCache.get(key)
         if (!result) {
           result = await core<ElementPreview>({ op: 'render_element_preview', ...JSON.parse(key) })
@@ -26,19 +32,27 @@ export function CoreElementPreview({ element, theme, label }: { element: Extract
             previewCache.set(key, result)
           }
         }
-        if (!disposed) setState({ key, content, result })
+        show(result)
       } catch (error) {
         if (!disposed) setState({ key, content, error: error instanceof Error ? error.message : 'Preview failed' })
       }
     }
-    previewQueue = previewQueue.then(task, task)
-    return () => { disposed = true }
-  }, [key, content])
+    const known = previewCache.get(key)
+    if (known) void Promise.resolve(known).then(show)
+    else if (later && host.current) {
+      observer = new IntersectionObserver((entries) => {
+        leave?.()
+        leave = entries[entries.length - 1].isIntersecting ? queuePreview(draw, true) : undefined
+      })
+      observer.observe(host.current)
+    } else leave = queuePreview(draw, false)
+    return () => { disposed = true; observer?.disconnect(); leave?.() }
+  }, [key, content, later])
   const current = state?.key === key ? state : undefined
   // While only the frame changes, the last picture is stretched until the new one is there; an empty frame would flicker at every step of a resize.
   const shown = current ?? (state?.content === content && state.result ? state : undefined)
   const warnings = current?.result?.warnings.map((warning) => warning.message).join('; ')
-  return <div data-core-preview={current?.result ? 'ready' : current?.error ? 'error' : 'pending'} data-preview-warnings={warnings} title={warnings} style={{ width: element.width, height: element.height, overflow: 'hidden' }}>
+  return <div ref={host} data-core-preview={current?.result ? 'ready' : current?.error ? 'error' : 'pending'} data-preview-warnings={warnings} title={warnings} style={{ width: element.width, height: element.height, overflow: 'hidden' }}>
     {shown?.result ? <img alt={label} draggable={false} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(shown.result.svg)}`} style={{ width: '100%', height: '100%', display: 'block' }} /> : current?.error ? <span role="alert">{current.error}</span> : <span role="status" aria-label="Rendering preview" />}
   </div>
 }

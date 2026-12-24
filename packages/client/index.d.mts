@@ -177,7 +177,7 @@ export class DocumentSession {
   /** Imports selected authored source slides with matching canvas in one Undo. Native source documents fail closed. */
   importSlides(source: AislideDocument, input: SlideImportInput, options?: AuthoringOptions): Promise<AislideDocument>
   replaceDeck(deck: Deck, options?: ReplaceOptions): Promise<AislideDocument>
-  /** Makes all slides anew from a changed report, in the design that the deck has by now or in that of `designPreset`. What was edited on them since is replaced; one Undo. */
+  /** Makes all slides anew from a changed report, in the design that the deck has by now or in that of `designPreset`. What was edited on them since is replaced; one Undo. Values from cells of a source keep their bindings where the report still has them. */
   updateReport(report: Report, options?: TransactionOptions & { designPreset?: string }): Promise<{ document: AislideDocument; issues: import('./types').Issue[] }>
   updateDesign(design: Design, options?: TransactionOptions): Promise<AislideDocument>
   setMasterTheme(masterId: string, theme: Theme | null, options?: TransactionOptions): Promise<AislideDocument>

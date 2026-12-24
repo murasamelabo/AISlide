@@ -55,6 +55,14 @@ pub(crate) fn check_duplicate(document: &crate::document::Document, slide_id: &s
     })
 }
 
+/// Where the file has the place and the size of an object, if it states them, and the four numbers.
+fn stated_frame(node: Node<'_, '_>) -> Option<([roxmltree::NodeId; 2], [i64; 4])> {
+    let frame = crate::native::transform(node)?;
+    let (place, size) = (child(frame, A, "off")?, child(frame, A, "ext")?);
+    let number = |node: Node<'_, '_>, name: &str| node.attribute(name)?.parse().ok();
+    Some(([place.id(), size.id()], [number(place, "x")?, number(place, "y")?, number(size, "cx")?, number(size, "cy")?]))
+}
+
 /// With `settings` the copy gets what the slide keeps beside its elements (`review::copy_settings`), and nothing of that is lost.
 pub(crate) fn check_copy_element(package: &Package, binding: &NativePart, element: &Element, theme: &crate::design::Theme, scale: (f64, f64), settings: bool) -> Result<()> {
     let numeric = binding.nodes.get(element.bounds().0).ok_or_else(|| Error::Unsupported("native individual copy identity cannot be verified".into()))?;
@@ -67,17 +75,23 @@ pub(crate) fn check_copy_element(package: &Package, binding: &NativePart, elemen
     let generated = scaled_element(&as_written(element, node), &ids, theme, scale)?;
     // A text that follows its layout may leave its place to it, and there is nothing in the file then that a copy could lose.
     let placed = !matches!(element, Element::Text { format, .. } if format.inherit_layout) || child(node, P, "spPr").is_none_or(|place| place.children().any(|child| child.is_element()));
-    fn copy_value(node: Node<'_, '_>, placed: bool, settings: bool) -> serde_json::Value {
+    fn copy_value(node: Node<'_, '_>, placed: bool, settings: bool, apart: &[roxmltree::NodeId]) -> serde_json::Value {
         let kept = settings && node.has_tag_name((P, "cNvPr"));
         let attributes: BTreeMap<_, _> = node.attributes().filter(|attribute| !(kept && crate::review::is_setting(node, attribute.name()))).map(|attribute| (format!("{}:{}", attribute.namespace().unwrap_or(""), attribute.name()), if attribute.namespace() == Some(crate::native::R) { "resource" } else if node.has_tag_name((A, "schemeClr")) && attribute.namespace().is_none() && attribute.name() == "val" { crate::design::color_slot(attribute.value()) } else { attribute.value() })).collect();
         let children: Vec<_> = node.children().filter_map(|node| {
-            if node.is_element() { ((placed || !node.has_tag_name((P, "spPr"))) && !(kept && crate::review::are_settings(node))).then(|| copy_value(node, placed, settings)) }
+            if node.is_element() { ((placed || !node.has_tag_name((P, "spPr"))) && !(kept && crate::review::are_settings(node)) && !apart.contains(&node.id())).then(|| copy_value(node, placed, settings, apart)) }
             else if node.is_text() && !node.text().unwrap_or("").trim().is_empty() { Some(serde_json::json!(node.text())) }
             else { None }
         }).collect();
         serde_json::json!({"namespace":node.tag_name().namespace(),"name":node.tag_name().name(),"attributes":attributes,"children":children})
     }
-    if copy_value(node, placed, settings) != copy_value(parse(&generated)?.root_element(), placed, settings) { return Err(Error::Unsupported("native object has formatting not represented by an individual copy; duplicate its slide instead".into())); }
+    let copy = parse(&generated)?;
+    // An object at the edge of the page is one unit over it in the file where its place and its size are both rounded up. Reading takes that off the size
+    // (`native::normalize_native_frame`), so its copy is that much smaller, which nobody can see.
+    let frames = [node, copy.root_element()].map(stated_frame);
+    let same = matches!(&frames, [Some((_, was)), Some((_, now))] if was.iter().zip(now).all(|(was, now)| was.abs_diff(*now) <= 1));
+    let [was, now] = frames.map(|frame| frame.filter(|_| same).map_or(Vec::new(), |(nodes, _)| nodes.to_vec()));
+    if copy_value(node, placed, settings, &was) != copy_value(copy.root_element(), placed, settings, &now) { return Err(Error::Unsupported("native object has formatting not represented by an individual copy; duplicate its slide instead".into())); }
     for descendant in crate::model::element_list(std::slice::from_ref(element)) {
         if let Element::Text { id, format, .. } | Element::Shape { id, format, .. } = descendant {
             let numeric = binding.nodes.get(id).ok_or_else(|| Error::Invalid("native text identity missing".into()))?;
@@ -1287,8 +1301,16 @@ fn table_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, 
         }
         Ok(())
     };
+    // The rows and the columns at their places, each with all that the file says about it. The result is compared with the table that AISlide makes, which tells
+    // nothing where the two were different before.
+    let moved = || match places {
+        Places::Moved { origins, .. } if as_expected(true) => rearranged(xml, table, generated, generated_table, origins, &change_cell).ok().filter(|moved| !moved.is_empty() && says_the_same(xml, table, moved, generated_table, true)),
+        _ => None,
+    };
     let in_place = match places { Places::Still => true, Places::Moved { apart, .. } => !apart, Places::Unclear => false };
     if same_size && (in_place || as_expected(false)) {
+        // A cell that keeps its color to the eye would keep the one that the file has at its place.
+        if let Some(moved) = matches!(places, Places::Moved { recolored: true, .. }).then(&moved).flatten() { edits.extend(moved); return Ok(()); }
         for row in 0..rows.len() { for column in 0..rows[0].len() { change_cell([row, column], [row, column], edits)?; } }
         for (changed,tag,attribute) in [(old_bounds.3 != new_bounds.3 || format.column_widths != next_format.column_widths,"gridCol","w"),(old_bounds.4 != new_bounds.4 || format.row_heights != next_format.row_heights,"tr","h")] {
             if changed {
@@ -1300,13 +1322,7 @@ fn table_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, 
         }
         return Ok(());
     }
-    // The result is compared with the table that AISlide makes, which tells nothing where the two were different before.
-    if let Places::Moved { origins, .. } = places {
-        if as_expected(true) {
-            let moved = rearranged(xml, table, generated, generated_table, origins, change_cell).unwrap_or_default();
-            if !moved.is_empty() && says_the_same(xml, table, &moved, generated_table, true) { edits.extend(moved); return Ok(()); }
-        }
-    }
+    if let Some(moved) = moved() { edits.extend(moved); return Ok(()); }
     let why = if matches!(places, Places::Unclear) { "it cannot be told to which rows and columns of the edited table it belongs; give those that look the same different words, or change words and rows in separate steps, and export and open the presentation again after each step".into() } else {
         let [actual, expected] = [table, expected].map(|table| normalized_table_xml_value(table, "graphicData", false, false));
         format!("structural replacement is not safely representable (first difference at {})", first_xml_diff_path(&actual, &expected, "a:tbl").unwrap_or_else(|| "a:tbl".into()))

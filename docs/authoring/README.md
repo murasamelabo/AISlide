@@ -1117,7 +1117,10 @@ This is an editable-subset import, not arbitrary Office template compatibility.
 The core checks source shapes, background, text styles, theme and relationships
 against what can be reproduced without loss. Unknown extensions, unsupported
 theme effects or resource structures are rejected with a reason rather than
-flattened or silently removed. Sample layouts also reject placeholder
+flattened or silently removed. A design does not say how large body text is on
+the master: AISlide writes the size that most bodies on its layouts have. A
+source with its body style and another size there is therefore rejected with
+both sizes. Sample layouts also reject placeholder
 stacking that could change against later artwork, and connectors to excluded
 placeholders or other layers. Signed, labelled, encrypted, protected and
 macro-bearing sources are rejected. No external relationship is fetched or

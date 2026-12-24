@@ -6,13 +6,14 @@
 //! `<a:schemeClr val="accent1"><a:lumMod val="75000"/></a:schemeClr>` is six digits in the model (`native_color`). These digits would take its place,
 //! and the color would no longer follow the theme. So it gets the form back that it has in the file, at the place where it stood: the fill of a cell by
 //! its row and its column, the stop of a gradient by its position, and the color of words with these words, which an edit may move, join or split. The
-//! same digits at another place are a color of their own: somebody may have chosen them there.
+//! same digits at another place are a color of their own: somebody may have chosen them there. The fill of a cell can also stay where it is while the words
+//! move, as in a table where every other row has one.
 //!
 //! The model has the colors and the direction of a gradient, and not whether it turns with its shape or fits its angle to it. It has the size, the
 //! distance and the color of a shadow, and not that it is slanted. A gradient that runs another way after the edit is the one of AISlide, and so is a
 //! shadow of which more than one value is another: somebody took the old one off, say, and set one again.
 
-use crate::{native::{A, P, child}, native_color::{self, Palette}, table_origins::Places, text_origins, text_styles::percentage, Result};
+use crate::{native::{A, P, child}, native_color::{self, Palette}, table_origins::{Places, table_cells}, text_origins, text_styles::percentage, Result};
 use roxmltree::Node;
 use std::ops::Range;
 
@@ -59,6 +60,23 @@ fn beside(old: Node<'_, '_>, new: Node<'_, '_>, places: &Places, edits: &mut Edi
         if let Some(other) = counterpart(old, part, places) { beside(other, part, places, edits); }
     }
     if text { words(old, new, edits); }
+    if new.has_tag_name((A, "tbl")) { fills_that_stayed(old, new, places, edits); }
+}
+
+/// The fills that a table of the same size shows where it had them before, though the words there are new or came from a cell with another one.
+fn fills_that_stayed(old: Node<'_, '_>, new: Node<'_, '_>, places: &Places, edits: &mut Edits) {
+    let Places::Moved { origins: [rows, columns], .. } = places else { return };
+    let (was, now) = (table_cells(old), table_cells(new));
+    if [&was, &now].map(|cells| cells.iter().map(Vec::len).collect::<Vec<_>>()) != [vec![columns.len(); rows.len()], vec![columns.len(); rows.len()]] { return; }
+    fn fill<'a>(cell: Node<'a, '_>) -> Option<Node<'a, 'a>> { child(cell, A, "tcPr").and_then(|look| child(look, A, "solidFill")) }
+    let shown = |fill: Node<'_, '_>| native_color::read(fill).map(|paint| (paint.value(), (paint.alpha * 100_000.0).round() as i64));
+    for (row, from) in rows.iter().enumerate() {
+        for (column, across) in columns.iter().enumerate() {
+            let (Some(before), Some(after)) = (fill(was[row][column]), fill(now[row][column])) else { continue };
+            let brought = from.zip(*across).and_then(|(row, column)| fill(was[row][column])).and_then(shown);
+            if brought != shown(after) { same_color(before, after, edits); }
+        }
+    }
 }
 
 /// Gives a gradient, a shadow or a reflection what the file says about it and the model does not have.

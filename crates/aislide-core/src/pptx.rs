@@ -179,7 +179,7 @@ pub(crate) fn text_styles() -> String {
 }
 
 /// The size of most body texts on the layouts of a master in hundredths of a point, and 24 pt where they have none.
-fn body_size(layouts: &[(usize, &crate::design::SlideLayout)]) -> u32 {
+pub(crate) fn body_size(layouts: &[(usize, &crate::design::SlideLayout)]) -> u32 {
     let mut sizes: BTreeMap<u32, usize> = BTreeMap::new();
     for element in layouts.iter().flat_map(|(_, layout)| &layout.elements) {
         if let Element::Text { font_size, format, .. } = element {

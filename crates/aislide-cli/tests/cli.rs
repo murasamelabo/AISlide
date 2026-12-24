@@ -80,6 +80,27 @@ fn a_generated_diagram_stays_one_when_the_file_is_opened_again() {
 }
 
 #[test]
+fn generate_tells_what_the_deck_leaves_out() {
+    let directory = tempfile::tempdir().unwrap();
+    let generate = |name: &str, more: serde_json::Value| -> Vec<(String, String)> {
+        let [input, output] = ["json", "pptx"].map(|kind| directory.path().join(format!("{name}.{kind}")));
+        let mut section = serde_json::json!({"title":"One portal replaces three ways to ask","layout":"statement","body":["One form, one queue, one owner."]});
+        section.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let report = serde_json::json!({"title":"Synthetic portal","subtitle":"","period":"","source":"Synthetic example","sections":[section]});
+        std::fs::write(&input, serde_json::to_vec(&report).unwrap()).unwrap();
+        let generated = Command::new(env!("CARGO_BIN_EXE_aislide")).arg("generate").arg(&input).arg(&output).args(["--design-preset", "trust"]).output().unwrap();
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        let answer: serde_json::Value = serde_json::from_slice(&generated.stdout).unwrap();
+        assert_eq!((&answer["slides"], answer["bytes"].as_u64().unwrap()), (&serde_json::json!(1), std::fs::metadata(&output).unwrap().len()));
+        let said = |issue: &serde_json::Value| ["code", "message"].map(|field| issue[field].as_str().unwrap().to_owned());
+        answer["issues"].as_array().unwrap().iter().map(said).map(|[code, message]| (code, message)).filter(|(code, _)| code == "SECTION_FIELD_UNUSED").collect()
+    };
+    assert!(generate("whole", serde_json::json!({})).is_empty());
+    let left_out = generate("short", serde_json::json!({"metrics":[{"label":"Requests","value":"120"}]}));
+    assert!(left_out.len() == 1 && left_out[0].1.contains("report.sections[0].metrics"), "{left_out:?}");
+}
+
+#[test]
 fn generate_does_not_overwrite_an_existing_destination() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("input.json");

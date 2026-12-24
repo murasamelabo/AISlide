@@ -568,11 +568,12 @@ fn same_xml(one: Node<'_, '_>, other: Node<'_, '_>) -> bool {
         && mine.len() == others.len() && mine.into_iter().zip(others).all(|(mine, its)| one.document().get_node(mine).zip(other.document().get_node(its)).is_some_and(|(mine, its)| same_xml(mine, its)))
 }
 
-/// Whether this is the style that AISlide gives the bodies on a master (`pptx::body_style`), whatever size they have.
-fn own_body_style(style: Node<'_, '_>) -> bool {
-    let size = child(style, A, "lvl1pPr").and_then(|level| child(level, A, "defRPr")).and_then(|run| integer(run, "sz")).and_then(|size| u32::try_from(size).ok());
-    let Some(own) = size.filter(|size| (100..=400_000).contains(size)).map(crate::pptx::body_style) else { return false };
-    roxmltree::Document::parse(&own).is_ok_and(|own| child(own.root_element(), P, "bodyStyle").is_some_and(|own| same_xml(own, style)))
+/// The size of the bodies on a master in hundredths of a point where they have the style that AISlide gives them (`pptx::body_style`), whatever
+/// size that is.
+pub(crate) fn own_body_size(style: Node<'_, '_>) -> Option<u32> {
+    let size = child(style, A, "lvl1pPr").and_then(|level| child(level, A, "defRPr")).and_then(|run| integer(run, "sz")).and_then(|size| u32::try_from(size).ok())?;
+    let own = (100..=400_000).contains(&size).then(|| crate::pptx::body_style(size))?;
+    roxmltree::Document::parse(&own).is_ok_and(|own| child(own.root_element(), P, "bodyStyle").is_some_and(|own| same_xml(own, style))).then_some(size)
 }
 
 /// Whether these are the text styles that AISlide gives a master of its own (`pptx::text_styles`): a size, a color and a font for the first
@@ -584,7 +585,7 @@ pub(crate) fn written_by_aislide(styles: Node<'_, '_>) -> bool {
     ["titleStyle", "bodyStyle", "otherStyle"].into_iter().all(|name| {
         let (Some(style), Some(own)) = (child(styles, P, name), child(own.root_element(), P, name)) else { return false };
         // The versions before gave the bodies no more than the other texts.
-        name == "bodyStyle" && own_body_style(style) || same_xml(own, style)
+        name == "bodyStyle" && own_body_size(style).is_some() || same_xml(own, style)
     })
 }
 

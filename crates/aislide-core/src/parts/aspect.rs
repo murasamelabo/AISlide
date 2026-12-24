@@ -120,12 +120,9 @@ pub fn content_height(spec: &PartSpec) -> f64 {
 }
 
 pub fn profile(spec: &PartSpec) -> Result<AspectProfile> {
-    let category = spec.preset.split('/').next().unwrap_or_default();
-    let encoding = match encoding(category) {
-        Ok(encoding) => encoding,
-        // Every category of the catalog has one. What refuses another preset names those that there are.
-        Err(error) => { super::validate_spec(spec)?; return Err(error); }
-    };
+    // What cannot be drawn has no profile. The refusal of an unknown preset names those that there are; each of their categories has an encoding.
+    super::validate_spec(spec)?;
+    let encoding = encoding(spec.preset.split('/').next().unwrap_or_default())?;
     let canvas = if matches!(spec.data, super::PartData::Interactive { .. }) {
         spec.layout.as_ref().map_or([CANVAS_WIDTH,512.0],|layout|[layout.width,layout.height])
     } else { [CANVAS_WIDTH, content_height(spec)] };
@@ -154,6 +151,16 @@ pub fn profile(spec: &PartSpec) -> Result<AspectProfile> {
     }
     let tolerance = match sensitivity { Sensitivity::Free => None, Sensitivity::Tolerant => Some(1.15), Sensitivity::Strict => Some(if encoding == Encoding::None { 1.05 } else { 1.02 }) };
     Ok(AspectProfile { layout: "canvas", canvas, sensitivity, encoding, markers, tolerance, reasons: reasons.into_iter().collect() })
+}
+
+/// The profile of a definition that nobody has drawn yet. A part that is made for its frame is not drawn for its profile, so it is drawn here once:
+/// data that its preset does not take have no profile either. A text that is too long for this frame may stand in another one.
+pub fn checked_profile(spec: &PartSpec) -> Result<AspectProfile> {
+    let profile = profile(spec)?;
+    if profile.layout == "native" && !matches!(spec.data, super::PartData::Interactive { .. }) {
+        if let Err(super::PartFailure::Error(error)) = super::create_detailed("aspect-probe", spec, &crate::design::Theme::default()) { return Err(error); }
+    }
+    Ok(profile)
 }
 
 /// How a part with this profile fills a frame: per-axis distortion, recommended fit and share of the frame used.

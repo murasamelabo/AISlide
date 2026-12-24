@@ -20,6 +20,12 @@ pub struct SourceBinding {
     pub stale: bool,
 }
 
+/// What the notes of a slide say about the file that it was made from. `selection` names the cells.
+pub(crate) fn source_note(source: &SourceDocument, selection: &str) -> String {
+    let citation = source.attribution.as_ref().map(|attribution| format!("\nCitation: {}\nURL (not fetched by the core): {}\nLicense: {}\nTransformation: {}", attribution.citation, attribution.url, attribution.license, attribution.transformation));
+    format!("\n\nSource ID: {}\nSelection: {selection}{}", source.id, citation.unwrap_or_default())
+}
+
 #[derive(Serialize)]
 pub struct DataReport { pub report: ReportInput, pub compiled: CompiledReport, pub bindings: Vec<SourceBinding> }
 
@@ -87,10 +93,8 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping) -> Result<Dat
     sections.push(section("Source identity", Layout::Statement, vec![source.name.clone(), format!("SHA-256:\n{}", source.sha256), "Source-byte and extracted-content hashes support integrity checks, not authentication or fact verification.".into()]));
     let report = ReportInput { title: mapping.title.clone(), subtitle: source.name.clone(), period: mapping.period.clone(), source: format!("{} / SHA-256 {} / input data not independently verified", source.name, source.sha256), sections };
     let mut compiled = compile_report(&report)?;
-    for slide in &mut compiled.deck.slides {
-        slide.notes.push_str(&format!("\n\nSource ID: {}\nSelection: table {}, rows {}-{}, category column {}, numeric columns {:?}", source.id, table.name, mapping.row_start + 1, end, mapping.category_column + 1, mapping.value_columns.iter().map(|column| column + 1).collect::<Vec<_>>()));
-        if let Some(attribution) = &source.attribution { slide.notes.push_str(&format!("\nCitation: {}\nURL (not fetched by the core): {}\nLicense: {}\nTransformation: {}", attribution.citation, attribution.url, attribution.license, attribution.transformation)); }
-    }
+    let selection = format!("table {}, rows {}-{}, category column {}, numeric columns {:?}", table.name, mapping.row_start + 1, end, mapping.category_column + 1, mapping.value_columns.iter().map(|column| column + 1).collect::<Vec<_>>());
+    for slide in &mut compiled.deck.slides { slide.notes.push_str(&source_note(source, &selection)); }
     crate::model::validate_deck(&compiled.deck)?;
     Ok(DataReport { report, compiled, bindings })
 }

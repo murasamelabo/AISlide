@@ -2,6 +2,10 @@
 
 const extendedKinds: ChartKind[] = ['funnel', 'waterfall', 'histogram', 'box_whisker', 'treemap', 'sunburst']
 const polarKinds: ChartKind[] = ['pie', 'doughnut', 'pie3d']
+/** Both axes of these have numbers. The others have names below their marks, or no axes. */
+const pointKinds: ChartKind[] = ['scatter', 'bubble']
+/** The kinds whose series can have trendlines and error bars. */
+const fittedKinds: ChartKind[] = ['column', 'bar', 'line', 'area', 'combo', ...pointKinds]
 const highlightKinds: ChartKind[] = ['column', 'bar', 'line', 'pie', 'doughnut', 'column3d', 'bar3d', 'pie3d']
 /** Where the labels of a kind can stand besides the middle of their marks. The core refuses any other place. */
 const labelPlaces: Partial<Record<ChartKind, ChartDataLabels['position'][]>> = {
@@ -35,24 +39,55 @@ function withoutAxes(options: ChartOptions): ChartOptions {
 
 /**
  * The labels of a chart that has become one of another kind. Only a slice has a share of the whole. Labels that told these and not the values go, because
- * the names alone stand at the axis.
+ * the names alone stand at the axis. The format of the shares goes with them, and one that somebody has set together with the new kind stays.
  */
-function labelsFor(kind: ChartKind, given: ChartDataLabels): ChartDataLabels | undefined {
+function labelsFor(kind: ChartKind, given: ChartDataLabels, had: ChartDataLabels | null | undefined): ChartDataLabels | undefined {
   const labels = given.position && given.position !== 'center' && !labelPlaces[kind]?.includes(given.position) ? { ...given, position: undefined } : given
   if (!labels.show_percent || polarKinds.includes(kind)) return labels
-  return labels.show_value ? { ...labels, show_percent: undefined, number_format: labels.number_format?.includes('%') ? undefined : labels.number_format } : undefined
+  const shares = labels.number_format?.includes('%') && labels.number_format === had?.number_format
+  return labels.show_value ? { ...labels, show_percent: undefined, number_format: shares ? undefined : labels.number_format } : undefined
 }
 
-/** The settings of a chart after a change of its kind, without those that the new kind cannot have. */
-function turned(kind: ChartKind, before: ChartKind, options: ChartOptions): ChartOptions {
+/** The settings that only an axis with numbers has. The way it runs, the format of its numbers and the place of its labels are for every axis. */
+const uncounted = { min: undefined, max: undefined, major_unit: undefined, minor_unit: undefined, log_base: undefined } satisfies AxisOptions
+
+/**
+ * The axis of a chart that shows amounts instead of shares, or the other way round, without the numbers that it had. Those that somebody has set together
+ * with the new kind stay.
+ */
+function recounted(axis: AxisOptions, had: AxisOptions | null | undefined): AxisOptions {
+  const next = { ...axis }
+  for (const name of [...Object.keys(uncounted), 'number_format'] as (keyof typeof uncounted | 'number_format')[]) if (next[name] === had?.[name]) delete next[name]
+  return next
+}
+
+/** Whether a chart that was one of these kinds becomes another one. */
+const leaves = (kinds: ChartKind[], kind: ChartKind, before: ChartKind): boolean => kinds.includes(before) && !kinds.includes(kind)
+
+/**
+ * A series after a change of the kind of its chart, without what the former kind had and the new one cannot have: the sizes of bubbles, the kind and the
+ * axis that a series has in a combination, trendlines and error bars. Error bars along the axis below need numbers there.
+ */
+function seriesFor(kind: ChartKind, before: ChartKind, series: ChartSeries): ChartSeries {
+  const next = { ...series }
+  if (leaves(['bubble'], kind, before)) delete next.bubble_sizes
+  if (leaves(['combo'], kind, before)) { delete next.kind; delete next.axis }
+  if (leaves(fittedKinds, kind, before)) { delete next.trendline; delete next.error_bars }
+  if (leaves(pointKinds, kind, before) && next.error_bars?.direction === 'x') delete next.error_bars
+  return next
+}
+
+/** The settings of a chart after a change of its kind, without those that the new kind cannot have. `had` are those before. */
+function turned(kind: ChartKind, before: ChartKind, options: ChartOptions, had: ChartOptions | null | undefined): ChartOptions {
   if (extendedKinds.includes(kind)) return { ...options, primary_axis: undefined, secondary_axis: undefined, category_axis: undefined, data_labels: undefined }
   const next = polarKinds.includes(kind) && !polarKinds.includes(before) ? withoutAxes(options) : { ...options }
-  // An axis of amounts has other numbers than one of shares.
+  if (leaves(['combo'], kind, before)) next.secondary_axis = undefined
+  if (next.category_axis && leaves(pointKinds, kind, before)) next.category_axis = { ...next.category_axis, ...uncounted }
   const shares = (name: ChartKind) => name.startsWith('percent_')
-  if (next.primary_axis && shares(kind) !== shares(before)) next.primary_axis = { ...next.primary_axis, min: undefined, max: undefined, major_unit: undefined, minor_unit: undefined, log_base: undefined, number_format: undefined }
+  if (next.primary_axis && shares(kind) !== shares(before)) next.primary_axis = recounted(next.primary_axis, had?.primary_axis)
   // The core gives columns labels of their own for the shares that the look has written on the slices.
   const own = options.style && said(options.data_labels) === said({ show_percent: true })
-  return next.data_labels && !own ? { ...next, data_labels: labelsFor(kind, next.data_labels) } : next
+  return next.data_labels && !own ? { ...next, data_labels: labelsFor(kind, next.data_labels, had?.data_labels) } : next
 }
 
 /**
@@ -60,7 +95,8 @@ function turned(kind: ChartKind, before: ChartKind, options: ChartOptions): Char
  * run is left to the core, which turns their order when columns become bars, unless a person has set it.
  */
 export function refitLook<Chart extends ChartData>(edited: Chart, previous: ChartData): Chart {
-  const next = edited.options && edited.kind !== previous.kind ? { ...edited, options: turned(edited.kind, previous.kind, edited.options) } : edited
+  const next = edited.kind === previous.kind ? edited
+    : { ...edited, series: edited.series.map((entry) => seriesFor(edited.kind, previous.kind, entry)), ...(edited.options ? { options: turned(edited.kind, previous.kind, edited.options, previous.options) } : {}) }
   const { style, ...options } = next.options ?? {}
   if (!style) return next
   if (extendedKinds.includes(next.kind)) return { ...next, options: { ...options, style: { text_size: style.text_size, text_color: style.text_color, gridlines: style.gridlines, fall_color: style.fall_color } } }
@@ -139,6 +175,13 @@ export function waterfallData(chart: ChartData): { category: string; value: numb
     running = total ? value : running + value
     return { category, value, range: [start, running], total }
   })
+}
+
+/** What a chart says to somebody who does not see it: its values where one series stands for the steps of a funnel or a waterfall, else the names of its series. */
+export function chartDescription(chart: ChartData): string {
+  if (chart.kind !== 'funnel' && chart.kind !== 'waterfall') return `${chart.kind} chart: ${chart.series.map((series) => series.name).join(', ')}`
+  const steps = waterfallData(chart)
+  return `${chart.kind} chart: ${chart.categories.map((category, index) => `${category} ${chart.series[0].values[index]}${steps[index]?.total ? ' (total)' : ''}`).join(', ')}`
 }
 
 export function chartWarnings(chart: ChartData): string[] {

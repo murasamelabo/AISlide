@@ -43,6 +43,7 @@ import type { ElementBundle, SelectionOperation, SelectionEditResult, CombineSha
 import type { FormatSnapshot, Issue, TableOperation } from './types'
 import { chartNames } from './design'
 import { refitLook } from './chart-render'
+import { PreviewsLater } from './preview-queue'
 import { IssueList } from './IssueList'
 import { reportNotes } from './report-notes'
 import { AislideClient, DocumentSession } from '../../../packages/client/index.mjs'
@@ -156,6 +157,7 @@ function Properties({ element, theme, busy, width, height, onApply, onReplaceIma
         if (prepared) await onApply(prepared)
       } else if (draft.type === 'chart') {
         const data = JSON.parse(chartData)
+        if (!Array.isArray(data?.categories) || !Array.isArray(data.series)) throw new SyntaxError('categories or series missing')
         await onApply(element.type === 'chart' ? refitLook({ ...draft, categories: data.categories, series: data.series }, element) : draft)
       } else await onApply(draft.type === 'table' ? { ...draft, rows: JSON.parse(rows) } : draft)
     } catch (reason) { setError(reason instanceof SyntaxError ? 'Data must be valid JSON with the required fields' : reason instanceof Error ? reason.message : String(reason)) }
@@ -885,9 +887,9 @@ export default function Studio() {
     <div ref={workbench} style={workspacePanels.style} className={`workbench ${showInspector ? '' : 'inspector-hidden'}`}>
       <aside id="workspace-slides" className="slide-list" aria-label="Slides">
         <div className="panel-heading"><h2>Slides</h2><span>{deck?.slides.length ?? 0}</span></div>
-        <div className="thumbnails">{deck?.slides.map((item, index) => <button key={item.id} disabled={busy || hasDrafts} className={`thumbnail ${index === slideIndex ? 'active' : ''}`} aria-label={`Slide ${index + 1}: ${item.title.replaceAll('\n', ' ')}`} aria-current={index === slideIndex ? 'true' : undefined} onClick={() => changeSlide(index)} onContextMenu={(event) => handleContext(event, 'slide', item.id)} onKeyDown={(event) => handleContext(event, 'slide', item.id)}>
+        <div className="thumbnails"><PreviewsLater value>{deck?.slides.map((item, index) => <button key={item.id} disabled={busy || hasDrafts} className={`thumbnail ${index === slideIndex ? 'active' : ''}`} aria-label={`Slide ${index + 1}: ${item.title.replaceAll('\n', ' ')}`} aria-current={index === slideIndex ? 'true' : undefined} onClick={() => changeSlide(index)} onContextMenu={(event) => handleContext(event, 'slide', item.id)} onKeyDown={(event) => handleContext(event, 'slide', item.id)}>
           <div className="thumbnail-image"><SlideSurface slide={item} pageNumber={index + 1} design={deck?.design} width={deck.width} height={deck.height} /></div><div className="thumbnail-caption"><span>{String(index + 1).padStart(2, '0')}</span><strong>{item.title.split('\n')[0]}</strong></div>
-        </button>)}</div>
+        </button>)}</PreviewsLater></div>
       </aside>
 
       <PaneResizeHandle label="Slide list width" controls="workspace-slides" orientation="vertical" disabled={!workspacePanels.desktop} {...workspacePanels.slides} />

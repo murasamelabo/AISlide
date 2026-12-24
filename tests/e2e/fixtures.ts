@@ -1,4 +1,4 @@
-﻿import { expect } from '@playwright/test'
+﻿import { expect, test } from '@playwright/test'
 import type { Page, Request, Response } from '@playwright/test'
 
 export async function waitForCoreOperation(page: Page, operation: string) {
@@ -31,14 +31,14 @@ export async function chartPicture(page: Page, scope = '.slide-stage') {
 
 /**
  * Opens and saves the sample deck. The page sends its core requests one after the other and stops at the first that fails. A time-out looks the same
- * wherever it stopped, so the error lists the requests with their answers, and a refused one ends the wait at once.
+ * wherever it stopped, so the error lists the requests with their answers, and a refused one ends the wait at once. One without an answer ends it at the
+ * `limit` in milliseconds, which is before the test itself runs out of time: that would leave no error to list anything in.
  */
-export async function openSample(page: Page) {
+export async function openSample(page: Page, limit = (test.info().timeout || 30_000) - 5_000) {
   const requests = new Map<Request, string>()
   const operation = (request: Request) => String(request.postDataJSON().op)
   let refuse: (reason: Error) => void = () => {}
   const refused = new Promise<never>((_, reject) => { refuse = reject })
-  refused.catch(() => {})
   const sent = (request: Request) => { if (request.url().endsWith('/api/core') && request.method() === 'POST') requests.set(request, 'no answer') }
   const answered = async (response: Response) => {
     const request = response.request()
@@ -47,23 +47,29 @@ export async function openSample(page: Page) {
     if (!response.ok() && ['create_presentation', 'sample', 'compile', 'new_document', 'export_presentation'].includes(operation(request))) refuse(new Error(await response.text().catch(() => 'no text')))
   }
   const lost = (request: Request) => { if (requests.has(request)) requests.set(request, request.failure()?.errorText ?? 'failed') }
-  page.on('request', sent).on('response', answered).on('requestfailed', lost)
-  try {
+  const open = async () => {
     await page.goto('/', { waitUntil: 'domcontentloaded' })
-    await Promise.race([refused, Promise.all([
+    await Promise.all([
       waitForCoreOperation(page, 'new_document'),
       page.getByRole('button', { name: 'New report', exact: true }).click(),
-    ])])
+    ])
     await expect(page.locator('.thumbnail')).toHaveCount(12)
-    await Promise.race([refused, Promise.all([
+    await Promise.all([
       page.waitForEvent('download'),
       page.getByRole('button', { name: 'Save PPTX', exact: true }).click(),
-    ])])
+    ])
     await expect(page.locator('.dirty-indicator')).toHaveCount(0)
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`It took more than ${limit / 1000} seconds`)), limit) })
+  page.on('request', sent).on('response', answered).on('requestfailed', lost)
+  try {
+    await Promise.race([refused, late, open()])
   } catch (error) {
     const steps = [...requests].map(([request, state]) => `${operation(request)}: ${state}`).join(', ') || 'none'
     throw new Error(`The sample did not open. Core requests: ${steps}\n${error instanceof Error ? error.message : error}`, { cause: error })
   } finally {
+    clearTimeout(timer)
     page.off('request', sent).off('response', answered).off('requestfailed', lost)
   }
 }

@@ -189,6 +189,82 @@ fn a_master_of_an_earlier_version_can_be_imported_and_one_with_other_text_styles
     }
 }
 
+/// The style that AISlide gives the bodies on a master is not kept with a design. It is written anew with the size that most bodies on the layouts have.
+#[test]
+fn a_master_whose_bodies_have_another_size_than_its_layouts_say_cannot_be_imported() {
+    use aislide_core::package::Package;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let part = "ppt/slideMasters/slideMaster1.xml";
+    let exported = |size: f64| {
+        let mut deck = serde_json::to_value(editing::create("source".into(), "Source".into()).unwrap().deck).unwrap();
+        for element in deck["design"]["layouts"].as_array_mut().unwrap().iter_mut().flat_map(|layout| layout["elements"].as_array_mut().unwrap()) {
+            if element["format"]["placeholder"]["kind"] == "body" { element["font_size"] = json!(size); }
+        }
+        let output = execute_request(json!({"op":"export","deck":deck})).unwrap();
+        Package::open(STANDARD.decode(output["base64"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    let inspected = |package: &Package| {
+        let bytes = STANDARD.encode(package.save().unwrap());
+        (execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":bytes})).unwrap(), bytes)
+    };
+    let (usual, large) = (exported(28.0), exported(36.0));
+    for package in [&usual, &large] { let (catalog, _) = inspected(package); assert_eq!(catalog["masters"][0]["importable"], true, "{catalog}"); }
+    let style = |package: &Package| { let xml = package.text(part).unwrap(); xml[xml.find("<p:bodyStyle>").unwrap()..xml.find("</p:bodyStyle>").unwrap()].to_owned() };
+    let mut mixed = usual.clone();
+    mixed.replace_part(part, usual.text(part).unwrap().replace(&style(&usual), &style(&large)).into_bytes()).unwrap();
+    let (catalog, bytes) = inspected(&mixed);
+    assert_eq!((&catalog["masters"][0]["importable"], &catalog["slides"][0]["importable"]), (&json!(false), &json!(false)), "{catalog}");
+    assert!(catalog["masters"][0]["reason"].as_str().is_some_and(|reason| reason.contains("master text styles") && reason.contains("27 pt on the master and 21 pt on most of its layouts")), "{catalog}");
+    let target = fixture();
+    let input = json!({"kind":"pptx","base64":bytes,"source_sha256":catalog["source_sha256"],"mode":"masters","ids":[catalog["masters"][0]["id"]],"prefix":"brand","name":"Brand"});
+    let error = execute_request(json!({"op":"preview_master_import","document":target,"expected_revision":0,"expected_hash":target["hash"],"input":input})).unwrap_err().to_string();
+    assert!(error.contains("give both the same size in the source"), "{error}");
+}
+
+#[test]
+fn the_masters_of_every_design_can_be_imported_from_pages_of_every_size() {
+    for preset in ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"] {
+        let made = execute_request(json!({"op":"create_presentation","id":"source","title":"Source","setup":{"design_preset":preset}})).unwrap();
+        for (width, height, mode) in [(1280, 720, "scale"), (1920, 1080, "scale"), (960, 720, "scale"), (1400, 1050, "keep")] {
+            let document = if width == 1280 { made.clone() } else { change(&made, "resize_canvas", json!({"width":width,"height":height,"mode":mode}))["document"].clone() };
+            let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+            let catalog = execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":exported["base64"]})).unwrap();
+            assert!(catalog["masters"].as_array().unwrap().iter().all(|master| master["importable"] == true), "{preset} {width}x{height}: {}", catalog["masters"]);
+        }
+    }
+}
+
+/// The words of a layout from a file are a prompt. A picture of the layout is there to show them; a slide starts without them.
+#[test]
+fn the_preview_of_an_imported_layout_shows_its_prompts_and_a_slide_on_it_does_not() {
+    let source = execute_request(json!({"op":"create_presentation","id":"source","title":"Source","setup":{"design_preset":"trust"}})).unwrap();
+    let exported = execute_request(json!({"op":"export_presentation","document":source})).unwrap();
+    let catalog = execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":exported["base64"]})).unwrap();
+    let target = fixture();
+    let input = json!({"kind":"pptx","base64":exported["base64"],"source_sha256":catalog["source_sha256"],"mode":"masters","ids":[catalog["masters"][0]["id"]],"prefix":"brand","name":"Brand"});
+    let preview = execute_request(json!({"op":"preview_master_import","document":target,"expected_revision":0,"expected_hash":target["hash"],"input":input})).unwrap();
+    let applied = execute_request(json!({"op":"import_masters","document":target,"expected_revision":0,"expected_hash":target["hash"],"input":input,"expected_candidate_hash":preview["candidate_hash"]})).unwrap();
+    let placeholders = |elements: &serde_json::Value| -> Vec<(String, String)> {
+        elements.as_array().unwrap().iter().filter_map(|element| {
+            let kind = element["format"]["placeholder"]["kind"].as_str().filter(|kind| ["title", "subtitle", "body"].contains(kind))?;
+            Some((kind.to_owned(), element["text"].as_str().unwrap().to_owned()))
+        }).collect()
+    };
+    let mut kinds = std::collections::BTreeSet::new();
+    let (slides, ids) = (preview["preview_slides"].as_array().unwrap(), preview["layout_ids"].as_array().unwrap());
+    assert_eq!(slides.len(), ids.len());
+    for (slide, id) in slides.iter().zip(ids) {
+        let layout = preview["design"]["layouts"].as_array().unwrap().iter().find(|layout| &layout["id"] == id).unwrap();
+        let prompts = placeholders(&layout["elements"]);
+        assert_eq!(placeholders(&slide["elements"]), prompts, "{id}");
+        kinds.extend(prompts.iter().filter(|(_, text)| !text.is_empty()).map(|(kind, _)| kind.clone()));
+        let assigned = execute_request(json!({"op":"assign_layout","deck":applied["document"]["deck"],"slide_id":"slide-1","layout_id":id})).unwrap();
+        let empty: Vec<_> = prompts.into_iter().map(|(kind, _)| (kind, String::new())).collect();
+        assert_eq!(placeholders(&assigned["slides"][0]["elements"]), empty, "{id}");
+    }
+    assert!(kinds.contains("title") && kinds.contains("body"), "{kinds:?}");
+}
+
 #[test]
 fn master_import_rejects_stale_candidates_collisions_and_wrong_dimensions() {
     let source = execute_request(json!({"op":"export_presentation","document":editing::create("source".into(), "Source".into()).unwrap()})).unwrap();

@@ -2,11 +2,13 @@
 //!
 //! The deck has a table as it is after an edit, and not what the edit did. The file has more for some cells than the model: words that are struck
 //! through, a link, a picture as the fill. That belongs to the words. So a row is found again by its words, wherever it stands after the edit. Two rows
-//! can look the same in the deck and not in the file, and when one of them goes, nobody can tell which.
+//! can look the same in the deck and not in the file, and when one of them goes, nobody can tell which. A changed color of the theme in one of them and
+//! its digits in the other are such a difference (`kept_look`).
 
-use crate::{model::Element, native::{A, child}, native_save::xml_value_with_hyperlinks, table_format::{CellStyle, TableFormat}};
+use crate::{model::Element, native::{A, child}, native_color, native_save::xml_value_with_hyperlinks, table_format::{CellStyle, TableFormat}};
 use roxmltree::Node;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The old number of each row or each column, and `None` for a new one.
 pub(crate) type Origins = Vec<Option<usize>>;
@@ -15,8 +17,9 @@ pub(crate) type Origins = Vec<Option<usize>>;
 pub(crate) enum Places {
     /// All of them are where they were, though their words may be others.
     Still,
-    /// The origins of the rows and those of the columns. `apart` tells that something in the file would get to other words if these were written cell by cell.
-    Moved { origins: [Origins; 2], apart: bool },
+    /// The origins of the rows and those of the columns. `apart` tells that something in the file would get to other words if these were written cell by cell,
+    /// and `recolored` that a color which stays the same to the eye would follow the theme then, or no longer do so.
+    Moved { origins: [Origins; 2], apart: bool, recolored: bool },
     /// The file has something for a row or a column, and it cannot be told where that one is now, or whether it is still there.
     Unclear,
 }
@@ -37,21 +40,32 @@ impl Places {
         let (height, width, next_width) = (rows.len(), rows[0].len(), next_rows[0].len());
         let marks: Vec<Vec<Value>> = table_cells(table).into_iter().map(|row| row.into_iter().map(marks).collect()).collect();
         if marks.len() != height || marks.iter().any(|row| row.len() != width) { return Self::Still; }
+        let tints: Vec<Vec<Tints>> = table_cells(table).into_iter().map(|row| row.into_iter().map(tints).collect()).collect();
         let (was, now) = (cells(rows, format), cells(next_rows, next_format));
         let still = |count: usize| (0..count).map(Some).collect::<Origins>();
         let [lines, next_lines] = [&was, &now].map(|cells| cells.iter().map(|row| row.iter().collect()).collect::<Vec<Line>>());
-        let Some(rows) = origins(&lines, &next_lines, &marks.iter().map(|row| together(row.iter())).collect::<Vec<_>>()) else { return Self::Unclear };
+        let own: Vec<Vec<&Tints>> = tints.iter().map(|row| row.iter().collect()).collect();
+        let Some(rows) = origins(&lines, &next_lines, &marks.iter().map(|row| together(row.iter())).collect::<Vec<_>>(), &own) else { return Self::Unclear };
         // Columns are compared in the rows that are there before the edit and after it.
         let there: Vec<_> = rows.iter().enumerate().filter_map(|(new, old)| old.map(|old| (old, new))).collect();
         let lines: Vec<Line> = (0..width).map(|column| there.iter().map(|(row, _)| &was[*row][column]).collect()).collect();
         let next_lines: Vec<Line> = (0..next_width).map(|column| there.iter().map(|(_, row)| &now[*row][column]).collect()).collect();
         let below = |column: usize| together(there.iter().map(|(row, _)| &marks[*row][column]));
-        let Some(columns) = origins(&lines, &next_lines, &(0..width).map(below).collect::<Vec<_>>()) else { return Self::Unclear };
+        let own: Vec<Vec<&Tints>> = (0..width).map(|column| there.iter().map(|(row, _)| &tints[*row][column]).collect()).collect();
+        let Some(columns) = origins(&lines, &next_lines, &(0..width).map(below).collect::<Vec<_>>(), &own) else { return Self::Unclear };
         if rows == still(height) && columns == still(width) { return Self::Still; }
         // A new cell has nothing of its own yet.
         let mark = |cell: Option<(usize, usize)>| cell.and_then(|(row, column)| marks.get(row)?.get(column)).unwrap_or(&Value::Null);
-        let apart = rows.iter().enumerate().any(|(row, from)| columns.iter().enumerate().any(|(column, across)| mark(from.zip(*across)) != mark(Some((row, column)))));
-        Self::Moved { origins: [rows, columns], apart }
+        let cells: Vec<_> = rows.iter().enumerate().flat_map(|(row, from)| columns.iter().enumerate().map(move |(column, across)| (from.zip(*across), (row, column)))).collect();
+        let apart = cells.iter().any(|(from, place)| mark(*from) != mark(Some(*place)));
+        // The look and the tints of a cell of the file.
+        let there = |(row, column): (usize, usize)| Some((&was.get(row)?.get(column)?.1, tints.get(row)?.get(column)?));
+        let recolored = cells.iter().any(|(from, place)| {
+            let (Some((old, own)), Some((before, other)), next) = (from.and_then(there), there(*place), &now[place.0][place.1].1) else { return false };
+            let one = |color: &dyn Fn(&CellStyle) -> bool| color(old) && color(before);
+            one(&|look| look.fill == next.fill) && own.fill != other.fill || one(&|look| inks(look) == inks(next)) && own.inks != other.inks
+        });
+        Self::Moved { origins: [rows, columns], apart, recolored }
     }
 }
 
@@ -74,13 +88,17 @@ struct Likeness {
     whole: bool,
 }
 
+/// The cells of two lines that have the same words. Lines of another length are compared in their order.
+fn pairs(old: &Line, new: &Line) -> Vec<(usize, usize)> {
+    let value = |left: usize, right: usize| if old[left].0 == new[right].0 { 2 + u32::from(old[left].1 == new[right].1) } else { 0 };
+    if old.len() == new.len() { (0..old.len()).filter(|place| value(*place, *place) > 0).map(|place| (place, place)).collect() } else { Pairing::of([old.len(), new.len()], value).first() }
+}
+
 impl Likeness {
-    /// Lines of another length are compared in their order. All of the shorter one has to be in the longer one then.
+    /// All of the shorter line has to be in the longer one, where they are of another length.
     fn of(old: &Line, new: &Line) -> Self {
-        let length = old.len().min(new.len());
-        let value = |left: usize, right: usize| if old[left].0 == new[right].0 { 2 + u32::from(old[left].1 == new[right].1) } else { 0 };
-        let pairs = if old.len() == new.len() { (0..length).filter(|place| value(*place, *place) > 0).map(|place| (place, place)).collect() } else { Pairing::of([old.len(), new.len()], value).first() };
-        let same_look = |(left, right): &(usize, usize)| value(*left, *right) == 3;
+        let (length, pairs) = (old.len().min(new.len()), pairs(old, new));
+        let same_look = |(left, right): &(usize, usize)| old[*left].1 == new[*right].1;
         let words = pairs.iter().filter(|(left, _)| !old[*left].0.is_empty());
         Self { words: words.clone().count(), looks: words.filter(|pair| same_look(pair)).count(), others: length - pairs.len(), whole: pairs.len() == length && pairs.iter().all(same_look) }
     }
@@ -99,23 +117,46 @@ fn together<'a>(marks: impl Iterator<Item = &'a Value> + Clone) -> Value {
 /// What can be seen of a cell in the file and is not in the model: what its words have, each with its place in the text, and a fill that is no color.
 /// Null where that is nothing. The lines of a cell are not among it. They mostly belong to the place, such as those of a frame around the table.
 fn marks(cell: Node<'_, '_>) -> Value {
+    let words = through(cell, of_words);
+    let properties = child(cell, A, "tcPr");
+    let fills = properties.iter().flat_map(|node| node.children()).filter(|node| ["gradFill", "blipFill", "pattFill", "grpFill"].iter().any(|name| node.has_tag_name((A, *name)))).map(|node| xml_value_with_hyperlinks(node, false));
+    let turned = properties.and_then(|node| node.attribute("vert")).filter(|value| *value != "horz").map(|value| json!(value));
+    let look: Vec<_> = fills.chain(turned).collect();
+    if words.is_empty() && look.is_empty() { Value::Null } else { json!([words, look]) }
+}
+
+/// What `own` finds in the properties of the runs of a cell, each time with the words that have it and their place in the text.
+fn through(cell: Node<'_, '_>, own: impl Fn(Node<'_, '_>) -> Vec<Value>) -> Vec<(usize, String, Vec<Value>)> {
     let (mut words, mut at): (Vec<(usize, String, Vec<Value>)>, _) = (Vec::new(), 0);
     for node in cell.descendants().filter(|node| ["p", "r", "fld", "br"].iter().any(|name| node.has_tag_name((A, *name)))) {
         // Each paragraph and each line break is one character.
         let text = child(node, A, "t").and_then(|node| node.text()).unwrap_or_default();
-        if let Some(own) = child(node, A, "rPr").map(of_words).filter(|own| !own.is_empty() && !text.is_empty()) {
-            match words.last_mut().filter(|(start, before, marks)| start + before.len() == at && *marks == own) {
+        if let Some(own) = child(node, A, "rPr").map(&own).filter(|own| !own.is_empty() && !text.is_empty()) {
+            match words.last_mut().filter(|(start, before, found)| start + before.len() == at && *found == own) {
                 Some((_, before, _)) => before.push_str(text),
                 None => words.push((at, text.to_owned(), own)),
             }
         }
         at += if node.has_tag_name((A, "p")) || node.has_tag_name((A, "br")) { 1 } else { text.len() };
     }
-    let properties = child(cell, A, "tcPr");
-    let fills = properties.iter().flat_map(|node| node.children()).filter(|node| ["gradFill", "blipFill", "pattFill", "grpFill"].iter().any(|name| node.has_tag_name((A, *name)))).map(|node| xml_value_with_hyperlinks(node, false));
-    let turned = properties.and_then(|node| node.attribute("vert")).filter(|value| *value != "horz").map(|value| json!(value));
-    let look: Vec<_> = fills.chain(turned).collect();
-    if words.is_empty() && look.is_empty() { Value::Null } else { json!([words, look]) }
+    words
+}
+
+/// The changed colors of the theme in a cell of the file: that of its fill, those of its words with their places, and the latter without the words. The
+/// model has the digits of such a color, as if somebody had chosen these.
+struct Tints { fill: Value, words: Value, inks: Value }
+
+fn tints(cell: Node<'_, '_>) -> Tints {
+    let form = |place: Node<'_, '_>| native_color::changed(place).filter(|(paint, _)| paint.alpha == 1.0).map(|(_, form)| form);
+    let words = through(cell, |properties| ["solidFill", "highlight"].into_iter().filter_map(|name| child(properties, A, name).and_then(form).map(|form| json!([name, form]))).collect());
+    let inks: BTreeSet<String> = words.iter().flat_map(|(_, _, own)| own).map(Value::to_string).collect();
+    Tints { fill: json!(child(cell, A, "tcPr").and_then(|node| child(node, A, "solidFill")).and_then(form)), words: json!(words), inks: json!(inks) }
+}
+
+/// The colors that the model has for the words of a cell.
+fn inks(look: &CellStyle) -> BTreeSet<&str> {
+    let runs = look.text_format.iter().flat_map(|format| &format.paragraphs).flat_map(|paragraph| &paragraph.runs).map(|run| &run.style);
+    look.text_style.iter().chain(runs).flat_map(|style| [&style.color, &style.highlight]).filter_map(|color| color.as_deref()).collect()
 }
 
 /// What the properties of a run say that the model does not have. PowerPoint also states much that changes nothing, such as `strike="noStrike"`.
@@ -132,13 +173,13 @@ fn of_words(properties: Node<'_, '_>) -> Vec<Value> {
     attributes.chain(properties.children().filter(seen).map(|node| xml_value_with_hyperlinks(node, false))).collect()
 }
 
-/// Finds the rows or the columns of a table again. `marks` is what the file says about each old one.
+/// Finds the rows or the columns of a table again. `marks` is what the file says about each old one, and `tints` how it writes the colors of its cells.
 ///
 /// One that is the same in all its cells is found wherever it is. The others are known by what they still have in common with an old one, first of all by
 /// their name, which is the heading of a column. What is left belongs together where it is between the same neighbours: those of the lines found so far
-/// that have kept their order, as many as can be. There is no answer where all this could be done in another way as well, and something in the file would
-/// get to another line then.
-fn origins(old: &[Line], new: &[Line], marks: &[Value]) -> Option<Origins> {
+/// that have kept their order, as many as can be, and of two ways to do so the one in which more cells keep their look. There is no answer where all this
+/// could be done in another way as well, and something in the file would get to another line then.
+fn origins(old: &[Line], new: &[Line], marks: &[Value], tints: &[Vec<&Tints>]) -> Option<Origins> {
     let size = [old.len(), new.len()];
     let like: Vec<Vec<_>> = old.iter().map(|line| new.iter().map(|other| Likeness::of(line, other)).collect()).collect();
     let same = |left: usize, right: usize| like[left][right].whole;
@@ -181,17 +222,36 @@ fn origins(old: &[Line], new: &[Line], marks: &[Value]) -> Option<Origins> {
     let near = |left: usize, right: usize| (10 * (2 * like[left][right].words + like[left][right].looks) + 1) as u32;
     let rest = Pairing::of(size, |left, right| if free.contains(&left) && bare.contains(&right) && between(left, right) { near(left, right) } else { 0 });
     let still = settled && bare.iter().map(|place| near(*place, *place)).sum::<u32>() == rest.total();
-    for (left, right) in if still { bare.iter().map(|place| (*place, *place)).collect() } else { rest.first() } { origins[right] = Some(left); }
+    // The same, with the cells that keep their look behind all that the words say.
+    let looks = |left: usize, right: usize| old[left].iter().zip(&new[right]).filter(|(cell, other)| cell.1 == other.1).count();
+    let most_looks = old.iter().map(Vec::len).sum::<usize>() + 1;
+    let alike = Pairing::of(size, |left, right| if rest.value[rest.at(left, right)] == 0 { 0 } else { rest.value[rest.at(left, right)] * most_looks as u32 + looks(left, right) as u32 });
+    for (left, right) in if still { bare.iter().map(|place| (*place, *place)).collect() } else { alike.first() } { origins[right] = Some(left); }
+    // Whether all old lines that a new one may come from write a color in the same way, as far as they show the one that it has. Else it could get the color
+    // of the theme from a line that is gone, or lose its own. It does not matter that the new line may be one that was added: such a one has digits.
+    let one_way = |from: &[usize], right: usize, twins: bool| {
+        let mut ways: BTreeMap<(usize, usize), &Value> = BTreeMap::new();
+        from.iter().all(|left| {
+            let (line, next) = (&old[*left], &new[right]);
+            let cells = if line.len() == next.len() { (0..line.len()).map(|place| (place, place)).collect() } else { pairs(line, next) };
+            cells.into_iter().all(|(cell, place)| {
+                let (was, now, own) = (&line[cell].1, &next[place].1, tints[*left][cell]);
+                let colors = [(was.fill == now.fill, &own.fill), (inks(was) == inks(now), if twins { &own.words } else { &own.inks })];
+                colors.into_iter().enumerate().all(|(color, (shown, way))| !shown || *ways.entry((place, color)).or_insert(way) == way)
+            })
+        })
+    };
     // What the file has for the one that each new one may come from. It has nothing for one that may be new.
     let sure = |right: usize| {
         let twins: Vec<_> = (0..old.len()).filter(|left| same(*left, right)).collect();
         if twins.is_empty() && !bare.contains(&right) { return true; }
         let pairing = if twins.is_empty() { &rest } else { &whole };
-        let mut from: Vec<_> = (0..old.len()).filter(|left| pairing.has(*left, right)).map(|left| &marks[left]).collect();
-        if pairing.leaves(right) { from.extend(twins.iter().map(|left| &marks[*left])); }
+        let from: Vec<_> = (0..old.len()).filter(|left| pairing.has(*left, right) || pairing.leaves(right) && twins.contains(left)).collect();
         let added = match twins.first() { Some(twin) => (0..new.len()).filter(|right| same(*twin, *right)).count() > twins.len(), None => rest.leaves(right) };
-        if added { from.push(&Value::Null); }
-        from.windows(2).all(|pair| pair[0] == pair[1])
+        let mut said: Vec<_> = from.iter().map(|left| &marks[*left]).collect();
+        if added { said.push(&Value::Null); }
+        let likely: Vec<_> = from.into_iter().filter(|left| !twins.is_empty() || alike.has(*left, right)).collect();
+        said.windows(2).all(|pair| pair[0] == pair[1]) && one_way(&likely, right, !twins.is_empty())
     };
     // Whether half of the words of an old line, or more, are in a new one that did not get it.
     let elsewhere = |left: usize| {
@@ -258,15 +318,17 @@ mod tests {
     use super::*;
 
     /// Finds rows again. Their cells are the letters of a word. A capital one is the same letter with another look, a dash is an empty cell, and a star
-    /// behind the word is a mark in the file.
+    /// behind the word is a mark in the file. With a plus behind the word the file has a changed color of the theme for the look of the capital letters.
     fn found(old: &str, new: &str) -> Option<String> {
         let cell = |letter: char| (if letter == '-' { String::new() } else { letter.to_lowercase().to_string() }, CellStyle { fill: letter.is_uppercase().then(|| "FFCC00".into()), ..Default::default() });
-        let cells = |rows: &str| rows.split(' ').map(|row| row.trim_end_matches('*').chars().map(cell).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let cells = |rows: &str| rows.split(' ').map(|row| row.trim_end_matches(['*', '+']).chars().map(cell).collect::<Vec<_>>()).collect::<Vec<_>>();
         let [was, now] = [cells(old), cells(new)];
         let [was, now] = [&was, &now].map(|rows| rows.iter().map(|row| row.iter().map(|(words, look)| (words.as_str(), look.clone())).collect::<Vec<_>>()).collect::<Vec<_>>());
         let [was, now] = [&was, &now].map(|rows| rows.iter().map(|row| row.iter().collect()).collect::<Vec<Line>>());
         let marks: Vec<_> = old.split(' ').map(|row| if row.ends_with('*') { json!("*") } else { Value::Null }).collect();
-        origins(&was, &now, &marks).map(|origins| origins.into_iter().map(|origin| origin.map_or("new".into(), |origin| origin.to_string())).collect::<Vec<_>>().join(" "))
+        let tint = |row: &str, letter: char| Tints { fill: json!((row.ends_with('+') && letter.is_uppercase()).then_some("accent1")), words: json!([]), inks: json!([]) };
+        let tints: Vec<Vec<_>> = old.split(' ').map(|row| row.trim_end_matches(['*', '+']).chars().map(|letter| tint(row, letter)).collect()).collect();
+        origins(&was, &now, &marks, &tints.iter().map(|row| row.iter().collect()).collect::<Vec<_>>()).map(|origins| origins.into_iter().map(|origin| origin.map_or("new".into(), |origin| origin.to_string())).collect::<Vec<_>>().join(" "))
     }
 
     #[test]
@@ -313,5 +375,22 @@ mod tests {
         for (old, new, expected) in [("ab cd cd", "ab cd", "0 1"), ("ab cd", "ab cd cd", "0 1 new"), ("ab cd ef", "ab xy zz ef", "0 1 new 2")] { assert_eq!(found(old, new).as_deref(), Some(expected), "{old} -> {new}"); }
         // Between other neighbours there is no doubt.
         for (old, new, expected) in [("ab cd* ef cd", "ab ef cd", "0 2 3"), ("ab cd* ef cd", "ab cd ef", "0 1 2")] { assert_eq!(found(old, new).as_deref(), Some(expected), "{old} -> {new}"); }
+    }
+
+    #[test]
+    fn it_is_not_guessed_which_row_has_the_color_of_the_theme() {
+        for (old, new) in [
+            // The other of two rows that look the same has the digits of that color.
+            ("ab CD+ CD", "ab CD"), ("ab CD CD+", "ab CD"), ("ab CD+ CD", "ab CD CD CD"), ("ab Cd+ Cd", "ab Cd"),
+            // One is gone, and the one that is left has other words.
+            ("ab CD+ EF", "ab XY"), ("ab CD EF+ gh", "ab XY gh"),
+        ] { assert_eq!(found(old, new), None, "{old} -> {new}"); }
+        for (old, new, expected) in [
+            // Both have it, one is somewhere else, or one was added, which has digits in any case.
+            ("ab CD+ CD+", "ab CD", "0 1"), ("ab CD+ ef CD", "ab ef CD", "0 2 3"), ("ab CD+ ef", "ab CD CD ef", "0 1 new 2"), ("ab CD+ CD+", "ab CD CD CD", "0 1 2 new"),
+            // Rows with other words are known by their look, as where every other row has a color. Of several ways that keep it any will do.
+            ("ab CD+ ef", "ab xy", "0 2"), ("ab CD ef+", "ab xy", "0 2"), ("hh AB+ cd EF+ gh", "hh XY uv WZ", "0 1 2 3"), ("hh AB+ cd EF+ gh IJ+", "hh XY uv WZ", "0 3 4 5"), ("hh ab CD+ ef GH+", "hh uv XY wz", "0 1 2 3"),
+            ("hh AB+ cd", "hh UV WX YZ", "0 1 2 new"), ("hh AB+ cd", "hh uv WX yz", "0 new 1 2"),
+        ] { assert_eq!(found(old, new).as_deref(), Some(expected), "{old} -> {new}"); }
     }
 }

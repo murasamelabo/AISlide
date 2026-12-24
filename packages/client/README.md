@@ -401,7 +401,7 @@ report.sections[1].items.push({ label: 'One owner', detail: 'The service desk an
 const { issues: remarks } = await outline.updateReport(report, { expectedRevision: outline.revision });
 ```
 
-Everything edited on the slides since is replaced, in one step that `undo` takes back. `parts` keeps the diagrams of the report editable as diagrams. The [layouts and their fields](../../docs/authoring/report-sections.md) are the same as in MCP; icons and pictures are given as data.
+Everything edited on the slides since is replaced, in one step that `undo` takes back. In a report from `dataReport` a value stays linked to its cell as long as the changed report has it; `issues` tells how many links are gone. `parts` keeps the diagrams of the report editable as diagrams. The [layouts and their fields](../../docs/authoring/report-sections.md) are the same as in MCP; icons and pictures are given as data.
 
 `client.createObject()` returns a validated element without mutating a session. Session helpers hold the same busy guard across the core transformation and commit, retain undo receipts, and check cancellation before committing. Reopened designs support ID-based master/layout additions, removals and reassignment, with immutable origins and unknown-XML/reference guards. Ordinary native shapes and other objects are editable only within their represented subset; unsupported replacements fail rather than flatten content. See the [authoring model](../../docs/api.md#authoring-model) for rich text, visual styles, paths, master themes and fields.
 

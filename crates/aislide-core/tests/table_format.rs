@@ -868,8 +868,9 @@ fn an_edit_that_names_its_rows_and_columns_leaves_the_looks_where_they_are() {
 }
 
 /// The file of a table after somebody gave the words of some cells more in PowerPoint than the deck knows, such as `strike="sngStrike"`.
-fn marked(element: &Value, marks: &[(usize, usize, &str)]) -> Vec<u8> {
-    let mut package = Package::open(export_table(element.clone())).unwrap();
+fn marked(element: &Value, marks: &[(usize, usize, &str)]) -> Vec<u8> { with_marks(export_table(element.clone()), marks) }
+fn with_marks(file: Vec<u8>, marks: &[(usize, usize, &str)]) -> Vec<u8> {
+    let mut package = Package::open(file).unwrap();
     let mut xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
     for (row, column, mark) in marks {
         let place = {
@@ -1086,6 +1087,105 @@ fn it_is_not_guessed_which_of_two_equal_rows_an_edit_means() {
     // A copy of a struck row is not struck, and it is not known which of the two is the copy.
     let document = open(&marked(&goods(), &[(2, 0, STRUCK)]));
     assert!(edit_table(&document, &[copy]).is_err());
+}
+
+/// The file of a table with one color in some of its cells, which is a darker one of the theme in the first of them and the digits of it in the others.
+fn painted(rows: Value, place: &str, cells: &[(usize, usize)], of_the_theme: usize) -> Vec<u8> {
+    let darker = "<a:schemeClr val=\"accent1\"><a:lumMod val=\"50000\"/></a:schemeClr>";
+    let mut table = goods();
+    let style = if place == "fill" { json!({"fill":"04403A"}) } else { json!({"text_style":{"color":"04403A"}}) };
+    table["rows"] = rows;
+    let styled: Vec<_> = cells.iter().map(|(row, column)| json!({"row":row,"column":column,"style":style})).collect();
+    table["format"] = json!({"cells":styled});
+    let mut package = Package::open(export_table(table)).unwrap();
+    let xml = package.text("ppt/slides/slide1.xml").unwrap().replacen("<a:srgbClr val=\"04403A\"/>", darker, of_the_theme);
+    assert_eq!((xml.matches(darker).count(), xml.matches("04403A").count()), (of_the_theme, cells.len() - of_the_theme), "{place}");
+    package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    package.save().unwrap()
+}
+
+/// The words of the cells that have the color of the theme in the saved file.
+fn themed(document: &Value, step: &str) -> Vec<String> {
+    let package = Package::open(saved_table(document, step)).unwrap();
+    let parsed = roxmltree::Document::parse(package.text("ppt/slides/slide1.xml").unwrap()).unwrap();
+    let cells = parsed.descendants().filter(|node| node.tag_name().name() == "tc" && node.descendants().any(|node| node.tag_name().name() == "lumMod"));
+    cells.map(|cell| cell.descendants().find(|node| node.tag_name().name() == "t").and_then(|node| node.text()).unwrap().to_owned()).collect()
+}
+
+/// Two rows look the same in the deck. In the file, one has a darker color of the theme and the other the digits of it, in the fill of a cell or in its words.
+/// When one of them goes, the deck does not tell whether the color of the one that is left follows the theme.
+#[test]
+fn it_is_not_guessed_which_of_two_equal_rows_has_a_changed_color_of_the_theme() {
+    let painted = |rows, place, cells: &[(usize, usize)], of_the_theme| open(&painted(rows, place, cells, of_the_theme));
+    let twins = || json!([["Item", "Price", "Note"], ["Pear", "2", "gone"], ["Pear", "2", "gone"], ["Plum", "3", "new"]]);
+    let row = |index: usize, values: [&str; 3]| json!({"op":"insert_row","index":index,"values":values});
+    let without = |index: usize| json!({"op":"remove_row","index":index});
+    let text = |row: usize, column: usize, text: &str| json!({"op":"set_cell_text","row":row,"column":column,"text":text});
+    for place in ["fill", "words"] {
+        let mixed = painted(twins(), place, &[(1, 0), (2, 0)], 1);
+        let looks: Vec<Value> = current(&mixed)["format"]["cells"].as_array().unwrap().iter().filter(|cell| cell["column"] == 0 && cell["row"] != 0).map(|cell| cell["style"].clone()).collect();
+        assert!(looks.len() >= 2 && looks[0] == looks[1], "{place}: the rows look the same: {looks:?}");
+        for operations in [json!([without(1)]), json!([without(2)]), json!([without(2), text(1, 0, "Quince"), text(1, 1, "7"), text(1, 2, "sold")])] {
+            let error = edit_table(&mixed, &[operations.clone()]).unwrap_err().to_string();
+            assert!(error.contains("cannot be told to which rows") && error.contains("give those that look the same different words"), "{place} {operations}: {error}");
+        }
+        // Nothing of them moves here, or both have the color of the theme, and a copy of the one has digits.
+        assert_eq!(themed(&edit_table(&mixed, &[json!([row(4, ["Kiwi", "4", "new"]), text(3, 2, "newer")])]).unwrap(), "a row at the end"), ["Pear"]);
+        let both = painted(twins(), place, &[(1, 0), (2, 0)], 2);
+        for index in [1, 2] { assert_eq!(themed(&edit_table(&both, &[json!([without(index)])]).unwrap(), "a twin less"), ["Pear"], "{place}"); }
+        let one = painted(goods()["rows"].clone(), place, &[(2, 0)], 1);
+        assert_eq!(themed(&edit_table(&one, &[json!([row(2, ["Pear", "2", "gone"])])]).unwrap(), "a copy"), ["Pear"], "{place}");
+    }
+    // A table in which every other row has a color of the theme gets other data, and one row less. The rows are known by their look.
+    let rows = json!([["Item", "Price", "Note"], ["Apple", "1", "old"], ["Pear", "2", "gone"], ["Plum", "3", "new"], ["Quince", "4", "new"], ["Kiwi", "5", "new"]]);
+    let striped: Vec<_> = [1, 3, 5].iter().flat_map(|row| (0..3).map(move |column| (*row, column))).collect();
+    let document = painted(rows, "fill", &striped, 9);
+    let words: Vec<_> = (1..5).flat_map(|row| (0..3).map(move |column| json!({"op":"set_cell_text","row":row,"column":column,"text":format!("{row}{column}")}))).collect();
+    let cases: [(usize, &[&str]); 2] = [(5, &["10", "11", "12", "30", "31", "32"]), (2, &["10", "11", "12", "20", "21", "22", "40", "41", "42"])];
+    for (removed, expected) in cases {
+        let operations: Vec<_> = std::iter::once(without(removed)).chain(words.iter().cloned()).collect();
+        for calls in [vec![json!(operations)], operations.iter().map(|operation| json!([operation])).collect()] {
+            assert_eq!(themed(&edit_table(&document, &calls).unwrap(), "other data"), expected, "row {removed} less, in {} calls", calls.len());
+        }
+    }
+}
+
+/// Some cells show one color, which the theme has in one of them and digits in the others. When rows or columns change their places in the grid, the eye sees
+/// no difference at these places. Each color goes with its words all the same.
+#[test]
+fn a_changed_color_of_the_theme_goes_along_where_the_place_shows_the_same_one() {
+    // All words of a table anew, as an assistant writes them that sorts its rows.
+    let words = |rows: &[&[&str]]| json!(rows.iter().enumerate().flat_map(|(row, texts)| texts.iter().enumerate().map(move |(column, text)| json!({"op":"set_cell_text","row":row,"column":column,"text":text}))).collect::<Vec<_>>());
+    let [head, apple, pear, plum]: [&[&str]; 4] = [&["Item", "Price", "Note"], &["Apple", "1", "old"], &["Pear", "2", "gone"], &["Plum", "3", "new"]];
+    for place in ["fill", "words"] {
+        let document = open(&painted(goods()["rows"].clone(), place, &[(1, 0), (2, 0), (3, 0)], 1));
+        assert_eq!(themed(&document, place), ["Apple"]);
+        for rows in [[pear, apple, plum], [pear, plum, apple], [plum, pear, apple]] {
+            let edited = edit_table(&document, &[words(&[head, rows[0], rows[1], rows[2]])]).unwrap();
+            assert_eq!(themed(&edited, place), ["Apple"], "{place}: {rows:?}");
+        }
+        let document = open(&painted(goods()["rows"].clone(), place, &[(1, 0), (1, 1)], 1));
+        let edited = edit_table(&document, &[words(&[&["Price", "Item", "Note"], &["1", "Apple", "old"], &["2", "Pear", "gone"], &["3", "Plum", "new"]])]).unwrap();
+        assert_eq!(themed(&edited, place), ["Apple"], "{place}: columns");
+    }
+    // Every other row has the color, and it stays there while the words are sorted: in the file of AISlide, where a word is struck through, and where the last
+    // of these rows has the digits.
+    let [quince, kiwi]: [&[&str]; 2] = [&["Quince", "4", "new"], &["Kiwi", "5", "new"]];
+    let striped: Vec<_> = [1, 3, 5].iter().flat_map(|row| (0..3).map(move |column| (*row, column))).collect();
+    let rows = || json!([head, apple, pear, plum, quince, kiwi]);
+    let sorted = words(&[head, pear, apple, kiwi, quince, plum]);
+    for (of_the_theme, marks, expected) in [(9, &[][..], ["Pear", "Kiwi", "Plum"]), (9, &[(2, 0, STRUCK)], ["Pear", "Kiwi", "Plum"])] {
+        let document = open(&with_marks(painted(rows(), "fill", &striped, of_the_theme), marks));
+        let edited = edit_table(&document, &[sorted.clone()]).unwrap();
+        assert_eq!(struck(&export_document(&edited)).len(), marks.len());
+        assert_eq!(themed(&edited, "sorted").iter().step_by(3).collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>(), "{marks:?}");
+    }
+    let document = open(&painted(rows(), "fill", &striped, 6));
+    assert_eq!(themed(&document, "as opened"), ["Apple", "1", "old", "Plum", "3", "new"]);
+    assert_eq!(themed(&edit_table(&document, &[sorted]).unwrap(), "sorted"), ["Pear", "2", "gone", "Plum", "3", "new"]);
+    // A new row does not bring a color along. The one of its place stays, as it does where nothing else in the table moves.
+    let another = words(&[head, &["Fig", "6", "sold"], apple, kiwi, pear, quince]);
+    assert_eq!(themed(&edit_table(&document, &[another]).unwrap(), "another row"), ["Fig", "6", "sold"]);
 }
 
 /// PowerPoint writes a table with a style, and AISlide has only what is in the cells. Rows can be taken from such a table and put into it only in PowerPoint.

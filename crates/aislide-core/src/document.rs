@@ -355,7 +355,8 @@ pub struct ReportUpdate {
 }
 
 /// Makes the slides of a document anew from a changed report, in the design that the document has by now or in that of another preset.
-/// Everything that was edited on the slides since is replaced, in one step that can be undone.
+/// Everything that was edited on the slides since is replaced, in one step that can be undone. The links to the cells of source files go with their values
+/// (`report_sources`).
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, design_preset: Option<&str>) -> Result<ReportUpdate> {
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
@@ -367,12 +368,13 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
         return Err(Error::Conflict("the references of this presentation name slides that are made anew; clear them with set_references and entries: [], update the report, and set them again".into()));
     }
     crate::report_pictures::restore(&mut report, &document.deck)?;
-    let compiled = crate::report::compile_like(&report, &document.deck, design_preset)?;
+    let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset)?;
     crate::report_pictures::name(&mut report, &compiled.deck)?;
+    let bindings = crate::report_sources::carry(document, &report, &mut compiled)?;
     let change = |path: &str, value: Value| json!({"op":"add","path":path,"value":value});
     let operations = serde_json::from_value(json!([
         change("/deck", serde_json::to_value(&compiled.deck)?), change("/parts", serde_json::to_value(&compiled.parts)?), change("/report", serde_json::to_value(&report)?),
-        change("/sources", json!([])), change("/bindings", json!([])),
+        change("/bindings", serde_json::to_value(&bindings)?),
     ]))?;
     let transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations })?;
     Ok(ReportUpdate { transaction, issues: compiled.issues })

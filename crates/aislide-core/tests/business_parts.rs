@@ -432,6 +432,34 @@ fn good_and_bad_values_have_colors_with_the_same_meaning_in_every_design() {
     }
 }
 
+/// In a theme of yellows and oranges the good color is one of them, and so is the one for a value that needs attention.
+#[test]
+fn a_heatmap_shows_on_which_side_of_the_midpoint_a_value_is_in_every_theme() {
+    let mut spec = example("matrix/heatmap");
+    for (field, value) in [("columns", json!(["Far below", "Below", "Above", "Far above"])), ("rows", json!([{"label":"A","values":[10,15,25,30]}, {"label":"B","values":[10,15,25,30]}])), ("midpoint", json!(20)), ("unit", json!(""))] { spec["data"][field] = value; }
+    let usual = execute_request(json!({"op":"design_defaults"})).unwrap()["theme"].clone();
+    for (accents, better) in [
+        (["D9C200", "E0A800", "C28A00", "E8B923", "B8860B", "F0D050"], "2B6CB0"), (["D9C200", "E0A800", "C28A00", "E8B923", "2E8B9A", "3355AA"], "2E8B9A"),
+        // A green that is nearly a yellow, and themes with a blue and a green in front.
+        (["A5C249", "E0A800", "C28A00", "F2C12E", "3355AA", "7A3FA0"], "3355AA"), (["4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"], "4472C4"), (["2E8B57", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"], "2E8B57"),
+    ] {
+        let mut theme = usual.clone();
+        for (slot, color) in accents.iter().enumerate() { theme["colors"][format!("accent{}", slot + 1)] = json!(color); }
+        for lower_is_better in [false, true] {
+            spec["data"]["lower_is_better"] = json!(lower_is_better);
+            let element = execute_request(json!({"op":"create_part","id":"sides","spec":spec,"theme":theme})).unwrap();
+            let fills: Vec<&str> = children(&element).iter().filter(|child| child["preset"] == "rect" && child["stroke"] == "@lt1").map(|child| child["fill"].as_str().unwrap()).collect();
+            assert_eq!(fills.len(), 8, "{accents:?}: {fills:?}");
+            for row in fills.chunks(4) {
+                let mut hues: Vec<f64> = row.iter().map(|fill| hue(&theme, fill).0).collect();
+                if lower_is_better { hues.reverse(); }
+                assert!(hues[..2].iter().all(|hue| (30.0..=65.0).contains(hue)), "{accents:?}: {fills:?}");
+                assert!(hues[2..].iter().all(|side| (side - hue(&theme, better).0).abs() < 10.0), "{accents:?}: {fills:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn harvey_balls_draw_quarter_wedges_as_native_curved_freeforms() {
     let element = create(&example("matrix/harvey-balls")).unwrap();

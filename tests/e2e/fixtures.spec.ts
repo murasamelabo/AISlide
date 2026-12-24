@@ -7,13 +7,9 @@ test('a sample that does not open names the core requests and the refusal', asyn
   await expect(openSample(page)).rejects.toThrow(/create_presentation: 200,[\s\S]* sample: 200, compile: 400\n[\s\S]*The report was refused/);
 });
 
-test('a sample that waits for an answer names the request that is open', async ({ page }) => {
-  const waiting = Promise.withResolvers<void>();
-  await page.route('**/api/core', async route => { if (route.request().postDataJSON().op === 'sample') waiting.resolve(); else await route.continue(); });
-  const opening = expect(openSample(page)).rejects.toThrow(/create_presentation: 200,[\s\S]* sample: no answer\n/);
-  await waiting.promise;
-  await page.close();
-  await opening;
+test('a sample that waits for an answer names the request that is open before the test runs out of time', async ({ page }) => {
+  await page.route('**/api/core', async route => { if (route.request().postDataJSON().op !== 'sample') await route.continue(); });
+  await expect(openSample(page, 10_000)).rejects.toThrow(/create_presentation: 200,[\s\S]* sample: no answer\n[\s\S]*more than 10 seconds/);
 });
 
 test('sample setup completes without waiting for unrelated load assets', async ({ page }) => {

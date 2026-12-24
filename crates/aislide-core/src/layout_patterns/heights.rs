@@ -43,7 +43,8 @@ pub(crate) fn level(needs: &[Need]) -> Option<Need> {
 }
 
 /// Heights for things that stand on each other in `room`, and whether each has at least what it needs. What fills any height takes all that the
-/// others leave. Without such a one they grow together, up to what each of them bears, and the rest of the room stays free below them.
+/// others leave, by its weight and never less than it takes by itself. Without such a one they grow together, up to what each of them bears, and
+/// the rest of the room stays free below them.
 fn share(needs: &[Need], weights: &[f64], room: f64) -> (Vec<f64>, bool) {
     let sum = |value: fn(&Need) -> f64| needs.iter().map(value).sum::<f64>();
     let (least, natural) = (sum(|need| need.least), sum(|need| need.natural));
@@ -55,10 +56,17 @@ fn share(needs: &[Need], weights: &[f64], room: f64) -> (Vec<f64>, bool) {
         let part = (natural - room) / (natural - least).max(1e-9);
         return (needs.iter().map(|need| need.natural - part * (need.natural - need.least)).collect(), true);
     }
-    let open: f64 = needs.iter().zip(weights).filter(|(need, _)| need.grows()).map(|(_, weight)| weight).sum();
-    if open > 0.0 {
-        let rest = room - needs.iter().filter(|need| !need.grows()).map(|need| need.natural).sum::<f64>();
-        return (needs.iter().zip(weights).map(|(need, weight)| if need.grows() { rest * weight / open } else { need.natural }).collect(), true);
+    let mut open: Vec<bool> = needs.iter().map(Need::grows).collect();
+    if open.contains(&true) {
+        // One that its weight gives too little takes its natural height, which leaves less for the others, so that the next one may be short then.
+        loop {
+            let rest = room - needs.iter().zip(&open).filter(|(_, open)| !**open).map(|(need, _)| need.natural).sum::<f64>();
+            let weight: f64 = weights.iter().zip(&open).filter(|(_, open)| **open).map(|(weight, _)| weight).sum();
+            let heights: Vec<f64> = needs.iter().zip(weights).zip(&open).map(|((need, own), open)| if *open { rest * own / weight } else { need.natural }).collect();
+            let short: Vec<usize> = (0..needs.len()).filter(|index| open[*index] && heights[*index] < needs[*index].natural - 1e-6).collect();
+            if short.is_empty() { return (heights, true); }
+            for index in short { open[index] = false; }
+        }
     }
     let part = ((room - natural) / (sum(|need| need.most) - natural).max(1e-9)).min(1.0);
     (needs.iter().map(|need| need.natural + part * (need.most - need.natural)).collect(), true)
@@ -187,6 +195,18 @@ mod tests {
         // Here the longest needs more than a quarter of the room, and the others give it that.
         let (rows, fits) = share(&[row(60.0), row(60.0), row(60.0), row(100.0)], &[1.0; 4], 376.0);
         assert!(fits && rows[..3] == [rows[0]; 3] && rows[3] > 100.0 && (rows.iter().sum::<f64>() - 376.0).abs() < 1e-6, "{rows:?}");
+    }
+
+    #[test]
+    fn what_fills_the_page_gets_its_share_by_weight_and_never_less_than_it_needs() {
+        let [large, small, text] = [Need::filling(200.0), Need::filling(100.0), Need::fixed(40.0)];
+        assert_eq!(share(&[large, small], &[1.0, 1.0], 500.0), (vec![250.0, 250.0], true));
+        // Half of the room is too little for the large one.
+        assert_eq!(share(&[large, small], &[1.0, 1.0], 320.0), (vec![200.0, 120.0], true));
+        assert_eq!(share(&[small, large], &[3.0, 1.0], 320.0), (vec![120.0, 200.0], true));
+        // What the first one takes more makes the second one short as well.
+        assert_eq!(share(&[Need::filling(300.0), Need::filling(110.0), small], &[1.0, 1.0, 2.0], 560.0), (vec![300.0, 110.0, 150.0], true));
+        assert_eq!(share(&[large, text, small], &[1.0, 1.0, 1.0], 340.0), (vec![200.0, 40.0, 100.0], true));
     }
 
     #[test]

@@ -360,6 +360,50 @@ test('chartEx funnel and waterfall use distinct geometry and explicit totals', a
   expect(errors).toEqual([]);
 });
 
+// The core draws a chart with a designed look as a picture, which has no texts for a screen reader.
+test('a designed funnel and waterfall still tell their values and which steps are totals', async ({ page }) => {
+  const chart = { ...bounds, y: 80, width: 540, height: 430, type: 'chart' as const };
+  await render(page, [
+    { ...chart, id: 'funnel', kind: 'funnel', categories: ['Start', 'Middle', 'End'], series: [{ name: 'Synthetic funnel', color: '@accent1', values: [120, 80, 40] }], options: { style: { text_size: 14 } } },
+    { ...chart, id: 'waterfall', x: 660, kind: 'waterfall', categories: ['Start', 'Change', 'Total'], series: [{ name: 'Synthetic waterfall', color: '@accent1', values: [120, -80, 40] }], options: { waterfall_totals: [0, 2], style: { text_size: 14 } } },
+  ]);
+  const shown = (id: string) => page.locator(`.slide-stage [data-element-id="${id}"] [data-core-preview="ready"] img`);
+  await expect(shown('funnel')).toHaveAttribute('alt', 'funnel chart: Start 120, Middle 80, End 40', { timeout: 20_000 });
+  await expect(shown('waterfall')).toHaveAttribute('alt', 'waterfall chart: Start 120 (total), Change -80, Total 40 (total)', { timeout: 20_000 });
+});
+
+// The list of slides stands before the slide in the page, and a deck has more charts than anybody sees at once.
+test('the core draws the chart of the open slide first, and those in the list when somebody sees them', async ({ page }) => {
+  const slides = Array.from({ length: 12 }, (_, index) => ({ id: `slide-${index + 1}`, title: `Chart ${index + 1}`, notes: '', background: 'FFFFFF', elements: [
+    { ...bounds, id: `chart-${index + 1}`, type: 'chart', kind: 'column', categories: ['A', 'B'], series: [{ name: 'Series', values: [index + 1, 2], color: '087F73' }], options: { style: { text_size: 14 } } },
+  ] }));
+  const drawn: string[] = [];
+  const opened = Promise.withResolvers<void>();
+  await page.route('**/api/core', async (route) => {
+    const request = route.request().postDataJSON();
+    if (request.op === 'create_presentation') return route.fulfill({ json: { version: 1, id: 'many-charts', revision: 0, hash: 'synthetic', sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Synthetic charts', width: 1280, height: 720, slides } } });
+    if (request.op === 'render_element_preview') { drawn.push(request.element.id); await opened.promise; }
+    await route.continue();
+  });
+  const small = page.locator('.thumbnail');
+  const seen = () => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await page.goto('/');
+  await expect.poll(() => drawn).toEqual(['chart-1']);
+  // While the first picture is made somebody opens the third slide and looks at the end of the list.
+  await small.nth(2).click();
+  await expect(page.locator('.slide-stage [data-element-id="chart-3"] [data-core-preview]')).toHaveAttribute('data-core-preview', 'pending');
+  await small.last().scrollIntoViewIfNeeded();
+  await seen();
+  opened.resolve();
+  await expect(small.last().locator('[data-core-preview]')).toHaveAttribute('data-core-preview', 'ready', { timeout: 20_000 });
+  expect(drawn.slice(0, 2)).toEqual(['chart-1', 'chart-3']);
+  expect(drawn).not.toContain('chart-2');
+  await small.nth(1).scrollIntoViewIfNeeded();
+  await expect(small.nth(1).locator('[data-core-preview]')).toHaveAttribute('data-core-preview', 'ready', { timeout: 20_000 });
+  await expect(page.locator('.slide-stage [data-core-preview]')).toHaveAttribute('data-core-preview', 'ready');
+  expect(new Set(drawn).size).toBe(drawn.length);
+});
+
 test('an edit in Studio keeps the parts of a chart look that still fit the chart', async ({ page }) => {
   await render(page, [text]);
   const looks = await page.evaluate(async () => {
@@ -378,9 +422,9 @@ test('a chart of another kind leaves behind what that kind does not have', async
   const options = await page.evaluate(async () => {
     const path = '/src/chart-render.ts';
     const { refitLook } = await import(path);
-    const turn = (from: string, to: string, options: object) => {
+    const turn = (from: string, to: string, options: object, set: object = {}) => {
       const chart = { kind: from, categories: ['A', 'B'], series: [{ name: 'Series', color: '@accent1', values: [1, 2] }], options };
-      return JSON.parse(JSON.stringify(refitLook({ ...chart, kind: to }, chart).options));
+      return JSON.parse(JSON.stringify(refitLook({ ...chart, kind: to, options: { ...options, ...set } }, chart).options));
     };
     const style = { text_size: 18 };
     const own = { style, primary_axis: { label_position: 'hidden' }, data_labels: { show_value: true, show_percent: false } };
@@ -404,6 +448,16 @@ test('a chart of another kind leaves behind what that kind does not have', async
       turn('column', 'percent_stacked_column', { primary_axis: { min: 0, max: 200, number_format: '#,##0', label_position: 'low' } }),
       // A funnel has neither axes nor labels that somebody can set.
       turn('column', 'funnel', { ...own, legend: 'top' }),
+      // The axis below points counts. The one below columns names them, and it still runs the way that somebody has set.
+      turn('scatter', 'column', { style, category_axis: { min: 0, max: 10, major_unit: 2, minor_unit: 1, reverse: true, number_format: '0.0' }, primary_axis: { max: 8 } }),
+      turn('bubble', 'line', { category_axis: { log_base: 10, label_position: 'low' } }),
+      turn('scatter', 'bubble', { category_axis: { min: 0, max: 10 } }),
+      // Without the lines of a combination nothing stands on the second axis.
+      turn('combo', 'column', { primary_axis: { max: 50 }, secondary_axis: { min: 0 } }),
+      // What somebody sets together with the new kind is meant for that one.
+      turn('percent_stacked_column', 'column', { primary_axis: { min: 0.2, max: 1, number_format: '0%' } }, { primary_axis: { min: 0.2, max: 500, number_format: '#,##0' } }),
+      turn('stacked_bar', 'percent_stacked_bar', { category_axis: { reverse: true } }, { primary_axis: { max: 1, major_unit: 0.25, number_format: '0%' } }),
+      turn('pie', 'column', { data_labels: { show_percent: true, number_format: '0.0%' } }, { data_labels: { show_percent: true, show_value: true, number_format: '0%' } }),
     ];
   });
   const style = { text_size: 18 };
@@ -421,7 +475,48 @@ test('a chart of another kind leaves behind what that kind does not have', async
     { data_labels: { show_value: true, position: 'center' } },
     { primary_axis: { label_position: 'low' } },
     { style, legend: 'top' },
+    { style, category_axis: { reverse: true, number_format: '0.0' }, primary_axis: { max: 8 } },
+    { category_axis: { label_position: 'low' } },
+    { category_axis: { min: 0, max: 10 } },
+    { primary_axis: { max: 50 } },
+    { primary_axis: { max: 500, number_format: '#,##0' } },
+    { category_axis: { reverse: true }, primary_axis: { max: 1, major_unit: 0.25, number_format: '0%' } },
+    { data_labels: { show_value: true, number_format: '0%' } },
   ]);
+});
+
+test('the core takes a chart of points or a combination as one of another kind', async ({ page }) => {
+  await render(page, [text]);
+  const result = await page.evaluate(async () => {
+    const load = (path: string) => import(path);
+    const [{ refitLook }, { core }] = await Promise.all([load('/src/chart-render.ts'), load('/src/api.ts')]);
+    const chart = { id: 'chart', type: 'chart', x: 80, y: 80, width: 800, height: 480, categories: ['1', '4', '9'] };
+    const measured = { name: 'Measured', color: '@accent1', values: [3, 5, 7], trendline: { kind: 'linear' } };
+    const errors = (direction: string) => ({ error_bars: { kind: 'fixed_value', value: 1, direction } });
+    const points = { category_axis: { min: 0, max: 10, major_unit: 2, minor_unit: 1, reverse: true } };
+    const charts = [
+      { ...chart, kind: 'scatter', series: [{ ...measured, ...errors('x') }], options: points },
+      { ...chart, kind: 'bubble', series: [{ ...measured, ...errors('y'), bubble_sizes: [1, 2, 3] }], options: { ...points, style: { text_size: 14 } } },
+      { ...chart, kind: 'combo', series: [{ ...measured, kind: 'column' }, { ...measured, name: 'Share', kind: 'line', axis: 'secondary' }], options: { secondary_axis: { min: 0, max: 10 } } },
+    ];
+    const refused: string[] = [];
+    const turned: Record<string, object> = {};
+    for (const before of charts) for (const kind of ['column', 'bar', 'line', 'area', 'scatter', 'stacked_column', 'percent_stacked_bar', 'column3d', 'radar', ...(before.series.length === 1 ? ['pie', 'doughnut', 'funnel'] : [])]) {
+      if (kind === before.kind) continue;
+      const element = refitLook({ ...before, kind }, before);
+      turned[`${before.kind} ${kind}`] = JSON.parse(JSON.stringify(element.series[0]));
+      try { await core({ op: 'new_document', id: 'turned', deck: { version: 1, title: 'Turned', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Chart', notes: '', background: 'FFFFFF', elements: [element] }] } }); }
+      catch (error) { refused.push(`${before.kind} to ${kind}: ${error instanceof Error ? error.message : error}`); }
+    }
+    return { refused, turned };
+  });
+  expect(result.refused).toEqual([]);
+  const plain = { name: 'Measured', color: '@accent1', values: [3, 5, 7] };
+  // What the new kind can have as well stays.
+  expect(result.turned['scatter column']).toEqual({ ...plain, trendline: { kind: 'linear' } });
+  expect(result.turned['bubble column']).toEqual({ ...plain, trendline: { kind: 'linear' }, error_bars: { kind: 'fixed_value', value: 1, direction: 'y' } });
+  expect(result.turned['combo line']).toEqual({ ...plain, trendline: { kind: 'linear' } });
+  expect(result.turned['scatter pie']).toEqual(plain);
 });
 
 test('all eighteen kinds remain bounded on desktop and mobile with fonts ready', async ({ page }, testInfo) => {

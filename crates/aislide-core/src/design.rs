@@ -361,7 +361,7 @@ fn without_prompt(element: &mut Element) {
 
 pub fn assign_layout_with_options(deck: Deck, slide_id: &str, layout_id: &str, preserve_freeform: bool) -> Result<Deck> { put_on_layout(deck, slide_id, layout_id, preserve_freeform, false) }
 
-/// `assign_layout_with_options`, and with `complete` every placeholder of the layout, as a picture of the layout shows them.
+/// `assign_layout_with_options`, and with `complete` every placeholder of the layout with its prompt, as a picture of the layout shows them.
 pub(crate) fn put_on_layout(mut deck: Deck, slide_id: &str, layout_id: &str, preserve_freeform: bool, complete: bool) -> Result<Deck> {
     let design = deck.design.get_or_insert_with(Design::default);
     let layout = resolve_layout(design, layout_id)?.clone();
@@ -380,7 +380,7 @@ pub(crate) fn put_on_layout(mut deck: Deck, slide_id: &str, layout_id: &str, pre
             else if let Some(mut source) = if chosen && !complete { crate::fields::taken(&beside, template) } else { Some(template).filter(|_| !crate::fields::left_out(&layout, template, numbered)) }.cloned() {
                 if let Element::Text { id, .. } = &mut source { template.bounds().0.clone_into(id); }
                 let mut added = inherit(&crate::fields::instantiate(&source, &format!("slide:{}", slide.id), position + 1), template);
-                if layout.source_id.is_some() && crate::fields::special(template).is_none() { without_prompt(&mut added); }
+                if !complete && layout.source_id.is_some() && crate::fields::special(template).is_none() { without_prompt(&mut added); }
                 let used: BTreeSet<_> = crate::model::element_list(&slide.elements).into_iter().map(|element| element.bounds().0).collect();
                 if used.contains(added.bounds().0) {
                     let id = (1..=257).map(|number| format!("layout-placeholder-{number}")).find(|id| !used.contains(id.as_str())).ok_or_else(|| Error::Limit("layout placeholder IDs exhausted".into()))?;

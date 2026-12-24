@@ -1286,7 +1286,9 @@ or the like, the rows and columns that stay keep their IDs with every edit. An e
 is rejected where nothing tells to which row or column it belongs: when the file has
 a strikethrough in only one of two rows that look the same, and one of the two goes,
 or when nothing is left of the words in the row with the strikethrough and a new row
-comes beside it. Give one of the two other words in the first case, change the words
+comes beside it. The first case also covers two rows of one color, where the file has
+a tint of the theme in one of them and the same color as plain RGB in the other. Give
+one of the two other words in the first case, change the words
 and the rows one after the other in the second, and export and open the presentation
 again in between. In a document that an earlier version made these things stay at
 their place in a grid of the same size, whatever its cells say then: open the PPTX
@@ -1763,7 +1765,9 @@ guards, without accepting it into a session. Input contains `kind`, `base64`,
 alphanumeric/underscore/hyphen `prefix` of 1-32 bytes and a nonblank `name`
 of at most 60 characters. The response contains the base revision/hash,
 candidate hash, complete candidate `design`, added `master_ids`, `layout_ids`,
-unique `preview_slides`, warnings and `office_visual_parity:false`.
+unique `preview_slides`, warnings and `office_visual_parity:false`. The
+`preview_slides` show the words that a layout has in its placeholders. On a
+slide that gets the layout they are a prompt and stay out.
 
 `import_masters` takes the same arguments plus `expected_candidate_hash`,
 recomputes the candidate and returns the normal transaction result. The
@@ -1802,7 +1806,7 @@ environment when needed, because the official SDK uses an environment allowlist.
 | Operation | Request fields besides op | Result |
 | --- | --- | --- |
 | `new_document` | `id`, `deck`, optional `sources`, `bindings`, `report`, `parts` | Canonical document with revision 0 and content hash. `parts` are the diagrams of the deck as `compile` returns them; without them the diagrams stay groups of shapes |
-| `update_report` | `document`, `expected_revision`, `report`, optional `design_preset` | Updated document, inverse receipt, changed JSON paths and the `issues` of `compile`. The slides of a document that was made from a report are made anew in its present design or in that of another preset; edits on slides, sources and bindings are replaced ([changing the report later](authoring/report-sections.md#changing-the-report-later)) |
+| `update_report` | `document`, `expected_revision`, `report`, optional `design_preset` | Updated document, inverse receipt, changed JSON paths and the `issues` of `compile`. The slides of a document that was made from a report are made anew in its present design or in that of another preset; edits on slides are replaced, and the `bindings` to cells of `sources` go with their values ([changing the report later](authoring/report-sections.md#changing-the-report-later)) |
 | `transaction` | `document`, `transaction: {expected_revision, expected_hash, operations}` | Updated document, inverse receipt, changed JSON paths |
 | `undo_transaction` | `document`, `expected_revision`, `receipt` | Updated document and a receipt usable for redo |
 | `export_project` | `document` | `base64`, `filename`, `checkpoint`, `checkpoint_filename`, layout evidence |
@@ -2290,7 +2294,9 @@ charts), `tolerant` (large diagonal edges, arrows, chevrons, ovals; 1.15) or
 `strict` (large circles, curved outlines, square shapes or images; 1.05), and
 categories whose area, unit count or geography encodes data are strict at
 1.02. Visual preflight reports `PART_ASPECT_DISTORTED` when a stretched part
-exceeds its measured tolerance.
+exceeds its measured tolerance. A definition that `create_part` would refuse is
+refused here as well, unless only a text is too long for its frame: another frame
+can hold it.
 
 This placement override applies to part creation/direct insertion. Guided
 creation subsequently fits its part into the guided body region, so use
@@ -2313,7 +2319,7 @@ unchanged. Focus/KPI magnitude formatting remains separate.
 
 The catalog marks with `boxes:true` the presets whose entries stand in boxes: `before-after`, `cycle`, `set`, `list-set`, `list-horizontal` and `list-enumeration` in the variants `balanced`, `focus` and `labeled`, `cross/balanced`, `cross/focus`, `layer/balanced`, `layer/labeled`, `list/focus`, `list/labeled`, `list-horizontal/kpi-cards`, `list-horizontal/icon-cards` and `contrast/panels`. It also marks `matrix/labeled` and `contrast/labeled`, a native table that looks like the tables of `compose_slide` in every design. The boxes of the others look like the cards of the deck (`card` of [`design_tokens`](#design-tokens)). They are drawn in the size of their frame, so nothing in them is stretched, with the largest text that fits and is no larger than the text of the slide. A box ends where its words end, and what a tall frame has left stays free. In a frame that is too small for that text, `add_part`, `insert_part`, `update_part` and `create_part` draw the whole part smaller, but never smaller than a drawing of 1152 x 512 px scaled into the frame, and preflight names text that has become hard to read. `compose_slide` and guided creation refuse the part instead, because the text sizes of their slides are those of the design. Key figure cards and icon cards have fixed sizes and are refused in both cases; on a page larger than 1280 x 720 they grow with the page. `balanced` and `focus` of `list-horizontal` and `list-enumeration` and `list/focus` have thin lines between their entries in every design.
 
-It marks with `signals:true` the presets that say by a color which values are good and which are bad: `list-horizontal/kpi-cards`, `horizontal-bar-graph/bullet`, `water-fall/variance`, `matrix/heatmap`, `matrix/risk` and `flow/journey`. The colors mean the same in every design. Good is the accent color or, where that is close to a red, the first color of the theme that is not. Bad is a red (`C0392B`). The middle zone of a risk matrix is a yellow or an orange of the theme, and so is what lies on the worse side of the midpoint of a heatmap, because a value below an average is not bad by itself. The bars of `gantt-chart/schedule` and the boxes of `list/checklist` have the same colors. A key figure whose `status` is `good` or `bad` has a dot in that color beside its label, or the color under its label where the cards have a name on a color; `accent` sets a color of your own.
+It marks with `signals:true` the presets that say by a color which values are good and which are bad: `list-horizontal/kpi-cards`, `horizontal-bar-graph/bullet`, `water-fall/variance`, `matrix/heatmap`, `matrix/risk` and `flow/journey`. The colors mean the same in every design. Good is the accent color or, where that is close to a red, the first color of the theme that is not. Bad is a red (`C0392B`). The middle zone of a risk matrix is a yellow or an orange of the theme, and so is what lies on the worse side of the midpoint of a heatmap, because a value below an average is not bad by itself. Where the good color of a theme is a yellow or an orange as well, the better side of a heatmap has the first accent color between a blue-green and a violet, or a blue (`2B6CB0`), so that the two sides never look alike. The bars of `gantt-chart/schedule` and the boxes of `list/checklist` have the same colors. A key figure whose `status` is `good` or `bad` has a dot in that color beside its label, or the color under its label where the cards have a name on a color; `accent` sets a color of your own.
 
 It marks with `centered:true` the presets in which a word stands at the middle of the height of its box and a name next to what explains it, in which no box stays empty where the entries have no explanations, and in which lines end where a reader pauses, as they do on composed slides: `flow`, `vertical-flow`, `tree`, `correlation`, `radiation`, `venn`, `triangle`, `pyramid`, `puzzle` and `step` in the variants `balanced`, `focus` and `labeled`, `matrix`, `contrast` and `gantt-chart` in `balanced` and `focus`, and `layer/focus`. They look alike in every design. In `gantt-chart/focus` a percentage stands in the larger part of its bar, the one that is done or the one that is left.
 

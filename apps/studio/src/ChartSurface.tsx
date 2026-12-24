@@ -2,7 +2,7 @@
 import type { ComponentProps } from 'react'
 import type { AxisOptions, Element, Theme } from './types'
 import { cssColor, fontFamily } from './design'
-import { axisDomain, axisTicks, chartWarnings, dataLabel, numberFormat, seriesColor, waterfallData } from './chart-render'
+import { axisDomain, axisTicks, chartDescription, chartWarnings, dataLabel, numberFormat, seriesColor, waterfallData } from './chart-render'
 import './document-render.css'
 import { CoreElementPreview } from './RichTextSurface'
 
@@ -112,16 +112,16 @@ function ExtendedChartSurface({ element, theme }: { element: ChartElement; theme
     <Bar dataKey="range" name={element.series[0].name} fill={shade} isAnimationActive={false} />
     {legend}
   </ComposedChart>
-  return <div className="document-chart" data-chart-layout={element.kind} role="img" aria-label={`${element.kind} chart: ${element.categories.map((category, index) => `${category} ${element.series[0].values[index]}${data[index]?.total ? ' (total)' : ''}`).join(', ')}`} title={warnings.join('; ')} data-preview-warnings={warnings.join('; ')} style={{ width: element.width, height: element.height, background: cssColor('@lt1', theme), fontFamily: fontFamily(null, theme) }}>{rendering}</div>
+  return <div className="document-chart" data-chart-layout={element.kind} role="img" aria-label={chartDescription(element)} title={warnings.join('; ')} data-preview-warnings={warnings.join('; ')} style={{ width: element.width, height: element.height, background: cssColor('@lt1', theme), fontFamily: fontFamily(null, theme) }}>{rendering}</div>
 }
 
 export function ChartSurface({ element, theme }: { element: ChartElement; theme?: Theme }) {
   // One renderer draws a chart with a designed look everywhere: the core's, which follows the exported file. Charts without a look keep the drawing below.
-  if (element.options?.style) return <CoreElementPreview element={{ ...element, x: 0, y: 0 }} theme={theme} label={`${element.kind} chart: ${element.series.map((series) => series.name).join(', ')}`} />
+  if (element.options?.style) return <CoreElementPreview element={{ ...element, x: 0, y: 0 }} theme={theme} label={chartDescription(element)} />
   const advanced = element.series.some((series) => series.trendline || series.error_bars)
     || [element.options?.primary_axis, element.options?.secondary_axis, element.options?.category_axis].some((axis) => axis && Object.values(axis).some((value) => value != null && value !== false))
     || element.options?.data_labels?.number_format
-  if (advanced && !['pie', 'pie3d', 'doughnut', 'radar', 'radar_filled', 'funnel', 'waterfall', 'histogram', 'box_whisker', 'treemap', 'sunburst'].includes(element.kind)) return <CoreElementPreview element={{ ...element, x: 0, y: 0 }} theme={theme} label={`${element.kind} chart: ${element.series.map((series) => series.name).join(', ')}`} />
+  if (advanced && !['pie', 'pie3d', 'doughnut', 'radar', 'radar_filled', 'funnel', 'waterfall', 'histogram', 'box_whisker', 'treemap', 'sunburst'].includes(element.kind)) return <CoreElementPreview element={{ ...element, x: 0, y: 0 }} theme={theme} label={chartDescription(element)} />
   if (['histogram', 'box_whisker', 'treemap', 'sunburst'].includes(element.kind)) return <TypedChartSurface element={element} theme={theme} />
   if (element.kind === 'funnel' || element.kind === 'waterfall') return <ExtendedChartSurface element={element} theme={theme} />
   const options = element.options
@@ -207,5 +207,5 @@ export function ChartSurface({ element, theme }: { element: ChartElement; theme?
       return <Bar key={index} {...common} fill={cssColor(seriesColor(series), theme)} stackId={stacked ? 'stack' : undefined}>{labels(index)}</Bar>
     })}
   </ComposedChart>
-  return <div className="document-chart" role="img" aria-label={`${element.kind} chart: ${element.series.map((series) => series.name).join(', ')}`} title={warnings.join('; ') || undefined} data-preview-warnings={warnings.join('; ') || undefined} style={{ width: element.width, height: element.height, background: cssColor('@lt1', theme), fontFamily: fontFamily(null, theme) }}>{rendering}</div>
+  return <div className="document-chart" role="img" aria-label={chartDescription(element)} title={warnings.join('; ') || undefined} data-preview-warnings={warnings.join('; ') || undefined} style={{ width: element.width, height: element.height, background: cssColor('@lt1', theme), fontFamily: fontFamily(null, theme) }}>{rendering}</div>
 }

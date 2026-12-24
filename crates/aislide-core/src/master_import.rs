@@ -124,6 +124,7 @@ fn check_master(source: &Source, id: &str) -> Result<()> {
     }
     let master_map = crate::native::try_part_color_map(&source.package, &part.path)?;
     check_part(source, part, &master.elements, theme, None)?;
+    check_body_size(source, part, &design.layouts.iter().enumerate().filter(|(_, layout)| layout.master_id == id).collect::<Vec<_>>())?;
     for layout in design.layouts.iter().filter(|layout| layout.master_id == id) {
         let lp = source.native.layouts.iter().find(|p| p.id == layout.id).ok_or_else(|| Error::Invalid("source layout binding missing".into()))?;
         if crate::native::layout_remaps_master_artwork(&source.package, &lp.path, &part.path) {
@@ -132,6 +133,18 @@ fn check_master(source: &Source, id: &str) -> Result<()> {
         check_part(source, lp, &layout.elements, theme, Some(master_map))?;
     }
     Ok(())
+}
+
+/// A design says nothing about the size that bodies have on their master. The one that is written for it has the size of most of them on its
+/// layouts, so a source where that is another one would lose its own. The versions before wrote one size for all, which stands for nothing.
+fn check_body_size(source: &Source, part: &NativePart, layouts: &[(usize, &SlideLayout)]) -> Result<()> {
+    use crate::native::{child, P};
+    let xml = crate::pptx::parse(source.package.text(&part.path)?)?;
+    let own = child(xml.root_element(), P, "txStyles").and_then(|styles| child(styles, P, "bodyStyle")).and_then(crate::text_styles::own_body_size);
+    let most = crate::pptx::body_size(layouts);
+    let Some(size) = own.filter(|size| *size != most) else { return Ok(()) };
+    let points = |size: u32| f64::from(size) / 100.0;
+    Err(Error::Unsupported(format!("source master text styles cannot be preserved by editable master import: body text has {} pt on the master and {} pt on most of its layouts; give both the same size in the source", points(size), points(most))))
 }
 
 fn check_slide(source: &Source, id: &str) -> Result<()> {
