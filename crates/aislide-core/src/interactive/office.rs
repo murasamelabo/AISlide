@@ -147,7 +147,7 @@ fn export_target(document:&Document,own_addin:Option<(&str,&str)>,labs:&[super::
             return Err(Error::Invalid("JavaScript lab selections must identify unique existing managed interactive components".into()));
         }
     }
-    if managed.iter().any(|part| part.stale) { return Err(Error::Conflict("interactive metadata is stale; do not replace manually edited content with active playback".into())); }
+    if let Some(part) = managed.iter().find(|part| part.stale) { return Err(Error::Conflict(format!("interactive metadata is stale; do not replace manually edited content with active playback: {} on slide {} was edited after it was drawn. Undo that edit, or insert the part again", part.element_id, part.slide_id))); }
     let static_export = crate::document::export_presentation(document)?;
     let bytes = STANDARD.decode(static_export["base64"].as_str().ok_or_else(||Error::Invalid("static export omitted its PPTX".into()))?).map_err(|_|Error::Invalid("static export base64".into()))?;
     let mut package = Package::open(bytes)?;

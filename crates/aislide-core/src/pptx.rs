@@ -44,10 +44,12 @@ fn group(writer: &mut XmlWriter) {
 }
 
 pub(crate) fn color(writer: &mut XmlWriter, value: &str) {
-    writer.start_element("a:solidFill");
+    writer.start_element("a:solidFill"); color_value(writer, value); writer.end_element();
+}
+
+fn color_value(writer: &mut XmlWriter, value: &str) {
     if let Some(slot) = value.strip_prefix('@') { empty(writer, "a:schemeClr", &[("val", slot)]); }
     else { empty(writer, "a:srgbClr", &[("val", value)]); }
-    writer.end_element();
 }
 
 fn transform(writer: &mut XmlWriter, name: &str, x: f64, y: f64, width: f64, height: f64) {
@@ -61,7 +63,7 @@ fn emu(value: f64) -> String { (value * 9525.0).round().to_string() }
 
 fn formatted_text_body(writer: &mut XmlWriter, name: &str, text: &str, size: f64, shade: &str, bold: bool, format: &TextFormat, link_id: Option<&str>, theme: &Theme) {
     writer.start_element(name);
-    if format.inherit_layout && format.placeholder.is_some() && format.paragraphs.is_empty() && format.padding.is_none() {
+    if format.inherit_layout && format.placeholder.is_some() && format.paragraphs.is_empty() && format.padding.is_none() && format.autofit.is_none() {
         empty(writer, "a:bodyPr", &[]); empty(writer, "a:lstStyle", &[]);
         for line in text.split('\n') {
             writer.start_element("a:p"); writer.start_element("a:r"); writer.start_element("a:rPr"); writer.write_attribute("lang", "ja-JP");
@@ -75,7 +77,10 @@ fn formatted_text_body(writer: &mut XmlWriter, name: &str, text: &str, size: f64
     for (key, value) in [("lIns", padding.left), ("tIns", padding.top), ("rIns", padding.right), ("bIns", padding.bottom)] { writer.write_attribute(key, &emu(value)); }
     writer.write_attribute("wrap", "square");
     writer.write_attribute("anchor", match format.vertical { VerticalAlign::Top => "t", VerticalAlign::Middle => "ctr", VerticalAlign::Bottom => "b" });
-    empty(writer, "a:noAutofit", &[]);
+    match format.autofit {
+        None => empty(writer, "a:noAutofit", &[]),
+        Some(fit) => { writer.start_element("a:normAutofit"); for (name, value) in fit.attributes() { writer.write_attribute(name, &value); } writer.end_element(); }
+    }
     writer.end_element();
     writer.start_element("a:lstStyle");
     let preserve_frame = name == "p:txBody" && !format.paragraphs.is_empty() && {
@@ -92,16 +97,22 @@ fn formatted_text_body(writer: &mut XmlWriter, name: &str, text: &str, size: f64
     }
     writer.end_element();
     if !format.paragraphs.is_empty() {
-        for paragraph in &format.paragraphs {
-            writer.start_element("a:p"); writer.start_element("a:pPr");
-            rich_paragraph_properties(writer, size, format, paragraph);
-            writer.end_element();
+        for (index, paragraph) in format.paragraphs.iter().enumerate() {
+            if paragraph.continued {
+                let end = format.paragraphs[index - 1].runs.last().map(|run| &run.style);
+                writer.start_element("a:br"); styled_run_properties(writer, "a:rPr", size, shade, bold, format, None, theme, end); writer.end_element();
+            } else {
+                writer.start_element("a:p"); writer.start_element("a:pPr");
+                rich_paragraph_properties(writer, size, format, paragraph);
+                writer.end_element();
+            }
             for run in &paragraph.runs {
                 writer.start_element(if run.field.is_some() { "a:fld" } else { "a:r" });
                 if let Some(field) = &run.field { writer.write_attribute("id", &field.id); writer.write_attribute("type", &field.kind); }
                 styled_run_properties(writer, "a:rPr", size, shade, bold, format, link_id, theme, Some(&run.style));
                 writer.start_element("a:t"); writer.write_text(&quick_xml::escape::escape(&run.text)); writer.end_element(); writer.end_element();
             }
+            if format.paragraphs.get(index + 1).is_some_and(|next| next.continued) { continue; }
             empty(writer, "a:endParaRPr", &[("lang", "ja-JP"), ("sz", &(size * 75.0).round().to_string())]);
             writer.end_element();
         }
@@ -122,6 +133,47 @@ fn formatted_text_body(writer: &mut XmlWriter, name: &str, text: &str, size: f64
         writer.end_element();
     }
     writer.end_element();
+}
+
+/// What somebody types into a body placeholder later looks like composed text: the same distance of lines, and from the second level on that of
+/// paragraphs and a bullet in the accent color with the text beside it. The first level has no bullet, as composed text has none unless it is
+/// asked for. It says nothing about the space behind a paragraph and the color of a bullet either: the texts that AISlide writes leave both
+/// open, and PowerPoint would take them from here. On the levels below they state them (`rich_paragraph_properties`). `size` is that of the
+/// first level in hundredths of a point.
+fn body_levels(writer: &mut XmlWriter, size: u32) {
+    // Half a point is the smallest step.
+    let part = |share: f64| (f64::from(size) * share / 50.0).round() as u32 * 50;
+    for (level, size) in [size, part(5.0 / 6.0), part(0.75), part(0.75), part(0.75)].into_iter().enumerate() {
+        writer.start_element(&format!("a:lvl{}pPr", level + 1));
+        // One em of a size in hundredths of a point.
+        let em = size * 127;
+        writer.write_attribute("marL", &(em * level as u32).to_string());
+        writer.write_attribute("indent", &if level == 0 { "0".into() } else { format!("-{em}") });
+        write_spacing(writer, "a:lnSpc", crate::composition_rhythm::times(1.35));
+        if level == 0 { empty(writer, "a:buNone", &[]); } else {
+            write_spacing(writer, "a:spcAft", crate::rich_text::Spacing::Points(size / 2));
+            writer.start_element("a:buClr"); color_value(writer, "@accent1"); writer.end_element();
+            empty(writer, "a:buChar", &[("char", "\u{2022}")]);
+        }
+        writer.start_element("a:defRPr"); writer.write_attribute("sz", &size.to_string()); color(writer, "@dk1"); empty(writer, "a:latin", &[("typeface", "+mn-lt")]); writer.end_element();
+        writer.end_element();
+    }
+}
+
+/// The style that `body_levels` gives a master, in a `p:txStyles` of its own, for whoever has to know it again in a file.
+pub(crate) fn body_style(size: u32) -> String {
+    String::from_utf8(xml("p:txStyles", |writer| { writer.start_element("p:bodyStyle"); body_levels(writer, size); writer.end_element(); })).unwrap_or_default()
+}
+
+/// The size of most body texts on the layouts of a master in hundredths of a point, and 24 pt where they have none.
+fn body_size(layouts: &[(usize, &crate::design::SlideLayout)]) -> u32 {
+    let mut sizes: BTreeMap<u32, usize> = BTreeMap::new();
+    for element in layouts.iter().flat_map(|(_, layout)| &layout.elements) {
+        if let Element::Text { font_size, format, .. } = element {
+            if format.placeholder.as_ref().is_some_and(|placeholder| placeholder.kind == PlaceholderKind::Body) { *sizes.entry((font_size * 75.0).round() as u32).or_default() += 1; }
+        }
+    }
+    sizes.into_iter().max_by_key(|(size, count)| (*count, *size)).map_or(2400, |(size, _)| size)
 }
 
 fn paragraph_properties(writer: &mut XmlWriter, size: f64, format: &TextFormat) {
@@ -149,11 +201,18 @@ fn rich_paragraph_properties(writer: &mut XmlWriter, size: f64, format: &TextFor
     writer.write_attribute("algn", match alignment { TextAlign::Center => "ctr", TextAlign::Right => "r", TextAlign::Justify => "just", TextAlign::Left => "l" });
     if let Some(level) = paragraph.level { writer.write_attribute("lvl", &level.to_string()); }
     let (margin, indent) = crate::rich_text::paragraph_indents(paragraph, format, size);
-    if paragraph.margin_left.is_some() || bullet != Bullet::None { writer.write_attribute("marL", &margin.to_string()); }
-    if paragraph.indent.is_some() || bullet != Bullet::None { writer.write_attribute("indent", &indent.to_string()); }
+    let placed = bullet != Bullet::None || margin != 0 && !crate::rich_text::earlier();
+    if paragraph.margin_left.is_some() || placed { writer.write_attribute("marL", &margin.to_string()); }
+    if paragraph.indent.is_some() || placed { writer.write_attribute("indent", &indent.to_string()); }
     write_spacing(writer, "a:lnSpc", paragraph.line_spacing.unwrap_or(crate::rich_text::Spacing::Percent(115000)));
     if let Some(spacing) = paragraph.space_before { write_spacing(writer, "a:spcBef", spacing); }
-    if let Some(spacing) = paragraph.space_after { write_spacing(writer, "a:spcAft", spacing); }
+    // Below the first level the master says how far paragraphs stand apart and which color their bullets have (`body_levels`). A text that leaves
+    // it open has no space there, and bullets in the color of their words.
+    let below = paragraph.level.is_some_and(|level| level > 0) && !crate::rich_text::earlier()
+        && format.placeholder.as_ref().is_some_and(|placeholder| matches!(placeholder.kind, PlaceholderKind::Body | PlaceholderKind::Subtitle));
+    if let Some(spacing) = paragraph.space_after.or(below.then_some(crate::rich_text::Spacing::Points(0))) { write_spacing(writer, "a:spcAft", spacing); }
+    if let Some(shade) = &paragraph.bullet_color { writer.start_element("a:buClr"); color_value(writer, shade); writer.end_element(); }
+    else if below && bullet != Bullet::None { empty(writer, "a:buClrTx", &[]); }
     match bullet {
         Bullet::None => empty(writer, "a:buNone", &[]),
         Bullet::Bullet => empty(writer, "a:buChar", &[("char", paragraph.bullet_character.as_deref().unwrap_or("\u{2022}"))]),
@@ -585,7 +644,9 @@ pub fn export_pptx(deck: &Deck) -> Result<Vec<u8>> {
             clr_map(writer); writer.start_element("p:sldLayoutIdLst");
             for (layout_index, _) in &layouts { empty(writer, "p:sldLayoutId", &[("id", &(2147483648u64 + design.masters.len() as u64 + *layout_index as u64).to_string()), ("r:id", &format!("rIdLayout{}", layout_index + 1))]); } writer.end_element();
             writer.start_element("p:txStyles"); for (tag, size) in [("p:titleStyle", "3200"), ("p:bodyStyle", "2400"), ("p:otherStyle", "1800")] {
-                writer.start_element(tag); writer.start_element("a:lvl1pPr"); writer.start_element("a:defRPr"); writer.write_attribute("sz", size); color(writer, "@dk1"); empty(writer, "a:latin", &[("typeface", if tag == "p:titleStyle" { "+mj-lt" } else { "+mn-lt" })]); writer.end_element(); writer.end_element(); writer.end_element();
+                writer.start_element(tag);
+                if tag == "p:bodyStyle" && !crate::rich_text::earlier() { body_levels(writer, body_size(&layouts)); writer.end_element(); continue; }
+                writer.start_element("a:lvl1pPr"); writer.start_element("a:defRPr"); writer.write_attribute("sz", size); color(writer, "@dk1"); empty(writer, "a:latin", &[("typeface", if tag == "p:titleStyle" { "+mj-lt" } else { "+mn-lt" })]); writer.end_element(); writer.end_element(); writer.end_element();
             } writer.end_element();
         }));
         decorate_part(&mut parts, &path, &elements, &ids)?;
@@ -608,7 +669,10 @@ pub fn export_pptx(deck: &Deck) -> Result<Vec<u8>> {
         let ids: BTreeMap<_, _> = elements.iter().enumerate().map(|(index, element)| (element.bounds().0, index + 2)).collect();
         let path = format!("ppt/slideLayouts/slideLayout{number}.xml");
         parts.insert(path.clone(), xml("p:sldLayout", |writer| {
-            writer.write_attribute("type", if layout.elements.is_empty() { "blank" } else { "cust" }); writer.write_attribute("preserve", "1");
+            if layout.hides_master() { writer.write_attribute("showMasterSp", "0"); }
+            // Earlier versions called a layout blank only when it had nothing at all, not even a page number.
+            let blank = if crate::rich_text::earlier() { layout.elements.is_empty() } else { layout.is_blank() };
+            writer.write_attribute("type", if blank { "blank" } else { "cust" }); writer.write_attribute("preserve", "1");
             writer.start_element("p:cSld"); writer.write_attribute("name", &quick_xml::escape::escape(&layout.name));
             if let Some(background) = &layout.background { writer.start_element("p:bg"); writer.start_element("p:bgPr"); color(writer, background); empty(writer, "a:effectLst", &[]); writer.end_element(); writer.end_element(); }
             writer.start_element("p:spTree"); group(writer); for element in &layout.elements { shape(writer, element, ids[element.bounds().0], &ids, crate::design::master_theme(&design, &layout.master_id)); } writer.end_element(); writer.end_element();

@@ -1,4 +1,4 @@
-﻿use crate::{composition::{CompositionBlock, CompositionSpec, ImageFit, PatternChoice}, model::{Deck, Element, valid_text}, parts::{PartData, PartItem, PartMessage, PartSpec, ShiftRow}, rich_text::{RichParagraph, RichRun, RunStyle, Spacing}, Error, Result};
+﻿use crate::{composition::{CompositionBlock, CompositionSpec, ImageFit, PatternChoice}, model::{Deck, Element, valid_text}, parts::{PartData, PartItem, PartMessage, PartSpec, ShiftRow}, rich_text::{RichParagraph, RichRun, RunStyle}, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -78,6 +78,30 @@ pub enum RecipeData {
     ActivityOutcome { from_label: String, to_label: String, changes: Vec<OutcomeChange>, measurement_conditions: String },
     EntityInstanceMap { definition: Reading, instances: Vec<Reading>, relation_label: String },
     ScreenshotReading { image: RecipeImage, callouts: Vec<crate::parts::Callout> },
+    /// Options against the same criteria: `cells` has one entry per option, `yes`, `partial`, `no`, `na` or a short fact for `check-matrix`, a
+    /// level from `0` to `4` for `rated-matrix`, which also needs the five words of its `scale`.
+    OptionComparison {
+        #[serde(default)] criterion_heading: String,
+        options: Vec<crate::parts::CheckColumn>, criteria: Vec<crate::parts::CheckRow>,
+        #[serde(default)] scale: Vec<String>,
+    },
+    /// Dated events, and for `dated-schedule` the tasks that lead to them.
+    MilestonePlan {
+        events: Vec<crate::parts::MilestoneEvent>,
+        #[serde(default)] tasks: Vec<crate::parts::ScheduleTask>,
+        #[serde(default)] today: String,
+    },
+    /// Steps in the lanes of their owners. Without `flows` each step passes on to the next one.
+    ProcessHandoff { lanes: Vec<String>, steps: Vec<crate::parts::SwimlaneStep>, #[serde(default)] flows: Vec<crate::parts::SwimlaneFlow> },
+    PeerConcepts { peers: Vec<crate::parts::IconCard> },
+    /// `layers` and `side` for `layered-stack`; `system`, `elements` and `relations` for `container-diagram`.
+    ArchitectureOverview {
+        #[serde(default)] layers: Vec<crate::parts::StackLayer>,
+        #[serde(default)] side: Option<crate::parts::StackPillar>,
+        #[serde(default)] system: String,
+        #[serde(default)] elements: Vec<crate::parts::ArchitectureElement>,
+        #[serde(default)] relations: Vec<crate::parts::ArchitectureRelation>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -184,20 +208,7 @@ pub fn recommend_report(intent: &RecipeIntent) -> Result<RecommendationReport> {
         RecipeRelationship::EvidenceReading => ("source-reading", 3),
         RecipeRelationship::ActivityOutcome => ("activity-outcome", 3),
         RecipeRelationship::EntityInstance => ("entity-instance-map", 4),
-        RecipeRelationship::Screenshot => unreachable!(),
-        relationship => {
-            if !(2..=12).contains(&intent.item_count) { return Err(Error::Limit("visual intent requires 2-12 items".into())); }
-            let alternative = match relationship {
-                RecipeRelationship::Comparison => "Use contrast/panels for two explanations; use a native table only when options share explicit criteria.",
-                RecipeRelationship::Peers => "Use icon-columns for short equal peers; use icon-cards when each peer carries multiple attributes.",
-                RecipeRelationship::Sequence => "Use open-steps for short ordered actions; use vertical-flow/rail for longer explanations.",
-                RecipeRelationship::Milestones => "Use roadmap only for supplied phases, actions and outcomes; do not imply proportional elapsed time.",
-                RecipeRelationship::Architecture => "Use a managed graph with supplied subjects, boundaries and labeled relationships; do not force arbitrary architecture into a fixed entity-instance recipe.",
-                _ => unreachable!(),
-            };
-            rejected.push(RejectedRecipe { recipe_id: "initial-recipe-families".into(), code: "no_matching_recipe".into(), reason: "No whole-page recipe in the current catalog matches this relationship.".into(), alternative: alternative.into() });
-            return Ok(RecommendationReport { status: "no_suitable_recipe".into(), candidates: Vec::new(), rejected, next_steps, semantic_classification_verified: false, visual_quality_verified: false });
-        }
+        relationship => crate::recipe_figures::for_relationship(relationship).ok_or_else(|| Error::Invalid("recipe relationship has no recipe".into()))?,
     }};
     let minimum = if screenshot || intent.relationship == RecipeRelationship::EntityInstance { 1 } else { 2 };
     if !(minimum..=maximum).contains(&intent.item_count) { return Err(Error::Limit(format!("recipe intent requires {minimum}-{maximum} items; split the content"))); }
@@ -210,6 +221,11 @@ pub fn recommend_report(intent: &RecipeIntent) -> Result<RecommendationReport> {
         .ok_or_else(|| Error::Invalid("recipe is missing from the catalog".into()))?;
     let variants = entry["variants"].as_array().ok_or_else(|| Error::Invalid("recipe variants are missing".into()))?;
     let mut selected: Vec<_> = variants.iter().collect();
+    for variant in variants.iter().filter(|variant| variant["items_max"].as_u64().is_some_and(|most| intent.item_count as u64 > most)) {
+        rejected.push(RejectedRecipe { recipe_id: id.into(), code: "too_many_items".into(), reason: format!("{} holds at most {} items.", field(variant, "id")?, variant["items_max"]), alternative: field(variant, "fallback")? });
+    }
+    selected.retain(|variant| variant["items_max"].as_u64().is_none_or(|most| intent.item_count as u64 <= most));
+    if let Some(first) = crate::recipe_figures::first_choice(intent.relationship, intent.reader_goal) { selected.sort_by_key(|variant| variant["id"] != first); }
     if id == "source-reading" {
         if intent.reader_goal == Some(ReaderGoal::TraceFlow) && upper_source_is_larger(intent)? {
             selected.sort_by_key(|variant| if variant["id"] == "visual-top" { 0 } else { 1 });
@@ -252,12 +268,10 @@ fn part(preset: &str, data: PartData) -> CompositionBlock {
 fn reading_paragraphs(readings: &[Reading]) -> Vec<RichParagraph> {
     readings.iter().flat_map(|reading| {
         let heading = reading.label.split('\n').map(|text| RichParagraph {
-            runs: vec![RichRun { text: text.into(), style: RunStyle { bold: Some(true), color: Some("@accent1".into()), ..Default::default() }, field: None }],
-            space_after: Some(Spacing::Points(400)), ..Default::default()
+            runs: vec![RichRun { text: text.into(), style: RunStyle { bold: Some(true), color: Some("@accent1".into()), ..Default::default() }, field: None }], ..Default::default()
         });
         let detail = reading.detail.split('\n').map(|text| RichParagraph {
-            runs: vec![RichRun { text: text.into(), ..Default::default() }],
-            space_after: Some(Spacing::Points(600)), ..Default::default()
+            runs: vec![RichRun { text: text.into(), ..Default::default() }], ..Default::default()
         });
         heading.chain(detail)
     }).collect()
@@ -302,7 +316,7 @@ pub fn prepare(deck: &Deck, input: &RecipeInput, variant: &str) -> Result<Prepar
                     slots.insert("left".into(), part("layer/balanced", PartData::Items { items: items(false), center: String::new() }));
                     let rows = std::iter::once(vec![layer_heading.clone(), role_heading.clone()])
                         .chain(layers.iter().map(|layer| vec![layer.label.clone(), layer.role.clone()])).collect();
-                    slots.insert("right".into(), CompositionBlock::Table { rows });
+                    slots.insert("right".into(), CompositionBlock::Table { rows, highlight: None });
                     ("layer-role-map", "split/1-1", true)
                 }
                 "annotated-layers" => {
@@ -325,7 +339,7 @@ pub fn prepare(deck: &Deck, input: &RecipeInput, variant: &str) -> Result<Prepar
             required(&image.alt, 500, "image alt")?;
             crate::media::inspect_raster(&image.base64, &image.mime_type)?;
             for reading in readings { required(&reading.label, 48, "reading label")?; required(&reading.detail, 120, "reading detail")?; }
-            let image = CompositionBlock::Image { base64: image.base64.clone(), mime_type: image.mime_type.clone(), alt: image.alt.clone(), fit: ImageFit::Contain };
+            let image = CompositionBlock::Image { base64: image.base64.clone(), mime_type: image.mime_type.clone(), alt: image.alt.clone(), fit: ImageFit::Contain, caption: String::new() };
             let explanation = CompositionBlock::Text { paragraphs: reading_paragraphs(readings) };
             match variant {
                 "visual-left" => { slots.insert("primary".into(), image); slots.insert("support".into(), explanation); ("source-reading", "split/2-1", true) }
@@ -396,6 +410,11 @@ pub fn prepare(deck: &Deck, input: &RecipeInput, variant: &str) -> Result<Prepar
             }));
             ("screenshot-reading", "focus/full", true)
         }
+        data => {
+            let (recipe, preset, figure) = crate::recipe_figures::figure(data, variant)?.ok_or_else(|| Error::Invalid("recipe data has no figure".into()))?;
+            slots.insert("primary".into(), part(preset, figure));
+            (recipe, "focus/full", true)
+        }
     };
     if message_band || pattern_id == "focus/full-band" { slots.entry("message".into()).or_insert_with(|| CompositionBlock::Callout { text: input.takeaway.clone() }); }
     if let Some(emphasis) = input.takeaway_emphasis {
@@ -407,28 +426,30 @@ pub fn prepare(deck: &Deck, input: &RecipeInput, variant: &str) -> Result<Prepar
         slots.insert(slot.into(), CompositionBlock::Emphasis { paragraphs: crate::composition_pattern::lines(&value), emphasis });
     }
     let choice = PatternChoice { id: pattern_id.into(), count: None, mirror: false, message_band, lead: false };
-    let composition = CompositionSpec { title: input.title.clone(), subtitle: String::new(), footer: input.source_caption.clone(), style: Default::default(), component_profile: input.component_profile, blocks: Vec::new(), pattern: Some(choice.clone()), slots };
+    let composition = CompositionSpec { title: input.title.clone(), subtitle: String::new(), footer: input.source_caption.clone(), style: Default::default(), component_profile: input.component_profile, blocks: Vec::new(), pattern: Some(choice.clone()), slots, page_number: None };
     let tokens = crate::design_tokens::resolve_profile(deck, input.component_profile)?;
     let theme = deck.design.as_ref().map_or_else(crate::design::Theme::default, |design| {
         let layout = tokens.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first());
         layout.map_or_else(|| design.theme.clone(), |layout| crate::design::master_theme(design, &layout.master_id).clone())
     });
-    let built = crate::composition_pattern::build(&tokens, &theme, "recipe", &crate::composition_pattern::Chrome { title: &input.title, footer: &input.source_caption, page: "" }, &choice, &composition.slots)?;
+    let built = crate::composition_pattern::build(&tokens, &theme, "recipe", &crate::composition_pattern::Chrome { title: &input.title, footer: &input.source_caption, number: None, layouts: deck.design.as_ref().map_or(&[], |design| &design.layouts) }, &choice, &composition.slots)?;
     for element in &built.elements {
         if let Element::Table { font_size, .. } = element {
             let minimum = if variant == "diagram-table" { 21.0 } else { tokens.type_scale.body };
             if *font_size < minimum { return Err(Error::Invalid("recipe table would shrink; choose annotated-layers or split the content".into())); }
         }
     }
+    let look = crate::parts::PartLook::of(deck.design.as_ref(), deck.height as f64);
     for (id, spec) in &built.parts {
-        let element = crate::parts::create_with_theme(id, spec, &theme)?;
+        let element = crate::parts::with_look(look, || crate::parts::create_with_theme(id, spec, &theme))?;
         let expected: Vec<(&str, f64)> = match &input.data {
             RecipeData::LayerRoleMap { .. } if input.component_profile.is_some() && variant == "annotated-layers" => Vec::new(),
             RecipeData::LayerRoleMap { layers, .. } => std::iter::once((spec.title.as_str(), 28.0)).filter(|(title, _minimum)| !title.is_empty()).chain(layers.iter().flat_map(|layer| {
                 std::iter::once((layer.label.as_str(), 21.0)).chain((variant == "annotated-layers").then_some((layer.role.as_str(), 16.0)))
             })).collect(),
             RecipeData::ActivityOutcome { from_label, to_label, changes, .. } => [(from_label.as_str(), 13.0), (to_label.as_str(), 13.0)].into_iter().chain(changes.iter().flat_map(|change| [(change.activity.as_str(), 16.0), (change.outcome.as_str(), 17.0), (change.definition.as_str(), 18.0)])).collect(),
-            RecipeData::SourceReading { .. } | RecipeData::EntityInstanceMap { .. } | RecipeData::ScreenshotReading { .. } => Vec::new(),
+            // The other parts choose their text sizes themselves and refuse what does not fit.
+            _ => Vec::new(),
         };
         body_fonts(&element, &expected)?;
     }
@@ -462,7 +483,7 @@ pub fn apply(document: &crate::document::Document, expected_revision: u64, expec
 }
 
 pub fn catalog() -> Value {
-    json!({"version": 1, "visual_quality_verified": false, "recipes": [
+    let mut catalog = json!({"version": 1, "visual_quality_verified": false, "recipes": [
         {
             "id": "layer-role-map",
             "relationship": "layers",
@@ -515,5 +536,7 @@ pub fn catalog() -> Value {
             "limits": {"items_min": 1, "items_max": 6, "label_chars": 48, "detail_chars": 200},
             "variants": [{"id": "position-callouts", "pattern": "focus/full", "part": "list-enumeration/screenshot-callouts", "reason": "Connect each explanation to a supplied normalized location on the original screenshot.", "fallback": "split-image-detail"}]
         }
-    ]})
+    ]});
+    if let Some(recipes) = catalog["recipes"].as_array_mut() { recipes.extend(crate::recipe_figures::catalog()); }
+    catalog
 }

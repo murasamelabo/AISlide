@@ -43,7 +43,7 @@ fn assert_geometry(resolved: &Value) {
 fn catalog_lists_unique_documented_patterns_with_slots() {
     let catalog = execute_request(json!({"op":"layout_patterns"})).unwrap();
     let patterns = catalog["patterns"].as_array().unwrap();
-    assert_eq!(patterns.len(), 55);
+    assert_eq!(patterns.len(), 61);
     let ids: std::collections::BTreeSet<_> = patterns.iter().map(|pattern| pattern["id"].as_str().unwrap()).collect();
     assert_eq!(ids.len(), patterns.len());
     for pattern in patterns {
@@ -95,6 +95,19 @@ fn every_pattern_fits_the_default_wide_body_and_non_fitting_standard_patterns_fa
 }
 
 #[test]
+fn slots_that_may_be_left_out_are_marked_in_the_catalog_and_in_a_resolved_pattern() {
+    let optional = |pattern: &Value| -> Vec<String> { pattern["slots"].as_array().unwrap().iter().filter(|slot| slot["optional"] == json!(true)).map(|slot| slot["id"].as_str().unwrap().to_owned()).collect() };
+    let catalog = execute_request(json!({"op":"layout_patterns"})).unwrap();
+    for pattern in catalog["patterns"].as_array().unwrap() {
+        let id = pattern["id"].as_str().unwrap();
+        let expected: &[&str] = match id { "structure/cover" => &["meta"], "structure/section" => &["number", "subtitle"], "grid/3x2" => &["cell-2-3"], "media/logos" => &["logo-2-2", "logo-2-3", "logo-2-4"], _ => &[] };
+        assert_eq!(optional(pattern), expected, "{id}");
+        assert_eq!(optional(&resolve(json!({"pattern_id":id}))), expected, "{id}");
+        assert!(pattern["slots"].as_array().unwrap().iter().all(|slot| slot.get("optional").is_none_or(|optional| optional == true)), "{id} marks only the ones that may be left out");
+    }
+}
+
+#[test]
 fn ratios_and_gutters_follow_the_canvas_tokens() {
     let halves = resolve(json!({"pattern_id":"split/1-1"}));
     assert_eq!(frame_of(&halves, "left"), [48.0, 120.0, 568.0, 540.0]);
@@ -105,6 +118,9 @@ fn ratios_and_gutters_follow_the_canvas_tokens() {
     assert!(primary["slots"][1]["capacity"]["cjk_chars_per_line"].as_u64().unwrap() >= 20);
     let grid = resolve(json!({"pattern_id":"grid/2x2"}));
     assert_eq!(frame_of(&grid, "cell-2-2"), [652.0, 402.0, 580.0, 258.0]);
+    // Five items leave the last cell empty.
+    let cells = resolve(json!({"pattern_id":"grid/3x2"}))["slots"].as_array().unwrap().iter().map(|slot| (slot["id"].as_str().unwrap().to_owned(), slot["optional"] == true)).collect::<Vec<_>>();
+    assert_eq!(cells, [("cell-1-1", false), ("cell-1-2", false), ("cell-1-3", false), ("cell-2-1", false), ("cell-2-2", false), ("cell-2-3", true)].map(|(id, optional)| (id.to_owned(), optional)));
     let standard = resolve(json!({"pattern_id":"split/1-1","canvas":{"width":960,"height":720}}));
     assert_eq!(frame_of(&standard, "left"), [40.0, 120.0, 420.0, 540.0]);
     assert_eq!(frame_of(&standard, "right"), [500.0, 120.0, 420.0, 540.0]);
@@ -152,11 +168,11 @@ fn options_mirror_band_reference_body_and_count() {
 fn contain_fit_keeps_round_parts_round_and_preflight_flags_stretching() {
     let resolved = resolve(json!({"pattern_id":"focus/centered-diagram"}));
     let frame = resolved["slots"][0]["frame"].clone();
-    let spec = |fit: &str| json!({"version":1,"preset":"cycle/balanced","title":"","data":{"kind":"items","center":"Loop","items":[{"label":"Plan"},{"label":"Run"},{"label":"Check"},{"label":"Improve"}]},
+    let spec = |fit: &str| json!({"version":1,"preset":"grow/balanced","title":"","data":{"kind":"items","items":[{"label":"Market","value":100},{"label":"Reach","value":45},{"label":"Share","value":12}]},
         "layout":{"x":frame["x"],"y":frame["y"],"width":frame["width"],"height":frame["height"],"show_title":false,"fit":fit}});
     let ellipse_ratio = |element: &Value| element["children"].as_array().unwrap().iter()
         .find(|child| child["preset"] == "ellipse").map(|child| child["width"].as_f64().unwrap() / child["height"].as_f64().unwrap()).unwrap();
-    let original = execute_request(json!({"op":"create_part","id":"loop","spec":{"version":1,"preset":"cycle/balanced","title":"","data":spec("stretch")["data"]}})).unwrap();
+    let original = execute_request(json!({"op":"create_part","id":"loop","spec":{"version":1,"preset":"grow/balanced","title":"","data":spec("stretch")["data"]}})).unwrap();
     let contained = execute_request(json!({"op":"create_part","id":"loop","spec":spec("contain")})).unwrap();
     let stretched = execute_request(json!({"op":"create_part","id":"loop","spec":spec("stretch")})).unwrap();
     assert!((ellipse_ratio(&contained) - ellipse_ratio(&original)).abs() < 0.01);
@@ -168,7 +184,7 @@ fn contain_fit_keeps_round_parts_round_and_preflight_flags_stretching() {
     let (width, height) = (frame["width"].as_f64().unwrap(), frame["height"].as_f64().unwrap());
     let offset = (height - 424.0 * (width / 1152.0).min(height / 424.0)) / 2.0;
     assert!(offset > 50.0 && top >= offset - 0.5 && bottom <= height - offset + 0.5, "contain centers the uniformly scaled canvas: {top} {bottom} {offset}");
-    assert!(execute_request(json!({"op":"create_part","id":"loop","spec":{"version":1,"preset":"cycle/balanced","title":"","data":spec("stretch")["data"],"layout":{"x":0,"y":0,"width":400,"height":300,"fit":"cover"}}})).is_err());
+    assert!(execute_request(json!({"op":"create_part","id":"loop","spec":{"version":1,"preset":"grow/balanced","title":"","data":spec("stretch")["data"],"layout":{"x":0,"y":0,"width":400,"height":300,"fit":"cover"}}})).is_err());
 
     let findings = |fit: &str| {
         let deck = json!({"version":1,"title":"Aspect","width":1280,"height":720,"slides":[{"id":"slide","title":"Aspect","background":"FFFFFF","notes":"","elements":[]}]});

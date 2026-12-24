@@ -259,6 +259,15 @@ fn elements(items: &[Element], depth: usize, per_slide: &mut usize, total: &mut 
 
 pub fn standard_deck(deck_value: &Deck) -> Result<()> { deck(deck_value, &STANDARD) }
 
+/// How many values a value of JSON has with itself, as `value` counts them.
+pub(crate) fn nodes(value: &serde_json::Value) -> usize {
+    1 + match value {
+        serde_json::Value::Object(object) => object.values().map(nodes).sum(),
+        serde_json::Value::Array(array) => array.iter().map(nodes).sum::<usize>(),
+        _ => 0,
+    }
+}
+
 pub fn value(value: &serde_json::Value, limits: &CapacityLimits, cancellation: Option<&crate::generation::CancellationToken>) -> Result<()> {
     fn visit(value: &serde_json::Value, depth: usize, nodes: &mut usize, limits: &CapacityLimits, cancellation: Option<&crate::generation::CancellationToken>) -> Result<()> {
         *nodes += 1;

@@ -3,11 +3,13 @@ import { Check, Code2, List, Plus, RotateCcw, Search, Trash2 } from 'lucide-reac
 import { core } from './api'
 import { Content } from './SlideSurface'
 import { cssColor } from './design'
-import type { Element, PartCatalog, PartInstance, PartPreset, PartSpec, Theme } from './types'
+import type { Element, PartCatalog, PartInstance, PartLook, PartPreset, PartSpec, Theme } from './types'
 import './parts.css'
 
 type FieldValue = string | number | boolean | null | FieldValue[] | { [key: string]: FieldValue }
 let previewQueue: Promise<void> = Promise.resolve()
+/** What the boxes of a part look like that an earlier version drew, and which colors its good and bad values have. */
+const earlier: PartLook = { surface: 'edge_line' }
 
 function Fields({ value, label, onChange }: { value: FieldValue; label: string; onChange: (value: FieldValue) => void }) {
   if (Array.isArray(value)) return <div className="part-array"><div className="part-array-heading"><h4>{label}</h4><button type="button" className="tool" aria-label={`Add ${label}`} title={`Add ${label}`} disabled={!value.length || value.length >= 12} onClick={() => onChange([...value, structuredClone(value[0])])}><Plus size={16} /></button></div><div className={value.every((item) => typeof item !== 'object') ? 'part-values' : 'part-records'}>{value.map((item, index) => <div className="part-record" key={index}><Fields value={item} label={`${label} ${index + 1}`} onChange={(next) => onChange(value.map((old, position) => position === index ? next : old))} /><button type="button" className="tool" aria-label={`Remove ${label} ${index + 1}`} title={`Remove ${label} ${index + 1}`} disabled={value.length <= 1} onClick={() => onChange(value.filter((_, position) => position !== index))}><Trash2 size={14} /></button></div>)}</div></div>
@@ -29,8 +31,12 @@ function Preview({ element, theme }: { element: Element | null; theme?: Theme })
   return <div ref={host} className="part-preview" role="img" aria-label="Part preview" style={{ background: cssColor('@lt1', theme) }}>{element ? <div className="part-preview-content" style={{ transform: `scale(${width / 1152})` }}><Content element={{ ...element, width: 1152, height: 512 }} theme={theme} /></div> : <span role="status">Rendering preview</span>}</div>
 }
 
-export function PartsPanel({ catalog, theme, instance, onApply, onBusy }: { catalog: PartCatalog; theme?: Theme; instance?: PartInstance | null; onApply: (spec: PartSpec) => Promise<void>; onBusy: (busy: boolean) => void }) {
+/** `cards` is how new boxes look in the deck. */
+export function PartsPanel({ catalog, theme, cards, instance, onApply, onBusy }: { catalog: PartCatalog; theme?: Theme; cards?: PartLook; instance?: PartInstance | null; onApply: (spec: PartSpec) => Promise<void>; onBusy: (busy: boolean) => void }) {
   const initial = instance?.spec ?? catalog.presets[0].example
+  // A part keeps its look when it is updated.
+  const drawn = instance && catalog.presets.find((preset) => preset.id === instance.spec.preset)
+  const look = instance?.look ?? (drawn?.boxes || drawn?.signals || drawn?.centered ? earlier : cards)
   const [spec, setSpec] = useState<PartSpec>(structuredClone(initial))
   const [category, setCategory] = useState(initial.preset.split('/')[0])
   const [query, setQuery] = useState('')
@@ -43,10 +49,12 @@ export function PartsPanel({ catalog, theme, instance, onApply, onBusy }: { cata
   const [render, setRender] = useState<{ key: string; element: Element | null; error: string } | null>(null)
   const deferred = useDeferredValue(spec)
   const renderKey = JSON.stringify(spec)
-  const categories = [...new Map(catalog.presets.map((preset) => [preset.category, preset.category_name])).entries()]
+  // A preset that is no longer offered stays in the list while a part that has it is edited.
+  const offered = catalog.presets.filter((preset) => !preset.deprecated || preset.id === instance?.spec.preset)
+  const categories = [...new Map(offered.map((preset) => [preset.category, preset.category_name])).entries()]
   // Recommended general presets lead a category; specialized analysis presets stay listed but never become its default.
   const rank = (preset: PartPreset) => preset.specialized === true ? 0 : preset.recommended === true ? 2 : 1
-  const preferredPresets = [...catalog.presets].sort((left, right) => rank(right) - rank(left))
+  const preferredPresets = [...offered].sort((left, right) => rank(right) - rank(left))
   const presets = preferredPresets.filter((preset) => query ? `${preset.name} ${preset.category_name} ${preset.category}`.toLowerCase().includes(query.toLowerCase()) : preset.category === category)
   useEffect(() => {
     let obsolete = false
@@ -54,12 +62,12 @@ export function PartsPanel({ catalog, theme, instance, onApply, onBusy }: { cata
     previewQueue = previewQueue.then(async () => {
       if (obsolete) return
       try {
-        const element = await core<Element>({ op: 'create_part', id: 'preview', spec: deferred, theme })
+        const element = await core<Element>({ op: 'create_part', id: 'preview', spec: deferred, theme, look })
         if (!obsolete) setRender({ key, element, error: '' })
       } catch (reason) { if (!obsolete) setRender({ key, element: null, error: String(reason) }) }
     })
     return () => { obsolete = true }
-  }, [deferred, theme])
+  }, [deferred, theme, look])
   function choose(preset: PartPreset, keepData = true) {
     if (preset.category !== category) {
       drafts.current.set(category, { spec: structuredClone(spec), raw, mode })
@@ -95,14 +103,14 @@ export function PartsPanel({ catalog, theme, instance, onApply, onBusy }: { cata
     try {
       await previewQueue
       const next = { ...spec, data: JSON.parse(raw) }
-      const element = await core<Element>({ op: 'create_part', id: 'preview', spec: next, theme })
+      const element = await core<Element>({ op: 'create_part', id: 'preview', spec: next, theme, look })
       setSpec(next); setRender({ key: JSON.stringify(next), element, error: '' })
       if (showFields) setInputMode('fields')
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { applying.current = false; setBusy(false); onBusy(false) }
   }
   return <div className="parts-panel">
-    <aside className="parts-library"><label className="part-search"><Search size={16} /><input aria-label="Search parts" value={query} disabled={busy} onChange={(event) => setQuery(event.target.value)} placeholder="Search parts" /></label><label className="field">Category<select aria-label="Part category" value={category} disabled={busy} onChange={(event) => { const preset = preferredPresets.find((preset) => preset.category === event.target.value); if (preset) choose(preset, false) }}>{categories.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label><div className="parts-count">{catalog.presets.length} presets / {categories.length} categories</div><div className="parts-presets">{presets.map((preset) => <button key={preset.id} type="button" className={preset.id === spec.preset ? 'part-preset active' : 'part-preset'} aria-label={preset.name} aria-pressed={preset.id === spec.preset} disabled={busy} onClick={() => choose(preset)}><span>{preset.family} / {preset.category_name}</span><strong>{preset.name}</strong><small>{preset.id.split('/')[1]}</small></button>)}{!presets.length && <p role="status">No matching parts</p>}</div></aside>
+    <aside className="parts-library"><label className="part-search"><Search size={16} /><input aria-label="Search parts" value={query} disabled={busy} onChange={(event) => setQuery(event.target.value)} placeholder="Search parts" /></label><label className="field">Category<select aria-label="Part category" value={category} disabled={busy} onChange={(event) => { const preset = preferredPresets.find((preset) => preset.category === event.target.value); if (preset) choose(preset, false) }}>{categories.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label><div className="parts-count">{offered.length} presets / {categories.length} categories</div><div className="parts-presets">{presets.map((preset) => <button key={preset.id} type="button" className={preset.id === spec.preset ? 'part-preset active' : 'part-preset'} aria-label={preset.name} aria-pressed={preset.id === spec.preset} disabled={busy} onClick={() => choose(preset)}><span>{preset.family} / {preset.category_name}</span><strong>{preset.name}</strong><small>{preset.id.split('/')[1]}</small></button>)}{!presets.length && <p role="status">No matching parts</p>}</div></aside>
     <form className="part-editor" onSubmit={(event) => { event.preventDefault(); void submit() }}>
       <Preview element={render?.key === renderKey ? render.element : null} theme={theme} />
       <fieldset className="part-editor-fields" disabled={busy}><div className="part-title-fields"><label className="field">Title<input aria-label="Part title" maxLength={80} value={spec.title} onChange={(event) => setSpec({ ...spec, title: event.target.value })} /></label><label className="field">Subtitle<input aria-label="Part subtitle" maxLength={120} value={spec.subtitle ?? ''} onChange={(event) => setSpec({ ...spec, subtitle: event.target.value })} /></label></div><div className="panel-tabs" role="tablist" aria-label="Part input mode"><button type="button" role="tab" aria-selected={mode === 'fields'} onClick={() => setMode('fields')}><List size={16} />Data</button><button type="button" role="tab" aria-selected={mode === 'json'} onClick={() => setMode('json')}><Code2 size={16} />JSON</button></div>{mode === 'fields' ? <Fields label="Data" value={spec.data as unknown as FieldValue} onChange={(value) => { setSpec({ ...spec, data: value as PartSpec['data'] }); setError('') }} /> : <label className="field">Metadata JSON<textarea aria-label="Part metadata JSON" className="code-input" maxLength={100000} rows={12} value={raw} onChange={(event) => setRaw(event.target.value)} /></label>}</fieldset>

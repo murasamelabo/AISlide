@@ -18,6 +18,8 @@ pub(crate) const MAX_VALUE_DEPTH: usize = 30;
 /// definition at a time and within a budget; a definition with a reference that no drawn image matches, or past the budget, is left as
 /// written, and opening the presentation then leaves it out of the document (`PART_METADATA_UNMANAGED`).
 pub(crate) const MEDIA_REFERENCE: &str = "aislide-media:sha256:";
+/// A reference with its SHA-256 in hexadecimal digits.
+const REFERENCE_BYTES: usize = MEDIA_REFERENCE.len() + 64;
 
 /// The most that `read` lets putting back references add to the metadata: the largest complete document that a capacity profile allows.
 /// Opening a presentation allows only what its profile leaves (`opening_budget`), and a small record that names one large picture many
@@ -45,7 +47,7 @@ fn drawn_media(package: &Package) -> BTreeMap<String, &[u8]> {
 }
 
 /// Calls `visit` with every image of a serialized part definition: an object with string `base64` and `mime_type`, as `GraphIcon` is.
-fn visit_images(value: &mut Value, visit: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
+pub(crate) fn visit_images(value: &mut Value, visit: &mut dyn FnMut(&mut serde_json::Map<String, Value>)) {
     match value {
         Value::Object(object) if object.get("base64").is_some_and(Value::is_string) && object.get("mime_type").is_some_and(Value::is_string) => visit(object),
         Value::Object(object) => object.values_mut().for_each(|child| visit_images(child, visit)),
@@ -63,22 +65,49 @@ fn snapshot_specs(record: &mut Value) -> impl Iterator<Item = &mut Value> {
     record.pointer_mut("/input/slides").and_then(Value::as_array_mut).into_iter().flatten().filter_map(|slide| slide.get_mut("part")).filter(|part| part.is_object())
 }
 
+/// What the images of a serialized part definition take as base64 beyond the references that can stand in their place.
+fn inline_media(spec: &mut Value) -> usize {
+    let mut bytes = 0;
+    visit_images(spec, &mut |image| bytes += image.get("base64").and_then(Value::as_str).map_or(0, |data| data.len().saturating_sub(REFERENCE_BYTES)));
+    bytes
+}
+
+/// The size of a serialized guided creation record as its limit counts it: an image of a slide part is as long as the reference that a saved
+/// file keeps in its place, however large it is and however many slides use it (issue 147). The images themselves count in the size of the
+/// document and in the image limits of its capacity profile.
+pub(crate) fn record_bytes(record: &mut Value) -> Result<usize> {
+    let inline: usize = snapshot_specs(record).map(inline_media).sum();
+    Ok(crate::preflight::serialized_bytes(&*record, usize::MAX, "guided creation record")? - inline)
+}
+
 /// Replaces the base64 of each image of a part definition, in `parts` and in the guided creation record, that a slide of `package` draws
-/// with a `MEDIA_REFERENCE` to it.
-fn reference_media(metadata: &mut Value, package: &Package) {
+/// with a `MEDIA_REFERENCE` to it. An image of the creation record that no slide draws any more, because its slide was deleted or its
+/// picture replaced, stays inline while the record keeps to its limit with it. Past that the slide parts with the largest ones get
+/// references all the same, so that the presentation can still be saved: opening it then leaves these parts out of the record.
+fn reference_media(metadata: &mut Value, package: &Package) -> Result<()> {
     let mut media = None;
-    let mut reference = |spec: &mut Value| visit_images(spec, &mut |image| {
+    let mut reference = |spec: &mut Value, drawn: bool| visit_images(spec, &mut |image| {
         let Some(Ok(bytes)) = image.get("base64").and_then(Value::as_str).map(|data| STANDARD.decode(data)) else { return; };
         let hash = format!("{:x}", Sha256::digest(&bytes));
-        if media.get_or_insert_with(|| drawn_media(package)).contains_key(&hash) { image.insert("base64".into(), Value::String(format!("{MEDIA_REFERENCE}{hash}"))); }
+        if !drawn || media.get_or_insert_with(|| drawn_media(package)).contains_key(&hash) { image.insert("base64".into(), Value::String(format!("{MEDIA_REFERENCE}{hash}"))); }
     });
-    for spec in part_specs(metadata) { reference(spec); }
-    if let Some(record) = metadata.get_mut("guided_record") { for spec in snapshot_specs(record) { reference(spec); } }
+    for spec in part_specs(metadata) { reference(spec, true); }
+    let Some(record) = metadata.get_mut("guided_record") else { return Ok(()); };
+    for spec in snapshot_specs(record) { reference(spec, true); }
+    let mut size = crate::preflight::serialized_bytes(&*record, usize::MAX, "guided creation record")?;
+    let mut specs: Vec<_> = snapshot_specs(record).map(|spec| (inline_media(spec), spec)).filter(|(inline, _)| *inline > 0).collect();
+    specs.sort_by(|one, other| other.0.cmp(&one.0));
+    for (inline, spec) in specs {
+        if size <= crate::guided::MAX_RECORD_BYTES { break; }
+        reference(spec, false);
+        size -= inline;
+    }
+    Ok(())
 }
 
 /// What putting back one image adds to a serialized definition: the base64 of `bytes` in the place of its reference.
 fn growth(bytes: &[u8]) -> usize {
-    (bytes.len().div_ceil(3) * 4).saturating_sub(MEDIA_REFERENCE.len() + 64)
+    (bytes.len().div_ceil(3) * 4).saturating_sub(REFERENCE_BYTES)
 }
 
 /// Puts back every reference of one serialized part definition, or none of them: a definition with a reference that no drawn image
@@ -100,27 +129,19 @@ fn restore_definition<'a>(spec: &mut Value, package: &'a Package, media: &mut Op
 
 /// Puts back the base64 of the `MEDIA_REFERENCE`s of the serialized `metadata` that images drawn by a slide of `package` match, one
 /// definition at a time: the part definitions first, then the slide parts of the guided creation record, while what they add stays within
-/// `budget` bytes and the record within its own budget, which validation checks.
-fn resolve_media(metadata: &mut Value, package: &Package, budget: usize) -> Result<()> {
+/// `budget` bytes. The limit of the record itself counts an image as its reference (`record_bytes`), so it leaves room for all of them.
+fn resolve_media(metadata: &mut Value, package: &Package, budget: usize) {
     let mut media = None;
     let mut left = budget;
     for spec in part_specs(metadata) { left -= restore_definition(spec, package, &mut media, left); }
-    if let Some(record) = metadata.get_mut("guided_record").filter(|record| record.is_object()) {
-        let mut room = crate::guided::MAX_RECORD_BYTES.saturating_sub(crate::preflight::serialized_bytes(&*record, usize::MAX, "guided creation record")?);
-        for spec in snapshot_specs(record) {
-            let added = restore_definition(spec, package, &mut media, left.min(room));
-            left -= added;
-            room -= added;
-        }
-    }
-    Ok(())
+    if let Some(record) = metadata.get_mut("guided_record") { for spec in snapshot_specs(record) { left -= restore_definition(spec, package, &mut media, left); } }
 }
 
 /// Puts back the part images of `metadata`, as `read_stored` gives it, that the slides of `package` draw, within `budget` bytes; see
 /// `resolve_media`.
 pub(crate) fn restore_media(metadata: &mut Metadata, package: &Package, budget: usize) -> Result<()> {
     let mut value = serde_json::to_value(&*metadata)?;
-    resolve_media(&mut value, package, budget)?;
+    resolve_media(&mut value, package, budget);
     *metadata = serde_json::from_value(value)?;
     Ok(())
 }
@@ -197,9 +218,14 @@ fn escape(text: &str, attribute: bool) -> String {
     output
 }
 
+/// Fields that were added to the record after its first release. A version that does not know a field refuses the record, and the presentation
+/// with it, but it skips attributes: such a field is written as one, as JSON, on the object that has it.
+const LATER_FIELDS: &[&str] = &["text_finish", "text_up_to", "look"];
+
 fn write_value(writer: &mut XmlWriter, value: &Value) {
+    let later = |name: &str| LATER_FIELDS.contains(&name);
     match value {
-        Value::Object(values) => { writer.start_element("m:object"); for (name, value) in values { writer.start_element("m:field"); writer.write_attribute("name", &escape(name, true)); write_value(writer, value); writer.end_element(); } writer.end_element(); }
+        Value::Object(values) => { writer.start_element("m:object"); for (name, value) in values.iter().filter(|(name, _)| later(name)) { writer.write_attribute(name, &escape(&value.to_string(), true)); } for (name, value) in values.iter().filter(|(name, _)| !later(name)) { writer.start_element("m:field"); writer.write_attribute("name", &escape(name, true)); write_value(writer, value); writer.end_element(); } writer.end_element(); }
         Value::Array(values) => { writer.start_element("m:array"); for value in values { write_value(writer, value); } writer.end_element(); }
         Value::Null => empty(writer, "m:null", &[]),
         value => { writer.start_element(match value { Value::String(_) => "m:string", Value::Bool(_) => "m:boolean", _ => "m:number" }); let text = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()); writer.write_text(&escape(&text, false)); writer.end_element(); }
@@ -230,6 +256,10 @@ fn read_value(node: Node<'_, '_>, depth: usize) -> Result<Value> {
                 if children.len() != 1 || values.contains_key(name) { return Err(Error::Invalid("duplicate or ambiguous provenance field".into())); }
                 values.insert(name.into(), read_value(children[0], depth + 1)?);
             }
+            for name in LATER_FIELDS {
+                let Some(stored) = node.attribute(*name) else { continue; };
+                if values.insert((*name).into(), serde_json::from_str(stored)?).is_some() { return Err(Error::Invalid("duplicate or ambiguous provenance field".into())); }
+            }
             Ok(Value::Object(values))
         }
         "array" => Ok(Value::Array(node.children().filter(|node| node.is_element()).map(|node| read_value(node, depth + 1)).collect::<Result<_>>()?)),
@@ -255,7 +285,7 @@ fn validate_resources(metadata: &Metadata) -> Result<()> {
 fn encode(metadata: &Metadata, package: &Package) -> Result<Vec<u8>> {
     validate_resources(metadata)?;
     let mut value = serde_json::to_value(metadata)?;
-    reference_media(&mut value, package);
+    reference_media(&mut value, package)?;
     check_storable(&value, 0)?;
     let mut writer = XmlWriter::new(Options { indent: xmlwriter::Indent::None, ..Options::default() });
     writer.start_element("m:provenance"); writer.write_attribute("xmlns:m", NS); write_value(&mut writer, &value); writer.end_element();
@@ -344,11 +374,32 @@ pub(crate) fn attach_exact(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8
     attach_record(bytes, document, false)
 }
 
+/// A part record has the digest of the drawing as the version that saved the file read it back. The first reading of a file (`reading`) takes a
+/// rectangle with a line and without words for a text, so that such a part would count as changed by hand now. Where the drawing is still the
+/// recorded one, the record gets the digest of what the second reading makes of it. A file that opens in the first reading for its size gets that
+/// one's. `other` reads the file as the reading does that `deck` is not of.
+pub(crate) fn renew_parts(parts: &mut [crate::parts::state::PartInstance], deck: &crate::model::Deck, other: impl FnOnce() -> Option<std::sync::Arc<crate::native::NativeDeck>>) -> Result<()> {
+    use crate::parts::state::{PartInstance, render_hash, render_matches};
+    fn drawing<'a>(deck: &'a crate::model::Deck, part: &PartInstance) -> Option<&'a crate::model::Element> {
+        deck.slides.iter().find(|slide| slide.id == part.slide_id)?.elements.iter().find(|element| element.bounds().0 == part.element_id)
+    }
+    let mut others: Vec<_> = parts.iter_mut().filter_map(|part| drawing(deck, part).filter(|now| !render_matches(now, &part.render_sha256)).map(|now| (part, now))).collect();
+    let Some(other) = (!others.is_empty()).then(other).flatten() else { return Ok(()); };
+    for (part, now) in &mut others {
+        if drawing(&other.deck, part).is_some_and(|before| render_matches(before, &part.render_sha256)) { part.render_sha256 = render_hash(now)?; }
+    }
+    Ok(())
+}
+
 fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> Result<Vec<u8>> {
     let mut package = Package::open(bytes.clone())?;
-    let stored = read_stored(&package)?;
+    let mut stored = read_stored(&package)?;
+    // A version that does not know a later field passes over it: its document is without the field, and a record that says the same but for that
+    // stays as it is.
+    if let Some((_, record)) = stored.as_mut().filter(|_| crate::rich_text::earlier()) { for part in &mut record.parts { (part.text_finish, part.text_up_to, part.look) = (None, None, None); } }
     let existing = stored.clone().map(|(path, mut metadata)| restore_media(&mut metadata, &package, MAX_RESTORED_BASE64).map(|()| (path, metadata))).transpose()?;
-    let native = crate::native::read(&package)?;
+    // The record of an earlier version has the digests of the reading that it knew.
+    let native = if crate::rich_text::earlier() { crate::native::read_first(&package)? } else { crate::native::read_for(&package, document)? };
     let different_ids = native.deck.slides.iter().map(|slide| &slide.id).ne(document.deck.slides.iter().map(|slide| &slide.id))
         || document.deck.design.as_ref().is_some_and(|design| native.masters.iter().map(|master| &master.id).ne(design.masters.iter().map(|master| &master.id)) || native.layouts.iter().map(|layout| &layout.id).ne(design.layouts.iter().map(|layout| &layout.id)));
     if document.sources.is_empty() && document.bindings.is_empty() && document.parts.is_empty() && document.references.is_none() && document.guided_record.is_none() && existing.is_none() && !different_ids { return Ok(bytes); }
@@ -378,6 +429,7 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
             let mut readable = old.clone();
             restore_media(&mut readable, &package, opening_budget(document.capacity_profile, &native.deck, old, bytes.len())?)?;
             readable.parts = crate::parts::state::imported_parts(readable.parts, &mut Vec::new())?;
+            if native.differs { renew_parts(&mut readable.parts, &native.deck, || crate::native::read_first(&package).ok().map(std::sync::Arc::new))?; }
             readable.guided_record = crate::guided::imported_record(readable.guided_record, &mut Vec::new());
             if crate::canonical::bytes(&readable)? == crate::canonical::bytes(&metadata)? { return Ok(bytes); }
         }
@@ -405,6 +457,32 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A file of an earlier version has the digest of a part as that version read it back, which took the empty frame around a screenshot for a
+    /// text. The part stays a managed one, and a save without an edit leaves the file as it is.
+    #[test]
+    fn a_part_that_the_first_reading_recorded_stays_managed() {
+        let run = |request: Value| crate::execute_request(request).unwrap();
+        let catalog = run(json!({"op":"part_catalog"}));
+        let example = catalog["presets"].as_array().unwrap().iter().find(|preset| preset["id"] == "list-enumeration/screenshot-callouts").unwrap()["example"].clone();
+        let created = run(json!({"op":"create_presentation","id":"frame","title":"Frame","setup":{}}));
+        let document = created.get("document").unwrap_or(&created);
+        let made = run(json!({"op":"insert_part","document":document,"expected_revision":document["revision"],"slide_id":document["deck"]["slides"][0]["id"],"id":"part","spec":example}));
+        let saved = run(json!({"op":"export_presentation","document":made["document"]}));
+        let mut package = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let [before, now] = [crate::native::read_first(&package), crate::native::read(&package)].map(|native| crate::parts::state::render_hash(native.unwrap().deck.slides[0].elements.last().unwrap()).unwrap());
+        assert_ne!(before, now);
+        let (path, _) = read_stored(&package).unwrap().unwrap();
+        let record = package.text(&path).unwrap().to_owned();
+        for (recorded, stale) in [(&before, false), (&now, false), (&"0".repeat(64), true)] {
+            assert!(record.contains(&now));
+            package.replace_part(&path, record.replace(&now, recorded).into_bytes()).unwrap();
+            let bytes = STANDARD.encode(package.save().unwrap());
+            let opened = run(json!({"op":"open_presentation","id":"again","base64":bytes}))["document"].clone();
+            assert_eq!((&opened["origin"]["reading"], &opened["parts"][0]["stale"]), (&json!(2), &json!(stale)));
+            assert!(run(json!({"op":"export_presentation","document":opened}))["base64"] == bytes, "a save without an edit");
+        }
+    }
+
     #[test]
     fn restoring_media_references_stops_at_the_budget_one_definition_at_a_time() {
         // A hand-made record may name one drawn picture many times: what reading puts back stays within the budget, and a definition past
@@ -426,29 +504,47 @@ mod tests {
         let restored = |spec: &Value| spec["data"]["items"].as_array().unwrap().iter().map(|item| item["base64"] == encoded.as_str()).collect::<Vec<bool>>();
         // Room for four images: the first definition (two) and the last (one) come back, and the second (three) does not fit what is left.
         let mut metadata = json!({"parts":[{"spec":spec(2)},{"spec":spec(3)},{"spec":spec(1)}]});
-        resolve_media(&mut metadata, &package, added * 4).unwrap();
+        resolve_media(&mut metadata, &package, added * 4);
         let parts: Vec<Vec<bool>> = metadata["parts"].as_array().unwrap().iter().map(|part| restored(&part["spec"])).collect();
         assert_eq!(parts, [vec![true, true], vec![false, false, false], vec![true]]);
         assert_eq!(unresolved_media(&metadata["parts"][1]["spec"]).as_deref(), Some(".data.items[0].base64"));
         // The slide parts of a guided creation record come back after the part definitions, from the same budget.
         let mut metadata = json!({"parts":[{"spec":spec(1)}],"guided_record":{"version":1,"input":{"title":"","slides":[{"id":"a","part":spec(1)},{"id":"b","part":null},{"id":"c","part":spec(1)}]}}});
-        resolve_media(&mut metadata, &package, added * 2).unwrap();
+        resolve_media(&mut metadata, &package, added * 2);
         let slides = &metadata["guided_record"]["input"]["slides"];
         assert_eq!([restored(&metadata["parts"][0]["spec"]), restored(&slides[0]["part"]), restored(&slides[2]["part"])], [vec![true], vec![true], vec![false]]);
         assert!(slides[1]["part"].is_null());
-        // The record also keeps to its own budget, which validation checks, whatever the budget of the document.
-        for (spare, expected) in [(0, true), (1, false)] {
-            let mut record = json!({"version":1,"input":{"title":"","slides":[{"id":"a","part":spec(1)}]}});
-            let size = serde_json::to_vec(&record).unwrap().len();
-            record["input"]["title"] = json!("x".repeat(crate::guided::MAX_RECORD_BYTES - size - added + spare));
-            let mut metadata = json!({"guided_record":record});
-            resolve_media(&mut metadata, &package, MAX_RESTORED_BASE64).unwrap();
-            assert_eq!(restored(&metadata["guided_record"]["input"]["slides"][0]["part"]), [expected], "spare {spare}");
-            if expected { assert_eq!(serde_json::to_vec(&metadata["guided_record"]).unwrap().len(), crate::guided::MAX_RECORD_BYTES); }
-        }
+        // The limit of the record counts an image as its reference, so a record whose text fills it gets its images back all the same.
+        let mut record = json!({"version":1,"input":{"title":"","slides":[{"id":"a","part":spec(2)}]}});
+        let size = record_bytes(&mut record).unwrap();
+        assert_eq!(size, serde_json::to_vec(&record).unwrap().len());
+        record["input"]["title"] = json!("x".repeat(crate::guided::MAX_RECORD_BYTES - size));
+        let mut metadata = json!({"guided_record":record});
+        resolve_media(&mut metadata, &package, MAX_RESTORED_BASE64);
+        assert_eq!(restored(&metadata["guided_record"]["input"]["slides"][0]["part"]), [true, true]);
+        assert_eq!(record_bytes(&mut metadata["guided_record"]).unwrap(), crate::guided::MAX_RECORD_BYTES);
         // A picture that no slide draws never comes back.
         let mut metadata = json!({"parts":[{"spec":{"data":{"image":{"base64":format!("{MEDIA_REFERENCE}{}", "0".repeat(64)),"mime_type":"image/png"}}}}]});
-        resolve_media(&mut metadata, &package, MAX_RESTORED_BASE64).unwrap();
+        resolve_media(&mut metadata, &package, MAX_RESTORED_BASE64);
         assert_eq!(unresolved_media(&metadata["parts"][0]["spec"]).as_deref(), Some(".data.image.base64"));
+    }
+
+    #[test]
+    fn issue147_a_record_keeps_undrawn_images_only_while_its_limit_has_room_for_them() {
+        let document = crate::execute_request(json!({"op":"new_document","id":"undrawn","deck":{"version":1,"title":"Undrawn","width":1280,"height":720,"slides":[{"id":"slide-1","title":"Undrawn","background":"FFFFFF","notes":"","elements":[]}]}})).unwrap();
+        let exported = crate::execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+        let package = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let image = |fill: u8, bytes: usize| json!({"data":{"image":{"base64":STANDARD.encode(vec![fill; bytes]),"mime_type":"image/png"}}});
+        let kept = |sizes: &[usize]| {
+            let slides: Vec<Value> = sizes.iter().enumerate().map(|(index, bytes)| json!({"id":format!("s{index}"),"part":image(index as u8, *bytes)})).collect();
+            let mut metadata = json!({"guided_record":{"version":1,"input":{"title":"","slides":slides}}});
+            assert!(record_bytes(&mut metadata["guided_record"]).unwrap() < 2048);
+            reference_media(&mut metadata, &package).unwrap();
+            assert!(serde_json::to_vec(&metadata["guided_record"]).unwrap().len() <= crate::guided::MAX_RECORD_BYTES);
+            metadata["guided_record"]["input"]["slides"].as_array().unwrap().iter().map(|slide| unresolved_media(&slide["part"]).is_none()).collect::<Vec<bool>>()
+        };
+        assert_eq!(kept(&[300_000, 300_000]), [true, true]);
+        assert_eq!(kept(&[300_000, 700_000, 1_000]), [true, false, true]);
+        assert_eq!(kept(&[900_000, 3_000, 900_000]), [false, true, false]);
     }
 }

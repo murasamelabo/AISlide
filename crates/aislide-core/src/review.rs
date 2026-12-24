@@ -51,6 +51,43 @@ pub fn validate_slide(slide: &Slide) -> Result<()> {
     Ok(())
 }
 
+/// Drops the settings of elements that are no longer on the slide. A setting without its element is refused, so an element that has a
+/// description or is marked as decoration could not be deleted or ungrouped otherwise.
+pub(crate) fn forget_removed(slide: &mut Slide) {
+    let Some(review) = &mut slide.review else { return; };
+    let ids: BTreeSet<_> = element_list(&slide.elements).iter().map(|element| element.bounds().0).collect();
+    review.table_headers.retain(|id, _| ids.contains(id.as_str()));
+    review.accessibility.retain(|id, _| ids.contains(id.as_str()));
+    review.reading_order.retain(|id| ids.contains(id.as_str()));
+    if *review == SlideReview::default() { slide.review = None; }
+}
+
+/// Gives copies of elements what their slide keeps beside the elements: descriptions, the mark of a decoration and the headers of a table. `ids`
+/// has the ID of each copy by the ID of what it is a copy of.
+pub(crate) fn copy_settings(source: Option<&SlideReview>, target: &mut Slide, ids: &BTreeMap<String, String>) {
+    fn copied<T: Clone>(settings: &BTreeMap<String, T>, ids: &BTreeMap<String, String>) -> BTreeMap<String, T> {
+        settings.iter().filter_map(|(id, setting)| Some((ids.get(id)?.clone(), setting.clone()))).collect()
+    }
+    let Some(source) = source else { return; };
+    let (accessibility, table_headers) = (copied(&source.accessibility, ids), copied(&source.table_headers, ids));
+    if accessibility.is_empty() && table_headers.is_empty() { return; }
+    let review = target.review.get_or_insert_with(SlideReview::default);
+    review.accessibility.extend(accessibility);
+    review.table_headers.extend(table_headers);
+}
+
+/// Whether an attribute of the properties of a shape is one of these settings. The description of a picture is part of its element.
+pub(crate) fn is_setting(properties: roxmltree::Node<'_, '_>, attribute: &str) -> bool {
+    attribute == "title" || attribute == "descr" && !properties.parent().is_some_and(|shape| shape.has_tag_name((crate::native::P, "nvPicPr")))
+}
+
+/// Whether the extensions in the properties of a shape say nothing but such settings.
+pub(crate) fn are_settings(node: roxmltree::Node<'_, '_>) -> bool {
+    use crate::native::A;
+    if node.has_tag_name((A, "extLst")) { return node.children().filter(|node| node.is_element()).all(are_settings); }
+    node.has_tag_name((A, "ext")) && node.attribute("uri").is_some_and(|uri| [DECORATIVE_URI, HEADERS_URI].contains(&uri))
+}
+
 pub(crate) const NS: &str = "urn:aislide:review:1";
 pub(crate) const CT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 
@@ -294,6 +331,9 @@ pub struct AccessibilityIssue { pub code: String, pub slide_id: String, pub elem
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AccessibilityReport { pub issues: Vec<AccessibilityIssue>, pub checked_features: Vec<String>, #[serde(default)] pub contrast_checked: usize, #[serde(default)] pub contrast_unsupported: usize, pub limitations: Vec<String>, pub wcag_certified: bool }
 
+/// The contrast that WCAG 2 asks of text of this size at level AA: 3:1 of large text, 4.5:1 of any other.
+pub(crate) fn needed_contrast(size: f64, bold: bool) -> f64 { if size >= 24.0 || bold && size >= 56.0 / 3.0 { 3.0 } else { 4.5 } }
+
 pub fn contrast_ratio(foreground: &str, background: &str) -> Result<f64> {
     fn luminance(color: &str) -> Result<f64> {
         if color.len() != 6 || !color.bytes().all(|byte| byte.is_ascii_hexdigit()) { return Err(Error::Invalid("contrast requires resolved six-digit RGB".into())); }
@@ -380,8 +420,7 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
                             let default_bold = row_index == 0;
                             let mut verified = true;
                             let mut check_cell = |fg: &str, size: f64, bold: bool| {
-                                let scaled = size * element_scale;
-                                let required = if scaled >= 24.0 || (bold && scaled >= 56.0 / 3.0) { 3.0 } else { 4.5 };
+                                let required = needed_contrast(size * element_scale, bold);
                                 match contrast_ratio(&resolve(fg), &background) {
                                     Ok(ratio) if ratio < required => issue("text_contrast_low", Some(&cell_id), "finding", Some(ratio), Some(required)),
                                     Err(_) => { verified = false; issue("contrast_color_unverified", Some(&cell_id), "unsupported", None, None); }
@@ -410,11 +449,10 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
                         Backdrop::Unsupported(why) => { reason.set(Some(why)); issue("contrast_background_unverified", Some(id), "unsupported", None, None); contrast_unsupported += 1; }
                         Backdrop::Solid(background) => {
                             let background = resolve(&background);
-                            let scale = site.map_or(1.0, |site| site.scale);
+                            let scale = site.map_or(1.0, |site| site.scale) * format.font_scale();
                             let mut verified = true;
                             let mut check = |color: &str, size: f64, bold: bool| {
-                                let size = size * scale;
-                                let required = if size >= 24.0 || (bold && size >= 56.0 / 3.0) { 3.0 } else { 4.5 };
+                                let required = needed_contrast(size * scale, bold);
                                 match contrast_ratio(&resolve(color), &background) {
                                     Ok(ratio) if ratio < required => issue("text_contrast_low", Some(id), "finding", Some(ratio), Some(required)),
                                     Err(_) => { verified = false; issue("contrast_color_unverified", Some(id), "unsupported", None, None) }
@@ -814,7 +852,7 @@ fn current_package(document: &crate::document::Document) -> Result<crate::packag
     use base64::Engine;
     let bytes = if let Some(origin) = &document.origin {
         let bytes = base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin encoding".into()))?;
-        if origin.native { crate::native::save(bytes, &document.deck)? } else { crate::import::save_import(bytes, &document.deck)? }
+        if origin.native { crate::native::save(bytes, crate::reading::Reading::of(origin), &document.deck, &document.parts)? } else { crate::import::save_import(bytes, &document.deck)? }
     } else { crate::pptx::export_pptx(&document.deck)? };
     crate::package::Package::open(crate::provenance::attach(bytes, document)?)
 }

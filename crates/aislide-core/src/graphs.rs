@@ -5,6 +5,12 @@ use sha2::{Digest, Sha256};
 use geo::Intersects;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod arrange;
+mod layers;
+mod places;
+mod routes;
+pub(crate) use arrange::Stage;
+
 pub const WIDTH: f64 = 1152.0;
 pub const HEIGHT: f64 = 512.0;
 pub const CONTENT_TOP: f64 = 88.0;
@@ -45,11 +51,35 @@ pub struct GraphSpec {
     #[schemars(length(max = MAX_EDGES))] pub edges: Vec<GraphEdge>,
     #[serde(default)]
     #[schemars(length(max = MAX_GROUPS))] pub groups: Vec<GraphGroup>,
+    /// The diagram was arranged along its arrows (`layout_graph` without `columns`, or the operation `arrange`): its boxes and distances were
+    /// chosen for the frame it stands in. The layout of its part moves and stretches these, and what has a size of its own on the slide keeps
+    /// it: labels, badges, icons and the headings of groups.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub arranged: bool,
 }
 
 impl GraphSpec {
     fn content_top(&self) -> f64 { if self.show_title { CONTENT_TOP } else { 0.0 } }
+
+    /// An arranged diagram in the pixels of the slide, where `scale` is what its layout makes of a unit of the canvas.
+    pub(crate) fn on_slide(mut self, scale: [f64; 2]) -> Self {
+        let [horizontal, vertical] = scale;
+        for node in &mut self.nodes { node.x *= horizontal; node.y *= vertical; node.width *= horizontal; node.height *= vertical; }
+        for group in &mut self.groups {
+            (group.padding, group.header_height) = (Some(group.padding() * horizontal.min(vertical)), Some(group.header_height() * vertical));
+            group.x *= horizontal; group.y *= vertical; group.width *= horizontal; group.height *= vertical;
+        }
+        for edge in &mut self.edges { for point in &mut edge.waypoints { point[0] *= horizontal; point[1] *= vertical; } }
+        self
+    }
 }
+
+/// The way in which an arranged diagram reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphDirection { Right, Down }
+
+/// Reads an optional field that may be left out but not be `null`.
+fn given<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> std::result::Result<Option<T>, D::Error> { T::deserialize(deserializer).map(Some) }
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -58,11 +88,28 @@ pub struct GraphLayoutInput {
     pub title: String,
     #[serde(default)] pub subtitle: String,
     #[serde(default = "enabled")] pub show_title: bool,
-    #[serde(default = "grid_columns")]
-    #[schemars(range(min = 1, max = 8))] pub columns: usize,
+    /// With `columns` the nodes fill a grid row by row, whatever the edges say. Without it a diagram with edges or groups is arranged along
+    /// its arrows, and one without either fills a grid of three columns.
+    #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "usize", range(min = 1, max = 8))] pub columns: Option<usize>,
+    /// The way in which the arrows lead. Left out, the one that leaves the larger text in the frame.
+    #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "GraphDirection")] pub direction: Option<GraphDirection>,
     #[schemars(length(min = 1, max = MAX_NODES))] pub nodes: Vec<GraphLayoutNode>,
     #[serde(default)]
     #[schemars(length(max = MAX_EDGES))] pub edges: Vec<GraphEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = MAX_GROUPS))] pub groups: Vec<GraphLayoutGroup>,
+}
+
+impl GraphLayoutInput {
+    /// Top and height of each row of the grid, as parts of the height of the diagram. `None` for a diagram that is arranged along its edges.
+    pub(crate) fn rows(&self) -> Option<Vec<[f64; 2]>> {
+        let count = self.nodes.len().div_ceil(self.columns.filter(|columns| *columns > 0)?);
+        let top = if self.show_title { CONTENT_TOP / HEIGHT } else { 0.0 };
+        let height = (1.0 - top) / count.max(1) as f64;
+        Some((0..count).map(|row| [top + row as f64 * height, height]).collect())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -77,34 +124,128 @@ pub struct GraphLayoutNode {
     #[serde(default)] pub label_fit: GraphLabelFit,
     #[serde(default)] pub kind: NodeKind,
     #[serde(default)] pub presentation: GraphPresentation,
-    #[serde(default = "node_width")] pub width: f64,
-    #[serde(default = "node_height")] pub height: f64,
+    /// Width and height in units of the canvas. A grid takes 176x80; the arrangement along the arrows chooses what is left out from the
+    /// text and the room, one size for all nodes of a kind.
+    #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "f64", range(min = MIN_WIDTH, max = WIDTH))] pub width: Option<f64>,
+    #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "f64", range(min = MIN_HEIGHT, max = HEIGHT))] pub height: Option<f64>,
     #[serde(default = "paper")] pub fill: String,
     #[serde(default = "accent")] pub stroke: String,
     #[serde(default = "ink")] pub color: String,
-    #[serde(default = "font_size")] pub font_size: f64,
+    /// A grid takes 18; the arrangement chooses the largest size at which everything fits, up to that of the running text of the slide.
+    #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "f64", range(min = 12, max = 40))] pub font_size: Option<f64>,
+    /// The group in which the node stands. Only the arrangement along the arrows has groups.
+    #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")] pub group: Option<String>,
     #[serde(default)] pub icon: Option<GraphIcon>,
 }
 
-fn grid_columns() -> usize { 3 }
+/// A group whose frame follows from the nodes that name it, and from the groups inside it. Groups that say who does a step become lanes along
+/// the flow where the work goes back and forth between them; others are blocks.
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphLayoutGroup {
+    #[schemars(length(min = 1, max = ID_MAX))] pub id: String,
+    #[schemars(length(max = GROUP_LABEL_MAX))] pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub parent: Option<String>,
+    #[serde(default = "surface")] pub fill: String,
+    #[serde(default = "muted")] pub stroke: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 64))] pub padding: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 20, max = 128))] pub header_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 8, max = 32))] pub header_font_size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub header_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub icon: Option<GraphIcon>,
+}
 
-pub fn layout_graph(input: &GraphLayoutInput) -> Result<GraphSpec> {
-    if input.nodes.is_empty() || input.nodes.len() > MAX_NODES || input.edges.len() > MAX_EDGES {
-        return Err(Error::Limit("graph requires 1-48 nodes and at most 64 edges".into()));
+/// The columns of a grid whose author named none.
+const GRID_COLUMNS: usize = 3;
+
+pub fn layout_graph(input: &GraphLayoutInput) -> Result<GraphSpec> { layout_graph_on(input, &Stage::anywhere(&Theme::default())) }
+
+/// `layout_graph` for a deck with this theme.
+pub(crate) fn layout_graph_in(input: &GraphLayoutInput, theme: Option<&Theme>) -> Result<GraphSpec> { theme.map_or_else(|| layout_graph(input), |theme| layout_graph_on(input, &Stage::canvas(theme))) }
+
+/// `layout_graph` for the frame in which the diagram is going to stand, which decides how large its boxes and their text can be.
+pub(crate) fn layout_graph_on(input: &GraphLayoutInput, stage: &Stage) -> Result<GraphSpec> {
+    if input.nodes.is_empty() || input.nodes.len() > MAX_NODES || input.edges.len() > MAX_EDGES || input.groups.len() > MAX_GROUPS {
+        return Err(Error::Limit("graph requires 1-48 nodes, at most 64 edges and 16 groups".into()));
     }
-    if !(1..=8).contains(&input.columns) { return Err(Error::Invalid("grid layout requires 1-8 columns".into())); }
+    let grouped = !input.groups.is_empty() || input.nodes.iter().any(|node| node.group.is_some());
+    let along = input.columns.is_none() && (!input.edges.is_empty() || grouped);
+    if !along {
+        if !(1..=8).contains(&input.columns.unwrap_or(GRID_COLUMNS)) { return Err(Error::Invalid("grid layout requires 1-8 columns".into())); }
+        if grouped { return Err(Error::Invalid("columns places the nodes in a grid, which has no groups; leave columns out to arrange the diagram along its edges, or leave the groups out".into())); }
+        if input.columns.is_some() && input.direction.is_some() { return Err(Error::Invalid("columns places the nodes in a grid, which has no direction; leave columns out to arrange the diagram along its edges, or leave direction out".into())); }
+    }
+    let top = if input.show_title { CONTENT_TOP } else { 0.0 };
     let spec = GraphSpec {
         version: input.version, title: input.title.clone(), subtitle: input.subtitle.clone(), show_title: input.show_title,
         nodes: input.nodes.iter().map(|node| GraphNode {
             id: node.id.clone(), label: node.label.clone(), detail: node.detail.clone(), detail_font_size: node.detail_font_size, detail_fit: node.detail_fit,
             text_align: node.text_align, heading_bold: node.heading_bold, label_fit: node.label_fit, kind: node.kind, presentation: node.presentation,
-            x: 0.0, y: if input.show_title { CONTENT_TOP } else { 0.0 }, width: node.width, height: node.height,
-            fill: node.fill.clone(), stroke: node.stroke.clone(), color: node.color.clone(), font_size: node.font_size,
-            group: None, icon: node.icon.clone(),
+            x: 0.0, y: top, width: node.width.unwrap_or_else(node_width), height: node.height.unwrap_or_else(node_height),
+            fill: node.fill.clone(), stroke: node.stroke.clone(), color: node.color.clone(), font_size: node.font_size.unwrap_or_else(font_size),
+            group: node.group.clone(), icon: node.icon.clone(),
         }).collect(),
-        edges: input.edges.clone(), groups: Vec::new(),
+        edges: input.edges.clone(), groups: input.groups.iter().map(|group| GraphGroup {
+            id: group.id.clone(), label: group.label.clone(), x: 0.0, y: top, width: WIDTH, height: HEIGHT - top, fill: group.fill.clone(), stroke: group.stroke.clone(),
+            padding: group.padding, header_height: group.header_height, header_font_size: group.header_font_size, header_color: group.header_color.clone(), parent: group.parent.clone(), icon: group.icon.clone(),
+        }).collect(),
+        arranged: false,
     };
-    transform(&spec, &[GraphOperation::Layout { columns: input.columns }])
+    if !along { return transform(&spec, &[GraphOperation::Layout { columns: input.columns.unwrap_or(GRID_COLUMNS) }]); }
+    let open: Vec<arrange::Open> = input.nodes.iter().map(|node| arrange::Open { width: node.width.is_none(), height: node.height.is_none(), text: node.font_size.is_none() }).collect();
+    // A band that the slide does not show takes units of the canvas and gives nothing back. Without it the smallest box is lower on the slide.
+    let spec = GraphSpec { show_title: input.show_title && stage.band, ..spec };
+    arranged(&spec, &open, input.direction, stage)
+}
+
+/// Arranges the nodes of `spec` along its edges. Their coordinates do not count, and neither do those of its groups and the routes of its edges.
+fn arranged(spec: &GraphSpec, open: &[arrange::Open], direction: Option<GraphDirection>, stage: &Stage) -> Result<GraphSpec> {
+    // What is wrong with the nodes, the edges and the groups is said before anything is placed, in the words of `validate`: each group is
+    // looked at alone, because frames that follow from their members have no size yet.
+    let mut loose = spec.clone();
+    for node in &mut loose.nodes { node.group = None; }
+    loose.groups.clear();
+    for (index, edge) in loose.edges.iter_mut().enumerate() {
+        if edge.route == Route::Manual || !edge.waypoints.is_empty() {
+            return Err(entity_error("edge", &edge.id, index, "waypoints", Error::Invalid("the arrangement along the edges sets their routes; leave route and waypoints out, or give columns and place the nodes yourself".into())));
+        }
+        // Ports and offsets are set anew.
+        (edge.source_offset, edge.target_offset, edge.bend) = (None, None, None);
+    }
+    validate(&loose)?;
+    let ids: BTreeSet<&str> = spec.nodes.iter().map(|node| node.id.as_str()).chain(spec.edges.iter().map(|edge| edge.id.as_str())).collect();
+    for (index, group) in spec.groups.iter().enumerate() {
+        let at = |field: &'static str, message: String| entity_error("group", &group.id, index, field, Error::Invalid(message));
+        if ids.contains(group.id.as_str()) || spec.groups[..index].iter().any(|other| other.id == group.id) { return Err(at("id", "duplicate graph ID; nodes, edges and groups share their IDs, so give this one another".into())); }
+        group_ancestors(spec, Some(&group.id))?;
+        let holds = spec.nodes.iter().any(|node| group_ancestors(spec, node.group.as_deref()).is_ok_and(|around| around.contains(&index)));
+        if !holds { return Err(at("", format!("no node stands in this group; name it as group: \"{}\" on its nodes, or leave the group out", group.id))); }
+    }
+    for (index, node) in spec.nodes.iter().enumerate() {
+        if let Some(group) = node.group.as_ref().filter(|group| !spec.groups.iter().any(|known| &&known.id == group)) {
+            return Err(entity_error("node", &node.id, index, "group", Error::Invalid(format!("unknown graph group '{group}'; {}, or leave group out", known_ids(spec.groups.iter().map(|group| &group.id))))));
+        }
+    }
+    let next = arrange::arrange(&loose_routes(spec), open, direction, stage)?;
+    validate(&next)?;
+    Ok(next)
+}
+
+/// `spec` with edges that run straight between automatic ports.
+fn loose_routes(spec: &GraphSpec) -> GraphSpec {
+    let mut next = spec.clone();
+    for edge in &mut next.edges {
+        (edge.source_port, edge.target_port, edge.source_offset, edge.target_offset, edge.route, edge.bend) = (Port::Auto, Port::Auto, None, None, Route::Straight, None);
+        edge.waypoints.clear();
+    }
+    next
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -159,6 +300,12 @@ pub enum GraphOperation {
     Remove { ids: Vec<String> },
     Align { ids: Vec<String>, alignment: Alignment },
     Layout { columns: usize },
+    /// Arranges the whole graph anew along its edges. Nodes keep their size, their words and their colors; the places of the nodes, the frames
+    /// of the groups and the routes of the edges are set anew. Left out, `direction` is the one that suits the frame.
+    Arrange {
+        #[serde(default, deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "GraphDirection")] direction: Option<GraphDirection>,
+    },
 }
 
 fn node_width() -> f64 { 176.0 }
@@ -212,6 +359,10 @@ pub struct GraphLabelPlacement {
     #[serde(default = "label_gap")]
     #[schemars(range(min = 0, max = 128))] pub offset: f64,
     #[serde(default, skip_serializing_if = "GraphLabelOverlap::is_warn")] pub on_overlap: GraphLabelOverlap,
+    /// The width of the frame of the label, in which its text wraps; the height follows from the lines. Left out, the text keeps to one line
+    /// in a frame whose width is estimated from its characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 16, max = WIDTH))] pub width: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -319,6 +470,9 @@ pub struct GraphEdge {
     #[serde(default)] pub route: Route,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "waypoints_schema")] pub waypoints: Vec<[f64; 2]>,
+    /// Where an elbow between two opposite sides bends, as a share of the way from its source to its target. Left out, in the middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1))] pub bend: Option<f64>,
     #[serde(default = "muted")] pub color: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0.5, max = 12))] pub stroke_width: Option<f64>,
@@ -410,13 +564,36 @@ pub(crate) fn first_frame_violation(spec: &GraphSpec) -> Option<(String, String)
         .find_map(|(pointer, kind, id, frame)| bounds_message(kind, id, frame, top).map(|message| (pointer, message)))
 }
 
+/// Names the node, edge or group that an error is about, with its place in the request. The check of a value knows the rule only, and a
+/// diagram has up to 128 of them.
+fn entity_error(kind: &str, id: &str, index: usize, field: &str, error: Error) -> Error {
+    crate::model::reword(error, |message| format!("graph {kind} '{id}' ({kind}s[{index}]){}{field}: {message}", if field.is_empty() { "" } else { " " }))
+}
+
+/// Some of the IDs that a reference may name, for the error about one that names none of them.
+fn known_ids<'a>(ids: impl Iterator<Item = &'a String>) -> String {
+    let ids: Vec<&str> = ids.map(String::as_str).collect();
+    let more = if ids.len() > 12 { format!(" and {} more", ids.len() - 12) } else { String::new() };
+    if ids.is_empty() { "there are none".into() } else { format!("use one of {}{more}", ids[..ids.len().min(12)].join(", ")) }
+}
+
+/// Records the ID of a node, edge or group with its place in the request, or says which one has it already.
+fn unique_id<'a>(ids: &mut BTreeMap<&'a str, String>, id: &'a str, place: String) -> Result<()> {
+    match ids.insert(id, place) {
+        Some(first) => Err(Error::Invalid(format!("duplicate graph ID, which {first} has already; nodes, edges and groups share their IDs, so give this one another"))),
+        None => Ok(()),
+    }
+}
+
 fn group_ancestors<'a>(spec: &'a GraphSpec, mut parent: Option<&'a str>) -> Result<Vec<usize>> {
     let mut ancestors = Vec::new();
     while let Some(id) = parent {
-        let index = spec.groups.iter().position(|group| group.id == id).ok_or_else(|| Error::Invalid("unknown graph parent group".into()))?;
-        if ancestors.contains(&index) { return Err(Error::Invalid("graph group parent cycle".into())); }
+        // The group whose parent is looked for: the last one that was found.
+        let child = |error: Error| ancestors.last().map_or_else(|| Error::Invalid(format!("unknown graph group '{id}'")), |index: &usize| entity_error("group", &spec.groups[*index].id, *index, "parent", error));
+        let index = spec.groups.iter().position(|group| group.id == id).ok_or_else(|| child(Error::Invalid(format!("unknown graph parent group '{id}'; {}, or leave parent out", known_ids(spec.groups.iter().map(|group| &group.id))))))?;
+        if ancestors.contains(&index) { return Err(child(Error::Invalid(format!("graph group parent cycle: '{id}' is inside this group already; leave one of the parents out")))); }
+        if ancestors.len() >= MAX_GROUP_DEPTH { return Err(child(Error::Limit("graph group depth exceeds 4; leave out a level of groups".into()))); }
         ancestors.push(index);
-        if ancestors.len() > MAX_GROUP_DEPTH { return Err(Error::Limit("graph group depth exceeds 4".into())); }
         parent = spec.groups[index].parent.as_deref();
     }
     Ok(ancestors)
@@ -474,102 +651,118 @@ pub fn validate(spec: &GraphSpec) -> Result<()> {
     if spec.nodes.iter().filter_map(|node| node.icon.as_ref()).chain(spec.groups.iter().filter_map(|group| group.icon.as_ref())).fold(0usize, |total, icon| total.saturating_add(icon.base64.len())) > 3 * 1024 * 1024 {
         return Err(Error::Limit("graph icon data exceeds the 3 MiB encoded image budget".into()));
     }
-    let mut ids = BTreeSet::new();
-    for region in &spec.groups {
-        identity(&region.id)?; valid_text(&region.label, GROUP_LABEL_MAX)?;
-        if !ids.insert(&region.id) { return Err(Error::Invalid("duplicate graph ID".into())); }
+    let mut ids = BTreeMap::new();
+    for (index, region) in spec.groups.iter().enumerate() {
+        let at = |field: &'static str| move |error: Error| entity_error("group", &region.id, index, field, error);
+        identity(&region.id).map_err(at("id"))?; valid_text(&region.label, GROUP_LABEL_MAX).map_err(at("label"))?;
+        unique_id(&mut ids, &region.id, format!("groups[{index}]")).map_err(at("id"))?;
         bounds("group", &region.id, [region.x, region.y, region.width, region.height], spec.content_top())?;
-        valid_color(&region.fill)?; valid_color(&region.stroke)?;
-        if let Some(color) = &region.header_color { valid_color(color)?; }
+        valid_color(&region.fill).map_err(at("fill"))?; valid_color(&region.stroke).map_err(at("stroke"))?;
+        if let Some(color) = &region.header_color { valid_color(color).map_err(at("header_color"))?; }
         if !region.padding().is_finite() || !(0.0..=64.0).contains(&region.padding())
             || !region.header_height().is_finite() || !(20.0..=128.0).contains(&region.header_height())
             || !region.header_font_size().is_finite() || !(8.0..=32.0).contains(&region.header_font_size())
             || region.padding() * 2.0 + 8.0 >= region.width
             || (region.padding.is_some() || region.header_height.is_some()) && region.header_height() + region.padding() >= region.height
             || region.header_font_size() * 1.25 > region.header_height() - 12.0 {
-            return Err(Error::Invalid("graph group padding/header must be finite, in range, and leave room for its label and content".into()));
+            return Err(at("")(Error::Invalid(format!("graph group padding/header must be finite, in range, and leave room for its label and content; it has padding {}, header_height {} and header_font_size {} in a frame of {}x{}. Padding is 0-64, header_height 20-128 and at least 1.25 times header_font_size plus 12, header_font_size 8-32; twice the padding plus 8 stays below the width, and header_height plus padding below the height",
+                region.padding(), region.header_height(), region.header_font_size(), region.width, region.height))));
         }
     }
     ordered_group_indices(spec)?;
-    for region in &spec.groups {
+    for (index, region) in spec.groups.iter().enumerate() {
         if let Some(parent) = &region.parent {
             let ancestor = spec.groups.iter().find(|group| &group.id == parent).ok_or_else(|| Error::Invalid("unknown graph parent group".into()))?;
             if !contains(ancestor, [region.x, region.y, region.width, region.height]) { return Err(containment_error("group", &region.id, ancestor, [region.x, region.y, region.width, region.height])); }
         }
         if let Some(icon) = &region.icon {
-            validate_icon(icon)?;
-            crate::media::inspect_raster(&icon.base64, &icon.mime_type)?;
+            validate_icon(icon).and_then(|()| crate::media::inspect_raster(&icon.base64, &icon.mime_type)).map_err(|error| entity_error("group", &region.id, index, "icon", error))?;
         }
     }
-    for node in &spec.nodes {
-        identity(&node.id)?; valid_text(&node.label, NODE_LABEL_MAX)?;
-        if !ids.insert(&node.id) { return Err(Error::Invalid("duplicate graph ID".into())); }
+    for (index, node) in spec.nodes.iter().enumerate() {
+        let at = |field: &'static str| move |error: Error| entity_error("node", &node.id, index, field, error);
+        identity(&node.id).map_err(at("id"))?; valid_text(&node.label, NODE_LABEL_MAX).map_err(at("label"))?;
+        unique_id(&mut ids, &node.id, format!("nodes[{index}]")).map_err(at("id"))?;
         bounds("node", &node.id, [node.x, node.y, node.width, node.height], spec.content_top())?;
-        valid_color(&node.fill)?; valid_color(&node.stroke)?; valid_color(&node.color)?;
-        if !node.font_size.is_finite() || !(12.0..=40.0).contains(&node.font_size) { return Err(Error::Invalid("graph font size must be 12-40".into())); }
+        valid_color(&node.fill).map_err(at("fill"))?; valid_color(&node.stroke).map_err(at("stroke"))?; valid_color(&node.color).map_err(at("color"))?;
+        if !node.font_size.is_finite() || !(12.0..=40.0).contains(&node.font_size) { return Err(at("font_size")(Error::Invalid(format!("graph font size must be 12-40, not {}", node.font_size)))); }
         if let Some(detail) = &node.detail {
-            valid_text(detail, DETAIL_MAX)?;
-            if detail.trim().is_empty() { return Err(Error::Invalid("graph detail must be nonempty when supplied".into())); }
+            valid_text(detail, DETAIL_MAX).map_err(at("detail"))?;
+            if detail.trim().is_empty() { return Err(at("detail")(Error::Invalid("graph detail must be nonempty when supplied; leave it out".into()))); }
         }
         if let Some(size) = node.detail_font_size {
             if node.detail.is_none() || !size.is_finite() || !(12.0..=40.0).contains(&size) || size > node.font_size {
-                return Err(Error::Invalid("graph detail_font_size requires detail and must be finite, 12-40 and no larger than font_size".into()));
+                return Err(at("detail_font_size")(Error::Invalid(format!("graph detail_font_size requires detail and must be finite, 12-40 and no larger than font_size ({}); it is {size}{}", node.font_size, if node.detail.is_none() { " and there is no detail" } else { "" }))));
             }
         }
-        if node.presentation == GraphPresentation::Icon && (node.icon.is_none() || icon_height(node, None) <= 0.0) { return Err(Error::Invalid("icon presentation requires an icon and room for an image, gap and two-line label".into())); }
+        if node.presentation == GraphPresentation::Icon {
+            let problem = if node.icon.is_none() { Some("icon presentation requires an icon: add icon with base64, mime_type and alt, or leave presentation out".into()) }
+                else { (icon_height(node, None) <= 0.0).then(|| format!("icon presentation requires room for an image, gap and its text: the text takes {}px at font_size {} and the node is {}px tall. Make it taller than {}px, reduce font_size or shorten the text", icon_text_height(node, None), node.font_size, node.height, icon_text_height(node, None) + 16.0)) };
+            if let Some(problem) = problem { return Err(at("")(Error::Invalid(problem))); }
+        }
         if let Some(icon) = &node.icon {
-            validate_icon(icon)?;
-            crate::media::inspect_raster(&icon.base64, &icon.mime_type)?;
+            validate_icon(icon).and_then(|()| crate::media::inspect_raster(&icon.base64, &icon.mime_type)).map_err(at("icon"))?;
         }
         if let Some(parent) = &node.group {
-            let region = spec.groups.iter().find(|region| &region.id == parent).ok_or_else(|| Error::Invalid("unknown graph group".into()))?;
+            let region = spec.groups.iter().find(|region| &region.id == parent).ok_or_else(|| at("group")(Error::Invalid(format!("unknown graph group '{parent}'; {}, or leave group out", known_ids(spec.groups.iter().map(|group| &group.id))))))?;
             if !contains(region, [node.x, node.y, node.width, node.height]) { return Err(containment_error("node", &node.id, region, [node.x, node.y, node.width, node.height])); }
         }
     }
-    for edge in &spec.edges {
-        identity(&edge.id)?; valid_text(&edge.label, EDGE_LABEL_MAX)?; valid_color(&edge.color)?;
-        if let Some(color) = &edge.label_color { valid_color(color)?; }
-        if edge.stroke_width.is_some_and(|value| !value.is_finite() || !(0.5..=12.0).contains(&value)) {
-            return Err(Error::Invalid("graph edge stroke_width must be finite and 0.5-12".into()));
+    for (index, edge) in spec.edges.iter().enumerate() {
+        let at = |field: &'static str| move |error: Error| entity_error("edge", &edge.id, index, field, error);
+        identity(&edge.id).map_err(at("id"))?; valid_text(&edge.label, EDGE_LABEL_MAX).map_err(at("label"))?; valid_color(&edge.color).map_err(at("color"))?;
+        if let Some(color) = &edge.label_color { valid_color(color).map_err(at("label_color"))?; }
+        if let Some(value) = edge.stroke_width.filter(|value| !value.is_finite() || !(0.5..=12.0).contains(value)) {
+            return Err(at("stroke_width")(Error::Invalid(format!("graph edge stroke_width must be finite and 0.5-12, not {value}"))));
         }
-        if edge.label_font_size.is_some_and(|value| !value.is_finite() || !(8.0..=40.0).contains(&value)) {
-            return Err(Error::Invalid("graph edge label_font_size must be finite and 8-40".into()));
+        if let Some(value) = edge.label_font_size.filter(|value| !value.is_finite() || !(8.0..=40.0).contains(value)) {
+            return Err(at("label_font_size")(Error::Invalid(format!("graph edge label_font_size must be finite and 8-40, not {value}"))));
         }
         if let Some(placement) = &edge.label_placement {
             if edge.label.is_empty() || !placement.position.is_finite() || !(0.0..=1.0).contains(&placement.position)
                 || !placement.offset.is_finite() || !(0.0..=128.0).contains(&placement.offset) {
-                return Err(Error::Invalid("graph label_placement requires a label, position 0-1 and offset 0-128".into()));
+                return Err(at("label_placement")(Error::Invalid(format!("graph label_placement requires a label, position 0-1 and offset 0-128; it has position {} and offset {}{}", placement.position, placement.offset, if edge.label.is_empty() { ", and the edge has no label" } else { "" }))));
+            }
+            if let Some(width) = placement.width.filter(|width| !width.is_finite() || !(16.0..=WIDTH).contains(width)) {
+                return Err(at("label_placement")(Error::Invalid(format!("graph label_placement width must be finite and 16-{WIDTH}, not {width}"))));
             }
         }
         if let Some(badge) = &edge.badge {
-            valid_color(&badge.fill)?; valid_color(&badge.color)?;
+            valid_color(&badge.fill).and_then(|()| valid_color(&badge.color)).map_err(at("badge"))?;
             if !(1..=99).contains(&badge.number) || !badge.position.is_finite() || !(0.0..=1.0).contains(&badge.position)
                 || !badge.size.is_finite() || !(16.0..=64.0).contains(&badge.size)
                 || !badge.font_size.is_finite() || !(8.0..=32.0).contains(&badge.font_size)
                 || badge.font_size * 1.25 + 4.0 > badge.size
                 || badge.number.to_string().len() as f64 * badge.font_size * 0.65 + 8.0 > badge.size {
-                return Err(Error::Invalid("graph badge requires number 1-99, position 0-1, size 16-64 and fitting font 8-32".into()));
+                return Err(at("badge")(Error::Invalid(format!("graph badge requires number 1-99, position 0-1, size 16-64 and fitting font 8-32; it has number {}, position {}, size {} and font_size {}", badge.number, badge.position, badge.size, badge.font_size))));
             }
         }
-        if !ids.insert(&edge.id) { return Err(Error::Invalid("duplicate graph ID".into())); }
-        if edge.source == edge.target || !spec.nodes.iter().any(|node| node.id == edge.source) || !spec.nodes.iter().any(|node| node.id == edge.target) { return Err(Error::Invalid("graph edges require distinct existing node endpoints".into())); }
-        for (node_id, offset) in [(&edge.source, edge.source_offset), (&edge.target, edge.target_offset)] {
+        unique_id(&mut ids, &edge.id, format!("edges[{index}]")).map_err(at("id"))?;
+        for (field, end) in [("source", &edge.source), ("target", &edge.target)] {
+            if spec.nodes.iter().any(|node| &node.id == end) { continue; }
+            let what = if spec.groups.iter().any(|group| &group.id == end) { "is a group, and an edge connects nodes" } else { "is not a node of this diagram" };
+            return Err(at(field)(Error::Invalid(format!("'{end}' {what}; {}", known_ids(spec.nodes.iter().map(|node| &node.id))))));
+        }
+        if edge.source == edge.target { return Err(at("")(Error::Invalid(format!("source and target are both '{}', and a diagram cannot draw an edge from a node to itself; connect two different nodes, or say it in the label or detail of the node", edge.source)))); }
+        for (field, offset) in [("source_offset", edge.source_offset), ("target_offset", edge.target_offset)] {
             if let Some(offset) = offset {
-                if !offset.is_finite() || !(-0.5..=0.5).contains(&offset) { return Err(Error::Invalid("graph port offset must be finite and -0.5 to 0.5 of the side length".into())); }
-                if offset != 0.0 && spec.nodes.iter().any(|node| &node.id == node_id && matches!(node.kind, NodeKind::Cylinder | NodeKind::Cloud)) {
-                    return Err(Error::Unsupported("graph port offsets require rectangle, rounded_rectangle, ellipse or diamond nodes".into()));
-                }
+                if !offset.is_finite() || !(-0.5..=0.5).contains(&offset) { return Err(at(field)(Error::Invalid(format!("graph port offset must be finite and -0.5 to 0.5 of the side length, not {offset}")))); }
             }
         }
         if edge.waypoints.len() > MAX_WAYPOINTS || (edge.route == Route::Manual) == edge.waypoints.is_empty()
             || edge.waypoints.iter().any(|point| !point[0].is_finite() || !point[1].is_finite() || !(0.0..=WIDTH).contains(&point[0]) || !(spec.content_top()..=HEIGHT).contains(&point[1])) {
-            return Err(Error::Invalid("graph manual route requires 1-16 finite waypoints inside the content area; other routes cannot have waypoints".into()));
+            return Err(at("waypoints")(Error::Invalid(format!("graph manual route requires 1-16 finite waypoints inside the content area (x 0-{WIDTH}, y {}-{HEIGHT}); other routes cannot have waypoints", spec.content_top()))));
+        }
+        if let Some(bend) = edge.bend {
+            if !bend.is_finite() || !(0.0..=1.0).contains(&bend) || edge.route != Route::Elbow {
+                return Err(at("bend")(Error::Invalid(format!("graph edge bend must be finite and 0-1 and requires route elbow; it is {bend}"))));
+            }
         }
         if edge.route == Route::Manual {
             let source = spec.nodes.iter().find(|node| node.id == edge.source).ok_or_else(|| Error::Invalid("unknown source node".into()))?;
             let target = spec.nodes.iter().find(|node| node.id == edge.target).ok_or_else(|| Error::Invalid("unknown target node".into()))?;
             if edge_points(source, target, edge).windows(2).any(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]) < 1e-6) {
-                return Err(Error::Invalid("graph manual route cannot have collapsed consecutive segments".into()));
+                return Err(at("waypoints")(Error::Invalid("graph manual route cannot have collapsed consecutive segments; leave out a waypoint that repeats the one before it or lies on the border of a node where the edge starts or ends".into())));
             }
         }
     }
@@ -624,9 +817,9 @@ fn placed(elements: &[Element]) -> Vec<(&Element, [f64; 4])> {
 }
 
 fn text_frame(element: &Element, bounds: [f64; 4]) -> Option<[f64; 4]> {
-    let Element::Shape { text, format, width, height, .. } = element else { return None; };
+    let Element::Shape { text, width, height, .. } = element else { return None; };
     if text.is_empty() { return None; }
-    let [left, top, frame_width, frame_height] = format.content_frame(*width, *height, true);
+    let [left, top, frame_width, frame_height] = element.content_frame();
     let scale = [bounds[2] / width, bounds[3] / height];
     Some([bounds[0] + left * scale[0], bounds[1] + top * scale[1], frame_width * scale[0], frame_height * scale[1]])
 }
@@ -638,11 +831,20 @@ fn take_text(children: &mut Vec<Element>, id: &str) -> Option<Element> {
 
 fn paragraphs_of(element: &Element) -> Vec<crate::rich_text::RichParagraph> {
     use crate::rich_text::{RichParagraph, RichRun, RunStyle};
-    let Element::Text { text, font_size, color, bold, format, .. } = element else { return Vec::new(); };
+    let (Element::Text { text, font_size, color, bold, format, .. } | Element::Shape { text, font_size, color, bold, format, .. }) = element else { return Vec::new(); };
     let style = RunStyle { font_size: Some(*font_size), color: Some(color.clone()), bold: Some(*bold), ..Default::default() };
     text.replace("\r\n", "\n").replace('\r', "\n").split('\n').map(|line| RichParagraph {
         runs: vec![RichRun { text: line.into(), style: style.clone(), field: None }], alignment: Some(format.alignment), ..Default::default()
     }).collect()
+}
+
+/// The paragraphs of a node's shape: the lines of its label, then those of its detail. A presentation that was opened again has text of one
+/// style without paragraphs, as it has any other plain text.
+fn node_paragraphs(element: &Element) -> Vec<crate::rich_text::RichParagraph> {
+    match element {
+        Element::Shape { format, .. } if !format.paragraphs.is_empty() => format.paragraphs.clone(),
+        _ => paragraphs_of(element),
+    }
 }
 
 // Moves label text boxes into their shape so the label follows the shape when it is moved or resized in PowerPoint.
@@ -818,7 +1020,11 @@ fn offset_endpoint(node: &GraphNode, port: Port, other: &GraphNode, offset: Opti
             let corner_distance = (radius - coordinate).max(coordinate - length + radius).max(0.0);
             (radius - (radius * radius - corner_distance * corner_distance).max(0.0).sqrt()) / perpendicular
         }
-        _ => 0.0,
+        NodeKind::Cylinder | NodeKind::Cloud => {
+            let side = match port { Port::Top => 0, Port::Left => 1, Port::Bottom => 2, Port::Right | Port::Auto => 3 };
+            crate::preset_shapes::inset(node.kind.preset(), [node.width, node.height], side, 0.5 + offset).map_or(0.5, |inset| inset / if along_horizontal { node.height } else { node.width })
+        }
+        NodeKind::Rectangle => 0.0,
     };
     let point = match port {
         Port::Top => [0.5 + offset, inset], Port::Bottom => [0.5 + offset, 1.0 - inset],
@@ -848,8 +1054,9 @@ pub fn edge_points(source: &GraphNode, target: &GraphNode, edge: &GraphEdge) -> 
     if edge.route == Route::Elbow && start.0 != end.0 && start.1 != end.1 {
         let start_horizontal = matches!(resolved_port(source, edge.source_port, target), Port::Left | Port::Right);
         let end_horizontal = matches!(resolved_port(target, edge.target_port, source), Port::Left | Port::Right);
-        if start_horizontal && end_horizontal { let middle = (start.0 + end.0) / 2.0; points.extend([[middle, start.1], [middle, end.1]]); }
-        else if !start_horizontal && !end_horizontal { let middle = (start.1 + end.1) / 2.0; points.extend([[start.0, middle], [end.0, middle]]); }
+        let between = |start: f64, end: f64| edge.bend.map_or((start + end) / 2.0, |bend| start + (end - start) * bend);
+        if start_horizontal && end_horizontal { let middle = between(start.0, end.0); points.extend([[middle, start.1], [middle, end.1]]); }
+        else if !start_horizontal && !end_horizontal { let middle = between(start.1, end.1); points.extend([[start.0, middle], [end.0, middle]]); }
         else if start_horizontal { points.push([end.0, start.1]); }
         else { points.push([start.0, end.1]); }
     }
@@ -877,21 +1084,47 @@ fn route_anchor(points: &[[f64; 2]], position: f64) -> Result<([f64; 2], [f64; 2
     Err(Error::Invalid("graph annotation position does not lie on the route".into()))
 }
 
-fn annotation_bounds(spec: &GraphSpec, center: [f64; 2], width: f64, height: f64) -> Result<[f64; 4]> {
-    let rect = [center[0] - width / 2.0, center[1] - height / 2.0, width, height];
-    if rect[0] < 0.0 || rect[1] < spec.content_top() || rect[0] + width > WIDTH || rect[1] + height > HEIGHT {
-        return Err(Error::Invalid("explicit graph edge annotation must fit inside the graph content area".into()));
+/// What a diagram is drawn on: the canvas, or for an arranged diagram its frame on the slide.
+#[derive(Clone, Copy, Debug)]
+struct Surface { width: f64, height: f64, top: f64 }
+
+impl Surface {
+    fn of(spec: &GraphSpec, size: [f64; 2]) -> Self { Self { width: size[0], height: size[1], top: if spec.show_title { CONTENT_TOP * size[1] / HEIGHT } else { 0.0 } } }
+}
+
+/// The frame of a label or badge that the author placed. `field` is where the spec places it.
+fn annotation_bounds(spec: &GraphSpec, surface: Surface, edge: &GraphEdge, field: &str, center: [f64; 2], width: f64, height: f64) -> Result<[f64; 4]> {
+    let mut rect = [center[0] - width / 2.0, center[1] - height / 2.0, width, height];
+    // An arranged diagram may stand in another frame than the one it was arranged for: its labels stay inside.
+    if spec.arranged && width <= surface.width && height <= surface.height - surface.top {
+        rect[0] = rect[0].clamp(0.0, surface.width - width); rect[1] = rect[1].clamp(surface.top, surface.height - height);
+    }
+    if rect[0] < 0.0 || rect[1] < surface.top || rect[0] + width > surface.width || rect[1] + height > surface.height {
+        let index = spec.edges.iter().position(|candidate| candidate.id == edge.id).unwrap_or_default();
+        let advice = if field == "badge" { "Change badge.position or badge.size, or move the nodes away from the border" } else { "Reduce label_placement.offset, change its side or position, or leave label_placement out and AISlide looks for a place" };
+        return Err(entity_error("edge", &edge.id, index, field, Error::Invalid(format!("explicit graph edge annotation must fit inside the graph content area (x 0-{}, y {}-{}); it would be at x {:.0}, y {:.0} with {:.0}x{:.0}. {advice}", surface.width, surface.top, surface.height, rect[0], rect[1], width, height))));
     }
     Ok(rect)
 }
 
-fn relationship_label_bounds(spec: &GraphSpec, edge: &GraphEdge, points: &[[f64; 2]], width: f64, size: f64, obstacles: &[(String, [f64; 4])], theme: &Theme) -> Result<([f64; 4], f64)> {
+/// The frame that the text of an edge label takes: as wide as its author or the arrangement asks for, or as wide as the text on one line
+/// needs, and as high as its lines. `None` for a label whose frame is estimated from its characters.
+fn measured_label(spec: &GraphSpec, edge: &GraphEdge, size: f64, theme: &Theme) -> Result<Option<[f64; 2]>> {
+    let asked = edge.label_placement.as_ref().and_then(|placement| placement.width);
+    if asked.is_none() && !spec.arranged { return Ok(None); }
+    let measure = |width: f64| crate::layout::graph_text_metrics(&edge.label, width, 4096.0, size, false, theme).map(|(metrics, _)| metrics);
+    let width = match asked { Some(width) => width, None => (f64::from(measure(4096.0)?.measured_width) + 8.0).ceil() };
+    Ok(Some([width, (f64::from(measure(width)?.measured_height) + 4.0).ceil()]))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn relationship_label_bounds(spec: &GraphSpec, surface: Surface, edge: &GraphEdge, points: &[[f64; 2]], width: f64, size: f64, obstacles: &[(String, [f64; 4])], theme: &Theme) -> Result<([f64; 4], f64)> {
     let source = spec.nodes.iter().find(|node| node.id == edge.source).ok_or_else(|| Error::Invalid("unknown graph source".into()))?;
     let target = spec.nodes.iter().find(|node| node.id == edge.target).ok_or_else(|| Error::Invalid("unknown graph target".into()))?;
     let source_groups = group_ancestors(spec, source.group.as_deref())?;
     let target_groups = group_ancestors(spec, target.group.as_deref())?;
     let common = source_groups.iter().find(|index| target_groups.contains(index)).map(|index| &spec.groups[*index]);
-    let region = common.map_or([0.0, spec.content_top(), WIDTH, HEIGHT - spec.content_top()], |group| {
+    let region = common.map_or([0.0, surface.top, surface.width, surface.height - surface.top], |group| {
         [group.x + group.padding(), group.y + group.header_height(), group.width - 2.0 * group.padding(), group.height - group.header_height() - group.padding()]
     });
     let rectangle = |bounds: [f64; 4], padding: f64| geo::Rect::new(
@@ -1212,19 +1445,62 @@ impl GraphDiagnostics {
     }
 }
 
-pub(crate) fn diagnostics(id: &str, spec: &GraphSpec, element: &Element, theme: &Theme, shrinks: &[DetailShrink]) -> GraphDiagnostics {
+/// Whether the author of a diagram set the size of one of its texts, or let a text shrink. Then each text keeps the size that was asked for.
+pub(crate) fn chosen_sizes(graph: &GraphSpec) -> bool {
+    // The arrangement has chosen the largest size that fits.
+    graph.arranged || graph.nodes.iter().any(|node| node.font_size != font_size() || node.detail_font_size.is_some() || node.label_fit == GraphLabelFit::Shrink || node.detail_fit == GraphDetailFit::Shrink)
+        || graph.edges.iter().any(|edge| edge.label_font_size.is_some() || edge.badge.as_ref().is_some_and(|badge| badge.font_size != badge_font_size()))
+        || graph.groups.iter().any(|group| group.header_font_size.is_some())
+}
+
+/// The factor by which a diagram was scaled as a whole, its text with it, after it was drawn at its layout (1152x512 without one): guided
+/// creation fits a part to the body of the slide. A layout moves and sizes the nodes and leaves the text at the size it asks for.
+pub(crate) fn text_scale(spec: &crate::parts::PartSpec, element: &Element) -> f64 {
+    let (_, _, _, width, height) = element.bounds();
+    let (drawn_width, drawn_height) = spec.layout.as_ref().map_or((WIDTH, HEIGHT), |layout| (layout.width, layout.height));
+    (width / drawn_width).min(height / drawn_height)
+}
+
+/// Whether a text is drawn smaller than `asked`. A presentation stores a hundredth of a point, so a smaller difference is none.
+fn reduced(drawn: f64, asked: f64) -> bool { drawn + 0.05 < asked }
+
+/// Whether a line runs through a node: whether it comes nearer to the middle of the node than its outline does, each measured as a share of
+/// the way from the middle to the outline. A pixel at the border does not count.
+fn runs_through(points: &[[f64; 2]], node: &GraphNode) -> bool {
+    let half = [node.width / 2.0 - 1.0, node.height / 2.0 - 1.0];
+    let place = |point: [f64; 2]| [(point[0] - node.x) / half[0] - node.width / 2.0 / half[0], (point[1] - node.y) / half[1] - node.height / 2.0 / half[1]];
+    let measure = |[x, y]: [f64; 2]| match node.kind { NodeKind::Diamond => x.abs() + y.abs(), NodeKind::Ellipse => x.hypot(y), _ => x.abs().max(y.abs()) };
+    points.windows(2).any(|pair| {
+        let (from, to) = (place(pair[0]), place(pair[1]));
+        let way = [to[0] - from[0], to[1] - from[1]];
+        let zero = |start: f64, step: f64| if step == 0.0 { 0.0 } else { (-start / step).clamp(0.0, 1.0) };
+        // A line is nearest at one of its ends, where it passes an axis or a diagonal, or, for an ellipse, at the foot of its perpendicular.
+        [0.0, 1.0, zero(from[0], way[0]), zero(from[1], way[1]), zero(from[0] - from[1], way[0] - way[1]), zero(from[0] + from[1], way[0] + way[1]), zero(from[0] * way[0] + from[1] * way[1], way[0] * way[0] + way[1] * way[1])]
+            .into_iter().any(|share| measure([from[0] + way[0] * share, from[1] + way[1] * share]) < 1.0)
+    })
+}
+
+pub(crate) fn diagnostics(id: &str, spec: &GraphSpec, element: &Element, theme: &Theme, shrinks: &[DetailShrink], text_scale: f64) -> GraphDiagnostics {
     let mut report = GraphDiagnostics::default();
     let Element::Group { children, .. } = element else { report.status = "unavailable".into(); return report; };
     let Ok(prefix) = render_prefix(id, spec) else { report.status = "unavailable".into(); return report; };
     let obstacles = label_obstacles(&prefix, spec, children);
     let group_ids: BTreeSet<_> = spec.groups.iter().map(|group| format!("{prefix}-g-{}", group.id)).collect();
+    // An arranged diagram leads its arrows past the labels where there is room for that.
+    let lines: Vec<(&String, Vec<[f64; 2]>)> = children.iter().filter(|_| spec.arranged).filter_map(|child| match child {
+        Element::Connector { id, x, y, width, height, routing: Some(routing), .. } => Some((id, routing.points.iter().map(|point| [x + point[0] * width, y + point[1] * height]).collect())),
+        _ => None,
+    }).collect();
     for edge in spec.edges.iter().filter(|edge| !edge.label.is_empty()) {
         let label_id = format!("{prefix}-et-{}", edge.id);
         let Some(label) = children.iter().find(|element| element.bounds().0 == label_id) else { report.status = "partial".into(); continue; };
         let (_, left, top, width, height) = label.bounds();
         let bounds = [left, top, width, height];
+        // The words, without the air around them.
+        let words = [left + 4.0, top + 4.0, width - 8.0, height - 8.0];
         for border in [false, true] {
-            let conflicts: BTreeSet<_> = obstacles.iter().filter(|(other, frame)| *other != label_id && group_ids.contains(other) == border && label_overlap(bounds, *frame, 0.0)).map(|(other, _)| reported_id(&prefix, other)).collect();
+            let crossing = lines.iter().filter(|(_, points)| !border && points.windows(2).any(|pair| crate::parts::crosses_box(pair[0], pair[1], words))).map(|(line, _)| (*line).clone());
+            let conflicts: BTreeSet<_> = obstacles.iter().filter(|(other, frame)| *other != label_id && group_ids.contains(other) == border && label_overlap(bounds, *frame, 0.0)).map(|(other, _)| reported_id(&prefix, other)).chain(crossing).collect();
             if conflicts.is_empty() { continue; }
             let mut element_ids = vec![label_id.clone()];
             if conflicts.len() > 12 { report.status = "partial".into(); }
@@ -1251,6 +1527,22 @@ pub(crate) fn diagnostics(id: &str, spec: &GraphSpec, element: &Element, theme: 
         }
     }
     let placed_children = placed(children);
+    // An edge that runs through a node seems to belong to it. A node behind one of its ends is only the ground on which that stands.
+    let behind = |node: &GraphNode, end: &GraphNode| node.x <= end.x && node.y <= end.y && node.x + node.width >= end.x + end.width && node.y + node.height >= end.y + end.height;
+    for edge in &spec.edges {
+        let end = |id: &String| spec.nodes.iter().find(|node| &node.id == id);
+        let (Some(source), Some(target)) = (end(&edge.source), end(&edge.target)) else { report.status = "partial".into(); continue; };
+        let points = edge_points(source, target, edge);
+        let crossed: Vec<&GraphNode> = spec.nodes.iter().filter(|node| node.id != edge.source && node.id != edge.target && !behind(node, source) && !behind(node, target) && runs_through(&points, node)).collect();
+        let Some(bounds) = crossed.first().and_then(|node| { let shape_id = format!("{prefix}-n-{}", node.id); placed_children.iter().find(|(element, _)| element.bounds().0 == shape_id) }).map(|(_, bounds)| *bounds) else { continue; };
+        if crossed.len() > 12 { report.status = "partial".into(); }
+        report.push(GraphFinding {
+            code: "GRAPH_EDGE_THROUGH_NODE".into(), severity: "warning".into(), graph_id: id.into(), entity_id: edge.id.clone(),
+            element_ids: std::iter::once(format!("{prefix}-e-{}", edge.id)).chain(crossed.iter().take(12).map(|node| format!("{prefix}-n-{}", node.id))).collect(), bounds,
+            message: format!("Edge runs through {}, which it does not connect; move the node, lead the edge around it with waypoints, or arrange the graph along its edges.", crossed.iter().take(12).map(|node| format!("node '{}'", node.id)).collect::<Vec<_>>().join(", ")),
+            slide_id: None, lines: None, font_size: None,
+        });
+    }
     for node in &spec.nodes {
         let shape_id = format!("{prefix}-n-{}", node.id);
         let Some(&(element, bounds)) = placed_children.iter().find(|(element, _)| element.bounds().0 == shape_id) else { report.status = "partial".into(); continue; };
@@ -1283,33 +1575,70 @@ pub(crate) fn diagnostics(id: &str, spec: &GraphSpec, element: &Element, theme: 
             });
         }
         let heading_lines = node.label.replace("\r\n", "\n").replace('\r', "\n").split('\n').count();
-        let Some(heading) = format.paragraphs.get(..heading_lines).filter(|_| !node.label.is_empty()) else { continue; };
+        let paragraphs = node_paragraphs(element);
+        let size_of = |paragraphs: Option<&[crate::rich_text::RichParagraph]>| paragraphs.and_then(|paragraphs| paragraphs.first()).and_then(|paragraph| paragraph.runs.first()).and_then(|run| run.style.font_size);
+        // What a text asks for on this slide, for a message: the size of its field and, where the whole part was scaled, what that makes here.
+        let asked_size = |size: f64| if (text_scale - 1.0).abs() > 0.001 { format!("{size:.1}px ({:.1}px at the scale of the part)", size * text_scale) } else { format!("{size:.1}px") };
+        // A detail is never larger than its heading and keeps its size otherwise; a layout that leaves the node less height reduces it, though
+        // nobody asked for that (with detail_fit shrink the author did).
+        if node.detail.is_some() && node.detail_fit == GraphDetailFit::Wrap {
+            let first = if node.label.is_empty() { 0 } else { heading_lines };
+            let limit = if first == 0 { f64::INFINITY } else { size_of(paragraphs.get(..first)).unwrap_or(f64::INFINITY) };
+            if let Some(drawn) = size_of(paragraphs.get(first..)).filter(|drawn| reduced(*drawn, (detail_size(node) * text_scale).min(limit))) {
+                report.push(GraphFinding {
+                    code: "GRAPH_NODE_DETAIL_SHRUNK".into(), severity: "warning".into(), graph_id: id.into(), entity_id: node.id.clone(), element_ids: vec![shape_id.clone()], bounds,
+                    message: format!("Node detail is drawn at {drawn:.1}px instead of {}, {}, because it is too tall for the node at that size. Make the node taller or wider, or shorten the text.", asked_size(detail_size(node)),
+                        if node.detail_font_size.is_some() { "its detail_font_size" } else { "its default size" }),
+                    slide_id: None, lines: None, font_size: Some(drawn),
+                });
+            }
+        }
+        let Some(heading) = paragraphs.get(..heading_lines).filter(|_| !node.label.is_empty()) else { continue; };
         let Some(style) = heading.first().and_then(|paragraph| paragraph.runs.first()).map(|run| &run.style) else { report.status = "partial".into(); continue; };
         let (Some(font_size), Some(bold)) = (style.font_size, style.bold) else { report.status = "partial".into(); continue; };
         let Some([x, y, width, height]) = text_frame(element, bounds) else { continue; };
         let text = crate::rich_text::plain_text(heading);
         let Ok((metrics, _)) = crate::layout::graph_text_metrics(&text, width, height, font_size, bold, theme) else { report.status = "partial".into(); continue; };
         let single_line = !node.label.contains('\n') && !node.label.contains('\r');
-        let shrunk_heading = node.label_fit == GraphLabelFit::Shrink && single_line && font_size + 1e-9 < node.font_size;
-        let capped_detail = shrunk_heading && node.detail.is_some() && detail_size(node) > font_size + 1e-9;
+        let asked = node.font_size * text_scale;
+        let shrunk_heading = node.label_fit == GraphLabelFit::Shrink && single_line && reduced(font_size, asked);
+        let capped_detail = reduced(font_size, asked) && node.detail.is_some() && reduced(font_size, detail_size(node) * text_scale);
         let detail_note = if capped_detail {
             let origin = if node.detail_font_size.is_some() { format!("detail_font_size {:.1}px", detail_size(node)) } else { format!("default detail size {:.1}px", detail_size(node)) };
             format!(" Node detail ({origin}) was capped to {font_size:.1}px so it does not exceed the heading.")
         } else { String::new() };
-        if metrics.lines > node.label.lines().count().max(1) {
+        // A label wraps first, and one that is still too tall for its node is drawn smaller. Without `label_fit: shrink` the author did not
+        // ask for that, and nothing but the drawing would show it (issue 159).
+        if reduced(font_size, asked) && !shrunk_heading {
+            // The text area is a share of the node, so the height that the wrapped label needs at its own size follows from the two.
+            // A detail shares that area with the label, so there is no such number for a node that has one.
+            let needed = crate::layout::graph_text_metrics(&text, width, 4096.0, asked, bold, theme).ok().filter(|_| node.detail.is_none())
+                .map(|(metrics, _)| (f64::from(metrics.measured_height) / height * node.height).ceil()).filter(|needed| *needed <= HEIGHT);
+            let room = needed.map_or_else(|| if node.detail.is_some() { "Make the node taller or wider".into() } else { "Widen the node".into() }, |needed| format!("Make the node about {needed:.0}px tall at this width or widen it"));
+            report.push(GraphFinding {
+                code: "GRAPH_NODE_LABEL_SHRUNK".into(), severity: "warning".into(), graph_id: id.into(), entity_id: node.id.clone(),
+                element_ids: vec![shape_id.clone()], bounds: [x, y, width, height],
+                message: format!("Node label is drawn at {font_size:.1}px instead of {}, its font_size, because the wrapped text is too tall for the node at that size.{detail_note} {room}, shorten the label or set a font_size that fits.", asked_size(node.font_size)),
+                slide_id: None, lines: Some(metrics.lines), font_size: Some(font_size),
+            });
+        }
+        // The arrangement sets a longer label on two lines on purpose. There only a line that ends inside a word is worth a word.
+        if metrics.lines > node.label.lines().count().max(1) && (!spec.arranged || arrange::divides_word(&text, bold, width / font_size, theme)) {
             let shrink_limit = node.label_fit == GraphLabelFit::Shrink && single_line;
             report.push(GraphFinding {
                 code: if shrink_limit { "GRAPH_NODE_LABEL_SHRINK_LIMIT" } else { "GRAPH_NODE_LABEL_WRAPPED" }.into(),
                 severity: if shrink_limit { "warning" } else { "info" }.into(), graph_id: id.into(), entity_id: node.id.clone(),
                 element_ids: vec![shape_id], bounds: [x, y, width, height],
-                message: if shrink_limit { format!("A single line does not fit at the 12px floor; retained wrapping.{detail_note} Widen the node or shorten the label.") } else { "Node label wraps into additional lines; widen the node or opt into label_fit:shrink.".into() },
+                message: if shrink_limit { format!("A single line does not fit at the 12px floor; retained wrapping.{detail_note} Widen the node or shorten the label.") }
+                    else if spec.arranged { "Node label is divided inside a word; give the diagram a larger place, shorten the label or widen the node.".into() }
+                    else { "Node label wraps into additional lines; widen the node or opt into label_fit:shrink.".into() },
                 slide_id: None, lines: Some(metrics.lines), font_size: Some(font_size),
             });
         } else if shrunk_heading {
             report.push(GraphFinding {
                 code: "GRAPH_NODE_LABEL_SHRUNK".into(), severity: "info".into(), graph_id: id.into(), entity_id: node.id.clone(),
                 element_ids: vec![shape_id], bounds: [x, y, width, height],
-                message: format!("Node label was reduced from {:.1}px to {font_size:.1}px to fit a single line, because label_fit is shrink.{detail_note} Set label_fit to wrap to keep the size, or widen the node or shorten the label.", node.font_size),
+                message: format!("Node label was reduced from {:.1}px to {font_size:.1}px to fit a single line, because label_fit is shrink.{detail_note} Widen the node, shorten the label, or set label_fit to wrap, which keeps the size where the wrapped label fits the node.", node.font_size),
                 slide_id: None, lines: Some(metrics.lines), font_size: Some(font_size),
             });
         }
@@ -1336,7 +1665,7 @@ pub(crate) fn annotate_transaction(mut result: crate::document::TransactionResul
                 _ => { report.status = "partial".into(); Vec::new() }
             }
         } else { Vec::new() };
-        let found = diagnostics(&render_id, &spec, element, theme, &shrinks);
+        let found = diagnostics(&render_id, &spec, element, theme, &shrinks, text_scale(&part.spec, element));
         if found.status != "complete" { report.status = "partial".into(); }
         for mut finding in found.findings {
             finding.graph_id = id.clone(); finding.slide_id = Some(slide_id.clone());
@@ -1349,9 +1678,11 @@ pub(crate) fn annotate_transaction(mut result: crate::document::TransactionResul
 
 /// The code of a finding that an author is told wherever the diagram is checked: among the warnings of guided validation and creation and in
 /// preflight, not only in the diagnostics of the transaction that drew the diagram (issue 141). These are the findings of warning severity
-/// and, of the info findings, the edge label that wraps, which nothing but a preview shows otherwise. `None` for every other finding.
+/// and, of the info findings, the edge label that wraps, which nothing but a preview shows otherwise. `None` for every other finding: a text
+/// that `label_fit` or `detail_fit` reduced is information, because the author asked for it.
 pub(crate) fn author_code(finding: &GraphFinding) -> Option<&'static str> {
-    ["GRAPH_LABEL_OVERLAP", "GRAPH_LABEL_BORDER_OVERLAP", "GRAPH_EDGE_LABEL_WRAPPED", "GRAPH_NODE_LABEL_SHRINK_LIMIT", "GRAPH_NODE_PADDING"].into_iter().find(|code| *code == finding.code)
+    ["GRAPH_LABEL_OVERLAP", "GRAPH_LABEL_BORDER_OVERLAP", "GRAPH_EDGE_THROUGH_NODE", "GRAPH_EDGE_LABEL_WRAPPED", "GRAPH_NODE_LABEL_SHRINK_LIMIT", "GRAPH_NODE_LABEL_SHRUNK", "GRAPH_NODE_DETAIL_SHRUNK", "GRAPH_NODE_PADDING"].into_iter()
+        .find(|code| *code == finding.code).filter(|code| !code.ends_with("_SHRUNK") || finding.severity == "warning")
 }
 
 /// Such a finding in words that stand alone: outside the diagram's own diagnostics nothing else says which diagram and which of its nodes
@@ -1365,6 +1696,9 @@ pub(crate) fn author_pointer(spec: &GraphSpec, finding: &GraphFinding) -> Option
     match finding.code.as_str() {
         "GRAPH_NODE_PADDING" => spec.nodes.iter().position(|node| node.id == finding.entity_id).map(|index| format!("/nodes/{index}")),
         "GRAPH_NODE_LABEL_SHRINK_LIMIT" => spec.nodes.iter().position(|node| node.id == finding.entity_id).map(|index| format!("/nodes/{index}/label")),
+        "GRAPH_NODE_LABEL_SHRUNK" => spec.nodes.iter().position(|node| node.id == finding.entity_id).map(|index| format!("/nodes/{index}/font_size")),
+        "GRAPH_NODE_DETAIL_SHRUNK" => spec.nodes.iter().position(|node| node.id == finding.entity_id).map(|index| format!("/nodes/{index}/{}", if spec.nodes[index].detail_font_size.is_some() { "detail_font_size" } else { "detail" })),
+        "GRAPH_EDGE_THROUGH_NODE" => spec.edges.iter().position(|edge| edge.id == finding.entity_id).map(|index| format!("/edges/{index}")),
         _ => spec.edges.iter().position(|edge| edge.id == finding.entity_id).map(|index| format!("/edges/{index}/label")),
     }
 }
@@ -1380,7 +1714,7 @@ pub(crate) fn managed_findings(document: &crate::document::Document, slide_id: &
         let Some(element) = slide.elements.iter().find(|element| element.bounds().0 == part.element_id) else { continue; };
         if !crate::parts::state::render_matches(element, &part.render_sha256) { continue; }
         let Ok((id, spec, _)) = crate::parts::graph_render_context(&part.element_id, &part.spec) else { continue; };
-        for finding in diagnostics(&id, &spec, element, theme, &[]).findings {
+        for finding in diagnostics(&id, &spec, element, theme, &[], text_scale(&part.spec, element)).findings {
             if author_code(&finding).is_some() { findings.push((part.element_id.clone(), author_message(&part.element_id, &finding), finding)); }
         }
     }
@@ -1388,15 +1722,15 @@ pub(crate) fn managed_findings(document: &crate::document::Document, slide_id: &
 }
 
 // Managed diagrams whose element still is what their record rendered: the part is not stale and the render hash matches.
-fn verified_diagrams<'a>(document: &'a crate::document::Document, slide: &'a crate::model::Slide) -> Vec<(&'a Element, String, GraphSpec, f64)> {
+fn verified_diagrams<'a>(document: &'a crate::document::Document, slide: &'a crate::model::Slide) -> Vec<(&'a Element, String, GraphSpec, [f64; 2])> {
     let mut diagrams = Vec::new();
     for part in document.parts.iter().filter(|part| part.slide_id == slide.id && !part.stale) {
         let crate::parts::PartData::Diagram { .. } = &part.spec.data else { continue; };
         let Some(element) = slide.elements.iter().find(|element| element.bounds().0 == part.element_id) else { continue; };
         if !crate::parts::state::render_matches(element, &part.render_sha256) { continue; }
-        let Ok((id, spec, content_height)) = crate::parts::graph_render_context(&part.element_id, &part.spec) else { continue; };
+        let Ok((id, spec, canvas)) = crate::parts::graph_render_context(&part.element_id, &part.spec) else { continue; };
         let Ok(prefix) = render_prefix(&id, &spec) else { continue; };
-        diagrams.push((element, prefix, spec, content_height));
+        diagrams.push((element, prefix, spec, canvas));
     }
     diagrams
 }
@@ -1415,6 +1749,9 @@ pub(crate) struct ManagedNodeText {
     pub node_id: String,
     /// The smallest drawn size of the heading and of the detail, in the coordinates of the diagram's children.
     pub heading: Option<f64>,
+    /// The heading size the node asks for, at the scale the diagram is drawn at.
+    pub heading_requested: f64,
+    pub heading_fit: GraphLabelFit,
     pub detail: Option<f64>,
     /// The detail size the node asks for: its `detail_font_size`, or the default.
     pub detail_requested: Option<f64>,
@@ -1429,16 +1766,18 @@ pub(crate) fn managed_node_text(document: &crate::document::Document, slide_id: 
     let Some(slide) = document.deck.slides.iter().find(|slide| slide.id == slide_id) else { return nodes; };
     for (element, prefix, spec, _) in verified_diagrams(document, slide) {
         let Element::Group { id: part_id, children, .. } = element else { continue; };
+        let scale = document.parts.iter().find(|part| part.slide_id == slide.id && part.element_id == *part_id).map_or(1.0, |part| text_scale(&part.spec, element));
         let placed_children = placed(children);
         for node in &spec.nodes {
             let shape_id = format!("{prefix}-n-{}", node.id);
-            let Some((Element::Shape { font_size, format, .. }, _)) = placed_children.iter().find(|(element, _)| element.bounds().0 == shape_id) else { continue; };
+            let Some((shape @ Element::Shape { font_size, .. }, _)) = placed_children.iter().find(|(element, _)| element.bounds().0 == shape_id) else { continue; };
+            let paragraphs = node_paragraphs(shape);
             let heading_lines = if node.label.is_empty() { 0 } else { node.label.replace("\r\n", "\n").replace('\r', "\n").split('\n').count() };
-            let (heading, detail) = format.paragraphs.split_at(heading_lines.min(format.paragraphs.len()));
+            let (heading, detail) = paragraphs.split_at(heading_lines.min(paragraphs.len()));
             let smallest = |paragraphs: &[crate::rich_text::RichParagraph]| paragraphs.iter().flat_map(|paragraph| &paragraph.runs)
                 .filter(|run| !run.text.trim().is_empty()).map(|run| run.style.font_size.unwrap_or(*font_size)).reduce(f64::min);
             nodes.insert(shape_id, ManagedNodeText {
-                part_id: part_id.clone(), node_id: node.id.clone(), heading: smallest(heading), detail: node.detail.as_ref().and_then(|_| smallest(detail)),
+                part_id: part_id.clone(), node_id: node.id.clone(), heading: smallest(heading), heading_requested: node.font_size * scale, heading_fit: node.label_fit, detail: node.detail.as_ref().and_then(|_| smallest(detail)),
                 detail_requested: node.detail.as_ref().map(|_| detail_size(node)), detail_explicit: node.detail_font_size.is_some(), detail_fit: node.detail_fit,
             });
         }
@@ -1482,15 +1821,14 @@ pub(crate) struct ManagedAnnotation {
 
 impl ManagedAnnotation {
     /// The value of `extent_field` that a font of `font` px needs when the diagram is drawn at `scale`. A group's band needs what `validate`
-    /// requires. A badge needs that too, and what the layout check of the finished slide requires: the check takes the text insets of a shape
-    /// (12px across, 8px down, see `TextFormat::content_frame`) off the badge as drawn, and the insets do not scale with the diagram, so a badge
-    /// needs `inset / scale` beyond the text, which is more than `validate` asks.
-    fn extent_needed(&self, font: f64, scale: f64) -> f64 {
+    /// requires. A badge needs that too, and room for its number on one line: the text of a circle has the square inside it (see
+    /// `Element::content_frame`), whose sides are shorter than the badge by the square root of two.
+    fn extent_needed(&self, font: f64) -> f64 {
         match self.kind {
             AnnotationKind::EdgeLabel => 0.0,
             AnnotationKind::EdgeBadge => {
                 let across = self.digits as f64 * font * 0.65;
-                (font * 1.25 + 4.0).max(across + 8.0).max(font * 1.25 + 8.0 / scale).max(across + 12.0 / scale)
+                (font * 1.25 + 4.0).max(across + 8.0).max(across * std::f64::consts::SQRT_2)
             }
             AnnotationKind::GroupHeader => font * 1.25 + 12.0,
         }
@@ -1507,7 +1845,7 @@ impl ManagedAnnotation {
         let message = format!("{} '{}' of diagram '{part_id}': {} is drawn at {effective:.1}px, below the requested {floor}px floor ({asked}, drawn at {scale:.2} of its size on this slide)",
             if self.kind == AnnotationKind::GroupHeader { "Group" } else { "Edge" }, self.owner_id, self.kind.text());
         let recommended = (floor / scale).ceil();
-        let frame = self.kind.extent_field().map(|(extent_field, largest)| (extent_field, largest, self.extent_needed(recommended, scale).ceil()));
+        let frame = self.kind.extent_field().map(|(extent_field, largest)| (extent_field, largest, self.extent_needed(recommended).ceil()));
         let advice = match frame {
             _ if recommended > maximum => format!("{field} on {owner} '{}' allows at most {maximum}, which does not reach {floor}px at the scale {scale:.2}; shorten the diagram's content so that the part is drawn larger, or accept this size", self.owner_id),
             Some((extent_field, largest, needed)) if needed > largest => format!("{field} on {owner} '{}' would have to be about {recommended} to reach {floor}px at the scale {scale:.2}, which needs {extent_field} of at least {needed}, and {extent_field} allows at most {largest}; shorten the diagram's content so that the part is drawn larger, or accept this size", self.owner_id),
@@ -1572,9 +1910,9 @@ pub(crate) fn managed_annotation_text(document: &crate::document::Document, slid
 pub(crate) fn managed_badge_pairs(document: &crate::document::Document, slide_id: &str) -> BTreeSet<(String, String)> {
     let mut pairs = BTreeSet::new();
     let Some(slide) = document.deck.slides.iter().find(|slide| slide.id == slide_id) else { return pairs; };
-    for (element, prefix, spec, content_height) in verified_diagrams(document, slide) {
+    for (element, prefix, spec, canvas) in verified_diagrams(document, slide) {
         let Element::Group { view_width, view_height, children, .. } = element else { continue; };
-        let scale = [view_width / WIDTH, view_height / content_height];
+        let scale = [view_width / canvas[0], view_height / canvas[1]];
         for edge in spec.edges.iter().filter(|edge| edge.badge.is_some()) {
             let badge_id = format!("{prefix}-eb-{}", edge.id);
             let edge_id = format!("{prefix}-e-{}", edge.id);
@@ -1716,12 +2054,49 @@ pub(crate) fn detail_node_text_ids(id: &str, spec: &GraphSpec) -> Result<BTreeSe
 
 pub(crate) fn node_locations(id: &str, spec: &GraphSpec) -> Result<crate::parts::TextLocations> {
     let prefix = render_prefix(id, spec)?;
+    let title = |name: &str| (format!("{prefix}-{name}"), crate::parts::TextLocation { place: name.into(), pointer: format!("/{name}") });
     Ok(spec.nodes.iter().enumerate().map(|(index, node)| {
         (format!("{prefix}-n-{}", node.id), crate::parts::TextLocation {
             place: format!("node '{}' (nodes[{index}])", node.id),
             pointer: format!("/data/graph/nodes/{index}"),
         })
-    }).collect())
+    }).chain([title("title"), title("subtitle")]).collect())
+}
+
+/// The refusal of a text of the diagram that does not fit at the smallest size either: whose text it is, by how much it does not fit, and what
+/// to do. `diagram_pointers` is false for a preset that the engine draws, whose spec has no nodes, edges and groups to point at.
+pub(crate) fn text_misfit(id: &str, spec: &GraphSpec, misfit: &crate::layout::Misfit, diagram_pointers: bool) -> Result<crate::parts::PartOverflow> {
+    let prefix = render_prefix(id, spec)?;
+    let text = &misfit.text;
+    let entity = |role: &str| text.element_id.strip_prefix(prefix.as_str()).and_then(|rest| rest.strip_prefix(role));
+    let pointer = |place: String| diagram_pointers.then(|| format!("/data/graph/{place}"));
+    let node = |role: &str| entity(role).and_then(|id| spec.nodes.iter().position(|node| node.id == id));
+    let edge = |role: &str| entity(role).and_then(|id| spec.edges.iter().position(|edge| edge.id == id));
+    let (name, pointer, advice) = if let Some(index) = node("-nt-") {
+        let node = &spec.nodes[index];
+        (format!("graph node '{}' ({prefix}-n-{}) label", node.id, node.id), pointer(format!("nodes/{index}/label")), "enlarge the node, widen it or shorten the label")
+    } else if let Some(index) = node("-nd-") {
+        let node = &spec.nodes[index];
+        (format!("graph node '{}' ({prefix}-n-{}) detail", node.id, node.id), pointer(format!("nodes/{index}/detail")), "enlarge the node, widen it or shorten the detail")
+    } else if let Some(index) = entity("-gt-").and_then(|id| spec.groups.iter().position(|group| group.id == id)) {
+        let group = &spec.groups[index];
+        (format!("graph group '{}' ({prefix}-g-{}) label", group.id, group.id), pointer(format!("groups/{index}/label")), "widen the group, raise its header_height or shorten the label")
+    } else if let Some(index) = edge("-et-") {
+        (format!("graph edge '{}' ({}) label", spec.edges[index].id, text.element_id), pointer(format!("edges/{index}/label")), "shorten the label, reduce its label_font_size or leave more room beside the edge")
+    } else if let Some(index) = edge("-eb-") {
+        (format!("graph edge '{}' ({}) badge", spec.edges[index].id, text.element_id), pointer(format!("edges/{index}/badge")), "enlarge the badge or reduce its font_size")
+    } else if let Some(name) = ["title", "subtitle"].into_iter().find(|name| entity(&format!("-{name}")) == Some("")) {
+        (format!("graph {name} \"{}\" at /{name}", text.text), Some(format!("/{name}")), "shorten it, write it without a line break or enlarge the part; a longer explanation belongs in a text of the slide")
+    } else {
+        (format!("graph text \"{}\" ({})", text.text, text.element_id), None, "shorten the text or enlarge its frame")
+    };
+    let (measured, available, axis) = text.primary_bounds();
+    Ok(crate::parts::PartOverflow {
+        pointer,
+        message: if text.missing_glyphs { format!("{name} contains unavailable glyphs; choose an installed font that covers it") }
+            else { format!("{name} does not fit at {}px ({axis}measured {measured}px > available {available}px); {advice}", misfit.minimum) },
+        missing_glyphs: text.missing_glyphs, measured: Some(measured), available: Some(available),
+    })
 }
 
 struct DetailNodePartition {
@@ -1814,38 +2189,16 @@ fn measure_detail_node(
 }
 
 /// Sizes and partitions every node's heading (`-nt-`) and detail (`-nd-`) inside the node's current content box, and runs non-detail text
-/// fitting and label-overlap checks. With `label_fit: "wrap"` (default), a node's heading keeps `node.font_size`, wraps across lines, and
-/// leaves the remaining height after the gap to `detail`. Only `label_fit: "shrink"` reduces a single-line heading down to 12px.
+/// fitting and label-overlap checks. With `label_fit: "wrap"` (default), the heading of a node with a detail keeps `node.font_size`, wraps
+/// across lines, and leaves the remaining height after the gap to `detail`; what does not fit is refused. The label of a node without a
+/// detail wraps too, and one that is still too tall for its node is reduced, to 12px at most, which `diagnostics` reports as a warning.
+/// `label_fit: "shrink"` reduces a single-line heading down to 12px before it wraps.
 pub(crate) fn finish_fitted_graph(id: &str, spec: &GraphSpec, children: &mut [Element], theme: &Theme, diagram_pointers: bool) -> std::result::Result<(), crate::parts::PartFailure> {
     let prefix = render_prefix(id, spec)?;
     let small = small_annotation_ids(id, spec)?;
     let skip = detail_node_text_ids(id, spec)?;
-    if let Err(error) = crate::layout::fit_part_text_except(children, theme, &small, &skip) {
-        if let Error::Invalid(message) = &error {
-            for (index, node) in spec.nodes.iter().enumerate().filter(|(_, node)| node.detail.is_none()) {
-                let heading_id = format!("{prefix}-nt-{}", node.id);
-                if let Some(reason) = message.strip_prefix(&format!("part text {heading_id} ")) {
-                    let frame = children.iter().find(|child| child.bounds().0 == heading_id);
-                    let (width, available) = frame.map_or((0.0, 0), |child| { let (_, _, _, w, h) = child.bounds(); (w, h.floor().max(0.0) as u32) });
-                    let missing_glyphs = reason.contains("unavailable glyphs");
-                    let measured = crate::layout::graph_text_metrics(&node.label, width, 4096.0, 12.0, node.heading_bold, theme).ok().map(|(m, _)| m.measured_height.ceil() as u32);
-                    let text_message = if missing_glyphs {
-                        format!("graph node '{}' ({prefix}-n-{}) label contains unavailable glyphs", node.id, node.id)
-                    } else {
-                        let detail = measured.map_or_else(|| format!("available {available}px"), |need| format!("measured {need}px > available {available}px"));
-                        format!("graph node '{}' ({prefix}-n-{}) label does not fit at 12px ({detail}); enlarge the node, widen it or shorten the label", node.id, node.id)
-                    };
-                    return Err(crate::parts::PartFailure::Overflow(vec![crate::parts::PartOverflow {
-                        pointer: diagram_pointers.then(|| format!("/data/graph/nodes/{index}/label")),
-                        message: text_message,
-                        missing_glyphs,
-                        measured,
-                        available: Some(available),
-                    }]));
-                }
-            }
-        }
-        return Err(public_label_error(id, spec, error).into());
+    if let Some(misfit) = crate::layout::fit_part_text_except(children, theme, &small, &skip)? {
+        return Err(crate::parts::PartFailure::Overflow(vec![text_misfit(id, spec, &misfit, diagram_pointers)?]));
     }
     fit_node_labels(id, spec, children, theme)?;
     let mut overflows = Vec::new();
@@ -2002,9 +2355,24 @@ pub(crate) fn reflow_post_layout_nodes(id: &str, spec: &GraphSpec, children: &mu
 
 // Labels stay separate text boxes here so layout scaling and fitting can size each one; `embed_text` moves them into their shapes afterwards.
 pub(crate) fn create_with_label_boxes_unfitted(id: &str, spec: &GraphSpec, theme: &Theme) -> Result<Element> {
+    valid_root(id)?;
+    validate(spec)?;
+    draw(id, spec, theme, [WIDTH, HEIGHT])
+}
+
+fn valid_root(id: &str) -> Result<()> {
     valid_text(id, 40)?;
     if id.is_empty() { return Err(Error::Invalid("graph root ID is required".into())); }
-    validate(spec)?; crate::design::validate_theme(theme)?;
+    Ok(())
+}
+
+/// Draws a diagram on a surface of `size`. That of an arranged diagram on a slide is its frame there: `spec` is then in pixels of the slide
+/// (`on_slide`), for which the limits of the canvas do not hold, and has been validated before.
+pub(crate) fn draw(id: &str, spec: &GraphSpec, theme: &Theme, size: [f64; 2]) -> Result<Element> {
+    valid_root(id)?;
+    crate::design::validate_theme(theme)?;
+    let surface = Surface::of(spec, size);
+    let band = surface.height / HEIGHT;
     let prefix = render_prefix(id, spec)?;
     let mut sites_by_node = BTreeMap::new();
     let mut site_indices = BTreeMap::new();
@@ -2023,7 +2391,7 @@ pub(crate) fn create_with_label_boxes_unfitted(id: &str, spec: &GraphSpec, theme
         }
         sites_by_node.insert(node.id.as_str(), sites);
     }
-    let mut children = if spec.show_title { vec![text(format!("{prefix}-title"), [16.0, 0.0, 1120.0, 40.0], &spec.title, 28.0, "@dk1", TextAlign::Left, true), text(format!("{prefix}-subtitle"), [16.0, 44.0, 1120.0, 26.0], &spec.subtitle, 16.0, "@dk2", TextAlign::Left, false)] } else { Vec::new() };
+    let mut children = if spec.show_title { vec![text(format!("{prefix}-title"), [16.0, 0.0, surface.width - 32.0, 40.0 * band], &spec.title, 28.0, "@dk1", TextAlign::Left, true), text(format!("{prefix}-subtitle"), [16.0, 44.0 * band, surface.width - 32.0, 26.0 * band], &spec.subtitle, 16.0, "@dk2", TextAlign::Left, false)] } else { Vec::new() };
     for index in ordered_group_indices(spec)? {
         let region = &spec.groups[index];
         children.push(shape(format!("{prefix}-g-{}", region.id), [region.x, region.y, region.width, region.height], "rect", &region.fill, &region.stroke));
@@ -2056,7 +2424,9 @@ pub(crate) fn create_with_label_boxes_unfitted(id: &str, spec: &GraphSpec, theme
             let width = (node.width - 8.0).min(96.0);
             let icon = node.icon.as_ref().ok_or_else(|| Error::Invalid("icon presentation requires an icon".into()))?;
             children.push(icon_picture(&format!("{prefix}-ni-{}", node.id), icon, [node.x + (node.width - width) / 2.0, node.y + 4.0, width, height])?);
-            node_text(&mut children, &prefix, node, [node.x + 4.0, node.y + 12.0 + height, node.width - 8.0, node.height - 16.0 - height], theme)?;
+            let mut content = [node.x + 4.0, node.y + 12.0 + height, node.width - 8.0, node.height - 16.0 - height];
+            if spec.arranged { let [left, _, width, _] = arrange::text_frame(node, content, theme)?; (content[0], content[2]) = (left, width); }
+            node_text(&mut children, &prefix, node, content, theme)?;
             // A label without detail starts under the icon, as a heading above a detail does, instead of sitting in the middle of the room
             // that the icon leaves (issue 143): the distance from the icon to the text is then the same for both.
             if node.detail.is_none() { if let Some(Element::Text { format, .. }) = children.last_mut() { format.vertical = VerticalAlign::Top; } }
@@ -2082,6 +2452,7 @@ pub(crate) fn create_with_label_boxes_unfitted(id: &str, spec: &GraphSpec, theme
             let offset = size + 8.0_f64.min(content[2] / 8.0);
             content[0] += offset; content[2] -= offset;
         }
+        if spec.arranged { content = arrange::text_frame(node, content, theme)?; }
         node_text(&mut children, &prefix, node, content, theme)?;
     }
     for (node_id, connection_sites) in sites_by_node {
@@ -2097,7 +2468,7 @@ pub(crate) fn create_with_label_boxes_unfitted(id: &str, spec: &GraphSpec, theme
         let source = spec.nodes.iter().find(|node| node.id == edge.source).ok_or_else(|| Error::Invalid("unknown source node".into()))?;
         let target = spec.nodes.iter().find(|node| node.id == edge.target).ok_or_else(|| Error::Invalid("unknown target node".into()))?;
         let (center, _) = route_anchor(&edge_points(source, target, edge), badge.position)?;
-        let bounds = annotation_bounds(spec, center, badge.size, badge.size)?;
+        let bounds = annotation_bounds(spec, surface, edge, "badge", center, badge.size, badge.size)?;
         let mut element = shape(format!("{prefix}-eb-{}", edge.id), bounds, "ellipse", &badge.fill, &edge.color);
         if let Element::Shape { text, font_size, color, bold, format, .. } = &mut element {
             *text = badge.number.to_string(); *font_size = badge.font_size; *color = badge.color.clone(); *bold = true;
@@ -2110,18 +2481,20 @@ pub(crate) fn create_with_label_boxes_unfitted(id: &str, spec: &GraphSpec, theme
         let source = spec.nodes.iter().find(|node| node.id == edge.source).ok_or_else(|| Error::Invalid("unknown source node".into()))?;
         let target = spec.nodes.iter().find(|node| node.id == edge.target).ok_or_else(|| Error::Invalid("unknown target node".into()))?;
         let size = edge.label_font_size.unwrap_or(16.0);
-        let width = (edge.label.chars().map(|character| if character.is_ascii() { 9.0 } else { 16.0 }).sum::<f64>() * size / 16.0 + 8.0).clamp(48.0, 280.0);
+        let estimated = (edge.label.chars().map(|character| if character.is_ascii() { 9.0 } else { 16.0 }).sum::<f64>() * size / 16.0 + 8.0).clamp(48.0, 280.0);
+        let [width, height] = measured_label(spec, edge, size, theme)?.unwrap_or([estimated, size * 1.75]);
         let points = edge_points(source, target, edge);
         let obstacles = label_obstacles(&prefix, spec, &children);
         let (bounds, size) = if let Some(placement) = &edge.label_placement {
             let (center, normal) = route_anchor(&points, placement.position)?;
             let direction = match placement.side { GraphLabelSide::Above => 1.0, GraphLabelSide::Below => -1.0 };
-            let distance = (normal[0].abs() * width + normal[1].abs() * size * 1.75) / 2.0 + placement.offset;
-            (annotation_bounds(spec, [center[0] + normal[0] * distance * direction, center[1] + normal[1] * distance * direction], width, size * 1.75)?, size)
-        } else { relationship_label_bounds(spec, edge, &points, width, size, &obstacles, theme)? };
+            let distance = (normal[0].abs() * width + normal[1].abs() * height) / 2.0 + placement.offset;
+            (annotation_bounds(spec, surface, edge, "label_placement", [center[0] + normal[0] * distance * direction, center[1] + normal[1] * distance * direction], width, height)?, size)
+        } else { relationship_label_bounds(spec, surface, edge, &points, width, size, &obstacles, theme)? };
         children.push(text(format!("{prefix}-et-{}", edge.id), bounds, &edge.label, size, edge.label_color.as_deref().unwrap_or("@dk1"), TextAlign::Center, false));
     }
-    let result = Element::Group { visual: None, id: id.into(), x: 64.0, y: 144.0, width: WIDTH, height: HEIGHT, view_width: WIDTH, view_height: HEIGHT, children };
+    let [left, top] = if size == [WIDTH, HEIGHT] { [64.0, 144.0] } else { [0.0, 0.0] };
+    let result = Element::Group { visual: None, id: id.into(), x: left, y: top, width: surface.width, height: surface.height, view_width: surface.width, view_height: surface.height, children };
     validate_elements(std::slice::from_ref(&result), (1280.0, 720.0), 0, &mut BTreeSet::new(), &mut 0, &mut 0)?;
     Ok(result)
 }
@@ -2145,7 +2518,7 @@ fn graph_part(document: &crate::document::Document, slide_id: &str, id: &str, sp
     let layout = if update {
         document.parts.iter().find(|part| part.slide_id == slide_id && part.element_id == id && part.spec.preset == "diagram/custom")
             .ok_or_else(|| Error::Invalid("managed graph metadata not found".into()))?.spec.layout.clone()
-    } else { None };
+    } else { crate::canvas::place_of_part(&document.deck, slide_id) };
     Ok(crate::parts::PartSpec { version: 1, preset: "diagram/custom".into(), title: spec.title.clone(), subtitle: spec.subtitle.clone(), data: crate::parts::PartData::Diagram { graph: spec.clone() }, layout })
 }
 
@@ -2157,7 +2530,10 @@ pub fn change(document: &crate::document::Document, expected_revision: u64, slid
 fn selected<'a>(spec: &GraphSpec, ids: &'a [String]) -> Result<BTreeSet<&'a str>> {
     if ids.is_empty() || ids.len() > 120 { return Err(Error::Limit("select 1-120 graph entities".into())); }
     let selection: BTreeSet<_> = ids.iter().map(String::as_str).collect();
-    if selection.len() != ids.len() || selection.iter().any(|id| !spec.nodes.iter().any(|node| node.id == *id) && !spec.groups.iter().any(|group| group.id == *id) && !spec.edges.iter().any(|edge| edge.id == *id)) { return Err(Error::Invalid("selection contains duplicate or unknown graph IDs".into())); }
+    if let Some(unknown) = selection.iter().find(|id| !spec.nodes.iter().any(|node| node.id == **id) && !spec.groups.iter().any(|group| group.id == **id) && !spec.edges.iter().any(|edge| edge.id == **id)) {
+        return Err(Error::Invalid(format!("selection contains duplicate or unknown graph IDs: '{unknown}' is not a node, edge or group of this diagram; get_graph lists them")));
+    }
+    if selection.len() != ids.len() { return Err(Error::Invalid("selection contains duplicate or unknown graph IDs: name each entity once".into())); }
     Ok(selection)
 }
 
@@ -2179,7 +2555,16 @@ fn move_entities(spec: &mut GraphSpec, selection: &BTreeSet<&str>, dx: f64, dy: 
     Ok(())
 }
 
-pub fn transform(spec: &GraphSpec, operations: &[GraphOperation]) -> Result<GraphSpec> {
+pub fn transform(spec: &GraphSpec, operations: &[GraphOperation]) -> Result<GraphSpec> { transform_on(spec, operations, &Stage::anywhere(&Theme::default())) }
+
+/// `transform` for a deck with this theme, where the diagram stands or is going to stand in `layout`.
+pub(crate) fn transform_in(spec: &GraphSpec, operations: &[GraphOperation], theme: Option<&Theme>, layout: Option<&crate::parts::PartLayout>) -> Result<GraphSpec> {
+    let usual = Theme::default();
+    transform_on(spec, operations, &Stage { known: theme.is_some(), ..Stage::of_part(spec, layout, theme.unwrap_or(&usual)) })
+}
+
+/// `transform` for a graph whose place on a slide is known, which `arrange` arranges it for.
+fn transform_on(spec: &GraphSpec, operations: &[GraphOperation], stage: &Stage) -> Result<GraphSpec> {
     validate(spec)?;
     if operations.is_empty() || operations.len() > 128 { return Err(Error::Limit("graph edit requires 1-128 operations".into())); }
     let mut next = spec.clone();
@@ -2250,6 +2635,16 @@ pub fn transform(spec: &GraphSpec, operations: &[GraphOperation]) -> Result<Grap
                     for group in &next.groups { place(&mut next.nodes.iter_mut().filter(|node| node.group.as_deref() == Some(&group.id)).collect(), [group.x + group.padding(), group.y + group.header_height(), group.width - group.padding() * 2.0, group.height - group.header_height() - group.padding()])?; }
                 }
             }
+            GraphOperation::Arrange { direction } => {
+                // The places of the labels belong to the routes. What their author wants to happen on an overlap stays.
+                let mut loose = loose_routes(&next);
+                for edge in &mut loose.edges { edge.label_placement = None; }
+                let mut arranged = arranged(&loose, &vec![arrange::Open::default(); next.nodes.len()], *direction, stage)?;
+                for (edge, before) in arranged.edges.iter_mut().zip(&next.edges) {
+                    if let (Some(placement), Some(before)) = (&mut edge.label_placement, &before.label_placement) { placement.on_overlap = before.on_overlap; }
+                }
+                next = arranged;
+            }
         }
         if next.nodes.len() > MAX_NODES || next.edges.len() > MAX_EDGES || next.groups.len() > MAX_GROUPS { return Err(Error::Limit("graph entity count exceeded".into())); }
     }
@@ -2261,9 +2656,12 @@ pub fn apply(document: &crate::document::Document, expected_revision: u64, slide
     let verified = crate::document::verify(document)?;
     let part = document.parts.iter().find(|part| part.slide_id == slide_id && part.element_id == id && part.spec.preset == "diagram/custom").ok_or_else(|| Error::Invalid("managed graph metadata not found".into()))?;
     let crate::parts::PartData::Diagram { graph } = &part.spec.data else { return Err(Error::Invalid("graph data missing".into())); };
-    let next = transform(graph, operations)?;
+    let slide = document.deck.slides.iter().find(|slide| slide.id == slide_id);
+    let fallback = Theme::default();
+    let theme = slide.and_then(|slide| crate::design::slide_theme(slide, document.deck.design.as_ref())).unwrap_or(&fallback);
+    let next = transform_on(graph, operations, &Stage::of_part(graph, part.spec.layout.as_ref(), theme))?;
     if crate::canonical::bytes(graph)? == crate::canonical::bytes(&next)? {
-        if part.stale { return Err(Error::Conflict("part metadata is stale; retain manual edits or insert a new part".into())); }
+        if part.stale { return Err(crate::parts::state::stale(slide_id, id)); }
         let current = document.deck.slides.iter().find(|slide| slide.id == slide_id).and_then(|slide| slide.elements.iter().find(|element| element.bounds().0 == id)).ok_or_else(|| Error::Conflict("part element missing".into()))?;
         if crate::model::element_list(std::slice::from_ref(current)).iter().any(|element| element.visual().is_some_and(|visual| visual.locked || visual.hidden)) {
             return Err(Error::Unsupported("unlock and show the managed part before updating".into()));
@@ -2298,15 +2696,15 @@ mod tests {
 
     #[test]
     fn a_badge_is_advised_the_size_that_the_finished_slide_needs_for_the_number() {
-        // At the scale 0.924 the 8px and 12px text insets of the shape are 8.66 and 12.99 in the diagram's own units, and they come on top of the text.
+        // The number has the square inside the circle, so the circle is the square root of two times as wide as the number.
         let badge = |extent: f64, digits: usize| annotation(AnnotationKind::EdgeBadge, 12.0, extent, digits);
         let one = advice(&badge(24.0, 1), 0.924, 16.0);
-        assert!(one.contains("to about 18") && one.contains("That size needs badge.size of at least 32 (it is 24)."), "18 * 1.25 + 8 / 0.924 = 31.2 where validate asks 26.5: {one}");
+        assert!(one.contains("to about 18") && one.contains("That size needs badge.size of at least 27 (it is 24)."), "a line of 18 * 1.25 and 4px: {one}");
         let two = advice(&badge(30.0, 2), 0.924, 16.0);
-        assert!(two.contains("That size needs badge.size of at least 37 (it is 30)."), "two digits add 2 * 18 * 0.65 + 12 / 0.924 = 36.4: {two}");
+        assert!(two.contains("That size needs badge.size of at least 34 (it is 30)."), "two digits take 2 * 18 * 0.65 * 1.414 = 33.1: {two}");
         assert!(!advice(&badge(40.0, 2), 0.924, 16.0).contains("That size needs"), "a badge that holds the number is not mentioned");
-        let unreachable = advice(&badge(30.0, 2), 0.5, 16.0);
-        assert!(unreachable.contains("to reach 16px") && unreachable.contains("badge.size of at least 66, and badge.size allows at most 64"), "{unreachable}");
+        let unreachable = advice(&badge(30.0, 3), 0.5, 16.0);
+        assert!(unreachable.contains("to reach 16px") && unreachable.contains("badge.size of at least 89, and badge.size allows at most 64"), "{unreachable}");
         assert!(advice(&badge(24.0, 1), 0.25, 16.0).contains("badge.font_size on edge 'owner' allows at most 32"));
     }
 

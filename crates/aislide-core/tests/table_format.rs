@@ -38,6 +38,40 @@ fn dimensions_are_positive_bounded_and_sum_to_the_frame() {
     let mut value = table(); value["format"] = json!({"row_heights":{"unit":"absolute","values":[40,60,80]}}); assert!(valid(value));
 }
 
+/// Dragging a table, or typing its size, changes nothing but its frame.
+#[test]
+fn absolute_tracks_follow_a_table_that_gets_another_frame() {
+    let mut sized = table();
+    sized["format"] = json!({"column_widths":{"unit":"absolute","values":[300,200,100]},"row_heights":{"unit":"absolute","values":[40,60,80]},"cells":[{"row":2,"column":0,"style":{"padding":{"left":12,"right":12,"top":4,"bottom":4}}}]});
+    let mut grouped = sized.clone();
+    grouped["id"] = json!("inside"); grouped["x"] = json!(0); grouped["y"] = json!(0);
+    let group = json!({"type":"group","id":"group","x":700,"y":100,"width":600,"height":180,"view_width":600,"view_height":180,"children":[grouped]});
+    let deck = json!({"version":1,"title":"Tables","width":1280,"height":720,"slides":[{"id":"slide-1","title":"Tables","background":"FFFFFF","notes":"","elements":[sized, group]}]});
+    let mut deck = deck; deck["slides"][0]["elements"][1]["x"] = json!(660);
+    let made = execute_request(json!({"op":"new_document","id":"tables","deck":deck})).unwrap();
+    let opened = open(&export_document(&made));
+    for document in [&made, &opened] {
+        let edit = |operations: Value| execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}})).unwrap();
+        let tracks = |document: &Value, path: &str| ["column_widths", "row_heights"].map(|name| document["deck"]["slides"][0]["elements"].pointer(path).unwrap()["format"][name]["values"].clone());
+        let changed = edit(json!([{"op":"replace","path":"/deck/slides/0/elements/0/width","value":450},{"op":"replace","path":"/deck/slides/0/elements/0/height","value":360}]));
+        assert_eq!(tracks(&changed["document"], "/0"), [json!([225.0,150.0,75.0]), json!([80.0,120.0,160.0])]);
+        assert_eq!(tracks(&open(&export_document(&changed["document"])), "/0"), [json!([225.0,150.0,75.0]), json!([80.0,120.0,160.0])]);
+        let undone = execute_request(json!({"op":"undo_transaction","document":changed["document"],"expected_revision":changed["document"]["revision"],"receipt":changed["receipt"]})).unwrap();
+        assert_eq!(undone["document"]["deck"], document["deck"]);
+        let inside = edit(json!([{"op":"replace","path":"/deck/slides/0/elements/1/children/0/width","value":300}]));
+        assert_eq!(tracks(&inside["document"], "/1/children/0"), [json!([150.0,100.0,50.0]), json!([40.0,60.0,80.0])]);
+        // Tracks that somebody states are checked as they are.
+        let stated = json!([{"op":"replace","path":"/deck/slides/0/elements/0/width","value":450},{"op":"replace","path":"/deck/slides/0/elements/0/format/column_widths/values","value":[300,200,50]}]);
+        assert!(execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":stated}})).is_err());
+        let resized = execute_request(json!({"op":"edit_selection","document":document,"expected_revision":document["revision"],"slide_id":document["deck"]["slides"][0]["id"],"operation":{"op":"resize","ids":["table-1"],"x":40,"y":100,"width":300,"height":180}})).unwrap()["transaction"]["document"].clone();
+        for resized in [&resized, &open(&export_document(&resized))] {
+            assert_eq!(tracks(resized, "/0"), [json!([150.0,100.0,50.0]), json!([40.0,60.0,80.0])]);
+            assert_eq!(resized["deck"]["slides"][0]["elements"][0]["font_size"], 10.0);
+            assert_eq!(resized["deck"]["slides"][0]["elements"][0]["format"]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 2 && cell["column"] == 0).unwrap()["style"]["padding"], json!({"left":6.0,"right":6.0,"top":4.0,"bottom":4.0}));
+        }
+    }
+}
+
 #[test]
 fn merged_grid_requires_disjoint_bounded_regions_and_empty_followers() {
     let region = json!({"row":0,"column":0,"row_span":2,"col_span":2});
@@ -79,6 +113,41 @@ fn functional_merge_split_and_axis_edits_preserve_anchors() {
     let inserted = table_format::insert_column(formatted,1,vec![String::new();3]).unwrap();
     assert!(table_format::validate_element(&inserted).is_ok());
     assert!(table_format::validate_element(&table_format::remove_column(inserted,1).unwrap()).is_ok());
+}
+
+/// As in PowerPoint, a new row or column looks like the one beside it. Its words are its own, and so are the look of the headings and that of the
+/// names.
+#[test]
+fn a_new_row_or_column_looks_like_its_neighbor() {
+    let cell = |row: usize, column: usize, style: Value| json!({"row":row,"column":column,"style":style});
+    let table: Element = serde_json::from_value(json!({"type":"table","id":"table-1","x":40,"y":100,"width":600,"height":180,"font_size":20,"rows":[["Region","Orders"],["North","120"],["South","64"]],"format":{"cells":[
+        cell(0, 0, json!({"fill":"@accent2","text_style":{"bold":true}})), cell(0, 1, json!({"fill":"@accent2","text_style":{"bold":true}})),
+        cell(1, 0, json!({"padding":{"left":12,"right":12,"top":4,"bottom":4},"text_style":{"bold":true}})),
+        cell(1, 1, json!({"vertical":"middle","text_format":{"paragraphs":[{"alignment":"right","runs":[{"text":"120","style":{"color":"C62828","highlight":"FFF59D"}}]}]}})),
+        cell(2, 1, json!({"fill":"@lt2","text_format":{"alignment":"right"}}))]}})).unwrap();
+    let style = |element: &Element, row: usize, column: usize| { let Element::Table { format, .. } = element else { unreachable!() }; serde_json::to_value(format.cells.iter().find(|cell| (cell.row, cell.column) == (row, column)).map(|cell| &cell.style)).unwrap() };
+    let words = |count: usize| vec!["9".to_owned(); count];
+    let row = |index: usize| table_format::insert_row(table.clone(), index, words(2)).unwrap();
+    let column = |index: usize| table_format::insert_column(table.clone(), index, words(3)).unwrap();
+    // Behind the last row: like the last row. A cell without a look of its own gets none.
+    assert_eq!((style(&row(3), 3, 0), style(&row(3), 3, 1)["fill"].clone(), style(&row(3), 3, 1)["text_format"]["alignment"].clone()), (Value::Null, json!("@lt2"), json!("right")));
+    // Below the headings: like the first row of the body. The look of its words comes along, a highlight and the words do not.
+    let second = row(1);
+    assert_eq!(style(&second, 1, 0), json!({"padding":{"left":12.0,"right":12.0,"top":4.0,"bottom":4.0},"text_style":{"bold":true}}));
+    assert_eq!((style(&second, 1, 1)["text_style"].clone(), style(&second, 1, 1)["text_format"]["alignment"].clone(), style(&second, 1, 1)["text_format"].get("paragraphs").is_none()), (json!({"color":"C62828"}), json!("right"), true));
+    assert_eq!(style(&second, 2, 1)["text_format"]["paragraphs"][0]["runs"][0]["text"], "120", "the row that was there keeps its words");
+    // In front of the headings: like them.
+    assert_eq!((style(&row(0), 0, 0), style(&row(0), 0, 1)), (json!({"fill":"@accent2","text_style":{"bold":true}}), json!({"fill":"@accent2","text_style":{"bold":true}})));
+    // Columns: at the end like the last one, behind the names like the first of the amounts, in front like the names.
+    for index in [1, 2] { assert_eq!((style(&column(index), 2, index)["text_format"]["alignment"].clone(), style(&column(index), 0, index)["fill"].clone()), (json!("right"), json!("@accent2")), "column {index}"); }
+    assert_eq!(style(&column(0), 1, 0)["text_style"]["bold"], true);
+    for (made, index) in [(row(1), 1), (row(3), 3)] { assert_eq!(serde_json::to_value(table_format::remove_row(made, index).unwrap()).unwrap(), serde_json::to_value(&table).unwrap()); }
+    // A merged cell has its look at its first place, and a table without looks stays without.
+    let merged = table_format::merge_cells(serde_json::from_value(json!({"type":"table","id":"m","x":40,"y":100,"width":600,"height":180,"font_size":20,"rows":[["A","B"],["C",""]],"format":{"cells":[cell(1, 0, json!({"fill":"@lt2"}))]}})).unwrap(), MergeRegion { row: 1, column: 0, row_span: 1, col_span: 2 }).unwrap();
+    let below = table_format::insert_row(merged, 2, words(2)).unwrap();
+    assert_eq!((style(&below, 2, 0), style(&below, 2, 1)), (json!({"fill":"@lt2"}), json!({"fill":"@lt2"})));
+    let Element::Table { format, .. } = table_format::insert_row(element(), 3, words(3)).unwrap() else { unreachable!() };
+    assert!(format.cells.is_empty());
 }
 
 #[test]
@@ -230,22 +299,43 @@ fn native_rich_cell_edits_and_merge_keep_native_content() {
 }
 
 #[test]
-fn custom_fill_and_complex_cell_body_changes_fail_closed() {
-    for fragment in ["fill","field","unknown-run","independent-font"] {
+fn custom_fills_and_fields_of_cells_fail_closed_and_what_only_the_words_have_stays() {
+    for (fragment, stays) in [("fill",None),("field",None),("unknown-run",Some("custom=\"keep\"")),("independent-font",Some("<a:ea typeface=\"Different font\"/>"))] {
         let mut package = Package::open(export_table(table())).unwrap();
         let xml = package.text("ppt/slides/slide1.xml").unwrap();
         let xml = match fragment {
-            "fill" => xml.replacen("<a:schemeClr val=\"accent1\"/>","<a:schemeClr val=\"accent1\"><a:lumMod val=\"50000\"/></a:schemeClr>",1),
+            "fill" => xml.replacen("<a:solidFill><a:schemeClr val=\"accent1\"/></a:solidFill></a:tcPr>","<a:pattFill prst=\"pct50\"><a:fgClr><a:schemeClr val=\"accent1\"/></a:fgClr></a:pattFill></a:tcPr>",1),
             "field" => xml.replacen("<a:r>","<a:fld id=\"{00000000-0000-0000-0000-000000000001}\" type=\"slidenum\">",1).replacen("</a:r>","</a:fld>",1),
             "unknown-run" => xml.replacen("<a:rPr ","<a:rPr custom=\"keep\" ",1),
             _ => xml.replacen("<a:ea typeface=\"+mn-ea\"/>","<a:ea typeface=\"Different font\"/>",1),
         };
         package.replace_part("ppt/slides/slide1.xml",xml.into_bytes()).unwrap();
-        let bytes = package.save().unwrap(); let document = open(&bytes); let mut next = current(&document);
+        let bytes = package.save().unwrap(); assert_ne!(bytes,export_table(table()),"{fragment}"); let document = open(&bytes); let mut next = current(&document);
         next["format"] = if fragment == "fill" {json!({"cells":[{"row":0,"column":0,"style":{"fill":"123456"}}]})} else {json!({"cells":[{"row":0,"column":0,"style":{"text_style":{"italic":true}}}]})};
-        assert!(transact(&document,next).is_err(),"must preserve {fragment}");
+        let result = transact(&document,next);
         assert_eq!(export_document(&document),bytes);
+        let Some(stays) = stays else { assert!(result.is_err(),"must preserve {fragment}"); continue; };
+        let saved = export_document(&result.unwrap()["document"]);
+        let xml = Package::open(saved.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+        assert_eq!((xml.matches(stays).count(),xml.matches(" i=\"1\"").count()),(1,1),"{fragment}");
+        let table = current(&open(&saved)); let cell = table["format"]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 0 && cell["column"] == 0).unwrap();
+        assert!(cell["style"].to_string().contains("\"italic\":true"),"{fragment}: {cell}");
     }
+}
+
+/// A theme color with a change of its own is a color that the deck has, so it can get another one.
+#[test]
+fn a_cell_with_an_adjusted_theme_color_takes_another_fill() {
+    let mut package = Package::open(export_table(table())).unwrap();
+    let xml = package.text("ppt/slides/slide1.xml").unwrap().replacen("<a:schemeClr val=\"accent1\"/>","<a:schemeClr val=\"accent1\"><a:lumMod val=\"50000\"/></a:schemeClr>",1);
+    package.replace_part("ppt/slides/slide1.xml",xml.into_bytes()).unwrap();
+    let bytes = package.save().unwrap(); let document = open(&bytes);
+    let fill = |table: &Value| table["format"]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 0 && cell["column"] == 0).unwrap()["style"]["fill"].clone();
+    assert_eq!(fill(&current(&document)),"04403A");
+    assert_eq!(export_document(&document),bytes);
+    let mut next = current(&document);
+    next["format"] = json!({"cells":[{"row":0,"column":0,"style":{"fill":"123456"}}]});
+    assert_eq!(fill(&current(&open(&export_document(&transact(&document,next).unwrap()["document"])))),"123456");
 }
 
 #[test]
@@ -644,4 +734,106 @@ fn pr121_edits_that_keep_the_grid_size_leave_every_id_in_place() {
     assert_eq!(saved_axis_ids(&document, table_format::replace_cell_text(opened(), 2, 1, "変更".into()).unwrap()), ids);
     let exchanged = table_format::insert_row(table_format::remove_row(opened(), 1).unwrap(), 3, vec!["I".into(), "J".into()]).unwrap();
     assert_eq!(saved_axis_ids(&document, exchanged), ids);
+}
+
+
+/// Four rows and three columns, each cell with a color of its own, so that a look that moves to another cell is seen. The first row is the tallest:
+/// a file whose rows have one height says nothing of them.
+fn colored() -> Value {
+    let color = |row: usize, column: usize| format!("{:02X}{:02X}FF", 0x40 + row * 0x20, 0x40 + column * 0x20);
+    let cells: Vec<Value> = (0..4).flat_map(|row| (0..3).map(move |column| json!({"row":row,"column":column,"style":{"fill":color(row, column)}}))).collect();
+    json!({"type":"table","id":"table-1","x":40,"y":100,"width":600,"height":240,"font_size":18,"rows":[["Region", "Sales", "Growth"], ["Tokyo", "1,200", "+12%"], ["Osaka", "800", "+3%"], ["Nagoya", "450", "-4%"]],
+        "format":{"column_widths":{"unit":"absolute","values":[300, 180, 120]},"row_heights":{"unit":"absolute","values":[78, 54, 54, 54]},"cells":cells}})
+}
+
+fn fill(table: &Value, row: usize, column: usize) -> Option<String> {
+    table["format"]["cells"].as_array()?.iter().find(|cell| cell["row"] == row && cell["column"] == column)?["style"]["fill"].as_str().map(String::from)
+}
+
+/// Whoever writes only the words of a table, as an editor does that knows nothing of its looks, means the looks too: each stays with its row and column.
+#[test]
+fn a_table_that_gets_other_rows_keeps_the_looks_of_its_cells() {
+    let start = colored();
+    let rows = |change: &dyn Fn(&mut Vec<Vec<String>>)| -> Value { let mut rows: Vec<Vec<String>> = serde_json::from_value(start["rows"].clone()).unwrap(); change(&mut rows); json!(rows) };
+    // For every row and column of the new table the one whose look it has.
+    let cases: Vec<(&str, Value, Vec<usize>, Vec<usize>)> = vec![
+        ("a row at the end", rows(&|rows| rows.push(vec![String::new(); 3])), vec![0, 1, 2, 3, 3], vec![0, 1, 2]),
+        ("a row among the others", rows(&|rows| rows.insert(2, vec!["Kyoto".into(), "600".into(), "+1%".into()])), vec![0, 1, 1, 2, 3], vec![0, 1, 2]),
+        ("a row less", rows(&|rows| { rows.remove(2); }), vec![0, 1, 3], vec![0, 1, 2]),
+        ("the last row less", rows(&|rows| { rows.pop(); }), vec![0, 1, 2], vec![0, 1, 2]),
+        ("a column at the end", rows(&|rows| for row in rows { row.push(String::new()); }), vec![0, 1, 2, 3], vec![0, 1, 2, 2]),
+        ("a column less", rows(&|rows| for row in rows { row.remove(1); }), vec![0, 1, 2, 3], vec![0, 2]),
+        ("a row less and another word", rows(&|rows| { rows.remove(1); rows[2][0] = "Nagoya and Gifu".into(); }), vec![0, 2, 3], vec![0, 1, 2]),
+        ("another word", rows(&|rows| rows[1][0] = "Tokyo and Yokohama".into()), vec![0, 1, 2, 3], vec![0, 1, 2]),
+    ];
+    let bytes = export_table(start.clone());
+    let opened = open(&bytes);
+    let made = execute_request(json!({"op":"new_document","id":"rows","deck":opened["deck"]})).unwrap();
+    for document in [&opened, &made] {
+        for (name, rows, down, across) in &cases {
+            let mut next = current(document);
+            next["rows"] = rows.clone();
+            let changed = transact(document, next).unwrap_or_else(|error| panic!("{name}: {error}"));
+            for (document, way) in [(changed["document"].clone(), "after the edit"), (open(&export_document(&changed["document"])), "from its file")] {
+                let table = current(&document);
+                assert_eq!(table["rows"], *rows, "{name} {way}");
+                for (row, was) in down.iter().enumerate() {
+                    for (column, had) in across.iter().enumerate() { assert_eq!(fill(&table, row, column), fill(&start, *was, *had), "{name} {way}: {row} {column}"); }
+                }
+                let tracks = |field: &str| table["format"][field]["values"].as_array().unwrap().iter().map(|value| value.as_f64().unwrap()).collect::<Vec<_>>();
+                assert_eq!((tracks("row_heights").len(), tracks("column_widths").len()), (down.len(), across.len()), "{name} {way}");
+                assert!((tracks("column_widths").iter().sum::<f64>() - table["width"].as_f64().unwrap()).abs() < 0.01 && (tracks("row_heights").iter().sum::<f64>() - table["height"].as_f64().unwrap()).abs() < 0.01, "{name} {way}: {table}");
+            }
+            let undone = execute_request(json!({"op":"undo_transaction","document":changed["document"],"expected_revision":changed["document"]["revision"],"receipt":changed["receipt"]})).unwrap();
+            assert_eq!(undone["document"]["deck"], document["deck"], "{name}");
+        }
+        // Whoever names the looks as well means what is written, and a look of a cell that is gone is a mistake.
+        let mut wrong = current(document);
+        wrong["rows"] = rows(&|rows| { rows.pop(); });
+        wrong["format"]["cells"].as_array_mut().unwrap().pop();
+        let error = transact(document, wrong).unwrap_err().to_string();
+        assert!(error.contains("table-1"), "{error}");
+    }
+}
+
+/// Two rows with the same words are told apart by their neighbors, or it does not matter which of them goes. Words with a format of their own keep it.
+#[test]
+fn rows_that_are_alike_and_words_with_a_format_stay_what_they_are() {
+    let mut table = colored();
+    table["rows"] = json!([["Region", "Sales", "Growth"], ["Open", "0", ""], ["Open", "0", ""], ["Total", "2,450", "+6%"]]);
+    table["format"]["cells"][9]["style"]["text_format"] = json!({"paragraphs":[{"runs":[{"text":"Tot","style":{"bold":true}},{"text":"al"}]}]});
+    let document = open(&export_table(table.clone()));
+    let mut next = current(&document);
+    next["rows"] = json!([["Region", "Sales", "Growth"], ["Open", "0", ""], ["Total", "2,450", "+6%"]]);
+    let changed = transact(&document, next).unwrap();
+    for document in [changed["document"].clone(), open(&export_document(&changed["document"]))] {
+        let now = current(&document);
+        assert_eq!((fill(&now, 0, 0), fill(&now, 2, 0)), (fill(&table, 0, 0), fill(&table, 3, 0)));
+        assert!([fill(&table, 1, 0), fill(&table, 2, 0)].contains(&fill(&now, 1, 0)));
+        let cell = now["format"]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 2 && cell["column"] == 0).unwrap();
+        assert_eq!((&cell["style"]["text_format"]["paragraphs"][0]["runs"][0]["text"], &cell["style"]["text_format"]["paragraphs"][0]["runs"][0]["style"]["bold"]), (&json!("Tot"), &json!(true)));
+    }
+}
+
+/// A table that cannot be measured is refused with its place, whoever sends it and wherever it stands.
+#[test]
+fn a_table_without_a_grid_or_a_size_is_refused_with_its_place() {
+    let document = execute_request(json!({"op":"create_presentation","id":"bad","title":"Bad","setup":{"design_preset":"trust"}})).unwrap();
+    let add = |document: &Value, element: Value| execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"add_elements","slide_id":"slide-1","elements":[element]}]}));
+    let good = add(&document, table()).unwrap()["document"].clone();
+    let at = good["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["id"] == "table-1").unwrap();
+    for (field, value) in [("rows", json!([])), ("rows", json!([[]])), ("rows", json!([["A", "B", "C"], ["D"], ["G", "H", "I"]])), ("font_size", json!(0)), ("font_size", json!(4)), ("font_size", json!(-20)), ("width", json!(0)), ("height", json!(-10))] {
+        let mut bad = table(); bad[field] = value.clone();
+        let mut inside = bad.clone(); inside["x"] = json!(0); inside["y"] = json!(0);
+        let group = json!({"type":"group","id":"group","x":40,"y":100,"width":600,"height":180,"view_width":600,"view_height":180,"children":[inside]});
+        let edit = execute_request(json!({"op":"transaction","document":good,"transaction":{"expected_revision":good["revision"],"expected_hash":good["hash"],"operations":[{"op":"replace","path":format!("/deck/slides/0/elements/{at}"),"value":bad}]}}));
+        for (way, answer) in [("added", add(&document, bad.clone())), ("in a group", add(&document, group)), ("changed", edit)] {
+            let error = answer.map(|_| ()).unwrap_err().to_string();
+            assert!(error.contains("slide-1") && error.contains("table-1"), "{way} {field} {value}: {error}");
+        }
+        // The same in a layout, whose texts are measured too.
+        let mut deck = document["deck"].clone();
+        deck["design"]["layouts"][0]["elements"].as_array_mut().unwrap().push(bad);
+        assert!(execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}})).is_err(), "{field} {value}");
+    }
 }

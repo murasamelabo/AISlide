@@ -1,0 +1,264 @@
+﻿//! Decks whose page is not the usual one of 1280 x 720 px: designs, objects, pictures and parts come to it with the share that they have of the usual one.
+use aislide_core::execute_request;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+
+/// 1058 x 595 px has sides that do not come back exactly when they are divided.
+const PAGES: [[u32; 2]; 5] = [[960, 540], [960, 720], [1058, 595], [1920, 1080], [2560, 1440]];
+
+fn request(value: Value) -> Value { execute_request(value).unwrap_or_else(|error| panic!("{error}")) }
+
+fn created(setup: Value) -> Value { request(json!({"op":"create_presentation","id":"pages","title":"Pages","setup":setup})) }
+
+fn resized(document: &Value, [width, height]: [u32; 2]) -> Value {
+    request(json!({"op":"resize_canvas","document":document,"expected_revision":document["revision"],"width":width,"height":height,"mode":"scale"}))["document"].clone()
+}
+
+fn applied(document: &Value, operations: Value) -> Result<Value, String> {
+    execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations})).map(|answer| answer["document"].clone()).map_err(|error| error.to_string())
+}
+
+/// The deck in another design, and what is said about it.
+fn designed(document: &Value, preset: &str) -> (Value, Value) {
+    let answer = request(json!({"op":"apply_design_preset","deck":document["deck"],"origin":document["origin"],"parts":document.get("parts").unwrap_or(&json!([])),"preset_id":preset,"include_warnings":true}));
+    let operations = json!([{"op":"replace","path":"/deck","value":answer["deck"]}]);
+    let changed = request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}}));
+    (changed["document"].clone(), answer["warnings"].clone())
+}
+
+fn reopened(document: &Value) -> Value {
+    let saved = request(json!({"op":"export_presentation","document":document}));
+    request(json!({"op":"open_presentation","id":"reopened","base64":saved["base64"]}))["document"].clone()
+}
+
+fn element<'a>(document: &'a Value, slide: usize, id: &str) -> &'a Value {
+    document["deck"]["slides"][slide]["elements"].as_array().unwrap().iter().find(|element| element["id"] == id).unwrap_or_else(|| panic!("no {id}"))
+}
+
+fn number(value: &Value, field: &str) -> f64 { value[field].as_f64().unwrap_or_else(|| panic!("{field} in {value}")) }
+
+fn frame(element: &Value) -> [f64; 4] { ["x", "y", "width", "height"].map(|field| number(element, field)) }
+
+/// What differs between two values by more than a rounding.
+fn differences(left: &Value, right: &Value, path: &str) -> Vec<String> {
+    match (left, right) {
+        (Value::Object(one), Value::Object(other)) => one.keys().chain(other.keys().filter(|key| !one.contains_key(*key))).flat_map(|key| differences(&left[key], &right[key], &format!("{path}/{key}"))).collect(),
+        (Value::Array(one), Value::Array(other)) if one.len() == other.len() => one.iter().zip(other).enumerate().flat_map(|(at, (one, other))| differences(one, other, &format!("{path}/{at}"))).collect(),
+        (Value::Number(one), Value::Number(other)) if (one.as_f64().unwrap() - other.as_f64().unwrap()).abs() < 0.03 => Vec::new(),
+        _ if left == right => Vec::new(),
+        _ => vec![format!("{path}: {left} and {right}")],
+    }
+}
+
+fn paragraph(text: &str) -> Value { json!({"kind":"text","paragraphs":[{"runs":[{"text":text}]}]}) }
+
+/// Words and a line that somebody put on a slide, with sizes that no design has.
+fn own() -> Value {
+    json!([{"type":"text","id":"own","x":101.25,"y":652.5,"width":321.75,"height":33.25,"text":"Own words","font_size":17.5,"color":"336699","bold":false},
+        {"type":"connector","id":"own-line","x":101.25,"y":690.0,"width":300.0,"height":1.0,"color":"@accent2","stroke_width":1.5,"arrow":false}])
+}
+
+/// A cover, cards and a sentence, composed in a design.
+fn composed(design: &str) -> Value {
+    let document = created(json!({"design_preset":design}));
+    let document = request(json!({"op":"edit_slides","document":document,"expected_revision":document["revision"],"operations":[{"op":"insert","id":"slide-2","title":"Cards"},{"op":"insert","id":"slide-3","title":"Sentence"}]}))["document"].clone();
+    let card = |label: &str, detail: &str| json!({"kind":"cards","items":[{"label":label,"detail":detail}]});
+    applied(&document, json!([
+        {"op":"compose_slide","slide_id":"slide-1","id":"a","spec":{"title":"配送の遅れを減らす三つの対策","pattern":{"id":"structure/cover"},"slots":{"subtitle":paragraph("進め方と費用の見通し")}}},
+        {"op":"compose_slide","slide_id":"slide-2","id":"b","spec":{"title":"三つの対策","pattern":{"id":"columns/3"},"slots":{"column-1":card("積み込み","出発の前日に荷物を並べる"),"column-2":card("経路","混む時間を避けた順路をつくる"),"column-3":card("連絡","遅れそうなときに先に知らせる")}}},
+        {"op":"compose_slide","slide_id":"slide-3","id":"c","spec":{"title":"結論","pattern":{"id":"focus/statement"},"slots":{"statement":{"kind":"statement","text":"遅れは出発前の準備で半分に減らせる"}}}},
+        {"op":"add_elements","slide_id":"slide-2","elements":own()}
+    ])).unwrap()
+}
+
+/// The page and the design of a deck can be changed in any order, also when the design is the one that the deck has.
+#[test]
+fn a_design_comes_to_a_page_of_any_size_as_to_the_usual_one() {
+    let plain = applied(&created(json!({})), json!([{"op":"add_elements","slide_id":"slide-1","elements":own()}])).unwrap();
+    for (start, page_of_own, targets) in [(composed("trust"), 1, vec!["luxury", "trust", "dynamic"]), (composed("minimal"), 1, vec!["minimal", "pop"]), (plain, 0, vec!["stylish"])] {
+        for target in targets {
+            let usual = designed(&start, target).0;
+            for page in PAGES {
+                let name = format!("{target} on {page:?}");
+                let (mut small, expected) = (resized(&start, page), resized(&usual, page));
+                for saved in [false, true] {
+                    if saved { small = reopened(&small); }
+                    let (changed, warnings) = designed(&small, target);
+                    assert_eq!(warnings, json!([]), "{name}, saved {saved}");
+                    // A file says more about its texts than a new deck does.
+                    if !saved { assert_eq!(differences(&changed["deck"], &expected["deck"], ""), Vec::<String>::new(), "{name}"); }
+                    let frames = |document: &Value| -> Vec<Value> { document["deck"]["slides"].as_array().unwrap().iter().flat_map(|slide| slide["elements"].as_array().unwrap()).map(|element| json!(frame(element))).collect() };
+                    assert_eq!(differences(&json!(frames(&changed)), &json!(frames(&expected)), ""), Vec::<String>::new(), "{name}, saved {saved}");
+                    // What somebody put there stays as it was. Only words without a typeface get that of the theme.
+                    let own = |document: &Value, id: &str| {
+                        let mut own = element(document, page_of_own, id).clone();
+                        let family = own.as_object_mut().unwrap().remove("format").map_or(Value::Null, |format| format["font_family"].clone());
+                        (own, family)
+                    };
+                    for id in ["own", "own-line"] {
+                        let ((now, family), (was, before)) = (own(&changed, id), own(&small, id));
+                        assert_eq!(differences(&now, &was, ""), Vec::<String>::new(), "{name}, saved {saved}");
+                        if id == "own" { assert_eq!(family, if before.is_null() { json!("@minor") } else { before }, "{name}, saved {saved}"); }
+                    }
+                    // The deck is known as one of this design again, also after it was saved.
+                    let (next, _) = designed(&if saved { changed } else { reopened(&changed) }, "public");
+                    let ids = |list: &Value| list.as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+                    assert_eq!((ids(&next["deck"]["design"]["masters"]), next["deck"]["design"]["layouts"].as_array().unwrap().len()), (vec!["preset-master".to_owned()], 10), "{name}, saved {saved}");
+                }
+            }
+        }
+    }
+}
+
+/// An object is made for the usual page. On a smaller one it has the same share of each side and its text keeps its size; on a larger one all of it is
+/// larger.
+#[test]
+fn a_new_object_takes_its_share_of_the_page() {
+    for input in [json!({"kind":"text"}), json!({"kind":"shape","preset":"rect"}), json!({"kind":"table","rows":4,"columns":3}), json!({"kind":"table","rows":12,"columns":8}), json!({"kind":"chart","preset":"column"}), json!({"kind":"line"}), json!({"kind":"arrow"})] {
+        let make = |page: Option<[u32; 2]>| {
+            let mut value = input.clone();
+            value["op"] = json!("create_object");
+            value["id"] = json!("new");
+            if let Some([width, height]) = page { value["page"] = json!({"width":width,"height":height}); }
+            request(value)
+        };
+        let usual = make(None);
+        assert_eq!(make(Some([1280, 720])), usual, "{input}");
+        for page in PAGES.into_iter().chain([[720, 1280], [1920, 800]]) {
+            let (made, name) = (make(Some(page)), format!("{input} on {page:?}"));
+            let [across, down] = [f64::from(page[0]) / 1280.0, f64::from(page[1]) / 720.0];
+            let larger = across.min(down).max(1.0);
+            let share = if larger > 1.0 { [larger, larger] } else { [across.min(1.0), down.min(1.0)] };
+            let ([x, y, width, height], [left, top, wide, high]) = (frame(&made), frame(&usual));
+            for (now, was, share) in [(x, left, share[0]), (y, top, share[1]), (width, wide, share[0])] { assert!((now - was * share).abs() < 0.01, "{name}: {now} of {was}"); }
+            assert!(x + width <= f64::from(page[0]) + 0.01 && y + height <= f64::from(page[1]) + 0.01, "{name}");
+            // The rows of a table and the thickness of a line are no share of the page.
+            let own = matches!(usual["type"].as_str().unwrap(), "table" | "connector");
+            if larger > 1.0 || !own { assert!((height - high * share[1]).abs() < 0.01, "{name}: {height} of {high}"); }
+            if usual["font_size"].is_number() { assert!((number(&made, "font_size") - number(&usual, "font_size") * larger).abs() < 0.01, "{name}"); }
+            if usual["stroke_width"].is_number() { assert!((number(&made, "stroke_width") - number(&usual, "stroke_width") * larger).abs() < 0.01, "{name}"); }
+            let document = resized(&created(json!({})), page);
+            applied(&document, json!([{"op":"add_elements","slide_id":"slide-1","elements":[made]}])).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
+}
+
+/// A picture has the size that was asked for wherever the page has room for it.
+#[test]
+fn a_new_picture_lies_on_the_page() {
+    let picture = |width: u32, height: u32| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(width, height, image::Rgb([51, 102, 153]))).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        STANDARD.encode(bytes.into_inner())
+    };
+    for (width, height) in [(80, 40), (60, 60), (30, 120)] {
+        let base64 = picture(width, height);
+        for page in PAGES.into_iter().chain([[1280, 720], [400, 400]]) {
+            for size in [320, 640] {
+                let made = request(json!({"op":"create_asset","id":"new","base64":base64,"mime_type":"image/png","alt":"A plain area","size":size,"page":{"width":page[0],"height":page[1]}}));
+                let ([x, y, wide, high], name) = (frame(&made), format!("{width}x{height} at {size} on {page:?}"));
+                assert!(x >= 0.0 && y >= 0.0 && x + wide <= f64::from(page[0]) + 0.01 && y + high <= f64::from(page[1]) + 0.01, "{name}: {made}");
+                assert!((wide / high - f64::from(width) / f64::from(height)).abs() < 0.01, "{name}");
+                assert!(wide.max(high) <= f64::from(size) + 0.01, "{name}");
+                if f64::from(page[0].min(page[1])) >= f64::from(size) { assert!((wide.max(high) - f64::from(size)).abs() < 0.01, "{name}: {wide} x {high}"); }
+            }
+        }
+    }
+}
+
+fn example(id: &str) -> Value { request(json!({"op":"part_catalog"}))["presets"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["example"].clone() }
+
+fn inserted(document: &Value, spec: &Value) -> Value {
+    request(json!({"op":"insert_part","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":"part","spec":spec}))["document"].clone()
+}
+
+/// A new part on a larger page is what it would be on the usual one, only larger. On a smaller page it is drawn for the share that it gets there.
+#[test]
+fn a_part_is_as_large_as_its_page_and_can_be_changed_there() {
+    for id in ["flow/balanced", "matrix/labeled", "flow/swimlane", "correlation/c4-container", "vertical-bar-graph/balanced", "list-horizontal/labeled"] {
+        for design in [None, Some("trust")] {
+            let start = created(design.map_or(json!({}), |design| json!({"design_preset":design})));
+            let spec = example(id);
+            let usual = inserted(&start, &spec);
+            for page in PAGES {
+                let name = format!("{id} in {design:?} on {page:?}");
+                let made = inserted(&resized(&start, page), &spec);
+                let [across, down] = [f64::from(page[0]) / 1280.0, f64::from(page[1]) / 720.0];
+                if across.min(down) > 1.0 {
+                    assert_eq!(differences(element(&made, 0, "part"), element(&resized(&usual, page), 0, "part"), ""), Vec::<String>::new(), "{name}");
+                } else {
+                    assert_eq!(differences(&json!(frame(element(&made, 0, "part"))), &json!([64.0 * across, 144.0 * down, 1152.0 * across, 512.0 * down]), ""), Vec::<String>::new(), "{name}");
+                }
+                assert_eq!(made["parts"][0]["stale"], false, "{name}");
+                for document in [&made, &reopened(&made)] {
+                    let mut spec = document["parts"][0]["spec"].clone();
+                    spec["title"] = json!("Another title");
+                    let changed = request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":"part","spec":spec}))["document"].clone();
+                    assert_eq!(differences(&json!(frame(element(&changed, 0, "part"))), &json!(frame(element(&made, 0, "part"))), ""), Vec::<String>::new(), "{name}");
+                    assert_eq!(changed["parts"][0]["stale"], false, "{name}");
+                    // Nothing in it is smaller than before.
+                    let sizes = |document: &Value| -> Vec<f64> { fn all(element: &Value, found: &mut Vec<f64>) { found.extend(element["font_size"].as_f64()); for child in element["children"].as_array().into_iter().flatten() { all(child, found); } } let mut found = Vec::new(); all(element(document, 0, "part"), &mut found); found };
+                    let least = |sizes: Vec<f64>| sizes.into_iter().fold(f64::MAX, f64::min);
+                    assert!((least(sizes(&changed)) - least(sizes(&made))).abs() < 0.03, "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// A frame that no slide of the usual size could hold.
+#[test]
+fn a_part_takes_a_frame_of_its_own_on_a_larger_page() {
+    let layout = json!({"x":96,"y":216,"width":1728,"height":768,"show_title":true});
+    let nodes = json!([{"id":"a","label":"Alpha","x":40,"y":120,"width":320,"height":160},{"id":"b","label":"Beta","x":730,"y":120,"width":320,"height":160}]);
+    let graph = json!({"version":1,"title":"Path","show_title":false,"nodes":nodes,"edges":[{"id":"e","source":"a","target":"b"}]});
+    let mut operations = vec![json!({"op":"add_graph","slide_id":"slide-1","id":"part","layout":layout,"spec":graph})];
+    for id in ["flow/balanced", "flow/swimlane", "correlation/c4-container", "matrix/labeled"] {
+        let mut spec = example(id);
+        spec["layout"] = layout.clone();
+        operations.push(json!({"op":"add_part","slide_id":"slide-1","id":"part","spec":spec}));
+    }
+    let start = created(json!({}));
+    let large = resized(&start, [1920, 1080]);
+    for operation in operations {
+        let name = operation["spec"]["preset"].clone();
+        let made = applied(&large, json!([operation])).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(frame(element(&made, 0, "part")), [96.0, 216.0, 1728.0, 768.0], "{name}");
+        assert_eq!(reopened(&made)["parts"][0]["stale"], false, "{name}");
+        let refused = applied(&start, json!([operation])).unwrap_err();
+        assert!(refused.contains("part"), "{name}: {refused}");
+    }
+}
+
+/// A line gets thinner and thicker with its page, as far as a line can.
+#[test]
+fn a_line_stops_at_the_widths_that_it_can_have() {
+    let line = |id: &str, y: f64, width: f64| json!({"type":"connector","id":id,"x":100.0,"y":y,"width":400.0,"height":1.0,"color":"@dk1","stroke_width":width,"arrow":false});
+    let shape = |id: &str, y: f64, width: f64| json!({"type":"shape","id":id,"preset":"rect","x":100.0,"y":y,"width":400.0,"height":100.0,"fill":"@lt2","stroke":"@dk1","stroke_width":width,"text":"","font_size":18,"color":"@dk1","bold":false});
+    let start = applied(&created(json!({})), json!([{"op":"add_elements","slide_id":"slide-1","elements":[line("thin", 100.0, 0.75), line("thick", 140.0, 14.0), shape("fine", 200.0, 0.75), shape("strong", 360.0, 14.0)]}])).unwrap();
+    for (page, expected) in [([640, 360], [0.5, 7.0, 0.375, 7.0]), ([2560, 1440], [1.5, 20.0, 1.5, 20.0])] {
+        let changed = resized(&start, page);
+        assert_eq!(["thin", "thick", "fine", "strong"].map(|id| number(element(&changed, 0, id), "stroke_width")), expected, "{page:?}");
+        reopened(&changed);
+    }
+}
+
+/// A page number is a field of the file. A deck with one is saved as often as somebody wants, on this page and on another, and the field stays.
+#[test]
+fn a_page_number_stays_a_field_when_its_deck_is_resized_and_saved_again() {
+    let numbers = |document: &Value| -> Vec<Value> {
+        document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().flat_map(|element| element["format"]["paragraphs"].as_array().cloned().unwrap_or_default())
+            .flat_map(|paragraph| paragraph["runs"].as_array().cloned().unwrap_or_default()).filter(|run| !run["field"].is_null()).map(|run| json!([run["text"], run["field"]["kind"]])).collect()
+    };
+    let card = |label: &str| json!({"kind":"cards","items":[{"label":label,"detail":"説明の文"}]});
+    for setup in [json!({}), json!({"design_preset":"trust"}), json!({"design_preset":"minimal"})] {
+        let spec = json!({"title":"三つの対策","footer":"社外秘","page_number":true,"pattern":{"id":"columns/3"},"slots":{"column-1":card("積み込み"),"column-2":card("経路"),"column-3":card("連絡")}});
+        let mut document = applied(&created(setup.clone()), json!([{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":spec}])).unwrap();
+        let expected = numbers(&document);
+        assert_eq!(expected, [json!(["1", "slidenum"])], "{setup}");
+        for page in [[960, 540], [1280, 720], [1920, 1080]] {
+            document = reopened(&resized(&reopened(&document), page));
+            assert_eq!(numbers(&document), expected, "{setup} {page:?}");
+        }
+    }
+}

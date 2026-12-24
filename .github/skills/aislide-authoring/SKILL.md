@@ -20,43 +20,45 @@ Skills do not connect MCP. Label synthetic data.
 	Never invent data or redraw source images.
 2. IDs: `list_decks` / `get_deck_summary`. Expose any `loaded:false` tool in
 	`discover_tools` via `get_tool_schema({name})` right before use (compact mode
-	retains 4); fetch `apply_operations` before advanced elements, rich text,
-	composition, parts or graphs.
-3. Use `compile_report`, guided authoring or `create_presentation`. Set
+	retains 4); schemas name what they leave out: `only:["table"]` shows it.
+3. New deck from an outline: `compile_report` with a `design_preset` (cards, steps,
+	timeline, picture, diagram, agenda, closing), then edit. Else guided
+	authoring or `create_presentation`; set
 	`setup:{design_preset,font_family,theme?}` before content. Check glyph coverage;
 	names do not install/embed fonts.
 4. Reuse deck regions/styles. On empty slides, `compose_slide` accepts 1-3 blocks
-	(cards, callout, text, steps, comparison, part, graph; default card padding 24px).
+	(cards, callout, text, steps, comparison, part, graph; card padding 24px).
 	Native/nonempty slides reject; edit explicitly to preserve templates. Resolve one
 	`layout_patterns` per slide unless opted out (`set_layout_patterns`); follow
-	`fallback` when `fits` is false. Optional `component_styles` /
-	`component_profile:"technical_briefing"` shares roles.
-5. For icon-led briefings, read `references/technical-panels.md`. Prefer managed
-	parts/graphs and native charts/tables; avoid hand-drawn data charts unless no
-	native/managed option fits. Composition graph `input` is coordinate-free.
-	`layout_graph` is a grid: 1-48 nodes, 64 edges, 1-8 columns (default 3),
-	no groups or node resizing.
+	`fallback` on `fits:false`. Dense pages only: `component_styles` /
+	`component_profile:"technical_briefing"`.
+5. Icon-led briefings: `references/technical-panels.md`. Icons by name
+	(`{"name":"shield-check"}`): one per concept deck-wide, none for numbers/dates.
+	Prefer managed parts/graphs and native charts/tables to hand-drawn ones.
+	Composition graphs need no coordinates: core arranges nodes, edges and
+	`groups` along the arrows (1-48 nodes, 64 edges); `columns` gives a grid.
 6. Register approved local images with `register_asset` / `register_assets` (1-32).
 	Use `asset_id` and dimensions; never output base64. `prepare_assets` batches
-	edits, keeping originals. Use `fit:"contain"` or `fit:"cover"`; omitting `fit`
-	uses legacy stretch. Retain attribution.
+	edits, keeping originals. Use `fit:"contain"` or `fit:"cover"`; without
+	`fit`, legacy stretch. Retain attribution.
 7. Batch 1-128 `apply_operations` (`update_chart` / `remove_elements` adjust in
 	place); after targets exist include `update_notes`, `set_table_headers`,
 	`set_accessibility`. One Undo; atomic rejection. Use planned revision/hash;
 	never force a stale plan. `remove_elements` also removes group children and
 	attached connectors; check `removedElements[].cascaded`.
 8. `set_text_padding` leaves positive space; `null` resets defaults. `set_rich_text`
-	takes paragraphs; empty input clears. Use dynamic-field ops; keep validation.
+	takes paragraphs; empty input clears. Use dynamic-field ops.
 9. Serialize core-backed AISlide calls per deck, reads too; other calls may
 	overlap. Await each batch; no retries or parallel edits per handle.
 10. Review all required pages in groups of <=8; recheck affected pages. For
 	 customer/PDF delivery use `set_references` (`title:"参考資料"` in Japanese; see
 	 [distribution references](references/distribution-references.md)) and check
-	 `publication.excluded`. Inspect `page_scope` and `canvas_scale`; read real font
-	 px from `get_deck_summary` / `preflight_presentation`, not downscaled previews.
-	 Do not replace fixed-font parts (`SMALL_TEXT`) or chart previews (`CHART_PREVIEW`)
-	 with shapes. Verify images, notes, headers, alt text, glyphs, padding, overflow
-	 and collisions. Structure is not Office visual parity.
+	 `publication.excluded`. Inspect `page_scope`, `canvas_scale`; read font px
+	 from `get_deck_summary`, not previews. Act on the preview's `preflight`;
+	 weigh `design_advice`.
+	 Never redraw fixed-font parts (`SMALL_TEXT`) or chart previews (`CHART_PREVIEW`)
+	 as shapes. Verify images, notes, headers, alt text and glyphs.
+	 Structure is not Office visual parity.
 11. Interactive exports: [mandatory playback checks](../../../docs/authoring/powerpoint-interactive.md#mandatory-creation-and-delivery-checklist).
 	 Test exported HTML after clicks; rebuild/re-export fixes. Export to a new
 	 approved filename; verify path, hash, `producer.git_commit`, page count and
@@ -71,11 +73,10 @@ Skills do not connect MCP. Label synthetic data.
   1MiB; SVG: 256KiB; archives: 16MiB; fonts: 12MiB; evidence: 2MiB. `usage` is
 	registry-only; `raster_cost` is not document capacity approval. Closing handles
 	retains document images. Registration/preparation is atomic.
-- Report bodies: at most 4 items. Process: 2-4 labels, each 80 Unicode scalars;
-  other bodies: 240. Notes: 8000. Fix field paths; never drop agreed content.
-  Cards: 1-6 items, at most 3 columns.
+- Report: 2-6 `items` or 1-4 `body` strings of 240 (process: 80 Unicode scalars).
+  Notes: 8000. Fix field paths; never drop agreed content.
 - Fix validation/capacity inputs without bypassing guards or flattening managed
-  objects. On busy, stop parallel calls and await the existing operation, no polls.
+  objects. On busy, stop parallel calls and await the existing operation.
   After timeout/cancellation inspect summaries/manifests. Save before reconnecting:
   handles are process-local.
 - `_meta.aislide_timing` is not model latency or pure CPU time; do not claim speedups.

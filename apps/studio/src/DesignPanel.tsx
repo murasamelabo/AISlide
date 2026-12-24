@@ -77,7 +77,7 @@ export function DesignPanel({ design, deck, preserveStructure = false, onSave, o
   }
   async function add(kind: 'text' | 'shape', asPlaceholder = false) {
     if (asPlaceholder && (placeholder === 'slide_number' || placeholder === 'date' || placeholder === 'footer')) { await addField(placeholder); return }
-    const created = await core<Element>({ op: 'create_object', kind, preset: kind === 'shape' ? 'rect' : undefined, id: `common-${crypto.randomUUID().slice(0, 8)}` })
+    const created = await core<Element>({ op: 'create_object', kind, preset: kind === 'shape' ? 'rect' : undefined, page: { width: pageSize.width, height: pageSize.height }, id: `common-${crypto.randomUUID().slice(0, 8)}` })
     let next = created
     if (created.type === 'text') {
       const nextIndex = Math.max(-1, ...active.elements.map((entry) => entry.type === 'text' ? entry.format?.placeholder?.index ?? -1 : -1)) + 1

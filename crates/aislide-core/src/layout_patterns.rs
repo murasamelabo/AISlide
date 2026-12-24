@@ -2,11 +2,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub(crate) mod heights;
+
 const VERSION: u32 = 1;
 const BODY_TOP: f64 = 120.0;
 const BODY_BOTTOM_GAP: f64 = 60.0;
 const REFERENCE_BOTTOM_GAP: f64 = 112.0;
-const MESSAGE_BAND: f64 = 72.0;
+pub(crate) const MESSAGE_BAND: f64 = 72.0;
 /// Height of the lead slot under the title: one 24px line with room to breathe.
 pub(crate) const LEAD_BAND: f64 = 56.0;
 const BODY_SIZE: f64 = 18.0;
@@ -14,7 +16,7 @@ const WIDE_ASPECT: f64 = 1.5;
 
 const GUIDANCE: [&str; 8] = [
     "Choose by the information relationship and primary content, not by item count alone.",
-    "Resolve the chosen pattern for the actual canvas and use the returned slot frames unchanged as PartSpec.layout or element frames.",
+    "Resolve the chosen pattern for the actual canvas and use the returned slot frames unchanged as PartSpec.layout or element frames. compose_slide keeps their widths and gives them the heights that their content needs; it places cover, section, statement, quotation and closing slides by the design of the deck instead.",
     "When fits is false, use the fallback pattern or split the content; do not shrink text below the body size.",
     "Patterns allocate body regions only; managed parts keep their internal layout. A part listed for a single-slot pattern fills that slot.",
     "Parts draw on a 1152x424 canvas (1152x512 with title). Pass the part preset to rank patterns or resolve per-slot part_fit (distortion, fit, area_used) and apply that fit; small markers and images stay square automatically.",
@@ -50,14 +52,19 @@ pub struct ResolveOptions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind { Visual, Thumb, Panel, Card, Text, Statement, Band, Tile, Label, Marker }
+enum Kind {
+    Visual, Thumb, Panel, Card,
+    /// A card in a row of steps. The arrows take their share of the row, so such a card may be a little narrower.
+    Step,
+    Text, Statement, Band, Tile, Label, Marker,
+}
 
 const KINDS: [Kind; 10] = [Kind::Visual, Kind::Thumb, Kind::Panel, Kind::Card, Kind::Text, Kind::Statement, Kind::Band, Kind::Tile, Kind::Label, Kind::Marker];
 
 impl Kind {
     fn name(self) -> &'static str {
         match self {
-            Kind::Visual => "visual", Kind::Thumb => "thumbnail", Kind::Panel => "panel", Kind::Card => "card", Kind::Text => "text",
+            Kind::Visual => "visual", Kind::Thumb => "thumbnail", Kind::Panel => "panel", Kind::Card | Kind::Step => "card", Kind::Text => "text",
             Kind::Statement => "statement", Kind::Band => "band", Kind::Tile => "tile", Kind::Label => "label", Kind::Marker => "marker",
         }
     }
@@ -66,7 +73,7 @@ impl Kind {
             Kind::Visual => &["diagram", "graph", "chart", "table", "screenshot", "image", "part"],
             Kind::Thumb => &["image", "screenshot", "icon"],
             Kind::Panel => &["part", "card", "text", "diagram", "chart", "table", "image"],
-            Kind::Card => &["card", "text", "icon", "part"],
+            Kind::Card | Kind::Step => &["card", "text", "icon", "part"],
             Kind::Text => &["text", "rich_text", "list"],
             Kind::Statement => &["statement", "quote", "title"],
             Kind::Band => &["message", "callout", "caption", "text", "rich_text"],
@@ -77,14 +84,14 @@ impl Kind {
     }
     fn min(self) -> [f64; 2] {
         match self {
-            Kind::Visual => [320.0, 200.0], Kind::Thumb => [200.0, 150.0], Kind::Panel => [260.0, 160.0], Kind::Card => [240.0, 120.0],
+            Kind::Visual => [320.0, 200.0], Kind::Thumb => [200.0, 150.0], Kind::Panel => [260.0, 160.0], Kind::Card => [240.0, 120.0], Kind::Step => [220.0, 120.0],
             Kind::Text => [260.0, 64.0], Kind::Statement => [400.0, 96.0], Kind::Band => [400.0, 56.0], Kind::Tile => [160.0, 96.0],
             Kind::Label => [120.0, 40.0], Kind::Marker => [32.0, 32.0],
         }
     }
     fn padding(self, wide: bool) -> Option<f64> {
         match self {
-            Kind::Panel | Kind::Card => Some(if wide { 24.0 } else { 20.0 }),
+            Kind::Panel | Kind::Card | Kind::Step => Some(if wide { 24.0 } else { 20.0 }),
             Kind::Band | Kind::Tile => Some(16.0),
             Kind::Text | Kind::Statement | Kind::Label => Some(0.0),
             Kind::Visual | Kind::Thumb | Kind::Marker => None,
@@ -124,12 +131,15 @@ enum Count { Fixed(usize), Variable }
 #[derive(Clone)]
 enum Node {
     Slot(&'static str, Kind),
+    /// A slot that may stay empty: nothing is asked for and nothing is put in its place.
+    Optional(&'static str, Kind),
     Space,
     Split { vertical: bool, gap: Gap, children: Vec<(Size, Node)> },
     Repeat { vertical: bool, gap: Gap, count: Count, marker: Option<f64>, child: Box<Node> },
 }
 
 fn slot(id: &'static str, kind: Kind) -> Node { Node::Slot(id, kind) }
+fn optional(id: &'static str, kind: Kind) -> Node { Node::Optional(id, kind) }
 fn space() -> Node { Node::Space }
 fn w(weight: f64, node: Node) -> (Size, Node) { (Size::Weight(weight), node) }
 fn fx(size: f64, node: Node) -> (Size, Node) { (Size::Fixed(size), node) }
@@ -175,7 +185,7 @@ fn p(id: &'static str, name: &'static str, ratio: &'static str, relationships: &
 
 fn patterns() -> Vec<Pattern> {
     use Gap::{Contrast, Peer, Support, Tight};
-    use Kind::{Band, Card, Label, Marker, Panel, Statement, Text, Thumb, Tile, Visual};
+    use Kind::{Band, Card, Label, Marker, Panel, Statement, Step, Text, Thumb, Tile, Visual};
     vec![
         p("focus/full", "Full body focus", "1", &["overview", "architecture", "single-visual"],
             "One dominant diagram, chart, table or image that needs the whole body, such as a system overview.",
@@ -262,15 +272,24 @@ fn patterns() -> Vec<Pattern> {
             "Ordered items; use a flow.",
             down(Peer, TWO, across(Peer, TWO, slot("cell", Card)))).parts(&["list-enumeration/grid", "list-horizontal/icon-cards"]),
         p("grid/3x2", "Three-by-two grid", "3x2", &["peers", "features", "categories"],
-            "Six equal-status items with a short explanation each.",
+            "Six equal-status items with a short explanation each, or five short names: cell-2-3 may stay empty.",
             "Items needing more than two sentences.",
-            down(Peer, TWO, across(Peer, THREE, slot("cell", Card)))).parts(&["list-horizontal/icon-cards", "list-enumeration/grid"]),
+            col(Peer, vec![w(1.0, across(Peer, THREE, slot("cell-1", Card))), w(1.0, row(Peer, vec![w(1.0, slot("cell-2-1", Card)), w(1.0, slot("cell-2-2", Card)), w(1.0, optional("cell-2-3", Card))]))]))
+            .parts(&["list-horizontal/icon-cards", "list-enumeration/grid"]),
+        p("grid/2x3", "Two-by-three grid", "2x3", &["peers", "features", "categories"],
+            "Six equal-status items with an explanation of one or two lines each, which would be three or four short lines in grid/3x2.",
+            "Names with a few words each, or longer explanations; use grid/3x2.",
+            down(Peer, THREE, across(Peer, TWO, slot("cell", Card)))).fallback("grid/3x2").parts(&["list-enumeration/grid"]),
         p("grid/4x2", "Four-by-two grid", "4x2", &["icons", "features"],
             "Eight icon-and-label items.",
             "Explanatory text.",
             down(Peer, TWO, across(Peer, FOUR, slot("cell", Tile)))),
+        p("grid/3x3", "Three-by-three grid", "3x3", &["peers", "features", "categories"],
+            "Nine equal-status items with a name and a few words each.",
+            "Sentences; group the items and use two slides.",
+            down(Peer, THREE, across(Peer, THREE, slot("cell", Card)))),
         p("compound/main-stack", "Primary with stacked insights", "2:1", &["insights", "dashboard", "chart"],
-            "A main chart or diagram with 2-3 findings read beside it.",
+            "A main chart or diagram with 2-3 findings or key figures read beside it.",
             "Findings longer than about three lines each.",
             row(Support, vec![w(2.0, slot("primary", Visual)), w(1.0, down(Peer, VAR, slot("insight", Card)))])).count(2, 3, 3),
         p("compound/stack-main", "Stacked points then primary", "1:2", &["insights", "lead-in"],
@@ -289,6 +308,10 @@ fn patterns() -> Vec<Pattern> {
             "2-4 headline metrics with the chart that explains them.",
             "Metrics unrelated to the chart.",
             col(Peer, vec![fx(120.0, across(Peer, VAR, slot("metric", Tile))), w(1.0, slot("chart", Visual))])).count(2, 4, 3),
+        p("compound/dashboard", "Metrics above two charts", "tiles + 1:1", &["metric", "dashboard", "chart", "trend"],
+            "2-4 headline metrics with two charts that explain them, each under a heading.",
+            "A single chart; use compound/kpi-chart. A closing sentence as well, which makes the charts too low below metrics in boxes; say it in the title.",
+            col(Support, vec![fx(96.0, across(Peer, VAR, slot("metric", Tile))), w(1.0, across(Support, TWO, col(Tight, vec![fx(40.0, slot("heading", Label)), w(1.0, slot("chart", Visual))])))])).count(2, 4, 4),
         p("compound/bento-1-2", "One large, two small", "2:1", &["features", "overview"],
             "One main capability with two supporting ones.",
             "Equal-status items; use columns/3.",
@@ -304,7 +327,7 @@ fn patterns() -> Vec<Pattern> {
         p("sequence/steps-h", "Horizontal steps", "n equal + arrows", &["sequence", "process", "steps"],
             "2-5 ordered steps read left to right; draw arrows in the connector slots.",
             "Steps with long explanations; use sequence/steps-v.",
-            flow(Tight, 32.0, slot("step", Card))).count(2, 5, 4).fallback("sequence/steps-v").parts(&["flow/cards"]),
+            flow(Tight, 32.0, slot("step", Step))).count(2, 5, 4).fallback("sequence/steps-v").parts(&["flow/cards"]),
         p("sequence/steps-v", "Vertical steps", "numbered rows", &["sequence", "process", "steps"],
             "2-6 ordered steps with longer explanations.",
             "Unordered items.",
@@ -314,7 +337,7 @@ fn patterns() -> Vec<Pattern> {
             "Undated steps.",
             col(Tight, vec![w(1.0, across(Peer, VAR, slot("above", Card))), fx(48.0, slot("axis", Marker)), w(1.0, across(Peer, VAR, slot("below", Card)))])).count(2, 6, 4).fallback("sequence/steps-v"),
         p("sequence/swimlane", "Swimlanes", "labels + lanes", &["actors", "process", "sequence"],
-            "Handoffs between 2-5 actors; align a managed graph in the canvas slot with the lane labels.",
+            "Handoffs between 2-5 actors; a graph in the canvas slot whose columns put the boxes of one actor in each row has the labels beside its rows.",
             "A single actor; use steps.",
             row(Tight, vec![fx(160.0, down(Tight, VAR, slot("lane", Label))), w(1.0, slot("canvas", Visual))])).count(2, 5, 3).parts(&["add_graph"]),
         p("sequence/cycle", "Cycle with explanation", "3:2", &["cycle", "process"],
@@ -337,6 +360,10 @@ fn patterns() -> Vec<Pattern> {
             "Two screenshots at the same scale, such as before and after a setting change.",
             "Screens of different aspect ratios that are not cropped consistently.",
             col(Tight, vec![w(1.0, row(Contrast, vec![w(1.0, slot("before", Visual)), w(1.0, slot("after", Visual))])), fx(40.0, row(Contrast, vec![w(1.0, slot("before-caption", Label)), w(1.0, slot("after-caption", Label))]))])),
+        p("compare/visuals", "Visuals with headings", "n equal, heading above", &["comparison", "contrast", "chart", "visual-evidence"],
+            "2-3 charts, tables or diagrams read side by side, each under a heading that says what it shows.",
+            "One visual that matters more than the others; use split/2-1.",
+            across(Support, VAR, col(Tight, vec![fx(40.0, slot("heading", Label)), w(1.0, slot("visual", Visual))]))).count(2, 3, 2),
         p("text/reading", "Reading column", "65% width", &["reading", "long-text"],
             "Explanatory prose that needs a comfortable line length (about 40 full-width characters).",
             "Bullets that fit a list part.",
@@ -365,6 +392,17 @@ fn patterns() -> Vec<Pattern> {
             "2-4 images of equal importance with captions.",
             "Images needing detailed explanation.",
             across(Peer, VAR, col(Tight, vec![w(1.0, slot("image", Thumb)), fx(48.0, slot("caption", Label))]))).count(2, 4, 3),
+        p("media/profiles", "Pictures with profiles", "2x2, picture beside text", &["people", "team", "image", "peers"],
+            "Four people, products or places, each with a picture beside a name and a few lines.",
+            "Pictures that need only a caption; use media/gallery-3.",
+            down(Peer, TWO, across(Support, TWO, row(Peer, vec![fx(200.0, slot("image", Thumb)), w(1.0, slot("profile", Text))])))).fallback("media/gallery-3"),
+        p("media/logos", "Logo wall", "4x2", &["logos", "gallery", "image"],
+            "5-8 logos or small pictures of equal weight without captions, such as customers or partners.",
+            "Pictures that need a caption; use media/gallery-3.",
+            col(Peer, vec![
+                w(1.0, across(Peer, FOUR, slot("logo-1", Thumb))),
+                w(1.0, row(Peer, vec![w(1.0, slot("logo-2-1", Thumb)), w(1.0, optional("logo-2-2", Thumb)), w(1.0, optional("logo-2-3", Thumb)), w(1.0, optional("logo-2-4", Thumb))])),
+            ])).fallback("media/gallery-3"),
         p("media/image-steps", "Screens as steps", "n equal + arrows", &["steps", "screenshot", "process"],
             "2-4 ordered screens, each with a short instruction.",
             "More than four screens; split the slide.",
@@ -374,13 +412,13 @@ fn patterns() -> Vec<Pattern> {
             "Text placed over busy image areas.",
             col(Gap::None, vec![w(1.0, slot("image", Visual)), fx(96.0, slot("caption", Band))])).no_band(),
         p("structure/cover", "Cover", "72% text column", &["cover"],
-            "A title page with title, subtitle and optional date or presenter.",
+            "A title page with title, subtitle and, in the optional slot meta, the date, organization or presenter.",
             "Content slides.",
-            row(Gap::None, vec![w(0.72, col(Peer, vec![w(1.0, space()), w(1.3, slot("title", Statement)), w(0.8, slot("subtitle", Text)), w(0.9, space())])), w(0.28, space())])).full_page(),
+            row(Gap::None, vec![w(0.72, col(Peer, vec![w(1.0, space()), w(1.3, slot("title", Statement)), w(0.8, slot("subtitle", Text)), w(0.9, col(Gap::None, vec![w(1.0, space()), fx(40.0, optional("meta", Label))]))])), w(0.28, space())])).full_page(),
         p("structure/section", "Section divider", "centered band", &["section"],
-            "Chapter transitions with a section number and title.",
+            "Chapter transitions with a title and, optionally, a section number and one or two lines on what follows.",
             "Pages with body content.",
-            col(Tight, vec![w(1.5, space()), fx(48.0, slot("number", Label)), w(1.5, slot("title", Statement)), w(1.5, space())])).full_page(),
+            col(Tight, vec![w(1.5, space()), fx(48.0, optional("number", Label)), w(1.5, slot("title", Statement)), w(1.5, col(Gap::None, vec![w(0.6, optional("subtitle", Text)), w(0.4, space())]))])).full_page(),
         p("structure/agenda", "Agenda", "1", &["agenda"],
             "A chapter list with durations.",
             "Detailed content.",
@@ -400,29 +438,34 @@ fn patterns() -> Vec<Pattern> {
     ]
 }
 
-struct Placed { id: String, kind: Kind, frame: [f64; 4] }
+struct Placed { id: String, kind: Kind, frame: [f64; 4], optional: bool }
 
 struct Context { gaps: GapScale, count: usize }
 
-fn place(node: &Node, frame: [f64; 4], context: &Context, suffix: &str, out: &mut Vec<Placed>) -> Result<()> {
+static CONNECTOR: Node = Node::Slot("connector", Kind::Marker);
+
+/// The children of a row or a stack, each with its size and the end of its slot names, after whether they stand on each other and the gap
+/// between them. `None` for a slot and for empty space.
+fn children<'a>(node: &'a Node, context: &Context, suffix: &str) -> Option<(bool, f64, Vec<(Size, &'a Node, String)>)> {
     match node {
-        Node::Space => Ok(()),
-        Node::Slot(id, kind) => { out.push(Placed { id: format!("{id}{suffix}"), kind: *kind, frame }); Ok(()) }
-        Node::Split { vertical, gap, children } => {
-            let items: Vec<(Size, &Node, String)> = children.iter().map(|(size, child)| (*size, child, suffix.to_owned())).collect();
-            divide(frame, *vertical, gap.px(&context.gaps), &items, context, out)
-        }
+        Node::Space | Node::Slot(..) | Node::Optional(..) => None,
+        Node::Split { vertical, gap, children } => Some((*vertical, gap.px(&context.gaps), children.iter().map(|(size, child)| (*size, child, suffix.to_owned())).collect())),
         Node::Repeat { vertical, gap, count, marker, child } => {
             let total = match count { Count::Fixed(value) => *value, Count::Variable => context.count };
-            let connector = slot("connector", Kind::Marker);
             let mut items = Vec::new();
             for index in 1..=total {
-                if let (Some(size), true) = (marker, index > 1) { items.push((Size::Fixed(*size), &connector, format!("{suffix}-{}", index - 1))); }
+                if let (Some(size), true) = (marker, index > 1) { items.push((Size::Fixed(*size), &CONNECTOR, format!("{suffix}-{}", index - 1))); }
                 items.push((Size::Weight(1.0), child.as_ref(), format!("{suffix}-{index}")));
             }
-            divide(frame, *vertical, gap.px(&context.gaps), &items, context, out)
+            Some((*vertical, gap.px(&context.gaps), items))
         }
     }
+}
+
+fn place(node: &Node, frame: [f64; 4], context: &Context, suffix: &str, out: &mut Vec<Placed>) -> Result<()> {
+    if let Some((vertical, gap, items)) = children(node, context, suffix) { return divide(frame, vertical, gap, &items, context, out); }
+    if let Node::Slot(id, kind) | Node::Optional(id, kind) = node { out.push(Placed { id: format!("{id}{suffix}"), kind: *kind, frame, optional: matches!(node, Node::Optional(..)) }); }
+    Ok(())
 }
 
 fn divide(frame: [f64; 4], vertical: bool, gap: f64, items: &[(Size, &Node, String)], context: &Context, out: &mut Vec<Placed>) -> Result<()> {
@@ -477,12 +520,22 @@ fn capacity(kind: Kind, frame: [f64; 4], wide: bool, body_size: f64) -> Value {
     json!({"font_size": font_size, "padding": padding, "cjk_chars_per_line": per_line, "lines": lines})
 }
 
-fn arrange(pattern: &Pattern, body: [f64; 4], gaps: GapScale, count: usize, message_band: bool, lead: bool) -> Result<Vec<Placed>> {
+/// The pattern with the bands that were asked for above and below it.
+fn framed(pattern: &Pattern, message_band: bool, lead: bool) -> Node {
     let banded = if message_band { col(Gap::Peer, vec![w(1.0, pattern.root.clone()), fx(MESSAGE_BAND, slot("message", Kind::Band))]) } else { pattern.root.clone() };
-    let root = if lead { col(Gap::Peer, vec![fx(LEAD_BAND, slot("lead-message", Kind::Band)), w(1.0, banded)]) } else { banded };
+    if lead { col(Gap::Peer, vec![fx(LEAD_BAND, slot("lead-message", Kind::Band)), w(1.0, banded)]) } else { banded }
+}
+
+fn arrange(pattern: &Pattern, body: [f64; 4], gaps: GapScale, count: usize, message_band: bool, lead: bool) -> Result<Vec<Placed>> {
     let mut placed = Vec::new();
-    place(&root, body, &Context { gaps, count }, "", &mut placed)?;
+    place(&framed(pattern, message_band, lead), body, &Context { gaps, count }, "", &mut placed)?;
     Ok(placed)
+}
+
+/// Slots that may stay empty say so; for all others the key is left out.
+fn marked(mut entry: Value, slot: &Placed) -> Value {
+    if slot.optional { entry["optional"] = json!(true); }
+    entry
 }
 
 pub fn catalog() -> Result<Value> {
@@ -491,7 +544,7 @@ pub fn catalog() -> Result<Value> {
         let count = pattern.count.map_or(0, |[_, _, default]| default);
         let placed = arrange(pattern, default_body(canvas, pattern.full_page, false), GapScale::standard(true), count, false, false)?;
         let mut entry = summary(pattern);
-        entry["slots"] = placed.iter().map(|slot| json!({"id": slot.id, "kind": slot.kind.name()})).collect();
+        entry["slots"] = placed.iter().map(|slot| marked(json!({"id": slot.id, "kind": slot.kind.name()}), slot)).collect();
         Ok(entry)
     }).collect::<Result<Vec<_>>>()?;
     let minimums: serde_json::Map<String, Value> = KINDS.iter().map(|kind| (kind.name().to_owned(), json!({"width": kind.min()[0], "height": kind.min()[1], "accepts": kind.accepts()}))).collect();
@@ -557,8 +610,16 @@ fn prepare(pattern_id: &str, canvas: Canvas, body: Option<Frame>, gaps: Option<G
     Ok(Prepared { pattern, wide, body, count, gaps, body_size, placed })
 }
 
-pub fn resolve(pattern_id: &str, canvas: Option<Canvas>, body: Option<Frame>, options: &ResolveOptions) -> Result<Value> {
+/// Capacity of the slots that `compose_slide` places by the design of the deck: what it accepts there.
+fn staged_capacity(pattern_id: &str, canvas: Canvas, design: Option<&crate::design::Design>) -> Result<std::collections::BTreeMap<&'static str, Value>> {
+    Ok(crate::composition_stage::rooms(pattern_id, canvas, design)?.into_iter()
+        .map(|(slot, room)| (slot, json!({"font_size": room.size, "padding": 0.0, "cjk_chars_per_line": room.characters, "lines": room.lines}))).collect())
+}
+
+/// `design` is the design of the deck that the slide belongs to, as far as the caller knows it.
+pub fn resolve(pattern_id: &str, canvas: Option<Canvas>, body: Option<Frame>, design: Option<&crate::design::Design>, options: &ResolveOptions) -> Result<Value> {
     let canvas = canvas.unwrap_or_default();
+    let staged = staged_capacity(pattern_id, canvas, design)?;
     let Prepared { pattern, wide, body, count, gaps, body_size, placed } = prepare(pattern_id, canvas, body, None, options)?;
     let profile = options.part.as_deref().map(|preset| crate::parts::aspect::profile_for_preset(preset, options.part_title)).transpose()?;
     let mut issues = Vec::new();
@@ -568,11 +629,11 @@ pub fn resolve(pattern_id: &str, canvas: Option<Canvas>, body: Option<Frame>, op
         if !fits {
             issues.push(format!("{} is {}x{}px; a {} slot needs at least {min_width}x{min_height}px", slot.id, slot.frame[2], slot.frame[3], slot.kind.name()));
         }
-        json!({
+        marked(json!({
             "id": slot.id, "kind": slot.kind.name(), "frame": frame_json(slot.frame), "accepts": slot.kind.accepts(),
-            "min": {"width": min_width, "height": min_height}, "fits": fits, "capacity": capacity(slot.kind, slot.frame, wide, body_size),
+            "min": {"width": min_width, "height": min_height}, "fits": fits, "capacity": staged.get(slot.id.as_str()).cloned().unwrap_or_else(|| capacity(slot.kind, slot.frame, wide, body_size)),
             "part_fit": profile.as_ref().filter(|_| slot.kind.accepts().contains(&"part")).map(|profile| crate::parts::aspect::fit_in(profile, slot.frame[2], slot.frame[3])),
-        })
+        }), slot)
     }).collect();
     let fits = issues.is_empty();
     Ok(json!({
@@ -594,16 +655,13 @@ pub(crate) fn traits(pattern_id: &str) -> Result<Traits> {
 }
 
 /// A slot frame resolved for deterministic composition.
-pub(crate) struct PlacedSlot { pub id: String, pub kind: &'static str, pub accepts: &'static [&'static str], pub frame: [f64; 4], pub min: [f64; 2] }
-
-impl PlacedSlot {
-    pub(crate) fn fits(&self) -> bool { self.frame[2] >= self.min[0] && self.frame[3] >= self.min[1] }
-}
+#[derive(Clone)]
+pub(crate) struct PlacedSlot { pub id: String, pub kind: &'static str, pub accepts: &'static [&'static str], pub frame: [f64; 4], pub min: [f64; 2], pub optional: bool }
 
 /// Typed placement shared with composition; frames are identical to `resolve` for the same inputs.
 pub(crate) fn placement(pattern_id: &str, canvas: Canvas, body: Option<Frame>, gaps: Option<GapScale>, options: &ResolveOptions) -> Result<Vec<PlacedSlot>> {
     let prepared = prepare(pattern_id, canvas, body, gaps, options)?;
-    Ok(prepared.placed.into_iter().map(|slot| PlacedSlot { id: slot.id, kind: slot.kind.name(), accepts: slot.kind.accepts(), frame: slot.frame, min: slot.kind.min() }).collect())
+    Ok(prepared.placed.into_iter().map(|slot| PlacedSlot { id: slot.id, kind: slot.kind.name(), accepts: slot.kind.accepts(), frame: slot.frame, min: slot.kind.min(), optional: slot.optional }).collect())
 }
 
 /// Patterns ordered by how well their best part slot holds the preset without distortion or wasted area.

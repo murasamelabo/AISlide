@@ -115,7 +115,8 @@ export function TextToolsPanel({ session, onDocument, onNavigate, onNavigatePath
       void run(async (active) => {
         const document = await session.replaceFont(fromFont.trim(), toFont.trim(), { expectedRevision: session.revision })
         if (!active()) return
-        onDocument(document); setResult(null); setSelected([]); setMessage('Font replacement applied.')
+        const kept = session.renderWarnings?.warnings.filter((warning) => warning.code === 'FONT_TEXT_KEPT').length ?? 0
+        onDocument(document); setResult(null); setSelected([]); setMessage(`Font replacement applied.${kept ? ` Texts formatted in PowerPoint that keep their font: ${kept}.` : ''}`)
       })
     }}><fieldset disabled={busy}><legend>Replace font</legend><div className="text-tools-grid">
       <label className="field">From font<input aria-label="From font" required maxLength={100} value={fromFont} onChange={(event) => setFromFont(event.target.value)} /></label>

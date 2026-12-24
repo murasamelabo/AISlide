@@ -1,10 +1,10 @@
-﻿use super::briefing::{field, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, GAP, SMALL};
-use super::{display, Drawing, PartData, PartMessage};
-use crate::{design::Theme, model::{chart_format::{AxisOptions, ChartAxis, ChartOptions, LegendPosition}, ChartKind, ChartSeries, Element, TextAlign, VerticalAlign}, vector::{PathCommand, VectorPath}, visual::VisualStyle, Error, Result};
+﻿use super::briefing::{field, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, BODY, GAP, SMALL};
+use super::{display, fit::Fit, look::{current, PartSurface}, signals::Signals, Drawing, PartData, PartMessage};
+use crate::{chart_style::{places, shown}, design::Theme, model::{chart_format::{AxisOptions, ChartAxis, ChartOptions}, ChartKind, ChartSeries, Element, TextAlign, VerticalAlign}, vector::{PathCommand, VectorPath}, visual::VisualStyle, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const KPI_HEIGHT: f64 = 200.0;
+pub(super) const KPI_HEIGHT: f64 = 200.0;
 pub const KPI_BAD_ACCENT: &str = "C0392B";
 const KAPPA: f64 = 0.552_284_75;
 const RACI_CODES: [&str; 6] = ["", "R", "A", "C", "I", "A/R"];
@@ -237,7 +237,10 @@ pub(super) fn message_of(data: &PartData) -> Option<&PartMessage> {
 
 pub(super) fn render(drawing: &mut Drawing, data: &PartData, frame: [f64; 4], theme: &Theme) -> Result<Drawn> {
     match data {
-        PartData::KpiCards { cards, columns, .. } => kpi_cards(drawing, cards, *columns, frame, theme),
+        PartData::KpiCards { cards, columns, .. } => match current() {
+            look if look.surface == PartSurface::EdgeLine => kpi_cards(drawing, cards, *columns, frame, theme),
+            look => super::cards::kpi(drawing, cards, columns.unwrap_or_else(|| kpi_columns(cards.len())), frame, &Fit::new(theme), look),
+        },
         PartData::BulletGraphs { rows, .. } => bullet_graphs(drawing, rows, frame, theme),
         PartData::Variance { rows, unit, plan_label, actual_label, variance_label, total_label, lower_is_better, .. } =>
             variance(drawing, rows, [or(plan_label, "Plan"), or(actual_label, "Actual"), or(variance_label, "Variance")], unit, total_label, *lower_is_better, frame, theme),
@@ -282,6 +285,7 @@ pub(super) fn path_polygon(drawing: &mut Drawing, frame: [f64; 4], commands: Vec
     drawing.elements.push(Element::Polygon { visual: Some(visual), id, x, y, width, height, points, fill: fill.into(), stroke: fill.into(), stroke_width: 0.0 });
 }
 
+/// The key figures of earlier versions, with a line in the color of their status at the left of each.
 fn kpi_cards(drawing: &mut Drawing, cards: &[KpiCard], columns: Option<usize>, frame: [f64; 4], theme: &Theme) -> Result<Drawn> {
     let [left, top, width, height] = frame;
     let columns = columns.unwrap_or_else(|| kpi_columns(cards.len()));
@@ -329,6 +333,7 @@ fn bullet_graphs(drawing: &mut Drawing, rows: &[BulletRow], frame: [f64; 4], the
     if bar_width < 180.0 { return Err(too_small("bullet graphs")); }
     let shades = [mix("@dk2", theme, 0.62), mix("@dk2", theme, 0.76), mix("@dk2", theme, 0.89)];
     let band = (pitch - 44.0).clamp(18.0, 28.0);
+    let signals = Signals::of(theme);
     for (index, row) in rows.iter().enumerate() {
         let y = top + index as f64 * pitch;
         let band_top = y + 8.0;
@@ -341,7 +346,7 @@ fn bullet_graphs(drawing: &mut Drawing, rows: &[BulletRow], frame: [f64; 4], the
             start = *end;
         }
         let met = if row.lower_is_better { row.actual <= row.target } else { row.actual >= row.target };
-        let accent = if met { "@accent1" } else { "@accent2" };
+        let accent = if met { signals.good } else { signals.bad };
         let bar = (band / 3.0).round().max(6.0);
         if at(row.actual) - bar_left >= 0.5 { shape(drawing, Fill::solid("rect", accent), [bar_left, band_top + (band - bar) / 2.0, at(row.actual) - bar_left, bar], None); }
         shape(drawing, Fill::solid("rect", "@dk1"), [at(row.target) - 1.5, band_top - 5.0, 3.0, band + 10.0], None);
@@ -377,6 +382,7 @@ fn variance(drawing: &mut Drawing, rows: &[VarianceRow], headings: [&str; 3], un
     let reach = bar_width / 2.0 - 96.0;
     let largest = entries.iter().map(|entry| (entry.2 - entry.1).abs()).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
     let rule = mix("@dk2", theme, 0.82);
+    let signals = Signals::of(theme);
     for (heading, x, column, alignment) in [(headings[0], plan_x, number, TextAlign::Right), (headings[1], actual_x, number, TextAlign::Right), (headings[2], bar_left, bar_width, TextAlign::Center)] {
         text(drawing, [x, top, column, header - 6.0], label(heading, SMALL, "@dk2", true), alignment, VerticalAlign::Bottom);
     }
@@ -390,7 +396,7 @@ fn variance(drawing: &mut Drawing, rows: &[VarianceRow], headings: [&str; 3], un
         text(drawing, [plan_x, y, number, pitch], label(&figure(plan), 15.0, "@dk2", emphasized), TextAlign::Right, VerticalAlign::Middle);
         text(drawing, [actual_x, y, number, pitch], label(&figure(actual), 15.0, "@dk1", emphasized), TextAlign::Right, VerticalAlign::Middle);
         let difference = actual - plan;
-        let color = if difference == 0.0 { "@dk2" } else if (difference > 0.0) != lower_is_better { "@accent1" } else { "@accent2" };
+        let color = if difference == 0.0 { "@dk2" } else if (difference > 0.0) != lower_is_better { signals.good } else { signals.bad };
         let length = difference.abs() / largest * reach;
         let thickness = (pitch * 0.5).clamp(10.0, 20.0);
         if length >= 0.5 { shape(drawing, Fill::solid("rect", color), [if difference > 0.0 { center } else { center - length }, y + (pitch - thickness) / 2.0, length, thickness], None); }
@@ -466,15 +472,17 @@ fn heatmap(drawing: &mut Drawing, columns: &[String], rows: &[HeatmapRow], unit:
         text(drawing, [left + label_width + index as f64 * cell_width, top, cell_width, header - 6.0], label(column, SMALL, "@dk2", true), TextAlign::Center, VerticalAlign::Bottom);
     }
     let neutral = mix("@dk2", theme, 0.94);
+    let [better, worse] = Signals::around(theme);
     for (row_index, row) in rows.iter().enumerate() {
         let y = top + header + row_index as f64 * pitch;
         text(drawing, [left, y, label_width - 10.0, pitch], label(&row.label, 14.0, "@dk1", true), TextAlign::Left, VerticalAlign::Middle);
         for (index, value) in row.values.iter().enumerate() {
             let signal = if spread > 0.0 { (value - middle) / spread } else { 0.0 } * if lower_is_better { -1.0 } else { 1.0 };
             let step = (signal.abs() * 4.0).round() / 4.0;
-            let fill = if step == 0.0 { neutral.clone() } else { mix(if signal > 0.0 { "@accent1" } else { "@accent2" }, theme, 1.0 - 0.6 * step) };
+            let fill = if step == 0.0 { neutral.clone() } else { mix(if signal > 0.0 { better } else { worse }, theme, 1.0 - 0.6 * step) };
             let style = Fill { preset: "rect", fill: &fill, stroke: "@lt1", stroke_width: 2.0, radius: None };
-            shape(drawing, style, [left + label_width + index as f64 * cell_width, y, cell_width, pitch], Some((label(&format!("{}{unit}", figure(*value)), 14.0, "@dk1", step >= 0.75), TextAlign::Center, [4.0, 2.0, 4.0, 2.0])));
+            let words = label_on(drawing, &fill, &format!("{}{unit}", figure(*value)), 14.0, "@dk1", step >= 0.75);
+            shape(drawing, style, [left + label_width + index as f64 * cell_width, y, cell_width, pitch], Some((words, TextAlign::Center, [4.0, 2.0, 4.0, 2.0])));
         }
     }
     Ok(Drawn { bottom: top + header + pitch * rows.len() as f64, flexible: Vec::new() })
@@ -483,7 +491,8 @@ fn heatmap(drawing: &mut Drawing, columns: &[String], rows: &[HeatmapRow], unit:
 fn raci_chip(drawing: &mut Drawing, code: &str, center: [f64; 2], theme: &Theme) {
     let (fill, color) = match code { "R" => ("@accent1".to_string(), "@lt1"), "A" | "A/R" => ("@dk1".to_string(), "@lt1"), "C" => (mix("@accent3", theme, 0.72), "@dk1"), _ => (mix("@dk2", theme, 0.86), "@dk1") };
     let width = if code.len() > 1 { 52.0 } else { 34.0 };
-    shape(drawing, Fill::solid("roundRect", &fill).rounded(30000), [center[0] - width / 2.0, center[1] - 13.0, width, 26.0], Some((label(code, 14.0, color, true), TextAlign::Center, [2.0, 0.0, 2.0, 0.0])));
+    let code = label_on(drawing, &fill, code, 14.0, color, true);
+    shape(drawing, Fill::solid("roundRect", &fill).rounded(30000), [center[0] - width / 2.0, center[1] - 13.0, width, 26.0], Some((code, TextAlign::Center, [2.0, 0.0, 2.0, 0.0])));
 }
 
 fn raci(drawing: &mut Drawing, roles: &[String], tasks: &[RaciTask], legend: &[String], frame: [f64; 4], theme: &Theme) -> Result<Drawn> {
@@ -525,7 +534,8 @@ fn raci(drawing: &mut Drawing, roles: &[String], tasks: &[RaciTask], legend: &[S
 fn zone(score: u8) -> usize { match score { 15.. => 0, 10..=14 => 1, 5..=9 => 2, _ => 3 } }
 
 fn zone_fill(zone: usize, theme: &Theme) -> String {
-    match zone { 0 => mix("@accent2", theme, 0.35), 1 => mix("@accent2", theme, 0.65), 2 => mix("@accent4", theme, 0.62), _ => mix("@accent1", theme, 0.80) }
+    let signals = Signals::of(theme);
+    match zone { 0 => mix(signals.bad, theme, 0.35), 1 => mix(signals.bad, theme, 0.65), 2 => mix(signals.caution, theme, 0.62), _ => mix(signals.good, theme, 0.80) }
 }
 
 fn risk_marker(drawing: &mut Drawing, id: &str, bounds: [f64; 4]) {
@@ -582,8 +592,10 @@ fn series(name: &str, values: Vec<f64>, color: &str, kind: Option<ChartKind>, se
     ChartSeries { name: name.into(), values, color: color.into(), kind, axis: secondary.then_some(ChartAxis::Secondary), bubble_sizes: None, trendline: None, error_bars: None }
 }
 
-fn chart(drawing: &mut Drawing, kind: ChartKind, categories: Vec<String>, series: Vec<ChartSeries>, options: ChartOptions, frame: [f64; 4]) {
+fn chart(drawing: &mut Drawing, kind: ChartKind, categories: Vec<String>, mut series: Vec<ChartSeries>, mut options: ChartOptions, frame: [f64; 4]) {
     let [x, y, width, height] = frame;
+    let theme = drawing.theme.clone().unwrap_or_default();
+    crate::chart_style::dress(kind, &categories, &mut series, &mut options, [width, height], &crate::chart_style::Setting::new(&theme, "@lt1", BODY));
     let id = drawing.id();
     drawing.elements.push(Element::Chart { id, x, y, width, height, kind, categories, series, options });
 }
@@ -603,7 +615,6 @@ fn pareto(drawing: &mut Drawing, entries: &[ParetoItem], names: [&str; 2], thres
     let options = ChartOptions {
         primary_axis: AxisOptions { min: Some(0.0), ..Default::default() },
         secondary_axis: AxisOptions { min: Some(0.0), max: Some(1.0), major_unit: Some(0.2), number_format: Some("0%".into()), ..Default::default() },
-        legend: Some(LegendPosition::Bottom),
         ..Default::default()
     };
     chart(drawing, ChartKind::Combo, sorted.iter().map(|entry| entry.label.clone()).collect(), values, options, frame);
@@ -619,25 +630,39 @@ pub(super) fn control_limits(values: &[f64], center: Option<f64>, upper: Option<
     [center, upper.unwrap_or(center + 3.0 * sigma), lower.unwrap_or(center - 3.0 * sigma)]
 }
 
+/// The three limits as short numbers. They get more digits where two of them would read the same, or one of them 0 without being next to nothing beside
+/// the others.
+fn limit_texts(limits: [f64; 3], decimals: usize) -> [String; 3] {
+    let short = limits.map(figure);
+    if (0..3).all(|at| !short[..at].contains(&short[at]) && (limits[at] == 0.0 || short[at] != "0")) { return short; }
+    let code = format!("#,##0.{}", "0".repeat(decimals));
+    limits.map(|limit| { let text = shown(limit, Some(&code)).0; let text = text.trim_end_matches('0').trim_end_matches('.'); if text == "-0" { "0".into() } else { text.into() } })
+}
+
 fn control_chart(drawing: &mut Drawing, names: &[String], values: &[f64], name: &str, limits: [Option<f64>; 3], frame: [f64; 4]) -> Result<Drawn> {
     if frame[2] < 360.0 || frame[3] < 200.0 { return Err(too_small("the control chart")); }
     let [center, upper, lower] = control_limits(values, limits[0], limits[1], limits[2]);
-    let round = |value: f64| (value * 10000.0).round() / 10000.0;
+    // Measured values can be far below 1; the lines and the steps of the axis keep their places there too.
+    let apart = (upper - center).min(center - lower);
+    let decimals = places([upper, center, lower].map(f64::abs).into_iter().filter(|limit| *limit > apart * 1e-3).fold(apart, f64::min)).clamp(2, 12);
+    let round_to = |value: f64, decimals: usize| { let scale = 10f64.powi(decimals as i32); (value * scale).round() / scale };
+    let round = |value: f64| round_to(value, decimals + 2);
+    let [over, middle, under] = limit_texts([upper, center, lower], decimals);
     let count = values.len();
     let lines = vec![
         series(name, values.to_vec(), "@accent1", None, false),
-        series(&format!("UCL {}", figure(upper)), vec![round(upper); count], "@accent2", None, false),
-        series(&format!("CL {}", figure(center)), vec![round(center); count], "@dk2", None, false),
-        series(&format!("LCL {}", figure(lower)), vec![round(lower); count], "@accent2", None, false),
+        series(&format!("UCL {over}"), vec![round(upper); count], "@accent2", None, false),
+        series(&format!("CL {middle}"), vec![round(center); count], "@dk2", None, false),
+        series(&format!("LCL {under}"), vec![round(lower); count], "@accent2", None, false),
     ];
     // Scale the value axis to the data and limits instead of zero, so variation stays visible.
     let low = values.iter().copied().fold(lower.min(upper), f64::min);
     let high = values.iter().copied().fold(upper.max(lower), f64::max);
-    let raw = ((high - low) / 5.0).max(1e-9);
+    let raw = ((high - low) / 5.0).max(1e-12);
     let magnitude = 10f64.powf(raw.log10().floor());
     let step = magnitude * [1.0, 2.0, 5.0, 10.0].into_iter().find(|factor| raw / magnitude <= *factor).unwrap_or(10.0);
-    let snap = |value: f64| (value * 1e6).round() / 1e6;
+    let snap = |value: f64| round_to(value, (places(step) + 2).max(6));
     let axis = AxisOptions { min: Some(snap(((low - step / 2.0) / step).floor() * step)), max: Some(snap(((high + step / 2.0) / step).ceil() * step)), major_unit: Some(snap(step)), ..Default::default() };
-    chart(drawing, ChartKind::Line, names.to_vec(), lines, ChartOptions { primary_axis: axis, legend: Some(LegendPosition::Bottom), ..Default::default() }, frame);
+    chart(drawing, ChartKind::Line, names.to_vec(), lines, ChartOptions { primary_axis: axis, ..Default::default() }, frame);
     Ok(Drawn { bottom: frame[1] + frame[3], flexible: Vec::new() })
 }

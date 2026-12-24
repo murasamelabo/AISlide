@@ -8,8 +8,10 @@ use std::collections::BTreeSet;
 pub struct Frame { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
 
 impl Frame {
-    fn validate(&self) -> Result<()> {
-        if [self.x, self.y, self.width, self.height].iter().any(|value| !value.is_finite() || !(0.0..=4096.0).contains(value)) || self.width <= 0.0 || self.height <= 0.0 {
+    /// The frame for `element`. That of a turned one stands upright, and may reach over the edge where the element does not. The check of the deck knows it.
+    fn validate(&self, element: &Element) -> Result<()> {
+        let least = if crate::model::turn(element) == 0.0 { 0.0 } else { -4096.0 };
+        if [self.x, self.y].iter().any(|value| !(least..=4096.0).contains(value)) || [self.width, self.height].iter().any(|value| !(0.0..=4096.0).contains(value)) || self.width <= 0.0 || self.height <= 0.0 {
             return Err(Error::Invalid("frame requires finite nonnegative coordinates and positive dimensions within 4096px".into()));
         }
         Ok(())
@@ -81,26 +83,23 @@ fn target<'a>(elements: &'a mut [Element], id: &str) -> Result<&'a mut Element> 
 }
 
 fn frame(element: &mut Element, destination: &Frame) -> Result<()> {
-    destination.validate()?;
+    destination.validate(element)?;
     if element.visual().is_some_and(|visual| visual.locked || visual.hidden) { return Err(Error::Unsupported("unlock and show the target and its parent groups before editing".into())); }
     let (_, previous_x, previous_y, previous_width, previous_height) = element.bounds();
     if [previous_x, previous_y, previous_width, previous_height] == [destination.x, destination.y, destination.width, destination.height] { return Ok(()); }
     match element {
         Element::Text { format, .. } => format.inherit_layout = false,
         Element::Group { width, height, view_width, view_height, children, .. } if *width != destination.width || *height != destination.height => {
+            let scale = (destination.width / *view_width, destination.height / *view_height);
             for child in children {
                 let (_, x, y, width, height) = child.bounds();
-                frame(child, &Frame { x: x * destination.width / *view_width, y: y * destination.height / *view_height, width: width * destination.width / *view_width, height: height * destination.height / *view_height })?;
+                let [x, y, width, height] = if crate::native::lies_on_side(crate::model::turn(child), scale) { crate::model::placed(child, scale) }
+                    else { [x * destination.width / *view_width, y * destination.height / *view_height, width * destination.width / *view_width, height * destination.height / *view_height] };
+                frame(child, &Frame { x, y, width, height })?;
             }
             *view_width = destination.width; *view_height = destination.height;
         }
-        Element::Table { format, .. } => {
-            for (tracks, scale) in [(&mut format.column_widths, destination.width / previous_width), (&mut format.row_heights, destination.height / previous_height)] {
-                if let Some(tracks) = tracks {
-                    if tracks.unit == crate::table_format::DimensionUnit::Absolute { for value in &mut tracks.values { *value *= scale; } }
-                }
-            }
-        }
+        Element::Table { format, .. } => format.follow_frame(destination.width, destination.height),
         _ => {}
     }
     match element {
@@ -119,7 +118,7 @@ fn position_picture(element: &mut Element, destination: Option<&Frame>, crop: &C
     crop.validate()?;
     let (_, x, y, width, height) = element.bounds();
     let mut destination = destination.cloned().unwrap_or(Frame { x, y, width, height });
-    destination.validate()?;
+    destination.validate(element)?;
     let visible_width = width * (1.0 - crop.left - crop.right);
     let visible_height = height * (1.0 - crop.top - crop.bottom);
     let mut fitted_crop = crop.clone();
@@ -199,6 +198,32 @@ fn merge_axis(current: &mut crate::model::chart_format::AxisOptions, patch: &cra
     if patch.label_position.is_some() { current.label_position = patch.label_position; }
 }
 
+/// What the slide of an operation offers its charts, for an operation that adds or changes one. The caption size of the deck is looked up only for a
+/// chart that has no text size yet: to recognise the design takes longer than most edits.
+fn chart_page(deck: &Deck, slide: &crate::model::Slide, operation: &Operation, caption: &mut crate::chart_style::Caption) -> Result<Option<crate::chart_style::Page>> {
+    let open = |options: &crate::model::ChartOptions| options.style.as_ref().is_none_or(|style| style.text_size == 0.0);
+    let charts = |elements: &[Element]| crate::model::element_list(elements).into_iter().filter_map(|element| if let Element::Chart { id, options, .. } = element { Some((id.clone(), open(options))) } else { None }).collect::<Vec<_>>();
+    let open = match operation {
+        Operation::AddElements { elements, .. } => { let charts = charts(elements); if charts.is_empty() { return Ok(None); } charts.iter().any(|(_, open)| *open) }
+        // A chart without a look stays without one unless this call gives it one.
+        Operation::UpdateChart { id, options, .. } => options.as_ref().is_some_and(|options| options.style.is_some() && open(options)) && charts(&slide.elements).contains(&(id.clone(), true)),
+        _ => return Ok(None),
+    };
+    let page = crate::chart_style::Page::of(deck, slide);
+    Ok(Some(if open { page.with(caption.of(deck)?) } else { page }))
+}
+
+fn hides_axis(options: &crate::model::ChartOptions) -> bool { options.primary_axis.label_position == Some(crate::model::chart_format::AxisLabelPosition::Hidden) }
+
+/// The charts that these operations name, each with whether the operation hides its value axis.
+fn named_charts(operations: &[Operation]) -> impl Iterator<Item = ((String, String), bool)> + '_ {
+    operations.iter().flat_map(|operation| match operation {
+        Operation::UpdateChart { slide_id, id, options, .. } => vec![((slide_id.clone(), id.clone()), options.as_ref().is_some_and(hides_axis))],
+        Operation::AddElements { slide_id, elements } => crate::model::element_list(elements).into_iter().filter_map(|element| match element { Element::Chart { id, options, .. } => Some(((slide_id.clone(), id.clone()), hides_axis(options))), _ => None }).collect(),
+        _ => Vec::new(),
+    })
+}
+
 fn merge_chart_options(current: &mut crate::model::ChartOptions, patch: &crate::model::ChartOptions, next_kind: crate::model::ChartKind) {
     if patch.legend.is_some() { current.legend = patch.legend; }
     if next_kind.is_extended() {
@@ -219,6 +244,33 @@ fn merge_chart_options(current: &mut crate::model::ChartOptions, patch: &crate::
     if patch.box_whisker.is_some() { current.box_whisker = patch.box_whisker.clone(); }
     if !matches!(next_kind, crate::model::ChartKind::Treemap | crate::model::ChartKind::Sunburst) { current.hierarchy = None; }
     if patch.hierarchy.is_some() { current.hierarchy = patch.hierarchy.clone(); }
+    if let Some(style) = &patch.style { crate::chart_style::merge(&mut current.style, style); }
+}
+
+fn slide_of(operation: &Operation) -> &String {
+    match operation {
+        Operation::ComposeSlide { slide_id, .. } | Operation::AddElements { slide_id, .. } | Operation::SetFrame { slide_id, .. } | Operation::SetTextStyle { slide_id, .. } | Operation::SetRichText { slide_id, .. } | Operation::SetTextPadding { slide_id, .. }
+        | Operation::SetSurface { slide_id, .. } | Operation::SetEffects { slide_id, .. }
+        | Operation::AddPart { slide_id, .. } | Operation::UpdatePart { slide_id, .. } | Operation::AddGraph { slide_id, .. } | Operation::UpdateGraph { slide_id, .. }
+        | Operation::UpdateNotes { slide_id, .. } | Operation::SetTableHeaders { slide_id, .. } | Operation::SetAccessibility { slide_id, .. }
+        | Operation::SetSlideBackground { slide_id, .. } | Operation::SetConnector { slide_id, .. } | Operation::SetPictureCrop { slide_id, .. }
+        | Operation::SetHyperlink { slide_id, .. } | Operation::SetShapeAdjustment { slide_id, .. } | Operation::AddPicture { slide_id, .. }
+        | Operation::UpdateChart { slide_id, .. } | Operation::RemoveElements { slide_id, .. } => slide_id,
+    }
+}
+
+/// Keeps the texts and tables of a slide that an operation has composed, and the tables that one has given their look, as they are then. Operations that
+/// follow in the same call may change what their lines and columns go by.
+fn remember(made: &mut Vec<crate::model::Slide>, slide: &mut crate::model::Slide, operation: &Operation) {
+    let new = |element: &Element| match operation {
+        Operation::ComposeSlide { .. } => matches!(element, Element::Text { .. } | Element::Shape { .. } | Element::Table { .. }),
+        Operation::AddElements { elements, .. } => matches!(element, Element::Table { id, .. } if elements.iter().any(|added| added.bounds().0 == id)),
+        _ => false,
+    };
+    let sketch = crate::model::sketch(slide, new);
+    let Some(known) = made.iter_mut().find(|known| known.id == sketch.id) else { made.push(sketch); return; };
+    known.elements.retain(|element| !sketch.elements.iter().any(|new| new.bounds().0 == element.bounds().0));
+    known.elements.extend(sketch.elements);
 }
 
 fn apply(
@@ -230,30 +282,35 @@ fn apply(
     removals: &mut Vec<crate::document::RemovedElements>,
     dropped_review: &mut Vec<crate::document::DroppedReview>,
     part_warnings: &mut Vec<crate::export_static::RenderWarning>,
+    caption: &mut crate::chart_style::Caption,
 ) -> Result<usize> {
-    let slide_id = match operation {
-        Operation::ComposeSlide { slide_id, .. } | Operation::AddElements { slide_id, .. } | Operation::SetFrame { slide_id, .. } | Operation::SetTextStyle { slide_id, .. } | Operation::SetRichText { slide_id, .. } | Operation::SetTextPadding { slide_id, .. }
-        | Operation::SetSurface { slide_id, .. } | Operation::SetEffects { slide_id, .. }
-        | Operation::AddPart { slide_id, .. } | Operation::UpdatePart { slide_id, .. } | Operation::AddGraph { slide_id, .. } | Operation::UpdateGraph { slide_id, .. }
-        | Operation::UpdateNotes { slide_id, .. } | Operation::SetTableHeaders { slide_id, .. } | Operation::SetAccessibility { slide_id, .. }
-        | Operation::SetSlideBackground { slide_id, .. } | Operation::SetConnector { slide_id, .. } | Operation::SetPictureCrop { slide_id, .. }
-        | Operation::SetHyperlink { slide_id, .. } | Operation::SetShapeAdjustment { slide_id, .. } | Operation::AddPicture { slide_id, .. }
-        | Operation::UpdateChart { slide_id, .. } | Operation::RemoveElements { slide_id, .. } => slide_id,
-    };
+    let slide_id = slide_of(operation);
     let index = deck.slides.iter().position(|slide| slide.id == *slide_id).ok_or_else(|| Error::Invalid(format!("slide not found: {slide_id}")))?;
+    let page = chart_page(deck, &deck.slides[index], operation, caption)?;
+    let tables = matches!(operation, Operation::AddElements { elements, .. } if crate::composition_table::plain(elements))
+        .then(|| (crate::design::slide_theme(&deck.slides[index], deck.design.as_ref()).cloned().unwrap_or_default(), deck.height as f64 / 720.0));
     let slide = &mut deck.slides[index];
     match operation {
         Operation::ComposeSlide { id, spec, .. } => crate::composition::compose(deck, parts, slide_id, id, spec, native_guard)?,
         Operation::AddElements { elements, .. } => {
             if elements.is_empty() || elements.len() > 128 { return Err(Error::Limit("add_elements requires 1-128 roots".into())); }
-            slide.elements.extend(elements.iter().cloned());
+            for element in crate::model::element_list(elements) {
+                let Element::Chart { id, categories, series, options, .. } = element else { continue; };
+                crate::model::chart_format::require_one_line(&format!("chart {id}"), crate::model::chart_format::labels(categories, series, options))?;
+            }
+            let mut added = elements.clone();
+            if let Some(page) = &page { page.dress(&slide.elements, &mut added); }
+            if let Some((theme, vertical)) = &tables { crate::composition_table::dress(&mut added, theme, *vertical); }
+            slide.elements.extend(added);
         }
         Operation::AddPart { id, spec, .. } | Operation::UpdatePart { id, spec, .. } => {
-            let (d, w) = crate::parts::state::change_in_deck(deck, parts, slide_id, id, spec, matches!(operation, Operation::UpdatePart { .. }), native_guard)?;
+            let update = matches!(operation, Operation::UpdatePart { .. });
+            let placed = (!update).then(|| crate::canvas::placed(deck, slide_id, spec));
+            let (d, w) = crate::parts::state::change_in_deck(deck, parts, slide_id, id, placed.as_ref().unwrap_or(spec), update, native_guard)?;
             dropped_review.extend(d); part_warnings.extend(w);
         }
         Operation::AddGraph { id, spec, layout, .. } => {
-            let part = crate::parts::PartSpec { version: 1, preset: "diagram/custom".into(), title: spec.title.clone(), subtitle: spec.subtitle.clone(), data: crate::parts::PartData::Diagram { graph: spec.clone() }, layout: layout.clone() };
+            let part = crate::parts::PartSpec { version: 1, preset: "diagram/custom".into(), title: spec.title.clone(), subtitle: spec.subtitle.clone(), data: crate::parts::PartData::Diagram { graph: spec.clone() }, layout: layout.clone().or_else(|| crate::canvas::place_of_part(deck, slide_id)) };
             let (d, w) = crate::parts::state::change_in_deck(deck, parts, slide_id, id, &part, false, native_guard)?;
             dropped_review.extend(d); part_warnings.extend(w);
         }
@@ -330,8 +387,10 @@ fn apply(
             let element = target(&mut slide.elements, id)?;
             if !matches!(element, Element::Shape { .. }) { return Err(Error::Unsupported("set_shape_adjustment requires a shape".into())); }
             let visual = element.visual_mut().ok_or_else(|| Error::Unsupported("shape visual properties".into()))?.get_or_insert_with(Default::default);
-            visual.adjustments.retain(|entry| entry.name != adjustment.name);
-            visual.adjustments.push(adjustment.clone());
+            match visual.adjustments.iter_mut().find(|entry| entry.name == adjustment.name) {
+                Some(entry) => entry.value = adjustment.value,
+                None => visual.adjustments.push(adjustment.clone()),
+            }
         }
         Operation::AddPicture { id, base64, mime_type, alt, frame: destination, crop, fit, .. } => {
             let mut element = crate::media::create_picture(id, base64.clone(), mime_type, alt)?;
@@ -351,17 +410,45 @@ fn apply(
                 }
             }
             native_guard.check(slide, id)?;
+            let ground = page.as_ref().map(|page| page.ground(&slide.elements, id).to_owned());
             // target() enforces visual.locked || visual.hidden on the chart and all ancestor groups.
             let element = target(&mut slide.elements, id)?;
+            let (.., width, height) = element.bounds();
             match element {
                 Element::Chart { kind: current_kind, categories: current_categories, series: current_series, options: current_options, .. } => {
+                    // An opened chart may have a line break in a label: the request may leave that one as it is.
+                    let before: BTreeSet<String> = crate::model::chart_format::labels(current_categories, current_series, current_options).into_iter().map(|(_, label)| label.to_owned()).collect();
+                    let colors: Vec<_> = current_series.iter().map(|entry| entry.color.clone()).collect();
+                    let chosen = crate::chart_style::Chosen::of(*current_kind, current_categories, current_series, current_options);
                     if let Some(next_kind) = kind { *current_kind = *next_kind; }
                     if let Some(next_categories) = categories { *current_categories = next_categories.clone(); }
                     if let Some(next_series) = series { *current_series = next_series.clone(); }
-                    if *replace_options { *current_options = options.clone().unwrap_or_default(); }
+                    // A highlight that the chart can no longer have goes, so that a call which does not mention it never fails because of it.
+                    let lost = current_options.style.as_mut().and_then(|style| crate::chart_style::fit(*current_kind, current_categories.len(), current_series.len(), style));
+                    let look = current_options.style.clone();
+                    // What the look chose by itself follows the new kind and data first, so that the options of this call come over it.
+                    crate::chart_style::follow(&chosen, *current_kind, current_categories, current_series, current_options, [width, height]);
+                    if *replace_options {
+                        *current_options = options.clone().unwrap_or_default();
+                        if look.is_some() && current_kind.is_horizontal() { current_options.category_axis.reverse = true; }
+                        // The look stays unless the call brings its own; its size and text color stay in any case.
+                        if let Some(look) = look {
+                            let style = current_options.style.get_or_insert_with(|| look.clone());
+                            if style.text_size == 0.0 { style.text_size = look.text_size; }
+                            if style.text_color.is_none() { style.text_color = look.text_color; }
+                        }
+                    }
                     else if let Some(next_options) = options { merge_chart_options(current_options, next_options, *current_kind); }
                     else if kind.is_some() { merge_chart_options(current_options, &Default::default(), *current_kind); }
+                    if !options.as_ref().is_some_and(hides_axis) { crate::chart_style::reveal(&chosen, current_options); }
+                    if let Some((page, ground)) = page.as_ref().zip(ground.as_deref()) { crate::chart_style::refresh(*current_kind, current_categories, &colors, current_series, current_options, [width, height], &page.setting(ground)); }
                     crate::model::chart_format::validate(*current_kind, current_categories, current_series, current_options)?;
+                    crate::model::chart_format::require_one_line(&format!("chart {id}"), crate::model::chart_format::labels(current_categories, current_series, current_options).into_iter().filter(|(_, label)| !before.contains(*label)))?;
+                    // Who gives another highlight, or another style in place of the old one, knows that the old one is gone.
+                    let told = options.as_ref().and_then(|options| options.style.as_ref()).is_some_and(|style| *replace_options || style.highlight.is_some());
+                    if let Some(message) = lost.filter(|_| !told) {
+                        part_warnings.push(crate::export_static::RenderWarning { code: "CHART_HIGHLIGHT_DROPPED".into(), page_index: index, element_id: id.clone(), element_ids: Vec::new(), scope: Some("slide".into()), message });
+                    }
                 }
                 _ => return Err(Error::Unsupported("update_chart requires a chart element".into())),
             }
@@ -443,9 +530,12 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
     let mut native_guard = crate::parts::state::NativeRegenerationGuard::new(document);
     let mut metadata_changed = operations.iter().any(|operation| matches!(operation, Operation::ComposeSlide { .. } | Operation::AddPart { .. } | Operation::UpdatePart { .. } | Operation::AddGraph { .. } | Operation::UpdateGraph { .. }));
     let mut changed = BTreeSet::new();
+    let mut made = Vec::new();
     let mut removals = Vec::new();
     let mut dropped_review = Vec::new();
     let mut part_warnings = Vec::new();
+    let mut caption = crate::chart_style::Caption::default();
+    let _asked = crate::chart_style::Asked::note(named_charts(operations));
     for (index, operation) in operations.iter().enumerate() {
         if matches!(operation, Operation::ComposeSlide { .. }) && document.origin.as_ref().is_some_and(|origin| origin.native) {
             return Err(Error::Unsupported("compose_slide requires a new empty slide in a generated document; use explicit edits for imported presentations".into()));
@@ -462,8 +552,18 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
                 if !unchanged { native_guard.check_rich_text(slide.native_source_id.as_deref().unwrap_or(slide_id), id).map_err(|error| Error::Invalid(format!("{context}: {error}")))?; }
             }
         }
-        changed.insert(apply(&mut deck, &mut parts, &mut bindings, operation, &mut native_guard, &mut removals, &mut dropped_review, &mut part_warnings).map_err(|error| Error::Invalid(format!("{context}: {error}")))?);
+        let page = apply(&mut deck, &mut parts, &mut bindings, operation, &mut native_guard, &mut removals, &mut dropped_review, &mut part_warnings, &mut caption).map_err(|error| Error::Invalid(format!("{context}: {error}")))?;
+        changed.insert(page);
+        if matches!(operation, Operation::ComposeSlide { .. } | Operation::AddElements { .. }) && operations[index + 1..].iter().any(|later| slide_of(later) == slide_of(operation)) { remember(&mut made, &mut deck.slides[page], operation); }
         crate::preflight::check_deck(&deck, document.capacity_profile, document.origin.is_some())?;
+    }
+    if !made.is_empty() {
+        // They follow the later operations as they would in a call of its own.
+        crate::model::measurable(&deck)?;
+        let made = crate::model::sketched(&deck, made);
+        crate::composition_stage::follow_size(&made, &mut deck);
+        crate::line_ends::follow(&made, &mut deck)?;
+        crate::composition_table::follow(&made, &mut deck);
     }
     if crate::canonical::bytes(&parts)? != crate::canonical::bytes(&document.parts)? { metadata_changed = true; }
     let bindings_changed = crate::canonical::bytes(&bindings)? != crate::canonical::bytes(&document.bindings)?;

@@ -602,7 +602,7 @@ test('interactive playback checklist is required by the authoring skill and Wind
 test('reference guidance and CI include the publication workflow within the skill budget', async () => {
   const skill = await readFile(new URL('../.github/skills/aislide-authoring/SKILL.md', import.meta.url), 'utf8');
   assert.ok(Buffer.byteLength(skill) <= 6000);
-  for (const required of ['Retain attribution.', 'legacy stretch', '1-48 nodes', '64 edges', '1-8 columns', 'default 3', 'no groups or node resizing', '`null` resets defaults', 'empty input clears', 'set_references', 'publication.excluded', 'title:"参考資料"']) {
+  for (const required of ['Retain attribution.', 'legacy stretch', '1-48 nodes', '64 edges', 'along the arrows', '`columns` gives a grid', '`null` resets defaults', 'empty input clears', 'set_references', 'publication.excluded', 'title:"参考資料"']) {
     assert.ok(skill.includes(required), `Missing authoring guidance: ${required}`);
   }
   assert.match(skill, /\[distribution references\]\(references\/distribution-references\.md\)/);

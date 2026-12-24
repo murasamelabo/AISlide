@@ -233,16 +233,17 @@ pub(crate) fn patch_paragraph_cache(xml: &str, node: roxmltree::Node<'_, '_>, be
     Ok(true)
 }
 
-pub(crate) fn patch_text_cache(xml: &str, node: roxmltree::Node<'_, '_>, old: &crate::model::Element, new: &crate::model::Element,
-    edits: &mut Vec<(std::ops::Range<usize>, String)>) -> Result<bool> {
-    use crate::{model::Element, native::{A, P, child}};
+/// Whether nothing but the values of dates and numbers is another one in `new`.
+pub(crate) fn values_alone(old: &crate::model::Element, new: &crate::model::Element) -> Result<bool> {
+    use crate::model::Element;
     if !has_fields(old) { return Ok(false); }
     crate::rich_text::validate_element(old)?;
     crate::rich_text::validate_element(new)?;
     let (old_size, old_color, old_bold, before) = match old { Element::Text { font_size, color, bold, format, .. } | Element::Shape { font_size, color, bold, format, .. } => (font_size, color, bold, format), _ => return Ok(false) };
     let (size, color, bold, after) = match new { Element::Text { font_size, color, bold, format, .. } | Element::Shape { font_size, color, bold, format, .. } => (font_size, color, bold, format), _ => return Ok(false) };
     let mut normalized = after.clone();
-    normalized.padding = before.padding.clone();
+    // The place and the insets are written elsewhere, and so is what a text takes with it that no longer follows its layout.
+    normalized.padding = before.padding.clone(); normalized.inherit_layout = before.inherit_layout;
     if before.paragraphs.len() != after.paragraphs.len() { return Ok(false); }
     let mut changed = false;
     for (previous, next) in before.paragraphs.iter().zip(&mut normalized.paragraphs) {
@@ -254,7 +255,14 @@ pub(crate) fn patch_text_cache(xml: &str, node: roxmltree::Node<'_, '_>, old: &c
             }
         }
     }
-    if !changed || crate::canonical::bytes(&(old_size, old_color, old_bold, before))? != crate::canonical::bytes(&(size, color, bold, &normalized))? { return Ok(false); }
+    Ok(changed && crate::canonical::bytes(&(old_size, old_color, old_bold, before))? == crate::canonical::bytes(&(size, color, bold, &normalized))?)
+}
+
+pub(crate) fn patch_text_cache(xml: &str, node: roxmltree::Node<'_, '_>, old: &crate::model::Element, new: &crate::model::Element,
+    edits: &mut Vec<(std::ops::Range<usize>, String)>) -> Result<bool> {
+    use crate::{model::Element, native::{A, P, child}};
+    if !values_alone(old, new)? { return Ok(false); }
+    let (Element::Text { format: before, .. } | Element::Shape { format: before, .. }, Element::Text { format: after, .. } | Element::Shape { format: after, .. }) = (old, new) else { return Ok(false) };
     let body = child(node, P, "txBody").ok_or_else(|| Error::Conflict("field text body missing".into()))?;
     let paragraphs: Vec<_> = body.children().filter(|node| node.has_tag_name((A, "p"))).collect();
     if paragraphs.len() != before.paragraphs.len() { return Err(Error::Conflict("field paragraph count mismatch".into())); }
@@ -400,12 +408,13 @@ pub(crate) fn pagination(element: &mut crate::model::Element, scope: &str, numbe
     }
 }
 
+/// Brings the cached "page / total" texts up to date and, for a slide that moved, a cached slide number that showed its old position.
 pub(crate) fn refresh_pagination(deck: &mut crate::model::Deck, previous: Option<&crate::model::Deck>) {
     use crate::model::Element;
-    fn visit(elements: &mut [Element], number: usize, total: usize, previous: &std::collections::BTreeMap<&str, &str>) {
+    fn visit(elements: &mut [Element], number: usize, total: usize, moved_from: Option<&str>, previous: &std::collections::BTreeMap<&str, &str>) {
         for element in elements {
             match element {
-                Element::Group { children, .. } => visit(children, number, total, previous),
+                Element::Group { children, .. } => visit(children, number, total, moved_from, previous),
                 Element::Text { text, format, .. } | Element::Shape { text, format, .. }
                     if format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).any(|run| run.field.as_ref().is_some_and(|field| field.kind == SLIDE_TOTAL)) => {
                     for run in format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs) {
@@ -418,22 +427,94 @@ pub(crate) fn refresh_pagination(deck: &mut crate::model::Deck, previous: Option
                     }
                     *text = crate::rich_text::plain_text(&format.paragraphs);
                 }
+                Element::Text { text, format, .. } | Element::Shape { text, format, .. } => {
+                    let Some(moved_from) = moved_from else { continue; };
+                    let mut changed = false;
+                    for run in format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs) {
+                        // A cache that did not show the old position was written on purpose, and one that this edit set keeps its value.
+                        if run.field.as_ref().is_some_and(|field| field.kind == "slidenum" && previous.get(field.id.as_str()) == Some(&moved_from)) && run.text == moved_from {
+                            run.text = number.to_string(); changed = true;
+                        }
+                    }
+                    if changed { *text = crate::rich_text::plain_text(&format.paragraphs); }
+                }
                 _ => {}
             }
         }
     }
     let total = deck.slides.len();
     for (index, slide) in deck.slides.iter_mut().enumerate() {
-        let old = previous.and_then(|deck| deck.slides.iter().find(|old| old.id == slide.id));
+        let position = previous.and_then(|deck| deck.slides.iter().position(|old| old.id == slide.id));
+        let old = previous.zip(position).map(|(deck, position)| &deck.slides[position]);
+        let moved_from = position.filter(|position| *position != index).map(|position| (position + 1).to_string());
         let fields: std::collections::BTreeMap<_, _> = old.into_iter().flat_map(|slide| crate::model::element_list(&slide.elements)).flat_map(|element| match element {
             Element::Text { format, .. } | Element::Shape { format, .. } => format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).filter_map(|run| run.field.as_ref().map(|field| (field.id.as_str(), run.text.as_str()))).collect::<Vec<_>>(),
             _ => Vec::new(),
         }).collect();
-        visit(&mut slide.elements, index + 1, total, &fields);
+        visit(&mut slide.elements, index + 1, total, moved_from.as_deref(), &fields);
     }
 }
 
-fn instantiate(element: &crate::model::Element, scope: &str, number: usize) -> crate::model::Element {
+/// Sets the cached slide numbers of a slide that is new at its position, such as a copy, which carries the number of its source.
+pub(crate) fn number_slide(elements: &mut [crate::model::Element], number: usize) {
+    use crate::model::Element;
+    for element in elements {
+        match element {
+            Element::Group { children, .. } => number_slide(children, number),
+            Element::Text { text, format, .. } | Element::Shape { text, format, .. } => {
+                let mut changed = false;
+                for run in format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs).filter(|run| run.field.as_ref().is_some_and(|field| field.kind == "slidenum")) { run.text = number.to_string(); changed = true; }
+                if changed { *text = crate::rich_text::plain_text(&format.paragraphs); }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A paragraph that shows the slide number, for the text of element `id` of a slide, layout or master (the scope).
+pub(crate) fn slide_number(scope: &str, id: &str, shown: &str) -> crate::rich_text::RichParagraph {
+    crate::rich_text::RichParagraph { runs: vec![crate::rich_text::RichRun { text: shown.into(), field: Some(Field { id: instance_id(scope, id, 0), kind: "slidenum".into() }), ..Default::default() }], ..Default::default() }
+}
+
+/// Element IDs of the slide number and the footer that the design presets have. PowerPoint's Header & Footer dialog finds them on the master and
+/// the layouts.
+pub(crate) const PRESET_NUMBER: &str = "preset-number";
+pub(crate) const PRESET_FOOTER: &str = "preset-footer";
+/// What a template of a preset shows in place of a slide number until `set_design_field` switches the numbers of the deck on.
+pub(crate) const NUMBER_SIGN: &str = "\u{2039}#\u{203a}";
+
+pub(crate) fn from_preset(template: &crate::model::Element) -> bool { matches!(template.bounds().0, PRESET_NUMBER | PRESET_FOOTER) && special(template).is_some() }
+
+/// A number or footer that a preset has ready and nobody switched on for the deck. A slide gets it only when it is composed with one.
+fn offered(template: &crate::model::Element) -> bool {
+    from_preset(template) && matches!(template, crate::model::Element::Text { text, .. } if text.is_empty() || text == NUMBER_SIGN)
+}
+
+/// The slide number or footer placeholder a slide on this layout uses: one that somebody set up themselves before the one of a preset.
+pub(crate) fn furniture(elements: &[crate::model::Element], kind: crate::model::PlaceholderKind) -> Option<&crate::model::Element> {
+    let of_kind = |element: &&crate::model::Element| special(element).is_some_and(|placeholder| placeholder.kind == kind);
+    elements.iter().filter(of_kind).find(|element| !from_preset(element)).or_else(|| elements.iter().find(of_kind))
+}
+
+/// Whether assigning a layout leaves this placeholder of it off the slide: an offered footer has no text to show, an offered slide number is
+/// added only to a deck whose slides show their numbers, and a preset's date line, section number or attribution is there for those who need it.
+pub(crate) fn left_out(layout: &crate::design::SlideLayout, template: &crate::model::Element, numbered: bool) -> bool {
+    if offered(template) { return !(numbered && special(template).is_some_and(|placeholder| placeholder.kind == crate::model::PlaceholderKind::SlideNumber)); }
+    layout.master_id == "preset-master" && matches!(template, crate::model::Element::Text { format, .. } if format.placeholder.as_ref().is_some_and(|placeholder| crate::preset_stages::optional(&layout.id, placeholder.index)))
+}
+
+pub(crate) fn shows_numbers(slide: &crate::model::Slide) -> bool {
+    slide.elements.iter().any(|element| special(element).is_some_and(|placeholder| placeholder.kind == crate::model::PlaceholderKind::SlideNumber))
+}
+
+/// Whether a text is the number of its slide. Its digits stand in a box of their own that any font fits, so neither a preview nor a layout
+/// report warns when they are drawn in another font than the theme names: on many slides that would be the only warning, and nothing to act on.
+pub(crate) fn is_slide_number(format: &crate::model::TextFormat) -> bool {
+    format.placeholder.as_ref().is_some_and(|placeholder| placeholder.kind == crate::model::PlaceholderKind::SlideNumber)
+}
+
+/// A slide number or date of a layout as an element of one slide, with field identities of its own and the number of the slide.
+pub(crate) fn instantiate(element: &crate::model::Element, scope: &str, number: usize) -> crate::model::Element {
     let mut result = element.clone();
     if let crate::model::Element::Text { id, text, format, .. } = &mut result {
         for (index, run) in format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs).enumerate() {
@@ -447,7 +528,7 @@ fn instantiate(element: &crate::model::Element, scope: &str, number: usize) -> c
     result
 }
 
-fn special(element: &crate::model::Element) -> Option<&crate::model::Placeholder> {
+pub(crate) fn special(element: &crate::model::Element) -> Option<&crate::model::Placeholder> {
     use crate::model::{Element, PlaceholderKind};
     match element {
         Element::Text { format, .. } => format.placeholder.as_ref().filter(|placeholder| matches!(placeholder.kind, PlaceholderKind::SlideNumber | PlaceholderKind::Date | PlaceholderKind::Footer)),
@@ -455,29 +536,74 @@ fn special(element: &crate::model::Element) -> Option<&crate::model::Placeholder
     }
 }
 
-pub(crate) fn materialize(deck: &mut crate::model::Deck) -> Result<()> {
+/// Whether each slide has a date, a footer or a number of its own choice. The layouts of a file from PowerPoint have all three, and a slide shows
+/// those that its author put on it. The layouts of AISlide have what the whole deck shows.
+pub(crate) fn chosen(layout: &crate::design::SlideLayout, template: &crate::model::Element) -> bool {
+    layout.source_id.is_some() && !from_preset(template) && special(template).is_some()
+}
+
+fn has_kind(elements: &[crate::model::Element], kind: crate::model::PlaceholderKind) -> bool { elements.iter().any(|element| special(element).is_some_and(|other| other.kind == kind)) }
+
+/// The date, the footer and the number that a new slide starts with: those of the slide before it, or of the next one for the first slide. A
+/// slide that has something on it already shows what it is meant to show.
+pub(crate) fn beside(slides: &[crate::model::Slide], position: usize) -> Vec<crate::model::Element> {
+    if !slides[position].elements.is_empty() { return Vec::new(); }
+    let words = |element: &&crate::model::Element| special(element).is_some() && matches!(element, crate::model::Element::Text { text, .. } if !text.trim().is_empty());
+    slides.get(position.checked_sub(1).unwrap_or(1)).into_iter().flat_map(|slide| &slide.elements).filter(words).cloned().collect()
+}
+
+/// What a new slide takes for a date, a footer or a number of its layout, where the slide beside it shows one. A number that is typed there is
+/// that of the other slide, so the new one gets the field of the layout.
+pub(crate) fn taken<'a>(beside: &'a [crate::model::Element], template: &'a crate::model::Element) -> Option<&'a crate::model::Element> {
+    let kind = special(template)?.kind;
+    let found = beside.iter().find(|element| special(element).is_some_and(|other| other.kind == kind))?;
+    Some(if kind == crate::model::PlaceholderKind::SlideNumber && !has_fields(found) && has_fields(template) { template } else { found })
+}
+
+/// Puts the fields and footers of the masters on their layouts, and those of the layouts on the slides. The layouts of a preset have the
+/// ones they need, and a slide gets what a preset offers only after it was switched on for the deck. A slide of a file gets only what is new
+/// since `previous`, or what was just switched on for its layout.
+pub(crate) fn materialize(deck: &mut crate::model::Deck, previous: Option<&crate::design::Design>, switched_on: Option<(crate::model::PlaceholderKind, &std::collections::BTreeSet<String>)>) -> Result<()> {
     use crate::model::Element;
     let Some(design) = &mut deck.design else { return Ok(()); };
+    let wanted = |layout: &str, kind| switched_on.is_some_and(|(on, layouts)| on == kind && layouts.contains(layout));
     for layout in &mut design.layouts {
         let master = design.masters.iter().find(|master| master.id == layout.master_id).ok_or_else(|| Error::Invalid("master missing".into()))?;
-        for template in master.elements.iter().filter(|element| special(element).is_some()) {
+        for template in master.elements.iter().filter(|element| special(element).is_some() && !from_preset(element)) {
             let placeholder = special(template).unwrap();
-            if layout.elements.iter().any(|element| special(element).is_some_and(|other| other.kind == placeholder.kind)) { continue; }
+            if layout.elements.iter().any(|element| !from_preset(element) && special(element).is_some_and(|other| other.kind == placeholder.kind)) { continue; }
+            let old = previous.and_then(|design| design.masters.iter().find(|before| before.id == master.id));
+            if chosen(layout, template) && !wanted(&layout.id, placeholder.kind) && old.is_some_and(|old| has_kind(&old.elements, placeholder.kind)) { continue; }
             if layout.elements.iter().any(|element| element.bounds().0 == template.bounds().0 || matches!(element, Element::Text { format, .. } if format.placeholder.as_ref().is_some_and(|other| other.index == placeholder.index))) { return Err(Error::Conflict("master field conflicts with layout content".into())); }
             layout.elements.push(instantiate(template, &format!("layout:{}", layout.id), 1));
         }
     }
     for (index, slide) in deck.slides.iter_mut().enumerate() {
         let layout = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first()).ok_or_else(|| Error::Invalid("layout missing".into()))?;
-        for template in layout.elements.iter().filter(|element| special(element).is_some()) {
+        // A footer without words, as after the one of the deck was cleared, would only leave an empty text box.
+        slide.elements.retain(|element| !(matches!(element, Element::Text { text, .. } if text.is_empty()) && layout.elements.iter().any(|template| offered(template) && special(template) == special(element))));
+        for template in layout.elements.iter().filter(|element| special(element).is_some() && !offered(element)) {
             let placeholder = special(template).unwrap();
             if slide.elements.iter().any(|element| special(element) == Some(placeholder)) { continue; }
+            if chosen(layout, template) {
+                let old = previous.and_then(|design| design.layouts.iter().find(|before| before.id == layout.id));
+                let empty = matches!(template, Element::Text { text, .. } if text.is_empty());
+                if empty || has_kind(&slide.elements, placeholder.kind) || !wanted(&layout.id, placeholder.kind) && old.is_some_and(|old| has_kind(&old.elements, placeholder.kind)) { continue; }
+            }
             let mut added = instantiate(template, &format!("slide:{}", slide.id), index + 1);
+            // A composed slide of a deck without this placeholder brought a number of its own: it takes the place the deck now gives numbers.
+            let own = slide.elements.iter().position(|element| placeholder.kind == crate::model::PlaceholderKind::SlideNumber && matches!(element, Element::Text { format, .. } if !format.inherit_layout)
+                && special(element).is_some_and(|other| other.kind == placeholder.kind && other.index == crate::preset_stages::NUMBER));
+            if let (Some(position), Element::Text { id, format, .. }) = (own, &mut added) {
+                *id = slide.elements[position].bounds().0.to_owned(); format.inherit_layout = crate::design::can_be_followed(template);
+                slide.elements[position] = added;
+                continue;
+            }
             if let Element::Text { id, format, .. } = &mut added {
                 if slide.elements.iter().any(|element| element.bounds().0 == id) {
                     *id = (1..=256).map(|number| format!("dynamic-field-{number}")).find(|id| !slide.elements.iter().any(|element| element.bounds().0 == id)).ok_or_else(|| Error::Limit("field element IDs exhausted".into()))?;
                 }
-                format.inherit_layout = true;
+                format.inherit_layout = crate::design::can_be_followed(template);
             }
             slide.elements.push(added);
         }
@@ -491,9 +617,15 @@ pub fn set_design_field(mut deck: crate::model::Deck, field: DesignField) -> Res
     let mut design = deck.design.clone().unwrap_or_default();
     if !design.masters.iter().any(|master| master.id == field.master_id) { return Err(Error::Invalid("master not found".into())); }
     let (kind, label, native) = match field.kind { DesignFieldKind::SlideNumber => (PlaceholderKind::SlideNumber, "slide-number", Some("slidenum")), DesignFieldKind::Date => (PlaceholderKind::Date, "date", Some("datetime1")), DesignFieldKind::Footer => (PlaceholderKind::Footer, "footer", None) };
+    // The words the footer of a preset had on each layout. A slide whose footer says something else, such as the source of a composed slide,
+    // keeps it.
+    let footers: std::collections::BTreeMap<String, String> = design.layouts.iter().filter(|_| kind == PlaceholderKind::Footer).filter_map(|layout| match furniture(&layout.elements, kind) {
+        Some(template @ Element::Text { text, .. }) if from_preset(template) => Some((layout.id.clone(), text.clone())),
+        _ => None,
+    }).collect();
     let indices: std::collections::BTreeSet<_> = design.masters.iter().flat_map(|master| &master.elements).chain(design.layouts.iter().flat_map(|layout| &layout.elements)).filter_map(|element| match element { Element::Text { format, .. } => format.placeholder.as_ref().map(|placeholder| placeholder.index), _ => None }).collect();
     let target = if let Some(id) = &field.layout_id { &mut design.layouts.iter_mut().find(|layout| &layout.id == id && layout.master_id == field.master_id).ok_or_else(|| Error::Invalid("layout owner mismatch".into()))?.elements } else { &mut design.masters.iter_mut().find(|master| master.id == field.master_id).unwrap().elements };
-    let position = target.iter().position(|element| special(element).is_some_and(|placeholder| placeholder.kind == kind));
+    let position = furniture(target, kind).map(|element| element.bounds().0.to_owned()).and_then(|id| target.iter().position(|element| element.bounds().0 == id));
     let index = position.and_then(|position| special(&target[position]).map(|placeholder| placeholder.index)).or_else(|| (0..=255).find(|index| !indices.contains(index))).ok_or_else(|| Error::Limit("placeholder indices exhausted".into()))?;
     let scope = field.layout_id.as_deref().unwrap_or(&field.master_id);
     let id = position.map(|position| target[position].bounds().0.to_owned()).unwrap_or_else(|| format!("dynamic-{label}-{index}"));
@@ -511,19 +643,28 @@ pub fn set_design_field(mut deck: crate::model::Deck, field: DesignField) -> Res
     }
     if let Some(position) = position { target[position] = element; } else { target.push(element); }
     let layouts: std::collections::BTreeSet<_> = design.layouts.iter().filter(|layout| layout.master_id == field.master_id && field.layout_id.as_ref().is_none_or(|id| &layout.id == id)).map(|layout| layout.id.clone()).collect();
+    // The layouts of a file number their placeholders otherwise than its master. What has a field already shows the right value.
+    let files: std::collections::BTreeSet<_> = design.layouts.iter().filter(|layout| layout.source_id.is_some()).map(|layout| layout.id.clone()).collect();
+    let counterpart = |layout: &str, element: &Element| special(element).is_some_and(|placeholder| placeholder.kind == kind && (placeholder.index == index || files.contains(layout) && !from_preset(element) && (native.is_none() || !has_fields(element))));
     for layout in design.layouts.iter_mut().filter(|layout| layouts.contains(&layout.id)) {
-        for element in layout.elements.iter_mut().filter(|element| special(element).is_some_and(|placeholder| placeholder.kind == kind && placeholder.index == index)) {
-            set_value(element, &text, native)?;
-        }
+        for element in layout.elements.iter_mut().filter(|element| counterpart(&layout.id, element)) { set_value_on(&format!("layout {}", layout.id), element, &text, native)?; }
     }
     let default_layout = design.layouts.first().map(|layout| layout.id.as_str());
     for slide in deck.slides.iter_mut().filter(|slide| slide.layout_id.as_deref().or(default_layout).is_some_and(|id| layouts.contains(id))) {
-        for element in slide.elements.iter_mut().filter(|element| special(element).is_some_and(|placeholder| placeholder.kind == kind && placeholder.index == index)) {
-            set_value(element, &text, native)?;
-        }
+        let layout = slide.layout_id.as_deref().or(default_layout).unwrap_or_default();
+        let before = footers.get(layout);
+        let bound = |element: &Element| counterpart(layout, element)
+            && before.is_none_or(|before| matches!(element, Element::Text { text, .. } if text == before));
+        for element in slide.elements.iter_mut().filter(|element| bound(element)) { set_value_on(&format!("slide {}", slide.id), element, &text, native)?; }
     }
-    deck = crate::design::update_design(deck, design)?;
+    deck = crate::design::update_design_showing(deck, design, Some((kind, &layouts)))?;
     refresh(&deck, &field.reference_date)
+}
+
+/// `set_value` for what stands on a layout or a slide already. The author of a file may have typed a date or a number there.
+fn set_value_on(owner: &str, element: &mut crate::model::Element, value: &str, kind: Option<&str>) -> Result<()> {
+    if kind.is_some() && !has_fields(element) { return Err(Error::Unsupported(format!("{owner}, element {}: the date or the number is typed text and not a field; remove the element, and the field takes its place", element.bounds().0))); }
+    set_value(element, value, kind)
 }
 
 fn set_value(element: &mut crate::model::Element, value: &str, kind: Option<&str>) -> Result<()> {
@@ -616,8 +757,21 @@ pub(crate) fn evaluation_warnings(deck: &crate::model::Deck, reference_time: Opt
     }).collect()
 }
 
+/// The link to compare with that of the layout: a text has its own besides the style that it takes from there (`design::inherit`). The versions
+/// before took such a text for one with a look of its own.
+fn compared_link(template: &crate::model::TextFormat, instance: &crate::model::TextFormat) -> Option<String> {
+    if instance.hyperlink.is_some() && !crate::rich_text::earlier() { template.hyperlink.clone() } else { instance.hyperlink.clone() }
+}
+
+/// `same_inherited_format` for a text whose paragraphs have the levels of their parents: they are its own, as `design::inherit` keeps them.
+pub(crate) fn same_inherited_frame(template: &crate::model::TextFormat, instance: &crate::model::TextFormat) -> bool {
+    let frame = |format: &crate::model::TextFormat| crate::model::TextFormat { paragraphs: Vec::new(), autofit: None, ..format.clone() };
+    frame(template) == crate::model::TextFormat { hyperlink: compared_link(template, instance), ..frame(instance) }
+}
+
 pub(crate) fn same_inherited_format(template: &crate::model::TextFormat, instance: &crate::model::TextFormat) -> bool {
-    let mut normalized = instance.clone();
+    // The scale with which PowerPoint fitted a text is that of the text and not a part of the style that it inherits.
+    let mut normalized = crate::model::TextFormat { autofit: template.autofit, hyperlink: compared_link(template, instance), ..instance.clone() };
     if template.paragraphs.len() != normalized.paragraphs.len() { return false; }
     for (expected, actual) in template.paragraphs.iter().zip(&mut normalized.paragraphs) {
         if expected.runs.len() != actual.runs.len() { return false; }

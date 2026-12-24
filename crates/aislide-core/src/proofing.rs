@@ -54,7 +54,11 @@ impl SurfacePatch {
             return Err(Error::Unsupported("set_surface outlines require a shape or polygon, not a rect".into()));
         }
         let before = surface.clone();
-        if let Some(value) = &self.fill { surface.fill = value.clone(); }
+        if let Some(value) = &self.fill {
+            // A gradient begins with the color of the fill. Another color alone takes its place.
+            if surface.fill != *value && self.gradient.is_none() { surface.gradient = None; }
+            surface.fill = value.clone();
+        }
         if let Some(value) = &self.stroke { surface.stroke = Some(value.clone()); }
         if let Some(value) = self.stroke_width { surface.stroke_width = Some(value); }
         if let Some(value) = self.opacity { surface.opacity = value; }
@@ -147,7 +151,7 @@ pub enum ObjectSnapshot {
     Filled { surface: SurfaceStyle, effects: PaintEffects },
     Picture { opacity: Option<f64>, effects: PaintEffects },
     Table { font_size: f64, rows: usize, columns: usize, cells: Vec<crate::table_format::CellFormat> },
-    Chart { colors: Vec<String>, legend: Option<crate::model::chart_format::LegendPosition>, data_labels: Option<crate::model::chart_format::DataLabels>, axis_formats: [Option<String>;3] },
+    Chart { colors: Vec<String>, legend: Option<crate::model::chart_format::LegendPosition>, data_labels: Option<crate::model::chart_format::DataLabels>, axis_formats: [Option<String>;3], #[serde(default, skip_serializing_if = "Option::is_none")] style: Option<crate::model::chart_format::ChartStyle> },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -168,7 +172,7 @@ pub fn copy_format(element: &Element, paragraph_index: usize, run_index: usize) 
         Element::Rect { .. } | Element::Polygon { .. } => ObjectSnapshot::Filled { surface: SurfaceStyle::copy(element).ok_or_else(|| Error::Invalid("missing surface".into()))?, effects: PaintEffects::copy(element) },
         Element::Picture { .. } => ObjectSnapshot::Picture { opacity: element.visual().and_then(|visual| visual.opacity), effects: PaintEffects::copy(element) },
         Element::Table { rows, font_size, format, .. } => ObjectSnapshot::Table { font_size:*font_size, rows:rows.len(), columns:rows[0].len(), cells:format.cells.iter().cloned().map(|mut cell| { sanitize_cell(&mut cell.style); cell }).collect() },
-        Element::Chart { series, options, .. } => ObjectSnapshot::Chart { colors:series.iter().map(|series| series.color.clone()).collect(), legend:options.legend, data_labels:options.data_labels.clone(), axis_formats:[options.primary_axis.number_format.clone(),options.secondary_axis.number_format.clone(),options.category_axis.number_format.clone()] },
+        Element::Chart { series, options, .. } => ObjectSnapshot::Chart { colors:series.iter().map(|series| series.color.clone()).collect(), legend:options.legend, data_labels:options.data_labels.clone(), axis_formats:[options.primary_axis.number_format.clone(),options.secondary_axis.number_format.clone(),options.category_axis.number_format.clone()], style:options.style.clone().map(|style| crate::model::chart_format::ChartStyle { highlight:None,label_colors:None,..style }) },
         _ => return Err(Error::Unsupported("format painter supports text, rect, polygon, shape, picture, table and chart".into())),
     };
     Ok(FormatSnapshot::Object(style))
@@ -197,10 +201,11 @@ fn copy_text(element: &Element, paragraph_index: usize, run_index: usize) -> Res
         if paragraph_index >= text.split('\n').count() || run_index != 0 { return Err(Error::Invalid("format source paragraph or run not found".into())); }
         RichParagraph::default()
     } else {
-        let paragraph = format.paragraphs.get(paragraph_index).ok_or_else(|| Error::Invalid("format source paragraph not found".into()))?;
+        // Of a line behind a line break the style of its paragraph is copied.
+        let paragraph = format.paragraphs.get(paragraph_index).map(|line| RichParagraph { runs: line.runs.clone(), ..format.paragraphs[crate::rich_text::head(&format.paragraphs, paragraph_index)].clone() }).ok_or_else(|| Error::Invalid("format source paragraph not found".into()))?;
         if let Some(source) = paragraph.runs.get(run_index) { run.overlay(&source.style); }
         else if run_index != 0 || !paragraph.runs.is_empty() { return Err(Error::Invalid("format source run not found".into())); }
-        paragraph.clone()
+        paragraph
     };
     run.highlight = None; run.language = None; run.alternative_language = None; run.baseline = Some(run.baseline.unwrap_or(0));
     paragraph.runs.clear();
@@ -213,18 +218,25 @@ pub fn apply_format(mut deck: Deck, slide_id: &str, ids: &[String], style: &Form
     if let FormatSnapshot::Text(style) = style { return apply_text(deck,slide_id,ids,style); }
     let FormatSnapshot::Object(style) = style else { unreachable!() };
     if ids.is_empty() || ids.len() > 128 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() { return Err(Error::Limit("format painter requires 1-128 unique targets".into())); }
+    let page = deck.slides.iter().find(|slide| slide.id == slide_id).map(|slide| (crate::design::slide_theme(slide, deck.design.as_ref()).cloned().unwrap_or_default(), crate::design::rendered_background(slide, deck.design.as_ref()).to_owned())).unwrap_or_default();
     let slide = deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("format target slide not found".into()))?;
     for id in ids {
-        let element = slide.elements.iter_mut().find(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid("format target not found".into()))?;
+        let element = slide.elements.iter_mut().find(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid(format!("format target not found: {id}")))?;
         if element.visual().is_some_and(|visual| visual.locked || visual.hidden) { return Err(Error::Unsupported("unlock and show format targets".into())); }
         match (style,&mut *element) {
             (ObjectSnapshot::Filled { surface,effects },target) => { surface.apply(target)?; effects.apply(target)?; }
             (ObjectSnapshot::Picture { opacity,effects },target @ Element::Picture { .. }) => { effects.apply(target)?; target.visual_mut().unwrap().get_or_insert_with(Default::default).opacity = *opacity; }
-            (ObjectSnapshot::Chart { colors,legend,data_labels,axis_formats },Element::Chart { series,options,.. }) => {
+            (ObjectSnapshot::Chart { colors,legend,data_labels,axis_formats,style },Element::Chart { kind,categories,series,options,.. }) => {
                 if colors.len() != series.len() { return Err(Error::Unsupported("chart format requires matching series counts".into())); }
+                let chosen = crate::chart_style::Chosen::of(*kind, categories, series, options);
                 for (series,color) in series.iter_mut().zip(colors) { series.color = color.clone(); }
                 options.legend = *legend; options.data_labels = data_labels.clone();
                 options.primary_axis.number_format = axis_formats[0].clone(); options.secondary_axis.number_format = axis_formats[1].clone(); options.category_axis.number_format = axis_formats[2].clone();
+                // Which categories carry the message belongs to the data of the target.
+                let highlight = options.style.take().and_then(|style| style.highlight);
+                options.style = style.clone().map(|style| { let mut style = crate::model::chart_format::ChartStyle { highlight, ..style }; crate::chart_style::fit(*kind, categories.len(), series.len(), &mut style); style });
+                crate::chart_style::reveal(&chosen, options);
+                crate::chart_style::fill_label_colors(*kind, categories, series, options, &page.0, &page.1);
             }
             (ObjectSnapshot::Table { font_size,rows,columns,cells },Element::Table { rows:target_rows,font_size:target_size,format,.. }) => {
                 if *rows != target_rows.len() || *columns != target_rows[0].len() || cells.len()>96 { return Err(Error::Unsupported("table format requires matching grid dimensions".into())); }
@@ -277,7 +289,7 @@ fn apply_text(mut deck: Deck, slide_id: &str, ids: &[String], style: &TextSnapsh
     }
     let slide = deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("format target slide not found".into()))?;
     for id in ids {
-        let element = slide.elements.iter_mut().find(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid("format target not found".into()))?;
+        let element = slide.elements.iter_mut().find(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid(format!("format target not found: {id}")))?;
         let length = match element {
             Element::Text { text, visual, .. } | Element::Shape { text, visual, .. } => {
                 if visual.as_ref().is_some_and(|visual| visual.locked || visual.hidden) { return Err(Error::Unsupported("unlock and show all format targets before editing".into())); }
@@ -295,7 +307,7 @@ fn apply_text(mut deck: Deck, slide_id: &str, ids: &[String], style: &TextSnapsh
                 let mut runs = std::mem::take(&mut paragraph.runs);
                 if runs.is_empty() { runs.push(crate::rich_text::RichRun { text: String::new(), style: style.run.clone(), field: None }); }
                 for run in &mut runs { run.style.overlay(&style.run); }
-                *paragraph = style.paragraph.clone(); paragraph.runs = runs;
+                *paragraph = if paragraph.continued { RichParagraph { continued: true, ..Default::default() } } else { style.paragraph.clone() }; paragraph.runs = runs;
             }
         }
         if let Some(surface) = &style.surface { surface.apply(element)?; }

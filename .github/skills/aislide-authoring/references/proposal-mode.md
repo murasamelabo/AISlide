@@ -96,7 +96,9 @@ five.
   order, a different visual, profile or language), then
   `create_guided_presentation` with the returned `input_id` and `plan_id`.
   Correct slides with `input_id` and `replace_slides` instead of sending the
-  deck again; an input above 8 MiB gets no `input_id` and is sent whole. A
+  deck again, and send a large deck in parts: the fields with the first slides
+  and their evidence, then `add_slides` and `put_evidence` with the newest
+  `input_id`. An input above 8 MiB gets no `input_id` and is sent whole. A
   difference is a question for the user, not an error; creation does not
   refuse it.
 - Text-led pages of the plan are listed in `added_after_creation`: add them

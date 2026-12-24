@@ -88,7 +88,7 @@ fn design_preset_and_language_reach_the_model_and_compile_the_draft() {
     assert!(sent["messages"][0]["content"].as_str().unwrap().contains("If language is \"ja\" or \"en\""));
     assert!(result.compiled.deck.design.is_some());
     assert_eq!(result.compiled.deck.slides[0].layout_id.as_deref(), Some("preset-cover"));
-    assert_eq!(result.compiled.deck.slides[1].layout_id.as_deref(), Some("preset-blank"));
+    assert_eq!(result.compiled.deck.slides[1].layout_id.as_deref(), Some("preset-title-only"));
     assert!(result.compiled.issues.iter().any(|issue| issue.code == "AI_CONTENT_UNVERIFIED"));
     let offline = ProviderConfig::new("http://127.0.0.1:1/v1", "test-model", None, false).unwrap();
     let mut invalid = input();

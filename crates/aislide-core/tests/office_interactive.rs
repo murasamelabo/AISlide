@@ -165,6 +165,12 @@ fn showcase_appearance_compiles_native_views_without_changing_plain_defaults() {
             assert!(children.len()<=128);
             assert!(children.iter().any(|child|child["type"]=="rect" && child["fill"]=="@dk1"));
             assert!(children.iter().all(|child|["text","rect"].contains(&child["type"].as_str().unwrap())));
+            // No panel has a line at its left or its top edge.
+            let areas:Vec<[f64;4]>=children.iter().filter(|child|child["type"]=="rect").map(|area|["x","y","width","height"].map(|key|area[key].as_f64().unwrap())).collect();
+            for [x,y,width,height] in &areas {
+                let line=|[left,top,across,down]:&[f64;4]|(left,top)==(x,y) && (down==height && *across<=8.0 && across<width || across==width && *down<=8.0 && down<height);
+                assert!(!areas.iter().any(line),"{}: {x} {y} {width} {height}",entry["id"]);
+            }
             let targets=view["hotspots"].as_array().unwrap();
             assert!(!targets.is_empty() && targets.len()<=8);
             for target in targets {

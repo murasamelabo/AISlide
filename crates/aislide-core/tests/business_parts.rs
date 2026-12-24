@@ -349,15 +349,87 @@ fn control_chart_derives_individuals_limits_from_the_average_moving_range() {
 }
 
 #[test]
+fn the_limits_of_a_control_chart_keep_their_names_and_places_at_every_size() {
+    let mut spec = example("line-graph/control-chart");
+    spec["data"]["labels"] = json!(["1", "2", "3", "4", "5", "6"]);
+    for (start, size, names) in [
+        (0.0, 1.0, ["UCL 15", "CL 12.02", "LCL 9.04"]),
+        (0.0, 1e-4, ["UCL 0.0015", "CL 0.0012", "LCL 0.0009"]),
+        (0.0, 1e-8, ["UCL 0.00000015", "CL 0.00000012", "LCL 0.00000009"]),
+        (10_000.0, 0.1, ["UCL 10,001.5", "CL 10,001.2", "LCL 10,000.9"]),
+    ] {
+        let values = [12.0, 13.0, 11.0, 12.5, 12.2, 11.4].map(|value| start + value * size);
+        spec["data"]["values"] = json!(values);
+        let element = create(&spec).unwrap();
+        let chart = children(&element).iter().find(|child| child["type"] == "chart").unwrap();
+        let series = chart["series"].as_array().unwrap();
+        assert_eq!([1, 2, 3].map(|index| series[index]["name"].as_str().unwrap()), names);
+        let line = |index: usize| series[index]["values"][0].as_f64().unwrap();
+        let mean = values.iter().sum::<f64>() / 6.0;
+        assert!((line(2) - mean).abs() < size * 0.01 && (line(1) - mean - 2.979 * size).abs() < size * 0.01 && (mean - line(3) - 2.979 * size).abs() < size * 0.01, "{size}: {series:?}");
+        let axis = &chart["options"]["primary_axis"]; let limit = |name: &str| axis[name].as_f64().unwrap();
+        assert!(limit("min") < line(3) && limit("max") > line(1) && limit("max") - limit("min") < 12.0 * size, "{size}: {axis}");
+    }
+}
+
+/// The red of a bad value.
+const BAD: &str = "C0392B";
+
+#[test]
 fn variance_colors_follow_whether_the_gap_helps() {
     let fills = |element: &Value| -> Vec<String> {
-        children(element).iter().filter(|child| child["preset"] == "rect" && ["@accent1", "@accent2"].contains(&child["fill"].as_str().unwrap())).map(|child| child["fill"].as_str().unwrap().to_string()).collect()
+        children(element).iter().filter(|child| child["preset"] == "rect" && ["@accent1", BAD].contains(&child["fill"].as_str().unwrap())).map(|child| child["fill"].as_str().unwrap().to_string()).collect()
     };
     let spec = example("water-fall/variance");
-    assert_eq!(fills(&create(&spec).unwrap()), ["@accent1", "@accent2", "@accent2", "@accent1", "@accent1"], "higher is better");
+    assert_eq!(fills(&create(&spec).unwrap()), ["@accent1", BAD, BAD, "@accent1", "@accent1"], "higher is better");
     let mut inverted = spec;
     inverted["data"]["lower_is_better"] = json!(true);
-    assert_eq!(fills(&create(&inverted).unwrap()), ["@accent2", "@accent1", "@accent1", "@accent2", "@accent2"]);
+    assert_eq!(fills(&create(&inverted).unwrap()), [BAD, "@accent1", "@accent1", BAD, BAD]);
+}
+
+/// The hue of a color in degrees, and how far its channels are from each other.
+fn hue(theme: &Value, color: &str) -> (f64, f64) {
+    let value = u32::from_str_radix(color.strip_prefix('@').map_or(color, |slot| theme["colors"][slot].as_str().unwrap()), 16).unwrap();
+    let [red, green, blue] = [value >> 16, value >> 8 & 255, value & 255].map(f64::from);
+    let most = red.max(green).max(blue);
+    let spread = most - red.min(green).min(blue);
+    if spread == 0.0 { return (0.0, 0.0); }
+    let sixth = if most == red { (green - blue) / spread } else if most == green { 2.0 + (blue - red) / spread } else { 4.0 + (red - green) / spread };
+    ((sixth * 60.0).rem_euclid(360.0), spread)
+}
+
+/// The accent color of some designs is a red, and the second one of most is a green. Neither says by itself what is good or bad.
+#[test]
+fn good_and_bad_values_have_colors_with_the_same_meaning_in_every_design() {
+    const WARM: std::ops::RangeInclusive<f64> = 30.0..=65.0;
+    for preset in ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"] {
+        let theme = execute_request(json!({"op":"create_presentation","id":"signals","title":"Signals","setup":{"design_preset":preset}})).unwrap()["deck"]["design"]["theme"].clone();
+        let good = if ["pop", "dynamic", "luxury"].contains(&preset) { "@accent2" } else { "@accent1" };
+        let drawn = |id: &str| execute_request(json!({"op":"create_part","id":"signals","spec":example(id),"theme":theme})).unwrap();
+        for (id, shape, expected) in [
+            ("horizontal-bar-graph/bullet", "rect", vec![good, BAD, BAD, BAD]), ("water-fall/variance", "rect", vec![good, BAD, BAD, good, good]), ("flow/journey", "ellipse", vec![good, BAD, BAD, good]),
+        ] {
+            let element = drawn(id);
+            let fills: Vec<&str> = children(&element).iter().filter(|child| child["preset"] == shape).filter_map(|child| child["fill"].as_str()).filter(|fill| [good, BAD].contains(fill)).collect();
+            assert_eq!(fills, expected, "{id} in {preset}");
+        }
+        let near = |fill: &str, color: &str| { let apart = (hue(&theme, fill).0 - hue(&theme, color).0).abs(); apart.min(360.0 - apart) < 15.0 };
+        let cells = |element: &Value| -> Vec<(String, String)> {
+            children(element).iter().filter(|child| child["preset"] == "rect" && child["stroke"] == "@lt1").map(|child| ["text", "fill"].map(|field| child[field].as_str().unwrap_or("").to_owned())).map(|[text, fill]| (text, fill)).collect()
+        };
+        let zones = cells(&drawn("matrix/risk"));
+        assert_eq!(zones.len(), 25);
+        for (index, (_, fill)) in zones.iter().enumerate() {
+            let score = (index / 5 + 1) * (index % 5 + 1);
+            assert!(match score { 10.. => near(fill, BAD), 5..=9 => WARM.contains(&hue(&theme, fill).0), _ => near(fill, good) }, "{preset}: a risk of {score} is {fill}");
+        }
+        // Below an average is not bad by itself, so a heatmap has no red.
+        let values: Vec<(f64, String)> = cells(&drawn("matrix/heatmap")).into_iter().map(|(text, fill)| (text.trim_end_matches('%').parse().unwrap(), fill)).collect();
+        let middle = values.iter().map(|(value, _)| value).sum::<f64>() / values.len() as f64;
+        let tinted: Vec<&(f64, String)> = values.iter().filter(|(_, fill)| hue(&theme, fill).1 >= 8.0).collect();
+        assert!(values.len() == 24 && tinted.len() >= 12, "{preset}: {values:?}");
+        for (value, fill) in tinted { assert!(if *value > middle { near(fill, good) } else { WARM.contains(&hue(&theme, fill).0) }, "{preset}: {value} beside {middle} is {fill}"); }
+    }
 }
 
 #[test]
@@ -403,6 +475,15 @@ fn sankey_ribbons_follow_the_links_and_keep_node_heights_proportional() {
     let height = |index: usize| number(bars[index], "height");
     assert!((height(3) / height(0) - 100.0 / 48.0).abs() < 1e-6, "visits (100) versus search (48)");
     assert!((height(4) / height(6) - 35.0 / 14.0).abs() < 1e-6, "trials (35) versus paid (14)");
+}
+
+#[test]
+fn a_sankey_fits_a_frame_of_any_height() {
+    for height in 300..=512 {
+        let mut spec = example("flow/sankey");
+        spec["layout"] = json!({"x":48,"y":180,"width":1184,"height":height,"show_title":false});
+        if let Err(error) = create(&spec) { panic!("{height}: {error}"); }
+    }
 }
 
 #[test]
@@ -518,6 +599,11 @@ fn swimlane_routes_never_cross_steps_in_generated_processes() {
 #[test]
 fn journey_maps_mark_the_highlighted_stage_and_plot_emotions() {
     let element = create(&example("flow/journey")).unwrap();
+    // The longest word of the labels has room on one line, and shorter ones leave it to the stages.
+    let label = |element: &Value, text: &str| number(children(element).iter().find(|child| child["text"] == text).unwrap(), "width");
+    let mut short = example("flow/journey");
+    for (row, name) in short["data"]["rows"].as_array_mut().unwrap().iter_mut().zip(["Does", "Uses", "Next"]) { row["label"] = json!(name); }
+    assert!(label(&element, "Opportunities") >= 118.0 && label(&create(&short).unwrap(), "Does") < 119.0, "{} {}", label(&element, "Opportunities"), label(&create(&short).unwrap(), "Does"));
     let items = children(&element);
     let chevrons: Vec<&Value> = items.iter().filter(|child| ["homePlate", "chevron"].contains(&child["preset"].as_str().unwrap_or(""))).collect();
     assert_eq!(chevrons.len(), 5);
@@ -540,10 +626,18 @@ fn issue57_kpi_bad_status_uses_semantic_warning_color_and_accepts_accent_overrid
         ]);
         doc = execute_request(json!({"op":"insert_part","document":doc,"expected_revision":0,"slide_id":"slide-1","id":"kpi","spec":spec})).unwrap()["document"].clone();
         let group = &doc["deck"]["slides"][0]["elements"][0];
-        let stripes: Vec<&Value> = children(group).iter().filter(|c| c["preset"] == "rect" && number(c, "width") == 6.0).collect();
-        assert_eq!(stripes.len(), 2);
-        assert_ne!(stripes[0]["fill"], "@accent2", "{preset}: bad status must not use @accent2");
-        assert_eq!(stripes[0]["fill"], "C0392B", "{preset}: bad status uses semantic warning color");
-        assert_eq!(stripes[1]["fill"], "@accent3", "{preset}: explicit card accent override");
+        // A dot beside the label says how a figure is doing, or the ground of the label where the cards of a design have a name on a color.
+        let marks: Vec<&Value> = children(group).iter().filter(|child| if preset == "dynamic" { child["preset"] == "rect" && !["@lt2", "@dk1"].contains(&child["fill"].as_str().unwrap()) } else { child["preset"] == "ellipse" }).collect();
+        assert_eq!(marks.len(), 2, "{preset}");
+        assert_ne!(marks[0]["fill"], "@accent2", "{preset}: bad status must not use @accent2");
+        assert_eq!(marks[0]["fill"], "C0392B", "{preset}: bad status uses semantic warning color");
+        // A good figure has the accent color, but not one that is as red as a bad figure.
+        let mut good = spec.clone();
+        good["data"]["cards"][0]["status"] = json!("good");
+        let drawn = execute_request(json!({"op":"insert_part","document":doc,"expected_revision":doc["revision"],"slide_id":"slide-1","id":"good","spec":good})).unwrap();
+        let group = drawn["document"]["deck"]["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["id"] == "good").unwrap();
+        let mark = children(group).iter().find(|child| if preset == "dynamic" { child["preset"] == "rect" && !["@lt2", "@dk1"].contains(&child["fill"].as_str().unwrap()) } else { child["preset"] == "ellipse" }).unwrap();
+        assert_eq!(mark["fill"], if ["pop", "dynamic", "luxury"].contains(&preset) { "@accent2" } else { "@accent1" }, "{preset}: good status");
+        assert_eq!(marks[1]["fill"], "@accent3", "{preset}: explicit card accent override");
     }
 }

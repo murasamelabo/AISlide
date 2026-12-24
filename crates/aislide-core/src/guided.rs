@@ -1,4 +1,4 @@
-﻿use crate::{document::Document, model::{Deck, Element, TextAlign, TextFormat, valid_text}, parts::{PartSpec, state::PartInstance}, Error, Result};
+﻿use crate::{document::Document, model::{Deck, Element, TextAlign, TextFormat, valid_text}, parts::{PartSpec, state::{AuthoredText, PartInstance, TextFinish}}, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +8,7 @@ const PATTERNS: &str = include_str!("../../../docs/authoring/consulting-patterns
 const DEFAULT_SLIDE_LIMIT: usize = 32;
 const MAX_SLIDE_LIMIT: usize = 128;
 pub const MAX_RECORD_BYTES: usize = crate::limits::MIB;
-const LAYOUT_ID: &str = "guided-content";
+pub(crate) const LAYOUT_ID: &str = "guided-content";
 const MASTER_ID: &str = "guided-master";
 const SOURCE_ID: &str = "source";
 const PAGE_ID: &str = "page";
@@ -41,10 +41,12 @@ pub struct GuidedInput {
 pub struct GuidedRecord { pub version: u32, pub input: GuidedInput }
 
 pub(crate) fn validate_record(record:&GuidedRecord)->Result<()> {
-    crate::preflight::serialized_bytes(record,MAX_RECORD_BYTES,"guided creation record")?;
+    let mut value=serde_json::to_value(record)?;
+    let size=crate::provenance::record_bytes(&mut value)?;
+    if size>MAX_RECORD_BYTES {return Err(Error::Limit(format!("guided creation record exceeds {MAX_RECORD_BYTES} bytes ({size} bytes without its images)")));}
     if record.version!=1 {return Err(Error::Unsupported("guided creation record version".into()));}
     if record.input.slides.iter().any(|slide|slide.speaker_notes.is_some()) {return Err(Error::Invalid("guided creation record must not duplicate speaker_notes".into()));}
-    crate::provenance::check_storable(&serde_json::to_value(record)?,1).map_err(|error|match error {
+    crate::provenance::check_storable(&value,1).map_err(|error|match error {
         Error::Limit(message)=>Error::Limit(format!("guided creation record: {message}")),
         Error::Invalid(message)=>Error::Invalid(format!("guided creation record: {message}")),
         error=>error,
@@ -119,6 +121,13 @@ pub enum AuthoringSpacing { #[default] Standard, Relaxed }
 struct ResolvedAuthoring<'a> {
     body_floor: f64, headline_size: f64, margin: f64, gap: f64,
     line_spacing: u32, paragraph_spacing: u32, font_family: Option<&'a str>,
+}
+
+impl ResolvedAuthoring<'_> {
+    /// The settings for body text, which the parts of the deck keep so that `update_part` can finish them the same way.
+    fn body_text(&self) -> AuthoredText {
+        AuthoredText {body_floor:self.body_floor,line_spacing:self.line_spacing,paragraph_spacing:self.paragraph_spacing,font_family:self.font_family.map(Into::into)}
+    }
 }
 
 impl Authoring {
@@ -196,7 +205,7 @@ pub fn guide(id: &str) -> Result<Value> {
     let patterns:Value=if id=="consulting-decision" {serde_json::from_str(PATTERNS)?} else {json!([])};
     let automatic_patterns=if id=="consulting-decision" {vec!["native-part","C02","C03"]} else {vec!["native-part"]};
     let numeric_exclusions=excluded_numeric_guidance();
-    Ok(json!({"version":1,"profile_id":id,"title":title,"language":"en","markdown":format!("{}\n\n{}\n\nAuthoring overrides: authoring.slide_limit explicitly selects {DEFAULT_SLIDE_LIMIT}..{MAX_SLIDE_LIMIT} slides (default {DEFAULT_SLIDE_LIMIT}); resource capacity limits still apply. authoring.headline_style defaults to sentence. keyword waives Japanese decision headline length and adjacent sentence-form variation only; supported sentence_form names, logical support, evidence and numeric declarations remain required. These validation-only options do not activate typography overrides. authoring.ledger_notes selects full (default, unchanged legacy notes), summary (speaker text first, readable question/claim/evidence references), or none (speaker text only). A notes-mode-only override does not activate typography. Summary/none preserve the complete creation input except duplicated speaker_notes in document.guided_record and PPTX Custom XML; retrieve the record with MCP get_document or the SDK session.document. It is a creation snapshot, not proof of current content, and these modes are not privacy redaction. speaker_notes allows 4000 Unicode scalars; complete slide notes allow 8000 including separators and summaries. No text is truncated. The independent creation-record JSON budget is {MAX_RECORD_BYTES} bytes; total provenance XML remains limited to 2 MiB and summary/none creation rejects input that would exceed it after XML escaping. Stored records are validated structurally (XML 1.0 characters in strings and keys, at most {} nesting levels below the provenance root, exact XML reread); content checks run only at creation. inspect_document scans the record and export_clean_copy removes it when sources or notes is selected.\n\n{numeric_exclusions}",COMMON.trim_start_matches('\u{feff}'),content.trim_start_matches('\u{feff}'),crate::provenance::MAX_VALUE_DEPTH),"patterns":patterns,"input_schema":schemars::schema_for!(GuidedInput),"automatic_patterns":automatic_patterns,"semantic_truth_verified":false,"limits":{"slides":DEFAULT_SLIDE_LIMIT,"maximum_slides":MAX_SLIDE_LIMIT,"evidence":64,"issues":6,"speaker_notes_scalars":4000,"slide_notes_scalars":8000,"guided_record_bytes":MAX_RECORD_BYTES},"creation":"Supply a structured, evidence-linked input; validate_guided_presentation before create_guided_presentation. No model call or file write."}))
+    Ok(json!({"version":1,"profile_id":id,"title":title,"language":"en","markdown":format!("{}\n\n{}\n\nAuthoring overrides: authoring.slide_limit explicitly selects {DEFAULT_SLIDE_LIMIT}..{MAX_SLIDE_LIMIT} slides (default {DEFAULT_SLIDE_LIMIT}); resource capacity limits still apply. authoring.headline_style defaults to sentence. keyword waives Japanese decision headline length and adjacent sentence-form variation only; supported sentence_form names, logical support, evidence and numeric declarations remain required. These validation-only options do not activate typography overrides. authoring.ledger_notes selects full (default, unchanged legacy notes), summary (speaker text first, readable question/claim/evidence references), or none (speaker text only). A notes-mode-only override does not activate typography. Summary/none preserve the complete creation input except duplicated speaker_notes in document.guided_record and PPTX Custom XML; retrieve the record with MCP get_document or the SDK session.document. It is a creation snapshot, not proof of current content, and these modes are not privacy redaction. speaker_notes allows 4000 Unicode scalars; complete slide notes allow 8000 including separators and summaries. No text is truncated. The independent creation-record JSON budget is {MAX_RECORD_BYTES} bytes without the images of parts; total provenance XML remains limited to 2 MiB and summary/none creation rejects input that would exceed it after XML escaping. Stored records are validated structurally (XML 1.0 characters in strings and keys, at most {} nesting levels below the provenance root, exact XML reread); content checks run only at creation. inspect_document scans the record and export_clean_copy removes it when sources or notes is selected.\n\n{numeric_exclusions}",COMMON.trim_start_matches('\u{feff}'),content.trim_start_matches('\u{feff}'),crate::provenance::MAX_VALUE_DEPTH),"patterns":patterns,"input_schema":schemars::schema_for!(GuidedInput),"automatic_patterns":automatic_patterns,"semantic_truth_verified":false,"limits":{"slides":DEFAULT_SLIDE_LIMIT,"maximum_slides":MAX_SLIDE_LIMIT,"evidence":64,"issues":6,"speaker_notes_scalars":4000,"slide_notes_scalars":8000,"guided_record_bytes":MAX_RECORD_BYTES},"creation":"Supply a structured, evidence-linked input; validate_guided_presentation before create_guided_presentation. No model call or file write."}))
 }
 
 fn required(value:&str, maximum:usize, field:&str, issues:&mut Vec<String>) {
@@ -217,6 +226,8 @@ pub const EXCLUDED_NUMERIC_PATHS:&[(&[&str],&[&str])]=&[
     (&["swimlane"],&["steps","*","lane"]),
     (&["swimlane"],&["steps","*","column"]),
     (&["journey"],&["highlight"]),
+    (&["code"],&["callouts","*","line"]),
+    (&["diagram"],&["graph","edges","*","bend"]),
     (&["diagram"],&["graph","groups","*","padding"]),
     (&["diagram"],&["graph","groups","*","header_height"]),
     (&["diagram"],&["graph","groups","*","header_font_size"]),
@@ -231,19 +242,38 @@ pub const EXCLUDED_NUMERIC_PATHS:&[(&[&str],&[&str])]=&[
     (&["diagram"],&["graph","edges","*","badge","number"]),
 ];
 
+/// Paths below `/data` whose values need a `numbers` declaration although their key is a place or an index on other parts (`x`, `start`), or
+/// although they are text: the days of a schedule, of milestones and of a checklist, and the positions that a quadrant shows. A text counts
+/// only where it is a day (`2027-05-15`) or a month (`2027-05`); `Q3` or `Week 3` is wording.
+pub const BOUND_PATHS:&[(&[&str],&[&str])]=&[
+    (&["schedule"],&["today"]),
+    (&["schedule"],&["tasks","*","start"]),
+    (&["schedule"],&["tasks","*","end"]),
+    (&["schedule"],&["milestones","*","date"]),
+    (&["milestones"],&["events","*","date"]),
+    (&["checklist"],&["items","*","due"]),
+    (&["quadrant"],&["items","*","x"]),
+    (&["quadrant"],&["items","*","y"]),
+];
+
 fn excluded_numeric_guidance()->String {
     let keys=EXCLUDED_NUMERIC_KEYS.join(", ");
-    let paths=EXCLUDED_NUMERIC_PATHS.iter().map(|(kinds,segments)|format!("{} /data/{}",kinds.join("|"),segments.join("/"))).collect::<Vec<_>>().join("; ");
-    format!("Numeric declaration exclusions: geometry and index keys ({keys}) and part layout/placement paths ({paths}; diagram badge/number is a display step number on an edge badge, not a general exemption for quantitative numbers).")
+    let list=|paths:&[(&[&str],&[&str])]|paths.iter().map(|(kinds,segments)|format!("{} /data/{}",kinds.join("|"),segments.join("/"))).collect::<Vec<_>>().join("; ");
+    let (paths,bound)=(list(EXCLUDED_NUMERIC_PATHS),list(BOUND_PATHS));
+    format!("Numeric declaration exclusions: geometry and index keys ({keys}) and part layout/placement paths ({paths}; diagram badge/number is a display step number on an edge badge, not a general exemption for quantitative numbers). Declare these like numbers, dates with their text as the value: {bound}.")
+}
+
+/// Whether `path` below `/data` is one of `list` for parts of `kind` (`*` matches an array index).
+fn listed_path(list:&[(&[&str],&[&str])],kind:&str,path:&str)->bool {
+    let Some(rest)=path.strip_prefix("/data/") else {return false;};
+    let segments:Vec<&str>=rest.split('/').collect();
+    list.iter().any(|(kinds,pattern)|kinds.contains(&kind) && segments.len()==pattern.len()
+        && segments.iter().zip(*pattern).all(|(actual,expected)|if *expected=="*" {actual.parse::<usize>().is_ok()} else {actual==expected}))
 }
 
 fn is_excluded_numeric_path(kind:&str,path:&str,key:&str)->bool {
     if EXCLUDED_NUMERIC_KEYS.contains(&key) {return true;}
-    let candidate=format!("{path}/{}",key.replace('~',"~0").replace('/',"~1"));
-    let Some(rest)=candidate.strip_prefix("/data/") else {return false;};
-    let segments:Vec<&str>=rest.split('/').collect();
-    EXCLUDED_NUMERIC_PATHS.iter().any(|(kinds,pattern)|kinds.contains(&kind) && segments.len()==pattern.len()
-        && segments.iter().zip(*pattern).all(|(actual,expected)|if *expected=="*" {actual.parse::<usize>().is_ok()} else {actual==expected}))
+    listed_path(EXCLUDED_NUMERIC_PATHS,kind,&format!("{path}/{}",key.replace('~',"~0").replace('/',"~1")))
 }
 
 fn numeric_paths(value:&Value, path:&str, kind:&str, output:&mut Vec<(String,Value)>) {
@@ -251,8 +281,11 @@ fn numeric_paths(value:&Value, path:&str, kind:&str, output:&mut Vec<(String,Val
         Value::Number(_) => output.push((path.into(),value.clone())),
         Value::Array(values) => for (index,item) in values.iter().enumerate() {numeric_paths(item,&format!("{path}/{index}"),kind,output);},
         Value::Object(values) => for (key,item) in values {
-            if !is_excluded_numeric_path(kind,path,key) {
-                numeric_paths(item,&format!("{path}/{}",key.replace('~',"~0").replace('/',"~1")),kind,output);
+            let child=format!("{path}/{}",key.replace('~',"~0").replace('/',"~1"));
+            if listed_path(BOUND_PATHS,kind,&child) {
+                if item.is_number() || item.as_str().is_some_and(crate::parts::is_date) {output.push((child,item.clone()));}
+            } else if !is_excluded_numeric_path(kind,path,key) {
+                numeric_paths(item,&child,kind,output);
             }
         },
         _ => (),
@@ -339,7 +372,7 @@ fn checks(input:&GuidedInput)->Vec<String> {
             if !declared.insert(&number.path) || number.path.len()>512 || !body.pointer(&number.path).is_some_and(|value|crate::canonical::equal(value,&number.value)) {issues.push(format!("{}: numeric evidence path/value mismatch",slide.id));}
             if evidence.get(number.evidence_id.as_str()).is_none_or(|entry|entry.kind==EvidenceKind::Unknown && number.value!=json!("xx")) {issues.push(format!("{}: numeric evidence is missing or unknown",slide.id));}
         }
-        for (path,value) in numbers {if !slide.numbers.iter().any(|entry|entry.path==path && crate::canonical::equal(&entry.value,&value)) {issues.push(format!("{}: number at {path} has no source or assumption",slide.id));}}
+        for (path,value) in numbers {if !slide.numbers.iter().any(|entry|entry.path==path && crate::canonical::equal(&entry.value,&value)) {issues.push(format!("{}: {} at {path} has no source or assumption",slide.id,if value.is_string() {"date"} else {"number"}));}}
         if input.profile_id=="consulting-decision" && slide.part.as_ref().is_some_and(|part|part.preset.starts_with("pie-chart/")) {issues.push(format!("{}: use a comparison chart; majority-only pie exceptions require manual review",slide.id));}
     }
     issues
@@ -355,15 +388,13 @@ pub(crate) fn is_guided_slide(deck: &Deck, slide: &crate::model::Slide) -> bool 
         && deck.design.as_ref().is_some_and(|design| design.layouts.iter().any(|layout| layout.id == LAYOUT_ID && layout.master_id == MASTER_ID))
 }
 
-pub(crate) fn headline_text(slide: &crate::model::Slide) -> Option<&str> {
-    slide.elements.iter().find_map(|element| match element {
-        Element::Text { id, text, .. } if id == "headline" => Some(text.as_str()),
-        _ => None,
-    })
+pub(crate) fn headline(slide: &crate::model::Slide) -> Option<&Element> {
+    slide.elements.iter().find(|element| matches!(element, Element::Text { id, .. } if id == "headline"))
 }
 
-pub(crate) fn expected_slide_title(headline: &str) -> String {
-    headline.replace(['\r', '\n'], " ").trim().chars().take(120).collect()
+/// The title of a slide with this headline on one line. `title` is the one it has, which knows where a line break took the place of a space.
+pub(crate) fn expected_slide_title(headline: &Element, title: &str) -> String {
+    crate::line_ends::joined(headline, title).replace('\r', " ").trim().chars().take(120).collect()
 }
 
 pub(crate) fn sync_slide_titles(before: &Deck, after: &mut Deck) {
@@ -374,10 +405,9 @@ pub(crate) fn sync_slide_titles(before: &Deck, after: &mut Deck) {
         let Some(previous) = before.slides.iter().find(|candidate| candidate.id == slide.id) else { continue; };
         // Respect explicit rename/title edits in the same transaction.
         if slide.title != previous.title { continue; }
-        let (Some(old_headline), Some(new_headline)) = (headline_text(previous), headline_text(slide)) else { continue; };
-        if old_headline != new_headline {
-            slide.title = expected_slide_title(new_headline);
-        }
+        let said = |element: &Element| match element { Element::Text { text, .. } => text.clone(), _ => String::new() };
+        let (Some(was), Some(now)) = (headline(previous), headline(slide)) else { continue; };
+        if said(was) != said(now) { slide.title = expected_slide_title(now, ""); }
     }
 }
 
@@ -418,24 +448,29 @@ fn decision_table(rows:&[Vec<String>],top:f64,height:f64,closing:bool)->Element 
     Element::Group{visual:None,id:"decision-table".into(),x:64.0,y:top,width:1152.0,height,view_width:1152.0,view_height:height,children:drawing.elements}
 }
 
-fn author_text(text: &str, format: &mut TextFormat, settings: &ResolvedAuthoring<'_>, floor: f64) {
+fn author_text(text: &str, format: &mut TextFormat, settings: &AuthoredText, floor: f64) {
     use crate::rich_text::{RichParagraph, RichRun, Spacing};
-    if let Some(family)=settings.font_family {format.font_family=Some(family.into());}
+    if let Some(family)=&settings.font_family {format.font_family=Some(family.into());}
     if format.paragraphs.is_empty() {
         format.paragraphs=text.split('\n').map(|line|RichParagraph {runs:vec![RichRun {text:line.into(),..Default::default()}],..Default::default()}).collect();
     }
     let last=format.paragraphs.len().saturating_sub(1);
     for (index,paragraph) in format.paragraphs.iter_mut().enumerate() {
-        paragraph.line_spacing=Some(Spacing::Percent(settings.line_spacing));
-        paragraph.space_after=Some(Spacing::Percent(if index==last {0} else {settings.paragraph_spacing}));
+        // Lines at an exact distance are code (`list/code`): the grounds behind them were drawn for that distance, and the columns line up
+        // only in their monospace font. No other text of a part is spaced in points.
+        let code=matches!(paragraph.line_spacing,Some(Spacing::Points(_)));
+        if !code {
+            paragraph.line_spacing=Some(Spacing::Percent(settings.line_spacing));
+            paragraph.space_after=Some(Spacing::Percent(if index==last {0} else {settings.paragraph_spacing}));
+        }
         for run in &mut paragraph.runs {
             if let Some(size)=&mut run.style.font_size {*size=size.max(floor);}
-            if let Some(family)=settings.font_family {run.style.font_family=Some(family.into());}
+            if let Some(family)=settings.font_family.as_ref().filter(|_|!code) {run.style.font_family=Some(family.into());}
         }
     }
 }
 
-fn author_body(element: &mut Element, settings: &ResolvedAuthoring<'_>, scale: f64, available_height: f64, fixed: &BTreeSet<String>) {
+fn author_body(element: &mut Element, settings: &AuthoredText, scale: f64, available_height: f64, fixed: &BTreeSet<String>) {
     let floor=settings.body_floor/scale;
     match element {
         Element::Text {id,text,font_size,format,..}|Element::Shape {id,text,font_size,format,..} => {
@@ -449,12 +484,14 @@ fn author_body(element: &mut Element, settings: &ResolvedAuthoring<'_>, scale: f
                 let mut style=format.cell_style(row,column);
                 let run=style.text_style.get_or_insert_with(Default::default);
                 run.font_size=Some(run.font_size.unwrap_or(*font_size).max(floor));
-                if let Some(family)=settings.font_family {run.font_family=Some(family.into());}
+                if let Some(family)=&settings.font_family {run.font_family=Some(family.into());}
                 author_text(text,style.text_format.get_or_insert_with(Default::default),settings,floor);
                 if let Some(cell)=format.cells.iter_mut().find(|cell|cell.row==row && cell.column==column) {cell.style=style;}
                 else {format.cells.push(crate::table_format::CellFormat {row,column,style});}
             }}
         }
+        // The axis, legend and data labels of a chart are text of the slide too, as far as the look of the chart sizes them.
+        Element::Chart {options,..} => if let Some(style)=options.style.as_mut() {style.text_size=style.text_size.max(floor).min(40.0);},
         Element::Group {width,height,view_width,view_height,children,..} => {
             let child_scale=scale*(*width / *view_width).min(*height / *view_height);
             let limits:Vec<_>=children.iter().map(|child| {
@@ -473,6 +510,62 @@ fn author_body(element: &mut Element, settings: &ResolvedAuthoring<'_>, scale: f
     }}
 }
 
+/// The fit scales the sizes written on runs with the text they belong to (issue 143), so the 12px floor covers them too: a run that was at
+/// least 12px before the fit does not end below it. A run that the part drew smaller than that keeps its scaled size.
+fn minimum_text(element:&mut Element,fixed:&BTreeSet<String>,small_diagram_annotations:bool,fit:f64) {
+    if let Element::Text{id,format,..}|Element::Shape{id,format,..}=element {
+        if !small_diagram_annotations || !fixed.contains(id) {
+            for size in format.paragraphs.iter_mut().flat_map(|paragraph|&mut paragraph.runs).filter_map(|run|run.style.font_size.as_mut()) {if *size<12.0 && *size/fit>=12.0-1e-9 {*size=12.0;}}
+        }
+    }
+    match element {Element::Text{id,font_size,..}|Element::Shape{id,font_size,..}|Element::Table{id,font_size,..}=>if !small_diagram_annotations || !fixed.contains(id) {*font_size=font_size.max(12.0);},Element::Chart{options,..}=>if let Some(style)=options.style.as_mut() {style.text_size=style.text_size.max(12.0);},Element::Group{children,..}=>for child in children {minimum_text(child,fixed,small_diagram_annotations,fit);},_=>()}
+}
+
+/// Fits a part that was drawn on its own canvas to `width` x `height` and finishes its text as `finish` says; the caller places it. Guided
+/// creation and `update_part` share this, so that a changed part reads like the one that it replaces (issues 148 and 155).
+pub(crate) fn finish_part(element:&mut Element,element_id:&str,spec:&PartSpec,finish:&TextFinish,width:f64,height:f64,theme:&crate::design::Theme)->Result<()> {
+    use crate::parts::PartData;
+    let fixed=crate::parts::fixed_annotation_ids(element_id,spec,element)?;
+    // The factor by which the fit scales the text of the part: the smaller of the two axes.
+    let mut fit=1.0;
+    if let Element::Group{width:frame_width,height:frame_height,view_width,view_height,..}=element {
+        *frame_width=width;*frame_height=height;
+        fit=(width/ *view_width).min(height/ *view_height);
+    }
+    crate::parts::state::resize_canvas(element,width,height)?;
+    minimum_text(element,&fixed,matches!(spec.data,PartData::Diagram{..}),fit);
+    match finish {
+        TextFinish::Preset=>{}
+        TextFinish::EventTalk=>{
+            // Boxes that are laid out for this size (`finish_hint`) have it in every text.
+            let least=if crate::parts::boxed(spec) {0.0} else {40.0};
+            let mut encoded=serde_json::to_value(&*element)?;
+            if let Some(children)=encoded["children"].as_array_mut() {for child in children {if child["type"]=="text" && child["y"].as_f64().is_some_and(|value|value>70.0) && child["height"].as_f64().is_some_and(|value|value>=least) {child["font_size"]=json!(child["font_size"].as_f64().unwrap_or(22.0).max(22.0));}}}
+            *element=serde_json::from_value(encoded)?;
+        }
+        TextFinish::Authored(settings)=>author_body(element,settings,1.0,height,&fixed),
+    }
+    // Fitting the part scaled the padding of its cards with it, below the 8px that preflight asks of a card (a row of before-after/shift,
+    // issue 144, like a diagram node, issue 98). Every kind of part gets the floor back, after the text has the size it ends up with, and
+    // only where that text still fits.
+    crate::graphs::restore_part_padding(element,matches!(spec.data,PartData::Diagram{..}|PartData::Swimlane{..}|PartData::Architecture{..}),theme)?;
+    crate::parts::end_lines(element,spec,theme)
+}
+
+/// How the text of a part ends up that is drawn at its layout (1152x512 without one), fitted to `width` x `height` and then finished, so that
+/// a part which sizes a frame from its text can size it for that text (see `parts::with_text_hint`). `None` where text keeps the sizes of
+/// the preset. Boxes that choose the size of their text always want to know.
+pub(crate) fn finish_hint(finish:&TextFinish,spec:&PartSpec,width:f64,height:f64)->Option<crate::parts::TextHint> {
+    let (floor,line_spacing,paragraph_spacing)=match finish {
+        TextFinish::Authored(settings)=>(settings.body_floor,settings.line_spacing,settings.paragraph_spacing),
+        _ if !crate::parts::boxed(spec)=>return None,
+        TextFinish::EventTalk=>(22.0,115_000,0),
+        TextFinish::Preset=>(12.0,115_000,0),
+    };
+    let (view_width,view_height)=spec.layout.as_ref().map_or((1152.0,512.0),|layout|(layout.width,layout.height));
+    Some(crate::parts::TextHint{floor,line_spacing:line_spacing as f64/100000.0,paragraph_spacing:paragraph_spacing as f64/100000.0,horizontal:width/view_width,vertical:height/view_height})
+}
+
 fn measurement_cells(element: &mut Element) -> Result<()> {
     match element {
         Element::Group {children,..} => for child in children {measurement_cells(child)?;},
@@ -486,16 +579,16 @@ fn measurement_cells(element: &mut Element) -> Result<()> {
                 let style=format.cell_style(row,column);
                 let padding=style.padding.unwrap_or(crate::table_format::CellPadding {left:6.0,right:6.0,top:6.0,bottom:6.0});
                 let row_span=merged.map_or(1,|region|region.row_span);let col_span=merged.map_or(1,|region|region.col_span);
-                let cell_width=widths[column..column+col_span].iter().sum::<f64>()-padding.left-padding.right;
-                let cell_height=heights[row..row+row_span].iter().sum::<f64>()-padding.top-padding.bottom;
-                if cell_width<=0.0 || cell_height<=0.0 {return Err(Error::Invalid("guided table padding leaves no text area".into()));}
+                // A cell without room between its padding gets the smallest frame, in which any text is reported as too long.
+                let cell_width=(widths[column..column+col_span].iter().sum::<f64>()-padding.left-padding.right).max(1.0);
+                let cell_height=(heights[row..row+row_span].iter().sum::<f64>()-padding.top-padding.bottom).max(1.0);
                 let run=style.text_style.unwrap_or_default();
                 let mut text_format=style.text_format.unwrap_or_default();
                 if let Some(family)=run.font_family {text_format.font_family=Some(family);}
                 if let Some(italic)=run.italic {text_format.italic=italic;}
                 if let Some(underline)=run.underline {text_format.underline=underline;}
                 children.push(Element::Text {
-                    id:format!("{id}-cell-{row}-{column}"),x:widths[..column].iter().sum::<f64>()+padding.left,
+                    id:format!("{id}[{},{}]",row+1,column+1),x:widths[..column].iter().sum::<f64>()+padding.left,
                     y:heights[..row].iter().sum::<f64>()+padding.top,width:cell_width,height:cell_height,
                     text:value.clone(),font_size:run.font_size.unwrap_or(*font_size),color:run.color.unwrap_or_else(||"@dk1".into()),
                     bold:run.bold.unwrap_or(row==0),format:text_format,visual:None,
@@ -625,6 +718,8 @@ struct DescribedData<'a> {
     connections: Vec<String>,
     /// The participants and the messages of a sequence (`sequence_items`); they replace the list of labels.
     sequence: Option<(Vec<String>, Vec<String>)>,
+    /// The sentences of a preset that describes itself (`parts::described`); they replace the list of labels.
+    sentences: Vec<String>,
 }
 
 /// The descriptions of the groups and charts among `elements` and below them, by element ID, in `form`. `context` opens each description;
@@ -647,6 +742,7 @@ fn visual_descriptions(elements: &[Element], form: DescriptionForm, title: &str,
                 if japanese {
                     let mut sentences = vec![context.to_owned()];
                     match (&data.matrix, &data.sequence) {
+                        _ if !data.sentences.is_empty() => sentences.extend(data.sentences.iter().cloned()),
                         (_, Some((participants, messages))) => {
                             sentences.push(format!("参加者：{}", participants.join("、")));
                             sentences.extend(messages.iter().enumerate().map(|(index, item)| format!("{}{}. {item}", if index == 0 { "メッセージ：" } else { "" }, index + 1)));
@@ -658,6 +754,7 @@ fn visual_descriptions(elements: &[Element], form: DescriptionForm, title: &str,
                     japanese_sentences(&sentences)
                 } else {
                     let mut description = match (&data.matrix, &data.sequence) {
+                        _ if !data.sentences.is_empty() => format!("{context}. {}", data.sentences.join(". ")),
                         (_, Some((participants, messages))) => format!("{context}. Participants: {}. Messages: {}", participants.join("; "), messages.iter().enumerate().map(|(index, item)| format!("{}. {item}", index + 1)).collect::<Vec<_>>().join("; ")),
                         (Some(rows), None) => format!("{context}. Rows and columns: {}", rows.join(". ")),
                         (None, None) => format!("{context}. Labels: {}", labels.join("; ")),
@@ -709,7 +806,7 @@ pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec, form: De
     let axes = if let crate::parts::PartData::Chart { x_axis, y_axis, .. } = &spec.data { Some((x_axis.as_str(), y_axis.as_str())) } else { None };
     let connections = if let crate::parts::PartData::Diagram { graph } = &spec.data { connection_items(graph, form) } else { Vec::new() };
     let sequence = if let crate::parts::PartData::Sequence { participants, messages } = &spec.data { Some(sequence_items(participants, messages, form)) } else { None };
-    visual_descriptions(std::slice::from_ref(root), form, title, &spec.subtitle, &context, &DescribedData { matrix, axes, connections, sequence })
+    visual_descriptions(std::slice::from_ref(root), form, title, &spec.subtitle, &context, &DescribedData { matrix, axes, connections, sequence, sentences: crate::parts::described(spec, japanese) })
 }
 
 /// The form in which `update_part` writes the generated descriptions of a part again. It is the language of the deck where the
@@ -757,7 +854,8 @@ pub struct Diagnostic {
     /// `PART_TEXT_OVERFLOW`, `PART_MISSING_GLYPHS`, `PART_INVALID` (the part could not be created) or `SLIDE_INVALID`; from the layout
     /// check of the finished slide, `LAYOUT_TEXT_OVERFLOW` and `LAYOUT_MISSING_GLYPHS`. Among `warnings`, `SOURCE_LINE_SHORTENED`
     /// and `SMALL_TEXT`, and for a `diagram/custom` part the codes of `graphs::author_code`: `GRAPH_LABEL_OVERLAP`,
-    /// `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_LABEL_WRAPPED`, `GRAPH_NODE_LABEL_SHRINK_LIMIT` and `GRAPH_NODE_PADDING`.
+    /// `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_LABEL_WRAPPED`, `GRAPH_NODE_LABEL_SHRINK_LIMIT`, `GRAPH_NODE_LABEL_SHRUNK`,
+    /// `GRAPH_NODE_DETAIL_SHRUNK` and `GRAPH_NODE_PADDING`.
     pub code: &'static str,
     /// The input's slide ID, never derived from an element ID.
     pub slide_id: String,
@@ -801,9 +899,11 @@ fn diagnostics_of(slide:&GuidedSlide,failure:SlideFailure)->Vec<Diagnostic> {
         }).collect(),
         SlideFailure::Part(crate::parts::PartFailure::Error(error))=>{
             // A diagram node or group outside the canvas is where the error says: find it by the message that the graph check gives for it.
+            // So is a label of a chart that is not one line.
             let path=match (&slide.part,&error) {
                 (Some(part),Error::Invalid(message))=>match &part.data {
                     crate::parts::PartData::Diagram{graph}=>crate::graphs::first_frame_violation(graph).filter(|(_,expected)|expected==message).map(|(pointer,_)|format!("/data/graph{pointer}")),
+                    crate::parts::PartData::Chart{..}=>crate::parts::charts::label_break(part).filter(|(_,expected)|expected==message).map(|(pointer,_)|pointer),
                     _=>None,
                 },
                 _=>None,
@@ -829,12 +929,15 @@ fn body_frame(input:&GuidedInput,slide:&GuidedSlide,authoring:Option<&ResolvedAu
 }
 
 /// How guided creation finishes the text of the part of a slide, so that a part which sizes a frame from its text can size it for the text as
-/// it ends up (see `parts::with_text_hint`); `None` for an input without typography settings, whose text keeps the preset's sizes.
+/// it ends up (see `parts::with_text_hint`); `None` where the text keeps the preset's sizes.
 fn part_text_hint(input:&GuidedInput,slide:&GuidedSlide,authoring:Option<&ResolvedAuthoring<'_>>)->Option<crate::parts::TextHint> {
-    let settings=authoring?;
     let (margin,_,height)=body_frame(input,slide,authoring);
-    let (view_width,view_height)=slide.part.as_ref().and_then(|part|part.layout.as_ref()).map_or((1152.0,512.0),|layout|(layout.width,layout.height));
-    Some(crate::parts::TextHint{floor:settings.body_floor,line_spacing:settings.line_spacing as f64/100000.0,paragraph_spacing:settings.paragraph_spacing as f64/100000.0,horizontal:(1280.0-2.0*margin)/view_width,vertical:height/view_height})
+    finish_hint(&text_finish(input,authoring),slide.part.as_ref()?,1280.0-2.0*margin,height)
+}
+
+/// How the text of the parts of an input is finished.
+fn text_finish(input:&GuidedInput,authoring:Option<&ResolvedAuthoring<'_>>)->TextFinish {
+    match authoring {Some(settings)=>TextFinish::Authored(settings.body_text()),None if input.profile_id=="event-talk"=>TextFinish::EventTalk,None=>TextFinish::Preset}
 }
 
 /// The parts of an input that failed its other checks, compiled on their own: a slide's text that does not fit does not depend on them.
@@ -842,10 +945,11 @@ fn part_diagnostics(input:&GuidedInput)->Vec<Diagnostic> {
     if input.slides.is_empty() || input.slides.len()>MAX_SLIDE_LIMIT || !PROFILES.iter().any(|entry|entry.0==input.profile_id) {return Vec::new();}
     let authoring=input.authoring.as_ref().filter(|settings|settings.has_typography()).map(|settings|settings.resolve(&input.profile_id));
     let design=guided_design(input,authoring.as_ref());
+    let look=crate::parts::PartLook::of(Some(&design),720.0);
     let mut diagnostics=Vec::new();
     for (index,slide) in input.slides.iter().enumerate() {
         let Some(spec)=&slide.part else {continue;};
-        let created=crate::parts::with_text_hint(part_text_hint(input,slide,authoring.as_ref()),||crate::parts::create_detailed(&format!("guided-part-{}",index+1),spec,&design.theme));
+        let created=crate::parts::with_look(look,||crate::parts::with_text_hint(part_text_hint(input,slide,authoring.as_ref()),||crate::parts::create_detailed(&format!("guided-part-{}",index+1),spec,&design.theme)));
         if let Err(failure)=created {diagnostics.extend(diagnostics_of(slide,SlideFailure::Part(failure)));}
     }
     diagnostics
@@ -909,6 +1013,40 @@ fn measured_text(deck:&Deck,slide_id:&str,element_id:&str)->String {
     if shown.chars().count()>40 {format!("{}…",shown.chars().take(40).collect::<String>().trim_end())} else {shown}
 }
 
+/// The height that a text needs and the height of its frame, and how the messages about finished slides say it.
+fn height_figures(measurement:&crate::layout::Measurement)->(u32,u32,String) {
+    let (measured,available)=(measurement.measured_height.ceil() as u32,measurement.height.floor().max(0.0) as u32);
+    (measured,available,if measured>available {format!("measured {measured}px > available {available}px, over by {}px",measured-available)} else {format!("measured {measured}px in {available}px frame")})
+}
+
+/// What a preset that knows how much the frame of a text holds says about it, and what changes it (a step of flow/swimlane, issue 140).
+fn preset_advice(deck:&Deck,slide_id:&str,part:&PartSpec,location:Option<&crate::parts::TextLocation>,element_id:&str)->Option<String> {
+    let page=deck.slides.iter().find(|page|page.id==slide_id)?;
+    let element=crate::model::element_list(&page.elements).into_iter().find(|element|element.bounds().0==element_id)?;
+    let fallback=crate::design::Theme::default();
+    crate::parts::fit_advice(part,&location?.pointer,element,crate::design::slide_theme(page,deck.design.as_ref()).unwrap_or(&fallback)).ok().flatten()
+}
+
+/// The first text of a part finished by `update_part` that does not fit its frame, or has no glyphs, said as guided creation says it. The text
+/// keeps the size that the deck was authored with, so it is not made smaller to fit.
+pub(crate) fn finished_overflow(slide_id:&str,element:&Element,spec:&PartSpec,finish:&TextFinish,locations:&crate::parts::TextLocations,theme:&crate::design::Theme)->Result<Option<String>> {
+    let mut element=element.clone();
+    if matches!(finish,TextFinish::Authored(_)) {measurement_cells(&mut element)?;}
+    let deck=crate::parts::measurement_deck(&element,theme);
+    let report=crate::layout::measure_layout(&deck)?;
+    let Some(measurement)=report.measurements.iter().find(|measurement|measurement.overflow || measurement.missing_glyphs>0) else {return Ok(None);};
+    let (page,element_id)=(deck.slides[0].id.as_str(),measurement.element_id.as_str());
+    let location=locations.get(element_id);
+    let subject=format!("{} text \"{}\"",spec.preset,measured_text(&deck,page,element_id));
+    let message=if measurement.overflow {
+        let (_,_,figures)=height_figures(measurement);
+        let detail=match location {Some(location)=>format!("{}: {figures}",location.place),None=>figures};
+        let advice=preset_advice(&deck,page,spec,location,element_id).unwrap_or_else(||"shorten the text or split the slide; an update keeps the text sizes that the deck was authored with".into());
+        format!("{subject} does not fit on the finished slide ({detail}); {advice}")
+    } else {format!("{subject} uses glyphs missing from the selected font; choose an installed font that covers it")};
+    Ok(Some(match location {Some(location)=>format!("{slide_id} / {}: {message}",location.pointer),None=>format!("{slide_id}: {message}")}))
+}
+
 /// The texts that the layout check of the finished slides found not to fit their frames, or without glyphs, as diagnostics of the slides they
 /// are on. `located` says where the texts of each slide's part are in the input, by slide ID.
 fn layout_diagnostics(input:&GuidedInput,deck:&Deck,report:&crate::layout::LayoutReport,located:&BTreeMap<String,crate::parts::TextLocations>)->Vec<Diagnostic> {
@@ -919,8 +1057,7 @@ fn layout_diagnostics(input:&GuidedInput,deck:&Deck,report:&crate::layout::Layou
         let field=match element_id {"section"=>Some("section"),"headline"=>Some("headline"),SOURCE_ID=>Some("source"),PAGE_ID=>Some("page"),_=>None};
         let location=located.get(&slide.id).and_then(|locations|locations.get(element_id));
         let evidence_ids:Vec<String>=if field==Some("source") {input.evidence.iter().filter(|entry|slide.support.iter().any(|support|support.evidence_ids.contains(&entry.id))).map(|entry|entry.id.clone()).collect()} else {Vec::new()};
-        let (measured,available)=(measurement.measured_height.ceil() as u32,measurement.height.floor().max(0.0) as u32);
-        let figures=if measured>available {format!("measured {measured}px > available {available}px, over by {}px",measured-available)} else {format!("measured {measured}px in {available}px frame")};
+        let (measured,available,figures)=height_figures(measurement);
         let (subject,detail,advice):(String,String,std::borrow::Cow<'static,str>)=match field {
             Some("source")=>(format!("the source line (evidence {})",evidence_ids.join(", ")),figures,"give these evidence entries a short label, shorten their reference or cite fewer of them on this slide".into()),
             Some("section")=>("the section".into(),figures,"shorten the section".into()),
@@ -933,12 +1070,7 @@ fn layout_diagnostics(input:&GuidedInput,deck:&Deck,report:&crate::layout::Layou
                     Some(part)=>{
                         // A preset that knows how much the frame of this text holds says so, and what changes it (a step of flow/swimlane,
                         // issue 140); the others get the general advice.
-                        let own=location.and_then(|location|{
-                            let page=deck.slides.iter().find(|page|page.id==slide.id)?;
-                            let element=crate::model::element_list(&page.elements).into_iter().find(|element|element.bounds().0==element_id)?;
-                            let fallback=crate::design::Theme::default();
-                            crate::parts::fit_advice(part,&location.pointer,element,crate::design::slide_theme(page,deck.design.as_ref()).unwrap_or(&fallback)).ok().flatten()
-                        });
+                        let own=preset_advice(deck,&slide.id,part,location,element_id);
                         (format!("{} text \"{text}\"",part.preset),detail,own.map_or("shorten the text, split the slide or, where authoring raises the text size, lower authoring.body_font_min".into(),Into::into))
                     }
                     None=>(format!("decision slide text \"{text}\""),detail,"shorten the issue texts, split the issues across slides or, where authoring raises the text size, lower authoring.body_font_min".into()),
@@ -988,40 +1120,18 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
                 if let Some(family)=settings.font_family {format.font_family=Some(family.into());}
             }
         }
+        crate::line_ends::pause(&mut elements[1],&design.theme)?;
         if let Some(spec)=&slide.part {
             let element_id=format!("guided-part-{}",index+1);
-            let (created,declared)=crate::graphs::with_decorative_pictures(||crate::parts::with_text_hint(part_text_hint(input,slide,authoring.as_ref()),||crate::parts::create_located(&element_id,spec,&design.theme)));
+            let look=crate::parts::PartLook::of(Some(&design),720.0);
+            let (created,declared)=crate::parts::with_look(look,||crate::graphs::with_decorative_pictures(||crate::parts::with_text_hint(part_text_hint(input,slide,authoring.as_ref()),||crate::parts::create_located(&element_id,spec,&design.theme))));
             decorative=declared;
             let (mut element,named)=created.map_err(SlideFailure::Part)?;
             locations=named;
-            let fixed=crate::parts::fixed_annotation_ids(&element_id,spec,&element)?;
             let margin=authoring.as_ref().map_or(64.0,|settings|settings.margin);
-            let body_width=1280.0-2.0*margin;
-            if let Element::Group{x,y,width,height,..}=&mut element {*x=margin;*y=body_top;*width=body_width;*height=body_height;}
-            // The factor by which the fit below scales the text of the part: the smaller of the two axes.
-            let fit=if let Element::Group{view_width,view_height,..}=&element {(body_width/ *view_width).min(body_height/ *view_height)} else {1.0};
-            crate::parts::state::resize_canvas(&mut element,body_width,body_height)?;
-            // The fit scales the sizes written on runs with the text they belong to (issue 143), so the 12px floor covers them too: a run
-            // that was at least 12px before the fit does not end below it. A run that the part drew smaller than that keeps its scaled size.
-            fn minimum_text(element:&mut Element,fixed:&BTreeSet<String>,small_diagram_annotations:bool,fit:f64) {
-                if let Element::Text{id,format,..}|Element::Shape{id,format,..}=element {
-                    if !small_diagram_annotations || !fixed.contains(id) {
-                        for size in format.paragraphs.iter_mut().flat_map(|paragraph|&mut paragraph.runs).filter_map(|run|run.style.font_size.as_mut()) {if *size<12.0 && *size/fit>=12.0-1e-9 {*size=12.0;}}
-                    }
-                }
-                match element {Element::Text{id,font_size,..}|Element::Shape{id,font_size,..}|Element::Table{id,font_size,..}=>if !small_diagram_annotations || !fixed.contains(id) {*font_size=font_size.max(12.0);},Element::Group{children,..}=>for child in children {minimum_text(child,fixed,small_diagram_annotations,fit);},_=>()}
-            }
-            minimum_text(&mut element,&fixed,matches!(spec.data,crate::parts::PartData::Diagram{..}),fit);
-            if authoring.is_none() && input.profile_id=="event-talk" {
-                let mut encoded=serde_json::to_value(&element)?;
-                if let Some(children)=encoded["children"].as_array_mut() {for child in children {if child["type"]=="text" && child["y"].as_f64().is_some_and(|value|value>70.0) && child["height"].as_f64().is_some_and(|value|value>=40.0) {child["font_size"]=json!(child["font_size"].as_f64().unwrap_or(22.0).max(22.0));}}}
-                element=serde_json::from_value(encoded)?;
-            }
-            if let Some(settings)=&authoring {author_body(&mut element,settings,1.0,body_height,&fixed);}
-            // Fitting the part into the body frame scaled the padding of its cards with it, below the 8px that preflight asks of a card
-            // (a row of before-after/shift, issue 144, like a diagram node, issue 98). Every kind of part gets the floor back, after the
-            // text has the size it ends up with, and only where that text still fits.
-            crate::graphs::restore_part_padding(&mut element,matches!(spec.data,crate::parts::PartData::Diagram{..}|crate::parts::PartData::Swimlane{..}|crate::parts::PartData::Architecture{..}),&design.theme)?;
+            let finish=text_finish(input,authoring.as_ref());
+            crate::parts::with_look(look,||finish_part(&mut element,&element_id,spec,&finish,1280.0-2.0*margin,body_height,&design.theme))?;
+            if let Element::Group{x,y,..}=&mut element {*x=margin;*y=body_top;}
             // Edge labels and badges keep the size the diagram draws them, so the body floor does not raise them: say which fall below it.
             if let Some(settings)=&authoring {
                 for annotation in crate::parts::managed_annotations(&element_id,spec)? {
@@ -1034,12 +1144,12 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
             // say so before a preview (issue 141).
             if matches!(spec.data,crate::parts::PartData::Diagram{..}) {
                 let (render_id,graph,_)=crate::parts::graph_render_context(&element_id,spec)?;
-                for finding in crate::graphs::diagnostics(&render_id,&graph,&element,&design.theme,&[]).findings {
+                for finding in crate::graphs::diagnostics(&render_id,&graph,&element,&design.theme,&[],crate::graphs::text_scale(spec,&element)).findings {
                     let Some(code)=crate::graphs::author_code(&finding) else {continue;};
                     notices.push(Diagnostic{preset:Some(spec.preset.clone()),path:crate::graphs::author_pointer(&graph,&finding).map(|pointer|format!("/data/graph{pointer}")),..Diagnostic::new(code,&slide.id,crate::graphs::author_message(&element_id,&finding))});
                 }
             }
-            part=Some(PartInstance{slide_id:slide.id.clone(),element_id,spec:spec.clone(),render_sha256:crate::parts::state::render_hash(&element)?,native_sha256:None,stale:false});
+            part=Some(PartInstance{slide_id:slide.id.clone(),element_id,spec:spec.clone(),render_sha256:crate::parts::state::render_hash(&element)?,native_sha256:None,stale:false,text_finish:Some(finish),text_up_to:None,look:look.recorded(spec)});
             elements.push(element);
         } else {
             let closing=slide.pattern_id=="C03";
@@ -1069,7 +1179,7 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
             }
         }
         if slide.part.is_none() {if let Some(settings)=&authoring {
-            for element in &mut elements[4..] {let bounds=element.bounds();author_body(element,settings,1.0,bounds.4,&BTreeSet::new());}
+            for element in &mut elements[4..] {let bounds=element.bounds();author_body(element,&settings.body_text(),1.0,bounds.4,&BTreeSet::new());}
         }}
         let notes=slide_notes(input,slide,&citations)?;
         let mut page=serde_json::from_value(json!({"id":slide.id,"title":slide.headline,"background":"@lt1","layout_id":LAYOUT_ID,"inherit_background":true,"elements":elements,"notes":notes}))?;
@@ -1088,7 +1198,7 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
     }
     if slides.is_empty() {return Ok(None);}
     let deck:Deck=serde_json::from_value(json!({"version":1,"title":input.title,"width":1280,"height":720,"design":design_value,"slides":slides}))?;
-    // With typography settings, tables are measured as the text boxes of their cells, so the report names those boxes.
+    // With typography settings, tables are measured as the text boxes of their cells, under the names that the report gives to cells.
     let measured_deck=if authoring.is_some() {
         crate::model::validate_deck(&deck)?;
         let mut measurement=deck.clone();
@@ -1176,7 +1286,7 @@ mod tests {
         let inner=json!({"type":"group","id":"inner","x":0,"y":0,"width":800,"height":400,"view_width":1600,"view_height":800,"children":[rich,table]});
         let mut element:Element=serde_json::from_value(json!({"type":"group","id":"outer","x":0,"y":0,"width":800,"height":400,"view_width":1600,"view_height":800,"children":[inner]})).unwrap();
         let settings:Authoring=serde_json::from_value(json!({"body_font_min":24,"font_family":"Arial","spacing":"relaxed"})).unwrap();
-        author_body(&mut element,&settings.resolve("status-report"),1.0,400.0,&BTreeSet::new());
+        author_body(&mut element,&settings.resolve("status-report").body_text(),1.0,400.0,&BTreeSet::new());
         let encoded=serde_json::to_value(&element).unwrap();
         let rich=&encoded["children"][0]["children"][0];
         assert_eq!(rich["font_size"],96.0);

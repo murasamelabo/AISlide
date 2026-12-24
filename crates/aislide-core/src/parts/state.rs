@@ -1,4 +1,4 @@
-﻿use super::PartSpec;
+﻿use super::{PartLook, PartSpec};
 use crate::{document::{Document, ImportedOrigin, Transaction, TransactionResult}, model::{Deck, Element}, native::{NativeDeck, properties, is_shape}, package::Package, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Serialize, Deserialize};
@@ -13,11 +13,44 @@ pub struct PartInstance {
     pub render_sha256:String,
     #[serde(default,skip_serializing_if="Option::is_none")] pub native_sha256:Option<String>,
     #[serde(default)] pub stale:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub text_finish:Option<TextFinish>,
+    /// The text size of the composed slide that the part was made for: its own text grows up to that size where the part has room
+    /// (`parts::enlarge`), and does so again when the part is updated.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub text_up_to:Option<f64>,
+    /// How the boxes of the part look, where its preset has any: like the cards of the design that its deck had. An update keeps that. A part
+    /// with boxes that has none was drawn by an earlier version, with a line in an accent color along one edge of each.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub look:Option<PartLook>,
+}
+
+/// How guided creation finished the text of a part after fitting the part to the body frame of its slide (`guided::finish_part`). It is kept
+/// with the part so that `update_part` draws a changed definition with the text sizes that the deck was authored with (issues 148 and 155);
+/// the creation record, which has the settings, is not there with the default notes. A part that another operation created and one that was
+/// saved before this field have none: they are drawn with the sizes of their preset.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(tag="kind",rename_all="snake_case")]
+pub enum TextFinish {
+    /// An input without typography settings: the sizes of the preset, and at least 12px.
+    Preset,
+    /// The same for the event-talk profile, which draws its body text with at least 22px.
+    EventTalk,
+    /// An input with typography settings.
+    Authored(AuthoredText),
+}
+
+/// The typography settings of a guided input for the text of its body, resolved for the profile. Both spacings are thousandths of a percent of
+/// the text size, as in a rich paragraph.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoredText {
+    pub body_floor:f64, pub line_spacing:u32, pub paragraph_spacing:u32,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub font_family:Option<String>,
 }
 
 pub(crate) struct NativeRegenerationGuard<'a> {
     origin: Option<&'a ImportedOrigin>,
     original: Option<(Package, std::sync::Arc<NativeDeck>)>,
+    /// What the texts of `original` inherit, read once for all the texts of a batch.
+    text_styles: crate::text_styles::TextStyles,
     checked: BTreeSet<(String, String)>,
     // The language of the deck where the document says it: that of its guided creation record. `update_part` writes the generated
     // descriptions of a part again in it (see `guided::rebuilt_description_form`).
@@ -26,8 +59,15 @@ pub(crate) struct NativeRegenerationGuard<'a> {
 
 impl<'a> NativeRegenerationGuard<'a> {
     pub(crate) fn new(document: &'a Document) -> Self {
-        Self { origin: document.origin.as_ref().filter(|origin| origin.native), original: None, checked: BTreeSet::new(),
-            record_language: document.guided_record.as_ref().map(|record| record.input.language.as_str()) }
+        Self { record_language: document.guided_record.as_ref().map(|record| record.input.language.as_str()), ..Self::of(document.origin.as_ref()) }
+    }
+
+    /// The guard of a deck with the file that it was opened from, for a caller that has no document.
+    pub(crate) fn of(origin: Option<&'a ImportedOrigin>) -> Self { Self { origin: origin.filter(|origin| origin.native), ..Self::unbound() } }
+
+    /// The guard of a deck that is made from nothing: there is no file behind it whose content could be lost.
+    pub(crate) fn unbound() -> Self {
+        Self { origin: None, original: None, text_styles: Default::default(), checked: BTreeSet::new(), record_language: None }
     }
 
     fn load_original(&mut self) -> Result<()> {
@@ -41,7 +81,7 @@ impl<'a> NativeRegenerationGuard<'a> {
     pub(crate) fn check_rich_text(&mut self, source: &str, id: &str) -> Result<()> {
         self.load_original()?;
         if let Some((package, native)) = &self.original {
-            if let Some(binding) = native.slides.iter().find(|binding| binding.id == source) { crate::native_save::check_rich_text(package, binding, id)?; }
+            if let Some(binding) = native.slides.iter().find(|binding| binding.id == source) { crate::native_save::check_rich_text(package, binding, id, &self.text_styles)?; }
         }
         Ok(())
     }
@@ -73,7 +113,8 @@ impl<'a> NativeRegenerationGuard<'a> {
 
 /// The hash a part record keeps for what the part drew: the element without its root frame (a part can be moved and resized) and
 /// without the `alt` of its pictures, which a reviewer sets with `set_accessibility` and which an update carries over, so a
-/// description is not a manual edit of the drawing.
+/// description is not a manual edit of the drawing. The label colors of a styled chart are left out too, and its text color as long as it is one that
+/// the look chooses: they follow the theme and the page of the slide.
 pub(crate) fn render_hash(element:&Element)->Result<String> {
     let mut value=serde_json::to_value(element)?;
     if let Some(object)=value.as_object_mut() {for field in ["x","y","width","height"] {object.remove(field);}}
@@ -85,6 +126,10 @@ fn ignore_alt(value:&mut serde_json::Value) {
     match value {
         serde_json::Value::Object(object)=>{
             if object.get("type").is_some_and(|kind|kind=="picture") {object.remove("alt");}
+            if let Some(style)=object.get_mut("options").and_then(|options|options.get_mut("style")).and_then(serde_json::Value::as_object_mut) {
+                style.remove("label_colors");
+                if style.get("text_color").and_then(serde_json::Value::as_str).is_some_and(crate::chart_style::own_ink) {style.remove("text_color");}
+            }
             for child in object.values_mut() {ignore_alt(child);}
         }
         serde_json::Value::Array(items)=>for item in items {ignore_alt(item);},
@@ -126,6 +171,13 @@ fn validate_instances(parts:&[PartInstance])->Result<()> {
     for part in parts {
         crate::model::valid_text(&part.slide_id,80)?;crate::model::valid_text(&part.element_id,40)?;
         if !identities.insert((&part.slide_id,&part.element_id)) || part.render_sha256.len()!=64 || !part.render_sha256.bytes().all(|byte|byte.is_ascii_hexdigit()) {return Err(Error::Invalid("part metadata identity/hash".into()));}
+        if let Some(TextFinish::Authored(text))=&part.text_finish {
+            // What the typography settings of a guided input can resolve to, with the bounds that a rich paragraph puts on a font family.
+            if !(12.0..=40.0).contains(&text.body_floor) || !(100_000..=200_000).contains(&text.line_spacing) || text.paragraph_spacing>200_000 {return Err(Error::Invalid("part metadata text sizes".into()));}
+            crate::rich_text::RunStyle {font_family:text.font_family.clone(),..Default::default()}.validate()?;
+        }
+        if part.text_up_to.is_some_and(|size|!(8.0..=120.0).contains(&size)) {return Err(Error::Invalid("part metadata text sizes".into()));}
+        if let Some(look)=part.look {look.validate()?;}
     }
     Ok(())
 }
@@ -194,6 +246,14 @@ pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&Import
     Ok(())
 }
 
+/// The managed parts by the slide and the element that they are in the opened presentation, and whether their XML there is still byte for byte what
+/// AISlide wrote. `parts` are the records of a document that `refresh` has checked. A slide copy shares the XML, and so the answer, of its source.
+pub(crate) fn native_parts(parts:&[PartInstance],package:&Package,native:&NativeDeck)->std::collections::BTreeMap<(String,String),bool> {
+    // `refresh` marks a part stale for a changed file, and also for a drawing that was edited since the file was opened.
+    parts.iter().map(|part| ((part.slide_id.clone(),part.element_id.clone()),part.native_sha256.as_ref().is_some_and(|expected|
+        !part.stale || native_hash(package,native,&part.slide_id,&part.element_id).is_ok_and(|hash|&hash==expected)))).collect()
+}
+
 pub fn detach(document:&Document,expected_revision:u64,slide_id:&str,id:&str)->Result<TransactionResult> {
     let verified=crate::document::verify(document)?;
     if document.revision!=expected_revision {return Err(Error::Conflict("stale document revision".into()));}
@@ -240,6 +300,8 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
             }
         }
         if let Some(number) = value.get("font_size").and_then(serde_json::Value::as_f64) { value["font_size"] = json!((number * factor).clamp(8.0, 120.0)); }
+        // The text of a chart with a designed look has a size of its own; the text of any other chart is sized where it is drawn.
+        if let Some(number) = value.pointer("/options/style/text_size").and_then(serde_json::Value::as_f64) { value["options"]["style"]["text_size"] = json!((number * factor).clamp(8.0, 40.0)); }
         // A size written on a run and a paragraph spacing in points are sizes of the same text and follow it (issue 143). The heading and
         // the detail of a diagram node are such paragraphs: they kept the size of the unscaled drawing while their box and its padding
         // shrank, so that text which fit the drawing no longer fit the box. A run outside 8-120px is not pulled into that range.
@@ -256,6 +318,11 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
             }
         }
         if let Some(number) = value.get("stroke_width").and_then(serde_json::Value::as_f64).filter(|number| *number > 0.0) { value["stroke_width"] = json!((number * factor).max(0.5)); }
+        if value["type"] == "table" {
+            let mut table: Element = serde_json::from_value(value.take())?;
+            if let Element::Table { width, height, format, .. } = &mut table { format.follow_frame(*width, *height); format.scale_cells(horizontal, vertical, factor); }
+            *value = serde_json::to_value(table)?;
+        }
         if let Some(children) = value.get_mut("children").and_then(serde_json::Value::as_array_mut) { for child in children { scale(child, horizontal, vertical, markers)?; } }
         Ok(())
     }
@@ -469,32 +536,97 @@ pub(crate) fn declare_table_headers(review: &mut Option<crate::review::SlideRevi
     }
 }
 
+/// The refusal to draw a part again that is no longer what its definition drew, with the ways on. Many get here by giving a part another size
+/// with an edit of its frame, which an update could have done.
+pub(crate) fn stale(slide_id:&str,id:&str)->Error {
+    Error::Conflict(format!("part metadata is stale: {id} on slide {slide_id} was edited or scaled after it was drawn, and an update would discard that. Undo that edit, retain manual edits and leave the part as it is, or insert a new part. To give a part another size, update it with a new layout instead of using set_frame or resize_canvas"))
+}
+
 pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str,spec:&PartSpec,update:bool,native_guard:&mut NativeRegenerationGuard<'_>)->Result<(Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>)> {
+    let text_up_to=if update {None} else {beside(spec,||crate::design_tokens::resolve(deck).ok().map(|tokens|tokens.type_scale.body))};
+    change_with_text(deck,parts,slide_id,id,spec,update,text_up_to,native_guard)
+}
+
+/// Draws a part of `deck`, which is that of `before` after an edit, again for the frame that it has: one of its texts has no room in the typefaces that its
+/// slide got. Where the part cannot be drawn for them either, or a note of the review would be lost with one of its pieces, it stays as it is.
+pub(crate) fn draw_again(before:&Document,deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str) {
+    let (Some(slide),Some(part))=(deck.slides.iter().position(|slide|slide.id==slide_id),parts.iter().position(|part|part.slide_id==slide_id && part.element_id==id)) else {return;};
+    let known=(deck.slides[slide].clone(),parts[part].clone());
+    let drawn=change_in_deck(deck,parts,slide_id,id,&known.1.spec,true,&mut NativeRegenerationGuard::new(before));
+    if !drawn.is_ok_and(|(dropped,_)|dropped.is_empty()) {(deck.slides[slide],parts[part])=known;}
+}
+
+/// The size that the text of a new part may take in a place that its author gave it: that of the body text around it, as on a composed slide. Parts
+/// with boxes choose the size for their frame alone, and the names in a diagram have the sizes that its definition gives them.
+pub(crate) fn beside(spec:&PartSpec,body:impl FnOnce()->Option<f64>)->Option<f64> {
+    if spec.layout.is_none() || super::sizes_itself(spec) || matches!(spec.data,super::PartData::Diagram {..}) {return None;}
+    body().map(|size|size.clamp(8.0,120.0))
+}
+
+/// `change_in_deck` for a new part whose text may become as large as `text_up_to`: that of the slide it is composed on.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn change_with_text(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str,spec:&PartSpec,update:bool,text_up_to:Option<f64>,native_guard:&mut NativeRegenerationGuard<'_>)->Result<(Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>)> {
+    let recorded=parts.iter().find(|part|update && part.slide_id==slide_id && part.element_id==id);
+    // A new part without a place of its own is drawn for the usual page, and its corners grow with the rest of it.
+    let factor=if update || spec.layout.is_some() {1.0} else {crate::canvas::share((f64::from(deck.width),f64::from(deck.height))).0.max(1.0)};
+    let cards=PartLook::of(deck.design.as_ref(),f64::from(deck.height)/factor);
+    let look=recorded.map_or(cards,|part|PartLook::kept(&part.spec,part.look,cards));
+    let labels=recorded.map(|part|super::charts::broken(&part.spec)).unwrap_or_default();
+    super::with_look(look,||super::charts::keeping(labels,||change_with_look(deck,parts,slide_id,id,spec,update,text_up_to,look,native_guard)))
+}
+
+/// `change_with_text` inside `with_look`: `look` is the look that all of its drawings have.
+#[allow(clippy::too_many_arguments)]
+fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str,spec:&PartSpec,update:bool,text_up_to:Option<f64>,look:PartLook,native_guard:&mut NativeRegenerationGuard<'_>)->Result<(Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>)> {
     if !update && parts.len()>=128 {return Err(Error::Limit("more than 128 metadata parts".into()));}
     let page_index=deck.slides.iter().position(|slide|slide.id==slide_id).ok_or_else(||Error::Invalid("unknown part slide".into()))?;
     let slide=&mut deck.slides[page_index];
     let fallback=crate::design::Theme::default();
     let existing=parts.iter().position(|part|part.slide_id==slide_id && part.element_id==id);
     let mut effective_spec=spec.clone();
+    // How guided creation finished the text of the part that is updated, and the size that the part is drawn again for: the size that it has,
+    // unless the definition gives it another layout.
+    let mut finish=None;
     if update {
         let index=existing.ok_or_else(||Error::Invalid("part metadata missing".into()))?;
-        if parts[index].stale {return Err(Error::Conflict("part metadata is stale; retain manual edits or insert a new part".into()));}
+        if parts[index].stale {return Err(stale(slide_id,id));}
         let current=slide.elements.iter().find(|element|element.bounds().0==id).ok_or_else(||Error::Conflict("part element missing".into()))?;
-        if !render_matches(current,&parts[index].render_sha256) {return Err(Error::Conflict("part metadata is stale after an earlier edit in this batch".into()));}
+        if !render_matches(current,&parts[index].render_sha256) {return Err(Error::Conflict(format!("part metadata is stale after an earlier edit in this batch: {id} on slide {slide_id}. Update the part before that edit, or leave the edit out")));}
         if crate::model::element_list(std::slice::from_ref(current)).iter().any(|element|element.visual().is_some_and(|visual|visual.locked || visual.hidden)) {return Err(Error::Unsupported("unlock and show the managed part before updating".into()));}
-        native_guard.check(slide,id)?;
-        if let Some(layout)=&mut effective_spec.layout {
-            if parts[index].spec.layout.as_ref().is_some_and(|previous| [previous.x,previous.y,previous.width,previous.height]==[layout.x,layout.y,layout.width,layout.height]) {
-                let (_,x,y,width,height)=current.bounds();
-                layout.x=x;layout.y=y;layout.width=width;layout.height=height;
-            }
+        let same_layout=spec.layout.as_ref().is_none_or(|layout|parts[index].spec.layout.as_ref().is_some_and(|previous| [previous.x,previous.y,previous.width,previous.height]==[layout.x,layout.y,layout.width,layout.height]));
+        if let (Some(rules),Element::Group {view_width,view_height,..})=(&parts[index].text_finish,current) {
+            // Guided creation drew the part at its layout and then fitted it to the body of its slide: an update does the same.
+            finish=Some((rules.clone(),spec.layout.as_ref().filter(|_|!same_layout).map_or((*view_width,*view_height),|layout|(layout.width,layout.height)),same_layout));
+        } else if let Some(layout)=effective_spec.layout.as_mut().filter(|_|same_layout) {
+            let (_,x,y,width,height)=current.bounds();
+            layout.x=x;layout.y=y;layout.width=width;layout.height=height;
         }
+        // Nothing to draw again, unless a text has no room in the typefaces of its slide. A description that an earlier version wrote still gets
+        // the form that is written today, and what the definition declares about its pictures and tables comes back where it was cleared by hand.
+        let theme=crate::design::slide_theme(slide,deck.design.as_ref()).unwrap_or(&fallback);
+        if crate::canonical::bytes(&effective_spec)?==crate::canonical::bytes(&parts[index].spec)? && crate::layout::first_overflow(std::slice::from_ref(current),theme)?.is_none() {
+            let (mut next,mut review)=(current.clone(),slide.review.clone());
+            let result=rehome_review(&mut review,page_index,slide_id,id,&parts[index].spec,&effective_spec,current,&mut next,native_guard.record_language);
+            let (_,mut declared)=crate::graphs::with_decorative_pictures(||super::enlarge::create(id,&effective_spec,theme,parts[index].text_up_to));
+            let drawn:BTreeSet<_>=crate::model::element_list(std::slice::from_ref(current)).iter().map(|element|element.bounds().0).collect();
+            declared.retain(|picture|drawn.contains(picture.as_str()));
+            declare_decoration(&mut review,&declared);
+            declare_table_headers(&mut review,&effective_spec,current);
+            if review==slide.review {return Ok(Default::default());}
+            slide.review=review;
+            return Ok(result);
+        }
+        native_guard.check(slide,id)?;
     }
     // An update may keep a band that is already empty, but must not introduce one.
     if !(update && existing.is_some_and(|index| super::title_band_empty(&parts[index].spec))) { super::validate_title_band(spec)?; }
     let slide_theme = crate::design::slide_theme(slide,deck.design.as_ref()).unwrap_or(&fallback).clone();
-    let (created,declared)=crate::graphs::with_decorative_pictures(||super::create_located(id,&effective_spec,&slide_theme));
+    let hint=finish.as_ref().and_then(|(rules,(width,height),_)|crate::guided::finish_hint(rules,&effective_spec,*width,*height));
+    let text_up_to=text_up_to.or_else(||existing.and_then(|index|parts[index].text_up_to));
+    let (created,mut declared)=crate::graphs::with_decorative_pictures(||super::with_text_hint(hint,||super::enlarge::create(id,&effective_spec,&slide_theme,text_up_to)));
     let (mut element,locations)=created.map_err(super::PartFailure::into_error)?;
+    // Drawings that were given up for this one have noted their icons as well.
+    declared.retain(|picture|crate::model::element_list(std::slice::from_ref(&element)).iter().any(|drawn|drawn.bounds().0==picture.as_str()));
     let is_diagram = matches!(effective_spec.data, super::PartData::Diagram { .. } | super::PartData::Swimlane { .. } | super::PartData::Architecture { .. });
     if !update && effective_spec.layout.is_none() {
         let region = deck.design.as_ref().and_then(|design| design.layouts.iter().find(|layout| Some(&layout.id) == slide.layout_id.as_ref() && layout.id == "preset-visual-content"))
@@ -511,19 +643,34 @@ pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_i
             crate::graphs::restore_part_padding(&mut element, is_diagram, &slide_theme)?;
             let overflows = super::layout_overflows(&element, &slide_theme)?;
             if !overflows.is_empty() { return Err(super::PartFailure::Overflow(super::part_overflow_details(&effective_spec.preset, overflows, &locations)).into_error()); }
+        } else if let Element::Group { x, y, width, height, .. } = &mut element {
+            // On a page that is larger than the usual one all of the part is larger, its text included.
+            let (factor, _) = crate::canvas::share((f64::from(deck.width), f64::from(deck.height)));
+            if factor > 1.0 {
+                (*x, *y, *width, *height) = (*x * factor, *y * factor, *width * factor, *height * factor);
+                let target = (*width, *height);
+                resize_canvas(&mut element, target.0, target.1)?;
+            }
         }
     }
+    if finish.is_none() { super::end_lines(&mut element,&effective_spec,&slide_theme)?; }
     let native_sha256=existing.and_then(|index|parts[index].native_sha256.clone());
-    if native_sha256.is_some() { explicit_native_padding(&mut element); }
+    if native_sha256.is_some() && finish.is_none() { explicit_native_padding(&mut element); }
     let mut dropped = Vec::new();
     let mut warnings = Vec::new();
     if update {
         let index=existing.ok_or_else(||Error::Invalid("part metadata missing".into()))?;
-        if parts[index].stale {return Err(Error::Conflict("part metadata is stale; retain manual edits or insert a new part".into()));}
+        if parts[index].stale {return Err(stale(slide_id,id));}
         let target_frame = slide.elements.iter().find(|element| element.bounds().0 == id)
             .ok_or_else(|| Error::Conflict("part element missing".into()))?
             .clone();
-        if effective_spec.layout.is_none() {
+        if let Some((rules,(width,height),same_layout))=&finish {
+            crate::guided::finish_part(&mut element,id,&effective_spec,rules,*width,*height,&slide_theme)?;
+            // Only after the fit, which must not scale the padding that a shape has by default.
+            if native_sha256.is_some() { explicit_native_padding(&mut element); }
+            if let (true,Element::Group{x,y,width,height,..})=(*same_layout,&mut element) {let bounds=target_frame.bounds();*x=bounds.1;*y=bounds.2;*width=bounds.3;*height=bounds.4;}
+            if let Some(message)=crate::guided::finished_overflow(slide_id,&element,&effective_spec,rules,&locations,&slide_theme)? {return Err(Error::Invalid(message));}
+        } else if effective_spec.layout.is_none() {
             if let Element::Group { view_width, view_height, .. } = &target_frame { resize_canvas(&mut element, *view_width, *view_height)?; }
             if let Element::Group{x,y,width,height,..}=&mut element {let bounds=target_frame.bounds();*x=bounds.1;*y=bounds.2;*width=bounds.3;*height=bounds.4;}
             // The part is drawn again at its canvas size and scaled into the frame it has, so the padding floor is restored again too.
@@ -545,7 +692,8 @@ pub(crate) fn change_in_deck(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_i
         declare_decoration(&mut slide.review,&declared);
         declare_table_headers(&mut slide.review,&effective_spec,&element);
     }
-    let instance=PartInstance {slide_id:slide_id.into(),element_id:id.into(),spec:effective_spec,render_sha256:render_hash(&element)?,native_sha256,stale:false};
+    let look=look.recorded(&effective_spec);
+    let instance=PartInstance {slide_id:slide_id.into(),element_id:id.into(),spec:effective_spec,render_sha256:render_hash(&element)?,native_sha256,stale:false,text_finish:finish.map(|(rules,..)|rules),text_up_to,look};
     if let Some(index)=existing {parts[index]=instance;} else {parts.push(instance);}
     Ok((dropped, warnings))
 }

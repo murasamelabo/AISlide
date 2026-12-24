@@ -100,34 +100,30 @@ impl TextPadding {
         }
         Ok(())
     }
+
+    pub(crate) fn scale(&mut self, horizontal: f64, vertical: f64) {
+        self.left *= horizontal; self.right *= horizontal; self.top *= vertical; self.bottom *= vertical;
+    }
 }
 
-// AISlide padding is measured from the shape frame, while DrawingML bodyPr insets are measured from the
-// preset geometry's own text rectangle (ECMA-376 presetShapeDefinitions). Returns that rectangle's
-// left/top/right/bottom distance from the frame for presets written as prstGeom, or None when unmodelled.
+// AISlide padding is measured from the shape frame, while DrawingML bodyPr insets are measured from the preset geometry's own text
+// rectangle (`preset_shapes`). Returns that rectangle's distances from the frame, None for anything but a shape. Left and right are those
+// of a reader: a flip mirrors the form of a shape and never its text, so both sides of a shape that is mirrored once change places.
 pub(crate) fn preset_text_inset(element: &Element) -> Option<TextPadding> {
     let Element::Shape { preset, width, height, visual, .. } = element else { return None; };
     // Custom connection sites are written as custGeom whose text rectangle is the whole frame.
     if visual.as_ref().is_some_and(|style| !style.connection_sites.is_empty()) { return Some(TextPadding::default()); }
+    // The versions before knew the text rectangle of these presets alone, and did not think of flips.
+    let earlier = crate::preset_shapes::earlier();
+    if earlier && !matches!(preset.as_str(), "rect" | "roundRect" | "ellipse" | "diamond" | "can" | "cloud") { return None; }
     // The frame as the file holds it, in whole EMU. A file is written from the frame of the model and read back with the frame in whole
     // EMU, and both must find the same rectangle: its distances are rounded to whole EMU, and near half an EMU the two frames would round
     // them apart. A circle of 42.796875px lost an EMU of its zero padding that way and came back with a negative inset.
     let (width, height) = ((*width * 9525.0).round() / 9525.0, (*height * 9525.0).round() / 9525.0);
-    let short = width.min(height);
-    let adjustment = |default: f64| visual.as_ref().and_then(|style| style.adjustments.iter().find(|adjustment| adjustment.name == "adj")).map_or(default, |adjustment| f64::from(adjustment.value));
-    let uniform = |inset: f64| TextPadding { left: inset, right: inset, top: inset, bottom: inset };
-    Some(match preset.as_str() {
-        "rect" => TextPadding::default(),
-        "roundRect" => uniform(short * adjustment(16667.0).clamp(0.0, 50000.0) / 100000.0 * 29289.0 / 100000.0),
-        "ellipse" => {
-            let (horizontal, vertical) = (width / 2.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2), height / 2.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2));
-            TextPadding { left: horizontal, right: horizontal, top: vertical, bottom: vertical }
-        }
-        "diamond" => TextPadding { left: width / 4.0, right: width / 4.0, top: height / 4.0, bottom: height / 4.0 },
-        "can" => { let cap = short * 25000f64.min(50000.0 * height / short) / 200000.0; TextPadding { left: 0.0, right: 0.0, top: 2.0 * cap, bottom: cap } }
-        "cloud" => TextPadding { left: width * 2977.0 / 21600.0, right: width * 4513.0 / 21600.0, top: height * 3262.0 / 21600.0, bottom: height * 4263.0 / 21600.0 },
-        _ => return None,
-    })
+    let (adjustments, mirrored) = visual.as_ref().map_or((&[][..], false), |style| (&style.adjustments[..], style.flip_h != style.flip_v));
+    let [left, top, right, bottom] = crate::preset_shapes::text_insets(preset, width, height, adjustments)?;
+    let (left, right) = if mirrored && !earlier { (right, left) } else { (left, right) };
+    Some(TextPadding { left, right, top, bottom })
 }
 
 // DrawingML insets for an explicit frame-relative padding; negative values are valid OOXML coordinates.
@@ -152,14 +148,18 @@ pub struct TextFormat {
     pub font_family: Option<String>, pub hyperlink: Option<String>, pub placeholder: Option<Placeholder>, pub inherit_layout: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub padding: Option<TextPadding>,
+    /// The scale with which PowerPoint fitted the text into its frame. The sizes of the text are those without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofit: Option<crate::autofit::Autofit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::rich_text::deserialize_paragraphs")]
     pub paragraphs: Vec<crate::rich_text::RichParagraph>,
 }
 impl TextFormat {
     pub fn is_default(&self) -> bool { self == &Self::default() }
-    pub(crate) fn content_frame(&self, width: f64, height: f64, shape: bool) -> [f64; 4] {
-        if let Some(padding) = &self.padding { return [padding.left, padding.top, width - padding.left - padding.right, height - padding.top - padding.bottom]; }
-        if shape { [6.0, 4.0, (width - 12.0).max(1.0), (height - 8.0).max(1.0)] } else { [0.0, 0.0, width, height] }
+    /// The area inside the padding, or a whole frame of this size without one. `Element::content_frame` also knows the form of a shape.
+    pub(crate) fn padded(&self, width: f64, height: f64) -> [f64; 4] {
+        let Some(padding) = &self.padding else { return [0.0, 0.0, width, height]; };
+        [padding.left, padding.top, width - padding.left - padding.right, height - padding.top - padding.bottom]
     }
 }
 
@@ -239,10 +239,12 @@ impl ChartKind {
     pub fn is_radar(self) -> bool { matches!(self, Self::Radar | Self::RadarFilled) }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChartSeries {
-    pub name: String, pub values: Vec<f64>, pub color: String,
+    pub name: String, pub values: Vec<f64>,
+    /// Six hexadecimal digits or a theme slot. Left out, a new chart takes the next theme accent (`chart_style::fill_colors`); a document always holds one.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub color: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub kind: Option<ChartKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub axis: Option<ChartAxis>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub bubble_sizes: Option<Vec<f64>>,
@@ -251,6 +253,20 @@ pub struct ChartSeries {
 }
 
 impl Element {
+    /// Left, top, width and height of the area for the text in the frame, as a reader of the text sees it. A shape without a padding has its
+    /// text in the text rectangle of its form, as the file says it and PowerPoint draws it.
+    pub(crate) fn content_frame(&self) -> [f64; 4] { self.content_frame_in(false) }
+
+    /// The same for an element in groups that mirror it an odd number of times: its form is mirrored once more than it says itself.
+    pub(crate) fn content_frame_in(&self, mirrored: bool) -> [f64; 4] {
+        let (_, _, _, width, height) = self.bounds();
+        let (Self::Text { format, .. } | Self::Shape { format, .. }) = self else { return [0.0, 0.0, width, height]; };
+        let inset = preset_text_inset(self).unwrap_or_default();
+        let [left, top, content_width, content_height] = if format.padding.is_some() || !matches!(self, Self::Shape { .. }) { format.padded(width, height) }
+            else { [inset.left, inset.top, (width - inset.left - inset.right).max(1.0), (height - inset.top - inset.bottom).max(1.0)] };
+        [if mirrored { left + inset.right - inset.left } else { left }, top, content_width, content_height]
+    }
+
     pub fn bounds(&self) -> (&str, f64, f64, f64, f64) {
         match self {
             Self::Text { id, x, y, width, height, .. }
@@ -325,18 +341,34 @@ fn validate_deck_inner(deck: &Deck, allow_over_image_budget: bool) -> Result<()>
         valid_text(&slide.title, 120)?;
         valid_text(&slide.notes, 8000)?;
         crate::rich_text::validate_paragraphs_with_limit(&slide.notes_paragraphs, 8000)?;
+        crate::rich_text::validate_unbroken(&slide.notes_paragraphs, "speaker notes")?;
         if !slide.notes_paragraphs.is_empty() && crate::rich_text::plain_text(&slide.notes_paragraphs) != slide.notes { return Err(Error::Unsupported("rich notes require an atomic plain text and paragraph update".into())); }
         valid_color(&slide.background)?;
         if let Some(id) = &slide.layout_id { if !deck.design.as_ref().is_some_and(|design| design.layouts.iter().any(|layout| &layout.id == id)) { return Err(Error::Invalid("slide refers to an unknown layout".into())); } }
         if slide.id.is_empty() || !slide_ids.insert(&slide.id) {
-            return Err(Error::Invalid("duplicate/empty slide ID or too many elements".into()));
+            return Err(Error::Invalid(if slide.id.is_empty() { "a slide has no ID; give every slide its own".into() } else { format!("duplicate slide ID: {}; give every slide its own", slide.id) }));
         }
         let mut ids = BTreeSet::new();
-        validate_elements(&slide.elements, (f64::from(deck.width), f64::from(deck.height)), 0, &mut ids, &mut total, &mut image_bytes)?;
+        validate_elements(&slide.elements, (f64::from(deck.width), f64::from(deck.height)), 0, &mut ids, &mut total, &mut image_bytes).map_err(|error| on_slide(error, slide))?;
         crate::design::validate_inheritance(slide, deck.design.as_ref())?;
         crate::review::validate_slide(slide)?;
     }
     Ok(())
+}
+
+/// The error of an element with the slide on which it stands.
+fn on_slide(error: Error, slide: &Slide) -> Error {
+    reword(error, |message| format!("slide {}{} {message}", slide.id, if message.starts_with("element ") { "," } else { ":" }))
+}
+
+/// `error` with its message changed, for a caller that knows what the check that raised it could not say.
+pub(crate) fn reword(error: Error, change: impl FnOnce(String) -> String) -> Error {
+    match error {
+        Error::Invalid(message) => Error::Invalid(change(message)),
+        Error::Unsupported(message) => Error::Unsupported(change(message)),
+        Error::Limit(message) => Error::Limit(change(message)),
+        other => other,
+    }
 }
 
 pub(crate) fn validate_elements(elements: &[Element], canvas: (f64, f64), depth: usize, ids: &mut BTreeSet<String>, total: &mut usize, _image_bytes: &mut usize) -> Result<()> {
@@ -348,13 +380,152 @@ fn validate_element_tree(elements: &[Element], canvas: (f64, f64), depth: usize,
     if depth > crate::limits::STANDARD.group_depth { return Err(Error::Limit("group nesting > 8".into())); }
     *total += elements.len();
     if elements.len() > crate::limits::STANDARD.elements_per_slide || *total > crate::limits::STANDARD.elements_total { return Err(Error::Limit("too many scene elements".into())); }
-    for element in elements {
+    for (index, element) in elements.iter().enumerate() { validate_element(element, elements, canvas, depth, ids, total).map_err(|error| named(error, element, index))?; }
+    Ok(())
+}
+
+/// The error of an element, which is the one at `index` in its list, with its ID. The checks of an element know the value that breaks a rule and not whose
+/// it is, and a request may hold hundreds of elements. The error of a child has its ID by the time it passes the group.
+fn named(error: Error, element: &Element, index: usize) -> Error {
+    reword(error, |message| match element.bounds().0 {
+        _ if message.starts_with("element ") => message,
+        "" => format!("element {} of its list: {message}", index + 1),
+        id => format!("element {id}: {message}"),
+    })
+}
+
+/// A slide with no elements but those that `kept` names, for a step that compares them with what becomes of them.
+pub(crate) fn sketch(slide: &mut Slide, kept: impl Fn(&Element) -> bool) -> Slide {
+    let elements = std::mem::take(&mut slide.elements);
+    let sketch = Slide { elements: elements.iter().filter(|element| kept(element)).cloned().collect(), ..slide.clone() };
+    slide.elements = elements;
+    sketch
+}
+
+/// A deck with these slides in the design of `deck`.
+pub(crate) fn sketched(deck: &Deck, slides: Vec<Slide>) -> Deck {
+    Deck { version: deck.version, title: String::new(), width: deck.width, height: deck.height, slides, design: deck.design.clone(), embedded_fonts: Vec::new(), auxiliary_design: None }
+}
+
+/// Checks what the steps that complete an edit take for granted, because they measure texts: frames with a size, sizes that a text can be set in, and tables
+/// with a grid. They run before the whole document is checked.
+pub(crate) fn measurable(deck: &Deck) -> Result<()> {
+    fn check(elements: &[Element], canvas: (f64, f64), depth: usize) -> Result<()> {
+        let runs = |format: &TextFormat| format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).try_for_each(|run| run.style.validate());
+        for (index, element) in elements.iter().enumerate() {
+            let (_, x, y, width, height) = element.bounds();
+            let sized = width > 0.0 && height > 0.0 && (x + y + width + height).is_finite();
+            let sound = match element {
+                _ if !sized => frame_problem([x, y, width, height], canvas, depth).map_or(Ok(()), |problem| Err(Error::Invalid(problem))),
+                Element::Text { font_size, format, .. } | Element::Shape { font_size, format, .. } => font_size_check(*font_size).and_then(|()| runs(format)),
+                Element::Table { rows, font_size, format, .. } => font_size_check(*font_size).and_then(|()| validate_rows(rows)).and_then(|()| format.cells.iter().try_for_each(|cell| {
+                    if let Some(style) = &cell.style.text_style { style.validate()?; }
+                    cell.style.text_format.as_ref().map_or(Ok(()), runs)
+                })),
+                Element::Group { view_width, view_height, children, .. } => check(children, (*view_width, *view_height), depth + 1),
+                _ => Ok(()),
+            };
+            sound.map_err(|error| named(error, element, index))?;
+        }
+        Ok(())
+    }
+    let canvas = (f64::from(deck.width), f64::from(deck.height));
+    for slide in &deck.slides { check(&slide.elements, canvas, 0).map_err(|error| on_slide(error, slide))?; }
+    let Some(design) = &deck.design else { return Ok(()); };
+    design.masters.iter().map(|master| &master.elements).chain(design.layouts.iter().map(|layout| &layout.elements)).try_for_each(|elements| check(elements, canvas, 0))
+}
+
+/// Why a frame does not lie on its canvas, with the values it was given and what to do; `None` when it does.
+fn frame_problem([x, y, width, height]: [f64; 4], canvas: (f64, f64), depth: usize) -> Option<String> {
+    if [x, y, width, height].iter().any(|value| !value.is_finite()) { return Some("invalid element geometry: x, y, width and height must be finite numbers".into()); }
+    let number = |value: f64| (value * 100.0).round() / 100.0;
+    let mut found = Vec::new();
+    for (name, value) in [("x", x), ("y", y)] { if value < 0.0 { found.push(format!("{name} {} is below 0", number(value))); } }
+    for (name, value) in [("width", width), ("height", height)] { if value <= 0.0 { found.push(format!("{name} {} is not above 0", number(value))); } }
+    if x + width > canvas.0 + 0.01 { found.push(format!("x + width = {} is beyond the width {}", number(x + width), number(canvas.0))); }
+    if y + height > canvas.1 + 0.01 { found.push(format!("y + height = {} is beyond the height {}", number(y + height), number(canvas.1))); }
+    let area = if depth == 0 { "canvas" } else { "coordinate space of its group (view_width x view_height)" };
+    (!found.is_empty()).then(|| format!("invalid element geometry: {}; an element needs a width and a height above 0 and must lie inside the {}x{} {area}, so move or resize it", found.join(", "), number(canvas.0), number(canvas.1)))
+}
+
+/// The sine and the cosine of an angle in degrees without their last digits, in which systems differ. A document holds numbers that were read
+/// from its file, and is compared with the same numbers read again, maybe on another system.
+pub(crate) fn direction(angle: f64) -> (f64, f64) {
+    let (sine, cosine) = angle.to_radians().sin_cos();
+    ((sine * 1e9).round() / 1e9, (cosine * 1e9).round() / 1e9)
+}
+
+/// The angle by which an element is turned, in degrees.
+pub(crate) fn turn(element: &Element) -> f64 { match element { Element::Shape { rotation, .. } => *rotation, _ => element.visual().and_then(|style| style.rotation).unwrap_or(0.0) } }
+
+/// The frame of an element that is stretched with the page or the group that it is in, by `scale` along the two sides of that. One that stands on its side
+/// (`native::lies_on_side`) has its width along the height there. Measured the other way it would get longer or shorter than what is beside it, and
+/// one at the edge would leave the page.
+pub(crate) fn placed(element: &Element, scale: (f64, f64)) -> [f64; 4] {
+    let (_, x, y, width, height) = element.bounds();
+    if !crate::native::lies_on_side(turn(element), scale) { return [x * scale.0, y * scale.1, width * scale.0, height * scale.1]; }
+    let (across, down) = (width * scale.1, height * scale.0);
+    [(x + width / 2.0) * scale.0 - across / 2.0, (y + height / 2.0) * scale.1 - down / 2.0, across, down]
+}
+
+/// The upright box around an element as it is turned.
+pub(crate) fn covered(element: &Element) -> [f64; 4] {
+    let (_, x, y, width, height) = element.bounds();
+    let angle = turn(element);
+    if angle == 0.0 { return [x, y, width, height]; }
+    let (sine, cosine) = direction(angle);
+    let (across, down) = (width * cosine.abs() + height * sine.abs(), width * sine.abs() + height * cosine.abs());
+    [x + (width - across) / 2.0, y + (height - down) / 2.0, across, down]
+}
+
+/// The frame of an element that stands on its side with its sides exchanged about the same middle, and `None` for any other element. A group is
+/// measured by this frame: in a theme of Office that has objects turned by 70 to 130 degrees, their groups end exactly with it, and what the objects
+/// cover reaches up to 38 pixels farther.
+pub(crate) fn laid(element: &Element) -> Option<[f64; 4]> {
+    let (_, x, y, width, height) = element.bounds();
+    crate::native::on_its_side(turn(element)).then(|| [x + (width - height) / 2.0, y + (height - width) / 2.0, height, width])
+}
+
+/// Whether a turned element lies on the canvas although its frame, which stands upright, reaches over the edge: with what it covers, as a date does
+/// that PowerPoint has turned at the side of a page, or with its frame laid on its side (`laid`). The first reading (`reading`) leaves a group with
+/// such an object out, as the versions did that have it. A document of theirs lacks the group, and one that the file reads and the document lacks
+/// is taken for removed.
+fn turned_inside(element: &Element, canvas: (f64, f64)) -> bool {
+    if crate::rich_text::earlier() { return false; }
+    let (_, x, y, width, height) = element.bounds();
+    let covered = covered(element);
+    if covered == [x, y, width, height] || width <= 0.0 || height <= 0.0 { return false; }
+    let inside = [Some(covered), laid(element)].into_iter().flatten()
+        .any(|[left, top, across, down]| left >= -0.01 && top >= -0.01 && left + across <= canvas.0 + 0.01 && top + down <= canvas.1 + 0.01);
+    if inside { crate::reading::touch(); }
+    inside
+}
+
+/// Whether an element lies on a canvas as it stands, upright or turned.
+pub(crate) fn lies_on(element: &Element, canvas: (f64, f64)) -> bool {
+    let (_, x, y, width, height) = element.bounds();
+    frame_problem([x, y, width, height], canvas, 0).is_none() || turned_inside(element, canvas)
+}
+
+/// Whether the connector `id` among `elements` can end at `connection`: at one of them that has this place for it.
+pub(crate) fn connects(elements: &[Element], id: &str, connection: &Connection) -> bool {
+    let target = elements.iter().find(|candidate| candidate.bounds().0 == connection.element_id);
+    let sites = match target {
+        Some(Element::Shape { visual: Some(style), .. }) if !style.connection_sites.is_empty() => style.connection_sites.len() as u32,
+        Some(Element::Shape { preset, .. }) if preset == "ellipse" => 8,
+        Some(Element::Shape { preset, .. }) if preset == "can" => 5,
+        _ => 4,
+    };
+    connection.site < sites && connection.element_id != id && target.is_some_and(|candidate| matches!(candidate, Element::Rect { .. } | Element::Shape { .. } | Element::Text { .. } | Element::Picture { .. }))
+}
+
+fn validate_element(element: &Element, elements: &[Element], canvas: (f64, f64), depth: usize, ids: &mut BTreeSet<String>, total: &mut usize) -> Result<()> {
             let (id, x, y, width, height) = element.bounds();
             valid_text(id, 80)?;
-            if id.is_empty() || !ids.insert(id.into()) || ids.len() > crate::limits::STANDARD.elements_per_slide || [x, y, width, height].iter().any(|value| !value.is_finite())
-                || x < 0.0 || y < 0.0 || width <= 0.0 || height <= 0.0 || x + width > canvas.0 + 0.01 || y + height > canvas.1 + 0.01 {
-                return Err(Error::Invalid(format!("invalid element geometry or ID: {id}")));
-            }
+            if id.is_empty() { return Err(Error::Invalid("the element has no ID; give every element of a slide its own".into())); }
+            if !ids.insert(id.into()) { return Err(Error::Invalid("duplicate element ID; the elements of a slide, also those inside groups, need IDs of their own, so give this one another".into())); }
+            if ids.len() > crate::limits::STANDARD.elements_per_slide { return Err(Error::Limit("too many scene elements".into())); }
+            if let Some(problem) = frame_problem([x, y, width, height], canvas, depth).filter(|_| !turned_inside(element, canvas)) { return Err(Error::Invalid(problem)); }
             crate::visual::validate(element)?;
             match element {
                 Element::Text { text, font_size, color, format, .. } | Element::Shape { text, font_size, color, format, .. } => {
@@ -411,17 +582,8 @@ fn validate_element_tree(elements: &[Element], canvas: (f64, f64), depth: usize,
                             )));
                         }
                     }
-                    for connection in [start, end].into_iter().flatten() {
-                        let target = elements.iter().find(|candidate| candidate.bounds().0 == connection.element_id);
-                        let sites = match target {
-                            Some(Element::Shape { visual: Some(style), .. }) if !style.connection_sites.is_empty() => style.connection_sites.len() as u32,
-                            Some(Element::Shape { preset, .. }) if preset == "ellipse" => 8,
-                            Some(Element::Shape { preset, .. }) if preset == "can" => 5,
-                            _ => 4,
-                        };
-                        if connection.site >= sites || connection.element_id == id || !target.is_some_and(|candidate| matches!(candidate, Element::Rect { .. } | Element::Shape { .. } | Element::Text { .. } | Element::Picture { .. })) {
-                            return Err(Error::Invalid("connector target must be a supported sibling with an existing connection site".into()));
-                        }
+                    if [start, end].into_iter().flatten().any(|connection| !connects(elements, id, connection)) {
+                        return Err(Error::Invalid("connector target must be a supported sibling with an existing connection site".into()));
                     }
                 }
                 Element::Group { view_width, view_height, children, .. } => {
@@ -429,7 +591,6 @@ fn validate_element_tree(elements: &[Element], canvas: (f64, f64), depth: usize,
                     validate_element_tree(children, (*view_width, *view_height), depth + 1, ids, total)?;
                 }
             }
-    }
     Ok(())
 }
 
@@ -451,21 +612,24 @@ pub(crate) fn element_list(elements: &[Element]) -> Vec<&Element> {
 
 fn font_size_check(size: f64) -> Result<()> {
     if !size.is_finite() || !(8.0..=120.0).contains(&size) {
-        return Err(Error::Invalid("font size must be 8-120 pixels".into()));
+        return Err(Error::Invalid(format!("font size must be 8-120 pixels, not {}", (size * 100.0).round() / 100.0)));
     }
     Ok(())
 }
 
 pub fn validate_chart(categories: &[String], series: &[ChartSeries]) -> Result<()> {
     if categories.is_empty() || categories.len() > 32 || series.is_empty() || series.len() > 6 {
-        return Err(Error::Invalid("chart requires 1-32 categories and 1-6 series".into()));
+        return Err(Error::Invalid(format!("chart requires 1-32 categories and 1-6 series, not {} and {}", categories.len(), series.len())));
     }
-    for category in categories { valid_text(category, 80)?; }
-    for entry in series {
-        valid_text(&entry.name, 80)?;
-        valid_color(&entry.color)?;
-        if entry.values.len() != categories.len() || entry.values.iter().any(|value| !value.is_finite() || value.abs() > 1e15) {
-            return Err(Error::Invalid("chart series must match categories with finite values in +/-1e15".into()));
+    let at = |place: String| move |error| reword(error, |message| format!("{place}: {message}"));
+    for (index, category) in categories.iter().enumerate() { valid_text(category, 80).map_err(at(format!("categories[{index}]")))?; }
+    for (index, entry) in series.iter().enumerate() {
+        valid_text(&entry.name, 80).map_err(at(format!("series[{index}].name")))?;
+        valid_color(&entry.color).map_err(at(format!("series[{index}].color")))?;
+        let problem = if entry.values.len() != categories.len() { Some(format!("has {} values for {} categories; give one value for every category", entry.values.len(), categories.len())) }
+            else { entry.values.iter().position(|value| !value.is_finite() || value.abs() > 1e15).map(|place| format!("has the value {} for category {}; use another unit, such as millions, or correct it", entry.values[place], place + 1)) };
+        if let Some(problem) = problem {
+            return Err(Error::Invalid(format!("chart series must match categories with finite values in +/-1e15: series[{index}] \"{}\" {problem}", entry.name)));
         }
     }
     Ok(())
@@ -478,7 +642,8 @@ pub fn validate_chart_kind(kind: ChartKind, categories: &[String], series: &[Cha
 pub fn validate_rows(rows: &[Vec<String>]) -> Result<()> {
     let columns = rows.first().map_or(0, Vec::len);
     if rows.is_empty() || rows.len() > 12 || columns == 0 || columns > 8 || rows.iter().any(|row| row.len() != columns) {
-        return Err(Error::Invalid("table must be rectangular, 1-12 rows, 1-8 columns".into()));
+        let uneven = rows.iter().position(|row| row.len() != columns).map(|row| format!("; rows[{row}] has {} cells and rows[0] {columns}", rows[row].len())).unwrap_or_default();
+        return Err(Error::Invalid(format!("table must be rectangular, 1-12 rows, 1-8 columns, not {} rows of {columns}{uneven}", rows.len())));
     }
     for cell in rows.iter().flatten() { valid_text(cell, 200)?; }
     Ok(())

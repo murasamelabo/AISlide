@@ -257,6 +257,116 @@ fn paragraph_properties_roundtrip_and_edit_without_flattening() {
     assert_eq!(reopened["deck"]["slides"][0]["elements"][0]["text"], "One\n日本\n");
 }
 
+/// A line that goes on with the paragraph before it is a line break of that paragraph in the file, and comes back as one.
+#[test]
+fn a_line_break_is_written_into_its_paragraph() {
+    let broken = |lines: Value| {
+        let mut input = text_element();
+        input["text"] = json!(lines.as_array().unwrap().iter().map(|line| line["runs"].as_array().unwrap().iter().map(|run| run["text"].as_str().unwrap()).collect::<String>()).collect::<Vec<_>>().join("\n"));
+        input["format"] = json!({"paragraphs":lines});
+        input
+    };
+    let after = json!({"kind":"points","value":600});
+    let list = json!([
+        {"bullet":"numbered","space_after":after,"runs":[{"text":"One"}]},
+        {"continued":true,"runs":[{"text":"goes "},{"text":"on","style":{"bold":true}}]},
+        {"continued":true,"runs":[{"text":""}]},
+        {"bullet":"numbered","space_after":after,"runs":[{"text":"Two"}]}
+    ]);
+    let bytes = export_deck(deck(broken(list.clone())));
+    let package = Package::open(bytes.clone()).unwrap();
+    let xml = roxmltree::Document::parse(package.text("ppt/slides/slide1.xml").unwrap()).unwrap();
+    let body = xml.descendants().find(|node| node.tag_name().name() == "txBody").unwrap();
+    let parts: Vec<Vec<&str>> = body.children().filter(|node| node.tag_name().name() == "p").map(|node| node.children().map(|node| if node.tag_name().name() == "r" { node.descendants().find_map(|node| node.text()).unwrap_or("") } else { node.tag_name().name() }).collect()).collect();
+    assert_eq!(parts, [vec!["pPr", "One", "br", "goes ", "on", "br", "", "endParaRPr"], vec!["pPr", "Two", "endParaRPr"]]);
+    let document = open(&bytes);
+    let element = document["deck"]["slides"][0]["elements"][0].clone();
+    assert_eq!(element["text"], "One\ngoes on\n\nTwo");
+    assert_eq!(element["format"]["paragraphs"].as_array().unwrap().iter().map(|line| line["continued"] == true).collect::<Vec<_>>(), [false, true, true, false]);
+    let picture = |element: &Value| execute_request(json!({"op":"render_element_preview","element":element})).unwrap()["svg"].clone();
+    assert_eq!(picture(&broken(list.clone())), picture(&element));
+    assert_eq!(export_document(&document), bytes);
+    // An edit of the words keeps the lines together. A line that is added is a paragraph of its own, as in every other text.
+    let write = |text: &str| {
+        let changed = transact(&document, value(replace_text_content(self::element(element.clone()), text.into()).unwrap())).unwrap()["document"].clone();
+        let reopened = open(&export_document(&changed))["deck"]["slides"][0]["elements"][0].clone();
+        assert_eq!(picture(&reopened), picture(&changed["deck"]["slides"][0]["elements"][0]), "{text}");
+        assert_eq!(reopened["text"], text);
+        reopened["format"]["paragraphs"].as_array().unwrap().iter().map(|line| if line["continued"] == true { '-' } else { '1' }).collect::<String>()
+    };
+    assert_eq!(write("One\nmoves on\n\nTwo"), "1--1");
+    assert_eq!(write("One\ngoes on\n\nTwo\nThree"), "1--11");
+    // The words went behind the break, and what stood there starts a paragraph.
+    assert_eq!(write("One\nand more\ngoes on\n\nTwo"), "1-1-1");
+    assert_eq!(write("goes on\n\nTwo"), "1-1");
+    // What cannot be written is refused.
+    let refused = |element: Value| execute_request(json!({"op":"export","deck":deck(element)})).unwrap_err().to_string();
+    let first = refused(broken(json!([{"continued":true,"runs":[{"text":"One"}]}])));
+    assert!(first.contains("continued"), "{first}");
+    let field = json!({"id":"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}","kind":"slidenum"});
+    let mixed = refused(broken(json!([{"runs":[{"text":"Page"}]},{"continued":true,"runs":[{"text":"1","field":field}]}])));
+    assert!(mixed.contains("continued"), "{mixed}");
+    let table = json!({"type":"table","id":"table-1","x":40,"y":40,"width":600,"height":200,"rows":[["One\nmore"]],"font_size":16,"format":{"cells":[{"row":0,"column":0,"style":{"text_format":{"paragraphs":[{"runs":[{"text":"One"}]},{"continued":true,"runs":[{"text":"more"}]}]}}}]}});
+    let cell = refused(table);
+    assert!(cell.contains("table cells"), "{cell}");
+}
+
+#[test]
+fn a_bullet_keeps_its_own_color_through_saving_editing_and_the_format_painter() {
+    let mut input = text_element(); input["text"] = json!("One\nTwo\nThree");
+    input["format"] = json!({"paragraphs":[
+        {"bullet":"bullet","bullet_color":"@accent2","line_spacing":{"kind":"percent","value":125000},"runs":[{"text":"One"}]},
+        {"bullet":"numbered","bullet_color":"AA3300","runs":[{"text":"Two"}]},
+        {"bullet":"bullet","runs":[{"text":"Three"}]}
+    ]});
+    let bytes = export_deck(deck(input.clone()));
+    // PowerPoint repairs a file whose paragraph properties come in another order than spacing, color, bullet.
+    let package = Package::open(bytes.clone()).unwrap();
+    let xml = roxmltree::Document::parse(package.text("ppt/slides/slide1.xml").unwrap()).unwrap();
+    let names: Vec<Vec<&str>> = xml.descendants().filter(|node| node.tag_name().name() == "pPr").map(|node| node.children().map(|child| child.tag_name().name()).filter(|name| ["lnSpc", "buClr", "buChar", "buAutoNum"].contains(name)).collect()).collect();
+    assert_eq!(names[names.len() - 3..], [vec!["lnSpc", "buClr", "buChar"], vec!["lnSpc", "buClr", "buAutoNum"], vec!["lnSpc", "buChar"]]);
+
+    let colors = |document: &Value, id: &str| -> Vec<Value> {
+        let elements = document["deck"]["slides"][0]["elements"].as_array().unwrap();
+        elements.iter().find(|element| element["id"] == id).unwrap()["format"]["paragraphs"].as_array().unwrap().iter().map(|paragraph| paragraph["bullet_color"].clone()).collect()
+    };
+    let document = open(&bytes);
+    assert_eq!(colors(&document, "text-1"), [json!("@accent2"), json!("AA3300"), Value::Null]);
+    let current = element(document["deck"]["slides"][0]["elements"][0].clone());
+    let changed = transact(&document, value(replace_text_content(current, "One\nTwo more\nThree".into()).unwrap())).unwrap();
+    let reopened = open(&export_document(&changed["document"]));
+    assert_eq!(colors(&reopened, "text-1"), [json!("@accent2"), json!("AA3300"), Value::Null]);
+
+    let mut both = deck(input);
+    let mut plain = text_element(); plain["id"] = json!("text-2"); plain["text"] = json!("Target");
+    both["slides"][0]["elements"].as_array_mut().unwrap().push(plain);
+    let document = execute_request(json!({"op":"new_document","id":"painter","deck":both})).unwrap();
+    let style = execute_request(json!({"op":"copy_format","document":document,"slide_id":"slide-1","id":"text-1","paragraph_index":0,"run_index":0})).unwrap();
+    let painted = execute_request(json!({"op":"apply_format","document":document,"expected_revision":0,"slide_id":"slide-1","ids":["text-2"],"style":style})).unwrap();
+    assert_eq!(colors(&painted["document"], "text-2"), [json!("@accent2")]);
+
+    for color in ["red", "@accent9"] {
+        let mut invalid = text_element();
+        invalid["format"] = json!({"paragraphs":[{"bullet":"bullet","bullet_color":color,"runs":[{"text":invalid["text"]}]}]});
+        assert!(execute_request(json!({"op":"export","deck":deck(invalid)})).is_err(), "{color}");
+    }
+}
+
+#[test]
+fn a_bullet_color_with_a_change_of_its_own_stays_in_the_file() {
+    for (shade, shown) in [("<a:buClr><a:schemeClr val='accent1'><a:lumMod val='75000'/></a:schemeClr></a:buClr>", json!("065F56")), ("<a:buClrTx/>", Value::Null)] {
+        let bytes = body_fixture(&format!("<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr>{shade}<a:buChar char='•'/></a:pPr><a:r><a:rPr lang='en-US'/><a:t>Lorem ipsum</a:t></a:r></a:p></p:txBody>"));
+        let document = open(&bytes);
+        // The deck has the color with its change. Only the file knows how it is made.
+        assert_eq!(document["deck"]["slides"][0]["elements"][0]["format"]["paragraphs"][0]["bullet_color"], shown, "{shade}");
+        // The frame of the text can still be changed, and the color is still there afterwards.
+        let mut moved = document["deck"]["slides"][0]["elements"][0].clone();
+        moved["x"] = json!(80);
+        let saved = Package::open(export_document(&transact(&document, moved).unwrap()["document"])).unwrap();
+        assert!(saved.text("ppt/slides/slide1.xml").unwrap().contains(shade), "{shade}");
+    }
+}
+
 fn body_fixture(body: &str) -> Vec<u8> {
     let mut package = Package::open(export_deck(deck(text_element()))).unwrap();
     let path = "ppt/slides/slide1.xml"; let mut xml = package.text(path).unwrap().to_owned();
@@ -485,8 +595,8 @@ fn native_office_batch_error_identifies_operation_element_and_attribute() {
     let mut package = Package::open(export_deck(source)).unwrap();
     let mut xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
     let parsed = roxmltree::Document::parse(&xml).unwrap();
-    let position = parsed.descendants().filter(|node| node.tag_name().name() == "rPr").last().unwrap().range().start + "<a:rPr".len();
-    xml.insert_str(position, " kern='1200'");
+    let position = parsed.descendants().filter(|node| node.tag_name().name() == "r").last().unwrap().range().end;
+    xml.insert_str(position, r#"<a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"/></a14:m>"#);
     package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
     let bytes = package.save().unwrap();
     let document = open(&bytes);
@@ -494,7 +604,7 @@ fn native_office_batch_error_identifies_operation_element_and_attribute() {
         {"op":"set_rich_text","slide_id":"slide-1","id":"text-1","paragraphs":[{"runs":[{"text":"First update"}]}]},
         {"op":"set_rich_text","slide_id":"slide-1","id":"blocked-text","paragraphs":[{"runs":[{"text":"Blocked update"}]}]}
     ]})).unwrap_err().to_string();
-    for expected in ["operation 2", "slide-1", "blocked-text", "a:rPr@kern"] { assert!(error.contains(expected), "{expected}: {error}"); }
+    for expected in ["operation 2", "slide-1", "blocked-text", "a:m"] { assert!(error.contains(expected), "{expected}: {error}"); }
     assert_eq!(export_document(&document), bytes);
 }
 
@@ -533,20 +643,54 @@ fn native_office_table_cell_retains_alternative_language_on_text_edit() {
 
 #[test]
 fn fields_and_unknown_styles_preserve_original_and_reject_lossy_edits() {
-    for content in [
-        "<a:fld id='{00000000-0000-0000-0000-000000000001}' type='slidenum'><a:rPr/><a:t>7</a:t></a:fld>",
-        "<a:r><a:rPr kumimoji='1'/><a:t>unknown</a:t></a:r>",
-        "<a:r><a:rPr u='dbl'/><a:t>double underline</a:t></a:r>",
-        "<a:r><a:rPr><a:latin typeface='Arial'/></a:rPr><a:t>partial font</a:t></a:r>",
-        "<a:r><a:rPr><a:solidFill><a:srgbClr val='000000'><a:alpha val='50000'/></a:srgbClr></a:solidFill></a:rPr><a:t>transparent</a:t></a:r>",
+    // A text that takes a part of its style from its master is written value by value (issue #168): what the model does not have stays with both
+    // halves of the run.
+    for (content, kept) in [
+        ("<a:r><a:rPr kumimoji='1'/><a:t>unknown</a:t></a:r>", "kumimoji='1'"),
+        ("<a:r><a:rPr u='dbl'/><a:t>double underline</a:t></a:r>", "u='dbl'"),
+        ("<a:r><a:rPr><a:latin typeface='Arial'/></a:rPr><a:t>partial font</a:t></a:r>", "<a:latin typeface='Arial'/>"),
+        ("<a:r><a:rPr><a:solidFill><a:srgbClr val='000000'><a:alpha val='50000'/></a:srgbClr></a:solidFill></a:rPr><a:t>transparent</a:t></a:r>", "<a:solidFill><a:srgbClr val='000000'><a:alpha val='50000'/></a:srgbClr></a:solidFill>"),
     ] {
         let bytes = body_fixture(&format!("<p:txBody><a:bodyPr/><a:lstStyle/><a:p>{content}</a:p></p:txBody>"));
         let document = open(&bytes); assert_eq!(export_document(&document), bytes);
         let current = element(document["deck"]["slides"][0]["elements"][0].clone());
         let edited = apply_range(current, 0, 1, RunStyle { bold: Some(true), ..Default::default() }).unwrap();
-        assert!(matches!(transact(&document, value(edited)), Err(aislide_core::Error::Unsupported(_))), "{content}");
+        let package = Package::open(export_document(&transact(&document, value(edited)).unwrap()["document"])).unwrap();
+        let xml = package.text("ppt/slides/slide1.xml").unwrap();
+        assert_eq!(xml.matches("<a:r>").count(), 2, "{xml}");
+        assert_eq!(xml.matches(kept).count(), 2, "{xml}");
+        // The first half is bold, and nothing else is new.
+        assert_eq!(xml.matches(" b=\"1\"").count(), 1, "{xml}");
+        let body = &xml[xml.find("<p:txBody>").unwrap()..xml.find("</p:txBody>").unwrap()];
+        for other in ["sz=", " i=", "algn=", "lnSpc", "buNone"] { assert!(!body.contains(other), "{other}: {body}"); }
         assert_eq!(export_document(&document), bytes);
     }
+}
+
+/// The number of a slide is a field. It takes another look like any text and stays a field, and its words are not for an edit to write.
+#[test]
+fn a_field_takes_another_look_and_no_other_words() {
+    let field = "<a:fld id='{00000000-0000-0000-0000-000000000001}' type='slidenum'><a:rPr/><a:t>7</a:t></a:fld>";
+    let bytes = body_fixture(&format!("<p:txBody><a:bodyPr/><a:lstStyle/><a:p>{field}</a:p></p:txBody>"));
+    let document = open(&bytes);
+    assert_eq!(export_document(&document), bytes);
+    let current = document["deck"]["slides"][0]["elements"][0].clone();
+    let edited = apply_range(element(current.clone()), 0, 1, RunStyle { bold: Some(true), ..Default::default() }).unwrap();
+    let saved = export_document(&transact(&document, value(edited)).unwrap()["document"]);
+    let xml = Package::open(saved.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let body = roxmltree::Document::parse(&xml).unwrap();
+    let written = body.descendants().find(|node| node.tag_name().name() == "fld").unwrap();
+    assert_eq!((written.attribute("id"), written.attribute("type")), (Some("{00000000-0000-0000-0000-000000000001}"), Some("slidenum")));
+    let look = written.children().find(|node| node.tag_name().name() == "rPr").unwrap();
+    assert_eq!((look.attribute("b"), written.descendants().find(|node| node.tag_name().name() == "t").and_then(|node| node.text())), (Some("1"), Some("7")));
+    let again = open(&saved)["deck"]["slides"][0]["elements"][0].clone();
+    assert_eq!(again["format"]["paragraphs"][0]["runs"][0]["field"], current["format"]["paragraphs"][0]["runs"][0]["field"]);
+    let mut other = current;
+    other["text"] = json!("8");
+    other["format"]["paragraphs"][0]["runs"][0]["text"] = json!("8");
+    other["format"]["paragraphs"][0]["runs"][0].as_object_mut().unwrap().remove("field");
+    assert!(matches!(transact(&document, other), Err(aislide_core::Error::Unsupported(_))));
+    assert_eq!(export_document(&document), bytes);
 }
 
 #[test]
@@ -590,19 +734,63 @@ fn rich_rendering_uses_actual_run_sizes_not_larger_frame_defaults() {
 
 #[test]
 fn rich_bullet_markers_use_the_same_line_height_in_measurement_and_rendering() {
+    // The bullet is as large as its text, whatever the size of the text element: only the larger one is higher than the element.
+    for (size, height) in [(12, 13.8), (30, 34.5)] {
+        for bullet in ["bullet", "numbered"] {
+            let mut input = text_element();
+            input["text"] = json!("Item");
+            input["width"] = json!(260);
+            input["height"] = json!(20);
+            input["font_size"] = json!(40);
+            input["format"] = json!({"paragraphs":[{"bullet":bullet,"runs":[{"text":"Item","style":{"font_size":size}}]}]});
+            let measured = execute_request(json!({"op":"measure_layout","deck":deck(input.clone())})).unwrap();
+            let preview = execute_request(json!({"op":"render_element_preview","element":input})).unwrap();
+            let rendered_overflow = preview["warnings"].as_array().unwrap().iter().any(|warning| warning["code"] == "TEXT_OVERFLOW");
+            assert_eq!(rendered_overflow, size == 30, "{bullet}: {preview}");
+            assert_eq!(measured["measurements"][0]["overflow"], rendered_overflow, "{bullet}: {measured}");
+            assert!((measured["measurements"][0]["measured_height"].as_f64().unwrap() - height).abs() < 0.01, "{bullet}: {measured}");
+        }
+    }
+}
+
+/// The preview places bullets and levels by these numbers, so PowerPoint gets all of them, also where a paragraph states none.
+#[test]
+fn default_list_indents_are_written_to_the_file_and_read_back() {
+    let mut input = text_element();
+    input["text"] = json!("One\nTwo\nThree\nFour\nFive\nSix");
+    input["font_size"] = json!(20);
+    input["format"] = json!({"paragraphs":[
+        {"bullet":"bullet","runs":[{"text":"One"}]},
+        {"bullet":"bullet","level":1,"runs":[{"text":"Two"}]},
+        {"bullet":"numbered","level":2,"runs":[{"text":"Three"}]},
+        {"level":1,"runs":[{"text":"Four"}]},
+        {"bullet":"numbered","margin_left":95250,"runs":[{"text":"Five"}]},
+        {"runs":[{"text":"Six"}]}
+    ]});
+    let bytes = export_deck(deck(input.clone()));
+    let package = Package::open(bytes.clone()).unwrap();
+    let xml = roxmltree::Document::parse(package.text("ppt/slides/slide1.xml").unwrap()).unwrap();
+    let places: Vec<_> = xml.descendants().filter(|node| node.tag_name().name() == "pPr").map(|node| (node.attribute("lvl"), node.attribute("marL"), node.attribute("indent"))).collect();
+    assert_eq!(places, [
+        (None, Some("190500"), Some("-133350")),
+        (Some("1"), Some("476250"), Some("-133350")),
+        (Some("2"), Some("857250"), Some("-285750")),
+        (Some("1"), Some("285750"), Some("0")),
+        (None, Some("95250"), Some("-95250")),
+        (None, None, None),
+    ]);
+    let reopened = open(&bytes);
+    let before = execute_request(json!({"op":"render_element_preview","element":input})).unwrap();
+    let after = execute_request(json!({"op":"render_element_preview","element":reopened["deck"]["slides"][0]["elements"][0]})).unwrap();
+    assert_eq!(before["svg"], after["svg"], "the opened list is drawn where the authored one was");
+    // A text whose lines are all alike stays a plain text with a bullet.
     for bullet in ["bullet", "numbered"] {
         let mut input = text_element();
-        input["text"] = json!("Item");
-        input["width"] = json!(260);
-        input["height"] = json!(20);
-        input["font_size"] = json!(40);
-        input["format"] = json!({"paragraphs":[{"bullet":bullet,"runs":[{"text":"Item","style":{"font_size":12}}]}]});
-        let measured = execute_request(json!({"op":"measure_layout","deck":deck(input.clone())})).unwrap();
-        let preview = execute_request(json!({"op":"render_element_preview","element":input})).unwrap();
-        let rendered_overflow = preview["warnings"].as_array().unwrap().iter().any(|warning| warning["code"] == "TEXT_OVERFLOW");
-        assert!(rendered_overflow);
-        assert_eq!(measured["measurements"][0]["overflow"], rendered_overflow, "{bullet}: {measured}");
-        assert!((measured["measurements"][0]["measured_height"].as_f64().unwrap() - 46.0).abs() < 0.01);
+        input["text"] = json!("One\nTwo");
+        input["format"] = json!({"bullet":bullet});
+        let opened = open(&export_deck(deck(input)))["deck"]["slides"][0]["elements"][0]["format"].clone();
+        assert_eq!(opened["bullet"], bullet);
+        assert!(opened["paragraphs"].as_array().is_none_or(Vec::is_empty), "{bullet}: {opened}");
     }
 }
 

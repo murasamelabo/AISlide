@@ -1,7 +1,7 @@
 ﻿import { useEffect, useId, useImperativeHandle, useRef, useState } from 'react'
 import type { Ref } from 'react'
 import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Italic, List, ListOrdered, Underline, Subscript, Superscript, Highlighter, Plus, RotateCcw, X } from 'lucide-react'
-import { cssColor } from './design'
+import { cssColor, formInsets } from './design'
 import { Tool } from './Tool'
 import type { Element, TextFormat, Theme, RichParagraph, RichSpacing, RunStyle } from './types'
 import { core } from './api'
@@ -111,10 +111,15 @@ function TextControlsDraft({ element, theme, onChange, textLabel = 'Text content
   const busy = working || disabled
   const range = unicodeRange(textDraft ?? element.text, selection.start, selection.end)
   const format = element.format ?? {}
+  // What the form leaves around the words while nobody has set a padding, in the whole pixels that the fields take.
+  const form = formInsets(element)
+  const ownPadding = { left: Math.round(form.left), right: Math.round(form.right), top: Math.round(form.top), bottom: Math.round(form.bottom) }
   const hasRich = Boolean(format.paragraphs?.length && element.text)
   const selected = range.end > range.start
-  const paragraphs = format.paragraphs?.length ? format.paragraphs : element.text.split('\n').map((text) => ({ runs: [{ text, style: {} }] }))
-  const selectedParagraph = Math.min(paragraphIndex, paragraphs.length - 1)
+  const paragraphs: RichParagraph[] = format.paragraphs?.length ? format.paragraphs : element.text.split('\n').map((text) => ({ runs: [{ text, style: {} }] }))
+  // A line behind a line break belongs to the paragraph before it, which has its style.
+  const heads = paragraphs.flatMap((paragraph, index) => paragraph.continued ? [] : [index])
+  const selectedParagraph = Math.min(paragraphIndex, heads.length - 1)
   const changeFormat = (patch: TextFormat) => onChange({ ...element, format: { ...format, ...patch } })
   async function prepare(style?: RunStyle, wholeText = false) {
     if (pending.current || busy || composing.current) return
@@ -162,14 +167,15 @@ function TextControlsDraft({ element, theme, onChange, textLabel = 'Text content
       {(['left', 'right', 'top', 'bottom'] as const).map(side => {
         const horizontal = side === 'left' || side === 'right'
         const opposite = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' } as const
-        const padding = format.padding ?? (element.type === 'shape' ? { left: 6, right: 6, top: 4, bottom: 4 } : { left: 0, right: 0, top: 0, bottom: 0 })
+        // The first side that somebody fills in moves no other side of the words.
+        const padding = format.padding ?? ownPadding
         const draft = paddingDrafts[side]
         return <label className="field" key={side}>{side[0].toUpperCase() + side.slice(1)}<input aria-label={`Text padding ${side}`} type="number" min={0} max={Math.max(0, (horizontal ? element.width : element.height) - (padding[opposite[side]] ?? 0) - 1)} step={1} value={(draft?.padding === format.padding ? draft?.value : undefined) ?? format.padding?.[side] ?? ''} placeholder="Default" onBlur={() => setPaddingDrafts(drafts => ({ ...drafts, [side]: undefined }))} onChange={event => { const value = event.currentTarget.value; setPaddingDrafts(drafts => ({ ...drafts, [side]: { value, padding: format.padding } })); if (value && event.currentTarget.validity.valid) changeFormat({ inherit_layout: false, padding: { ...padding, [side]: event.currentTarget.valueAsNumber } }) }} /></label>
       })}
     </div><Tool label="Use default text padding" disabled={format.padding == null} onClick={() => changeFormat({ inherit_layout: false, padding: null })}><RotateCcw size={20} /></Tool></fieldset>
     <label className="field">Hyperlink<input aria-label="Hyperlink" type="text" placeholder="https://" maxLength={2048} value={format.hyperlink ?? ''} onChange={(event) => changeFormat({ hyperlink: event.target.value || null })} /></label>
     </fieldset>
-    <ParagraphControls paragraph={paragraphs[selectedParagraph]} paragraphIndex={selectedParagraph} paragraphCount={paragraphs.length} onSelectParagraph={setParagraphIndex} disabled={busy || textDraft !== null} onChange={(patch) => changeFormat({ inherit_layout: false, paragraphs: paragraphs.map((paragraph, index) => index === selectedParagraph ? { ...paragraph, ...patch } : paragraph) })} />
+    <ParagraphControls paragraph={paragraphs[heads[selectedParagraph]]} paragraphIndex={selectedParagraph} paragraphCount={heads.length} onSelectParagraph={setParagraphIndex} disabled={busy || textDraft !== null} onChange={(patch) => changeFormat({ inherit_layout: false, paragraphs: paragraphs.map((paragraph, index) => index === heads[selectedParagraph] ? { ...paragraph, ...patch } : paragraph) })} />
     {error && <p role="alert">{error}</p>}
   </fieldset>
 }

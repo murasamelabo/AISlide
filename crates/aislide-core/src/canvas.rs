@@ -1,4 +1,4 @@
-﻿use crate::{model::{Deck, Element, validate_deck}, native::{P, child}, package::Package, pptx::parse, Error, Result};
+﻿use crate::{design::Design, layout_patterns::Canvas, model::{Deck, Element, validate_deck}, native::{P, child}, package::Package, pptx::parse, Error, Result};
 use serde::{Deserialize, Serialize};
 
 const NS: &str = "urn:aislide:canvas:1";
@@ -17,54 +17,208 @@ pub fn validate_size(width: u32, height: u32) -> Result<()> {
 pub fn resize(mut deck: Deck, width: u32, height: u32, mode: ResizeMode) -> Result<Deck> {
     validate_deck(&deck)?;
     validate_size(width, height)?;
-    if matches!(mode, ResizeMode::Scale) {
-        let factors = (f64::from(width) / f64::from(deck.width), f64::from(height) / f64::from(deck.height));
-        for slide in &mut deck.slides { scale_elements(&mut slide.elements, factors); }
-        if let Some(design) = &mut deck.design {
-            for master in &mut design.masters { scale_elements(&mut master.elements, factors); }
-            for layout in &mut design.layouts { scale_elements(&mut layout.elements, factors); }
+    let factors = (f64::from(width) / f64::from(deck.width), f64::from(height) / f64::from(deck.height));
+    let canvas = (f64::from(width), f64::from(height));
+    let scale = matches!(mode, ResizeMode::Scale);
+    // Keep is about the content of the slides. The masters and layouts stay as they are too while they fit. Where an element of one does not,
+    // nobody can move it out of the way first: they all follow the canvas, and with them the placeholders of slides that have no place of
+    // their own but take the one of their layout.
+    let templates = scale || deck.design.as_ref().is_some_and(|design| design.masters.iter().map(|master| &master.elements)
+        .chain(design.layouts.iter().map(|layout| &layout.elements)).flatten().any(|element| !fits(element, canvas)));
+    if let Some(design) = deck.design.as_mut().filter(|_| templates) { scale_templates(design, factors, factors.0.min(factors.1)); }
+    for slide in &mut deck.slides {
+        for element in &mut slide.elements {
+            let inherits = templates && matches!(element, Element::Text { format, .. } if format.inherit_layout);
+            if scale || inherits { scale_elements(std::slice::from_mut(element), factors); }
+            if inherits { limit_font_sizes(std::slice::from_mut(element)); }
+        }
+        let outside: Vec<_> = slide.elements.iter().filter(|element| !scale && !fits(element, canvas)).collect();
+        if let Some((id, x, y, element_width, element_height)) = outside.first().map(|element| element.bounds()) {
+            let others = if outside.len() > 1 { format!(", and neither do {} more of its elements", outside.len() - 1) } else { String::new() };
+            return Err(Error::Invalid(format!("resize_canvas keep leaves slide elements where they are, but slide {} element {id} (x {}, y {}, {}x{}) does not fit the new {width}x{height} canvas{others}; move or resize it first (a managed part with update_part and a new layout), or use mode scale, which scales the slides with the canvas", slide.id, number(x), number(y), number(element_width), number(element_height))));
+        }
+        for root in &slide.elements {
+            let Some((id, size)) = crate::model::element_list(std::slice::from_ref(root)).into_iter().filter(|_| scale).find_map(|element| unreadable_size(element).map(|size| (element.bounds().0, size))) else { continue; };
+            let place = if id == root.bounds().0 { id.to_owned() } else { format!("{id} in {}", root.bounds().0) };
+            return Err(Error::Invalid(format!("resize_canvas scale to {width}x{height} would give slide {} element {place} a font size of {}px, and text sizes must be 8-120px; choose a canvas closer to {}x{}, change that size first, or use mode keep", slide.id, number(size), deck.width, deck.height)));
         }
     }
     deck.width = width; deck.height = height;
-    validate_deck(&deck)?;
+    validate_deck(&deck).map_err(|error| match error { Error::Invalid(message) => Error::Invalid(format!("resize_canvas to {width}x{height}: {message}")), other => other })?;
     Ok(deck)
+}
+
+fn scale_templates(design: &mut Design, factors: (f64, f64), uniform: f64) {
+    for elements in design.masters.iter_mut().map(|master| &mut master.elements).chain(design.layouts.iter_mut().map(|layout| &mut layout.elements)) {
+        scale_elements_with_styles(elements, factors, uniform);
+        limit_font_sizes(elements);
+    }
+}
+
+/// The page for which presets, parts and new objects are made.
+pub(crate) const USUAL: (u32, u32) = (1280, 720);
+
+fn from_usual((width, height): (u32, u32)) -> (f64, f64) { (f64::from(width) / f64::from(USUAL.0), f64::from(height) / f64::from(USUAL.1)) }
+
+/// Brings templates from the usual page to one of another size, as `resize` does.
+pub(crate) fn fit_templates(design: &mut Design, page: (u32, u32)) {
+    let factors = from_usual(page);
+    if page != USUAL { scale_templates(design, factors, factors.0.min(factors.1)); }
+}
+
+/// The deck on the usual page, as if it had come to its own from there. Sizes stop at what a text can have: `return_to` takes up again what
+/// nobody has changed meanwhile.
+pub(crate) fn to_usual(deck: &Deck) -> Deck {
+    let (across, down) = from_usual((deck.width, deck.height));
+    let (factors, uniform) = ((1.0 / across, 1.0 / down), 1.0 / across.min(down));
+    let mut usual = deck.clone();
+    (usual.width, usual.height) = USUAL;
+    for slide in &mut usual.slides { scale_elements_with_styles(&mut slide.elements, factors, uniform); limit_font_sizes(&mut slide.elements); }
+    if let Some(design) = &mut usual.design { scale_templates(design, factors, uniform); }
+    usual
+}
+
+/// Brings a deck back to the page of `own`, which `usual` shows on the usual page as it was before the change.
+pub(crate) fn return_to(changed: &mut Deck, usual: &Deck, own: &Deck) -> Result<()> {
+    let factors = from_usual((own.width, own.height));
+    let back = |elements: &mut [Element], before: &[Element], own: &[Element]| -> Result<()> {
+        for element in elements {
+            let id = element.bounds().0;
+            let find = |list: &[Element]| list.iter().find(|entry| entry.bounds().0 == id).cloned();
+            let kept = match find(before) { Some(before) => serde_json::to_value(&before)? == serde_json::to_value(&*element)?, None => false };
+            match find(own).filter(|_| kept) {
+                Some(own) => *element = own,
+                None => { scale_elements(std::slice::from_mut(element), factors); limit_font_sizes(std::slice::from_mut(element)); }
+            }
+        }
+        Ok(())
+    };
+    (changed.width, changed.height) = (own.width, own.height);
+    for ((slide, before), own) in changed.slides.iter_mut().zip(&usual.slides).zip(&own.slides) { back(&mut slide.elements, &before.elements, &own.elements)?; }
+    let Some(design) = &mut changed.design else { return Ok(()); };
+    let (before, own) = (usual.design.clone().unwrap_or_default(), own.design.clone().unwrap_or_default());
+    for master in &mut design.masters {
+        let find = |list: &[crate::design::Master]| list.iter().find(|entry| entry.id == master.id).map(|entry| entry.elements.clone()).unwrap_or_default();
+        let (before, own) = (find(&before.masters), find(&own.masters));
+        back(&mut master.elements, &before, &own)?;
+    }
+    for layout in &mut design.layouts {
+        let find = |list: &[crate::design::SlideLayout]| list.iter().find(|entry| entry.id == layout.id).map(|entry| entry.elements.clone()).unwrap_or_default();
+        let (before, own) = (find(&before.layouts), find(&own.layouts));
+        back(&mut layout.elements, &before, &own)?;
+    }
+    // One of the two may be as it was while the other one was made anew.
+    crate::design::follow_layouts(changed);
+    Ok(())
+}
+
+const FONT_SIZES: std::ops::RangeInclusive<f64> = 8.0..=120.0;
+/// A run may be larger than a frame can say, as a numeral is that fills its frame.
+const RUN_SIZES: std::ops::RangeInclusive<f64> = 8.0..=400.0;
+
+fn number(value: f64) -> f64 { (value * 100.0).round() / 100.0 }
+
+/// Whether an element lies inside the canvas, as `validate_deck` asks for.
+fn fits(element: &Element, canvas: (f64, f64)) -> bool {
+    let (_, x, y, width, height) = element.bounds();
+    x >= 0.0 && y >= 0.0 && x + width <= canvas.0 + 0.01 && y + height <= canvas.1 + 0.01 || crate::model::lies_on(element, canvas)
+}
+
+/// The first font size of an element that it cannot have.
+fn unreadable_size(element: &Element) -> Option<f64> {
+    let outside = |size: &f64| !FONT_SIZES.contains(size);
+    match element {
+        Element::Text { font_size, format, .. } | Element::Shape { font_size, format, .. } => Some(*font_size).filter(outside)
+            .or_else(|| format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).filter_map(|run| run.style.font_size).find(|size| !RUN_SIZES.contains(size))),
+        Element::Table { font_size, format, .. } => Some(*font_size).filter(outside).or_else(|| format.clone().run_sizes().map(|size| *size).find(|size| !RUN_SIZES.contains(size))),
+        _ => None,
+    }
+}
+
+/// Holds the text of masters and layouts at sizes that a deck can have: their scaled text is only a pattern for new slides.
+fn limit_font_sizes(elements: &mut [Element]) {
+    let limit = |size: &mut f64| *size = size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+    for element in elements {
+        match element {
+            Element::Text { font_size, format, .. } | Element::Shape { font_size, format, .. } => {
+                limit(font_size);
+                format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs).filter_map(|run| run.style.font_size.as_mut()).for_each(|size| *size = size.clamp(*RUN_SIZES.start(), *RUN_SIZES.end()));
+            }
+            Element::Table { font_size, format, .. } => {
+                limit(font_size);
+                format.run_sizes().for_each(|size| *size = size.clamp(*RUN_SIZES.start(), *RUN_SIZES.end()));
+            }
+            Element::Group { children, .. } => limit_font_sizes(children),
+            _ => {}
+        }
+    }
 }
 
 fn scale_elements(elements: &mut [Element], factors: (f64, f64)) {
     scale_elements_with_styles(elements, factors, factors.0.min(factors.1));
 }
 
+/// The frame of an element, to change it.
+fn sides(element: &mut Element) -> [&mut f64; 4] {
+    match element {
+        Element::Text { x, y, width, height, .. } | Element::Rect { x, y, width, height, .. }
+        | Element::Polygon { x, y, width, height, .. } | Element::Shape { x, y, width, height, .. }
+        | Element::Table { x, y, width, height, .. } | Element::Chart { x, y, width, height, .. }
+        | Element::Picture { x, y, width, height, .. } | Element::Connector { x, y, width, height, .. }
+        | Element::Group { x, y, width, height, .. } => [x, y, width, height],
+    }
+}
+
+fn set_sides(element: &mut Element, place: [f64; 4]) {
+    for (side, value) in sides(element).into_iter().zip(place) { *side = value; }
+}
+
+/// Scales the frames by `factors` and with them what is measured against a frame, as the padding of a text is. Everything that would look
+/// stretched, like text and lines, takes the `uniform` factor.
 fn scale_elements_with_styles(elements: &mut [Element], factors: (f64, f64), uniform: f64) {
     for element in elements {
-        let (x, y, width, height) = match element {
-            Element::Text { x, y, width, height, .. } | Element::Rect { x, y, width, height, .. }
-            | Element::Polygon { x, y, width, height, .. } | Element::Shape { x, y, width, height, .. }
-            | Element::Table { x, y, width, height, .. } | Element::Chart { x, y, width, height, .. }
-            | Element::Picture { x, y, width, height, .. } | Element::Connector { x, y, width, height, .. }
-            | Element::Group { x, y, width, height, .. } => (x, y, width, height),
-        };
-        *x *= factors.0; *y *= factors.1; *width *= factors.0; *height *= factors.1;
+        let place = crate::model::placed(element, factors);
+        // What is measured along the sides of an object on its side takes the factors of these.
+        let factors = if crate::native::lies_on_side(crate::model::turn(element), factors) { (factors.1, factors.0) } else { factors };
+        set_sides(element, place);
         match element {
             Element::Text { font_size, format, .. } | Element::Shape { font_size, format, .. } => {
-                *font_size *= uniform;
-                for paragraph in &mut format.paragraphs {
-                    for run in &mut paragraph.runs { if let Some(size) = &mut run.style.font_size { *size *= uniform; } }
-                    for value in [&mut paragraph.margin_left, &mut paragraph.indent].into_iter().flatten() { *value = (f64::from(*value) * uniform).round() as i32; }
-                    for tab in &mut paragraph.tabs { tab.position = (f64::from(tab.position) * uniform).round() as i32; }
-                    for spacing in [&mut paragraph.line_spacing, &mut paragraph.space_before, &mut paragraph.space_after].into_iter().flatten() {
-                        if let crate::rich_text::Spacing::Points(value) = spacing { *value = (f64::from(*value) * uniform).round() as u32; }
-                    }
-                }
+                crate::rich_text::scale_frame(font_size, &format.paragraphs, uniform);
+                scale_paragraphs(&mut format.paragraphs, uniform);
+                if let Some(padding) = &mut format.padding { padding.scale(factors.0, factors.1); }
             }
-            Element::Table { font_size, .. } => *font_size *= uniform,
-            Element::Group { children, .. } => {
-                scale_elements_with_styles(children, (1.0, 1.0), uniform);
+            Element::Table { width, height, font_size, format, .. } => {
+                *font_size *= uniform;
+                format.follow_frame(*width, *height);
+                format.scale_cells(factors.0, factors.1, uniform);
+                for text in format.cell_texts() { scale_paragraphs(&mut text.paragraphs, uniform); }
+            }
+            Element::Chart { options, .. } => if let Some(style) = &mut options.style { style.text_size = (style.text_size * uniform).clamp(8.0, 40.0); },
+            Element::Group { view_width, view_height, children, .. } => {
+                // The size of a group within itself goes along, so that it stays as large as its frame. PowerPoint leaves text and lines alone
+                // where the two differ, and a preview would scale the text a second time.
+                let view = (*view_width * factors.0, *view_height * factors.1);
+                let factors = if [view.0, view.1].iter().all(|size| (1.0..=4096.0).contains(size)) { (*view_width, *view_height) = view; factors } else { (1.0, 1.0) };
+                scale_elements_with_styles(children, factors, uniform);
             }
             _ => {}
         }
+        // A line stops at the ends of the range that it can have, as a line of a file does that is thinner or thicker.
         match element {
-            Element::Shape { stroke_width, .. } | Element::Polygon { stroke_width, .. } | Element::Connector { stroke_width, .. } => *stroke_width *= uniform,
+            Element::Shape { stroke_width, .. } | Element::Polygon { stroke_width, .. } => *stroke_width = (*stroke_width * uniform).min(20.0),
+            Element::Connector { stroke_width, .. } => *stroke_width = (*stroke_width * uniform).clamp(0.5, 20.0),
             _ => {}
+        }
+    }
+}
+
+fn scale_paragraphs(paragraphs: &mut [crate::rich_text::RichParagraph], uniform: f64) {
+    for paragraph in paragraphs {
+        for run in &mut paragraph.runs { if let Some(size) = &mut run.style.font_size { crate::rich_text::scale_run(size, uniform); } }
+        for value in [&mut paragraph.margin_left, &mut paragraph.indent].into_iter().flatten() { *value = (f64::from(*value) * uniform).round() as i32; }
+        for tab in &mut paragraph.tabs { tab.position = (f64::from(tab.position) * uniform).round() as i32; }
+        for spacing in [&mut paragraph.line_spacing, &mut paragraph.space_before, &mut paragraph.space_after].into_iter().flatten() {
+            if let crate::rich_text::Spacing::Points(value) = spacing { *value = (f64::from(*value) * uniform).round() as u32; }
         }
     }
 }
@@ -76,7 +230,10 @@ pub(crate) fn physical_size(package: &Package, main: &str) -> Result<(u64, u64)>
     Ok((dimension("cx")?, dimension("cy")?))
 }
 
-pub(crate) fn native_size(package: &Package, main: &str) -> Result<(u32, u32)> {
+/// The page of a presentation in pixels, and whether everything on it has the scale of the page. The second reading takes a page as it is
+/// wherever the model has such a page: a text of 24 pt then has the same part of it as in the file. The first reading makes the longer side
+/// 1280 px, unless the file says that it has a size of its own.
+pub(crate) fn native_size(package: &Package, main: &str, second: bool) -> Result<((u32, u32), bool)> {
     let (physical_width, physical_height) = physical_size(package, main)?;
     let xml = parse(package.text(main)?)?;
     let size = child(xml.root_element(), P, "sldSz").ok_or_else(|| Error::Invalid("slide size missing".into()))?;
@@ -90,17 +247,85 @@ pub(crate) fn native_size(package: &Package, main: &str) -> Result<(u32, u32)> {
             let width = value("width").and_then(|value| u32::try_from(value).ok()).ok_or_else(|| Error::Invalid("page width metadata".into()))?;
             let height = value("height").and_then(|value| u32::try_from(value).ok()).ok_or_else(|| Error::Invalid("page height metadata".into()))?;
             validate_size(width, height)?;
-            return Ok((width, height));
+            return Ok(((width, height), true));
         }
     }
     let width = physical_width as f64 / 9525.0; let height = physical_height as f64 / 9525.0;
     if size.attribute("type") == Some("custom") && width.fract() == 0.0 && height.fract() == 0.0 && validate_size(width as u32, height as u32).is_ok() {
-        return Ok((width as u32, height as u32));
+        return Ok(((width as u32, height as u32), true));
     }
+    if second && validate_size(width.round() as u32, height.round() as u32).is_ok() { return Ok(((width.round() as u32, height.round() as u32), true)); }
     let factor = (1280.0 / width.max(height)).max(320.0 / width.min(height));
     let dimensions = ((width * factor).round() as u32, (height * factor).round() as u32);
     validate_size(dimensions.0, dimensions.1)?;
-    Ok(dimensions)
+    Ok((dimensions, false))
+}
+
+/// What a page has of the one of 1280 x 720 px for which parts and new objects are made: of a smaller one the share of each side, and for a page
+/// that is larger in both directions one factor.
+pub(crate) fn share((width, height): (f64, f64)) -> (f64, f64) {
+    let (across, down) = (width / 1280.0, height / 720.0);
+    let even = across.min(down);
+    if even > 1.0 { (even, even) } else { (across.min(1.0), down.min(1.0)) }
+}
+
+/// Brings a new object to a page of another size than the one it is made for. On a smaller page it has the same share of the sides; its text
+/// keeps its size, and the rows of a table their height as long as the page has room for them. On a larger page all of it is larger.
+pub(crate) fn place_object(object: &mut Element, page: Option<Canvas>) -> Result<()> {
+    let Some(Canvas { width, height }) = page else { return Ok(()); };
+    validate_size(width, height)?;
+    let (across, down) = share((f64::from(width), f64::from(height)));
+    if across > 1.0 {
+        scale_elements(std::slice::from_mut(object), (across, down));
+        limit_font_sizes(std::slice::from_mut(object));
+        return Ok(());
+    }
+    let (_, x, y, wide, high) = object.bounds();
+    let top = y * down;
+    let high = if matches!(object, Element::Table { .. }) { high.min(656.0 * down - top) } else { (high * down).max(1.0) };
+    set_sides(object, [x * across, top, wide * across, high]);
+    if let Element::Table { width, height, format, .. } = object { format.follow_frame(*width, *height); }
+    Ok(())
+}
+
+/// Brings a new picture to a page of another size. It keeps the size that was asked for unless the page is smaller than that, and stands in the
+/// middle where its usual place would lead it over an edge.
+pub(crate) fn place_asset(picture: &mut Element, page: Option<Canvas>) -> Result<()> {
+    let Some(Canvas { width, height }) = page else { return Ok(()); };
+    validate_size(width, height)?;
+    let (page, (_, x, y, wide, high)) = ((f64::from(width), f64::from(height)), picture.bounds());
+    let (across, down) = share(page);
+    let margin = 64.0 * across.min(down);
+    let fit = if wide > page.0 || high > page.1 { ((page.0 - 2.0 * margin) / wide).min((page.1 - 2.0 * margin) / high) } else { 1.0 };
+    let (wide, high) = (wide * fit, high * fit);
+    let start = |usual: f64, size: f64, page: f64| if usual + size <= page { usual } else { (page - size) / 2.0 };
+    set_sides(picture, [start(x * across, wide, page.0), start(y * down, high, page.1), wide, high]);
+    Ok(())
+}
+
+/// The place of a new part that has none of its own. Parts are drawn for a page of 1280 x 720 px, and a page that does not hold them there gives
+/// them the same share of it. `None` leaves them where they are: on that page, in the region that a layout of a preset has for them, or on a
+/// larger page, where all of the part grows once it is drawn.
+pub(crate) fn place_of_part(deck: &Deck, slide_id: &str) -> Option<crate::parts::PartLayout> {
+    let (width, height) = (f64::from(deck.width), f64::from(deck.height));
+    let region = deck.slides.iter().any(|slide| slide.id == slide_id && slide.layout_id.as_deref() == Some("preset-visual-content"));
+    if region || width >= 1216.0 && height >= 656.0 { return None; }
+    let (across, down) = share((width, height));
+    Some(crate::parts::PartLayout { x: 64.0 * across, y: 144.0 * down, width: 1152.0 * across, height: 512.0 * down, show_title: true, fit: Default::default() })
+}
+
+/// `spec` with a place on the page, for a new part.
+pub(crate) fn placed(deck: &Deck, slide_id: &str, spec: &crate::parts::PartSpec) -> crate::parts::PartSpec {
+    let mut spec = spec.clone();
+    if spec.layout.is_none() { spec.layout = place_of_part(deck, slide_id); }
+    spec
+}
+
+/// What a page that does not come in its own size says about itself. `physical` is its size in EMU.
+pub(crate) fn scale_message((width, height): (u32, u32), physical: (f64, f64)) -> String {
+    let inches = |value: f64| (value / 914_400.0 * 100.0).round() / 100.0;
+    let look = if f64::from(width) * 9525.0 < physical.0 { "larger" } else { "smaller" };
+    format!("PAGE_SIZE_APPROXIMATED: the page of {} x {} inches is read as {width} x {height} pixels. Positions and sizes follow that scale, but texts and lines keep their own size, so they look {look} than in PowerPoint; the PPTX keeps its page", inches(physical.0), inches(physical.1))
 }
 
 pub(crate) fn write_page(package: &mut Package, main: &str, width: u32, height: u32, scale: (f64, f64)) -> Result<()> {

@@ -1,7 +1,8 @@
 ﻿//! In-memory static export of the validated native scene. No files, Office,
 //! browser, network, or source mutations. Scene pixels are 1/96 inch; scale
 //! changes raster resolution, not PDF paper size. PDF uses vector paths,
-//! including outlined text, and embedded raster pictures. Top-level objects
+//! including outlined text, and embedded raster pictures, each once for all
+//! pages that show it. Top-level objects
 //! containing generated effects are rasterized at 2x with an explicit warning;
 //! other objects remain vector. SVG pictures use the warned PNG fallback.
 //! A positioned invisible Unicode layer provides search/selection and basic
@@ -36,7 +37,7 @@ use crate::{
 };
 use image::{ExtendedColorType, ImageEncoder};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, io::Write, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, io::Write, time::{Duration, Instant}};
 
 pub const MAX_DIMENSION: u32 = 8192;
 pub const MAX_RENDER_BYTES: usize = 128 * 1024 * 1024;
@@ -229,12 +230,14 @@ pub struct PreviewOptions {
     pub max_output_bytes: usize,
     pub format: PreviewFormat,
     pub overflow: PreviewOverflow,
+    /// true adds the preflight of the drawn pages, so that one request answers with the pictures and with what there is to correct in them.
+    pub preflight: bool,
 }
 
 impl Default for PreviewOptions {
     fn default() -> Self {
         Self { page_indices: None, max_dimension: 1280, layout: PreviewLayout::Pages, max_output_bytes: 2 * 1024 * 1024,
-            format: PreviewFormat::Png, overflow: PreviewOverflow::Shrink }
+            format: PreviewFormat::Png, overflow: PreviewOverflow::Shrink, preflight: false }
     }
 }
 
@@ -290,6 +293,17 @@ pub struct PresentationPreview {
     pub images: Vec<PreviewImage>,
     pub warnings: Vec<RenderWarning>,
     pub office_visual_parity: bool,
+    /// The preflight of the drawn pages, where the options ask for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<PreviewPreflight>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PreviewPreflight {
+    Report(Box<crate::authoring_preflight::PreflightReport>),
+    /// The pages are drawn, but the preflight refuses them, for example for the number of their objects.
+    Unavailable { unavailable: String },
 }
 
 pub fn preview_presentation(document: &crate::document::Document, options: &PreviewOptions) -> Result<PresentationPreview> {
@@ -297,8 +311,20 @@ pub fn preview_presentation(document: &crate::document::Document, options: &Prev
 }
 
 /// `preview_presentation` for a caller that has verified the document itself.
-pub(crate) fn preview_presentation_verified(document: crate::document::Verified<'_>, options: &PreviewOptions) -> Result<PresentationPreview> {
-    let document = document.document();
+pub(crate) fn preview_presentation_verified(verified: crate::document::Verified<'_>, options: &PreviewOptions) -> Result<PresentationPreview> {
+    let mut preview = drawn_pages(verified.document(), options)?;
+    if options.preflight {
+        let pages = preview.pages.iter().map(|page| page.page_index).collect();
+        let report = crate::authoring_preflight::preflight_presentation_verified(verified, &crate::authoring_preflight::PreflightOptions { page_indices: Some(pages), ..Default::default() });
+        preview.preflight = Some(match report {
+            Ok(report) => PreviewPreflight::Report(Box::new(report)),
+            Err(error) => PreviewPreflight::Unavailable { unavailable: error.to_string() },
+        });
+    }
+    Ok(preview)
+}
+
+fn drawn_pages(document: &crate::document::Document, options: &PreviewOptions) -> Result<PresentationPreview> {
     let deck = &document.deck;
     let selected = options.page_indices.clone().unwrap_or_else(|| (0..deck.slides.len()).collect());
     if selected.is_empty() || selected.len() > 8 || selected.iter().any(|index| *index >= deck.slides.len())
@@ -345,7 +371,7 @@ fn preview_attempt(
     let output = export_static_inner(deck, &ExportOptions {
         format: match options.format { PreviewFormat::Png => ExportFormat::Png, PreviewFormat::Jpeg => ExportFormat::Jpeg },
         page_indices: Some(selected.to_vec()), scale: scale.max(0.01), max_output_bytes: options.max_output_bytes, ..Default::default()
-    }, Some(cache), false)?;
+    }, Some(cache), render::EffectPolicy::Preview)?;
     // Fitting, joining and wrapping the encoded pages.
     let _phase = crate::timing::span(crate::timing::Phase::Encode);
     let mut pages = Vec::new();
@@ -397,7 +423,7 @@ fn preview_attempt(
         tile_height: montage.then_some(tile_height),
         tile_scale: montage.then_some(canvas_scale),
     }).collect();
-    let mut warnings = crate::render::summarize_theme_font_notices(crate::render::summarize_shape_approximations(output.warnings));
+    let mut warnings = crate::render::summarize_theme_font_notices(output.warnings);
     warnings.extend(crate::native_projection::warnings(document, selected)?);
     if document.bindings.iter().any(|binding| binding.stale) {
         warnings.push(RenderWarning { code: "SOURCE_BINDINGS_STALE".into(), page_index: pages[0].page_index, element_id: String::new(), element_ids: Vec::new(), scope: None, message: "Preview includes stale source bindings; undo or rebind before export".into() });
@@ -411,7 +437,7 @@ fn preview_attempt(
     let result = PresentationPreview { revision: document.revision, hash: document.hash.clone(),
         canvas_width: deck.width, canvas_height: deck.height, canvas_scale, downscaled_from_canvas,
         requested_max_dimension: options.max_dimension, actual_max_dimension: max_dimension, quality_reduced,
-        pages, images, warnings, office_visual_parity: false };
+        pages, images, warnings, office_visual_parity: false, preflight: None };
     if serde_json::to_vec(&result).map_err(Error::from)?.len() > 4 * 1024 * 1024 - 65536 {
         return Err(Error::Limit("preview response exceeds 4 MiB; select fewer pages, reduce max_dimension, or try format:'jpeg' without a guarantee of fitting".into()).into());
     }
@@ -481,7 +507,7 @@ pub struct RenderWarning {
     pub code: String,
     pub page_index: usize,
     pub element_id: String,
-    /// Every element that a page-level notice covers, such as SHAPE_APPROXIMATION in a preview; empty for a warning about one element.
+    /// Every element that a page-level notice covers, such as THEME_FONT_UNSET in a preview; empty for a warning about one element.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub element_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -618,20 +644,27 @@ fn preflight(deck: &Deck, options: &ExportOptions) -> Result<(Vec<usize>, u32, u
 /// All-or-error: no partial artifact list escapes on unsupported content,
 /// validation failure, or budget exhaustion. Caller owns publication/printing.
 pub fn export_static(deck: &Deck, options: &ExportOptions) -> Result<StaticExport> {
-    export_static_inner(deck, options, None, false).map_err(StaticExportError::into_error)
+    export_static_inner(deck, options, None, render::EffectPolicy::Strict).map_err(StaticExportError::into_error)
+}
+
+/// The pages of a document. In a deck of AISlide somebody chose each effect, so a page whose effects take too much memory is refused. The
+/// theme of a presentation from PowerPoint may give every large shape a shadow: such a page goes out without them, and a warning says so.
+pub(crate) fn export_document_static(document: &crate::document::Document, options: &ExportOptions) -> Result<StaticExport> {
+    let first = document.origin.as_ref().is_none_or(|origin| crate::reading::is_first(&origin.reading));
+    export_static_inner(&document.deck, options, None, if first { render::EffectPolicy::Strict } else { render::EffectPolicy::Opened }).map_err(StaticExportError::into_error)
 }
 
 pub(crate) fn export_delivery_static(deck: &Deck, options: &ExportOptions) -> Result<StaticExport> {
-    export_static_inner(deck, options, None, true).map_err(StaticExportError::into_error)
+    export_static_inner(deck, options, None, render::EffectPolicy::DeliveryPdf).map_err(StaticExportError::into_error)
 }
 
 fn export_static_inner(
     deck: &Deck, options: &ExportOptions, mut cache: Option<&mut PreviewSceneCache>,
-    approximate_pdf_effects: bool,
+    effects: render::EffectPolicy,
 ) -> std::result::Result<StaticExport, StaticExportError> {
     let (pages, width, height) = preflight(deck, options)?;
     if options.format == ExportFormat::Pdf {
-        return export_pdf(deck, options, pages, width, height, approximate_pdf_effects).map_err(StaticExportError::from);
+        return export_pdf(deck, options, pages, width, height, effects).map_err(StaticExportError::from);
     }
     let mut result = StaticExport {
         artifacts: Vec::new(),
@@ -660,7 +693,7 @@ fn export_static_inner(
             let prepared = match (carried.take(), cache.as_deref_mut()) {
                 (Some(prepared), _) => Ok(prepared),
                 (None, Some(cache)) => cache.prepare(deck, page_index, options),
-                (None, None) => render::render_at_scale(deck, page_index, options.transparent, options.scale).map(|scene| PreparedScene::Own(scene.into())),
+                (None, None) => render::render_with_effect_policy(deck, page_index, options.transparent, options.scale, effects).map(|scene| PreparedScene::Own(scene.into())),
             };
             let prepared = match prepared {
                 Ok(prepared) => prepared,
@@ -875,7 +908,7 @@ fn export_pdf(
     pages: Vec<usize>,
     width: u32,
     height: u32,
-    approximate_effects: bool,
+    effects: render::EffectPolicy,
 ) -> Result<StaticExport> {
     use lopdf::{dictionary, Document, Object};
     let mut document = Document::with_version("1.7");
@@ -892,6 +925,7 @@ fn export_pdf(
     let mut effects_omitted = false;
     let mut total_svg = 0usize;
     let mut intermediate_bytes = 0usize;
+    let mut known = KnownObjects::new();
     let mut semantic_bytes = 0usize;
     let threads = processors().min(MAX_DRAW_THREADS).max(1);
     let mut next = 0;
@@ -916,8 +950,7 @@ fn export_pdf(
             while !ended && unbuilt.is_none() && window.len() < threads && next < pages.len() && window_svg < MAX_SVG_BYTES {
                 let page_index = pages[next];
                 next += 1;
-                let scene = match render::render_with_effect_policy(deck, page_index, options.transparent, 2.0,
-                    if approximate_effects { render::EffectPolicy::DeliveryPdf } else { render::EffectPolicy::Strict }) {
+                let scene = match render::render_with_effect_policy(deck, page_index, options.transparent, 2.0, effects) {
                     Ok(scene) => scene,
                     Err(error) => { unbuilt = Some(error); break; }
                 };
@@ -955,14 +988,15 @@ fn export_pdf(
         if effect_count > 0 {
             warnings.push(RenderWarning { code: "PDF_EFFECT_RASTERIZED".into(), page_index: *page_index, element_id: String::new(), element_ids: Vec::new(), scope: None, message: format!("{effect_count} top-level effect objects rendered by resvg at 2x; other page objects remain vector") });
         }
-        intermediate_bytes += bytes.len();
-        if intermediate_bytes > options.max_output_bytes {
-            return Err(Error::Limit("PDF intermediate output byte cap".into()));
-        }
         let mut page_document = Document::load_mem(&bytes)
             .map_err(|error| Error::Invalid(format!("internal generated PDF: {error}")))?;
         page_document.renumber_objects_with(document.max_id + 1);
         document.max_id = page_document.max_id;
+        plain_colors(&mut page_document.objects);
+        intermediate_bytes += bytes.len().saturating_sub(share_pictures(&mut page_document.objects, &mut known));
+        if intermediate_bytes > options.max_output_bytes {
+            return Err(Error::Limit("PDF intermediate output byte cap".into()));
+        }
         let page_id = *page_document
             .get_pages()
             .values()
@@ -1118,6 +1152,103 @@ fn sort_pdf_resources(object: &mut lopdf::Object) {
     let Ok(resources) = dictionary.get_mut(b"Resources").and_then(lopdf::Object::as_dict_mut) else { return };
     for (_, named) in resources.iter_mut() {
         if let Ok(named) = named.as_dict_mut() { named.as_hashmap_mut().sort_keys(); }
+    }
+}
+
+/// Writes the colors of a page without profiles, as Office does. `svg2pdf` gives those of shapes, groups and masks a profile and pictures none, and
+/// Microsoft Edge shows pictures in such a group much too dark and what a mask lets through too faint. It also brightens a picture that is
+/// declared as gray, so that one says how bright its grays are: with a palette, or with their gamma where a palette does not fit.
+fn plain_colors(page: &mut BTreeMap<lopdf::ObjectId, lopdf::Object>) {
+    use lopdf::{dictionary, Object, StringFormat};
+    fn plain(object: &mut Object, profiles: &BTreeMap<lopdf::ObjectId, &str>) {
+        match object {
+            Object::Array(values) => {
+                if let [Object::Name(kind), Object::Reference(id)] = values.as_slice() {
+                    if let Some(name) = profiles.get(id).filter(|_| kind == b"ICCBased") { *object = Object::Name(name.as_bytes().to_vec()); return; }
+                }
+                for value in values { plain(value, profiles); }
+            }
+            Object::Dictionary(dictionary) => for (_, value) in dictionary.iter_mut() { plain(value, profiles); },
+            Object::Stream(stream) => for (_, value) in stream.dict.iter_mut() { plain(value, profiles); },
+            _ => {}
+        }
+    }
+    // Only a profile is a stream that says how many colors it has.
+    let profiles: BTreeMap<_, _> = page.iter().filter_map(|(id, object)| match object.as_stream().ok()?.dict.get(b"N").and_then(Object::as_i64) {
+        Ok(3) => Some((*id, "DeviceRGB")),
+        Ok(1) => Some((*id, "DeviceGray")),
+        _ => None,
+    }).collect();
+    page.retain(|id, _| !profiles.contains_key(id));
+    for object in page.values_mut() { plain(object, &profiles); }
+    let masks: BTreeSet<_> = page.values().filter_map(|object| object.as_stream().ok()?.dict.get(b"SMask").ok()?.as_reference().ok()).collect();
+    for (_, object) in page.iter_mut().filter(|(id, _)| !masks.contains(id)) {
+        let Ok(stream) = object.as_stream_mut() else { continue; };
+        let named = |key: &[u8], name: &[u8]| stream.dict.get(key).and_then(Object::as_name).is_ok_and(|value| value == name);
+        if !named(b"Subtype", b"Image") || !named(b"ColorSpace", b"DeviceGray") { continue; }
+        let samples = named(b"Filter", b"FlateDecode") && stream.dict.get(b"BitsPerComponent").and_then(Object::as_i64).is_ok_and(|bits| bits == 8);
+        let grays = if samples {
+            let palette = Object::String((0..=u8::MAX).flat_map(|level| [level; 3]).collect(), StringFormat::Hexadecimal);
+            vec!["Indexed".into(), "DeviceRGB".into(), 255.into(), palette]
+        } else {
+            vec!["CalGray".into(), dictionary! {"WhitePoint" => Object::Array(vec![0.9505.into(), 1.into(), 1.089.into()]), "Gamma" => 2.2}.into()]
+        };
+        stream.dict.set("ColorSpace", grays);
+    }
+}
+
+/// The pictures that the pages so far have brought, with their masks, by a hash of their bytes: each as it is without its bytes, and its
+/// number in the whole file.
+type KnownObjects = HashMap<[u8; 32], Vec<(lopdf::Object, lopdf::ObjectId)>>;
+
+/// Takes the pictures out of a page that an earlier page has brought too, like the paper of a master: `svg2pdf` writes each page as a file of
+/// its own, with everything that it shows. Answers how many bytes that saves.
+fn share_pictures(page: &mut BTreeMap<lopdf::ObjectId, lopdf::Object>, known: &mut KnownObjects) -> usize {
+    let picture = |object: &lopdf::Object| object.as_stream().and_then(|stream| stream.dict.get(b"Subtype")).and_then(lopdf::Object::as_name).is_ok_and(|name| name == b"Image");
+    let pictures: Vec<_> = page.iter().filter(|(_, object)| picture(object)).map(|(id, _)| *id).collect();
+    let mut places = HashMap::new();
+    for id in pictures { shared_place(id, page, known, &mut places, 0); }
+    places.retain(|from, to| from != to);
+    let taken: Vec<_> = places.keys().filter_map(|id| page.remove(id)).collect();
+    if !taken.is_empty() { for object in page.values_mut() { renumber(object, &places); } }
+    taken.iter().filter_map(|object| object.as_stream().ok()).map(|stream| stream.content.len()).sum()
+}
+
+/// The number that object `id` of a page has in the whole file: that of an equal one, or its own. `None` where that cannot be told, because it
+/// names something that is not there or goes deeper than a picture and its mask.
+fn shared_place(id: lopdf::ObjectId, page: &BTreeMap<lopdf::ObjectId, lopdf::Object>, known: &mut KnownObjects, places: &mut HashMap<lopdf::ObjectId, lopdf::ObjectId>, depth: usize) -> Option<lopdf::ObjectId> {
+    use sha2::{Digest, Sha256};
+    if let Some(place) = places.get(&id) { return Some(*place); }
+    let object = page.get(&id).filter(|_| depth < 4)?;
+    let (mut plain, bytes) = match object { lopdf::Object::Stream(stream) => (lopdf::Object::Dictionary(stream.dict.clone()), stream.content.as_slice()), other => (other.clone(), &[][..]) };
+    let mut named = Vec::new();
+    collect_references(&plain, &mut named);
+    for id in named { shared_place(id, page, known, places, depth + 1)?; }
+    renumber(&mut plain, places);
+    let equal = known.entry(Sha256::digest(bytes).into()).or_default();
+    let place = equal.iter().find(|(other, _)| *other == plain).map_or(id, |(_, place)| *place);
+    if place == id { equal.push((plain, id)); }
+    places.insert(id, place);
+    Some(place)
+}
+
+fn collect_references(object: &lopdf::Object, found: &mut Vec<lopdf::ObjectId>) {
+    match object {
+        lopdf::Object::Reference(id) => found.push(*id),
+        lopdf::Object::Array(values) => for value in values { collect_references(value, found); },
+        lopdf::Object::Dictionary(dictionary) => for (_, value) in dictionary.iter() { collect_references(value, found); },
+        _ => {}
+    }
+}
+
+/// Puts the numbers of `places` into everything that `object` names.
+fn renumber(object: &mut lopdf::Object, places: &HashMap<lopdf::ObjectId, lopdf::ObjectId>) {
+    match object {
+        lopdf::Object::Reference(id) => if let Some(place) = places.get(id) { *id = *place; },
+        lopdf::Object::Array(values) => for value in values { renumber(value, places); },
+        lopdf::Object::Dictionary(dictionary) => for (_, value) in dictionary.iter_mut() { renumber(value, places); },
+        lopdf::Object::Stream(stream) => for (_, value) in stream.dict.iter_mut() { renumber(value, places); },
+        _ => {}
     }
 }
 
@@ -1310,7 +1441,8 @@ fn pdf_text(
                 cmap.push_str(&format!("{} beginbfchar\n", batch.1.len()));
                 for (offset, glyph) in batch.1.iter().enumerate() {
                     let code = batch.0 * 100 + offset + 1;
-                    let unicode = glyph.text.encode_utf16().map(|unit| format!("{unit:04X}")).collect::<String>();
+                    // A tab is a wide space here: a control character is not text to a reader of the PDF.
+                    let unicode = glyph.text.replace('\t', " ").encode_utf16().map(|unit| format!("{unit:04X}")).collect::<String>();
                     cmap.push_str(&format!("<{code:04X}> <{unicode}>\n"));
                     let advance = (glyph.width / glyph.size * 1000.0) as f32;
                     widths.push(Object::Real(advance));
@@ -1440,9 +1572,8 @@ mod preview_cache_tests {
             "slides": [{"id": "page", "title": "Pixels", "background": "FFFFFF", "notes": "",
                 "elements": [{"type": "rect", "id": "red", "x": 20, "y": 30,
                     "width": 80, "height": 60, "fill": "FF0000"},
-                    {"type": "shape", "id": "approximation", "preset": "hexagon", "x": 140, "y": 30,
-                    "width": 40, "height": 40, "fill": "087F73", "stroke": "FFFFFF", "stroke_width": 0,
-                    "text": "", "font_size": 12, "color": "000000", "bold": false}]}]
+                    {"type": "text", "id": "cut", "x": 140, "y": 30, "width": 40, "height": 20,
+                    "text": "Too large", "font_size": 24, "color": "000000", "bold": false}]}]
         })).unwrap();
         crate::document::create("preview-cache".into(), deck, vec![], vec![], None).unwrap()
     }
@@ -1459,7 +1590,7 @@ mod preview_cache_tests {
         assert_eq!(preview.actual_max_dimension, 240);
         let renders = SCENE_RENDERS.with(std::cell::Cell::get);
         assert_eq!(renders, 1, "successful shrink must not regenerate the same page SVG");
-        assert_eq!(preview.warnings.iter().filter(|warning| warning.code == "SHAPE_APPROXIMATION").count(), 1);
+        assert_eq!(preview.warnings.iter().filter(|warning| warning.code == "TEXT_OVERFLOW").count(), 1);
         preview_presentation(&document, &options).unwrap();
         assert_eq!(SCENE_RENDERS.with(std::cell::Cell::get), 2, "cache must not survive a request");
         eprintln!("PREVIEW_CACHE_METRIC successful_shrink_attempts=2 scene_generations={renders} requests=2 total_scene_generations=2");
@@ -1560,13 +1691,10 @@ mod preview_cache_tests {
         assert_ne!(opaque, transparent.as_ref().svg);
         assert_eq!(SCENE_RENDERS.with(std::cell::Cell::get), 1);
         let mut source = document.deck.clone();
-        source.slides[0].elements.push(serde_json::from_value(serde_json::json!({
-            "type":"text","id":"unsupported","x":10,"y":10,"width":280,"height":80,
-            "text":"Left\tRight","font_size":24,"color":"000000","bold":false
-        })).unwrap());
+        source.slides[0].elements.push(serde_json::from_value(serde_json::json!({"type":"chart","id":"unsupported","x":10,"y":10,"width":150,"height":110,"kind":"column","categories":["A"],"series":[{"name":"S","values":[1.0],"color":"2563EB"}]})).unwrap());
         let document = crate::document::create("preview-unsupported".into(), source, vec![], vec![], None).unwrap();
         SCENE_RENDERS.with(|count| count.set(0));
-        assert!(matches!(preview_presentation(&document, &options), Err(Error::Unsupported(message)) if message.contains("tab stops")));
+        assert!(matches!(preview_presentation(&document, &options), Err(Error::Unsupported(message)) if message.contains("chart unsupported: static chart")));
         assert_eq!(SCENE_RENDERS.with(std::cell::Cell::get), 1, "non-effect errors must not trigger shrink retries");
     }
 
@@ -1803,7 +1931,7 @@ mod draw_tests {
         assert!(limited(sizes[0] + sizes[1] / 2).contains("static export output byte limit"));
 
         let pages = |indices: Vec<usize>, max_dimension: u32, format: PreviewFormat, layout: PreviewLayout, max_output_bytes: usize, overflow: PreviewOverflow|
-            PreviewOptions { page_indices: Some(indices), max_dimension, max_output_bytes, layout, format, overflow };
+            PreviewOptions { page_indices: Some(indices), max_dimension, max_output_bytes, layout, format, overflow, preflight: false };
         let all = PreviewOptions::default().max_output_bytes;
         let drawn: usize = sizes.iter().sum();
         let previews = [
@@ -1850,10 +1978,10 @@ mod draw_tests {
 
         // The fourth page cannot be built. A limit that the second page exceeds is still reported first, as it was one after another.
         let sizes = sizes(&document.deck, &half());
-        document.deck.slides[3].elements.push(serde_json::from_value(json!({"type":"text","id":"unsupported","x":10,"y":500,"width":280,"height":80,"text":"Left\tRight","font_size":24,"color":"000000","bold":false})).unwrap());
+        document.deck.slides[3].elements.push(serde_json::from_value(json!({"type":"chart","id":"unsupported","x":10,"y":500,"width":150,"height":110,"kind":"column","categories":["A"],"series":[{"name":"S","values":[1.0],"color":"2563EB"}]})).unwrap());
         let deck = &document.deck;
         let unbuilt = seeing(1, || exported(deck, &half()));
-        assert!(unbuilt.contains("tab stops"), "{unbuilt}");
+        assert!(unbuilt.contains("chart unsupported: static chart"), "{unbuilt}");
         let small = ExportOptions { max_output_bytes: sizes[0] + sizes[1] / 2, ..half() };
         let limit = seeing(1, || exported(deck, &small));
         assert!(limit.contains("static export output byte limit"), "{limit}");
@@ -1973,9 +2101,9 @@ mod draw_tests {
 
         // The fourth page cannot be built: a limit that an earlier page exceeds is still reported first, and without one the fourth page is.
         let mut unbuildable = document.deck.clone();
-        unbuildable.slides[3].elements.push(serde_json::from_value(json!({"type":"text","id":"unsupported","x":10,"y":500,"width":280,"height":80,"text":"Left\tRight","font_size":24,"color":"000000","bold":false})).unwrap());
+        unbuildable.slides[3].elements.push(serde_json::from_value(json!({"type":"chart","id":"unsupported","x":10,"y":500,"width":150,"height":110,"kind":"column","categories":["A"],"series":[{"name":"S","values":[1.0],"color":"2563EB"}]})).unwrap());
         let unbuilt = seeing(1, || exported(&unbuildable, &pdf));
-        assert!(unbuilt.contains("tab stops"), "{unbuilt}");
+        assert!(unbuilt.contains("chart unsupported: static chart"), "{unbuilt}");
         let small = ExportOptions { max_output_bytes: size / 6, ..pdf.clone() };
         let limit = seeing(1, || exported(&unbuildable, &small));
         assert!(limit.contains("PDF intermediate output byte cap"), "{limit}");
@@ -1989,9 +2117,15 @@ mod draw_tests {
     fn a_pdf_page_with_several_images_is_the_same_bytes_every_time() {
         let mut document = drawn_document();
         let picture = serde_json::to_value(&document.deck.slides[2].elements[1]).unwrap();
-        for index in 0..5 {
+        let mut pixels = image::load_from_memory(&STANDARD.decode(picture["base64"].as_str().unwrap()).unwrap()).unwrap().to_rgba8();
+        for index in 0..5u8 {
             let mut copy = picture.clone();
-            copy["id"] = json!(format!("copy-{index}")); copy["x"] = json!(600 + index * 90); copy["y"] = json!(200); copy["width"] = json!(80); copy["height"] = json!(60);
+            // Each has pixels of its own, because the same picture is in the file once.
+            pixels.put_pixel(0, 0, image::Rgba([index, index, index, 255]));
+            let mut png = std::io::Cursor::new(Vec::new());
+            pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            copy["base64"] = json!(STANDARD.encode(png.into_inner()));
+            copy["id"] = json!(format!("copy-{index}")); copy["x"] = json!(600 + u32::from(index) * 90); copy["y"] = json!(200); copy["width"] = json!(80); copy["height"] = json!(60);
             document.deck.slides[2].elements.push(serde_json::from_value(copy).unwrap());
         }
         let page = ExportOptions { format: ExportFormat::Pdf, page_indices: Some(vec![2]), ..Default::default() };

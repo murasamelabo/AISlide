@@ -156,7 +156,7 @@ fn shared_theme() -> (Package, Document) {
     let mut deck = source(json!([])).deck;
     let design = deck.design.as_mut().unwrap();
     design.masters.push(Master { id: "second".into(), name: "Second".into(), background: "@lt1".into(), elements: vec![], theme: None });
-    design.layouts.push(SlideLayout { id: "second-layout".into(), name: "Second".into(), master_id: "second".into(), source_id: None, background: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "second-layout".into(), name: "Second".into(), master_id: "second".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
     let mut package = Package::open(aislide_core::pptx::export_pptx(&deck).unwrap()).unwrap();
     let rel = "ppt/slideMasters/_rels/slideMaster2.xml.rels";
     package.replace_part(rel, package.text(rel).unwrap().replace("theme3.xml", "theme1.xml").into_bytes()).unwrap();
@@ -375,7 +375,7 @@ fn issue78_a_master_added_through_update_design_keeps_the_slots_its_source_left_
     let mut theme = theme_of(&document);
     theme.fonts.unset.minor.east_asian = Some(UnsetFont::Empty);
     design.masters.push(Master { id: "imported".into(), name: "Imported".into(), background: "@lt1".into(), elements: vec![], theme: Some(theme) });
-    design.layouts.push(SlideLayout { id: "imported-layout".into(), name: "Imported".into(), master_id: "imported".into(), source_id: None, background: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "imported-layout".into(), name: "Imported".into(), master_id: "imported".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
     let deck = design::update_design(document.deck.clone(), design).unwrap();
     let design = deck.design.as_ref().unwrap();
     let imported = design.masters.iter().find(|master| master.id == "imported").and_then(|master| master.theme.as_ref()).unwrap();

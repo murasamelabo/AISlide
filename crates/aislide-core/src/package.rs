@@ -1,7 +1,7 @@
 ﻿use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 pub const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
@@ -17,6 +17,28 @@ pub struct Package {
     parts: Arc<BTreeMap<String, Vec<u8>>>,
     changes: BTreeMap<String, Vec<u8>>,
     removals: BTreeSet<String>,
+    pub(crate) parents: Answers<crate::native::Parent>,
+    pub(crate) color_maps: Answers<crate::native::Mapped>,
+}
+
+/// Answers about parts that take a look into several others, such as the color map of a slide, which depends on its layout and its master. The
+/// slides of a presentation share a few of these, and a reader or a writer asks for them again with every slide. An answer holds until one of
+/// the parts changes that it was read from.
+#[derive(Debug)]
+pub(crate) struct Answers<T>(Mutex<BTreeMap<String, (T, Vec<String>)>>);
+
+impl<T> Default for Answers<T> { fn default() -> Self { Self(Mutex::new(BTreeMap::new())) } }
+impl<T: Clone> Clone for Answers<T> { fn clone(&self) -> Self { Self(Mutex::new(self.lock().clone())) } }
+
+impl<T> Answers<T> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, (T, Vec<String>)>> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
+    /// Remembers an answer and the parts that it was read from.
+    pub(crate) fn put(&self, question: String, answer: T, read: Vec<String>) { self.lock().insert(question, (answer, read)); }
+    fn forget(&self, changed: &str) { self.lock().retain(|_, (_, read)| read.iter().all(|part| part != changed)); }
+    fn clear(&self) { self.lock().clear(); }
+}
+impl<T: Clone> Answers<T> {
+    pub(crate) fn get(&self, question: &str) -> Option<(T, Vec<String>)> { self.lock().get(question).cloned() }
 }
 
 impl Package {
@@ -76,7 +98,7 @@ impl Package {
             }
             parts.insert(name, data);
         }
-        Ok(Self { original: bytes, parts: Arc::new(parts), changes: BTreeMap::new(), removals: BTreeSet::new() })
+        Ok(Self { original: bytes, parts: Arc::new(parts), changes: BTreeMap::new(), removals: BTreeSet::new(), parents: Answers::default(), color_maps: Answers::default() })
     }
 
     pub fn from_parts(parts: BTreeMap<String, Vec<u8>>) -> Result<Self> {
@@ -135,6 +157,7 @@ impl Package {
         if !self.part_names().contains(name) { return Err(Error::Invalid(format!("missing part {name}"))); }
         self.changes.remove(name);
         if self.parts.contains_key(name) { self.removals.insert(name.to_owned()); }
+        self.parents.clear(); self.color_maps.clear();
         Ok(())
     }
 
@@ -144,7 +167,9 @@ impl Package {
         if self.part_names().len() >= MAX_PARTS { return Err(Error::Limit("archive entries > 4096".into())); }
         let total: usize = self.part_names().iter().map(|name| self.part(name).map_or(0, |bytes| bytes.len())).sum();
         if bytes.len() > MAX_PART_BYTES || total + bytes.len() > MAX_TOTAL_BYTES { return Err(Error::Limit("new package part exceeds payload budget".into())); }
-        self.removals.remove(&name); self.changes.insert(name, bytes); Ok(())
+        self.removals.remove(&name); self.changes.insert(name, bytes);
+        self.parents.clear(); self.color_maps.clear();
+        Ok(())
     }
 
     pub fn part(&self, name: &str) -> Result<&[u8]> {
@@ -179,6 +204,7 @@ impl Package {
         } else {
             self.changes.insert(name.to_string(), bytes);
         }
+        self.parents.forget(name); self.color_maps.forget(name);
         Ok(())
     }
 }
@@ -231,4 +257,56 @@ fn preflight_directory(bytes: &[u8]) -> Result<usize> {
     }
     if cursor != end { return Err(Error::Invalid("ZIP directory size/count mismatch".into())); }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn links(kind: &str, target: &str) -> Vec<u8> {
+        format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="../{target}"/></Relationships>"#).into_bytes()
+    }
+
+    /// A part that says nothing, or only which colors of the theme are its background and its text.
+    fn part(root: &str, colors: Option<(&str, &str)>) -> Vec<u8> {
+        let map = colors.map(|(background, text)| {
+            let others: String = ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"].map(|slot| format!(r#" {slot}="{slot}""#)).concat();
+            let map = format!(r#"bg1="{background}" tx1="{text}" bg2="lt2" tx2="dk2"{others}"#);
+            if root == "sldMaster" { format!("<p:clrMap {map}/>") } else { format!("<p:clrMapOvr><a:overrideClrMapping {map}/></p:clrMapOvr>") }
+        }).unwrap_or_default();
+        format!(r#"<p:{root} xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{map}</p:{root}>"#).into_bytes()
+    }
+
+    /// The parents and the color map of a part are remembered, because a reader and a writer ask for them with every slide. What is remembered
+    /// must end with a change of any part that it was read from.
+    #[test]
+    fn what_is_remembered_about_a_part_ends_with_the_parts_that_it_was_read_from() {
+        const SLIDES: [&str; 2] = ["ppt/slides/slide1.xml", "ppt/slides/slide2.xml"];
+        const LAYOUTS: [&str; 2] = ["ppt/slideLayouts/slideLayout1.xml", "ppt/slideLayouts/slideLayout2.xml"];
+        let mut package = Package::from_parts([
+            (SLIDES[0], part("sld", None)), ("ppt/slides/_rels/slide1.xml.rels", links("slideLayout", "slideLayouts/slideLayout1.xml")),
+            (SLIDES[1], part("sld", None)), ("ppt/slides/_rels/slide2.xml.rels", links("slideLayout", "slideLayouts/slideLayout1.xml")),
+            (LAYOUTS[0], part("sldLayout", None)), ("ppt/slideLayouts/_rels/slideLayout1.xml.rels", links("slideMaster", "slideMasters/slideMaster1.xml")),
+            (LAYOUTS[1], part("sldLayout", None)), ("ppt/slideLayouts/_rels/slideLayout2.xml.rels", links("slideMaster", "slideMasters/slideMaster2.xml")),
+            ("ppt/slideMasters/slideMaster1.xml", part("sldMaster", Some(("lt1", "dk1")))), ("ppt/slideMasters/slideMaster2.xml", part("sldMaster", Some(("dk1", "lt1")))),
+        ].map(|(name, bytes)| (name.to_owned(), bytes)).into()).unwrap();
+        let backgrounds = |package: &Package| SLIDES.map(|slide| crate::native::part_color_map(package, slide).resolve("bg1").to_owned());
+        let parent = |package: &Package| crate::native::parent_part(package, SLIDES[0], "sld").map(|(layout, _)| layout);
+        assert_eq!((parent(&package).as_deref(), backgrounds(&package)), (Some(LAYOUTS[0]), ["lt1", "lt1"].map(str::to_owned)));
+
+        package.replace_part("ppt/slides/_rels/slide1.xml.rels", links("slideLayout", "slideLayouts/slideLayout2.xml")).unwrap();
+        assert_eq!((parent(&package).as_deref(), backgrounds(&package)), (Some(LAYOUTS[1]), ["dk1", "lt1"].map(str::to_owned)), "the slide has another layout");
+        package.replace_part("ppt/slideMasters/slideMaster1.xml", part("sldMaster", Some(("accent1", "lt1")))).unwrap();
+        assert_eq!(backgrounds(&package), ["dk1", "accent1"], "a master has other colors, and the slide has them from there through its layout");
+        package.replace_part(LAYOUTS[0], part("sldLayout", Some(("accent2", "lt1")))).unwrap();
+        assert_eq!(backgrounds(&package), ["dk1", "accent2"], "a layout has colors of its own");
+        let mut copy = package.clone();
+        copy.replace_part(SLIDES[1], part("sld", Some(("accent3", "lt1")))).unwrap();
+        assert_eq!((backgrounds(&copy), backgrounds(&package)), (["dk1", "accent3"].map(str::to_owned), ["dk1", "accent2"].map(str::to_owned)), "a copy of the package goes its own way");
+
+        package.remove_part(LAYOUTS[1]).unwrap();
+        assert_eq!((parent(&package), backgrounds(&package)), (None, ["lt1", "accent2"].map(str::to_owned)), "the layout is gone, so the usual colors apply");
+        package.add_part(LAYOUTS[1].into(), part("sldLayout", None)).unwrap();
+        assert_eq!((parent(&package).as_deref(), backgrounds(&package)), (Some(LAYOUTS[1]), ["dk1", "accent2"].map(str::to_owned)), "the layout is back");
+    }
 }

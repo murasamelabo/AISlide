@@ -1,13 +1,34 @@
 ﻿use crate::{design::{Design, SlideLayout}, model::{Deck, Element, Slide}, native::{A, P, NativeDeck, NativePart, child, is_shape, properties, relations_path}, native_design::Topology, package::Package, pptx::parse, Error, Result};
+use crate::native_text::Way;
 use roxmltree::Node;
 use std::{collections::{BTreeMap, BTreeSet}, ops::Range};
 
 type Edits = Vec<(Range<usize>, String)>;
 
-struct PartResources {
+struct PartResources<'a> {
     mapping: BTreeMap<String, String>,
     hyperlinks: BTreeMap<String, String>,
+    /// The elements of the managed parts, and whether the XML of the part is still exactly what AISlide wrote (`parts::state::native_parts`). It holds
+    /// nothing that the model does not know then, so a part that is drawn again gets its text and its coordinate space written anew.
+    managed: BTreeMap<String, bool>,
+    /// For the texts that take a part of their style from the layout and the master, `None` where they are written as before AISlide read it.
+    texts: Option<crate::native_text::Surroundings<'a>>,
 }
+
+impl PartResources<'_> {
+    fn own(&self, id: &str) -> bool { self.managed.get(id) == Some(&true) }
+
+    fn reading(&self) -> crate::reading::Reading {
+        use crate::reading::Reading::{First, Second, WrittenBefore};
+        self.texts.as_ref().map_or(WrittenBefore, |around| if around.styled { Second } else { First })
+    }
+}
+
+/// How the texts of a part are written, for `patch_part_with`: whether the deck has what they inherit, the text styles that were read for
+/// them, whether their parents are others than in the file or were edited, the elements that give the placeholders of the part their style, and
+/// the pixels of the page.
+#[derive(Clone, Copy)]
+struct PartTexts<'a> { reading: crate::reading::Reading, styles: &'a crate::text_styles::TextStyles, moved: bool, templates: &'a [Element], page: (u32, u32) }
 
 fn equal(left: &impl serde::Serialize, right: &impl serde::Serialize) -> Result<bool> { Ok(crate::canonical::bytes(left)? == crate::canonical::bytes(right)?) }
 
@@ -15,32 +36,48 @@ pub(crate) fn check_duplicate(document: &crate::document::Document, slide_id: &s
     let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) else { return Ok(()) };
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?;
-    let package = Package::open(crate::native::save(bytes, &document.deck)?)?;
+    let package = Package::open(crate::native::save(bytes, crate::reading::Reading::of(origin), &document.deck, &document.parts)?)?;
     let native = crate::native::read(&package)?;
     let binding = document.deck.slides.iter().position(|slide| slide.id == slide_id).and_then(|index| native.slides.get(index))
         .or_else(|| native.slides.iter().find(|part| part.id == slide_id)).ok_or_else(|| Error::Unsupported("native individual copy source cannot be verified".into()))?;
     let fallback = crate::design::Theme::default();
-    check_copy_element(&package, binding, element, document.deck.design.as_ref().map(|design| &design.theme).unwrap_or(&fallback), (9525.0, 9525.0))
+    let theme = document.deck.design.as_ref().map(|design| &design.theme).unwrap_or(&fallback);
+    let check = || check_copy_element(&package, binding, element, theme, (9525.0, 9525.0), true);
+    check().or_else(|error| {
+        // The lists and the shapes of a document of an earlier version have the measures of that one.
+        if crate::reading::Reading::of(origin) == crate::reading::Reading::First { let _measures = crate::rich_text::Earlier::begin(); return check().map_err(|_| error); }
+        // The deck has the look of a shape that PowerPoint made, and a copy of it states that look.
+        let xml = parse(package.text(&binding.path)?)?;
+        let numeric = binding.nodes.get(element.bounds().0).map(String::as_str);
+        let node = xml.descendants().find(|node| is_shape(*node) && numeric.is_some() && properties(*node).and_then(|node| node.attribute("id")) == numeric);
+        let ids = binding.nodes.iter().map(|(id, numeric)| (numeric.clone(), id.clone())).collect();
+        if node.is_some_and(|node| whole(node, element, binding, "").is_ok() && crate::native::understood(&package, &binding.path, node, &ids, theme)) { Ok(()) } else { Err(error) }
+    })
 }
 
-pub(crate) fn check_copy_element(package: &Package, binding: &NativePart, element: &Element, theme: &crate::design::Theme, scale: (f64, f64)) -> Result<()> {
+/// With `settings` the copy gets what the slide keeps beside its elements (`review::copy_settings`), and nothing of that is lost.
+pub(crate) fn check_copy_element(package: &Package, binding: &NativePart, element: &Element, theme: &crate::design::Theme, scale: (f64, f64), settings: bool) -> Result<()> {
     let numeric = binding.nodes.get(element.bounds().0).ok_or_else(|| Error::Unsupported("native individual copy identity cannot be verified".into()))?;
     let xml = package.text(&binding.path)?; let parsed = parse(xml)?;
     let node = parsed.descendants().find(|node| is_shape(*node) && properties(*node).and_then(|node| node.attribute("id")) == Some(numeric)).ok_or_else(|| Error::Invalid("native element missing".into()))?;
+    whole(node, element, binding, if settings { "A copy of the group would lack it, so duplicate its slide instead" } else { "A copy of the group would lack it" })?;
     let ids = binding.nodes.iter().map(|(id, numeric)| Ok((id.as_str(), numeric.parse::<usize>().map_err(|_| Error::Invalid("native shape identity".into()))?))).collect::<Result<BTreeMap<_, _>>>()?;
     let _s = crate::native::enter_part_color_map(package, &binding.path);
     if crate::design::ColorMap::scoped().is_err() && node.descendants().any(|n| n.has_tag_name((A, "schemeClr"))) { return Err(Error::Unsupported("native color map hierarchy".into())); }
-    let generated = scaled_element(element, &ids, theme, scale)?;
-    fn copy_value(node: Node<'_, '_>) -> serde_json::Value {
-        let attributes: BTreeMap<_, _> = node.attributes().map(|attribute| (format!("{}:{}", attribute.namespace().unwrap_or(""), attribute.name()), if attribute.namespace() == Some(crate::native::R) { "resource" } else if node.has_tag_name((A, "schemeClr")) && attribute.namespace().is_none() && attribute.name() == "val" { crate::design::color_slot(attribute.value()) } else { attribute.value() })).collect();
+    let generated = scaled_element(&as_written(element, node), &ids, theme, scale)?;
+    // A text that follows its layout may leave its place to it, and there is nothing in the file then that a copy could lose.
+    let placed = !matches!(element, Element::Text { format, .. } if format.inherit_layout) || child(node, P, "spPr").is_none_or(|place| place.children().any(|child| child.is_element()));
+    fn copy_value(node: Node<'_, '_>, placed: bool, settings: bool) -> serde_json::Value {
+        let kept = settings && node.has_tag_name((P, "cNvPr"));
+        let attributes: BTreeMap<_, _> = node.attributes().filter(|attribute| !(kept && crate::review::is_setting(node, attribute.name()))).map(|attribute| (format!("{}:{}", attribute.namespace().unwrap_or(""), attribute.name()), if attribute.namespace() == Some(crate::native::R) { "resource" } else if node.has_tag_name((A, "schemeClr")) && attribute.namespace().is_none() && attribute.name() == "val" { crate::design::color_slot(attribute.value()) } else { attribute.value() })).collect();
         let children: Vec<_> = node.children().filter_map(|node| {
-            if node.is_element() { Some(copy_value(node)) }
+            if node.is_element() { ((placed || !node.has_tag_name((P, "spPr"))) && !(kept && crate::review::are_settings(node))).then(|| copy_value(node, placed, settings)) }
             else if node.is_text() && !node.text().unwrap_or("").trim().is_empty() { Some(serde_json::json!(node.text())) }
             else { None }
         }).collect();
         serde_json::json!({"namespace":node.tag_name().namespace(),"name":node.tag_name().name(),"attributes":attributes,"children":children})
     }
-    if copy_value(node) != copy_value(parse(&generated)?.root_element()) { return Err(Error::Unsupported("native object has formatting not represented by an individual copy; duplicate its slide instead".into())); }
+    if copy_value(node, placed, settings) != copy_value(parse(&generated)?.root_element(), placed, settings) { return Err(Error::Unsupported("native object has formatting not represented by an individual copy; duplicate its slide instead".into())); }
     for descendant in crate::model::element_list(std::slice::from_ref(element)) {
         if let Element::Text { id, format, .. } | Element::Shape { id, format, .. } = descendant {
             let numeric = binding.nodes.get(id).ok_or_else(|| Error::Invalid("native text identity missing".into()))?;
@@ -92,14 +129,19 @@ fn is_default_table_cell_body_pr(node: Node<'_, '_>) -> bool {
     allowed_attrs && (elems.is_empty() || (elems.len() == 1 && elems[0].has_tag_name((A, "noAutofit")) && elems[0].attributes().len() == 0))
 }
 
-fn normalized_table_xml_value(node: Node<'_, '_>, _parent_tag: &str, in_table_cell: bool) -> serde_json::Value {
+/// `loose` leaves out what PowerPoint has given the words of a cell and the model does not have, such as the mark of a Japanese keyboard, and takes the
+/// pieces of a run together that PowerPoint has made of it.
+fn normalized_table_xml_value(node: Node<'_, '_>, _parent_tag: &str, in_table_cell: bool, loose: bool) -> serde_json::Value {
     let tag = node.tag_name().name();
     let in_cell = in_table_cell || node.has_tag_name((A, "tc"));
+    let characters = loose && node.has_tag_name((A, "rPr"));
+    let font = loose && ["latin", "ea", "cs"].contains(&tag);
     if in_cell && is_default_table_cell_body_pr(node) {
         return serde_json::json!({"namespace":node.tag_name().namespace(),"name":"bodyPr","attributes":{},"children":[]});
     }
     let attributes: BTreeMap<_, _> = node.attributes().filter(|attribute| {
         !(node.has_tag_name((A, "rPr")) && attribute.namespace().is_none() && matches!(attribute.name(), "err" | "altLang"))
+            && !(characters && !["lang", "sz", "b", "i", "u", "baseline"].contains(&attribute.name())) && !(font && attribute.name() != "typeface")
     }).map(|attribute| {
         let value = if node.has_tag_name((A, "schemeClr")) && attribute.namespace().is_none() && attribute.name() == "val" {
             crate::design::color_slot(attribute.value())
@@ -108,21 +150,34 @@ fn normalized_table_xml_value(node: Node<'_, '_>, _parent_tag: &str, in_table_ce
         };
         (format!("{}:{}", attribute.namespace().unwrap_or(""), attribute.name()), value)
     }).collect();
-    let children: Vec<_> = node.children().filter_map(|child| {
+    let mut children: Vec<_> = node.children().filter_map(|child| {
         if child.is_element() {
+            if characters && !["solidFill", "highlight", "latin", "ea", "cs", "hlinkClick"].contains(&child.tag_name().name()) || loose && child.has_tag_name((A, "endParaRPr")) { return None; }
             if child.has_tag_name((A, "extLst")) && matches!(tag, "tr" | "gridCol") {
                 let remaining: Vec<_> = child.children().filter(|c| c.is_element() && !is_ppt_table_id_ext(*c, tag))
-                    .map(|c| normalized_table_xml_value(c, "extLst", in_cell)).collect();
+                    .map(|c| normalized_table_xml_value(c, "extLst", in_cell, loose)).collect();
                 if remaining.is_empty() { return None; }
                 return Some(serde_json::json!({"namespace":child.tag_name().namespace(),"name":"extLst","attributes":{},"children":remaining}));
             }
-            Some(normalized_table_xml_value(child, tag, in_cell))
-        } else if child.is_text() && !child.text().unwrap_or("").trim().is_empty() {
+            Some(normalized_table_xml_value(child, tag, in_cell, loose))
+        } else if child.is_text() && (loose && tag == "t" || !child.text().unwrap_or("").trim().is_empty()) {
             Some(serde_json::json!(child.text()))
         } else {
             None
         }
     }).collect();
+    if loose && node.has_tag_name((A, "p")) {
+        let run = |part: &serde_json::Value| part["name"] == "r" && part["children"].as_array().is_some_and(|children| children.len() == 2);
+        let words = |run: &serde_json::Value| run.pointer("/children/1/children/0").and_then(|text| text.as_str()).unwrap_or_default().to_owned();
+        let mut whole: Vec<serde_json::Value> = Vec::new();
+        for part in children {
+            match whole.last_mut().filter(|last| run(last) && run(&part) && last.pointer("/children/0") == part.pointer("/children/0")) {
+                Some(last) => { let text = words(last) + &words(&part); last["children"][1]["children"] = serde_json::json!([text]); }
+                None => whole.push(part),
+            }
+        }
+        children = whole;
+    }
     serde_json::json!({"namespace":node.tag_name().namespace(),"name":tag,"attributes":attributes,"children":children})
 }
 
@@ -210,6 +265,7 @@ fn try_local_table_axis_edit<'a>(
     format: &crate::table_format::TableFormat,
     next_format: &crate::table_format::TableFormat,
     theme: &crate::design::Theme,
+    loose: bool,
     edits: &mut Edits,
 ) -> Result<bool> {
     if !format.merges.is_empty() || !next_format.merges.is_empty() { return Ok(false); }
@@ -283,6 +339,8 @@ fn try_local_table_axis_edit<'a>(
                             let Some(body) = child(old_tcs[c], A, "txBody") else { return Ok(false); };
                             let Some(gen_body) = child(gen_tcs[c], A, "txBody") else { return Ok(false); };
                             if body.descendants().any(|n| n.has_tag_name((A, "hlinkClick")) || n.has_tag_name((A, "hlinkMouseOver"))) { return Ok(false); }
+                            // Written anew, the words would lose what PowerPoint has given them.
+                            if loose && normalized_table_xml_value(old_tcs[c], "tr", true, false) != normalized_table_xml_value(exp_tcs[c], "tr", true, false) { return Ok(false); }
                             crate::table_format::patch_paragraphs(xml, body, generated, gen_body, &mut local_edits)?;
                         }
                     }
@@ -385,8 +443,8 @@ fn try_local_table_axis_edit<'a>(
     let wrapped = format!("<root{ns_decls}>{edited_table}</root>");
     let Ok(candidate_doc) = parse(&wrapped) else { return Ok(false); };
     let Some(candidate_table) = candidate_doc.root_element().children().find(|n| n.is_element()) else { return Ok(false); };
-    if normalized_table_xml_value(candidate_table, "graphicData", false)
-        != normalized_table_xml_value(generated_table, "graphicData", false)
+    if normalized_table_xml_value(candidate_table, "graphicData", false, loose)
+        != normalized_table_xml_value(generated_table, "graphicData", false, loose)
     {
         return Ok(false);
     }
@@ -398,7 +456,7 @@ fn xml_value(node: Node<'_, '_>) -> serde_json::Value {
     xml_value_with_hyperlinks(node, false)
 }
 
-fn xml_value_with_hyperlinks(node: Node<'_, '_>, normalize_links: bool) -> serde_json::Value {
+pub(crate) fn xml_value_with_hyperlinks(node: Node<'_, '_>, normalize_links: bool) -> serde_json::Value {
     let attributes: BTreeMap<_, _> = node.attributes().map(|attribute| {
         let value = if normalize_links && node.has_tag_name((A, "hlinkClick")) && attribute.namespace() == Some(crate::native::R) && attribute.name() == "id" { "hyperlink" } else if node.has_tag_name((A, "schemeClr")) && attribute.namespace().is_none() && attribute.name() == "val" { crate::design::color_slot(attribute.value()) } else { attribute.value() };
         (format!("{}:{}", attribute.namespace().unwrap_or(""), attribute.name()), value)
@@ -564,7 +622,7 @@ pub(crate) fn resource_changes(package: &mut Package, binding: &NativePart, befo
     Ok(mapping)
 }
 
-fn start_end(xml: &str, node: Node<'_, '_>) -> Result<usize> {
+pub(crate) fn start_end(xml: &str, node: Node<'_, '_>) -> Result<usize> {
     let segment = &xml[node.range()];
     let mut quote = None;
     for (offset, character) in segment.char_indices() {
@@ -590,7 +648,10 @@ pub(crate) fn insert_child(xml: &str, node: Node<'_, '_>, fragment: &str, before
     let end = start_end(xml, node)?;
     if xml.as_bytes()[end - 1] == b'/' {
         let qualified = &xml[node.range().start + 1..].split([' ', '\t', '\r', '\n', '/', '>']).next().ok_or_else(|| Error::Invalid("XML element name missing".into()))?;
-        edits.push((end - 1..end + 1, format!(">{fragment}</{qualified}>")));
+        // An empty element has one place for all that is put into it, in the order in which it comes.
+        let (range, closing) = (end - 1..end + 1, format!("</{qualified}>"));
+        if let Some((_, content)) = edits.iter_mut().find(|(other, content)| *other == range && content.ends_with(&closing)) { content.insert_str(content.len() - closing.len(), fragment); }
+        else { edits.push((range, format!(">{fragment}{closing}"))); }
     } else {
         let position = before.map(|node| node.range().start).unwrap_or_else(|| node.range().start + xml[node.range()].rfind("</").unwrap_or(xml[node.range()].len()));
         edits.push((position..position, fragment.into()));
@@ -622,7 +683,8 @@ fn merge_child(xml: &str, parent: Node<'_, '_>, generated: &str, next: Node<'_, 
 }
 
 pub(crate) fn apply(xml: String, mut edits: Edits) -> Result<Vec<u8>> {
-    edits.sort_by_key(|(range, _)| range.start);
+    // What is inserted at a place comes before an edit that replaces the text from there on.
+    edits.sort_by_key(|(range, _)| (range.start, range.end));
     if edits.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) { return Err(Error::Conflict("overlapping native XML edits".into())); }
     let mut output = xml;
     for (range, replacement) in edits.into_iter().rev() { output.replace_range(range, &replacement); }
@@ -630,7 +692,7 @@ pub(crate) fn apply(xml: String, mut edits: Edits) -> Result<Vec<u8>> {
 }
 
 fn edited_fragment(xml: &str, node: Node<'_, '_>, mut edits: Edits) -> Result<String> {
-    edits.sort_by_key(|(range, _)| range.start);
+    edits.sort_by_key(|(range, _)| (range.start, range.end));
     if edits.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) { return Err(Error::Conflict("overlapping native fragment edits".into())); }
     let range = node.range();
     let mut value = xml[range.clone()].to_owned();
@@ -680,7 +742,7 @@ fn replace_text(xml: &str, body: Node<'_, '_>, text: &str, edits: &mut Edits) ->
     Ok(())
 }
 
-fn uniform_hyperlinks(body: Node<'_, '_>, targets: &BTreeMap<String, String>) -> bool {
+pub(crate) fn uniform_hyperlinks(body: Node<'_, '_>, targets: &BTreeMap<String, String>) -> bool {
     let mut destination: Option<Option<&str>> = None;
     for run in body.descendants().filter(|node| node.has_tag_name((A, "r"))) {
         let link = child(run, A, "rPr").and_then(|node| child(node, A, "hlinkClick"));
@@ -729,17 +791,19 @@ fn rich_style_error(node: Node<'_, '_>, attribute: Option<&str>) -> Error {
 
 fn validate_rich_style(body: Node<'_, '_>, hyperlinks: &BTreeMap<String, String>) -> Result<()> {
     use crate::native::R;
-    for node in body.descendants().filter(|node| node.is_element()) {
+    // The second reading knows the changed colors of the theme as well. A text that is written anew keeps them (`native_color::keep_names`).
+    let known = |node: Node<'_, '_>| matches!(node.tag_name().name(), "solidFill" | "highlight") && crate::native_color::read(node).is_some_and(|paint| paint.exact && paint.alpha == 1.0);
+    for node in body.descendants().filter(|node| node.is_element() && !node.ancestors().any(known)) {
         if node != body && node.tag_name().namespace() != Some(A) { return Err(rich_style_error(node, None)); }
         let (attributes, children): (&[&str], &[&str]) = match node.tag_name().name() {
             "txBody" => (&[], &["bodyPr", "lstStyle", "p"]),
-            "bodyPr" => (&["lIns", "rIns", "tIns", "bIns", "wrap", "anchor"], &["noAutofit"]),
+            "bodyPr" => (&["lIns", "rIns", "tIns", "bIns", "wrap", "anchor"], &["noAutofit", "normAutofit"]),
             "lstStyle" => (&[], &["defPPr", "lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr"]),
             "p" => (&[], &["pPr", "r", "endParaRPr"]),
-            "pPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr" | "lvl6pPr" | "lvl7pPr" | "lvl8pPr" | "lvl9pPr" => (&["algn", "marL", "indent", "lvl"], &["lnSpc", "spcBef", "spcAft", "buNone", "buChar", "buAutoNum", "tabLst", "defRPr"]),
+            "pPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr" | "lvl6pPr" | "lvl7pPr" | "lvl8pPr" | "lvl9pPr" => (&["algn", "marL", "indent", "lvl"], &["lnSpc", "spcBef", "spcAft", "buClrTx", "buClr", "buNone", "buChar", "buAutoNum", "tabLst", "defRPr"]),
             "r" => (&[], &["rPr", "t"]),
             "rPr" | "defRPr" | "endParaRPr" => (&["lang", "altLang", "sz", "b", "i", "u", "baseline", "dirty", "err"], &["solidFill", "highlight", "latin", "ea", "cs", "hlinkClick"]),
-            "solidFill" | "highlight" => (&[], &["srgbClr", "schemeClr"]),
+            "solidFill" | "highlight" | "buClr" => (&[], &["srgbClr", "schemeClr"]),
             "lnSpc" | "spcBef" | "spcAft" => (&[], &["spcPct", "spcPts"]),
             "tabLst" => (&[], &["tab"]),
             "tab" => (&["pos", "algn"], &[]),
@@ -747,7 +811,7 @@ fn validate_rich_style(body: Node<'_, '_>, hyperlinks: &BTreeMap<String, String>
             "latin" | "ea" | "cs" => (&["typeface"], &[]),
             "spcPct" | "spcPts" | "srgbClr" | "schemeClr" => (&["val"], &[]),
             "hlinkClick" => (&["id"], &[]), "t" => (&["space"], &[]),
-            "noAutofit" | "buNone" => (&[], &[]),
+            "noAutofit" | "buNone" | "buClrTx" => (&[], &[]), "normAutofit" => (&["fontScale", "lnSpcReduction"], &[]),
             _ => return Err(rich_style_error(node, None)),
         };
         if let Some(attribute) = node.attributes().find(|attribute| !attributes.contains(&attribute.name()) || attribute.namespace().is_some_and(|namespace| !(node.has_tag_name((A, "hlinkClick")) && attribute.name() == "id" && namespace == R) && !(node.has_tag_name((A, "t")) && attribute.name() == "space" && namespace == "http://www.w3.org/XML/1998/namespace"))) { return Err(rich_style_error(node, Some(attribute.name()))); }
@@ -774,12 +838,36 @@ fn validate_rich_style(body: Node<'_, '_>, hyperlinks: &BTreeMap<String, String>
     Ok(())
 }
 
-pub(crate) fn check_rich_text(package: &Package, binding: &NativePart, id: &str) -> Result<()> {
+pub(crate) fn check_rich_text(package: &Package, binding: &NativePart, id: &str, styles: &crate::text_styles::TextStyles) -> Result<()> {
     let Some(numeric) = binding.nodes.get(id) else { return Ok(()); };
     let xml = parse(package.text(&binding.path)?)?;
     let node = xml.descendants().find(|node| is_shape(*node) && properties(*node).and_then(|node| node.attribute("id")) == Some(numeric)).ok_or_else(|| Error::Invalid("native text identity missing".into()))?;
-    if let Some(body) = child(node, P, "txBody") { validate_rich_style(body, &crate::native::hyperlink_targets(package, &binding.path)?)?; }
+    if let Some(body) = child(node, P, "txBody") {
+        if !crate::native_text::accepts(package, &binding.path, node, body, styles)? && !crate::native_text::can_patch(body) { validate_rich_style(body, &crate::native::hyperlink_targets(package, &binding.path)?)?; }
+    }
     Ok(())
+}
+
+/// Whether a save can give the body of a text another look, as it has to when the layout that the text follows gets one.
+pub(crate) fn rewritable(document: &roxmltree::Document<'_>, binding: &NativePart, element: &Element, hyperlinks: &BTreeMap<String, String>) -> bool {
+    let Some(numeric) = binding.nodes.get(element.bounds().0) else { return false; };
+    document.descendants().find(|node| is_shape(*node) && properties(*node).and_then(|node| node.attribute("id")) == Some(numeric))
+        .and_then(|node| child(node, P, "txBody")).is_some_and(|body| crate::fields::has_fields(element) || validate_rich_style(body, hyperlinks).is_ok() || crate::native_text::can_patch(body))
+}
+
+/// Whether the runs of a text in the file say how large they are, which a text that follows its layout leaves to the layout.
+fn repeats_look(node: Node<'_, '_>) -> bool {
+    child(node, P, "txBody").is_some_and(|body| body.descendants().any(|node| node.has_tag_name((A, "rPr")) && node.attribute("sz").is_some()))
+}
+
+/// An opened text as AISlide writes one that is in the file like it. A text that follows its layout and says its look in the file all the same
+/// (`design::follow_layout`) is one that says it: AISlide leaves the look out of a text that follows its layout, and would find a difference.
+fn as_written<'a>(element: &'a Element, node: Node<'_, '_>) -> std::borrow::Cow<'a, Element> {
+    let mut written = std::borrow::Cow::Borrowed(element);
+    if matches!(element, Element::Text { format, .. } if format.inherit_layout) && repeats_look(node) {
+        if let Element::Text { format, .. } = written.to_mut() { format.inherit_layout = false; }
+    }
+    written
 }
 
 fn replace_rich_paragraphs(xml: &str, body: Node<'_, '_>, generated: &str, next_body: Node<'_, '_>, unchanged: &[bool], hyperlinks: &BTreeMap<String, String>, edits: &mut Edits) -> Result<()> {
@@ -813,7 +901,95 @@ fn replace_rich_paragraphs(xml: &str, body: Node<'_, '_>, generated: &str, next_
     Ok(())
 }
 
-fn geometry(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, old: &Element, new: &Element, scale: (f64, f64), edits: &mut Edits) -> Result<()> {
+/// Whether the body of an opened text says everything about its look itself. What it leaves to the layout, the master or the style of its shape
+/// is not in the model, which has a default there: a text written from the model would get that default.
+fn states_its_style(body: Node<'_, '_>) -> Result<bool> {
+    use crate::{model::{Bullet, TextAlign, TextFormat}, rich_text::RunStyle};
+    // Read with two styles that have nothing in common, the text differs where it says nothing itself.
+    let read = |other: bool| {
+        let (size, color, font, alignment, bullet) = if other { (48.0, "FFFFFF", "Other", TextAlign::Right, Bullet::Bullet) } else { (12.0, "000000", "One", TextAlign::Left, Bullet::None) };
+        let format = TextFormat { italic: other, underline: other, font_family: Some(font.into()), alignment, bullet, ..Default::default() };
+        let mut paragraphs = crate::native::read_rich_paragraphs(body, &RunStyle::frame(size, color, other, &format), &format)?;
+        // Of an empty paragraph only the height shows.
+        for run in paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs).filter(|run| run.text.is_empty()) { run.style = RunStyle { font_size: run.style.font_size, ..Default::default() }; }
+        Ok::<_, Error>(paragraphs)
+    };
+    let paragraphs = read(false)?;
+    // The writer adds a line spacing and the indents of a list where the model has none.
+    Ok(paragraphs == read(true)? && paragraphs.iter().all(|paragraph| paragraph.line_spacing.is_some() && (paragraph.bullet == Some(Bullet::None) || (paragraph.margin_left.is_some() && paragraph.indent.is_some()))))
+}
+
+/// Writes the paragraphs from the model, and the first level of the list style, which has the frame style. For a text whose frame style changed
+/// (issue 157): each run is written with its whole style, so no paragraph of the opened file can stay as it is. That is safe where the model has
+/// all of it: `expected` is the text as AISlide writes it before the change. The model does not know the other levels of the list style. They
+/// stay, like the body properties, and what a paragraph took from them is written on the paragraph.
+fn replace_rich_content(xml: &str, body: Node<'_, '_>, generated: &str, next_body: Node<'_, '_>, expected: Node<'_, '_>, hyperlinks: &BTreeMap<String, String>, edits: &mut Edits) -> Result<()> {
+    validate_rich_style(body, hyperlinks)?;
+    if xml_value_with_hyperlinks(body, true) != xml_value_with_hyperlinks(expected, true) && !states_its_style(body)? {
+        return Err(Error::Unsupported("the text takes a part of its style, such as its size, from the layout or the master of the opened file, and a new style of its frame would replace that part with a default; use set_rich_text and give every paragraph its alignment and every run its whole style, font_size included".into()));
+    }
+    let paragraph = |node: &Node<'_, '_>| node.has_tag_name((A, "p"));
+    let (Some(first), Some(last)) = (body.children().find(paragraph), body.children().filter(paragraph).next_back()) else { return Err(Error::Unsupported("native text body has no paragraph".into())); };
+    let mut content: String = next_body.children().filter(paragraph).map(|node| fragment(generated, node)).collect();
+    match (child(body, A, "lstStyle"), child(next_body, A, "lstStyle")) {
+        (Some(list), Some(next)) => merge_child(xml, list, generated, next, A, "lvl1pPr", &["lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr"], edits)?,
+        (None, Some(next)) => content.insert_str(0, &fragment(generated, next)),
+        _ => {}
+    }
+    edits.push((first.range().start..last.range().end, content));
+    Ok(())
+}
+
+/// Whether a line without a width (axis 0) or a height (axis 1) in the file goes on without one. The model has the least there is for it, or a
+/// frame of another size, in which the line still runs along one side.
+fn level(element: &Element, axis: usize, stated: Option<&str>) -> bool {
+    let (_, _, _, width, height) = element.bounds();
+    stated == Some("0") && matches!(element, Element::Connector { routing, .. } if [width, height][axis] < 0.05 || routing.as_ref().is_some_and(|route| route.points.iter().all(|point| point[axis] == 0.0)))
+}
+
+/// The generated XML of an element with its place in `group`, where that is one. The coordinates in a group begin where the group says so: AISlide begins
+/// at 0, and in a group of PowerPoint they are those of the page.
+fn in_group(generated: String, element: &Element, group: Node<'_, '_>, units: (f64, f64)) -> Result<String> {
+    if !group.has_tag_name((P, "grpSp")) { return Ok(generated); }
+    let number = |node: Node<'_, '_>, name| node.attribute(name).and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+    let start = crate::native::transform(group).and_then(|node| child(node, A, "chOff")).map_or([0, 0], |node| ["x", "y"].map(|name| number(node, name)));
+    let turned = on_side(element, units);
+    if start == [0, 0] && !turned { return Ok(generated); }
+    let mut edits = Vec::new();
+    {
+        let parsed = parse(&generated)?;
+        let place = crate::native::transform(parsed.root_element()).and_then(|node| child(node, A, "off").zip(child(node, A, "ext")));
+        let (offset, extent) = place.ok_or_else(|| Error::Invalid("generated place missing".into()))?;
+        let [left, top, across, down] = if turned { crate::model::placed(element, units).map(|value| value.round() as i64) } else { [number(offset, "x"), number(offset, "y"), number(extent, "cx"), number(extent, "cy")] };
+        for (node, name, value) in [(offset, "x", left + start[0]), (offset, "y", top + start[1]), (extent, "cx", across), (extent, "cy", down)] { set_attribute(&generated, node, name, &value.to_string(), &mut edits)?; }
+    }
+    String::from_utf8(apply(generated, edits)?).map_err(|_| Error::Invalid("generated element encoding".into()))
+}
+
+/// The EMU of a pixel within a group. Where the group was resized, and has the size of its frame within itself in the deck
+/// (`native::units_of_frame`), there are more or fewer than elsewhere.
+fn units_within(group: Node<'_, '_>, view: (f64, f64)) -> (f64, f64) {
+    let extent = crate::native::transform(group).and_then(|node| child(node, A, "chExt"));
+    let units = |name: &str, side: f64| extent.and_then(|node| node.attribute(name)).and_then(|value| value.parse::<f64>().ok()).map(|value| value / side)
+        .filter(|units| units.is_finite() && *units > 0.0 && (units - 9525.0).abs() > 1e-3).unwrap_or(9525.0);
+    (units("cx", view.0), units("cy", view.1))
+}
+
+/// Gives an object, as the file has it, the frame that it has there where its group gets another size. The insets in the file stay the same.
+fn resize_with_group(element: &mut Element, scale: [f64; 2]) {
+    let insets = crate::model::drawing_text_insets(element);
+    crate::selection::put(element, scale);
+    let padding = insets.and_then(|insets| crate::model::frame_text_padding(element, &insets));
+    if let (Element::Shape { format, .. }, Some(padding)) = (element, padding) { format.padding = Some(padding); }
+}
+
+/// Whether an object lies on its side in a group with these units (`native::lies_on_side`).
+fn on_side(element: &Element, units: (f64, f64)) -> bool { crate::native::lies_on_side(crate::model::turn(element), units) }
+
+/// A document of an earlier version gets the size and the turn of a shape with every new place, as that version wrote it.
+#[allow(clippy::too_many_arguments)]
+fn geometry(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, old: &Element, new: &Element, scale: (f64, f64), reading: crate::reading::Reading, edits: &mut Edits) -> Result<()> {
+    let styled = reading == crate::reading::Reading::Second;
     let inherited = matches!(new, Element::Text { format, .. } if format.inherit_layout);
     let parent = child(node, P, if matches!(old, Element::Group { .. }) { "grpSpPr" } else { "spPr" });
     let xfrm = child(node, P, "xfrm").or_else(|| parent.and_then(|node| child(node, A, "xfrm")));
@@ -825,19 +1001,36 @@ fn geometry(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, 
     if let Some(xfrm) = xfrm {
         let offset = child(xfrm, A, "off"); let extent = child(xfrm, A, "ext");
         if let (Some(offset), Some(extent)) = (offset, extent) {
-            let (_, old_x, old_y, _, _) = old.bounds();
+            let (_, old_x, old_y, old_width, old_height) = old.bounds();
             let original = |name| offset.attribute(name).and_then(|value| value.parse::<f64>().ok()).filter(|value| value.is_finite()).ok_or_else(|| Error::Unsupported("native origin coordinate".into()));
             let native_dimension = |axis, name, value| {
                 if matches!(new, Element::Connector { routing: Some(route), .. } if route.custom && route.points.iter().all(|point| point[axis] == 0.0)) && extent.attribute(name).and_then(|value| value.parse::<f64>().ok()) == Some(0.0) { 0.0 } else { value }
             };
-            for (node, name, value) in [(offset, "x", original("x")? + (x-old_x) * scale.0), (offset, "y", original("y")? + (y-old_y) * scale.1), (extent, "cx", native_dimension(0, "cx", width * scale.0)), (extent, "cy", native_dimension(1, "cy", height * scale.1))] { set_attribute(xml, node, name, &value.round().to_string(), edits)?; }
+            // An object on its side in a group that was stretched more one way than the other has its width in the units of the height.
+            let within = node.parent().is_some_and(|parent| parent.has_tag_name((P, "grpSp")));
+            let turned = within && on_side(old, scale) != on_side(new, scale);
+            let ([right, below], across, down) = if turned || within && on_side(new, scale) {
+                let ([left, top, _, _], [next_left, next_top, across, down]) = (crate::model::placed(old, scale), crate::model::placed(new, scale));
+                ([next_left - left, next_top - top], across, down)
+            } else { ([(x-old_x) * scale.0, (y-old_y) * scale.1], width * scale.0, height * scale.1) };
+            for (node, name, value, changed) in [
+                (offset, "x", original("x")? + right, true), (offset, "y", original("y")? + below, true),
+                (extent, "cx", native_dimension(0, "cx", across), turned || width != old_width && !level(new, 0, extent.attribute("cx"))),
+                (extent, "cy", native_dimension(1, "cy", down), turned || height != old_height && !level(new, 1, extent.attribute("cy"))),
+            ] { if changed || !styled { set_attribute(xml, node, name, &value.round().to_string(), edits)?; } }
         } else { return Err(Error::Unsupported("partial inherited transforms are preserved; detach using a supported layout".into())); }
-        if let Element::Shape { rotation, .. } = new { set_attribute(xml, xfrm, "rot", &((*rotation * 60000.0).round()).to_string(), edits)?; }
-        if let Element::Connector { flip_v, routing: None, .. } = new { set_attribute(xml, xfrm, "flipV", if *flip_v { "1" } else { "0" }, edits)?; }
+        if let Element::Shape { rotation, .. } = new {
+            if !styled || !matches!(old, Element::Shape { rotation: before, .. } if before == rotation) { set_attribute(xml, xfrm, "rot", &((*rotation * 60000.0).round()).to_string(), edits)?; }
+        }
+        if let Element::Connector { flip_v, routing: None, .. } = new {
+            if !styled || !matches!(old, Element::Connector { flip_v: before, routing: None, .. } if before == flip_v) { set_attribute(xml, xfrm, "flipV", if *flip_v { "1" } else { "0" }, edits)?; }
+        }
     } else {
         let parent = parent.ok_or_else(|| Error::Unsupported("shape properties missing".into()))?;
         let generated_parent = child(next, P, "spPr").ok_or_else(|| Error::Invalid("generated shape properties".into()))?;
-        merge_child(xml, parent, generated, generated_parent, A, "xfrm", &["xfrm", "prstGeom", "custGeom", "solidFill", "noFill", "ln", "effectLst", "extLst"], edits)?;
+        // An earlier version put it behind a pattern or a picture, where PowerPoint does not take it.
+        let order: &[&str] = if reading == crate::reading::Reading::WrittenBefore { &["xfrm", "prstGeom", "custGeom", "solidFill", "noFill", "ln", "effectLst", "extLst"] } else { crate::visual::ORDER };
+        merge_child(xml, parent, generated, generated_parent, A, "xfrm", order, edits)?;
     }
     Ok(())
 }
@@ -851,7 +1044,30 @@ fn text_padding_changes(xml: &str, body: Node<'_, '_>, element: &Element, edits:
     Ok(())
 }
 
-fn text_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, previous: Node<'_, '_>, old: &Element, new: &Element, hyperlinks: &BTreeMap<String, String>, edits: &mut Edits) -> Result<()> {
+fn text_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, previous: Node<'_, '_>, old: &Element, new: &Element, resources: &PartResources, edits: &mut Edits) -> Result<()> {
+    let start = edits.len();
+    let done = own_text_changes(xml, node, generated, next, previous, old, new, resources, edits);
+    // Written anew, a text of AISlide would lose what PowerPoint has given it since, such as a shadow behind its words. What the edit changes goes
+    // into the text as it stands, as it does in a file of PowerPoint.
+    let around = resources.texts.as_ref().filter(|_| !resources.own(new.bounds().0));
+    if let (Err(Error::Unsupported(_)), Some(around), Some(body)) = (&done, around, child(node, P, "txBody")) {
+        edits.truncate(start);
+        if patched(edits, |edits| crate::native_text::patch(xml, node, body, previous, next, old, new, around, &resources.hyperlinks, Way::Refused, edits)) { return Ok(()); }
+    }
+    done
+}
+
+/// Whether `write` has put an edit into the XML as it stands. If not, nothing of it stays among the edits.
+fn patched(edits: &mut Edits, write: impl FnOnce(&mut Edits) -> Result<bool>) -> bool {
+    let start = edits.len();
+    let done = matches!(write(edits), Ok(true));
+    if !done { edits.truncate(start); }
+    done
+}
+
+#[allow(clippy::too_many_arguments)]
+fn own_text_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, previous: Node<'_, '_>, old: &Element, new: &Element, resources: &PartResources, edits: &mut Edits) -> Result<()> {
+    let hyperlinks = &resources.hyperlinks;
     crate::rich_text::validate_element(new)?;
     let (old_text, old_size, old_color, old_bold, old_format) = match old { Element::Text { text, font_size, color, bold, format, .. } | Element::Shape { text, font_size, color, bold, format, .. } => (text, font_size, color, bold, format), _ => return Ok(()) };
     let (text, size, color, bold, format) = match new { Element::Text { text, font_size, color, bold, format, .. } | Element::Shape { text, font_size, color, bold, format, .. } => (text, font_size, color, bold, format), _ => return Err(Error::Unsupported("native object type change".into())) };
@@ -860,21 +1076,58 @@ fn text_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '
     let mut padded_format = old_format.clone(); padded_format.padding = format.padding.clone(); padded_format.inherit_layout = format.inherit_layout;
     let style_changed = !equal(&(old_size, old_color, old_bold, &padded_format), &(size, color, bold, format))?;
     let rich = !old_format.paragraphs.is_empty() || !format.paragraphs.is_empty();
-    if old_text == text && !padding_changed && (!style_changed || (!rich && old_format.inherit_layout && format.inherit_layout)) { return Ok(()); }
-    let body = child(node, P, "txBody").ok_or_else(|| Error::Unsupported("text body missing".into()))?;
+    // The layout got another look, and the file repeats the old one in the runs of a text that follows it.
+    let repeated = !rich && style_changed && old_format.inherit_layout && format.inherit_layout && repeats_look(node);
+    let unchanged = old_text == text && !padding_changed && (!style_changed || (!rich && !repeated && old_format.inherit_layout && format.inherit_layout));
+    let around = resources.texts.as_ref().filter(|_| !resources.own(new.bounds().0));
+    // On another layout a text that stays as it is may have to state what it had from the old one.
+    if unchanged && (around.is_none_or(|around| !around.moved) || child(node, P, "txBody").is_none()) { return Ok(()); }
+    // A shape of another program may have no text body. It gets one with its words, or with the size that a scaled group or page gives it.
+    let Some(body) = child(node, P, "txBody") else { return merge_child(xml, node, generated, next, P, "txBody", &["nvSpPr", "spPr", "style", "txBody", "extLst"], edits); };
+    if let Some(around) = around {
+        // What only the parents of the text changed is in the file already. So is a date or a number whose deck says the same in another way, as
+        // after a change of its master and back: its style could not be written.
+        let edited = old_format.placeholder != format.placeholder;
+        if (around.styled && (around.moved || crate::fields::has_fields(old) && crate::fields::has_fields(new)) || edited) && crate::native_text::shows(node, body, old, new, around, edited) { return Ok(()); }
+        if crate::native_text::patch(xml, node, body, previous, next, old, new, around, hyperlinks, Way::Taken, edits)? || unchanged { return Ok(()); }
+    }
+    if unchanged { return Ok(()); }
+    if repeated && validate_rich_style(body, hyperlinks).is_ok() {
+        let next_body = child(next, P, "txBody").ok_or_else(|| Error::Invalid("generated text body missing".into()))?;
+        edits.push((body.range(), fragment(generated, next_body)));
+        return Ok(());
+    }
     if padding_changed && old_text == text && !style_changed { return text_padding_changes(xml, body, new, edits); }
+    if resources.own(new.bounds().0) {
+        let next_body = child(next, P, "txBody").ok_or_else(|| Error::Invalid("generated text body missing".into()))?;
+        edits.push((body.range(), fragment(generated, next_body)));
+        return Ok(());
+    }
     if crate::fields::patch_text_cache(xml, node, old, new, edits)? {
         if padding_changed { text_padding_changes(xml, body, new, edits)?; }
         return Ok(());
     }
     if rich {
-        if format.paragraphs.is_empty() { return Err(Error::Unsupported("rich native text must be edited through the rich text API".into())); }
-        if !equal(&(old_size, old_color, old_bold, old_format.italic, old_format.underline, &old_format.font_family, old_format.alignment, old_format.bullet), &(size, color, bold, format.italic, format.underline, &format.font_family, format.alignment, format.bullet))? {
-            return Err(Error::Unsupported("rich text has explicit run and paragraph styles; use the rich range or paragraph API instead of frame-style replacement. For native field-bearing text, field styling is protected: use set_text_style on the authored source before native export; refresh_fields updates display caches without changing field identity".into()));
-        }
         let next_body = child(next, P, "txBody").ok_or_else(|| Error::Invalid("generated text body missing".into()))?;
-        let unchanged: Vec<_> = old_format.paragraphs.iter().enumerate().map(|(index, paragraph)| old_format.hyperlink == format.hyperlink && format.paragraphs.get(index) == Some(paragraph)).collect();
-        replace_rich_paragraphs(xml, body, generated, next_body, &unchanged, hyperlinks, edits)?;
+        if equal(&(old_size, old_color, old_bold, old_format.italic, old_format.underline, &old_format.font_family, old_format.alignment, old_format.bullet), &(size, color, bold, format.italic, format.underline, &format.font_family, format.alignment, format.bullet))? {
+            let unchanged: Vec<_> = old_format.paragraphs.iter().enumerate().map(|(index, paragraph)| old_format.hyperlink == format.hyperlink && format.paragraphs.get(index) == Some(paragraph)).collect();
+            replace_rich_paragraphs(xml, body, generated, next_body, &unchanged, hyperlinks, edits)?;
+        } else if old_format.inherit_layout && format.inherit_layout && (validate_rich_style(body, hyperlinks).is_ok() || crate::fields::has_fields(new)) {
+            // As above, for a text with paragraphs of its own: its layout got another look.
+            edits.push((body.range(), fragment(generated, next_body)));
+            return Ok(());
+        } else if crate::fields::has_fields(old) {
+            let expected = child(previous, P, "txBody").ok_or_else(|| Error::Invalid("previous text body missing".into()))?;
+            if without_fields(body) == without_fields(expected) {
+                // AISlide has written this text itself. The fields go into it behind this (`fields::write_part`).
+                edits.push((body.range(), fragment(generated, next_body)));
+                return Ok(());
+            }
+            return Err(Error::Unsupported("the styles of native field-bearing text are protected: use set_text_style on the authored source before native export; refresh_fields updates display caches without changing field identity".into()));
+        } else {
+            let expected = child(previous, P, "txBody").ok_or_else(|| Error::Invalid("previous text body missing".into()))?;
+            replace_rich_content(xml, body, generated, next_body, expected, hyperlinks, edits)?;
+        }
         if padding_changed { text_padding_changes(xml, body, new, edits)?; }
         if old_format.vertical != format.vertical {
             let properties = child(body, A, "bodyPr").ok_or_else(|| Error::Unsupported("native body properties missing".into()))?;
@@ -894,17 +1147,195 @@ fn text_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '
     Ok(())
 }
 
+/// What a text body states, with its fields as the plain runs that the writer of elements makes of them first.
+fn without_fields(body: Node<'_, '_>) -> serde_json::Value {
+    fn plain(value: &mut serde_json::Value) {
+        if value["name"] == "fld" { value["name"] = "r".into(); value["attributes"] = serde_json::json!({}); }
+        // The words of a node are a string among its children.
+        if let Some(children) = value.get_mut("children").and_then(serde_json::Value::as_array_mut) { children.iter_mut().for_each(plain); }
+    }
+    let mut value = xml_value_with_hyperlinks(body, true);
+    plain(&mut value);
+    value
+}
+
+thread_local! { static REFUSED: std::cell::RefCell<Option<Vec<(String, String)>>> = const { std::cell::RefCell::new(None) }; }
+
+/// Runs `save` and returns the texts and tables that it could not write, each by its slide and its ID. They do not end the save here.
+pub(crate) fn with_refused_texts<T>(save: impl FnOnce() -> T) -> (T, Vec<(String, String)>) {
+    let outer = REFUSED.with(|refused| refused.replace(Some(Vec::new())));
+    let value = save();
+    let refused = REFUSED.with(|refused| refused.replace(outer)).unwrap_or_default();
+    (value, refused)
+}
+
+/// Notes a text or a table that cannot be written, while `with_refused_texts` runs.
+fn refuse(slide: &str, id: &str) -> bool {
+    REFUSED.with(|refused| refused.borrow_mut().as_mut().map(|refused| refused.push((slide.to_owned(), id.to_owned()))).is_some())
+}
+
+/// Whether an element has the same frame, rotation and insets as before.
+fn same_place(old: &Element, new: &Element) -> bool {
+    let place = |element: &Element| {
+        let (_, x, y, width, height) = element.bounds();
+        let style = element.visual();
+        let padding = match element { Element::Text { format, .. } | Element::Shape { format, .. } => format.padding.clone(), _ => None };
+        // The frame of a picture belongs to its crop.
+        let crop = match element { Element::Picture { crop, .. } => Some([crop.left, crop.top, crop.right, crop.bottom]), _ => None };
+        (crop, [x, y, width, height], if let Element::Shape { rotation, .. } = element { Some(*rotation) } else { style.and_then(|style| style.rotation) }, style.is_some_and(|style| style.flip_h), style.is_some_and(|style| style.flip_v), padding)
+    };
+    place(old) == place(new)
+}
+
+/// Writes what changed in a table: its rows and columns, its words, and the look of its cells. Whatever else the file says about them stays.
+fn table_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, previous: Node<'_, '_>, [old, new]: [&Element; 2], theme: &crate::design::Theme, binding: &NativePart, resources: &PartResources, edits: &mut Edits) -> Result<()> {
+    let (Element::Table { rows, font_size, format, .. }, Element::Table { rows: next_rows, font_size: next_size, format: next_format, .. }) = (old, new) else { return Ok(()); };
+    let (old_bounds, new_bounds) = (old.bounds(), new.bounds());
+    // As for a text (`text_changes`), what PowerPoint has given the words of a cell stays in the file.
+    let around = resources.texts.as_ref().filter(|_| !resources.own(new_bounds.0));
+    let table = node.descendants().find(|node| node.has_tag_name((A, "tbl"))).ok_or_else(|| Error::Unsupported("table missing".into()))?;
+    let expected = previous.descendants().find(|node| node.has_tag_name((A, "tbl"))).ok_or_else(|| Error::Invalid("previous table missing".into()))?;
+    let generated_table = next.descendants().find(|node| node.has_tag_name((A, "tbl"))).ok_or_else(|| Error::Invalid("generated table missing".into()))?;
+    if rows.len() != next_rows.len() || rows[0].len() != next_rows[0].len() {
+        let actual_val = normalized_table_xml_value(table, "graphicData", false, false);
+        let expected_val = normalized_table_xml_value(expected, "graphicData", false, false);
+        if actual_val != expected_val {
+            // The cells that stay keep it, where the new ones come beside them.
+            let beside = around.is_some() && font_size == next_size && normalized_table_xml_value(table, "graphicData", false, true) == normalized_table_xml_value(expected, "graphicData", false, true)
+                && patched(edits, |edits| try_local_table_axis_edit(xml, table, expected, generated, generated_table, rows, next_rows, format, next_format, theme, true, edits));
+            if beside { return Ok(()); }
+            let diff = first_xml_diff_path(&actual_val, &expected_val, "a:tbl").unwrap_or_else(|| "a:tbl".into());
+            return Err(Error::Unsupported(format!(
+                "custom native table formatting is preserved; structural replacement is not safely representable (first difference at {diff})"
+            )));
+        }
+        let local_applied = if font_size == next_size {
+            try_local_table_axis_edit(xml, table, expected, &generated, generated_table, rows, next_rows, format, next_format, theme, false, edits)?
+        } else {
+            false
+        };
+        if !local_applied {
+            edits.push((table.range(), fragment(&generated, generated_table)));
+        }
+    } else {
+        fn cells<'node, 'input>(table: Node<'node, 'input>) -> Vec<Node<'node, 'input>> { table.children().filter(|node| node.has_tag_name((A,"tr"))).flat_map(|row| row.children().filter(|cell| cell.has_tag_name((A,"tc")))).collect() }
+        let actual_cells = cells(table); let expected_cells = cells(expected); let generated_cells = cells(generated_table);
+        if actual_cells.len() != rows.len() * rows[0].len() || expected_cells.len() != actual_cells.len() || generated_cells.len() != actual_cells.len() { return Err(Error::Unsupported("native table grid mismatch".into())); }
+        for (index, ((before, after), cell)) in rows.iter().flatten().zip(next_rows.iter().flatten()).zip(actual_cells).enumerate() {
+            let row = index / rows[0].len(); let column = index % rows[0].len();
+            let old_style = format.cell_style(row,column); let style = next_format.cell_style(row,column);
+            let next_cell = generated_cells[index]; let previous_cell = expected_cells[index];
+            let body = child(cell, A, "txBody").ok_or_else(|| Error::Unsupported("table cell text missing".into()))?;
+            let rich = [&old_style.text_format,&style.text_format].iter().any(|format| format.as_ref().is_some_and(|format| !format.paragraphs.is_empty()));
+            let default_color_changed = crate::table_format::effective_default_color(row, old_style.fill.as_deref(), Some(theme))
+                != crate::table_format::effective_default_color(row, style.fill.as_deref(), Some(theme))
+                && style.text_style.as_ref().and_then(|s| s.color.as_ref()).is_none()
+                && style.text_format.as_ref().is_none_or(|f| f.paragraphs.is_empty());
+            let style_changed = old_style.text_style != style.text_style || old_style.text_format != style.text_format || font_size != next_size || default_color_changed;
+            if style_changed || (before != after && rich) {
+                let refusal = match validate_rich_style(body, &resources.hyperlinks) {
+                    Err(error) => Some(format!("slide_id {}, element {}, cell ({row}, {column}): {error}", binding.id, new_bounds.0)),
+                    Ok(()) if body.descendants().any(|node| node.has_tag_name((A,"hlinkClick")) || node.has_tag_name((A,"hlinkMouseOver"))) => Some("native cell hyperlinks are preserved; text style replacement is unsupported".into()),
+                    Ok(()) => None,
+                };
+                if let Some(refusal) = refusal {
+                    let [was, now] = [(rows, *font_size, format), (next_rows, *next_size, next_format)].map(|(rows, size, format)| crate::table_format::cell_text(rows, size, format, [row, column], theme));
+                    if !patched(edits, |edits| around.map_or(Ok(false), |around| crate::native_text::patch(xml, node, body, previous_cell, next_cell, &was, &now, around, &resources.hyperlinks, Way::Cell, edits))) { return Err(Error::Unsupported(refusal)); }
+                } else {
+                    let next_body = child(next_cell,A,"txBody").ok_or_else(|| Error::Invalid("generated table text missing".into()))?;
+                    crate::table_format::patch_paragraphs(xml,body,&generated,next_body,edits)?;
+                }
+            } else if before != after { replace_text(xml,body,after,edits)?; }
+            if format.merges != next_format.merges {
+                let before_flags = crate::table_format::merge_flags(format,row,column);
+                let after_flags = crate::table_format::merge_flags(next_format,row,column);
+                if before_flags != after_flags {
+                    if around.is_none() || !crate::native_text::can_patch(body) {
+                        validate_rich_style(body, &resources.hyperlinks).map_err(|error| Error::Unsupported(format!("slide_id {}, element {}, cell ({row}, {column}): {error}", binding.id, new_bounds.0)))?;
+                    }
+                    for name in ["gridSpan","rowSpan","hMerge","vMerge"] {
+                        match (cell.attribute(name),next_cell.attribute(name)) {
+                            (Some(old),Some(new)) if old != new => set_attribute(xml,cell,name,new,edits)?,
+                            (None,Some(new)) => set_attribute(xml,cell,name,new,edits)?,
+                            (Some(_),None) => if let Some(attribute) = cell.attributes().find(|attribute| attribute.namespace().is_none() && attribute.name() == name) { edits.push((attribute.range(),String::new())); },
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            // Lines that only get another width keep whatever else the file says about them.
+            let mut old_style = old_style;
+            if let (Some(was), Some(now), Some(properties)) = (&mut old_style.outline, &style.outline, child(cell, A, "tcPr")) {
+                if was.width != now.width && was.color == now.color && was.width > 0.0 && now.width > 0.0 {
+                    for line in ["lnL", "lnR", "lnT", "lnB"].into_iter().filter_map(|name| child(properties, A, name)) { set_attribute(xml, line, "w", &(now.width * 9525.0).round().to_string(), edits)?; }
+                    was.width = now.width;
+                }
+            }
+            if old_style.fill != style.fill || old_style.outline != style.outline || old_style.padding != style.padding || old_style.vertical != style.vertical {
+                let mut property_edits = Vec::new();
+                let properties = child(cell,A,"tcPr").ok_or_else(|| Error::Unsupported("native cell properties missing".into()))?;
+                let next_properties = child(next_cell,A,"tcPr").ok_or_else(|| Error::Invalid("generated cell properties missing".into()))?;
+                let previous_properties = child(previous_cell,A,"tcPr").ok_or_else(|| Error::Invalid("previous cell properties missing".into()))?;
+                for (changed,names) in [(old_style.padding != style.padding,&["marL","marR","marT","marB"][..]),(old_style.vertical != style.vertical,&["anchor"][..])] {
+                    if changed { for name in names {
+                        let value = next_properties.attribute(*name).unwrap_or("t");
+                        if properties.attribute(*name) != Some(value) { set_attribute(xml,properties,name,value,&mut property_edits)?; }
+                    } }
+                }
+                let order = ["lnL","lnR","lnT","lnB","lnTlToBr","lnBlToTr","cell3D","noFill","solidFill","gradFill","blipFill","pattFill","grpFill","headers","extLst"];
+                for (changed,names) in [(old_style.outline != style.outline,&["lnL","lnR","lnT","lnB"][..]),(old_style.fill != style.fill,&["noFill","solidFill","gradFill","blipFill","pattFill","grpFill"][..])] {
+                    if changed {
+                        // An edit replaces the fill, or all four lines. The second reading takes that also where the cell has more than the
+                        // model, such as a gradient or a changed color of the theme.
+                        let whole = resources.texts.as_ref().is_some_and(|around| around.styled);
+                        for name in names.iter().filter(|_| !whole) {
+                            if child(properties,A,name).map(xml_value) != child(previous_properties,A,name).map(xml_value) { return Err(Error::Unsupported("custom native cell fill or outline is preserved; replacement is not safely representable".into())); }
+                        }
+                        for name in names { merge_child(xml,properties,&generated,next_properties,A,name,&order,&mut property_edits)?; }
+                    }
+                }
+                property_edits.sort_by_key(|(range,_)| (range.start,range.end));
+                edits.extend(property_edits);
+            }
+        }
+        for (changed,tag,attribute) in [(old_bounds.3 != new_bounds.3 || format.column_widths != next_format.column_widths,"gridCol","w"),(old_bounds.4 != new_bounds.4 || format.row_heights != next_format.row_heights,"tr","h")] {
+            if changed {
+                let nodes: Vec<_> = table.descendants().filter(|node| node.has_tag_name((A,tag))).collect();
+                let next_nodes: Vec<_> = generated_table.descendants().filter(|node| node.has_tag_name((A,tag))).collect();
+                if nodes.len() != next_nodes.len() { return Err(Error::Unsupported("native table dimension count mismatch".into())); }
+                for (node,next_node) in nodes.into_iter().zip(next_nodes) { set_attribute(xml,node,attribute,next_node.attribute(attribute).ok_or_else(|| Error::Invalid("generated table dimension missing".into()))?,edits)?; }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn patch_element(xml: &str, node: Node<'_, '_>, old: &Element, new: &Element, ids: &BTreeMap<&str, usize>, theme: &crate::design::Theme, binding: &NativePart, resources: &PartResources, scale: (f64, f64), edits: &mut Edits) -> Result<()> {
-    if equal(old, new)? { return Ok(()); }
-    if std::mem::discriminant(old) != std::mem::discriminant(new) { return Err(Error::Unsupported("native shape type replacement".into())); }
-    let generated = remap_resources(scaled_element(new, ids, theme, scale)?, &resources.mapping)?;
+    let texts = resources.texts.as_ref();
+    let around = texts.filter(|around| around.styled);
+    // A text that did not change can show something else in the file, where it takes its style from another layout or master now. A group can
+    // have one.
+    let moved = texts.filter(|around| around.moved);
+    if equal(old, new)? && moved.is_none_or(|around| match new { Element::Group { .. } => !around.styled, _ => child(node, P, "txBody").is_none() || crate::native_text::settled(node, new, around, scale) }) { return Ok(()); }
+    // An edit of the place starts from what the file has, where the deck shows it otherwise.
+    let whole = around.filter(|_| !same_place(old, new)).and_then(|around| crate::native::as_in_file(around.package, around.path, node, old, (1.0 / scale.0, 1.0 / scale.1), around.styles));
+    let old = whole.as_ref().unwrap_or(old);
+    let exchanged = crate::design_presets::exchanged(&binding.id, old, new);
+    if !exchanged && std::mem::discriminant(old) != std::mem::discriminant(new) { return Err(Error::Unsupported("native shape type replacement".into())); }
+    let generated = crate::native_color::keep_names(xml, node, remap_resources(scaled_element(new, ids, theme, scale)?, &resources.mapping)?);
+    if exchanged { edits.push((node.range(), generated)); return Ok(()); }
+    // A line may be written as a whole.
+    let generated = match node.parent().filter(|_| matches!(new, Element::Connector { .. }) && resources.reading() != crate::reading::Reading::WrittenBefore) { Some(group) => in_group(generated, new, group, scale)?, None => generated };
     // Earlier exports kept custom routes in p:cxnSp, which PowerPoint cannot open; an edited route is rewritten as the marked freeform.
-    if matches!(new, Element::Connector { routing: Some(route), .. } if route.custom) && node.has_tag_name((P, "cxnSp")) {
+    if matches!(new, Element::Connector { routing: Some(route), .. } if route.custom) && crate::native::is_line(node) {
         edits.push((node.range(), generated));
         return Ok(());
     }
     let parsed = parse(&generated)?; let next = parsed.root_element();
-    let previous = scaled_element(old, ids, theme, scale)?;
+    let previous = {
+        let _measures = crate::reading::of_first().then(crate::rich_text::Earlier::begin);
+        scaled_element(&as_written(old, node), ids, theme, scale)?
+    };
     let previous = parse(&previous)?; let previous = previous.root_element();
     if let (Element::Text { format: before, .. }, Element::Text { format: after, .. }) = (old, new) {
         if before.placeholder != after.placeholder {
@@ -914,108 +1345,61 @@ fn patch_element(xml: &str, node: Node<'_, '_>, old: &Element, new: &Element, id
         }
     }
     let old_bounds = old.bounds(); let new_bounds = new.bounds();
-    if old_bounds != new_bounds || matches!((old, new), (Element::Text { format: old, .. }, Element::Text { format: new, .. }) if old.inherit_layout != new.inherit_layout)
-        || matches!((old, new), (Element::Shape { rotation: old, .. }, Element::Shape { rotation: new, .. }) if old != new) { geometry(xml, node, &generated, next, old, new, scale, edits)?; }
-    text_changes(xml, node, &generated, next, previous, old, new, &resources.hyperlinks, edits).map_err(|error| match error {
-        Error::Unsupported(message) => Error::Unsupported(format!("slide_id {}, element {}: {message}", binding.id, new.bounds().0)),
-        error => error,
+    let in_place = || resources.texts.as_ref().is_some_and(|around| crate::native_text::keeps_position(node, previous, old, new, around, scale));
+    // The writer of `native_text` has the texts but for those of the managed parts.
+    let written = texts.filter(|_| !resources.own(new_bounds.0));
+    let displaced = || written.is_some_and(|around| crate::native_text::displaced(node, old, new, around, scale));
+    // A text that has its place from the layout cannot be turned without a frame of its own.
+    let unplaced = || around.is_some() && child(node, P, "spPr").is_some_and(|node| child(node, A, "xfrm").is_none()) && crate::native::placed_at(old) != crate::native::placed_at(new);
+    if old_bounds != new_bounds || unplaced() || displaced() || matches!((old, new), (Element::Text { format: old, .. }, Element::Text { format: new, .. }) if old.inherit_layout != new.inherit_layout && !in_place())
+        || matches!((old, new), (Element::Shape { rotation: old, .. }, Element::Shape { rotation: new, .. }) if old != new) {
+        if crate::native::turned_connector(node) && around.is_some() {
+            // AISlide writes the route as it stands, without a turn.
+            let (parent, next_parent) = child(node, P, "spPr").zip(child(next, P, "spPr")).ok_or_else(|| Error::Invalid("connector properties missing".into()))?;
+            for name in ["xfrm", "prstGeom"] { merge_child(xml, parent, &generated, next_parent, A, name, crate::visual::ORDER, edits)?; }
+        } else if written.is_some_and(|around| crate::native_text::inherits_position(node, old, new, around, scale)) {
+            // A text at the place that its edited layout, or another one, gives it needs none of its own.
+            edits.extend(child(node, P, "spPr").and_then(|node| child(node, A, "xfrm")).map(|node| (node.range(), String::new())));
+        } else { geometry(xml, node, &generated, next, old, new, scale, resources.reading(), edits)?; }
+    }
+    let before = edits.len();
+    text_changes(xml, node, &generated, next, previous, old, new, resources, edits).or_else(|error| match error {
+        Error::Unsupported(_) if refuse(&binding.id, new.bounds().0) => { edits.truncate(before); Ok(()) }
+        Error::Unsupported(message) => Err(Error::Unsupported(format!("slide_id {}, element {}: {message}", binding.id, new.bounds().0))),
+        error => Err(error),
     })?;
-    crate::visual::patch(xml, node, &generated, next, previous, old, new, edits)?;
+    // The look of the shape in the file, where the deck has what a shape takes from its theme.
+    let look = around.and_then(|around| around.styles.look(around.package, around.path, node));
+    crate::visual::patch(xml, node, &generated, next, previous, old, new, look.as_ref(), edits)?;
     match (old, new) {
         (Element::Group { children: old, view_width, view_height, .. }, Element::Group { children: new, view_width: next_width, view_height: next_height, .. }) => {
-            if view_width != next_width || view_height != next_height { return Err(Error::Unsupported("changing a native group coordinate system".into())); }
-            patch_elements(xml, node, old, new, ids, theme, binding, resources, (9525.0, 9525.0), edits)?;
-        }
-        (Element::Table { rows, font_size, format, .. }, Element::Table { rows: next_rows, font_size: next_size, format: next_format, .. }) => {
-            let table = node.descendants().find(|node| node.has_tag_name((A, "tbl"))).ok_or_else(|| Error::Unsupported("table missing".into()))?;
-            let expected = previous.descendants().find(|node| node.has_tag_name((A, "tbl"))).ok_or_else(|| Error::Invalid("previous table missing".into()))?;
-            let generated_table = next.descendants().find(|node| node.has_tag_name((A, "tbl"))).ok_or_else(|| Error::Invalid("generated table missing".into()))?;
-            if rows.len() != next_rows.len() || rows[0].len() != next_rows[0].len() {
-                let actual_val = normalized_table_xml_value(table, "graphicData", false);
-                let expected_val = normalized_table_xml_value(expected, "graphicData", false);
-                if actual_val != expected_val {
-                    let diff = first_xml_diff_path(&actual_val, &expected_val, "a:tbl").unwrap_or_else(|| "a:tbl".into());
-                    return Err(Error::Unsupported(format!(
-                        "custom native table formatting is preserved; structural replacement is not safely representable (first difference at {diff})"
-                    )));
-                }
-                let local_applied = if font_size == next_size {
-                    try_local_table_axis_edit(xml, table, expected, &generated, generated_table, rows, next_rows, format, next_format, theme, edits)?
+            let mut units = units_within(node, (*view_width, *view_height));
+            let mut before = std::borrow::Cow::Borrowed(old);
+            if view_width != next_width || view_height != next_height {
+                let unseen = unseen(node, old, binding);
+                if unseen.is_empty() {
+                    let extent = child(node, P, "grpSpPr").and_then(|node| child(node, A, "xfrm")).and_then(|node| child(node, A, "chExt")).ok_or_else(|| Error::Unsupported("partial native group canvas".into()))?;
+                    for (name, value) in [("cx", next_width * units.0), ("cy", next_height * units.1)] { set_attribute(xml, extent, name, &value.round().to_string(), edits)?; }
                 } else {
-                    false
-                };
-                if !local_applied {
-                    edits.push((table.range(), fragment(&generated, generated_table)));
-                }
-            } else {
-                fn cells<'node, 'input>(table: Node<'node, 'input>) -> Vec<Node<'node, 'input>> { table.children().filter(|node| node.has_tag_name((A,"tr"))).flat_map(|row| row.children().filter(|cell| cell.has_tag_name((A,"tc")))).collect() }
-                let actual_cells = cells(table); let expected_cells = cells(expected); let generated_cells = cells(generated_table);
-                if actual_cells.len() != rows.len() * rows[0].len() || expected_cells.len() != actual_cells.len() || generated_cells.len() != actual_cells.len() { return Err(Error::Unsupported("native table grid mismatch".into())); }
-                for (index, ((before, after), cell)) in rows.iter().flatten().zip(next_rows.iter().flatten()).zip(actual_cells).enumerate() {
-                    let row = index / rows[0].len(); let column = index % rows[0].len();
-                    let old_style = format.cell_style(row,column); let style = next_format.cell_style(row,column);
-                    let next_cell = generated_cells[index]; let previous_cell = expected_cells[index];
-                    let body = child(cell, A, "txBody").ok_or_else(|| Error::Unsupported("table cell text missing".into()))?;
-                    let rich = [&old_style.text_format,&style.text_format].iter().any(|format| format.as_ref().is_some_and(|format| !format.paragraphs.is_empty()));
-                    let default_color_changed = crate::table_format::effective_default_color(row, old_style.fill.as_deref(), Some(theme))
-                        != crate::table_format::effective_default_color(row, style.fill.as_deref(), Some(theme))
-                        && style.text_style.as_ref().and_then(|s| s.color.as_ref()).is_none()
-                        && style.text_format.as_ref().is_none_or(|f| f.paragraphs.is_empty());
-                    let style_changed = old_style.text_style != style.text_style || old_style.text_format != style.text_format || font_size != next_size || default_color_changed;
-                    if style_changed || (before != after && rich) {
-                        validate_rich_style(body, &resources.hyperlinks).map_err(|error| Error::Unsupported(format!("slide_id {}, element {}, cell ({row}, {column}): {error}", binding.id, new.bounds().0)))?;
-                        if body.descendants().any(|node| node.has_tag_name((A,"hlinkClick")) || node.has_tag_name((A,"hlinkMouseOver"))) { return Err(Error::Unsupported("native cell hyperlinks are preserved; text style replacement is unsupported".into())); }
-                        let next_body = child(next_cell,A,"txBody").ok_or_else(|| Error::Invalid("generated table text missing".into()))?;
-                        crate::table_format::patch_paragraphs(xml,body,&generated,next_body,edits)?;
-                    } else if before != after { replace_text(xml,body,after,edits)?; }
-                    if format.merges != next_format.merges {
-                        let before_flags = crate::table_format::merge_flags(format,row,column);
-                        let after_flags = crate::table_format::merge_flags(next_format,row,column);
-                        if before_flags != after_flags {
-                            validate_rich_style(body, &resources.hyperlinks).map_err(|error| Error::Unsupported(format!("slide_id {}, element {}, cell ({row}, {column}): {error}", binding.id, new.bounds().0)))?;
-                            for name in ["gridSpan","rowSpan","hMerge","vMerge"] {
-                                match (cell.attribute(name),next_cell.attribute(name)) {
-                                    (Some(old),Some(new)) if old != new => set_attribute(xml,cell,name,new,edits)?,
-                                    (None,Some(new)) => set_attribute(xml,cell,name,new,edits)?,
-                                    (Some(_),None) => if let Some(attribute) = cell.attributes().find(|attribute| attribute.namespace().is_none() && attribute.name() == name) { edits.push((attribute.range(),String::new())); },
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    if old_style.fill != style.fill || old_style.outline != style.outline || old_style.padding != style.padding || old_style.vertical != style.vertical {
-                        let mut property_edits = Vec::new();
-                        let properties = child(cell,A,"tcPr").ok_or_else(|| Error::Unsupported("native cell properties missing".into()))?;
-                        let next_properties = child(next_cell,A,"tcPr").ok_or_else(|| Error::Invalid("generated cell properties missing".into()))?;
-                        let previous_properties = child(previous_cell,A,"tcPr").ok_or_else(|| Error::Invalid("previous cell properties missing".into()))?;
-                        for (changed,names) in [(old_style.padding != style.padding,&["marL","marR","marT","marB"][..]),(old_style.vertical != style.vertical,&["anchor"][..])] {
-                            if changed { for name in names {
-                                let value = next_properties.attribute(*name).unwrap_or("t");
-                                if properties.attribute(*name) != Some(value) { set_attribute(xml,properties,name,value,&mut property_edits)?; }
-                            } }
-                        }
-                        let order = ["lnL","lnR","lnT","lnB","lnTlToBr","lnBlToTr","cell3D","noFill","solidFill","gradFill","blipFill","pattFill","grpFill","headers","extLst"];
-                        for (changed,names) in [(old_style.outline != style.outline,&["lnL","lnR","lnT","lnB"][..]),(old_style.fill != style.fill,&["noFill","solidFill","gradFill","blipFill","pattFill","grpFill"][..])] {
-                            if changed {
-                                for name in names {
-                                    if child(properties,A,name).map(xml_value) != child(previous_properties,A,name).map(xml_value) { return Err(Error::Unsupported("custom native cell fill or outline is preserved; replacement is not safely representable".into())); }
-                                }
-                                for name in names { merge_child(xml,properties,&generated,next_properties,A,name,&order,&mut property_edits)?; }
-                            }
-                        }
-                        property_edits.sort_by_key(|(range,_)| (range.start,range.end));
-                        edits.extend(property_edits);
-                    }
-                }
-                for (changed,tag,attribute) in [(old_bounds.3 != new_bounds.3 || format.column_widths != next_format.column_widths,"gridCol","w"),(old_bounds.4 != new_bounds.4 || format.row_heights != next_format.row_heights,"tr","h")] {
-                    if changed {
-                        let nodes: Vec<_> = table.descendants().filter(|node| node.has_tag_name((A,tag))).collect();
-                        let next_nodes: Vec<_> = generated_table.descendants().filter(|node| node.has_tag_name((A,tag))).collect();
-                        if nodes.len() != next_nodes.len() { return Err(Error::Unsupported("native table dimension count mismatch".into())); }
-                        for (node,next_node) in nodes.into_iter().zip(next_nodes) { set_attribute(xml,node,attribute,next_node.attribute(attribute).ok_or_else(|| Error::Invalid("generated table dimension missing".into()))?,edits)?; }
-                    }
+                    // What the deck does not have keeps its place in the group. The group then keeps its own measure, and the next reading gives it the size of
+                    // its frame within itself. A managed part and a group with a table are read as the file has them (`native::outside`).
+                    let refused = if resources.managed.contains_key(new_bounds.0) { "The group can be resized after detach_part, which removes its record as a managed part" }
+                        else if new.iter().any(|child| matches!(child, Element::Table { .. })) { "The group cannot be resized with a table in it" }
+                        else if (new_bounds.3 - next_width).abs().max((new_bounds.4 - next_height).abs()) > crate::native::EVEN { "The group and its content can only be resized together" }
+                        else { "" };
+                    if !refused.is_empty() { return Err(held(new_bounds.0, &unseen, binding, refused)); }
+                    for child in before.to_mut() { resize_with_group(child, [next_width / view_width, next_height / view_height]); }
+                    units = units_within(node, (*next_width, *next_height));
                 }
             }
+            patch_elements(xml, node, &before, new, ids, theme, binding, resources, units, edits)?;
+        }
+        (Element::Table { .. }, Element::Table { .. }) => {
+            let before = edits.len();
+            table_changes(xml, node, &generated, next, previous, [old, new], theme, binding, resources, edits).or_else(|error| match error {
+                Error::Unsupported(_) if refuse(&binding.id, new_bounds.0) => { edits.truncate(before); Ok(()) }
+                error => Err(error),
+            })?;
         }
         (Element::Chart { kind, categories, series, options, .. }, Element::Chart { kind: next_kind, categories: next_categories, series: next_series, options: next_options, .. }) => {
             if kind != next_kind || categories != next_categories || !equal(series, next_series)? || !equal(options, next_options)? {
@@ -1033,15 +1417,21 @@ fn patch_element(xml: &str, node: Node<'_, '_>, old: &Element, new: &Element, id
         (Element::Connector { color, stroke_width, arrow, start, end, flip_v, routing, .. }, Element::Connector { color: next_color, stroke_width: next_width, arrow: next_arrow, start: next_start, end: next_end, flip_v: next_flip, routing: next_routing, .. }) => {
             let routing_changed = !equal(routing, next_routing)?;
             let custom_edit = routing.as_ref().is_some_and(|route| route.custom) && next_routing.as_ref().is_some_and(|route| route.custom);
-            if routing_changed && !custom_edit { return Err(Error::Unsupported("native connector path replacement requires graph metadata editing".into())); }
+            let restyled = look.is_some() && crate::native_look::same_path(old, new);
+            if routing_changed && !custom_edit && !restyled { return Err(Error::Unsupported("native connector path replacement requires graph metadata editing".into())); }
             let parent = child(node, P, "spPr").unwrap(); let next_parent = child(next, P, "spPr").unwrap();
-            if !custom_edit && (color != next_color || stroke_width != next_width || arrow != next_arrow) { merge_child(xml, parent, &generated, next_parent, A, "ln", &["xfrm", "prstGeom", "ln", "extLst"], edits)?; }
-            if flip_v != next_flip && old_bounds == new_bounds { geometry(xml, node, &generated, next, old, new, scale, edits)?; }
+            // The two presets of a straight line are the same path. The model tells them apart by the route.
+            if restyled && routing.is_some() != next_routing.is_some() {
+                if let Some(geometry) = child(parent, A, "prstGeom") { set_attribute(xml, geometry, "prst", if next_routing.is_some() { "straightConnector1" } else { "line" }, edits)?; }
+            }
+            if look.is_none() && !custom_edit && (color != next_color || stroke_width != next_width || arrow != next_arrow) { merge_child(xml, parent, &generated, next_parent, A, "ln", &["xfrm", "prstGeom", "ln", "extLst"], edits)?; }
+            if flip_v != next_flip && old_bounds == new_bounds { geometry(xml, node, &generated, next, old, new, scale, resources.reading(), edits)?; }
             if !equal(&(start, end), &(next_start, next_end))? {
                 if node.has_tag_name((P, "cxnSp")) {
                     let parent = child(node, P, "nvCxnSpPr").and_then(|node| child(node, P, "cNvCxnSpPr")).unwrap(); let next_parent = child(next, P, "nvCxnSpPr").and_then(|node| child(node, P, "cNvCxnSpPr")).unwrap();
                     for tag in ["stCxn", "endCxn"] { merge_child(xml, parent, &generated, next_parent, A, tag, &["cxnSpLocks", "stCxn", "endCxn", "extLst"], edits)?; }
                 } else {
+                    if crate::native::connector_marker(node).is_none() { return Err(Error::Unsupported("this line is a shape in the file and cannot be connected to another one; the line is preserved, and a new connector can take its place".into())); }
                     let parent = child(node, P, "nvSpPr").and_then(|node| child(node, P, "nvPr")).ok_or_else(|| Error::Unsupported("custom connector properties missing".into()))?;
                     let next_parent = child(next, P, "nvSpPr").and_then(|node| child(node, P, "nvPr")).ok_or_else(|| Error::Invalid("generated connector properties".into()))?;
                     merge_child(xml, parent, &generated, next_parent, P, "extLst", &["ph", "audioCd", "wavAudioFile", "audioFile", "videoFile", "quickTimeFile", "custDataLst", "extLst"], edits)?;
@@ -1082,17 +1472,29 @@ fn selection_fragment(xml: &str, node: Node<'_, '_>, edits: Edits) -> Result<Str
     Ok(value)
 }
 
-fn selection_transform(xml: &str, node: Node<'_, '_>, element: &Element, scale: (f64, f64), normalize_group: bool, edits: &mut Edits) -> Result<()> {
+/// The turn and the flips of an element. In the file they are attributes of the transform that also has its place.
+fn turn_of(element: &Element) -> (f64, bool, Option<(Option<f64>, bool, bool)>) {
+    let (rotation, flipped) = match element { Element::Shape { rotation, .. } => (*rotation, false), Element::Connector { flip_v, .. } => (0.0, *flip_v), _ => (0.0, false) };
+    (rotation, flipped, element.visual().map(|visual| (visual.rotation, visual.flip_h, visual.flip_v)).filter(|turn| *turn != (None, false, false)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn selection_transform(xml: &str, node: Node<'_, '_>, old: &Element, element: &Element, scale: (f64, f64), normalize_group: bool, reading: crate::reading::Reading, edits: &mut Edits) -> Result<()> {
     let Some(transform) = child(node, P, "xfrm").or_else(|| child(node, P, if matches!(element, Element::Group { .. }) { "grpSpPr" } else { "spPr" }).and_then(|parent| child(parent, A, "xfrm"))) else {
         if matches!(element, Element::Text { format, .. } if !format.inherit_layout) { return Ok(()); }
         return Err(Error::Unsupported("reparenting inherited native geometry requires an explicit transform".into()));
     };
-    edits.retain(|(range, _)| range.end <= transform.range().start || range.start >= transform.range().end);
+    // The place that was written before is not that in the new container. A turn that the same save brings stays as it is; an earlier version
+    // lost it, and its projects are compared with what it wrote.
+    let (whole, start) = (transform.range(), start_end(xml, transform)?);
+    let turned = reading != crate::reading::Reading::WrittenBefore && turn_of(old) != turn_of(element);
+    edits.retain(|(range, _)| range.end <= whole.start || range.start >= whole.end || turned && range.start > whole.start && range.end <= start);
     let (_, x, y, width, height) = element.bounds();
-    for (tag, horizontal, vertical, values) in [("off", "x", "y", (x * scale.0, y * scale.1)), ("ext", "cx", "cy", (width * scale.0, height * scale.1))] {
+    for (tag, places) in [("off", [("x", x * scale.0), ("y", y * scale.1)]), ("ext", [("cx", width * scale.0), ("cy", height * scale.1)])] {
         let child = child(transform, A, tag).ok_or_else(|| Error::Unsupported("partial native selection transform".into()))?;
-        set_attribute(xml, child, horizontal, &values.0.round().to_string(), edits)?;
-        set_attribute(xml, child, vertical, &values.1.round().to_string(), edits)?;
+        for (axis, (name, value)) in places.into_iter().enumerate() {
+            if !(reading == crate::reading::Reading::Second && tag == "ext" && level(element, axis, child.attribute(name))) { set_attribute(xml, child, name, &value.round().to_string(), edits)?; }
+        }
     }
     if let (Element::Group { view_width, view_height, .. }, true) = (element, normalize_group) {
         for (tag, horizontal, vertical, values) in [("chOff", "x", "y", (0.0, 0.0)), ("chExt", "cx", "cy", (view_width * 9525.0, view_height * 9525.0))] {
@@ -1104,34 +1506,67 @@ fn selection_transform(xml: &str, node: Node<'_, '_>, element: &Element, scale: 
     Ok(())
 }
 
+/// What a group of the file holds besides the `children` that the deck has of it: objects that the model cannot have, which a warning named when the file was
+/// opened, and whatever else stands there. Its place is among the coordinates of the group, and no edit rewrites it.
+fn unseen<'a, 'input>(group: Node<'a, 'input>, children: &[Element], binding: &NativePart) -> Vec<Node<'a, 'input>> {
+    let known: BTreeSet<_> = children.iter().filter_map(|child| binding.nodes.get(child.bounds().0)).map(String::as_str).collect();
+    crate::native::within(group).filter(|node| !is_shape(*node) || !properties(*node).and_then(|own| own.attribute("id")).is_some_and(|numeric| known.contains(numeric))).collect()
+}
+
+/// Refuses an edit of a group that would lose or move what it holds unseen. `refused` says what cannot be done.
+fn held(id: &str, unseen: &[Node<'_, '_>], binding: &NativePart, refused: &str) -> Error {
+    let mut names: Vec<_> = unseen.iter().take(3).map(|node| crate::native::named(*node, |numeric| binding.nodes.iter().find(|(_, other)| *other == numeric).map(|(id, _)| id.as_str()))).collect();
+    if unseen.len() > names.len() { names.push(format!("{} more", unseen.len() - names.len())); }
+    Error::Unsupported(format!("group {id} holds {}, which AISlide cannot show and keeps in the PPTX. {refused}", names.join(", ")))
+}
+
+/// Refuses a copy of a group that holds something unseen, at any depth. `refused` is as in `held`.
+fn whole(node: Node<'_, '_>, element: &Element, binding: &NativePart, refused: &str) -> Result<()> {
+    let Element::Group { id, children, .. } = element else { return Ok(()) };
+    let unseen = unseen(node, children, binding);
+    if !unseen.is_empty() { return Err(held(id, &unseen, binding, refused)); }
+    for child in children {
+        let numeric = binding.nodes.get(child.bounds().0).map(String::as_str);
+        if let Some(node) = node.children().find(|node| is_shape(*node) && numeric.is_some() && properties(*node).and_then(|own| own.attribute("id")) == numeric) { whole(node, child, binding, refused)?; }
+    }
+    Ok(())
+}
+
 fn selection_group_shell(element: &Element) -> Element {
     let mut shell = element.clone();
     if let Element::Group { children, .. } = &mut shell { children.clear(); }
     shell
 }
 
-fn selection_scaled_style(node: Node<'_, '_>, old: &Element, next: &Element, edits: &mut Edits) -> Result<bool> {
+fn selection_scaled_style(xml: &str, node: Node<'_, '_>, old: &Element, next: &Element, edits: &mut Edits) -> Result<bool> {
     if !matches!(old, Element::Text { .. } | Element::Shape { .. } | Element::Polygon { .. } | Element::Connector { .. }) { return Ok(false); }
     let (_, old_x, old_y, old_width, old_height) = old.bounds();
     let (_, x, y, width, height) = next.bounds();
     let scale = [width / old_width, height / old_height];
     if scale == [1.0, 1.0] { return Ok(false); }
     let mut expected = old.clone();
-    crate::selection::transform(&mut expected, [old_x, old_y], [x, y], scale)?;
+    // A frame that got smaller without its text may be too small for a scaled one.
+    if crate::selection::transform(&mut expected, [old_x, old_y], [x, y], scale).is_err() { return Ok(false); }
+    let earlier = crate::rich_text::earlier();
+    let insets = |element: &Element| match element { Element::Text { format, .. } | Element::Shape { format, .. } => format.padding.clone(), _ => None };
+    // They are written from the result (below), whatever they are: a document of an earlier version has those that the text had before.
+    if !earlier { if let Element::Text { format, .. } | Element::Shape { format, .. } = &mut expected { format.padding = insets(next); } }
     if !equal(&expected, next)? { return Ok(false); }
     let scalar = scale[0].min(scale[1]);
-    // Preset text rectangles do not always scale linearly, so frame-relative padding is rewritten from the result.
-    let insets = crate::model::preset_text_inset(next).and(crate::model::drawing_text_insets(next));
+    // Preset text rectangles do not always scale linearly, and a text may have its insets from its parents, so a padding is written from the result.
+    // The versions before did that in a shape alone, and with the insets that the file states.
+    let padded = !earlier && (crate::model::drawing_text_insets(next).is_some() || insets(old) != insets(next));
+    let stated = crate::model::preset_text_inset(next).filter(|_| earlier).and(crate::model::drawing_text_insets(next));
+    if let Some(body) = child(node, P, "txBody").filter(|_| padded) { text_padding_changes(xml, body, next, edits)?; }
     for current in node.descendants().filter(|current| current.tag_name().namespace() == Some(A) && !current.ancestors().take_while(|ancestor| *ancestor != node).any(|ancestor| ancestor.tag_name().name() == "extLst")) {
         if ["r", "fld"].contains(&current.tag_name().name()) && child(current, A, "rPr").and_then(|properties| properties.attribute("sz")).is_none() {
             return Err(Error::Unsupported("scaled native ungroup requires explicit run font sizes".into()));
         }
         for attribute in current.attributes().filter(|attribute| attribute.namespace().is_none()) {
-            if let (Some(insets), "bodyPr") = (&insets, current.tag_name().name()) {
-                let value = match attribute.name() { "lIns" => insets.left, "rIns" => insets.right, "tIns" => insets.top, "bIns" => insets.bottom, _ => f64::NAN };
-                if value.is_finite() { edits.push((attribute.range_value(), (value * 9525.0).round().to_string())); continue; }
-            }
+            let side = stated.as_ref().filter(|_| current.has_tag_name((A, "bodyPr"))).and_then(|insets| match attribute.name() { "lIns" => Some(insets.left), "rIns" => Some(insets.right), "tIns" => Some(insets.top), "bIns" => Some(insets.bottom), _ => None });
+            if let Some(side) = side { edits.push((attribute.range_value(), (side * 9525.0).round().to_string())); continue; }
             let factor = match (current.tag_name().name(), attribute.name()) {
+                ("bodyPr", "lIns" | "rIns" | "tIns" | "bIns") if padded => continue,
                 ("rPr" | "defRPr" | "endParaRPr", "sz" | "kern" | "spc") | ("spcPts", "val") | ("ln", "w") => scalar,
                 ("pPr", "marL" | "marR" | "indent") | ("tab", "pos") | ("bodyPr", "lIns" | "rIns") => scale[0],
                 ("bodyPr", "tIns" | "bIns") => scale[1],
@@ -1139,10 +1574,27 @@ fn selection_scaled_style(node: Node<'_, '_>, old: &Element, next: &Element, edi
             };
             let value = attribute.value().parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| Error::Unsupported("native group style dimension".into()))? * factor;
             if !value.is_finite() || value.abs() > i32::MAX as f64 { return Err(Error::Limit("native group style dimension overflow".into())); }
+            // As the model has it: a run stops at the largest size that one can have.
+            let value = if attribute.name() == "sz" { value.min(400.0 * 75.0) } else { value };
             edits.push((attribute.range_value(), value.round().to_string()));
         }
     }
     Ok(true)
+}
+
+/// Whether the model has detached this end of a connector, or attached it to another element, since the file was opened. The same save writes
+/// the end anew, so the opened XML does not hold its former target any more (issue 157).
+fn end_moved(connection: Node<'_, '_>, before: Option<&Element>, after: Option<&Element>) -> bool {
+    let target = |element: Option<&Element>| match element {
+        Some(Element::Connector { start, end, .. }) => (if connection.has_tag_name((A, "stCxn")) { start } else { end }).as_ref().map(|end| end.element_id.clone()),
+        _ => None,
+    };
+    let before = target(before);
+    before.is_some() && after.is_some() && before != target(after)
+}
+
+fn numbered<'element>(elements: &'element [Element], ids: &BTreeMap<&str, usize>, numeric: usize) -> Option<&'element Element> {
+    crate::model::element_list(elements).into_iter().find(|element| ids.get(element.bounds().0) == Some(&numeric))
 }
 
 fn selection_connection_containers(tree: Node<'_, '_>, after: &[Element], originals: &BTreeMap<&str, (&Element, Node<'_, '_>)>, ids: &BTreeMap<&str, usize>) -> Result<()> {
@@ -1163,6 +1615,8 @@ fn selection_connection_containers(tree: Node<'_, '_>, after: &[Element], origin
         let Some(owner_parent) = current.get(&owner) else { continue; };
         let target = connection.attribute("id").and_then(|id| id.parse::<usize>().ok()).ok_or_else(|| Error::Unsupported("raw native connector target missing".into()))?;
         if current.get(&owner) != previous.get(&owner) || current.get(&target) != previous.get(&target) {
+            let connector = originals.iter().find(|(id, _)| ids[**id] == owner).map(|(_, (element, _))| *element);
+            if end_moved(connection, connector, numbered(after, ids, owner)) { continue; }
             if current.get(&target) != Some(owner_parent) { return Err(Error::Unsupported("native connector reference would cross the new group container".into())); }
         }
     }
@@ -1172,13 +1626,47 @@ fn selection_connection_containers(tree: Node<'_, '_>, after: &[Element], origin
 struct NativeSelection<'context, 'node, 'input> {
     xml: &'input str,
     originals: BTreeMap<&'context str, (&'context Element, Node<'node, 'input>)>,
+    /// The objects that the edited deck has here.
+    remaining: BTreeSet<&'context str>,
     ids: &'context BTreeMap<&'context str, usize>,
     theme: &'context crate::design::Theme,
     binding: &'context NativePart,
-    resources: &'context PartResources,
+    resources: &'context PartResources<'context>,
 }
 
 impl NativeSelection<'_, '_, '_> {
+    /// Writes a scaled shape as any other edit does. A width or a size that it takes from its style or from the master is not in its XML, so it
+    /// is not enough to scale what stands there. The answer is false for a text that can only be scaled that way.
+    fn patched(&self, node: Node<'_, '_>, old: &Element, element: &Element, scale: (f64, f64), edits: &mut Edits) -> Result<bool> {
+        let mut changes = Vec::new();
+        match patch_element(self.xml, node, old, element, self.ids, self.theme, self.binding, self.resources, scale, &mut changes) {
+            Ok(()) => { edits.append(&mut changes); Ok(true) }
+            Err(Error::Unsupported(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Writes a connector that is turned in the file as it stands, without the turn, as `patch_element` does. In another container its frame
+    /// has other numbers, also where the edit gave it none.
+    fn stand(&self, node: Node<'_, '_>, element: &Element, scale: (f64, f64), edits: &mut Edits) -> Result<()> {
+        let generated = scaled_element(element, self.ids, self.theme, scale)?;
+        let parsed = parse(&generated)?;
+        let (parent, next) = child(node, P, "spPr").zip(child(parsed.root_element(), P, "spPr")).ok_or_else(|| Error::Invalid("connector properties missing".into()))?;
+        for name in ["xfrm", "prstGeom"] {
+            if let Some(old) = child(parent, A, name) { edits.retain(|(range, _)| range.end <= old.range().start || range.start >= old.range().end); }
+            merge_child(self.xml, parent, &generated, next, A, name, crate::visual::ORDER, edits)?;
+        }
+        Ok(())
+    }
+
+    /// Whether no object of the file came into the group `old`, or into another group within it, or went out of one. New ones do not count, nor those
+    /// that the deck does not have any more.
+    fn settled(&self, old: &Element, element: &Element) -> bool {
+        let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+        selection_parents(std::slice::from_ref(old), None, &mut before); selection_parents(std::slice::from_ref(element), None, &mut after);
+        after.iter().all(|(id, parent)| before.get(id).map_or(!self.originals.contains_key(id), |was| was == parent)) && before.keys().all(|id| after.contains_key(id) || !self.remaining.contains(id))
+    }
+
     fn render(&self, element: &Element, scale: (f64, f64)) -> Result<String> {
         let Some((old, node)) = self.originals.get(element.bounds().0) else {
             if let Element::Group { children, .. } = element {
@@ -1189,38 +1677,37 @@ impl NativeSelection<'_, '_, '_> {
                 insert_child(&shell, parsed.root_element(), &content, None, &mut edits)?;
                 return String::from_utf8(apply(shell, edits)?).map_err(|_| Error::Invalid("native group encoding".into()));
             }
-            return remap_resources(scaled_element(element, self.ids, self.theme, scale)?, &self.resources.mapping);
+            return new_element(element, self.ids, self.theme, self.resources, scale);
         };
         let mut edits = Vec::new();
-        if let (Element::Group { children: before, view_width, view_height, .. }, Element::Group { children: after, view_width: next_width, view_height: next_height, .. }) = (old, element) {
-            if view_width == next_width && view_height == next_height && equal(before, after)? {
+        let styled = self.resources.reading() == crate::reading::Reading::Second;
+        if let (Element::Group { id, children: before, view_width, view_height, .. }, Element::Group { children: after, view_width: next_width, view_height: next_height, .. }) = (old, element) {
+            // A group that gets or loses an object is written with coordinates of its own, which what is unseen in it does not follow.
+            let unseen = unseen(*node, before, self.binding);
+            let settled = !unseen.is_empty() && self.settled(old, element);
+            if settled || view_width == next_width && view_height == next_height && equal(before, after)? {
                 patch_element(self.xml, *node, old, element, self.ids, self.theme, self.binding, self.resources, scale, &mut edits)?;
-                selection_transform(self.xml, *node, element, scale, false, &mut edits)?;
+                selection_transform(self.xml, *node, old, element, scale, false, self.resources.reading(), &mut edits)?;
                 return selection_fragment(self.xml, *node, edits);
             }
+            if !unseen.is_empty() { return Err(held(id, &unseen, self.binding, "No object can be moved into the group or out of it")); }
         }
-        if let (Element::Group { children: before, .. }, Element::Group { children: after, .. }) = (old, element) {
+        if let (Element::Group { .. }, Element::Group { children: after, .. }) = (old, element) {
             let old_shell = selection_group_shell(old);
             let mut next_shell = selection_group_shell(element);
             if let (Element::Group { view_width, view_height, .. }, Element::Group { view_width: next_width, view_height: next_height, .. }) = (&old_shell, &mut next_shell) {
                 *next_width = *view_width; *next_height = *view_height;
             }
             patch_element(self.xml, *node, &old_shell, &next_shell, self.ids, self.theme, self.binding, self.resources, scale, &mut edits)?;
-            let modeled: BTreeSet<_> = before.iter().filter_map(|child| self.binding.nodes.get(child.bounds().0)).collect();
-            if node.children().filter(|child| child.is_element()).any(|child| !is_shape(child) && !child.has_tag_name((P,"nvGrpSpPr")) && !child.has_tag_name((P,"grpSpPr")) && !child.has_tag_name((P,"extLst"))) {
-                return Err(Error::Unsupported("native group canvas has opaque children; normalization is rejected".into()));
-            }
-            if node.children().filter(|child| is_shape(*child)).any(|child| !properties(child).and_then(|child| child.attribute("id")).is_some_and(|numeric| modeled.iter().any(|id| id.as_str() == numeric))) {
-                return Err(Error::Unsupported("native group has unmapped children; reparenting is rejected".into()));
-            }
             let mut fragments = after.iter().map(|child| self.render(child, (9525.0, 9525.0))).collect::<Result<Vec<_>>>()?.into_iter();
             for child in node.children().filter(|child| is_shape(*child)) { edits.push((child.range(), fragments.next().unwrap_or_default())); }
             let extra = fragments.collect::<String>();
             if !extra.is_empty() { insert_child(self.xml, *node, &extra, child(*node, P, "extLst"), &mut edits)?; }
-        } else if !selection_scaled_style(*node, old, element, &mut edits)? {
+        } else if !(styled && self.patched(*node, old, element, scale, &mut edits)?) && !selection_scaled_style(self.xml, *node, old, element, &mut edits)? {
             patch_element(self.xml, *node, old, element, self.ids, self.theme, self.binding, self.resources, scale, &mut edits)?;
         }
-        selection_transform(self.xml, *node, element, scale, true, &mut edits)?;
+        if styled && crate::native::turned_connector(*node) { self.stand(*node, element, scale, &mut edits)?; }
+        else { selection_transform(self.xml, *node, old, element, scale, true, self.resources.reading(), &mut edits)?; }
         selection_fragment(self.xml, *node, edits)
     }
 }
@@ -1230,7 +1717,7 @@ fn patch_selection_topology(xml: &str, tree: Node<'_, '_>, before: &[Element], a
     let mut raw_ids = BTreeSet::new();
     for node in tree.descendants().filter(|node| node.has_tag_name((P, "cNvPr"))) {
         let numeric: usize = node.attribute("id").and_then(|id| id.parse().ok()).ok_or_else(|| Error::Invalid("native shape identity".into()))?;
-        if !raw_ids.insert(numeric) { return Err(Error::Conflict("duplicate raw native shape ID".into())); }
+        if !raw_ids.insert(numeric) && !crate::native::in_later_form(node) { return Err(Error::Conflict("duplicate raw native shape ID".into())); }
     }
     for node in tree.descendants().filter(|node| is_shape(*node)) {
         if let Some(numeric) = properties(node).and_then(|node| node.attribute("id")) { nodes.insert(numeric, node); }
@@ -1251,7 +1738,11 @@ fn patch_selection_topology(xml: &str, tree: Node<'_, '_>, before: &[Element], a
     }
     let remaining: BTreeSet<_> = crate::model::element_list(after).iter().map(|element| element.bounds().0).collect();
     for (id, (element, node)) in &originals {
-        if matches!(element, Element::Group { .. }) && !remaining.contains(id) {
+        let Element::Group { children, .. } = element else { continue };
+        // One that is gone with everything in it is not taken apart.
+        if !remaining.contains(id) && crate::model::element_list(children).iter().any(|child| remaining.contains(child.bounds().0)) {
+            let unseen = unseen(*node, children, binding);
+            if !unseen.is_empty() { return Err(held(id, &unseen, binding, "The group cannot be taken apart")); }
             let shell = scaled_element(&selection_group_shell(element), ids, theme, scale)?;
             let expected = parse(&shell)?;
             if child(*node, P, "nvGrpSpPr").map(xml_value) != child(expected.root_element(), P, "nvGrpSpPr").map(xml_value) {
@@ -1268,16 +1759,13 @@ fn patch_selection_topology(xml: &str, tree: Node<'_, '_>, before: &[Element], a
             if ["rot", "flipH", "flipV"].iter().any(|name| transform.attribute(*name).is_some_and(|value| value != "0" && value != "false")) {
                 return Err(Error::Unsupported("rotated or flipped native group cannot be ungrouped safely".into()));
             }
-            for child in node.children().filter(|node| is_shape(*node)) {
-                if !originals.values().any(|(_, mapped)| *mapped == child) { return Err(Error::Unsupported("ungroup would drop an unmapped native child".into())); }
-            }
         }
     }
     for element in crate::model::element_list(after) {
         if !originals.contains_key(element.bounds().0) && raw_ids.contains(&ids[element.bounds().0]) { return Err(Error::Conflict("new selection ID collides with retained native XML".into())); }
     }
     selection_connection_containers(tree, after, &originals, ids)?;
-    let context = NativeSelection { xml, originals, ids, theme, binding, resources };
+    let context = NativeSelection { xml, originals, remaining, ids, theme, binding, resources };
     let mut replacements: BTreeMap<usize, String> = BTreeMap::new();
     let mut last_anchor = 0;
     for element in after {
@@ -1305,7 +1793,7 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
         let mut reserved = BTreeSet::new();
         for node in tree.descendants().filter(|node| node.has_tag_name((P, "cNvPr"))) {
             let numeric = node.attribute("id").and_then(|id| id.parse::<usize>().ok()).ok_or_else(|| Error::Invalid("native selection ID".into()))?;
-            if !reserved.insert(numeric) { return Err(Error::Conflict("duplicate raw native shape ID".into())); }
+            if !reserved.insert(numeric) && !crate::native::in_later_form(node) { return Err(Error::Conflict("duplicate raw native shape ID".into())); }
         }
         let old: BTreeSet<_> = crate::model::element_list(before).iter().map(|element| element.bounds().0).collect();
         let mut allocated = BTreeSet::new();
@@ -1315,7 +1803,13 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
                 return Err(Error::Conflict("native selection ID collides with retained XML".into()));
             }
         }
-        let removed: BTreeSet<_> = old.iter().filter_map(|id| ids.get(*id)).filter(|numeric| !allocated.contains(numeric)).copied().collect();
+        let mut removed: BTreeSet<_> = old.iter().filter_map(|id| ids.get(*id)).filter(|numeric| !allocated.contains(numeric)).copied().collect();
+        // What a group holds unseen goes with it. An earlier version did not look whether anything still names that, and its documents have to be saved.
+        if resources.reading() == crate::reading::Reading::Second {
+            let number = |node: Node<'_, '_>| node.attribute("id").and_then(|id| id.parse::<usize>().ok());
+            let gone: Vec<_> = tree.descendants().filter(|node| node.has_tag_name((P, "grpSp")) && properties(*node).and_then(number).is_some_and(|numeric| removed.contains(&numeric))).collect();
+            removed.extend(gone.into_iter().flat_map(|group| group.descendants()).filter(|node| node.has_tag_name((P, "cNvPr"))).filter_map(number).filter(|numeric| !allocated.contains(numeric)));
+        }
         if !removed.is_empty() {
             for node in tree.document().root_element().descendants().filter(|node| node.is_element()) {
                 let referenced = node.attributes().any(|attribute| attribute.name().eq_ignore_ascii_case("spid") && attribute.value().parse::<usize>().is_ok_and(|target| removed.contains(&target)));
@@ -1327,7 +1821,8 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
             for connection in tree.descendants().filter(|node| node.has_tag_name((A,"stCxn")) || node.has_tag_name((A,"endCxn"))) {
                 let owner = connection.ancestors().find(|node| is_shape(*node)).and_then(properties).and_then(|node| node.attribute("id")).and_then(|id| id.parse::<usize>().ok());
                 let target = connection.attribute("id").and_then(|id| id.parse::<usize>().ok());
-                if owner.is_some_and(|owner| !removed.contains(&owner)) && target.is_some_and(|target| removed.contains(&target)) {
+                if let Some(owner) = owner.filter(|owner| !removed.contains(owner) && target.is_some_and(|target| removed.contains(&target))) {
+                    if end_moved(connection, numbered(before, ids, owner), numbered(after, ids, owner)) { continue; }
                     return Err(Error::Unsupported("native cut/delete would leave a retained connector without its target".into()));
                 }
             }
@@ -1338,6 +1833,7 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
     if old_parents.iter().any(|(id, parent)| new_parents.get(id).is_some_and(|next| next != parent)) {
         return patch_selection_topology(xml, tree, before, after, ids, theme, binding, resources, scale, edits);
     }
+    let new_element = |element: &Element| in_group(new_element(element, ids, theme, resources, scale)?, element, tree, scale);
     let old_order: Vec<_> = before.iter().map(|element| element.bounds().0).collect();
     let new_order: Vec<_> = after.iter().map(|element| element.bounds().0).collect();
     if old_order != new_order {
@@ -1350,7 +1846,7 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
                 patch_element(xml, node, old, next, ids, theme, binding, resources, scale, &mut local)?;
                 fragments.push(edited_fragment(xml, node, local)?);
             } else {
-                fragments.push(remap_resources(scaled_element(next, ids, theme, scale)?, &resources.mapping)?);
+                fragments.push(new_element(next)?);
             }
         }
         let mut fragments = fragments.into_iter();
@@ -1371,13 +1867,23 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
     }
     let mut inserted = String::new();
     for element in after.iter().filter(|element| !before.iter().any(|old| old.bounds().0 == element.bounds().0)) {
-        inserted.push_str(&remap_resources(scaled_element(element, ids, theme, scale)?, &resources.mapping)?);
+        inserted.push_str(&new_element(element)?);
     }
     if !inserted.is_empty() { insert_child(xml, tree, &inserted, child(tree, P, "extLst"), edits)?; }
     Ok(())
 }
 
+/// The XML of an element that the part does not have yet.
+fn new_element(element: &Element, ids: &BTreeMap<&str, usize>, theme: &crate::design::Theme, resources: &PartResources, scale: (f64, f64)) -> Result<String> {
+    let xml = remap_resources(scaled_element(element, ids, theme, scale)?, &resources.mapping)?;
+    match &resources.texts { Some(around) => crate::native_text::compose(xml, element, around), None => Ok(xml) }
+}
+
 pub(crate) fn patch_part(package: &mut Package, binding: &NativePart, before: &[Element], after: &[Element], theme: &crate::design::Theme, name: Option<&str>, background: Option<Option<&str>>, scale: (f64, f64)) -> Result<()> {
+    patch_part_with(package, binding, before, after, theme, name, background, scale, BTreeMap::new(), None)
+}
+
+fn patch_part_with(package: &mut Package, binding: &NativePart, before: &[Element], after: &[Element], theme: &crate::design::Theme, name: Option<&str>, background: Option<Option<&str>>, scale: (f64, f64), managed: BTreeMap<String, bool>, texts: Option<PartTexts<'_>>) -> Result<()> {
     let xml = package.text(&binding.path)?.to_owned(); let document = parse(&xml)?;
     let common = child(document.root_element(), P, "cSld").ok_or_else(|| Error::Invalid("common slide data missing".into()))?;
     let tree = child(common, P, "spTree").ok_or_else(|| Error::Invalid("shape tree missing".into()))?;
@@ -1385,7 +1891,11 @@ pub(crate) fn patch_part(package: &mut Package, binding: &NativePart, before: &[
     let mut ids: BTreeMap<&str, usize> = binding.nodes.iter().map(|(id, value)| value.parse().map(|number| (id.as_str(), number)).map_err(|_| Error::Invalid("shape ID is not numeric".into()))).collect::<Result<_>>()?;
     for element in crate::model::element_list(after) { if !ids.contains_key(element.bounds().0) { maximum = maximum.checked_add(1).filter(|value| *value <= u32::MAX as usize).ok_or_else(|| Error::Limit("native shape IDs exhausted".into()))?; ids.insert(element.bounds().0, maximum); } }
     let _scope = crate::native::enter_part_color_map(package, &binding.path);
-    let resources = PartResources { mapping: resource_changes(package, binding, before, after, &ids)?, hyperlinks: crate::native::hyperlink_targets(package, &binding.path)? };
+    let _palette = crate::native_color::Palette::enter_opt(texts.as_ref().filter(|texts| texts.reading == crate::reading::Reading::Second).map(|texts| texts.styles.looks.palette(package, &binding.path, theme)));
+    let mapping = resource_changes(package, binding, before, after, &ids)?;
+    let texts = texts.filter(|texts| texts.reading != crate::reading::Reading::WrittenBefore)
+        .map(|texts| crate::native_text::Surroundings { styles: texts.styles, package: &*package, path: &binding.path, scale, page: texts.page, styled: texts.reading == crate::reading::Reading::Second, moved: texts.moved, templates: texts.templates });
+    let resources = PartResources { mapping, hyperlinks: crate::native::hyperlink_targets(package, &binding.path)?, managed, texts };
     let mut edits = Vec::new();
     if let Some(name) = name { set_attribute(&xml, common, "name", name, &mut edits)?; }
     if let Some(background) = background {
@@ -1413,7 +1923,11 @@ pub(crate) fn patch_theme(package: &mut Package, path: &str, before: &crate::des
         if before.colors[key] != after.colors[key] {
             let parent = child(scheme, A, key).ok_or_else(|| Error::Unsupported("theme color missing".into()))?;
             let entry = parent.children().find(|node| node.is_element()).ok_or_else(|| Error::Unsupported("theme color missing".into()))?;
-            let attribute = if entry.has_tag_name((A, "srgbClr")) { "val" } else if entry.has_tag_name((A, "sysClr")) { "lastClr" } else { return Err(Error::Unsupported("theme color representation".into())); };
+            // `lastClr` of a system color only says what its name stood for when the file was saved: the name counts.
+            let attribute = if entry.has_tag_name((A, "srgbClr")) { "val" } else if entry.has_tag_name((A, "sysClr")) && crate::rich_text::earlier() { "lastClr" } else {
+                edits.push((entry.range(), format!("<a:srgbClr xmlns:a=\"{A}\" val=\"{}\"/>", after.colors[key])));
+                continue;
+            };
             set_attribute(&xml, entry, attribute, &after.colors[key], &mut edits)?;
         }
     }
@@ -1672,12 +2186,30 @@ fn patch_notes(package: &mut Package, main: &str, slide_path: &str, slide: &crat
     package.replace_part(path, apply(xml, edits)?)
 }
 
-pub(crate) fn save(package: &mut Package, original: &NativeDeck, deck: &Deck) -> Result<Vec<u8>> {
+/// What a save has made of the design: the path of the presentation part, the EMU of a pixel, and the parts of the masters and layouts.
+pub(crate) struct DesignParts { pub main: String, pub scale: (f64, f64), pub topology: Topology }
+
+fn designs<'a>(original: &'a NativeDeck, deck: &'a Deck) -> Result<(&'a Design, &'a Design)> {
     let old = original.deck.design.as_ref().ok_or_else(|| Error::Unsupported("native design missing".into()))?;
     let design = deck.design.as_ref().ok_or_else(|| Error::Unsupported("native design cannot be detached".into()))?;
+    Ok((old, design))
+}
+
+/// `managed` names the managed parts, by the slide and the element that they are in `original`, and tells whether their XML may be written anew.
+/// `slides` has those slides of `deck` that the file shows otherwise than `original` does, as they are before their edits (`environment`).
+pub(crate) fn save(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<String, Slide>, deck: &Deck, managed: &BTreeMap<(String, String), bool>, reading: crate::reading::Reading) -> Result<Vec<u8>> {
+    let parts = save_masters(package, original, deck, reading)?;
+    save_layouts(package, original, deck, &parts, reading)?;
+    save_slides(package, original, slides, deck, &parts, managed, reading)?;
+    package.save()
+}
+
+/// The first step of `save`: the page, the masters with their themes, and the parts of new layouts.
+pub(crate) fn save_masters(package: &mut Package, original: &NativeDeck, deck: &Deck, reading: crate::reading::Reading) -> Result<DesignParts> {
+    let (old, design) = designs(original, deck)?;
     if !equal(old, design)? { crate::review::ensure_unprotected(package)?; }
-    let roots = crate::pptx::relationship_targets(package, "", "officeDocument")?;
-    let main = roots.values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
+    let main = crate::pptx::relationship_targets(package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
+    let main = main.as_str();
     let presentation = parse(package.text(main)?)?;
     let size = child(presentation.root_element(), P, "sldSz").ok_or_else(|| Error::Invalid("slide size missing".into()))?;
     let scale = (size.attribute("cx").and_then(|value| value.parse::<f64>().ok()).unwrap_or(12192000.0) / f64::from(original.deck.width), size.attribute("cy").and_then(|value| value.parse::<f64>().ok()).unwrap_or(6858000.0) / f64::from(original.deck.height));
@@ -1688,14 +2220,39 @@ pub(crate) fn save(package: &mut Package, original: &NativeDeck, deck: &Deck) ->
     crate::native_design::patch_themes(package, design, &topology.masters)?;
     for (after, binding) in design.masters.iter().zip(&topology.masters) {
         let before = old.masters.iter().find(|before| before.id == after.id);
-        patch_part(package, binding, before.map(|before| before.elements.as_slice()).unwrap_or(&[]), &after.elements, crate::design::master_theme(design, &after.id), before.is_some_and(|before| before.name != after.name).then_some(after.name.as_str()), before.is_some_and(|before| before.background != after.background).then_some(Some(after.background.as_str())), scale)?;
+        // The text styles are read anew for each part here: the masters and the layouts change on the way.
+        let styles = crate::text_styles::TextStyles::default();
+        patch_part_with(package, binding, before.map(|before| before.elements.as_slice()).unwrap_or(&[]), &after.elements, crate::design::master_theme(design, &after.id), before.is_some_and(|before| before.name != after.name).then_some(after.name.as_str()), before.is_some_and(|before| before.background != after.background).then_some(Some(after.background.as_str())), scale, BTreeMap::new(), Some(PartTexts { reading, styles: &styles, moved: false, templates: &[], page: (deck.width, deck.height) }))?;
         crate::fields::write_part(package, &binding.path, &after.elements, Some(binding))?;
     }
+    Ok(DesignParts { main: main.to_owned(), scale, topology })
+}
+
+/// The second step of `save`: the layouts.
+pub(crate) fn save_layouts(package: &mut Package, original: &NativeDeck, deck: &Deck, parts: &DesignParts, reading: crate::reading::Reading) -> Result<()> {
+    let DesignParts { topology, scale, .. } = parts; let scale = *scale;
+    let (old, design) = designs(original, deck)?;
+    let masters = if reading == crate::reading::Reading::Second { crate::design::restyled_masters(Some(old), design)? } else { BTreeSet::new() };
     for (after, binding) in design.layouts.iter().zip(&topology.layouts) {
         let before = old.layouts.iter().find(|before| before.id == after.id);
-        patch_part(package, binding, before.map(|before| before.elements.as_slice()).unwrap_or(&[]), &after.elements, crate::design::master_theme(design, &after.master_id), before.is_some_and(|before| before.name != after.name).then_some(after.name.as_str()), before.is_some_and(|before| before.background != after.background).then_some(after.background.as_deref()), scale)?;
+        let styles = crate::text_styles::TextStyles::default();
+        // With another master, or with one that was edited, a text of the layout takes another style than the file was read with.
+        let moved = reading == crate::reading::Reading::Second && before.is_some_and(|before| before.master_id != after.master_id || masters.contains(&after.master_id));
+        let templates = design.masters.iter().find(|master| moved && master.id == after.master_id).map_or(&[][..], |master| &master.elements);
+        patch_part_with(package, binding, before.map(|before| before.elements.as_slice()).unwrap_or(&[]), &after.elements, crate::design::master_theme(design, &after.master_id), before.is_some_and(|before| before.name != after.name).then_some(after.name.as_str()), before.is_some_and(|before| before.background != after.background).then_some(after.background.as_deref()), scale, BTreeMap::new(), Some(PartTexts { reading, styles: &styles, moved, templates, page: (deck.width, deck.height) }))?;
         crate::fields::write_part(package, &binding.path, &after.elements, Some(binding))?;
+        // A layout this save adds was generated with the setting.
+        if before.is_some_and(|before| before.hides_master() != after.hides_master()) {
+            let xml = package.text(&binding.path)?.to_owned(); let document = parse(&xml)?; let mut edits = Vec::new(); set_attribute(&xml, document.root_element(), "showMasterSp", if after.hides_master() { "0" } else { "1" }, &mut edits)?; package.replace_part(&binding.path, apply(xml, edits)?)?;
+        }
     }
+    Ok(())
+}
+
+/// The last step of `save`: the slides, and what a removed layout or link leaves behind.
+fn save_slides(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<String, Slide>, deck: &Deck, parts: &DesignParts, managed: &BTreeMap<(String, String), bool>, reading: crate::reading::Reading) -> Result<()> {
+    let DesignParts { main, scale, topology } = parts; let scale = *scale;
+    let (old, design) = designs(original, deck)?;
     if let Some(slide) = deck.slides.iter().find(|slide| !slide.notes.is_empty() && slide.native_source_id.is_none() && !original.slides.iter().any(|binding| binding.id == slide.id)) {
         ensure_notes_master(package, main, &crate::design::ColorMap::default().scope(|| notes_template(slide, deck))?)?;
     }
@@ -1709,17 +2266,16 @@ pub(crate) fn save(package: &mut Package, original: &NativeDeck, deck: &Deck) ->
             patch_part(package, binding, &after.elements, &after.elements, crate::design::master_theme(design, &after.master_id), None, Some(after.background.as_deref()), scale)?;
         }
     }
-    let bindings = crate::native_slides::prepare(package, original, deck, main, scale, &topology.layouts)?;
+    let bindings = crate::native_slides::prepare(package, original, deck, main, scale, &topology.layouts, reading)?;
+    let styles = crate::text_styles::TextStyles::default();
+    let restyled = if reading == crate::reading::Reading::Second { crate::design::restyled_layouts(Some(old), Some(design))? } else { BTreeSet::new() };
     for (after, binding) in deck.slides.iter().zip(&bindings) {
         let source = after.native_source_id.as_deref().unwrap_or(&after.id);
-        let Some(before) = original.deck.slides.iter().find(|slide| slide.id == source) else { continue };
+        let Some(before) = slides.get(&after.id).or_else(|| original.deck.slides.iter().find(|slide| slide.id == source)) else { continue };
         let lid = after.layout_id.as_ref().or_else(|| design.layouts.first().map(|l| &l.id));
         if before.layout_id != after.layout_id {
             let path = lid.and_then(|id| topology.layouts.iter().find(|part| &part.id == id)).map(|part| &part.path).ok_or_else(|| Error::Unsupported("native slide layout missing".into()))?;
-            rebase_slide_color_map(package, binding, &before.elements, crate::native::try_part_color_map(package, path)?)?;
-            let relation_path = relations_path(&binding.path); let xml = package.text(&relation_path)?.to_owned(); let document = parse(&xml)?;
-            let relation = document.root_element().children().find(|node| node.attribute("Type") == Some(format!("{}/slideLayout", crate::native::R).as_str())).ok_or_else(|| Error::Invalid("slide layout relationship missing".into()))?;
-            let mut edits = Vec::new(); set_attribute(&xml, relation, "Target", &format!("/{path}"), &mut edits)?; package.replace_part(&relation_path, apply(xml, edits)?)?;
+            place_slide(package, binding, &before.elements, path)?;
         }
         if before.notes != after.notes || before.notes_paragraphs != after.notes_paragraphs {
             let _notes_scope = crate::pptx::relationship_targets(package, &binding.path, "notesSlide")?.into_values().next().or_else(|| crate::pptx::relationship_targets(package, main, "notesMaster").ok()?.into_values().next()).map_or_else(|| crate::design::ColorMap::default().enter(), |p| crate::native::enter_part_color_map(package, &p));
@@ -1728,19 +2284,20 @@ pub(crate) fn save(package: &mut Package, original: &NativeDeck, deck: &Deck) ->
         let background_changed = before.background != after.background || before.inherit_background != after.inherit_background
             || (!after.inherit_background && lacks_own_background(package, &binding.path) && (before.layout_id != after.layout_id || layout_background_changed(old, design, lid)));
         let background = background_changed.then_some(if after.inherit_background { None } else { Some(after.background.as_str()) });
-        patch_part(package, binding, &before.elements, &after.elements, crate::design::slide_theme(after, Some(design)).unwrap_or(&design.theme), (before.title != after.title).then_some(after.title.as_str()), background, scale)?;
+        let managed = before.elements.iter().filter_map(|element| Some((element, *managed.get(&(before.id.clone(), element.bounds().0.into()))?)))
+            .flat_map(|(element, own)| crate::model::element_list(std::slice::from_ref(element)).into_iter().map(move |element| (element.bounds().0.into(), own))).collect();
+        patch_part_with(package, binding, &before.elements, &after.elements, crate::design::slide_theme(after, Some(design)).unwrap_or(&design.theme), (before.title != after.title).then_some(after.title.as_str()), background, scale, managed, Some(PartTexts { reading, styles: &styles, moved: before.layout_id != after.layout_id || lid.is_some_and(|id| restyled.contains(id)), templates: lid.and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).map_or(&[], |layout| layout.elements.as_slice()), page: (deck.width, deck.height) }))?;
         if before.hide_master_graphics != after.hide_master_graphics {
             let xml = package.text(&binding.path)?.to_owned(); let document = parse(&xml)?; let mut edits = Vec::new(); set_attribute(&xml, document.root_element(), "showMasterSp", if after.hide_master_graphics { "0" } else { "1" }, &mut edits)?; package.replace_part(&binding.path, apply(xml, edits)?)?;
         }
-        if (after.inherit_background && crate::native::synthesized_bg(package, &binding.path).is_some()) || slide_inherits_remapped_artwork(package, binding, before, after, old, design, &topology, lid) {
+        if (after.inherit_background && crate::native::synthesized_bg(package, &binding.path).is_some()) || slide_inherits_remapped_artwork(package, binding, before, after, old, design, topology, lid) {
             return Err(Error::Unsupported("native color map override remaps the inherited background or artwork".into()));
         }
     }
-    crate::native_design::remove_deleted(package, original, &topology)?;
+    crate::native_design::remove_deleted(package, original, topology)?;
     crate::review::save_end(package, original, deck, &bindings)?;
     crate::fonts::write_native(package, main, &original.deck.embedded_fonts, deck)?;
-    crate::review::remove_unused_hyperlinks(package)?;
-    package.save()
+    crate::review::remove_unused_hyperlinks(package)
 }
 
 /// Whether the part at `path` has no `p:bg` of its own, so its background is inherited from an ancestor.
@@ -1759,10 +2316,10 @@ fn master_artwork_changed(old: &Design, new: &Design, master_id: &str) -> bool {
         .is_none_or(|(before, after)| before.background != after.background || !equal(&before.elements, &after.elements).unwrap_or(false))
 }
 
-/// A layout that is new, or whose master, background or elements differ, counts as changed.
+/// A layout that is new, or whose master, background, elements or view of its master differ, counts as changed.
 fn layout_artwork_changed(old: &Design, layout: &SlideLayout) -> bool {
     old.layouts.iter().find(|l| l.id == layout.id)
-        .is_none_or(|before| (&before.master_id, &before.background) != (&layout.master_id, &layout.background) || !equal(&before.elements, &layout.elements).unwrap_or(false))
+        .is_none_or(|before| (&before.master_id, &before.background, before.hides_master()) != (&layout.master_id, &layout.background, layout.hides_master()) || !equal(&before.elements, &layout.elements).unwrap_or(false))
 }
 
 /// Whether the background of the slide's layout, or of that layout's master, differs from before this save.
@@ -1780,6 +2337,15 @@ fn slide_inherits_remapped_artwork(package: &Package, binding: &NativePart, befo
     (slide_inheritance(before) != slide_inheritance(after) || layout_artwork_changed(old, layout) || master_artwork_changed(old, design, &layout.master_id))
         && topology.masters.iter().find(|m| m.id == layout.master_id)
             .is_some_and(|master_part| crate::native::slide_remaps_ancestor_artwork(package, &binding.path, &layout_part.path, &master_part.path))
+}
+
+/// Puts a slide of the file on the layout at `path`. `elements` are those of the slide in the deck.
+pub(crate) fn place_slide(package: &mut Package, binding: &NativePart, elements: &[Element], path: &str) -> Result<()> {
+    rebase_slide_color_map(package, binding, elements, crate::native::try_part_color_map(package, path)?)?;
+    let relation_path = relations_path(&binding.path); let xml = package.text(&relation_path)?.to_owned(); let document = parse(&xml)?;
+    let relation = document.root_element().children().find(|node| node.attribute("Type") == Some(format!("{}/slideLayout", crate::native::R).as_str())).ok_or_else(|| Error::Invalid("slide layout relationship missing".into()))?;
+    let mut edits = Vec::new(); set_attribute(&xml, relation, "Target", &format!("/{path}"), &mut edits)?;
+    package.replace_part(&relation_path, apply(xml, edits)?)
 }
 
 fn rebase_slide_color_map(package: &mut Package, binding: &NativePart, elements: &[Element], new_parent_map: crate::design::ColorMap) -> Result<()> {

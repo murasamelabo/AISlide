@@ -60,6 +60,39 @@ fn interactive_parts_persist_defaults_not_transient_state_and_undo_in_one_step()
     assert_eq!(execute_request(json!({"op":"export_presentation","document":undone["document"]})).unwrap()["base64"],exported["base64"]);
 }
 
+/// Issue #155: the elements of an interactive part keep their IDs, so a changed definition edits the text of the opened file in place. That was
+/// refused with "rich native text must be edited through the rich text API"; the XML is the part's own and is written anew.
+#[test]
+fn issue155_interactive_parts_are_updated_after_saving_and_opening() {
+    for template in ["summary","dashboard","timeline","comparison","map"] {
+        let document=execute_request(json!({"op":"create_presentation","id":"issue155","title":"Interactive test"})).unwrap();
+        let inserted=execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec(template)})).unwrap();
+        let open=|document:&Value| {
+            let exported=execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+            execute_request(json!({"op":"open_presentation","id":"reopened","base64":exported["base64"]})).unwrap()["document"].clone()
+        };
+        let update=|document:&Value,spec:&Value| execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":"part","spec":spec})).unwrap_or_else(|error| panic!("{template}: {error}"));
+        let opened=open(&inserted["document"]);
+        let same=update(&opened,&opened["parts"][0]["spec"]);
+        assert_eq!((&same["document"],same["receipt"].is_null()),(&opened,true),"{template}: an unchanged definition changes nothing");
+        // Another title and another item, and then another size: the part gets another coordinate space with it.
+        let mut changed=opened["parts"][0]["spec"].clone();
+        changed["title"]=json!("Revised title");
+        changed["data"]["spec"]["items"][0]["label"]=json!("Revised item");
+        let mut resized=changed.clone();
+        resized["layout"]=json!({"x":40,"y":60,"width":1100,"height":560,"show_title":true});
+        for (spec,frame) in [(&changed,None),(&resized,Some([40.0,60.0,1100.0,560.0]))] {
+            let updated=update(&opened,spec)["document"].clone();
+            let again=open(&updated);
+            assert_eq!((&again["parts"][0]["stale"],&again["parts"][0]["spec"]),(&json!(false),&updated["parts"][0]["spec"]),"{template}");
+            let part=again["deck"]["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["id"]=="part").unwrap();
+            for text in ["Revised title","Revised item"] {assert!(part.to_string().contains(text),"{template}: {text}");}
+            assert!(!part.to_string().contains("Interactive example"),"{template}: the old title is gone");
+            if let Some(frame)=frame {assert_eq!(["x","y","width","height"].map(|field| part[field].as_f64().unwrap()),frame,"{template}");}
+        }
+    }
+}
+
 #[test]
 fn interactive_content_rejects_code_references_and_invalid_data() {
     for (pointer,value) in [

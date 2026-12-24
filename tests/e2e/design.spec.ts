@@ -320,6 +320,8 @@ test('theme colors are live references and theme edits can be undone', async ({ 
     }
     return count
   }
+  await page.getByRole('button', { name: 'Slide 2:', exact: false }).click()
+  await expect(slide.locator('.slide-text').filter({ hasText: 'The quarter at a glance' })).toBeVisible()
   await expect.poll(themedPixels).toBe(0)
   await page.getByRole('button', { name: 'Edit theme', exact: true }).click()
   await page.getByLabel('Theme name', { exact: true }).fill('Editorial theme')

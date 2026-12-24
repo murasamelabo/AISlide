@@ -1,23 +1,60 @@
-﻿use crate::{model::{ChartKind, ChartSeries, Element, TextAlign, TextFormat, valid_text, validate_elements}, Error, Result};
+﻿use crate::{model::{Element, TextAlign, TextFormat, valid_text, validate_elements}, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub mod aspect;
+mod boxes;
 mod briefing;
 mod business;
+mod cards;
 mod catalog;
-mod charts;
+pub(crate) mod charts;
+mod checklist;
+mod checks;
+mod clearance;
+mod code;
+mod dates;
 mod diagrams;
 mod editorial;
+mod enlarge;
+mod figures;
+mod fit;
+mod look;
+pub(crate) mod lines;
+mod marks;
+pub(crate) use boxes::{beside_text, native as boxed, sizes_itself};
+pub(crate) use look::with_look;
+pub use look::{PartLook, PartSurface};
+pub(crate) use marks::border;
+pub(crate) use process::crosses_box;
+mod milestones;
+mod org_chart;
 mod process;
+mod pros_cons;
+mod quadrant;
+mod schedule;
 mod sequence;
+mod signals;
+mod stack;
 pub mod state;
+mod swot;
+pub(crate) mod themes;
 pub use briefing::{AgendaItem, BODY_SIZE_MAX, BODY_SIZE_MIN, Callout, CalloutRegion, IconCard, IconRow, PartMessage, ShiftRow, StepCard};
 pub use business::{BulletRow, HarveyRow, HeatmapRow, KpiCard, KpiStatus, ParetoItem, RaciTask, Risk, VarianceRow};
 pub use catalog::catalog;
+pub use checklist::{ChecklistItem, ChecklistStatus, ChecklistWords};
+pub use checks::{CheckColumn, CheckRow, CheckWords};
+pub use code::{CodeCallout, CodeRange, CodeStyle};
+pub use dates::ScheduleScale;
 pub use editorial::{EditorialStep, FactColumn, IconColumn, ImageColumn, RoadmapPhase};
+pub use milestones::{MilestoneEvent, MilestoneSpacing};
+pub use org_chart::OrgNode;
 pub use process::{ArchitectureElement, ArchitectureKind, ArchitectureRelation, FishboneCategory, FishboneCause, JourneyRow, SankeyLink, SankeyNode, StepShape, SwimlaneFlow, SwimlaneStep};
+pub use quadrant::{QuadrantAxis, QuadrantCorner, QuadrantItem};
+pub use schedule::{ScheduleMilestone, ScheduleStatus, ScheduleTask, ScheduleWords};
 pub use sequence::{SequenceMessage, SequenceParticipant};
+pub use stack::{StackItem, StackLayer, StackPillar, StackPosition};
+pub use swot::SwotPanel;
 
 /// Allowed `body_size` (px) of a comparison panel; the briefing presets use `BODY_SIZE_MIN`/`BODY_SIZE_MAX`.
 pub const PANEL_BODY_SIZE_MIN: f64 = 16.0;
@@ -172,6 +209,80 @@ pub enum PartData {
         #[schemars(length(min = 2, max = 6))] participants: Vec<SequenceParticipant>,
         #[schemars(length(min = 1, max = 12))] messages: Vec<SequenceMessage>,
     },
+    /// A dated schedule: a row for each task with a bar from its first to its last day, milestones as diamonds, columns of weeks, months or
+    /// quarters. `start` and `end` (`YYYY-MM-DD`) widen the range beyond the tasks and milestones; without a `scale` the shortest one that
+    /// gives at most 14 columns is used. `today` draws a line and only when it is given. `legend` explains the bars unless it is false.
+    Schedule {
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(regex(pattern = r"^(\d{4}-\d{2}-\d{2})?$"))] start: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(regex(pattern = r"^(\d{4}-\d{2}-\d{2})?$"))] end: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] scale: Option<ScheduleScale>,
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(regex(pattern = r"^(\d{4}-\d{2}-\d{2})?$"))] today: String,
+        #[schemars(length(min = 1, max = 10))] tasks: Vec<ScheduleTask>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] #[schemars(length(max = 6))] milestones: Vec<ScheduleMilestone>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] legend: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] words: Option<ScheduleWords>,
+    },
+    /// Dated events on one axis, their texts above and below it in turn.
+    Milestones {
+        #[schemars(length(min = 2, max = 8))] events: Vec<MilestoneEvent>,
+        #[serde(default)] spacing: MilestoneSpacing,
+    },
+    /// Options in columns against criteria in rows. A cell is `yes`, `no`, `partial` or `na` and becomes a mark, or a short text.
+    Checks {
+        #[schemars(length(min = 2, max = 5))] columns: Vec<CheckColumn>,
+        #[schemars(length(min = 2, max = 8))] rows: Vec<CheckRow>,
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 24))] corner_label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] legend: Option<bool>,
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 120))] note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] words: Option<CheckWords>,
+    },
+    /// Items on two axes with a numbered list beside the plot. `quadrants` has no names or four: top left, top right, bottom left, bottom
+    /// right. `highlight` tints one quadrant.
+    Quadrant {
+        x_axis: QuadrantAxis,
+        y_axis: QuadrantAxis,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] #[schemars(length(max = 4), inner(length(max = 24)))] quadrants: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] highlight: Option<QuadrantCorner>,
+        #[schemars(length(min = 1, max = 8))] items: Vec<QuadrantItem>,
+    },
+    /// Four panels of points in two rows and two columns. Without headings they are strengths, weaknesses, opportunities and threats.
+    /// `columns` and `rows` name the two sides of each axis; a SWOT has names of its own for them.
+    Swot {
+        #[schemars(length(min = 4, max = 4))] panels: Vec<SwotPanel>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] #[schemars(length(max = 2), inner(length(min = 1, max = 16)))] columns: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] #[schemars(length(max = 2), inner(length(min = 1, max = 16)))] rows: Vec<String>,
+    },
+    /// Two lists that are set against each other, and what follows from them. A heading that is left out is written in the language of the text.
+    ProsCons {
+        #[schemars(length(min = 1, max = 6), inner(length(min = 1, max = 100)))] pros: Vec<String>,
+        #[schemars(length(min = 1, max = 6), inner(length(min = 1, max = 100)))] cons: Vec<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 24))] pros_label: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 24))] cons_label: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 120))] verdict: String,
+    },
+    /// Items with a status box, and with an owner and a due date where they are given.
+    Checklist {
+        #[schemars(length(min = 2, max = 8))] items: Vec<ChecklistItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] legend: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] words: Option<ChecklistWords>,
+    },
+    /// Layers from the top with their components, and a pillar for what cuts across all of them.
+    Stack {
+        #[schemars(length(min = 2, max = 6))] layers: Vec<StackLayer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] side: Option<StackPillar>,
+    },
+    /// Who reports to whom, in up to four levels.
+    OrgChart { #[schemars(length(min = 2, max = 15))] nodes: Vec<OrgNode> },
+    /// Up to 18 lines of up to 80 columns in a monospace font; a full-width character counts as two columns.
+    Code {
+        #[schemars(length(min = 1, max = 1458))] code: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 16))] language: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 80))] caption: String,
+        #[serde(default)] style: CodeStyle,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")] line_numbers: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] #[schemars(length(max = 4))] highlight: Vec<CodeRange>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")] #[schemars(length(max = 4))] callouts: Vec<CodeCallout>,
+    },
     Sankey { #[schemars(length(min = 2, max = 16))] nodes: Vec<SankeyNode>, #[schemars(length(min = 1, max = 32))] links: Vec<SankeyLink>, #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 8))] unit: String, #[serde(default, skip_serializing_if = "Option::is_none")] message: Option<PartMessage> },
     Journey {
         #[schemars(length(min = 2, max = 6), inner(length(min = 1, max = 20)))] stages: Vec<String>,
@@ -271,7 +382,8 @@ fn validate_data(data: &PartData) -> Result<()> {
         | PartData::OpenSteps { .. } | PartData::RailSteps { .. } | PartData::Roadmap { .. } | PartData::IconColumns { .. } | PartData::FactColumns { .. } | PartData::ImageColumns { .. }
         | PartData::KpiCards { .. } | PartData::BulletGraphs { .. } | PartData::Variance { .. } | PartData::HarveyMatrix { .. } | PartData::Heatmap { .. } | PartData::Raci { .. }
         | PartData::RiskMatrix { .. } | PartData::Pareto { .. } | PartData::ControlChart { .. } | PartData::Fishbone { .. } | PartData::Swimlane { .. } | PartData::Sequence { .. } | PartData::Sankey { .. }
-        | PartData::Journey { .. } | PartData::Architecture { .. } => briefing::validate(data)?,
+        | PartData::Journey { .. } | PartData::Architecture { .. } | PartData::Schedule { .. } | PartData::Milestones { .. }
+        | PartData::Checks { .. } | PartData::Quadrant { .. } | PartData::Swot { .. } | PartData::ProsCons { .. } | PartData::Checklist { .. } | PartData::Stack { .. } | PartData::OrgChart { .. } | PartData::Code { .. } => briefing::validate(data)?,
         PartData::Diagram { graph } => crate::graphs::validate(graph)?,
         PartData::Chart { categories, series, x_axis, y_axis } => {
             if categories.is_empty() || categories.len() > 32 {
@@ -331,8 +443,9 @@ fn validate_data(data: &PartData) -> Result<()> {
 }
 
 pub(super) fn validate_spec(spec: &PartSpec) -> Result<(&str, usize)> {
-    valid_text(&spec.title, 80)?;
-    valid_text(&spec.subtitle, 120)?;
+    for (name, text, limit) in [("title", &spec.title, 80), ("subtitle", &spec.subtitle, 120)] {
+        valid_text(text, limit).map_err(|error| crate::model::reword(error, |message| format!("part {name}: {message}")))?;
+    }
     if let Some(layout) = &spec.layout { layout.validate()?; }
     if spec.version != 1 { return Err(Error::Invalid("part version".into())); }
     if let PartData::Interactive { spec: interactive } = &spec.data {
@@ -358,17 +471,28 @@ pub(super) fn validate_spec(spec: &PartSpec) -> Result<(&str, usize)> {
     }
     if spec.preset == "diagram/custom" {
         let PartData::Diagram { graph } = &spec.data else { return Err(Error::Invalid("diagram requires graph data".into())); };
-        if graph.title != spec.title || graph.subtitle != spec.subtitle { return Err(Error::Invalid("graph titles must match part metadata".into())); }
+        for (field, part, own) in [("title", &spec.title, &graph.title), ("subtitle", &spec.subtitle, &graph.subtitle)] {
+            if part != own { return Err(Error::Invalid(format!("graph titles must match part metadata: the {field} of the part is \"{part}\" and that of data.graph is \"{own}\"; write the same text in both"))); }
+        }
         crate::graphs::validate(graph)?;
         return Ok(("diagram", 0));
     }
-    let (category, variant) = spec.preset.split_once('/').ok_or_else(|| Error::Invalid("part preset must include category/variant".into()))?;
+    let (category, variant) = spec.preset.split_once('/').ok_or_else(|| Error::Invalid(format!("part preset \"{}\" must include category/variant, such as list/agenda; part_catalog lists the preset IDs", spec.preset)))?;
     let variant = ["balanced", "focus", "labeled"].iter().position(|candidate| *candidate == variant)
         .or_else(|| catalog::OPEN_LISTS.iter().any(|entry| entry.0 == category && entry.1 == variant).then_some(3))
-        .ok_or_else(|| Error::Unsupported("unknown part variant".into()))?;
-    if !catalog::CATEGORIES.iter().any(|entry| entry.0 == category) { return Err(Error::Unsupported("unknown part category".into())); }
+        .ok_or_else(|| unknown_preset("variant", &spec.preset, category))?;
+    if !catalog::CATEGORIES.iter().any(|entry| entry.0 == category) { return Err(unknown_preset("category", &spec.preset, category)); }
     validate_data(&spec.data)?;
     Ok((category, variant))
+}
+
+/// The refusal of a preset ID that does not exist, with the presets of its category.
+fn unknown_preset(what: &str, preset: &str, category: &str) -> Error {
+    let catalog = catalog::catalog();
+    let ids: Vec<_> = catalog["presets"].as_array().into_iter().flatten().filter_map(|entry| entry["id"].as_str())
+        .filter(|id| id.split_once('/').is_some_and(|(known, _)| known == category)).collect();
+    let known = if ids.is_empty() { String::new() } else { format!("; {category} has {}", ids.join(", ")) };
+    Error::Unsupported(format!("unknown part {what} in preset \"{preset}\"{known}; part_catalog lists the preset IDs"))
 }
 
 /// Whether a part's text below the preflight floor is a size the preset fixes (tags, captions, badges), which the spec cannot change.
@@ -412,9 +536,17 @@ pub(crate) fn managed_annotations(id: &str, spec: &PartSpec) -> Result<Vec<crate
     crate::graphs::managed_annotations(&graph_id, &graph)
 }
 
+/// What the alternative text of a part says after its title where the preset has more to say than a list of its labels; empty otherwise.
+pub(crate) fn described(spec: &PartSpec, japanese: bool) -> Vec<String> { figures::sentences(spec, japanese) }
+
+/// Whether a text is a day (`2027-05-15`) or a month (`2027-05`) as the presets with dates read it.
+pub(crate) fn is_date(value: &str) -> bool { dates::Day::parse(value).or_else(|| dates::Day::parse_month(value)).is_some() }
+
 pub fn create(id: &str, spec: &PartSpec) -> Result<Element> { create_with_theme(id, spec, &crate::design::Theme::default()) }
 
-pub(crate) fn graph_render_context(id: &str, spec: &PartSpec) -> Result<(String, crate::graphs::GraphSpec, f64)> {
+/// The name under which a diagram is drawn, the diagram as it is drawn, and the size of the canvas that its layout maps to the frame of the
+/// part. An arranged diagram is drawn in pixels of the slide, so its canvas is what it fills there.
+pub(crate) fn graph_render_context(id: &str, spec: &PartSpec) -> Result<(String, crate::graphs::GraphSpec, [f64; 2])> {
     let PartData::Diagram { graph } = &spec.data else { return Err(Error::Invalid("graph context requires diagram data".into())); };
     graph_context(id, spec, graph)
 }
@@ -422,8 +554,8 @@ pub(crate) fn graph_render_context(id: &str, spec: &PartSpec) -> Result<(String,
 /// A diagram whose own title is removed by the layout shifts up by the 88px title band; every other part keeps its full height.
 pub(crate) fn graph_title_band_removed(graph: &crate::graphs::GraphSpec, layout: &PartLayout) -> bool { graph.show_title && !layout.show_title }
 
-fn graph_context(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec) -> Result<(String, crate::graphs::GraphSpec, f64)> {
-    let Some(layout) = &spec.layout else { return Ok((id.into(), graph.clone(), 512.0)); };
+fn graph_context(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec) -> Result<(String, crate::graphs::GraphSpec, [f64; 2])> {
+    let Some(layout) = &spec.layout else { return Ok((id.into(), graph.clone(), [1152.0, 512.0])); };
     let mut rendered_graph = graph.clone();
     rendered_graph.show_title = graph.show_title && layout.show_title;
     let content_height = if graph_title_band_removed(graph, layout) {
@@ -432,12 +564,30 @@ fn graph_context(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec) ->
         for edge in &mut rendered_graph.edges { for point in &mut edge.waypoints { point[1] -= 88.0; } }
         424.0
     } else { 512.0 };
+    let mut canvas = [1152.0, content_height];
+    if graph.arranged {
+        let scale = [layout.width / canvas[0], layout.height / canvas[1]];
+        let scale = if layout.fit == PartFit::Contain { [scale[0].min(scale[1]); 2] } else { scale };
+        rendered_graph = rendered_graph.on_slide(scale);
+        canvas = [canvas[0] * scale[0], canvas[1] * scale[1]];
+    }
     use sha2::{Digest, Sha256};
     let identity = format!("{:x}", Sha256::digest(crate::canonical::bytes(&(id, spec))?));
-    Ok((format!("part-{}", &identity[..24]), rendered_graph, content_height))
+    Ok((format!("part-{}", &identity[..24]), rendered_graph, canvas))
 }
 
-pub fn create_with_theme(id: &str, spec: &PartSpec, theme: &crate::design::Theme) -> Result<Element> { create_detailed(id, spec, theme).map_err(PartFailure::into_error) }
+pub fn create_with_theme(id: &str, spec: &PartSpec, theme: &crate::design::Theme) -> Result<Element> {
+    let mut element = create_detailed(id, spec, theme).map_err(PartFailure::into_error)?;
+    end_lines(&mut element, spec, theme)?;
+    Ok(element)
+}
+
+/// Ends the lines in the texts of a new diagram where a reader pauses, once they have their sizes. Presets with boxes of their own and charts choose
+/// their frames for that, and a composed slide does it for every part.
+pub(crate) fn end_lines(element: &mut Element, spec: &PartSpec, theme: &crate::design::Theme) -> Result<()> {
+    if diagrams::centered::now() && diagrams::centered::applies(spec) { enlarge::end_lines(element, theme, 1.0)?; }
+    Ok(())
+}
 
 /// `create_with_theme`, except that every fixed-size text that does not fit is returned, not only the first.
 pub(crate) fn create_detailed(id: &str, spec: &PartSpec, theme: &crate::design::Theme) -> std::result::Result<Element, PartFailure> {
@@ -453,37 +603,33 @@ pub(crate) fn create_located(id: &str, spec: &PartSpec, theme: &crate::design::T
         return crate::interactive::create(id,spec,interactive,&interactive.initial_state,theme).map(|element| (element, TextLocations::new())).map_err(PartFailure::from);
     }
     if let Some(graph) = process::graph(spec, theme)? { return graph_part(id, spec, &graph, theme, false); }
-    if briefing::kind(&spec.data).is_some() { return briefing::create(id, spec, theme); }
+    if briefing::kind(&spec.data).is_some() {
+        return match boxes::on_large_page(spec) {
+            Some((smaller, look)) => with_look(look, || briefing::create(id, &smaller, theme)).map(|(element, locations)| (boxes::placed(element, spec), locations)),
+            None => briefing::create(id, spec, theme),
+        };
+    }
+    if boxes::native(spec) { return boxes::create(id, spec, theme); }
     if let PartData::Diagram { graph } = &spec.data {
         if category != "diagram" { return Err(Error::Invalid("graph data requires diagram/custom".into()).into()); }
         return graph_part(id, spec, graph, theme, true);
     }
+    if let Some((_, message)) = charts::label_break(spec) { return Err(Error::Invalid(message).into()); }
     let identity = crate::canonical::bytes(spec)?;
     use sha2::{Digest, Sha256};
     let mut drawing = Drawing::new(&format!("{id}-{}", &format!("{:x}",Sha256::digest(identity))[..10])).with_theme(theme);
+    drawing.name_next_at("title".into(), "/title".into());
     drawing.text(&spec.title, [16.0, 0.0, 1120.0, 40.0], 28.0, "@dk1", true, TextAlign::Left);
+    drawing.name_next_at("subtitle".into(), "/subtitle".into());
     drawing.text(&spec.subtitle, [16.0, 44.0, 1120.0, 26.0], 16.0, "@dk2", false, TextAlign::Left);
-    if catalog::CATEGORIES.iter().take(10).any(|entry| entry.0 == category) { charts::render(&mut drawing, category, variant, &spec.data, spec.layout.as_ref().is_some_and(|layout| !layout.show_title))?; }
+    if catalog::CATEGORIES.iter().take(10).any(|entry| entry.0 == category) { charts::render(&mut drawing, category, variant, &spec.data, spec.layout.as_ref())?; }
     else { diagrams::render(&mut drawing, category, variant, &spec.data, theme)?; }
     let fixed_sizes: std::collections::BTreeMap<_, _> = drawing.elements.iter().filter_map(|element| match element {
         Element::Text { id, text, font_size, .. } if category == "contrast" && variant == 3 && !text.is_empty() => Some((id.clone(), (*font_size, drawing.place_of(id).map(str::to_owned), drawing.pointer_of(id).map(str::to_owned)))),
         _ => None,
     }).collect();
     let locations = drawing.locations();
-    let fit_error = |error| match error {
-        Error::Invalid(message) => {
-            for (id, (_, place, _)) in &fixed_sizes {
-                if let Some(place) = place {
-                    if let Some(reason) = message.strip_prefix(&format!("part text {id} ")) {
-                        return Error::Invalid(format!("part text {place} {reason}"));
-                    }
-                }
-            }
-            Error::Invalid(message)
-        }
-        other => other,
-    };
-    if spec.layout.is_none() { crate::layout::fit_part_text(&mut drawing.elements,theme).map_err(&fit_error)?; }
+    if spec.layout.is_none() { if let Some(misfit) = crate::layout::fit_part_text(&mut drawing.elements,theme)? { return Err(misfit_failure(&spec.preset, &misfit, &locations)); } }
     let mut result = Element::Group { visual: None, id: id.into(), x: 64.0, y: 144.0, width: 1152.0, height: 512.0, view_width: 1152.0, view_height: 512.0, children: drawing.elements };
     validate_elements(std::slice::from_ref(&result), (1280.0, 720.0), 0, &mut BTreeSet::new(), &mut 0, &mut 0)?;
     if let Some(layout) = &spec.layout {
@@ -491,21 +637,21 @@ pub(crate) fn create_located(id: &str, spec: &PartSpec, theme: &crate::design::T
             if let Element::Group { children, .. } = &mut result { drop(children.drain(..2)); }
         }
         let content_top = if layout.show_title { 0.0 } else if category == "venn" && variant == 1 { 80.0 } else { 88.0 };
-        adopt_layout(&mut result, layout, content_top, 512.0 - content_top, theme, &BTreeSet::new(), &locations).map_err(|error| match error {
-            Error::Invalid(message) if message.starts_with("part body crosses the removed title band") => Error::Invalid(format!("{} ({})", message, spec.preset)),
-            other => fit_error(other),
+        adopt_layout(&mut result, layout, content_top, 512.0 - content_top, theme, &spec.preset, &locations).map_err(|failure| match failure {
+            PartFailure::Error(Error::Invalid(message)) if message.starts_with("part body crosses the removed title band") => Error::Invalid(format!("{} ({})", message, spec.preset)).into(),
+            other => other,
         })?;
     } else {
         let overflows = layout_overflows(&result, theme)?;
         if !overflows.is_empty() { return Err(PartFailure::Overflow(part_overflow_details(&spec.preset, overflows, &locations))); }
     }
+    if let Element::Group { children, .. } = &mut result { if fixed_sizes.is_empty() { crate::layout::keep_words_whole(children, theme)?; } }
     let mut shrunk = Vec::new();
     for element in crate::model::element_list(std::slice::from_ref(&result)) {
         if let Element::Text { id, font_size, .. } = element {
             if let Some((expected, place, pointer)) = fixed_sizes.get(id) {
                 if *font_size < *expected {
-                    shrunk.push(PartOverflow { pointer: pointer.clone(), missing_glyphs: false, measured: None, available: None,
-                        message: format!("comparison panel text {} does not fit its fixed font size; shorten the text, enlarge the part or split the slide", place.as_deref().unwrap_or(id)) });
+                    shrunk.push(fixed_size_overflow(*expected, *font_size, place.as_deref().unwrap_or(id), pointer.as_deref()));
                 }
             }
         }
@@ -522,14 +668,20 @@ fn graph_part(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec, theme
         let locations = if diagram_pointers { located } else { process::locations(spec, &crate::graphs::render_prefix(id, graph)?) };
         return Ok((element, locations));
     };
-    let (graph_id, rendered_graph, content_height) = graph_context(id, spec, graph)?;
+    let (graph_id, rendered_graph, canvas) = graph_context(id, spec, graph)?;
+    let content_height = canvas[1];
     let small_annotations = crate::graphs::small_annotation_ids(&graph_id, &rendered_graph)?;
     let locations = if diagram_pointers { crate::graphs::node_locations(&graph_id, &rendered_graph)? } else { process::locations(spec, &crate::graphs::render_prefix(&graph_id, &rendered_graph)?) };
-    let (raw_h, raw_v) = (layout.width / 1152.0, layout.height / content_height);
+    let (raw_h, raw_v) = (layout.width / canvas[0], layout.height / content_height);
     let (scale_x, scale_y) = if layout.fit == PartFit::Contain { let scale = raw_h.min(raw_v); (scale, scale) } else { (raw_h, raw_v) };
-    let enlarged = scale_x > 1.0 + 1e-6 || scale_y > 1.0 + 1e-6;
+    // An arranged diagram is drawn at its size on the slide, and its text only shrinks where a later layout leaves it less room.
+    let arranged = rendered_graph.arranged;
+    let enlarged = arranged || scale_x > 1.0 + 1e-6 || scale_y > 1.0 + 1e-6;
     let vertical_compressed = scale_y + 1e-6 < 1.0;
-    let mut result = if enlarged {
+    let mut result = if arranged {
+        crate::graphs::draw(&graph_id, &rendered_graph, theme, canvas)
+            .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?
+    } else if enlarged {
         crate::graphs::create_with_label_boxes_unfitted(&graph_id, &rendered_graph, theme)
             .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?
     } else {
@@ -546,8 +698,9 @@ fn graph_part(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec, theme
                 crate::graphs::prepare_widened_compressed_nodes(&graph_id, &rendered_graph, children, theme, diagram_pointers, scale_y)?;
             }
             let skip = crate::graphs::reflow_post_layout_nodes(&graph_id, &rendered_graph, children, theme, diagram_pointers, scale_y)?;
-            crate::layout::fit_part_text_except(children, theme, &small_annotations, &skip)
-                .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
+            if let Some(misfit) = crate::layout::fit_part_text_except(children, theme, &small_annotations, &skip)? {
+                return Err(PartFailure::Overflow(vec![crate::graphs::text_misfit(&graph_id, &rendered_graph, &misfit, diagram_pointers)?]));
+            }
             crate::graphs::fit_node_labels(&graph_id, &rendered_graph, children, theme)
                 .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
             crate::graphs::cap_detail_fonts(&graph_id, &rendered_graph, children)
@@ -567,7 +720,8 @@ fn graph_part(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec, theme
         crate::graphs::embed_text(&graph_id, &rendered_graph, children, theme)
             .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
     }
-    validate_elements(std::slice::from_ref(&result), (1280.0, 720.0), 0, &mut BTreeSet::new(), &mut 0, &mut 0)?;
+    // The edit checks the place on its page.
+    validate_elements(std::slice::from_ref(&result), (4096.0, 4096.0), 0, &mut BTreeSet::new(), &mut 0, &mut 0)?;
     Ok((result, locations))
 }
 
@@ -607,13 +761,7 @@ fn transform_layout_element(element: &mut Element, horizontal: f64, vertical: f6
             for child in children { transform_layout_element(child, *width / *view_width, *height / *view_height, 0.0)?; }
             *view_width = *width; *view_height = *height;
         }
-        Element::Table { format, .. } => {
-            for (tracks, factor) in [(&mut format.column_widths, horizontal), (&mut format.row_heights, vertical)] {
-                if let Some(tracks) = tracks {
-                    if tracks.unit == crate::table_format::DimensionUnit::Absolute { for value in &mut tracks.values { *value *= factor; } }
-                }
-            }
-        }
+        Element::Table { width, height, format, .. } => format.follow_frame(*width, *height),
         _ => {}
     }
     Ok(())
@@ -677,19 +825,45 @@ fn frame_clipping_message(overflow: &LayoutOverflow, locations: &TextLocations) 
     format!("part content does not fit the requested frame without clipping: \"{}\" ({detail})", overflow.text)
 }
 
-fn adopt_layout(element: &mut Element, layout: &PartLayout, content_top: f64, content_height: f64, theme: &crate::design::Theme, small_annotations: &BTreeSet<String>, locations: &TextLocations) -> Result<()> {
+fn adopt_layout(element: &mut Element, layout: &PartLayout, content_top: f64, content_height: f64, theme: &crate::design::Theme, preset: &str, locations: &TextLocations) -> std::result::Result<(), PartFailure> {
     adopt_layout_geometry(element, layout, content_top, content_height)?;
     if let Element::Group { children, .. } = element {
-        crate::layout::fit_part_text_with_small_annotations(children, theme, small_annotations)?;
-        check_minimum_layout_text(children, small_annotations)?;
+        if let Some(misfit) = crate::layout::fit_part_text(children, theme)? { return Err(misfit_failure(preset, &misfit, locations)); }
+        check_minimum_layout_text(children, &BTreeSet::new())?;
     }
     if let Some(overflow) = layout_overflow(element, theme)? {
-        return Err(Error::Invalid(frame_clipping_message(&overflow, locations)));
+        return Err(Error::Invalid(frame_clipping_message(&overflow, locations)).into());
     }
     Ok(())
 }
 
-fn measurement_deck(element: &Element, theme: &crate::design::Theme) -> crate::model::Deck {
+/// The refusal of a text that does not fit at the smallest size either: which text of the spec it is, by how much it does not fit, and what
+/// to do. A title or a subtitle has one line, whatever the number of items.
+/// The text of a comparison panel that would have to be smaller than the size that it has by its preset or by its author.
+fn fixed_size_overflow(expected: f64, size: f64, place: &str, pointer: Option<&str>) -> PartOverflow {
+    PartOverflow { pointer: pointer.map(str::to_owned), missing_glyphs: false, measured: None, available: None,
+        message: format!("comparison panel text {place}{} does not fit its fixed font size of {expected}px: it would have to be {size:.1}px; shorten the text, enlarge the part or split the slide", pointer.map(|pointer| format!(" at {pointer}")).unwrap_or_default()) }
+}
+
+fn misfit_failure(preset: &str, misfit: &crate::layout::Misfit, locations: &TextLocations) -> PartFailure {
+    let text = &misfit.text;
+    let location = locations.get(&text.element_id);
+    let place = location.map_or(text.element_id.as_str(), |location| location.place.as_str());
+    let name = format!("{preset} text \"{}\"{}", text.text, location.map(|location| format!(" at {}", location.pointer)).unwrap_or_default());
+    let advice = match location.map(|location| location.pointer.as_str()) {
+        Some("/title" | "/subtitle") => "shorten it, write it without a line break or enlarge the part; a longer explanation belongs in a text of the slide",
+        _ => "shorten the text, reduce the number of items, enlarge the part frame or split the slide",
+    };
+    let (measured, available, _) = text.primary_bounds();
+    PartFailure::Overflow(vec![PartOverflow {
+        pointer: location.map(|location| location.pointer.clone()),
+        message: if text.missing_glyphs { format!("{name} uses glyphs missing from the selected font; choose an installed font that covers it") }
+            else { format!("{name} does not fit at {}px ({}); {advice}", misfit.minimum, text.deficit_detail(place)) },
+        missing_glyphs: text.missing_glyphs, measured: Some(measured), available: Some(available),
+    }])
+}
+
+pub(crate) fn measurement_deck(element: &Element, theme: &crate::design::Theme) -> crate::model::Deck {
     let mut design = crate::design::Design { theme: theme.clone(), ..Default::default() };
     design.layouts.truncate(1);
     crate::model::Deck {
@@ -705,7 +879,7 @@ fn measured_slack(element: &Element, theme: &crate::design::Theme, ids: &[String
     let measured = crate::layout::measure_layout(&measurement_deck(element, theme))?;
     let slack = measured.measurements.iter().filter(|measurement| ids.contains(&measurement.element_id))
         .map(|measurement| if measurement.overflow { 0.0 } else { measurement.height - f64::from(measurement.measured_height) }).fold(f64::INFINITY, f64::min);
-    Ok(if slack.is_finite() { slack.max(0.0) } else { 0.0 })
+    Ok(if slack.is_finite() { slack.min(enlarge::slack(element, theme, ids)?).max(0.0) } else { 0.0 })
 }
 
 pub(crate) struct LayoutOverflow {
@@ -742,6 +916,7 @@ impl LayoutOverflow {
 }
 
 /// A fixed-size text of a part that does not fit (or lacks glyphs): the `create_part` message for it and where the preset says it is.
+#[derive(Debug)]
 pub(crate) struct PartOverflow {
     /// JSON Pointer into the part spec (`/data/rows/0/from`) when the preset names the text; otherwise the message names its element.
     pub pointer: Option<String>,
@@ -790,6 +965,7 @@ pub(crate) fn text_hint() -> Option<TextHint> { TEXT_HINT.with(std::cell::Cell::
 
 /// Why a part could not be created. Texts that do not fit at their fixed size are all collected, so a caller can report every one
 /// of them; `create_part` and the other single-error callers report the first.
+#[derive(Debug)]
 pub(crate) enum PartFailure { Error(Error), Overflow(Vec<PartOverflow>) }
 
 impl From<Error> for PartFailure { fn from(error: Error) -> Self { Self::Error(error) } }
@@ -861,8 +1037,8 @@ pub(crate) fn layout_overflow(element: &Element, theme: &crate::design::Theme) -
 /// number of full-width characters on one line, and that size. Counted with the measurement of the layout check, so text within both
 /// numbers is text that the check accepts. `None` for an element without a text frame, and where the frame holds no line or character.
 pub(crate) fn text_capacity(element: &Element, theme: &crate::design::Theme) -> Result<Option<(usize, usize, f64)>> {
-    let (Element::Text { width, height, font_size, bold, format, .. } | Element::Shape { width, height, font_size, bold, format, .. }) = element else { return Ok(None); };
-    let [_, _, frame_width, frame_height] = format.content_frame(*width, *height, matches!(element, Element::Shape { .. }));
+    let (Element::Text { font_size, bold, format, .. } | Element::Shape { font_size, bold, format, .. }) = element else { return Ok(None); };
+    let [_, _, frame_width, frame_height] = element.content_frame();
     if frame_width <= 0.0 || frame_height <= 0.0 { return Ok(None); }
     // One paragraph like the first, holding `count` full-width characters, in a frame of the same width.
     let probe = |count: usize| -> Result<crate::layout::Measurement> {
@@ -905,13 +1081,13 @@ impl Drawing {
     /// Lets `accent_text` choose by contrast against the colors of this theme.
     pub fn with_theme(mut self, theme: &crate::design::Theme) -> Self { self.theme = Some(theme.clone()); self }
     /// `color` as the color of text of `size` and weight `bold` on `background`: kept while it meets WCAG 2 (3:1 for large text, 4.5:1
-    /// otherwise), else `@dk1` when `@dk1` reads better. An accent stays the color of lines and fills; only text falls back. A palette
-    /// whose accents all meet the ratio renders as before, and without a theme the color is kept.
+    /// otherwise), else the color of the words or of the page (`@dk1`, `@lt1`) that reads best. An accent stays the color of lines and
+    /// fills; only text falls back. A palette whose accents all meet the ratio renders as before, and without a theme the color is kept.
     pub fn readable_color(&self, color: &str, background: &str, size: f64, bold: bool) -> String {
         let Some(theme) = &self.theme else { return color.into(); };
         let ratio = |value: &str| crate::review::contrast_ratio(&crate::design::resolve_color(value, Some(theme)), &crate::design::resolve_color(background, Some(theme))).unwrap_or(f64::MAX);
-        let needed = if size >= 24.0 || (bold && size >= 56.0 / 3.0) { 3.0 } else { 4.5 };
-        if ratio(color) >= needed || ratio(color) >= ratio("@dk1") { color.into() } else { "@dk1".into() }
+        if ratio(color) >= crate::review::needed_contrast(size, bold) { return color.into(); }
+        [color, "@dk1", "@lt1"].into_iter().reduce(|best, other| if ratio(other) > ratio(best) { other } else { best }).unwrap_or(color).into()
     }
     /// `text` with a preferred `color` that gives way to `@dk1` when it is too pale for `background` (see `readable_color`).
     pub fn text_on(&mut self, text: &str, bounds: [f64; 4], size: f64, color: &str, background: &str, bold: bool, alignment: TextAlign) {
@@ -933,10 +1109,6 @@ impl Drawing {
     pub fn text(&mut self, text: &str, bounds: [f64; 4], size: f64, color: &str, bold: bool, alignment: TextAlign) {
         let [x, y, width, height] = bounds;
         self.elements.push(Element::Text { visual: None, id: self.id(), x, y, width, height, text: text.into(), font_size: size, color: color.into(), bold, format: TextFormat { alignment, font_family: Some("@minor".into()), ..TextFormat::default() } });
-    }
-    pub fn chart(&mut self, kind: ChartKind, categories: Vec<String>, series: Vec<ChartSeries>, bounds: [f64; 4]) {
-        let [x, y, width, height] = bounds;
-        self.elements.push(Element::Chart { id: self.id(), x, y, width, height, kind, categories, series, options: Default::default() });
     }
     pub fn rect(&mut self, bounds: [f64; 4], fill: &str) { let [x,y,width,height] = bounds; if width > 0.0 && height > 0.0 { self.elements.push(Element::Rect { visual: None, id: self.id(), x,y,width,height,fill:fill.into() }); } }
     pub fn shape(&mut self, preset: &str, bounds: [f64; 4], fill: &str, stroke: &str) {
@@ -1000,25 +1172,31 @@ mod tests {
                 },
                 layout: None,
             };
-            let original = create("venn", &spec).unwrap();
-            assert_eq!(fingerprint(&original), expected_default, "{variant}: default compatibility");
-            let mut visible = spec.clone();
-            visible.layout = Some(PartLayout { x: 40.0, y: 160.0, width: 1152.0, height: 512.0, show_title: true, fit: PartFit::Stretch });
-            assert_eq!(fingerprint(&create("venn", &visible).unwrap()), expected_visible, "{variant}: title-visible compatibility");
-            let Element::Group { children: original_children, .. } = &original else { panic!("expected a group") };
-            let mut positioned = spec.clone();
-            positioned.layout = Some(PartLayout { x: 40.0, y: 160.0, width: 1152.0, height: 424.0, show_title: false, fit: PartFit::Stretch });
-            let Element::Group { x, y, width, height, children, .. } = create("venn", &positioned).unwrap() else { panic!("expected a group") };
-            assert_eq!([x, y, width, height], [40.0, 160.0, 1152.0, 424.0]);
-            assert_eq!(children.len(), original_children.len() - 2);
-            if variant == "focus" {
-                assert_eq!(children[0].bounds().2, 0.0);
-                assert!((children[0].bounds().4 - 296.0 * 424.0 / 432.0).abs() < 0.000001);
-            }
-            for (child, before) in children.iter().zip(&original_children[2..]) {
-                let (_, left, top, width, height) = child.bounds();
-                assert!(left >= 0.0 && top >= 0.0 && left + width <= 1152.0 && top + height <= 424.001, "{variant}: {:?}", child.bounds());
-                if let (Element::Text { text, .. }, Element::Text { text: original_text, .. }) = (child, before) { assert_eq!(text, original_text); }
+            // A part of an earlier version is drawn as that version drew it. New ones have their words elsewhere.
+            for look in [look::PartLook::EDGE_LINE, look::PartLook::default()] {
+                let drawn = |spec: &PartSpec| with_look(look, || create("venn", spec).unwrap());
+                let original = drawn(&spec);
+                let mut visible = spec.clone();
+                visible.layout = Some(PartLayout { x: 40.0, y: 160.0, width: 1152.0, height: 512.0, show_title: true, fit: PartFit::Stretch });
+                if look == look::PartLook::EDGE_LINE {
+                    assert_eq!(fingerprint(&original), expected_default, "{variant}: default compatibility");
+                    assert_eq!(fingerprint(&drawn(&visible)), expected_visible, "{variant}: title-visible compatibility");
+                }
+                let Element::Group { children: original_children, .. } = &original else { panic!("expected a group") };
+                let mut positioned = spec.clone();
+                positioned.layout = Some(PartLayout { x: 40.0, y: 160.0, width: 1152.0, height: 424.0, show_title: false, fit: PartFit::Stretch });
+                let Element::Group { x, y, width, height, children, .. } = drawn(&positioned) else { panic!("expected a group") };
+                assert_eq!([x, y, width, height], [40.0, 160.0, 1152.0, 424.0]);
+                assert_eq!(children.len(), original_children.len() - 2);
+                if variant == "focus" {
+                    assert_eq!(children[0].bounds().2, 0.0);
+                    assert!((children[0].bounds().4 - 296.0 * 424.0 / 432.0).abs() < 0.000001);
+                }
+                for (child, before) in children.iter().zip(&original_children[2..]) {
+                    let (_, left, top, width, height) = child.bounds();
+                    assert!(left >= 0.0 && top >= 0.0 && left + width <= 1152.0 && top + height <= 424.001, "{variant}: {:?}", child.bounds());
+                    if let (Element::Text { text, .. }, Element::Text { text: original_text, .. }) = (child, before) { assert_eq!(text, original_text); }
+                }
             }
         }
     }
@@ -1038,7 +1216,7 @@ mod tests {
         let mut element: Element = serde_json::from_value(json!({"type":"group","id":"root","x":64,"y":144,"width":1152,"height":512,"view_width":1152,"view_height":512,"children":[nested]})).unwrap();
         let original = serde_json::to_value(&element).unwrap();
         let layout = PartLayout { x: 20.0, y: 30.0, width: 576.0, height: 512.0, show_title: true, fit: PartFit::Stretch };
-        adopt_layout(&mut element, &layout, 0.0, 512.0, &crate::design::Theme::default(), &BTreeSet::new(), &TextLocations::new()).unwrap();
+        adopt_layout(&mut element, &layout, 0.0, 512.0, &crate::design::Theme::default(), "test/part", &TextLocations::new()).unwrap();
         let result = serde_json::to_value(element).unwrap();
         let nested = &result["children"][0];
         assert_eq!(nested["x"], 50.0);
@@ -1073,12 +1251,12 @@ mod tests {
             json!({"type":"text","id":"rich","x":0,"y":88,"width":600,"height":20,"text":"X","font_size":18,"color":"@dk1","bold":false,
                 "format":{"paragraphs":[{"runs":[{"text":"X","style":{"font_size":32}}]}]}}),
             json!({"type":"table","id":"table","x":0,"y":88,"width":600,"height":20,"rows":[["Table"]],"font_size":18}),
-            json!({"type":"shape","id":"shape","x":0,"y":88,"width":600,"height":20,"text":"X","font_size":18,"color":"@dk1","bold":false,"preset":"rect","fill":"@lt1","stroke":"@dk1","stroke_width":1}),
+            json!({"type":"shape","id":"shape","x":0,"y":88,"width":600,"height":12,"text":"X","font_size":18,"color":"@dk1","bold":false,"preset":"rect","fill":"@lt1","stroke":"@dk1","stroke_width":1}),
             json!({"type":"text","id":"small","x":0,"y":88,"width":600,"height":20,"text":"X","font_size":11,"color":"@dk1","bold":false}),
         ] {
             let mut element: Element = serde_json::from_value(json!({"type":"group","id":"root","x":64,"y":144,"width":1152,"height":512,"view_width":1152,"view_height":512,"children":[child]})).unwrap();
             let layout = PartLayout { x: 0.0, y: 0.0, width: 1152.0, height: 424.0, show_title: false, fit: PartFit::Stretch };
-            assert!(adopt_layout(&mut element, &layout, 88.0, 424.0, &crate::design::Theme::default(), &BTreeSet::new(), &TextLocations::new()).is_err(), "{child}");
+            assert!(adopt_layout(&mut element, &layout, 88.0, 424.0, &crate::design::Theme::default(), "test/part", &TextLocations::new()).is_err(), "{child}");
         }
     }
 }

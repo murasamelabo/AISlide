@@ -2,6 +2,7 @@
 //! Paths are relative to Deck; offsets count Unicode scalars and end is exclusive.
 //! Case-insensitive matching uses per-scalar Unicode lowercase, without normalization or
 //! locale-specific/full case folding. Whole words have no adjacent alphanumeric or underscore.
+//! A line break inside a paragraph counts as the space that it took the place of, or as nothing in Japanese text, unless the query has one itself.
 //! Matches are nonoverlapping. `search_limited` lists at most `max_matches` matches and reports whether more exist; `search` and
 //! `replace` with `replace_all` return Limit instead, because an operation that acts on every match must never act on a prefix.
 //! Rich text is synchronized one match at a time; dynamic field caches are searchable but protected.
@@ -120,6 +121,8 @@ struct TextField<'a> {
     path: String,
     value: &'a str,
     limit: usize,
+    /// Where a line ends inside a paragraph, in characters.
+    breaks: Vec<usize>,
 }
 
 fn check_options(options: &SearchOptions) -> Result<()> {
@@ -135,13 +138,13 @@ fn element_fields<'a>(elements: &'a [Element], path: &str, fields: &mut Vec<Text
     for (index, element) in elements.iter().enumerate() {
         let path = format!("{path}/{index}");
         match element {
-            Element::Text { text, .. } | Element::Shape { text, .. } => {
-                fields.push(TextField { path: format!("{path}/text"), value: text, limit: 4000 });
+            Element::Text { text, format, .. } | Element::Shape { text, format, .. } => {
+                fields.push(TextField { path: format!("{path}/text"), value: text, limit: 4000, breaks: line_breaks(format) });
             }
             Element::Table { rows, .. } => {
                 for (row_index, row) in rows.iter().enumerate() {
                     for (column, value) in row.iter().enumerate() {
-                        fields.push(TextField { path: format!("{path}/rows/{row_index}/{column}"), value, limit: 200 });
+                        fields.push(TextField { path: format!("{path}/rows/{row_index}/{column}"), value, limit: 200, breaks: Vec::new() });
                     }
                 }
             }
@@ -158,7 +161,7 @@ fn text_fields<'a>(deck: &'a Deck, options: &SearchOptions) -> Result<Vec<TextFi
     for (index, slide) in deck.slides.iter().enumerate() {
         element_fields(&slide.elements, &format!("/slides/{index}/elements"), &mut fields)?;
         if options.include_notes {
-            fields.push(TextField { path: format!("/slides/{index}/notes"), value: &slide.notes, limit: MAX_TEXT });
+            fields.push(TextField { path: format!("/slides/{index}/notes"), value: &slide.notes, limit: MAX_TEXT, breaks: Vec::new() });
         }
     }
     if let Some(design) = deck.design.as_ref().filter(|_| options.include_masters) {
@@ -172,8 +175,72 @@ fn text_fields<'a>(deck: &'a Deck, options: &SearchOptions) -> Result<Vec<TextFi
     Ok(fields)
 }
 
+fn line_breaks(format: &TextFormat) -> Vec<usize> {
+    let (mut breaks, mut at) = (Vec::new(), 0);
+    for (index, paragraph) in format.paragraphs.iter().enumerate() {
+        if index > 0 { if paragraph.continued { breaks.push(at); } at += 1; }
+        at += paragraph.runs.iter().map(|run| run.text.chars().count()).sum::<usize>();
+    }
+    breaks
+}
+
 fn lowercase(value: &str) -> String { value.chars().flat_map(char::to_lowercase).collect() }
 fn word_character(character: char) -> bool { character.is_alphanumeric() || character == '_' }
+
+/// Where the query stands in a text, as ranges of its characters. Nobody wrote a line break inside a paragraph as one of its words, so the query goes
+/// over it. A space at the break stands in front of it, and a compound is divided behind its hyphen or slash, so the break itself is nothing. Somebody
+/// may have typed one in the place of a space all the same.
+fn occurrences(characters: &[char], breaks: &[usize], needle: &str, options: &SearchOptions) -> Vec<(usize, usize)> {
+    if breaks.is_empty() || needle.contains('\n') { return matched(characters, needle, options, |_| None); }
+    let broken = |at: usize| breaks.binary_search(&at).is_ok();
+    let beside = |at: usize| [at.checked_sub(1).and_then(|before| characters.get(before)), characters.get(at + 1)].map(|character| character.copied().unwrap_or(' '));
+    let bare = |at: usize| !beside(at).iter().any(|character| character.is_whitespace());
+    // Between two Latin words there was one, behind a sign there may have been one, and between a Latin word and a Japanese one some authors put a
+    // space and some do not. Two Japanese words have none between them.
+    let latin = |at: usize| beside(at).iter().filter(|character| !crate::line_ends::wide(**character)).count();
+    let words = |at: usize| bare(at) && latin(at) == 2 && beside(at).iter().all(|character| word_character(*character));
+    let signs = |at: usize| bare(at) && latin(at) == 2;
+    let mixed = |at: usize| bare(at) && latin(at) > 0;
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for space in [&words as &dyn Fn(usize) -> bool, &signs, &mixed] {
+        for range in matched(characters, needle, options, |at| broken(at).then(|| if space(at) { " " } else { "" })) {
+            if found.iter().all(|other| range.1 <= other.0 || other.1 <= range.0) { found.push(range); }
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// The same, where `instead` gives what a character counts as that is not one of the words.
+fn matched(characters: &[char], needle: &str, options: &SearchOptions, instead: impl Fn(usize) -> Option<&'static str>) -> Vec<(usize, usize)> {
+    let mut haystack = String::new();
+    let mut boundaries = Vec::with_capacity(characters.len() + 1);
+    for (index, character) in characters.iter().enumerate() {
+        boundaries.push(haystack.len());
+        if let Some(other) = instead(index) { haystack.push_str(other); }
+        else if options.case_sensitive { haystack.push(*character); }
+        else { haystack.extend(character.to_lowercase()); }
+    }
+    boundaries.push(haystack.len());
+    let counts = |index: &usize| boundaries[*index] < boundaries[*index + 1];
+    let (mut found, mut cursor) = (Vec::new(), 0);
+    while let Some(relative) = haystack[cursor..].find(needle) {
+        let (first, last) = (cursor + relative, cursor + relative + needle.len());
+        // What counts as nothing belongs to no match, neither in front of it nor behind.
+        let (start, end) = (boundaries.partition_point(|boundary| *boundary <= first) - 1, boundaries.partition_point(|boundary| *boundary < last));
+        if boundaries[start] == first && boundaries.get(end) == Some(&last) {
+            let whole_word = (0..start).rev().find(counts).is_none_or(|index| !word_character(characters[index]))
+                && (end..characters.len()).find(counts).is_none_or(|index| !word_character(characters[index]));
+            if !options.whole_word || whole_word {
+                found.push((start, end));
+                cursor = last;
+                continue;
+            }
+        }
+        cursor = first + haystack[first..].chars().next().map_or(1, char::len_utf8);
+    }
+    found
+}
 
 /// The first `max_matches` matches in document order, and whether more exist. A reader that only looks at a prefix, such as `search_text`,
 /// uses this; an operation that acts on every match uses `search`.
@@ -184,35 +251,12 @@ pub fn search_limited(deck: &Deck, options: &SearchOptions) -> Result<SearchResu
     let mut matches = Vec::new();
     for field in text_fields(deck, options)? {
         let characters: Vec<_> = field.value.chars().collect();
-        let mut haystack = String::new();
-        let mut boundaries = Vec::with_capacity(characters.len() + 1);
-        for character in &characters {
-            boundaries.push(haystack.len());
-            if options.case_sensitive { haystack.push(*character); }
-            else { haystack.extend(character.to_lowercase()); }
-        }
-        boundaries.push(haystack.len());
-        let mut cursor = 0;
-        while let Some(relative) = haystack[cursor..].find(&needle) {
-            let byte_start = cursor + relative;
-            let byte_end = byte_start + needle.len();
-            let offsets = boundaries.binary_search(&byte_start).ok().zip(boundaries.binary_search(&byte_end).ok());
-            if let Some((start, end)) = offsets {
-                let whole_word = (start == 0 || !word_character(characters[start - 1]))
-                    && (end == characters.len() || !word_character(characters[end]));
-                if !options.whole_word || whole_word {
-                    if matches.len() == options.max_matches {
-                        return Ok(SearchResult { matches, truncated: true });
-                    }
-                    let snippet_start = start.saturating_sub(32);
-                    let snippet_end = characters.len().min(snippet_start + SNIPPET_SCALARS);
-                    matches.push(TextMatch { path: field.path.clone(), start, end, expected: field.value.into(),
-                        snippet: characters[snippet_start..snippet_end].iter().collect() });
-                    cursor = byte_end;
-                    continue;
-                }
-            }
-            cursor = byte_start + haystack[byte_start..].chars().next().map_or(1, char::len_utf8);
+        for (start, end) in occurrences(&characters, &field.breaks, &needle, options) {
+            if matches.len() == options.max_matches { return Ok(SearchResult { matches, truncated: true }); }
+            let snippet_start = start.saturating_sub(32);
+            let snippet_end = characters.len().min(snippet_start + SNIPPET_SCALARS);
+            matches.push(TextMatch { path: field.path.clone(), start, end, expected: field.value.into(),
+                snippet: characters[snippet_start..snippet_end].iter().collect() });
         }
     }
     Ok(SearchResult { matches, truncated: false })

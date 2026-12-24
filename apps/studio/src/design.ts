@@ -1,5 +1,6 @@
 ﻿import type { CSSProperties } from 'react'
-import type { ChartKind, Element, RunStyle, Theme } from './types'
+import type { ChartKind, Element, RunStyle, TextFormat, Theme } from './types'
+import { shapeTextInsets, type Insets } from './preset-shapes'
 
 const defaultColors: Record<string, string> = { dk1: '202525', lt1: 'FFFFFF', dk2: '586563', lt2: 'EDF3F0', accent1: '087F73', accent2: 'CF5847', accent3: '416CA5', accent4: 'C68B19', accent5: '677C54', accent6: '9A506B', hlink: '0066CC', folHlink: '734C8C' }
 
@@ -18,9 +19,36 @@ export function fontFamily(family?: string | null, theme?: Theme): string {
   return [latin ?? 'Aptos', theme?.fonts.east_asian ?? 'Yu Gothic', theme?.fonts.complex_script ?? 'Arial'].map((font) => JSON.stringify(font)).join(', ') + ', sans-serif'
 }
 
-export function textStyle(element: Extract<Element, { type: 'text' | 'shape' }>, theme?: Theme): CSSProperties {
+/** What the sizes of a text are drawn with: PowerPoint shrank it to fit its frame (`autofit` in the core). */
+export function fontScale(format?: TextFormat | null): number {
+  return (format?.autofit?.font_scale ?? 100000) / 100000
+}
+
+/** The room that the form of a shape leaves around its words. A text, and a shape with connection sites of its own, has none. */
+export function formInsets(element: Extract<Element, { type: 'text' | 'shape' }>): Insets {
+  if (element.type === 'text' || element.visual?.connection_sites?.length) return { left: 0, right: 0, top: 0, bottom: 0 }
+  const form = shapeTextInsets(element.preset, element.width, element.height, element.visual?.adjustments)
+  return Boolean(element.visual?.flip_h) === Boolean(element.visual?.flip_v) ? form : { ...form, left: form.right, right: form.left }
+}
+
+/**
+ * The room between a frame and its words: the padding, or for a shape without one what its form leaves (`Element::content_frame_in` in the core).
+ * `mirrored` says that the groups around the element mirror it an odd number of times.
+ */
+function textInsets(element: Extract<Element, { type: 'text' | 'shape' }>, mirrored: boolean): Insets | undefined {
   const padding = element.format?.padding
-  return { fontSize: element.font_size, fontFamily: fontFamily(element.format?.font_family, theme), color: cssColor(element.color, theme), fontWeight: element.bold ? 700 : 400, fontStyle: element.format?.italic ? 'italic' : 'normal', textDecoration: element.format?.underline ? 'underline' : 'none', textAlign: element.format?.alignment ?? 'left', ...(padding ? { paddingLeft: padding.left ?? 0, paddingRight: padding.right ?? 0, paddingTop: padding.top ?? 0, paddingBottom: padding.bottom ?? 0 } : {}) }
+  const given = padding ? { left: padding.left ?? 0, top: padding.top ?? 0, right: padding.right ?? 0, bottom: padding.bottom ?? 0 } : undefined
+  if (element.type === 'text' || element.visual?.connection_sites?.length) return given
+  const form = formInsets(element)
+  const { left, right } = form
+  const { top, bottom, ...sides } = given ?? form
+  const moved = mirrored ? right - left : 0
+  return { left: sides.left + moved, top, right: sides.right - moved, bottom }
+}
+
+export function textStyle(element: Extract<Element, { type: 'text' | 'shape' }>, theme?: Theme, mirrored = false): CSSProperties {
+  const insets = textInsets(element, mirrored)
+  return { fontSize: element.font_size * fontScale(element.format), fontFamily: fontFamily(element.format?.font_family, theme), color: cssColor(element.color, theme), fontWeight: element.bold ? 700 : 400, fontStyle: element.format?.italic ? 'italic' : 'normal', textDecoration: element.format?.underline ? 'underline' : 'none', textAlign: element.format?.alignment ?? 'left', ...(insets ? { paddingLeft: insets.left, paddingRight: insets.right, paddingTop: insets.top, paddingBottom: insets.bottom } : {}) }
 }
 
 export function runStyle(style: RunStyle | null | undefined, theme?: Theme, size = 24): CSSProperties {

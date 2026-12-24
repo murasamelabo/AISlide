@@ -2,7 +2,7 @@
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
-async function mountEditor(page: Page, mode: 'inline' | 'panel' | 'inspector' | 'padding' = 'inline') {
+async function mountEditor(page: Page, mode: 'inline' | 'panel' | 'inspector' | 'padding' = 'inline', other: Record<string, unknown> = {}) {
   page.on('pageerror', (error) => console.error(error.message));
   page.on('requestfailed', (request) => console.error(request.url(), request.failure()));
   const clientUrl = `/@fs/${resolve('packages/client/index.mjs').replaceAll('\\', '/')}`;
@@ -29,7 +29,7 @@ async function mountEditor(page: Page, mode: 'inline' | 'panel' | 'inspector' | 
       if (!response.ok) throw new Error(await response.text());
       return response.json();
     });
-    const initial = { type: 'text', id: 'body', x: 60, y: 100, width: 600, height: 220, text: 'A😀日本B', font_size: 24, color: '112233', bold: false, format: { paragraphs: [{ runs: [{ text: 'A', style: { italic: true } }, { text: '😀日本', style: {} }, { text: 'B', style: { underline: true } }] }] } };
+    const initial = { type: 'text', id: 'body', x: 60, y: 100, width: 600, height: 220, text: 'A😀日本B', font_size: 24, color: '112233', bold: false, format: { paragraphs: [{ runs: [{ text: 'A', style: { italic: true } }, { text: '😀日本', style: {} }, { text: 'B', style: { underline: true } }] }] }, ...${JSON.stringify(other)} };
     if (mode === 'panel') initial.format = { font_family: 'Arial' };
     const source = await client.createPresentation('text-tools-test');
     const log = [];
@@ -94,6 +94,25 @@ async function mountEditor(page: Page, mode: 'inline' | 'panel' | 'inspector' | 
   expect((await initialized).ok()).toBe(true);
   await expect(page.getByRole('textbox', { name: mode === 'panel' ? 'Find text' : mode === 'inspector' || mode === 'padding' ? 'Text content' : 'Slide text editor', exact: true })).toBeVisible();
 }
+
+test('the first padding of a shape leaves the other sides of its words where its form has them', async ({ page }) => {
+  await mountEditor(page, 'padding', { type: 'shape', preset: 'ellipse', width: 600, height: 220, rotation: 0, fill: 'E3EFEB', stroke: '087F73', stroke_width: 2, format: {} });
+  const inspected = () => page.getByTestId('inspected').textContent().then(value => JSON.parse(value ?? '{}'));
+  const field = (side: string) => page.getByRole('spinbutton', { name: `Text padding ${side}`, exact: true });
+  const expectFields = async (value: (side: 'left' | 'right' | 'top' | 'bottom') => string) => { for (const side of ['left', 'right', 'top', 'bottom'] as const) await expect(field(side), side).toHaveValue(value(side)); };
+  // The words of an ellipse stand in the largest rectangle of its proportions, which leaves (1 - √½) / 2 of each side.
+  const padding = { left: 120, right: 88, top: 32, bottom: 32 };
+  await expectFields(() => '');
+  await field('left').fill('120');
+  await expect.poll(async () => (await inspected()).format.padding).toEqual(padding);
+  await expectFields((side) => String(padding[side]));
+  const words = page.locator('[data-element-id="body"] .slide-text');
+  await expect(words).toHaveCSS('padding-left', '120px');
+  await expect(words).toHaveCSS('padding-top', '32px');
+  await page.getByRole('button', { name: 'Use default text padding', exact: true }).click();
+  await expect.poll(async () => (await inspected()).format.padding).toBeNull();
+  await expectFields(() => '');
+});
 
 test('text padding controls agree with slide display and inline editing at desktop and mobile widths', async ({ page }) => {
   await mountEditor(page, 'padding');

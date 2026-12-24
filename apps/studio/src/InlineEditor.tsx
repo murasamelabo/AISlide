@@ -74,6 +74,10 @@ function InlineEditorDraft({ element, theme, onCommit, onCancel, onDraftChange, 
   }
   async function prepare(target: Element): Promise<Element> {
     if (target.type === 'table') {
+      // In a table with other rows or columns, the core gives each cell the look that belongs to it.
+      if (element.type === 'table' && (target.rows.length !== element.rows.length || target.rows[0].length !== element.rows[0].length)) {
+        return { ...target, rows: target.rows.map((cells, row) => cells.map((text, column) => cellTexts[`${row}:${column}`] ?? text)) }
+      }
       let prepared: Element = target
       for (const [row, cells] of target.rows.entries()) {
         for (const [column, text] of cells.entries()) {
@@ -125,7 +129,7 @@ function InlineEditorDraft({ element, theme, onCommit, onCancel, onDraftChange, 
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void commit() }
     }}>
     {(draft.type === 'text' || draft.type === 'shape') && <textarea aria-label="Slide text editor" className="inline-text" maxLength={8000} disabled={busy} style={textStyle(draft, theme)} {...textInput(draft)} />}
-    {draft.type === 'group' && <div style={{ width: draft.view_width, height: draft.view_height, transformOrigin: 'top left', transform: `scale(${draft.width / draft.view_width}, ${draft.height / draft.view_height})` }}>{draft.children.map((child) => (child.type === 'text' || child.type === 'shape') && <textarea key={child.id} aria-label={`Group text ${child.id}`} className="inline-text" disabled={busy} maxLength={8000} style={{ ...textStyle(child, theme), position: 'absolute', left: child.x, top: child.y, width: child.width, height: child.height }} {...textInput(child)} />)}</div>}
+    {draft.type === 'group' && <div style={{ width: draft.view_width, height: draft.view_height, transformOrigin: 'top left', transform: `scale(${draft.width / draft.view_width}, ${draft.height / draft.view_height})` }}>{draft.children.map((child) => (child.type === 'text' || child.type === 'shape') && <textarea key={child.id} aria-label={`Group text ${child.id}`} className="inline-text" disabled={busy} maxLength={8000} style={{ ...textStyle(child, theme), position: 'absolute', left: draft.visual?.flip_h ? draft.view_width - child.x - child.width : child.x, top: draft.visual?.flip_v ? draft.view_height - child.y - child.height : child.y, width: child.width, height: child.height }} {...textInput(child)} />)}</div>}
     {activeText && toolbar && createPortal(<details className="inline-rich-tools" open style={{ left: toolbar.left, top: toolbar.top }}><summary>Text formatting</summary><RunControls theme={theme} disabled={busy || range.start === range.end} style={selectedRunStyle(activeText, range.start, range.end)} onChange={(style) => { void formatRange(style) }} /></details>, toolbar.container)}
     {draft.type === 'table' && <table className="slide-table inline-table" style={{ fontSize: draft.font_size }}><tbody>
       {draft.rows.map((row, rowIndex) => <tr key={rowIndex} style={{ height: `${100 / draft.rows.length}%` }}>{row.map((value, column) => <td key={column}>

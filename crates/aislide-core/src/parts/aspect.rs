@@ -121,14 +121,18 @@ pub fn content_height(spec: &PartSpec) -> f64 {
 
 pub fn profile(spec: &PartSpec) -> Result<AspectProfile> {
     let category = spec.preset.split('/').next().unwrap_or_default();
-    let encoding = encoding(category)?;
+    let encoding = match encoding(category) {
+        Ok(encoding) => encoding,
+        // Every category of the catalog has one. What refuses another preset names those that there are.
+        Err(error) => { super::validate_spec(spec)?; return Err(error); }
+    };
     let canvas = if matches!(spec.data, super::PartData::Interactive { .. }) {
         spec.layout.as_ref().map_or([CANVAS_WIDTH,512.0],|layout|[layout.width,layout.height])
     } else { [CANVAS_WIDTH, content_height(spec)] };
     if matches!(spec.data, super::PartData::Interactive { .. }) {
         return Ok(AspectProfile {layout:"native",canvas,sensitivity:Sensitivity::Free,encoding,markers:0,tolerance:None,reasons:vec!["typed interactive view lays out natively; no HTML execution".into()]});
     }
-    if super::briefing::kind(&spec.data).is_some() {
+    if super::briefing::kind(&spec.data).is_some() || super::boxes::native(spec) || matches!(&spec.data, super::PartData::Diagram { graph } if graph.arranged) {
         return Ok(AspectProfile { layout: "native", canvas, sensitivity: Sensitivity::Free, encoding, markers: 0, tolerance: None, reasons: vec!["lays out natively inside the frame".into()] });
     }
     let mut natural = spec.clone();

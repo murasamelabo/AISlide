@@ -51,7 +51,7 @@ fn master_key(master: &Master, theme: &Theme) -> Result<Vec<u8>> {
 }
 
 fn layout_key(layout: &SlideLayout) -> Result<Vec<u8>> {
-    crate::canonical::bytes(&json!({"background": layout.background, "elements": layout.elements}))
+    crate::canonical::bytes(&json!({"background": layout.background, "hide_master_graphics": layout.hides_master(), "elements": layout.elements}))
 }
 
 fn import_layout(
@@ -157,7 +157,7 @@ pub fn import(
         return Err(Error::Invalid("slide import prefix must be 1-24 ASCII letters, digits, hyphens or underscores".into()));
     }
     if (document.deck.width, document.deck.height) != (source.deck.width, source.deck.height) {
-        return Err(Error::Unsupported("slide import requires matching source and target canvas dimensions".into()));
+        return Err(Error::Unsupported(format!("import_slides needs pages of one size: those of the source are {}x{}, those of this presentation {}x{}; bring a copy of the source to that size with resize_canvas first", source.deck.width, source.deck.height, document.deck.width, document.deck.height)));
     }
     if document.deck.slides.len() + source_slide_ids.len() > document.capacity_profile.limits().slides {
         return Err(Error::Limit("slide import exceeds the target slide capacity".into()));

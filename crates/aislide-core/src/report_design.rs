@@ -1,236 +1,577 @@
-﻿//! Report compilation with a design preset. Each content section becomes a layout-pattern
-//! composition in the preset's design tokens: candidates are tried in a fixed order and the first
-//! whose slots fit and whose text fits at token sizes is kept. Covers fill the preset's cover
-//! layout placeholders. Without a preset, `report::compile_report` is unchanged.
+﻿//! Report compilation with a design preset. Each section becomes a layout-pattern composition in the design tokens of the preset: the ways to
+//! set it are tried in a fixed order, and the first whose slots fit and whose text fits at token sizes is kept. Covers are composed like the
+//! pattern `structure/cover`. Without a preset, `report::compile_report` is unchanged.
 use crate::{
-    composition::{CompositionBlock, PatternChoice},
-    composition_pattern::{build, caption_text, lines, Chrome},
-    design::{Design, Theme},
+    composition::{CardItem, CompositionBlock, ImageFit, PatternChoice},
+    composition_pattern::{build, lines, overflow, place, run, Built, Chrome},
+    design::{SlideLayout, Theme},
     design_tokens::DesignTokens,
-    model::{Deck, Element, PlaceholderKind, Slide, TextAlign, validate_deck, validate_rows},
-    parts::PartItem,
-    report::{CompiledReport, Layout, ReportInput, Section},
-    rich_text::Spacing,
+    graphs::GraphLayoutInput,
+    model::{ChartOptions, Deck, Element, Issue, Slide, validate_deck, validate_rows},
+    parts::{state::{NativeRegenerationGuard, PartInstance}, AgendaItem, EditorialStep, IconRow, MilestoneEvent, PartData, PartSpec},
+    report::{foot_line, slide, unused, CompiledReport, Layout, ReportGraph, ReportImage, ReportInput, ReportItem, Section},
+    rich_text::{RichParagraph, Spacing},
     Error, Result,
 };
 use std::collections::BTreeMap;
 
 type Slots = BTreeMap<String, CompositionBlock>;
-type Candidate = (PatternChoice, Slots);
 
-fn candidate(id: &str, count: Option<usize>, entries: Vec<(String, CompositionBlock)>) -> Candidate {
-    (PatternChoice { id: id.into(), count, mirror: false, message_band: false, lead: false }, entries.into_iter().collect())
+/// Text of a diagram that is smaller than this many pixels is a reason to set the section in another way, if there is one.
+const READABLE: f64 = 14.0;
+/// The most a sentence below or beside a diagram may say, in full-width characters, to stand in the message band.
+const SENTENCE: f64 = 60.0;
+
+/// One way to set a section.
+struct Candidate {
+    choice: PatternChoice,
+    slots: Slots,
+    /// The icons of the items have no place in it.
+    plain: bool,
 }
 
-fn banded(mut candidate: Candidate, body: &[String]) -> Candidate {
-    if !body.is_empty() {
-        candidate.0.message_band = true;
-        candidate.1.insert("message".into(), CompositionBlock::Callout { text: body.join("\n") });
+impl Candidate {
+    fn new(id: &str, count: Option<usize>, entries: Vec<(String, CompositionBlock)>) -> Self {
+        Self { choice: PatternChoice { id: id.into(), count, mirror: false, message_band: false, lead: false }, slots: entries.into_iter().collect(), plain: false }
     }
-    candidate
+
+    /// With the body in the band below the content.
+    fn banded(mut self, body: &[String]) -> Self {
+        if !body.is_empty() {
+            self.choice.message_band = true;
+            self.slots.insert("message".into(), CompositionBlock::Callout { text: body.join("\n") });
+        }
+        self
+    }
+
+    fn plain(mut self) -> Self { self.plain = true; self }
 }
+
+/// A section as it stands on its slide.
+struct Placed { slide: Slide, parts: Vec<PartInstance>, plain: bool, size: f64 }
 
 fn slot(id: impl Into<String>, block: CompositionBlock) -> (String, CompositionBlock) { (id.into(), block) }
 
-/// Body strings as paragraphs, with a paragraph gap between strings.
+/// Body strings as paragraphs. The lines of one string stay together; the composer puts its usual space between two strings.
 fn reading(body: &[String]) -> CompositionBlock {
     let mut paragraphs = Vec::new();
-    for (index, entry) in body.iter().enumerate() {
+    for entry in body {
         let mut block = lines(entry.trim());
-        if index + 1 < body.len() { if let Some(last) = block.last_mut() { last.space_after = Some(Spacing::Points(1200)); } }
+        let last = block.len() - 1;
+        for line in &mut block[..last] { line.space_after = Some(Spacing::Points(0)); }
         paragraphs.extend(block);
     }
     CompositionBlock::Text { paragraphs }
 }
 
+/// A heading without the colon that may end it.
+fn bare(label: &str) -> &str { label.trim().trim_end_matches([':', '：']).trim_end() }
+
 /// A body string whose first line is a heading becomes a labelled card.
 fn card(entry: &str) -> CompositionBlock {
-    let (label, detail) = entry.split_once('\n').map_or(("", entry.trim()), |(label, detail)| (label.trim(), detail.trim()));
-    CompositionBlock::Cards { items: vec![PartItem { label: label.into(), detail: detail.into(), value: None }], columns: None }
+    let (label, detail) = entry.split_once('\n').map_or(("", entry.trim()), |(label, detail)| (bare(label), detail.trim()));
+    one_card(CardItem { label: label.into(), detail: detail.into(), icon: None })
 }
 
-fn label_detail(body: &[String]) -> Option<Candidate> {
-    let mut entries = Vec::new();
-    for (index, entry) in body.iter().enumerate() {
-        let (label, detail) = entry.split_once('\n')?;
-        entries.push(slot(format!("label-{}", index + 1), CompositionBlock::Label { text: label.trim().into() }));
-        entries.push(slot(format!("detail-{}", index + 1), CompositionBlock::Text { paragraphs: lines(detail.trim()) }));
+fn one_card(item: CardItem) -> CompositionBlock { CompositionBlock::Cards { items: vec![item], columns: None } }
+
+/// An item as a card. Its date, if it has one, stands above its explanation.
+fn item_card(item: &ReportItem) -> CompositionBlock {
+    let detail = [item.date.trim(), item.detail.trim()].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+    one_card(CardItem { label: item.label.trim().into(), detail, icon: item.icon.clone() })
+}
+
+/// The heading of a body string and what it says: on a line of its own ("Access\nWho may see what"), or before a colon ("Access: who may see
+/// what"). A time, an address and half a sentence before a colon are no heading.
+fn heading(entry: &str) -> Option<(&str, &str)> {
+    let (label, detail) = entry.trim().split_once('\n').or_else(|| {
+        let (label, detail) = entry.trim().split_once('：').or_else(|| entry.trim().split_once(": "))?;
+        let time = label.ends_with(char::is_numeric) && detail.starts_with(char::is_numeric);
+        (!time && wide(label) <= 16.0 && label.chars().any(char::is_alphabetic) && !label.contains(['、', '。'])).then_some((label, detail))
+    })?;
+    let (label, detail) = (bare(label), detail.trim());
+    (!label.is_empty() && !detail.is_empty()).then_some((label, detail))
+}
+
+/// The strings of a body as items, where there are several and all of them have a heading.
+fn named(body: &[String]) -> Option<Vec<ReportItem>> {
+    if body.len() < 2 { return None; }
+    body.iter().map(|entry| heading(entry).map(|(label, detail)| ReportItem { label: label.into(), detail: detail.into(), ..Default::default() })).collect()
+}
+
+/// The strings of a body with their headings, if all of them have one, on lines of their own.
+fn on_lines(body: &[String]) -> Vec<String> {
+    named(body).map_or_else(|| body.to_vec(), |items| items.iter().map(|item| format!("{}\n{}", item.label, item.detail)).collect())
+}
+
+/// An item as text: its label in bold, and its explanation below.
+fn headed(item: &ReportItem) -> Vec<RichParagraph> {
+    let mut paragraphs: Vec<_> = item.label.trim().split('\n').map(|line| RichParagraph { runs: vec![run(line, Some(true))], ..Default::default() }).collect();
+    if !item.detail.trim().is_empty() { paragraphs.extend(lines(item.detail.trim())); }
+    paragraphs
+}
+
+fn headed_text(items: &[ReportItem]) -> CompositionBlock { CompositionBlock::Text { paragraphs: items.iter().flat_map(headed).collect() } }
+
+/// Rows with a name and its explanation. Every row needs both.
+fn label_detail<'a>(entries: impl ExactSizeIterator<Item = Option<(&'a str, &'a str)>>) -> Option<Candidate> {
+    let count = entries.len();
+    let mut slots = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        let (label, detail) = entry.filter(|(label, detail)| !label.trim().is_empty() && !detail.trim().is_empty())?;
+        slots.push(slot(format!("label-{}", index + 1), CompositionBlock::Label { text: label.trim().into() }));
+        slots.push(slot(format!("detail-{}", index + 1), CompositionBlock::Text { paragraphs: lines(detail.trim()) }));
     }
-    Some(candidate("text/label-detail", Some(body.len()), entries))
+    Some(Candidate::new("text/label-detail", Some(count), slots))
 }
 
-fn grid(prefix: &str, blocks: &[CompositionBlock]) -> Vec<(String, CompositionBlock)> {
-    blocks.iter().enumerate().map(|(index, block)| slot(format!("{prefix}-{}-{}", index / 2 + 1, index % 2 + 1), block.clone())).collect()
+fn part(preset: &str, data: PartData) -> CompositionBlock {
+    CompositionBlock::Part { spec: PartSpec { version: 1, preset: preset.into(), title: String::new(), subtitle: String::new(), data, layout: None }, show_title: None }
+}
+
+/// Rows with an icon, a name and an explanation. `None` where the diagram takes less text than the items have.
+fn icon_rows(items: &[ReportItem]) -> Option<Candidate> {
+    if !(2..=6).contains(&items.len()) || items.iter().any(|item| item.label.trim().chars().count() > 60 || item.detail.trim().chars().count() > 200) { return None; }
+    let rows = items.iter().map(|item| IconRow { label: item.label.trim().into(), detail: item.detail.trim().into(), detail_emphasis: Vec::new(), icon: item.icon.clone(), accent: None }).collect();
+    Some(Candidate::new("focus/full", None, vec![slot("primary", part("list/icon-rows", PartData::IconRows { rows, boxed: false, body_size: None, message: None }))]))
+}
+
+/// Steps below one another on a rail, which takes the longest explanations in small text. `None` where they are longer than the diagram allows.
+fn rail(items: &[ReportItem]) -> Option<Candidate> {
+    if !(2..=5).contains(&items.len()) || items.iter().any(|item| item.label.trim().chars().count() > 48 || item.detail.trim().chars().count() > 160) { return None; }
+    let steps = items.iter().map(|item| EditorialStep { label: item.label.trim().into(), detail: item.detail.trim().into() }).collect();
+    Some(Candidate::new("focus/full", None, vec![slot("primary", part("vertical-flow/rail", PartData::RailSteps { steps, accent: None, body_size: None }))]))
+}
+
+/// Blocks in rows of `columns` cells.
+fn grid(columns: usize, blocks: &[CompositionBlock]) -> Vec<(String, CompositionBlock)> {
+    blocks.iter().enumerate().map(|(index, block)| slot(format!("cell-{}-{}", index / columns + 1, index % columns + 1), block.clone())).collect()
 }
 
 fn numbered(prefix: &str, blocks: &[CompositionBlock]) -> Vec<(String, CompositionBlock)> {
     blocks.iter().enumerate().map(|(index, block)| slot(format!("{prefix}-{}", index + 1), block.clone())).collect()
 }
 
-fn candidates(section: &Section, index: usize) -> Result<Vec<Candidate>> {
-    let path = format!("report.sections[{index}]");
-    let body = &section.body;
-    Ok(match section.layout {
-        Layout::Cover => Vec::new(),
-        Layout::Statement => {
-            if body.iter().all(|entry| entry.trim().is_empty()) { return Err(Error::Invalid(format!("{path}.body: a statement requires text"))); }
-            vec![
-                candidate("focus/statement", None, vec![slot("statement", CompositionBlock::Statement { text: body.join("\n") })]),
-                candidate("text/reading", None, vec![slot("body", reading(body))]),
-            ]
-        }
-        Layout::Columns => {
-            if body.is_empty() { return Err(Error::Invalid("columns layout requires body blocks".into())); }
-            let cards: Vec<CompositionBlock> = body.iter().map(|entry| card(entry)).collect();
-            let mut list = match body.len() {
-                1 => vec![candidate("text/reading", None, vec![slot("body", reading(body))])],
-                2 => vec![
-                    candidate("split/1-1", None, vec![slot("left", cards[0].clone()), slot("right", cards[1].clone())]),
-                    candidate("text/two-column", None, numbered("column", &body.iter().map(|entry| reading(std::slice::from_ref(entry))).collect::<Vec<_>>())),
-                ],
-                3 => vec![candidate("columns/3", None, numbered("column", &cards))],
-                _ => vec![candidate("grid/2x2", None, grid("cell", &cards)), candidate("columns/4", None, numbered("column", &cards))],
-            };
-            if body.len() > 2 { list.extend(label_detail(body)); }
-            list
-        }
-        Layout::Metrics => {
-            if section.metrics.is_empty() { return Err(Error::Invalid("metrics layout requires metrics".into())); }
-            let metrics: Vec<CompositionBlock> = section.metrics.iter().map(|metric| CompositionBlock::Metric { value: metric.value.clone(), label: metric.label.clone(), detail: String::new() }).collect();
-            match metrics.len() {
-                1 => match body.len() {
-                    0 => return Err(Error::Invalid(format!("{path}.body: a single metric needs a body string with its definition or evidence"))),
-                    1 => vec![candidate("split/1-1", None, vec![slot("left", metrics[0].clone()), slot("right", reading(body))])],
-                    _ => vec![
-                        candidate("focus/kpi-hero", None, vec![slot("metric", metrics[0].clone()), slot("context", reading(&body[..1])), slot("evidence", reading(&body[1..]))]),
-                        candidate("split/1-1", None, vec![slot("left", metrics[0].clone()), slot("right", reading(body))]),
-                    ],
-                },
-                2 => vec![banded(candidate("split/1-1", None, vec![slot("left", metrics[0].clone()), slot("right", metrics[1].clone())]), body)],
-                3 => vec![banded(candidate("columns/3", None, numbered("column", &metrics)), body)],
-                _ => vec![banded(candidate("grid/2x2", None, grid("cell", &metrics)), body), banded(candidate("columns/4", None, numbered("column", &metrics)), body)],
+fn with(first: (String, CompositionBlock), rest: Vec<(String, CompositionBlock)>) -> Vec<(String, CompositionBlock)> { std::iter::once(first).chain(rest).collect() }
+
+/// Width of a text in full-width characters.
+fn wide(text: &str) -> f64 { text.chars().map(|character| if character < '\u{2e80}' { 0.55 } else { 1.0 }).sum() }
+
+/// What a section is set with: the design and the rest of the report.
+struct Setting<'a> {
+    report: &'a ReportInput,
+    preset: &'a str,
+    tokens: &'a DesignTokens,
+    theme: &'a Theme,
+    layouts: &'a [SlideLayout],
+}
+
+impl Setting<'_> {
+    /// Whether the steps can stand side by side: the longest explanation then takes five lines at most.
+    fn side_by_side(&self, items: &[ReportItem]) -> bool {
+        let count = items.len() as f64;
+        let characters = ((self.tokens.frames.body.width - 32.0 * (count - 1.0)) / count - self.tokens.card.padding * 2.0) / self.tokens.type_scale.body;
+        count <= 5.0 && items.iter().all(|item| wide(&item.detail) <= characters * 5.0)
+    }
+
+    fn candidates(&self, section: &Section, index: usize) -> Result<Vec<Candidate>> {
+        let path = format!("report.sections[{index}]");
+        // Steps that all have a heading are items. The slide numbers them, so "Step 1: measure" has none.
+        let steps = match section.layout {
+            Layout::Process if section.items.is_empty() => named(&section.body).filter(|steps| !steps.iter().any(|step| step.label.ends_with(char::is_numeric))).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let (body, items) = if steps.is_empty() { (&section.body[..], &section.items[..]) } else { (&[][..], &steps[..]) };
+        let spoken = !body.iter().all(|entry| entry.trim().is_empty());
+        let cards: Vec<CompositionBlock> = items.iter().map(item_card).collect();
+        Ok(match section.layout {
+            Layout::Cover => Vec::new(),
+            Layout::Section => {
+                let dividers: Vec<usize> = self.report.sections.iter().enumerate().filter(|(_, section)| section.layout == Layout::Section).map(|(index, _)| index).collect();
+                let number = dividers.iter().position(|divider| *divider == index).filter(|_| dividers.len() > 1).map(|position| format!("{:02}", position + 1));
+                vec![divider(section, number)]
             }
-        }
-        Layout::Table => {
-            validate_rows(&section.rows)?;
-            let table = CompositionBlock::Table { rows: section.rows.clone() };
-            if body.is_empty() { vec![candidate("focus/full", None, vec![slot("primary", table)])] }
-            else { vec![candidate("compare/table-full", None, vec![slot("table", table), slot("decision", CompositionBlock::Callout { text: body.join("\n") })])] }
-        }
-        Layout::Chart => {
-            let chart = section.chart.as_ref().ok_or_else(|| Error::Invalid("chart layout requires chart data".into()))?;
-            crate::model::chart_format::validate(chart.kind, &chart.categories, &chart.series, &chart.options)?;
-            let mut themed = chart.clone();
-            for (position, series) in themed.series.iter_mut().enumerate() { series.color = format!("@accent{}", position % 6 + 1); }
-            if themed.options.legend.is_none() { themed.options.legend = Some(crate::model::chart_format::LegendPosition::Top); }
-            let primary = CompositionBlock::Chart { chart: themed };
-            if body.is_empty() { vec![candidate("focus/full", None, vec![slot("primary", primary)])] }
-            else {
-                let mut list = vec![candidate("split/2-1", None, vec![slot("primary", primary.clone()), slot("support", reading(body))])];
-                if (2..=4).contains(&body.len()) {
-                    let mut entries = vec![slot("primary", primary.clone())];
-                    entries.extend(numbered("insight", &body.iter().map(|entry| card(entry)).collect::<Vec<_>>()));
-                    list.push(candidate("stack/2-1", Some(body.len()), entries));
+            Layout::Agenda => {
+                let chapters = if items.is_empty() { self.chapters(&path)? } else {
+                    items.iter().map(|item| AgendaItem { label: item.label.trim().into(), detail: item.detail.trim().into(), meta: item.date.trim().into() }).collect()
+                };
+                let agenda = part("list/agenda", PartData::Agenda { items: chapters, accent: None, body_size: None });
+                if spoken { vec![Candidate::new("focus/full-band", None, vec![slot("primary", agenda), slot("message", CompositionBlock::Callout { text: body.join("\n") })])] }
+                else { vec![Candidate::new("structure/agenda", None, vec![slot("part", agenda)])] }
+            }
+            Layout::Statement => {
+                if !spoken { return Err(Error::Invalid(format!("{path}.body: a statement requires text"))); }
+                vec![
+                    Candidate::new("focus/statement", None, vec![slot("statement", CompositionBlock::Statement { text: body.join("\n") })]),
+                    Candidate::new("text/reading", None, vec![slot("body", reading(body))]),
+                ]
+            }
+            Layout::Quote => {
+                let [text, source] = body else { return Err(Error::Invalid(format!("{path}.body: a quote has two strings, its words and who said them where; actual={}", body.len()))); };
+                if text.trim().is_empty() || source.trim().is_empty() { return Err(Error::Invalid(format!("{path}.body: a quote requires its words and who said them where"))); }
+                vec![
+                    Candidate::new("text/quote", None, vec![slot("quote", CompositionBlock::Quote { text: text.trim().into(), attribution: source.trim().into() })]),
+                    Candidate::new("text/reading", None, vec![slot("body", reading(body))]),
+                ]
+            }
+            Layout::Columns if !items.is_empty() => {
+                let (short, icons) = (items.iter().all(|item| item.detail.trim().is_empty()), items.iter().any(|item| item.icon.is_some()));
+                let side_by_side = |cards: &[CompositionBlock]| match cards.len() {
+                    2 => vec![Candidate::new("split/1-1", None, vec![slot("left", cards[0].clone()), slot("right", cards[1].clone())])],
+                    3 => vec![Candidate::new("columns/3", None, numbered("column", cards))],
+                    4 => vec![Candidate::new("grid/2x2", None, grid(2, cards)), Candidate::new("columns/4", None, numbered("column", cards))],
+                    6 => vec![Candidate::new("grid/3x2", None, grid(3, cards))],
+                    _ => Vec::new(),
+                };
+                let mut list = side_by_side(&cards);
+                // Five names stand in one row where each of them fits into a narrow tile, and else three above two. Sentences are a list.
+                if items.len() == 5 && short {
+                    let widest = items.iter().flat_map(|item| item.label.split('\n')).map(|line| wide(line.trim())).fold(0.0, f64::max);
+                    let (row, rows) = (Candidate::new("columns/5-compact", None, numbered("item", &cards)), Candidate::new("grid/3x2", None, grid(3, &cards)));
+                    if widest > 24.0 { list.extend(icon_rows(items)); }
+                    list.extend(if widest <= 6.5 { [row, rows] } else { [rows, row] });
                 }
-                list.push(candidate("split/3-2", None, vec![slot("primary", primary), slot("support", reading(body))]));
+                list.extend(icon_rows(items).filter(|_| icons));
+                if icons { list.extend(side_by_side(&items.iter().map(|item| item_card(&ReportItem { icon: None, ..item.clone() })).collect::<Vec<_>>()).into_iter().map(Candidate::plain)); }
+                list.extend(label_detail(items.iter().map(|item| Some((item.label.as_str(), item.detail.as_str())))).map(Candidate::plain));
+                list.extend(icon_rows(items).filter(|_| !icons));
+                // Five of which some have no explanation, or one that is too long for a list.
+                if items.len() == 5 && !short { list.push(Candidate::new("grid/3x2", None, grid(3, &cards))); }
+                list.into_iter().map(|candidate| candidate.banded(body)).collect()
+            }
+            Layout::Columns => {
+                if body.is_empty() { return Err(Error::Invalid("columns layout requires body blocks".into())); }
+                let body = &on_lines(body);
+                let cards: Vec<CompositionBlock> = body.iter().map(|entry| card(entry)).collect();
+                let mut list = match body.len() {
+                    1 => vec![Candidate::new("text/reading", None, vec![slot("body", reading(body))])],
+                    2 => vec![
+                        Candidate::new("split/1-1", None, vec![slot("left", cards[0].clone()), slot("right", cards[1].clone())]),
+                        Candidate::new("text/two-column", None, numbered("column", &body.iter().map(|entry| reading(std::slice::from_ref(entry))).collect::<Vec<_>>())),
+                    ],
+                    3 => vec![Candidate::new("columns/3", None, numbered("column", &cards))],
+                    _ => vec![Candidate::new("grid/2x2", None, grid(2, &cards)), Candidate::new("columns/4", None, numbered("column", &cards))],
+                };
+                if body.len() > 2 { list.extend(label_detail(body.iter().map(|entry| entry.split_once('\n')))); }
                 list
             }
+            Layout::Metrics => self.metrics(section, &path)?,
+            Layout::Table => {
+                validate_rows(&section.rows)?;
+                let table = CompositionBlock::Table { rows: section.rows.clone(), highlight: section.highlight };
+                if body.is_empty() { vec![Candidate::new("focus/full", None, vec![slot("primary", table)])] }
+                else {
+                    let mut list = vec![Candidate::new("compare/table-full", None, vec![slot("table", table.clone()), slot("decision", CompositionBlock::Callout { text: body.join("\n") })])];
+                    // More than a conclusion is read beside the table.
+                    list.push(Candidate::new("split/2-1", None, vec![slot("primary", table), slot("support", reading(body))]));
+                    list
+                }
+            }
+            Layout::Chart => {
+                let primary = chart(section, self.theme)?;
+                let beside = |text: CompositionBlock| ["split/2-1", "split/3-2"].map(|id| Candidate::new(id, None, vec![slot("primary", primary.clone()), slot("support", text.clone())]));
+                let below = |cards: &[CompositionBlock]| Candidate::new("stack/2-1", Some(cards.len()), with(slot("primary", primary.clone()), numbered("insight", cards)));
+                match (items.len(), body.is_empty()) {
+                    (0, true) => vec![Candidate::new("focus/full", None, vec![slot("primary", primary)])],
+                    (0, false) => {
+                        let [narrow, broad] = beside(reading(body));
+                        let mut list = vec![narrow];
+                        if (2..=4).contains(&body.len()) { list.push(below(&on_lines(body).iter().map(|entry| card(entry)).collect::<Vec<_>>())); }
+                        list.push(broad);
+                        list
+                    }
+                    (count, _) => {
+                        let row = (count > 1).then(|| below(&cards));
+                        let column = (2..=3).contains(&count).then(|| Candidate::new("compound/main-stack", Some(count), with(slot("primary", primary.clone()), numbered("insight", &cards))));
+                        let [narrow, broad] = beside(headed_text(items)).map(|candidate| Some(candidate.plain()));
+                        // A pie is as large as its frame is high. Many categories of another chart need the width of the page.
+                        let list = match &section.chart {
+                            Some(chart) if chart.kind.is_polar() && items.iter().all(|item| item.icon.is_none()) => [column, narrow, broad, row],
+                            Some(chart) if chart.categories.len() > 8 && !chart.kind.is_polar() => [row, column, narrow, broad],
+                            _ => [column, row, narrow, broad],
+                        };
+                        list.into_iter().flatten().map(|candidate| candidate.banded(body)).collect()
+                    }
+                }
+            }
+            Layout::Process if !items.is_empty() => {
+                let rows: Vec<CompositionBlock> = items.iter().map(|item| CompositionBlock::Text { paragraphs: headed(item) }).collect();
+                let mut list = vec![Candidate::new("sequence/steps-v", Some(items.len()), numbered("step", &rows)).plain()];
+                if items.len() <= 5 { list.insert(usize::from(!self.side_by_side(items)), Candidate::new("sequence/steps-h", Some(items.len()), numbered("step", &cards))); }
+                // Beside its name an explanation has one line more than below it.
+                let names: Vec<String> = items.iter().enumerate().map(|(index, item)| format!("{}. {}", index + 1, item.label.trim())).collect();
+                list.extend(label_detail(names.iter().zip(items).map(|(name, item)| Some((name.as_str(), item.detail.as_str())))).map(Candidate::plain));
+                list.extend(rail(items).map(Candidate::plain));
+                list.into_iter().map(|candidate| candidate.banded(body)).collect()
+            }
+            Layout::Process => {
+                let steps: Vec<CompositionBlock> = body.iter().map(|entry| one_card(CardItem { label: entry.trim().into(), ..Default::default() })).collect();
+                let rows: Vec<CompositionBlock> = body.iter().map(|entry| CompositionBlock::Text { paragraphs: lines(entry.trim()) }).collect();
+                vec![Candidate::new("sequence/steps-h", Some(body.len()), numbered("step", &steps)), Candidate::new("sequence/steps-v", Some(body.len()), numbered("step", &rows))]
+            }
+            Layout::Timeline => {
+                let events = items.iter().enumerate().map(|(index, item)| MilestoneEvent { date: item.date.trim().into(), label: item.label.trim().into(), detail: item.detail.trim().into(), emphasis: section.highlight == Some(index) }).collect();
+                let line = part("flow/milestones", PartData::Milestones { events, spacing: Default::default() });
+                vec![Candidate::new("focus/full", None, vec![slot("primary", line)]).banded(body)]
+            }
+            Layout::Image => match &section.image { Some(image) => pictured(section, image, &cards)?, None => Vec::new() },
+            Layout::Diagram => {
+                let block = match (&section.part, &section.graph) {
+                    (Some(chosen), _) => part(&chosen.preset, chosen.data.clone()),
+                    (None, Some(graph)) => CompositionBlock::Graph { input: connected(graph) },
+                    (None, None) => return Ok(Vec::new()),
+                };
+                explained(block, body)
+            }
+            Layout::Closing if items.is_empty() => {
+                let mut list = vec![divider(section, None)];
+                // Below the title there is room for two lines. More strings than that are points of their own.
+                let points: Vec<CompositionBlock> = on_lines(body).iter().filter(|entry| !entry.trim().is_empty()).map(|entry| card(entry)).collect();
+                if (3..=4).contains(&points.len()) { list.push(Candidate::new("structure/closing", Some(points.len()), with(slot("message", CompositionBlock::Statement { text: section.title.clone() }), numbered("action", &points)))); }
+                list
+            }
+            Layout::Closing => {
+                let said = |text: String| Candidate::new("structure/closing", Some(items.len()), with(slot("message", CompositionBlock::Statement { text }), numbered("action", &cards)));
+                let mut titled = said(section.title.clone());
+                if !spoken { return Ok(vec![titled]); }
+                // The title stays the sentence of the slide, and the body leads from it to the next steps. A body that is too long for that
+                // takes the place of the sentence.
+                titled.choice.lead = true;
+                titled.slots.insert("lead-message".into(), CompositionBlock::Callout { text: body.join("\n") });
+                vec![titled, said(body.join("\n"))]
+            }
+        })
+    }
+
+    /// The chapters of the report, from its section slides.
+    fn chapters(&self, path: &str) -> Result<Vec<AgendaItem>> {
+        let titles: Vec<String> = self.report.sections.iter().filter(|section| section.layout == Layout::Section).map(|section| section.title.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        if !(2..=7).contains(&titles.len()) { return Err(Error::Invalid(format!("{path}.items: an agenda lists 2-7 items, or takes the titles of the section slides, of which this report has {}", titles.len()))); }
+        if let Some(title) = titles.iter().find(|title| title.chars().count() > 60) { return Err(Error::Invalid(format!("{path}.items: the title \"{title}\" is too long for an agenda; list the chapters with labels of at most 60 characters"))); }
+        Ok(titles.into_iter().map(|label| AgendaItem { label, detail: String::new(), meta: String::new() }).collect())
+    }
+
+    fn metrics(&self, section: &Section, path: &str) -> Result<Vec<Candidate>> {
+        if section.metrics.is_empty() { return Err(Error::Invalid("metrics layout requires metrics".into())); }
+        let body = &section.body;
+        let metrics: Vec<CompositionBlock> = section.metrics.iter().map(|metric| CompositionBlock::Metric { value: metric.value.clone(), label: metric.label.clone(), detail: metric.detail.trim().into(), icon: metric.icon.clone() }).collect();
+        if section.chart.is_some() {
+            if metrics.len() < 2 { return Err(Error::Invalid(format!("{path}.metrics: 2-4 metrics stand above a chart; for one, use a chart section and say it in an item"))); }
+            return Ok(vec![Candidate::new("compound/kpi-chart", Some(metrics.len()), with(slot("chart", chart(section, self.theme)?), numbered("metric", &metrics))).banded(body)]);
         }
-        Layout::Process => {
-            let steps: Vec<CompositionBlock> = body.iter().map(|entry| CompositionBlock::Cards { items: vec![PartItem { label: entry.trim().into(), detail: String::new(), value: None }], columns: None }).collect();
-            let rows: Vec<CompositionBlock> = body.iter().map(|entry| CompositionBlock::Text { paragraphs: lines(entry.trim()) }).collect();
-            vec![candidate("sequence/steps-h", Some(body.len()), numbered("step", &steps)), candidate("sequence/steps-v", Some(body.len()), numbered("step", &rows))]
+        Ok(match metrics.len() {
+            1 => match body.len() {
+                0 => return Err(Error::Invalid(format!("{path}.body: a single metric needs a body string with its definition or evidence"))),
+                1 => vec![Candidate::new("split/1-1", None, vec![slot("left", metrics[0].clone()), slot("right", reading(body))])],
+                // Beside the number everything that explains it is read in one place; below and beside it a few words each look lost.
+                _ => vec![
+                    Candidate::new("split/1-1", None, vec![slot("left", metrics[0].clone()), slot("right", reading(body))]),
+                    Candidate::new("focus/kpi-hero", None, vec![slot("metric", metrics[0].clone()), slot("context", reading(&body[..1])), slot("evidence", reading(&body[1..]))]),
+                ],
+            },
+            2 => vec![Candidate::new("split/1-1", None, vec![slot("left", metrics[0].clone()), slot("right", metrics[1].clone())]).banded(body)],
+            3 => vec![Candidate::new("columns/3", None, numbered("column", &metrics)).banded(body)],
+            _ => vec![Candidate::new("grid/2x2", None, grid(2, &metrics)).banded(body), Candidate::new("columns/4", None, numbered("column", &metrics)).banded(body)],
+        })
+    }
+
+    /// Sets one section on the last slide of the deck, which has nothing on it yet, and says what it had to leave out.
+    fn content(&self, deck: &mut Deck, parts: &mut Vec<PartInstance>, section: &Section, index: usize) -> Result<Vec<Issue>> {
+        let (id, name) = (format!("s{}", index + 1), deck.slides[index].id.clone());
+        let source = foot_line(self.report, section);
+        let chrome = Chrome { title: &section.title, footer: if stands_alone(section) { "" } else { &source }, number: Some((&name, index + 1)), layouts: self.layouts };
+        let (blank, kept) = (deck.slides[index].clone(), parts.len());
+        let mut failure = None;
+        // The first way whose text is large enough, or else the one that has the largest.
+        let mut best: Option<Placed> = None;
+        for candidate in self.candidates(section, index)? {
+            deck.slides[index] = blank.clone();
+            parts.truncate(kept);
+            let placed = build(self.tokens, self.theme, &id, &chrome, &candidate.choice, &candidate.slots)
+                .and_then(|built| place(deck, parts, index, &id, built, self.tokens.layout_id.clone(), self.tokens, self.theme, &mut NativeRegenerationGuard::unbound()));
+            match placed {
+                Ok(()) => {
+                    let size = smallest(&deck.slides[index].elements, 1.0, false);
+                    if best.as_ref().is_none_or(|best| size > best.size) { best = Some(Placed { slide: deck.slides[index].clone(), parts: parts[kept..].to_vec(), plain: candidate.plain, size }); }
+                    if size >= READABLE { break; }
+                }
+                Err(error) => failure = Some((candidate.choice.id, error)),
+            }
         }
-    })
+        parts.truncate(kept);
+        let Some(best) = best else { return Err(self.refusal(section, index, failure)); };
+        deck.slides[index] = best.slide;
+        parts.extend(best.parts);
+        let icons = best.plain && section.items.iter().any(|item| item.icon.is_some());
+        Ok(icons.then(|| Issue { severity: "warning".into(), code: "SECTION_ICONS_LEFT_OUT".into(), message: format!("report.sections[{index}].items: with icons the texts do not fit in the {} design, so the slide shows the items without them; shorten the details to keep the icons", self.preset) }).into_iter().collect())
+    }
+
+    fn refusal(&self, section: &Section, index: usize, failure: Option<(String, Error)>) -> Error {
+        let path = format!("report.sections[{index}]");
+        let Some((pattern, error)) = failure else { return Error::Invalid(format!("{path} has nothing to show")); };
+        if let Error::Limit(reason) = error { return Error::Limit(format!("{path}: {reason}")); }
+        let reason = error.to_string().replace("Invalid input: ", "").replace("Unsupported: ", "");
+        if reason.contains(&format!("overflows s{}-footer ", index + 1)) {
+            return Error::Invalid(if section.source.trim().is_empty() { format!("report.title does not fit the foot of the slides in the {} design; shorten it", self.preset) } else { format!("{path}.source does not fit the foot of the slide in the {} design; shorten it", self.preset) });
+        }
+        if reason.contains(&format!("overflows s{}-subtitle ", index + 1)) {
+            return Error::Invalid(format!("{path}.body has more than the two lines that stand below the title of this slide in the {} design; shorten it, or give the slide after it what is left", self.preset));
+        }
+        if reason.contains(&format!("overflows s{}-title ", index + 1)) {
+            // The slides that carry one message set their title at the size of its length, so no number of characters can be named there.
+            let room = if matches!(section.layout, Layout::Section | Layout::Statement | Layout::Quote | Layout::Closing) { String::new() } else {
+                let script = if crate::composition_rhythm::east_asian(&section.title) { &self.tokens.scripts.east_asian } else { &self.tokens.scripts.latin };
+                format!(": it has {} characters, and about {} fit", section.title.trim().chars().count(), script.title_line * script.title_lines)
+            };
+            return Error::Invalid(format!("{path}.title is too long for the {} design{room}; shorten it", self.preset));
+        }
+        // What is wrong with the content stays wrong in every size.
+        if !["overflow", "does not fit", "do not fit", "too narrow", "too small", "px wide"].iter().any(|sign| reason.contains(sign)) { return Error::Invalid(format!("{path}: {reason}")); }
+        Error::Invalid(format!("{path} does not fit the {} design at its type sizes ({pattern}: {reason}); shorten the text or split the section", self.preset))
+    }
+
+    /// The cover of a report: its subtitle, and on the date line its period and the first body line of the section.
+    fn cover(&self, section: &Section, index: usize) -> Result<Built> {
+        let (id, preset) = (format!("s{}", index + 1), self.preset);
+        let mut slots = Slots::from([slot("title", CompositionBlock::Statement { text: section.title.clone() })]);
+        if !self.report.subtitle.trim().is_empty() { slots.extend([slot("subtitle", CompositionBlock::Text { paragraphs: lines(self.report.subtitle.trim()) })]); }
+        let line = [self.report.period.trim(), section.body.first().map_or("", |entry| entry.trim())].into_iter().filter(|entry| !entry.is_empty()).collect::<Vec<_>>().join(" | ");
+        let crowded = || Error::Invalid(format!("report.period and report.sections[{index}].body do not fit the date line of the {preset} cover; shorten them"));
+        // More than composing takes on a line.
+        if line.chars().count() > 200 { return Err(crowded()); }
+        if !line.is_empty() { slots.extend([slot("meta", CompositionBlock::Label { text: line })]); }
+        let chrome = Chrome { title: &section.title, footer: "", number: None, layouts: self.layouts };
+        let composed = crate::composition_stage::compose(crate::preset_stages::Kind::Cover, self.tokens, self.theme, &id, &chrome, &slots, Vec::new(), None).and_then(|staged| match crate::layout::first_overflow(&staged.elements, self.theme)? {
+            Some(element) => Err(overflow(&element, None)),
+            None => Ok(Built { elements: staged.elements, parts: Vec::new(), part_text: None, box_text: self.tokens.type_scale.body, layout_id: staged.layout_id, background: staged.background, decorative: Vec::new() }),
+        });
+        composed.map_err(|error| {
+            let message = error.to_string();
+            let refuses = |part: &str| message.contains(&format!("overflows {id}-{part} "));
+            if refuses("title") { Error::Invalid(format!("report.sections[{index}].title does not fit the {preset} cover title; shorten it")) }
+            else if refuses("subtitle") { Error::Invalid(format!("report.subtitle does not fit the {preset} cover; shorten it")) }
+            else if refuses("meta") { crowded() }
+            else { error }
+        })
+    }
 }
 
-fn content(report: &ReportInput, section: &Section, index: usize, preset: &str, tokens: &DesignTokens, theme: &Theme) -> Result<Vec<Element>> {
-    let page = format!("{:02}", index + 1);
-    let chrome = Chrome { title: &section.title, footer: &report.title, page: &page };
-    let mut last = None;
-    for (pattern, slots) in candidates(section, index)? {
-        match build(tokens, theme, &format!("s{}", index + 1), &chrome, &pattern, &slots) {
-            Ok(built) if built.parts.is_empty() => return Ok(built.elements),
-            Ok(_) => last = Some(format!("{} would need managed parts", pattern.id)),
-            Err(error) => last = Some(format!("{}: {error}", pattern.id)),
-        }
-    }
-    Err(Error::Invalid(format!("report.sections[{index}] does not fit the {preset} design at its type sizes ({}); shorten the text or split the section", last.unwrap_or_default())))
-}
-
-fn set_text(element: &mut Element, value: &str) -> Result<()> {
-    if let Element::Text { text, format, .. } = element {
-        format.paragraphs = lines(value);
-        *text = crate::rich_text::plain_text(&format.paragraphs);
-    }
-    crate::rich_text::validate_element(element)
-}
-
-fn placeholder(slide: &Slide, kind: PlaceholderKind) -> Option<usize> {
-    slide.elements.iter().position(|element| matches!(element, Element::Text { format, .. } if format.placeholder.as_ref().is_some_and(|placeholder| placeholder.kind == kind)))
-}
-
-fn text_style(element: &Element) -> ([f64; 4], String, TextAlign) {
-    let (_, x, y, width, height) = element.bounds();
-    match element { Element::Text { color, format, .. } => ([x, y, width, height], color.clone(), format.alignment), _ => ([x, y, width, height], "@dk1".into(), TextAlign::Left) }
-}
-
-fn cover(slide: &mut Slide, design: &Design, report: &ReportInput, section: &Section, index: usize, preset: &str, tokens: &DesignTokens, theme: &Theme) -> Result<()> {
-    let probe = Deck { version: 1, title: report.title.clone(), width: 1280, height: 720, slides: vec![slide.clone()], design: Some(design.clone()), embedded_fonts: Vec::new(), auxiliary_design: None };
-    *slide = crate::design::assign_layout(probe, &slide.id, "preset-cover")?.slides.remove(0);
-    let layout = design.layouts.iter().find(|layout| layout.id == "preset-cover").ok_or_else(|| Error::Invalid("preset cover layout is missing".into()))?;
-    let title_index = placeholder(slide, PlaceholderKind::Title).ok_or_else(|| Error::Invalid("preset cover has no title placeholder".into()))?;
-    set_text(&mut slide.elements[title_index], &section.title)?;
-    let label = section.body.first().map(|entry| entry.trim()).filter(|entry| !entry.is_empty());
-    if report.subtitle.trim().is_empty() {
-        if let Some(index) = placeholder(slide, PlaceholderKind::Subtitle) { slide.elements.remove(index); }
-    } else if let Some(index) = placeholder(slide, PlaceholderKind::Subtitle) {
-        set_text(&mut slide.elements[index], report.subtitle.trim())?;
-        if crate::layout::first_overflow(std::slice::from_ref(&slide.elements[index]), theme)?.is_some() {
-            return Err(Error::Invalid(format!("report.subtitle does not fit the {preset} cover at {}px; shorten it", tokens.type_scale.body)));
-        }
-    }
-    let title_index = placeholder(slide, PlaceholderKind::Title).unwrap_or(title_index);
-    if crate::layout::first_overflow(std::slice::from_ref(&slide.elements[title_index]), theme)?.is_some() {
-        let ([x, y, width, _], _, _) = text_style(&slide.elements[title_index]);
-        let below = |frame: [f64; 4]| frame[1] > y && frame[0] < x + width && frame[0] + frame[2] > x;
-        let decorations = layout.elements.iter().filter(|element| !matches!(element, Element::Text { format, .. } if format.placeholder.is_some())).map(|element| { let (_, x, y, width, height) = element.bounds(); [x, y, width, height] });
-        let subtitle = placeholder(slide, PlaceholderKind::Subtitle).map(|index| text_style(&slide.elements[index]).0);
-        let limit = decorations.chain(subtitle).chain(label.map(|_| [x, 512.0, width, 32.0])).filter(|frame| below(*frame)).map(|frame| frame[1]).fold(640.0, f64::min) - 8.0;
-        if let Element::Text { height, format, .. } = &mut slide.elements[title_index] {
-            if limit - y > *height { *height = limit - y; format.inherit_layout = false; }
-        }
-        if crate::layout::first_overflow(std::slice::from_ref(&slide.elements[title_index]), theme)?.is_some() {
-            return Err(Error::Invalid(format!("report.sections[{index}].title does not fit the {preset} cover title; shorten it")));
-        }
-    }
-    let (title_frame, title_color, title_align) = text_style(&slide.elements[title_index]);
-    if !report.period.trim().is_empty() {
-        slide.elements.push(caption_text("s1-period".into(), [title_frame[0], 104.0, title_frame[2], 32.0], report.period.trim(), tokens.type_scale.caption, &title_color, true, title_align)?);
-    }
-    if let Some(label) = label {
-        let (frame, color, align) = placeholder(slide, PlaceholderKind::Subtitle).map_or_else(|| (title_frame, title_color.clone(), title_align), |index| text_style(&slide.elements[index]));
-        slide.elements.push(caption_text("s1-label".into(), [frame[0], 512.0, frame[2], 32.0], label, tokens.type_scale.caption, &color, false, align)?);
-    }
-    if let Some(element) = crate::layout::first_overflow(&slide.elements, theme)? {
-        return Err(Error::Invalid(format!("report.sections[{index}] cover text {element} does not fit the {preset} cover; shorten it")));
+/// An icon that cannot be drawn is an error of its own, not a reason to set the section without icons.
+fn check_icons(section: &Section, index: usize) -> Result<()> {
+    let icons = section.items.iter().enumerate().map(|(position, item)| ("items", position, &item.icon)).chain(section.metrics.iter().enumerate().map(|(position, metric)| ("metrics", position, &metric.icon)));
+    for (field, position, icon) in icons {
+        let Some(icon) = icon else { continue; };
+        crate::graphs::validate_icon(icon).map_err(|error| match error {
+            Error::Invalid(message) => Error::Invalid(format!("report.sections[{index}].{field}[{position}].icon: {message}")),
+            other => other,
+        })?;
     }
     Ok(())
 }
 
+/// Slides that divide or end a deck have no line at their foot.
+pub(crate) fn stands_alone(section: &Section) -> bool { section.layout == Layout::Section || section.layout == Layout::Closing && section.items.is_empty() }
+
+/// The size of the smallest text of the diagrams on a slide as it is shown, and without a diagram no limit.
+fn smallest(elements: &[Element], scale: f64, inside: bool) -> f64 {
+    elements.iter().map(|element| match element {
+        Element::Group { width, height, view_width, view_height, children, .. } => smallest(children, scale * (width / view_width).min(height / view_height), true),
+        Element::Text { text, font_size, format, .. } | Element::Shape { text, font_size, format, .. } if inside && !text.trim().is_empty() => scale * format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).filter_map(|run| run.style.font_size).fold(*font_size, f64::min),
+        Element::Table { font_size, .. } if inside => scale * font_size,
+        _ => f64::INFINITY,
+    }).fold(f64::INFINITY, f64::min)
+}
+
+/// A slide between two chapters, or the last one: a title, its number and what it is about.
+fn divider(section: &Section, number: Option<String>) -> Candidate {
+    let mut entries = vec![slot("title", CompositionBlock::Statement { text: section.title.clone() })];
+    entries.extend(number.map(|text| slot("number", CompositionBlock::Label { text })));
+    if section.body.iter().any(|entry| !entry.trim().is_empty()) { entries.push(slot("subtitle", reading(&section.body))); }
+    Candidate::new("structure/section", None, entries)
+}
+
+/// The chart of a section in the colors of the theme, with the highlighted category. A theme slot is a choice within the design; any other
+/// color gives way to it, which `report::unused` says.
+fn chart(section: &Section, theme: &Theme) -> Result<CompositionBlock> {
+    let mut chart = section.chart.clone().ok_or_else(|| Error::Invalid("chart layout requires chart data".into()))?;
+    for series in &mut chart.series { if !series.color.starts_with('@') { series.color.clear(); } }
+    crate::chart_style::fill_colors(&mut chart.series, theme);
+    if let Some(index) = section.highlight { chart.options.style.get_or_insert_with(Default::default).highlight = Some(vec![index as u32]); }
+    // A look without a text size gets it when the slide is composed.
+    crate::model::chart_format::validate(chart.kind, &chart.categories, &chart.series, &ChartOptions { style: None, ..chart.options.clone() })?;
+    Ok(CompositionBlock::Chart { chart })
+}
+
+/// A picture with what there is to say about it. Its form decides where the words stand.
+fn pictured(section: &Section, image: &ReportImage, cards: &[CompositionBlock]) -> Result<Vec<Candidate>> {
+    let info = crate::media::inspect_raster(&image.base64, &image.mime_type)?;
+    let ratio = f64::from(info.width) / f64::from(info.height);
+    let picture = CompositionBlock::Image { base64: image.base64.clone(), mime_type: image.mime_type.clone(), alt: image.alt.trim().into(), fit: ImageFit::Auto, caption: image.caption.trim().into() };
+    let (body, items) = (&section.body, &section.items);
+    let beside = |id: &str, text: &CompositionBlock| {
+        let [first, second] = if id == "split/1-1" { ["left", "right"] } else { ["primary", "support"] };
+        Candidate::new(id, None, vec![slot(first, picture.clone()), slot(second, text.clone())])
+    };
+    let halves: &[&str] = if ratio >= 1.4 { &["split/2-1", "split/3-2", "split/1-1"] } else { &["split/1-1", "split/3-2"] };
+    if items.is_empty() {
+        if body.is_empty() { return Ok(vec![Candidate::new("focus/full", None, vec![slot("primary", picture)])]); }
+        let mut list: Vec<Candidate> = halves.iter().map(|id| beside(id, &reading(body))).collect();
+        // A panorama would be a narrow strip beside its text.
+        if ratio >= 2.2 && body.len() == 1 && wide(&body[0]) <= SENTENCE { list.insert(0, Candidate::new("focus/full-band", None, vec![slot("primary", picture.clone()), slot("message", CompositionBlock::Callout { text: body[0].clone() })])); }
+        return Ok(list);
+    }
+    let mut list = Vec::new();
+    let below = || Candidate::new("stack/2-1", Some(items.len()), with(slot("primary", picture.clone()), numbered("insight", cards)));
+    if ratio >= 2.2 && items.len() > 1 { list.push(below()); }
+    if ratio >= 1.2 && (2..=3).contains(&items.len()) { list.push(Candidate::new("compound/main-stack", Some(items.len()), with(slot("primary", picture.clone()), numbered("insight", cards)))); }
+    list.extend(halves.iter().map(|id| beside(id, &headed_text(items)).plain()));
+    Ok(list.into_iter().map(|candidate| candidate.banded(body)).collect())
+}
+
+/// A diagram with what there is to say about it: one sentence below, more beside it.
+fn explained(diagram: CompositionBlock, body: &[String]) -> Vec<Candidate> {
+    if body.is_empty() { return vec![Candidate::new("focus/full", None, vec![slot("primary", diagram)])]; }
+    let below = Candidate::new("focus/full-band", None, vec![slot("primary", diagram.clone()), slot("message", CompositionBlock::Callout { text: body.join("\n") })]);
+    let mut list: Vec<Candidate> = ["split/2-1", "split/3-2"].into_iter().map(|id| Candidate::new(id, None, vec![slot("primary", diagram.clone()), slot("support", reading(body))])).collect();
+    if (2..=4).contains(&body.len()) { list.push(Candidate::new("stack/2-1", Some(body.len()), with(slot("primary", diagram.clone()), numbered("insight", &body.iter().map(|entry| card(entry)).collect::<Vec<_>>())))); }
+    list.insert(if body.len() == 1 && wide(&body[0]) <= SENTENCE { 0 } else { list.len() }, below);
+    list
+}
+
+/// The boxes of a graph. The slot in which it stands arranges them.
+fn connected(graph: &ReportGraph) -> GraphLayoutInput {
+    GraphLayoutInput {
+        version: 1, title: String::new(), subtitle: String::new(), show_title: false, columns: graph.columns, direction: graph.direction,
+        nodes: graph.nodes.clone(), edges: graph.edges.clone(), groups: graph.groups.clone(),
+    }
+}
+
 pub(crate) fn compile(report: &ReportInput, preset: &str) -> Result<CompiledReport> {
-    crate::report::validate_header(report)?;
     let design = crate::design_presets::preset(preset)?.design;
-    let theme = design.theme.clone();
-    let mut deck = Deck { version: 1, title: report.title.clone(), width: 1280, height: 720, slides: Vec::new(), design: Some(design.clone()), embedded_fonts: Vec::new(), auxiliary_design: None };
+    compile_in(report, Deck { version: 1, title: String::new(), width: 1280, height: 720, slides: Vec::new(), design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None })
+}
+
+/// Compiles onto the pages of a deck without slides that has a design, for example that of a preset with the colors of a company.
+pub(crate) fn compile_in(report: &ReportInput, mut deck: Deck) -> Result<CompiledReport> {
+    crate::report::validate_header(report)?;
+    deck.title = report.title.clone();
+    let design = deck.design.clone().ok_or_else(|| Error::Invalid("the presentation has no design".into()))?;
     let tokens = crate::design_tokens::resolve(&deck)?;
+    let setting = Setting { report, preset: tokens.source.strip_prefix("preset:").unwrap_or("present"), tokens: &tokens, theme: &design.theme, layouts: &design.layouts };
+    let (mut parts, mut issues) = (Vec::new(), vec![crate::report::font_parity_issue()]);
     for (index, section) in report.sections.iter().enumerate() {
         crate::report::validate_section(index, section)?;
-        let mut slide = Slide { id: format!("slide-{}", index + 1), title: section.title.clone(), background: "@lt1".into(), elements: Vec::new(), notes: format!("{}\n\nSource: {}", section.body.join("\n"), report.source), notes_paragraphs: Vec::new(), layout_id: tokens.layout_id.clone(), inherit_background: true, hide_master_graphics: false, native_source_id: None, review: None };
-        if section.layout == Layout::Cover { cover(&mut slide, &design, report, section, index, preset, &tokens, &theme)?; }
-        else { slide.elements = content(report, section, index, preset, &tokens, &theme)?; }
-        deck.slides.push(slide);
+        check_icons(section, index)?;
+        issues.extend(unused(index, section, true));
+        let blank = slide(report, section, index);
+        // The notes of a section without a body begin with its source.
+        deck.slides.push(Slide { background: "@lt1".into(), inherit_background: true, notes: blank.notes.trim_start().into(), ..blank });
+        if section.layout == Layout::Cover {
+            let built = setting.cover(section, index)?;
+            place(&mut deck, &mut parts, index, &format!("s{}", index + 1), built, tokens.layout_id.clone(), &tokens, &design.theme, &mut NativeRegenerationGuard::unbound())?;
+        } else { issues.extend(setting.content(&mut deck, &mut parts, section, index)?); }
     }
+    crate::chart_style::complete_deck(&mut deck);
     validate_deck(&deck)?;
-    Ok(CompiledReport { deck, issues: vec![crate::report::font_parity_issue()] })
+    Ok(CompiledReport { deck, issues, parts })
 }

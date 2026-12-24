@@ -1,8 +1,11 @@
 ﻿use super::{Drawing, PartData, PartItem, accent, count, display};
-use crate::{model::{Element, TextAlign}, Error, Result};
+use crate::{model::{Element, TextAlign, VerticalAlign}, Error, Result};
 use std::f64::consts::PI;
 
+pub(super) mod centered;
+
 pub(super) fn render(drawing: &mut Drawing, category: &str, variant: usize, data: &PartData, theme: &crate::design::Theme) -> Result<()> {
+    if let Some(drawn) = centered::render(drawing, category, variant, data) { return drawn; }
     match category {
         "tree" => tree(drawing,variant,data),
         "correlation" => network(drawing,variant,data),
@@ -56,6 +59,7 @@ fn heading_band_width(label: &str, theme: &crate::design::Theme) -> Result<Optio
     Ok(Some(HEADING_BAND_MINIMUM + f64::from(low) * HEADING_BAND_STEP))
 }
 
+/// The two panels as earlier versions drew them, with colors of their own and in one size. `boxes/panels.rs` has the present ones.
 fn comparison_panels(drawing: &mut Drawing, data: &PartData, theme: &crate::design::Theme) -> Result<()> {
     let PartData::ComparisonPanels { panels, transition } = data else { return Err(Error::Invalid("comparison panel data required".into())); };
     for (panel_index, panel) in panels.iter().enumerate() {
@@ -287,6 +291,13 @@ fn tree(drawing: &mut Drawing, variant: usize, data: &PartData) -> Result<()> {
     } }
     for (index,node) in nodes.iter().enumerate() {let [left,top,width,height]=boxes[index];let primary=index==root;
         drawing.rect(boxes[index],if primary {"@accent1"} else {"@lt2"});
+        if centered::now() {
+            let (inset, size) = if variant==2 {(1.0, 18.0)} else {(6.0, 20.0)};
+            let ink = if primary {(size, "@lt1", "@accent1", true)} else {(size, "@dk1", "@lt2", true)};
+            // Lines come from above into the middle of a box of the first variant, and from the side into those of the others.
+            centered::words(drawing, &node.label, [left+12.0, top+inset, width-24.0, height-2.0*inset], ink, if variant==0 {TextAlign::Center} else {TextAlign::Left}, VerticalAlign::Middle);
+            continue;
+        }
         drawing.text_on(&node.label,[left+12.0,top+if variant==2 {3.0} else {10.0},width-24.0,height-if variant==2 {6.0} else {20.0}],if variant==2 {18.0} else {20.0},if primary {"@lt1"} else {"@dk1"},if primary {"@accent1"} else {"@lt2"},true,TextAlign::Left);
     }
     Ok(())
@@ -306,7 +317,9 @@ fn network(drawing: &mut Drawing, variant: usize, data: &PartData) -> Result<()>
         occupied.push(bounds);labels.push(Some(bounds));
     }
     for (index,(edge,bounds)) in edges.iter().zip(labels).enumerate() {if let Some([left,top,width,height])=bounds {drawing.rect([left,top,width,height],"@lt1");drawing.text_on(&edge.label,[left+2.0,top+2.0,width-4.0,height-4.0],13.0,&accent(index),"@lt1",false,TextAlign::Center);}}
-    for (index,(node,position)) in nodes.iter().zip(&positions).enumerate() { drawing.shape(if variant==0 {"ellipse"} else {"roundRect"},[position[0]-100.0,position[1]-44.0,200.0,88.0],"@lt1",&accent(index)); drawing.text(&node.label,[position[0]-80.0,position[1]-24.0,160.0,52.0],20.0,"@dk1",true,TextAlign::Center); if !node.detail.is_empty() {drawing.text(&node.detail,[position[0]-100.0,position[1]+48.0,200.0,40.0],14.0,"@dk2",false,TextAlign::Center);} }
+    for (index,(node,position)) in nodes.iter().zip(&positions).enumerate() { drawing.shape(if variant==0 {"ellipse"} else {"roundRect"},[position[0]-100.0,position[1]-44.0,200.0,88.0],"@lt1",&accent(index));
+        if centered::now() {centered::words(drawing,&node.label,[position[0]-80.0,position[1]-28.0,160.0,56.0],(20.0,"@dk1","@lt1",true),TextAlign::Center,VerticalAlign::Middle);} else {drawing.text(&node.label,[position[0]-80.0,position[1]-24.0,160.0,52.0],20.0,"@dk1",true,TextAlign::Center);}
+        if !node.detail.is_empty() {drawing.text(&node.detail,[position[0]-100.0,position[1]+48.0,200.0,40.0],14.0,"@dk2",false,TextAlign::Center);} }
     Ok(())
 }
 
@@ -374,28 +387,35 @@ fn groups(drawing: &mut Drawing, category: &str, variant: usize, data: &PartData
     Ok(())
 }
 
-fn matrix(drawing: &mut Drawing, variant: usize, data: &PartData) -> Result<()> {
+/// The rows of a matrix that is drawn as a native table, and the ID that the table gets, with a name for each of its cells.
+pub(super) fn table(drawing: &mut Drawing, data: &PartData) -> Result<(String, Vec<Vec<String>>)> {
     let PartData::Matrix { rows,columns,cells,corner_label }=data else {return Err(Error::Invalid("matrix data required".into()));};
+    let mut table=vec![std::iter::once(corner_label.clone()).chain(columns.iter().cloned()).collect::<Vec<_>>()];
+    for (label,cells) in rows.iter().zip(cells) {table.push(std::iter::once(label.clone()).chain(cells.iter().cloned()).collect());}
+    let id=drawing.id();
+    drawing.name_at(format!("{id}[1,1]"),"table[1,1] (corner_label)".into(),"/data/corner_label".into());
+    for index in 0..columns.len() {
+        let column=index+2;
+        drawing.name_at(format!("{id}[1,{column}]"),format!("table[1,{column}] (columns[{index}])"),format!("/data/columns/{index}"));
+    }
+    for (row_index,row_cells) in cells.iter().enumerate() {
+        let row=row_index+2;
+        drawing.name_at(format!("{id}[{row},1]"),format!("table[{row},1] (rows[{row_index}])"),format!("/data/rows/{row_index}"));
+        for col_index in 0..row_cells.len() {
+            let column=col_index+2;
+            drawing.name_at(format!("{id}[{row},{column}]"),format!("table[{row},{column}] (cells[{row_index}][{col_index}])"),format!("/data/cells/{row_index}/{col_index}"));
+        }
+    }
+    Ok((id,table))
+}
+
+fn matrix(drawing: &mut Drawing, variant: usize, data: &PartData) -> Result<()> {
     if variant==2 {
-        let mut table=vec![std::iter::once(corner_label.clone()).chain(columns.iter().cloned()).collect::<Vec<_>>()];
-        for (label,cells) in rows.iter().zip(cells) {table.push(std::iter::once(label.clone()).chain(cells.iter().cloned()).collect());}
-        let id=drawing.id();
-        drawing.name_at(format!("{id}[1,1]"),"table[1,1] (corner_label)".into(),"/data/corner_label".into());
-        for index in 0..columns.len() {
-            let column=index+2;
-            drawing.name_at(format!("{id}[1,{column}]"),format!("table[1,{column}] (columns[{index}])"),format!("/data/columns/{index}"));
-        }
-        for (row_index,row_cells) in cells.iter().enumerate() {
-            let row=row_index+2;
-            drawing.name_at(format!("{id}[{row},1]"),format!("table[{row},1] (rows[{row_index}])"),format!("/data/rows/{row_index}"));
-            for col_index in 0..row_cells.len() {
-                let column=col_index+2;
-                drawing.name_at(format!("{id}[{row},{column}]"),format!("table[{row},{column}] (cells[{row_index}][{col_index}])"),format!("/data/cells/{row_index}/{col_index}"));
-            }
-        }
+        let (id,table)=table(drawing,data)?;
         drawing.elements.push(Element::Table { id,x:32.0,y:110.0,width:1088.0,height:350.0,rows:table,font_size:20.0,format:Default::default() });
         return Ok(());
     }
+    let PartData::Matrix { rows,columns,cells,corner_label }=data else {return Err(Error::Invalid("matrix data required".into()));};
     let width=880.0/columns.len() as f64; let height=320.0/rows.len() as f64;
     if !corner_label.is_empty() {drawing.text(corner_label,[24.0,90.0,180.0,48.0],22.0,"@dk1",true,TextAlign::Left);}
     for (index,column) in columns.iter().enumerate() {drawing.text_on(column,[228.0+index as f64*width,90.0,width-16.0,48.0],22.0,&accent(index),"@lt1",true,TextAlign::Center);}
@@ -473,7 +493,7 @@ fn timeline(drawing: &mut Drawing, variant: usize, data: &PartData) -> Result<()
     let PartData::Timeline { periods,tasks }=data else {return Err(Error::Invalid("timeline data required".into()));};let column=832.0/periods.len() as f64;let row=328.0/tasks.len() as f64;
     for (index,period) in periods.iter().enumerate() {let left=288.0+index as f64*column;drawing.text(period,[left,98.0,column,36.0],16.0,"@dk2",false,TextAlign::Center);drawing.rect([left,146.0,1.0,328.0],"@lt2");}
     for (index,task) in tasks.iter().enumerate() {let top=148.0+index as f64*row;let left=288.0+task.start as f64*column;let width=(task.end-task.start) as f64*column;let shade=accent(index);drawing.text(&task.label,[24.0,top+8.0,238.0,row-8.0],18.0,"@dk1",true,TextAlign::Left);drawing.rect([left,top+10.0,width,row-20.0],if variant==1 {"@lt2"} else {&shade});
-        if variant==1 {drawing.rect([left,top+10.0,width*task.progress,row-20.0],&accent(index));drawing.text(&format!("{}%",display(task.progress*100.0)),[left+8.0,top+16.0,width-16.0,row-26.0],14.0,"@dk1",true,TextAlign::Center);}
+        if variant==1 {drawing.rect([left,top+10.0,width*task.progress,row-20.0],&accent(index));drawing.text_on(&format!("{}%",display(task.progress*100.0)),[left+8.0,top+16.0,width-16.0,row-26.0],14.0,"@dk1",if task.progress>0.5 {&shade} else {"@lt2"},true,TextAlign::Center);}
         if variant==2 {drawing.shape("diamond",[left+width-12.0,top+row/2.0-12.0,24.0,24.0],"@lt1",&accent(index));}
     } Ok(())
 }

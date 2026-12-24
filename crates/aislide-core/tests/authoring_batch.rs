@@ -497,11 +497,12 @@ fn managed_batch_late_invalid_specs_and_root_or_nested_collisions_are_atomic() {
         let added = execute_request(request(&before, json!([{"op":kind,"slide_id":"slide-1","id":"managed","spec":spec}]))).unwrap();
         let root = element(&added["document"], "managed");
         for id in [root["id"].clone(), root["children"][0]["id"].clone()] {
+            let duplicate = format!("element {}: duplicate element ID", id.as_str().unwrap());
             let mut collision = text(); collision["id"] = id;
-            reject_atomic(&added["document"], json!({"op":"add_elements","slide_id":"slide-1","elements":[collision]}), "geometry or ID");
+            reject_atomic(&added["document"], json!({"op":"add_elements","slide_id":"slide-1","elements":[collision]}), &duplicate);
             let container = json!({"type":"group","id":"container","x":0,"y":0,"width":1280,"height":720,"view_width":1280,"view_height":720,"children":[collision]});
             let occupied = execute_request(request(&before, json!([{"op":"add_elements","slide_id":"slide-1","elements":[container]}]))).unwrap();
-            reject_atomic(&occupied["document"], json!({"op":kind,"slide_id":"slide-1","id":"managed","spec":spec}), "geometry or ID");
+            reject_atomic(&occupied["document"], json!({"op":kind,"slide_id":"slide-1","id":"managed","spec":spec}), &duplicate);
         }
         reject_atomic(&added["document"], json!({"op":kind,"slide_id":"slide-1","id":"managed","spec":spec}), "identity already exists");
     }
@@ -775,7 +776,10 @@ fn typed_batch_materialized_paragraphs_preserve_plain_text_format() {
 #[test]
 fn typed_batch_full_elements_and_geometry_only_preserve_all_payloads() {
     let before = populated();
-    let expected: Vec<_> = all_elements().into_iter().map(canonical_element).collect();
+    let mut expected: Vec<_> = all_elements().into_iter().map(canonical_element).collect();
+    // A new chart gets the look of the deck; nothing else of it changes.
+    let chart = expected.iter_mut().find(|entry| entry["id"] == "chart").unwrap();
+    chart["options"]["style"] = json!({"text_size":14.0});
     assert_eq!(before["deck"]["slides"][0]["elements"], json!(expected));
     let operations: Vec<_> = expected.iter().map(|entry| json!({"op":"set_frame","slide_id":"slide-1","id":entry["id"],"frame":{"x":80,"y":90,"width":300,"height":150}})).collect();
     let changed = execute_request(request(&before, json!(operations))).unwrap();
@@ -799,10 +803,34 @@ fn typed_batch_full_elements_and_geometry_only_preserve_all_payloads() {
             table["format"]["column_widths"]["values"] = json!([50.0,150.0]);
             table["format"]["row_heights"]["values"] = json!([30.0,50.0]);
         }
+        // The chart lies on the filled rectangle now, and the look chooses the ink that reads there.
+        if id == "chart" { expected["options"]["style"]["text_color"] = json!("@lt1"); }
         assert_eq!(element(&changed["document"], &id), &expected, "{id}");
     }
+    let back = execute_request(request(&changed["document"], json!([{"op":"set_frame","slide_id":"slide-1","id":"chart","frame":{"x":40,"y":40,"width":400,"height":200}}]))).unwrap();
+    assert_eq!(element(&back["document"], "chart"), element(&before, "chart"), "away from the rectangle the chart is what it was");
     let moved = execute_request(request(&before, json!([{"op":"set_frame","slide_id":"slide-1","id":"group","frame":{"x":100,"y":100,"width":600,"height":300}}]))).unwrap();
     assert_eq!(element(&moved["document"], "group")["children"], element(&before, "group")["children"]);
+}
+
+/// The frame of a turned object stands upright, and may begin beyond the edge of the page where the object itself does not.
+#[test]
+fn typed_batch_frame_of_a_turned_object_may_begin_beyond_the_edge() {
+    let bar = |id: &str, rotation: f64| json!({"type":"shape","id":id,"x":400,"y":300,"width":300,"height":40,"preset":"rect","fill":"@accent1","stroke":"@dk1","stroke_width":0,"rotation":rotation,"text":"","font_size":24,"color":"@dk1","bold":false});
+    let before = execute_request(request(&original(), json!([{"op":"add_elements","slide_id":"slide-1","elements":[bar("turned", 90.0), bar("upright", 0.0)]}]))).unwrap()["document"].clone();
+    let frame = |id: &str, x: f64| json!({"op":"set_frame","slide_id":"slide-1","id":id,"frame":{"x":x,"y":300,"width":300,"height":40}});
+    // What is drawn is 40 px wide and begins 130 px right of the frame.
+    let moved = execute_request(request(&before, json!([frame("turned", -118.8)]))).unwrap();
+    assert_eq!(element(&moved["document"], "turned")["x"], -118.8);
+    reject_atomic(&before, frame("turned", -140.0), "x -140 is below 0");
+    reject_atomic(&before, frame("upright", -118.8), "frame");
+    // Within a group it is stretched along its own height, as the group is drawn.
+    let children = [bar("turned", 90.0), bar("upright", 0.0)].map(|mut bar| { bar["x"] = json!(20); bar["y"] = json!(80); bar });
+    let group = json!({"type":"group","id":"pair","x":40,"y":40,"width":400,"height":200,"view_width":400,"view_height":200,"children":children});
+    let before = execute_request(request(&original(), json!([{"op":"add_elements","slide_id":"slide-1","elements":[group]}]))).unwrap()["document"].clone();
+    let wider = execute_request(request(&before, json!([{"op":"set_frame","slide_id":"slide-1","id":"pair","frame":{"x":40,"y":40,"width":800,"height":200}}]))).unwrap();
+    let frames: Vec<Value> = element(&wider["document"], "pair")["children"].as_array().unwrap().iter().map(|child| json!([child["x"], child["y"], child["width"], child["height"]])).collect();
+    assert_eq!(frames, [json!([190.0, 60.0, 300.0, 80.0]), json!([40.0, 80.0, 600.0, 40.0])]);
 }
 
 #[test]
@@ -960,7 +988,7 @@ fn typed_batch_picture_placement_crop_and_add_are_one_transaction() {
     }
     let mut invalid = operation.clone(); invalid["base64"] = json!("not-an-image");
     reject_atomic(&before, invalid, "image");
-    reject_atomic(&added["document"], operation, "geometry or ID");
+    reject_atomic(&added["document"], operation, "element photo: duplicate element ID");
     let populated = populated();
     reject_atomic(&populated, json!({"op":"set_picture_crop","slide_id":"slide-1","id":"text","crop":{}}), "requires a picture");
 }
@@ -1015,13 +1043,13 @@ fn typed_batch_bounds_types_and_unknown_fields_fail_without_mutation() {
     for (pointer, value, message) in [
         ("/frame/width", json!(0), "frame requires"), ("/frame/height", json!(-1), "frame requires"),
         ("/frame/x", json!(-1), "frame requires"), ("/frame/width", json!(4097), "frame requires"),
-        ("/frame/x", json!(1280), "geometry or ID"), ("/frame/y", json!(720), "geometry or ID"),
+        ("/frame/x", json!(1280), "invalid element geometry: x + width"), ("/frame/y", json!(720), "invalid element geometry: y + height"),
         ("/id", json!("missing"), "element not found"), ("/slide_id", json!("missing"), "slide not found")
     ] {
         let mut invalid = valid.clone(); *invalid.pointer_mut(pointer).unwrap() = value;
         reject_atomic(&before, invalid, message);
     }
-    reject_atomic(&before, json!({"op":"set_frame","slide_id":"slide-1","id":"nested-text","frame":{"x":350,"y":0,"width":100,"height":100}}), "geometry or ID");
+    reject_atomic(&before, json!({"op":"set_frame","slide_id":"slide-1","id":"nested-text","frame":{"x":350,"y":0,"width":100,"height":100}}), "element nested-text: invalid element geometry: x + width");
     reject_atomic(&before, json!({"op":"set_slide_background","slide_id":"slide-1","color":"red"}), "color");
     for size in [1, 7, 121, 400] {
         reject_atomic(&before, json!({"op":"set_text_style","slide_id":"slide-1","ids":["text"],"style":{"font_size":size}}), "font size");
@@ -1195,6 +1223,14 @@ fn typed_batch_native_unsupported_text_fails_closed_and_original_parts_survive()
     let xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
     assert!(xml.contains("<a:bodyPr"));
     let xml = xml.replace("<a:bodyPr", "<a:bodyPr compatLnSpc=\"1\"").replace("</p:sld>", "<p:extLst><p:ext uri=\"urn:test:batch\"><b:opaque xmlns:b=\"urn:test:batch\" value=\"keep\"/></p:ext></p:extLst></p:sld>");
+    // What the model does not have stays where it is, and the words get another style.
+    package.replace_part("ppt/slides/slide1.xml", xml.clone().into_bytes()).unwrap();
+    let opened = execute_request(json!({"op":"open_presentation","id":"opaque-body","base64":STANDARD.encode(package.save().unwrap())})).unwrap()["document"].clone();
+    let marked = execute_request(request(&opened, json!([{"op":"set_text_style","slide_id":"slide-1","ids":["text"],"style":{"highlight":"FFFF00"}}]))).unwrap()["document"].clone();
+    let saved = Package::open(STANDARD.decode(execute_request(json!({"op":"export_presentation","document":marked})).unwrap()["base64"].as_str().unwrap()).unwrap()).unwrap();
+    for kept in ["compatLnSpc=\"1\"", "<a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight>", "<b:opaque xmlns:b=\"urn:test:batch\" value=\"keep\"/>"] { assert!(saved.text("ppt/slides/slide1.xml").unwrap().contains(kept), "{kept}"); }
+    // An object among the words would lose its place.
+    let xml = xml.replacen("</a:r>", "</a:r><a14:m xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\"><m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"/></a14:m>", 1);
     package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
     let original_parts = package.parts().clone();
     let bytes = STANDARD.encode(package.save().unwrap());
@@ -1229,10 +1265,9 @@ fn typed_batch_native_supported_operations_survive_export_reopen() {
     deck["slides"][0]["elements"].as_array_mut().unwrap().retain(|entry| entry["type"] != "group");
     let exported = execute_request(json!({"op":"export","deck":deck})).unwrap();
     let before = execute_request(json!({"op":"open_presentation","id":"native-batch","base64":exported["base64"]})).unwrap()["document"].clone();
-    reject_atomic(&before, json!({"op":"set_text_style","slide_id":"slide-1","ids":["text"],"style":{"font_size":24,"bold":true}}), "instead of frame-style replacement");
     reject_atomic(&before, json!({"op":"set_connector","slide_id":"slide-1","id":"connector","connector":{"color":"CF5847","stroke_width":4,"arrow":false,"routing":{"points":[[0,0],[0.25,0],[0.25,1],[1,1]],"start_arrow":true,"dashed":true}}}), "requires graph metadata editing");
     let operations = json!([
-        {"op":"set_text_style","slide_id":"slide-1","ids":["text"],"style":{"highlight":"FFFF00","baseline":1000,"language":"en-US"}},
+        {"op":"set_text_style","slide_id":"slide-1","ids":["text"],"style":{"highlight":"FFFF00","baseline":1000,"language":"en-US","font_size":24,"bold":true}},
         {"op":"set_hyperlink","slide_id":"slide-1","id":"text","link":"https://example.test/"},
         {"op":"set_shape_adjustment","slide_id":"slide-1","id":"shape","adjustment":{"name":"adj","value":25000}},
         {"op":"set_picture_crop","slide_id":"slide-1","id":"picture","crop":{"left":0.1}},
@@ -1249,6 +1284,11 @@ fn typed_batch_native_supported_operations_survive_export_reopen() {
     assert_eq!(element(after, "text")["format"]["paragraphs"][0]["runs"][0]["style"]["highlight"], "FFFF00");
     assert_eq!(element(after, "text")["format"]["paragraphs"][0]["runs"][0]["style"]["baseline"], 1000);
     assert_eq!(element(after, "text")["format"]["paragraphs"][0]["runs"][0]["style"]["language"], "en-US");
+    // The size and the weight of a text that is rich in the opened file are written with its runs (issue #157).
+    assert_eq!((element(after, "text")["font_size"].as_f64(), &element(after, "text")["bold"]), (Some(24.0), &json!(true)));
+    for run in element(after, "text")["format"]["paragraphs"].as_array().unwrap().iter().flat_map(|paragraph| paragraph["runs"].as_array().unwrap()) {
+        assert_eq!((run["style"]["font_size"].as_f64(), &run["style"]["bold"]), (Some(24.0), &json!(true)), "{run}");
+    }
     assert_eq!(element(after, "shape")["visual"]["adjustments"], json!([{"name":"adj","value":25000}]));
     assert_eq!(element(after, "shape")["visual"]["shadow"], element(&before, "shape")["visual"]["shadow"]);
     assert_eq!(element(after, "picture")["crop"]["left"].as_f64(), Some(0.1));
@@ -1257,6 +1297,58 @@ fn typed_batch_native_supported_operations_survive_export_reopen() {
     assert_eq!(element(after, "table")["width"].as_f64(), Some(800.0));
     assert_eq!(element(after, "table")["rows"], element(&before, "table")["rows"]);
     assert_eq!(element(after, "chart"), element(&before, "chart"));
+}
+
+/// Issue #157: the edits of an opened presentation are written as the difference from its file, so a frame style and rich paragraphs on the same
+/// text were refused together, in either order, with the advice to use the API that had been used. The file now gets what the same edits
+/// give on a deck that was not saved in between.
+#[test]
+fn issue157_frame_styles_and_rich_text_combine_on_a_reopened_text() {
+    let reopen = |document: &Value| {
+        let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+        execute_request(json!({"op":"open_presentation","id":"issue157","base64":exported["base64"]})).unwrap()["document"].clone()
+    };
+    let style = |style: Value| json!({"op":"set_text_style","slide_id":"slide-1","ids":["target"],"style":style});
+    let rich = |paragraphs: Value| json!({"op":"set_rich_text","slide_id":"slide-1","id":"target","paragraphs":paragraphs});
+    let one = json!([{"runs":[{"text":"一段落目"}]}]);
+    let two = json!([{"alignment":"center","runs":[{"text":"通常と"},{"text":"強調","style":{"bold":false,"color":"CF5847"}}]},{"bullet":"bullet","runs":[{"text":"二つ目"}]}]);
+    let every = json!({"font_size":30,"color":"087F73","italic":true,"underline":true,"font_family":"Yu Gothic"});
+    let text = json!({"type":"text","id":"target","x":40,"y":40,"width":600,"height":260,"text":"一行目\n二行目","font_size":18,"color":"@dk1","bold":false});
+    let mut rich_text = text.clone();
+    rich_text["format"] = json!({"paragraphs":[{"runs":[{"text":"一行目","style":{"italic":true}}]},{"runs":[{"text":"二行目"}]}]});
+    let mut bold_text = text.clone();
+    bold_text["format"] = json!({"paragraphs":[{"runs":[{"text":"一行目","style":{"bold":true}}]},{"runs":[{"text":"二行目","style":{"bold":true}}]}]});
+    let shape = json!({"type":"shape","id":"target","x":40,"y":40,"width":600,"height":260,"preset":"roundRect","fill":"F3F5F7","stroke":"202525","stroke_width":1,"rotation":0,"text":"図形の文字","font_size":18,"color":"202525","bold":false,"format":{"alignment":"center","vertical":"middle"}});
+    for (kind, target) in [("text", &text), ("rich text", &rich_text), ("bold runs", &bold_text), ("shape", &shape)] {
+        let fresh = execute_request(request(&original(), json!([{"op":"add_elements","slide_id":"slide-1","elements":[target]}]))).unwrap()["document"].clone();
+        for (name, operations) in [
+            ("style, then text", vec![style(json!({"bold":true})), rich(one.clone())]),
+            ("text, then style", vec![rich(one.clone()), style(json!({"bold":true}))]),
+            ("a run with its own style", vec![style(json!({"bold":true,"font_size":22})), rich(two.clone())]),
+            ("every frame style", vec![rich(two.clone()), style(every.clone())]),
+            ("only the style", vec![style(every.clone())]),
+            ("a style that the runs may have", vec![style(json!({"bold":true}))]),
+        ] {
+            let context = format!("{kind}: {name}");
+            // One request for each edit, as a client sends them.
+            let edit = |document: Value| operations.iter().fold(document, |document, operation| execute_request(request(&document, json!([operation]))).unwrap_or_else(|error| panic!("{context}: {error}"))["document"].clone());
+            let (expected, edited) = (reopen(&edit(fresh.clone())), reopen(&edit(reopen(&fresh))));
+            assert_eq!(element(&edited, "target"), element(&expected, "target"), "{context}");
+            // The same two edits in one batch.
+            let opened = reopen(&fresh);
+            let batch = execute_request(request(&opened, json!(operations))).unwrap_or_else(|error| panic!("{context}: batch: {error}"))["document"].clone();
+            assert_eq!(element(&reopen(&batch), "target"), element(&expected, "target"), "{context}: batch");
+        }
+    }
+    // A font replacement changes the frame alone where the runs have fonts of their own.
+    let mut fonts = text.clone();
+    fonts["format"] = json!({"font_family":"Arial","paragraphs":[{"runs":[{"text":"一行目","style":{"font_family":"Consolas"}}]},{"runs":[{"text":"二行目","style":{"font_family":"Consolas"}}]}]});
+    let fresh = execute_request(request(&original(), json!([{"op":"add_elements","slide_id":"slide-1","elements":[fonts]}]))).unwrap()["document"].clone();
+    let replace = |document: Value| execute_request(json!({"op":"replace_font","document":document,"expected_revision":document["revision"],"from":"Arial","to":"Yu Gothic"})).unwrap()["document"].clone();
+    let (expected, edited) = (reopen(&replace(fresh.clone())), reopen(&replace(reopen(&fresh))));
+    assert_eq!(element(&edited, "target"), element(&expected, "target"));
+    assert_eq!(element(&edited, "target")["format"]["font_family"], "Yu Gothic");
+    assert_eq!(element(&edited, "target")["format"]["paragraphs"][0]["runs"][0]["style"]["font_family"], "Consolas");
 }
 
 #[test]
@@ -1535,4 +1627,193 @@ fn issue58_update_chart_on_imported_native_deck_rewrites_chart_and_workbook_and_
     let (chart, workbook) = first_chart(&exported_package(&again));
     assert_eq!(chart_cache(&chart, "val"), ["12", "22", "33", "44"]);
     assert_eq!(workbook_column(&workbook, "B", 2..=5), ["12", "22", "33", "44"]);
+}
+
+fn orders(id: &str, [x, y, width, height]: [f64; 4], format: Value) -> Value {
+    canonical_element(json!({"type":"table","id":id,"x":x,"y":y,"width":width,"height":height,"font_size":16,"format":format,"rows":[
+        ["Region","Orders","Share","Comment"],["North","1,200","48%","Grew with the two shops that opened in spring"],["South","640","26%","Unchanged"],["Online","650","26%","First full year"]]}))
+}
+
+/// The style of one cell, by its row and column.
+fn cell(table: &Value, row: usize, column: usize) -> &Value {
+    &table["format"]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == row && cell["column"] == column).unwrap_or_else(|| panic!("cell {row}, {column} of {table}"))["style"]
+}
+
+fn tracks(table: &Value, field: &str) -> Vec<f64> { table["format"][field]["values"].as_array().unwrap().iter().map(|value| value.as_f64().unwrap()).collect() }
+
+fn overflowing(element: &Value) -> bool {
+    let mut deck = original()["deck"].clone();
+    deck["slides"][0]["elements"] = json!([element]);
+    execute_request(json!({"op":"measure_layout","deck":deck})).unwrap()["measurements"].as_array().unwrap().iter().any(|measured| measured["overflow"] == true)
+}
+
+/// A table that comes without a look of its own reads like the tables that the core composes: what it says decides how wide its columns are,
+/// amounts stand at the right edge, and names are bold.
+#[test]
+fn a_plain_table_gets_the_look_of_composed_tables() {
+    let add = |elements: Value| execute_request(request(&original(), json!([{"op":"add_elements","slide_id":"slide-1","elements":elements}]))).unwrap()["document"].clone();
+    let given = orders("plain", [64.0, 120.0, 800.0, 240.0], json!({}));
+    let document = add(json!([given]));
+    let plain = element(&document, "plain");
+    for field in ["x", "y", "width", "height", "font_size", "rows"] { assert_eq!(plain[field], given[field], "{field} stays as it was given"); }
+    let widths = tracks(plain, "column_widths");
+    assert!((widths.iter().sum::<f64>() - 800.0).abs() < 0.001 && widths[3] > 2.0 * widths[1] && widths[3] > 2.0 * widths[2], "{widths:?}");
+    assert!(plain["format"].get("row_heights").is_none_or(Value::is_null), "rows that have room are as high as each other");
+    for (row, column) in (0..4).flat_map(|row| (0..4).map(move |column| (row, column))) {
+        let style = cell(plain, row, column);
+        assert_eq!((&style["vertical"], style["text_style"]["bold"] == true), (&json!("middle"), row == 0 || column == 0), "{row}, {column}");
+        assert_eq!(style["text_format"]["alignment"] == "right", column == 1 || column == 2, "{row}, {column}: amounts at the right, with their heading");
+        assert!(style.get("fill").is_none_or(Value::is_null), "the fills are those of every table");
+    }
+    assert!(!overflowing(plain));
+    // The file has it too.
+    let read = reopened(&exported_package(&document));
+    let amount = cell(element(&read, "plain"), 1, 1);
+    assert_eq!((&amount["text_format"]["paragraphs"][0]["alignment"], &amount["vertical"]), (&json!("right"), &json!("middle")));
+
+    // What somebody has decided stays.
+    let set = |id: &str, format: Value| { let given = orders(id, [64.0, 120.0, 800.0, 240.0], format); (given.clone(), element(&add(json!([given])), id).clone()) };
+    let (given, columns) = set("columns", json!({"column_widths":{"unit":"relative","values":[1,1,1,3]},"row_heights":{"unit":"relative","values":[1,2,2,2]}}));
+    assert_eq!((&columns["format"]["column_widths"], &columns["format"]["row_heights"]), (&given["format"]["column_widths"], &given["format"]["row_heights"]));
+    assert_eq!(cell(&columns, 1, 1)["text_format"]["alignment"], "right");
+    let (given, own) = set("own", json!({"cells":[{"row":0,"column":0,"style":{"text_style":{"bold":true}}}]}));
+    assert_eq!(own, given, "a table with a cell of its own has the look that it says");
+    let mut merged = orders("merged", [64.0, 120.0, 800.0, 240.0], json!({"merges":[{"row":3,"column":1,"row_span":1,"col_span":2}]}));
+    merged["rows"][3][2] = json!("");
+    let merged = element(&add(json!([merged])), "merged").clone();
+    assert_eq!(merged["format"]["cells"].as_array().unwrap().len(), 15, "a covered cell has no look");
+    assert!(merged["format"].get("column_widths").is_none_or(Value::is_null));
+    let group = json!({"type":"group","id":"group","x":64,"y":120,"width":800,"height":240,"view_width":800,"view_height":240,"children":[orders("inside", [0.0, 0.0, 800.0, 240.0], json!({}))]});
+    assert_eq!(element(&add(json!([group])), "group"), &canonical_element(group), "a group is what somebody has drawn");
+}
+
+/// The room of a table decides about its rows, and a table never loses the room for a text to its look.
+#[test]
+fn a_table_has_room_for_its_texts_with_the_look_wherever_it_had_it_without() {
+    let add = |given: &Value| element(&execute_request(request(&original(), json!([{"op":"add_elements","slide_id":"slide-1","elements":[given]}]))).unwrap()["document"], "plain").clone();
+    let (mut dressed, mut plain, mut filled) = (0, 0, 0);
+    for width in [150.0, 220.0, 300.0, 420.0, 560.0, 800.0] {
+        for height in [80.0, 110.0, 140.0, 180.0, 240.0, 400.0] {
+            let given = orders("plain", [64.0, 120.0, width, height], json!({}));
+            let added = add(&given);
+            assert!(!overflowing(&added) || overflowing(&given), "{width} x {height}");
+            if added == given { plain += 1; continue; }
+            dressed += 1;
+            if let Some(heights) = added["format"]["row_heights"]["values"].as_array() {
+                let heights: Vec<f64> = heights.iter().map(|value| value.as_f64().unwrap()).collect();
+                assert!((heights.iter().sum::<f64>() - height).abs() < 0.001 && heights[1] > heights[2], "{width} x {height}: the long comment has the higher row: {heights:?}");
+                filled += 1;
+            }
+        }
+    }
+    assert!(dressed > 15 && plain > 0 && filled > 0, "{dressed} dressed, {plain} plain, {filled} with rows of different heights");
+}
+
+/// Issue #163: a refusal says which element, entity, cell or field it is about and what to do. A request may hold hundreds of elements, and
+/// "invalid element geometry or ID" or "duplicate graph ID" left the caller to look for the one that was meant.
+#[test]
+fn issue163_a_refusal_names_its_place_and_a_next_step() {
+    let empty = original();
+    let refused = |document: &Value, operation: Value| execute_request(request(document, json!([operation]))).unwrap_err().to_string();
+    let elements = |elements: Value| refused(&empty, json!({"op":"add_elements","slide_id":"slide-1","elements":elements}));
+    let part = |preset: &str, data: Value| refused(&empty, json!({"op":"add_part","slide_id":"slide-1","id":"figure","spec":{"version":1,"preset":preset,"title":"Figure","data":data}}));
+    let graph = |change: &dyn Fn(&mut Value)| {
+        let mut graph = json!({"version":1,"title":"Figure","show_title":false,"nodes":[{"id":"a","label":"A","x":40,"y":40,"width":200,"height":80},{"id":"b","label":"B","x":800,"y":40,"width":200,"height":80}],
+            "groups":[{"id":"zone","label":"Zone","x":20,"y":200,"width":400,"height":200}],"edges":[{"id":"e","source":"a","target":"b","label":"next"}]});
+        change(&mut graph);
+        part("diagram/custom", json!({"kind":"diagram","graph":graph}))
+    };
+    let frame = |id: &str, x: f64, y: f64| json!({"type":"rect","id":id,"x":x,"y":y,"width":200,"height":50,"fill":"087F73"});
+    let chart = |values: Value| elements(json!([{"type":"chart","id":"revenue","x":40,"y":40,"width":600,"height":320,"kind":"column","categories":["Q1","Q2","Q3"],"series":[{"name":"Plan","values":[1,2,3],"color":"1F4E8C"},{"name":"Sales","values":values,"color":"087F73"}]}]));
+    let table = |rows: Value, format: Value| elements(json!([{"type":"table","id":"prices","x":40,"y":40,"width":600,"height":200,"rows":rows,"font_size":16,"format":format}]));
+    let single = |kind: &str, categories: Value, values: Value| elements(json!([{"type":"chart","id":"share","x":40,"y":40,"width":600,"height":320,"kind":kind,"categories":categories,"series":[{"name":"Share","values":values,"color":"1F4E8C"}]}]));
+    let items = json!({"kind":"items","items":[{"label":"One","detail":"First"},{"label":"Two","detail":"Second"}]});
+
+    let cases: Vec<(&str, String, Vec<&str>)> = vec![
+        ("an edge from a node to itself", graph(&|graph| graph["edges"][0]["target"] = json!("a")), vec!["graph edge 'e' (edges[0])", "source and target are both 'a'", "connect two different nodes"]),
+        ("an edge to nowhere", graph(&|graph| graph["edges"][0]["target"] = json!("missing")), vec!["graph edge 'e' (edges[0]) target", "'missing' is not a node", "use one of a, b"]),
+        ("an edge to a group", graph(&|graph| graph["edges"][0]["source"] = json!("zone")), vec!["graph edge 'e' (edges[0]) source", "'zone' is a group", "use one of a, b"]),
+        ("two nodes with one ID", graph(&|graph| graph["nodes"][1]["id"] = json!("a")), vec!["graph node 'a' (nodes[1]) id", "nodes[0] has already", "give this one another"]),
+        ("a node in an unknown group", graph(&|graph| graph["nodes"][0]["group"] = json!("area")), vec!["graph node 'a' (nodes[0]) group", "'area'", "use one of zone"]),
+        ("a color that is none", graph(&|graph| graph["nodes"][1]["fill"] = json!("blue")), vec!["graph node 'b' (nodes[1]) fill"]),
+        ("an edge label above the diagram", graph(&|graph| graph["edges"][0]["label_placement"] = json!({"position":0.5,"side":"above","offset":128})), vec!["graph edge 'e' (edges[0]) label_placement", "x 0-1152", "Reduce label_placement.offset"]),
+        ("a badge above the diagram", graph(&|graph| { graph["nodes"][0]["y"] = json!(0); graph["nodes"][1]["y"] = json!(0); graph["nodes"][0]["height"] = json!(40); graph["nodes"][1]["height"] = json!(40); graph["edges"][0]["badge"] = json!({"number":1,"position":0.5,"size":64}); }), vec!["graph edge 'e' (edges[0]) badge", "Change badge.position or badge.size"]),
+        ("an icon node without an icon", graph(&|graph| graph["nodes"][0]["presentation"] = json!("icon")), vec!["graph node 'a' (nodes[0])", "add icon", "or leave presentation out"]),
+        ("a merge over a cell with text", table(json!([["Item","Price in yen"],["One","1"]]), json!({"merges":[{"row":0,"column":0,"row_span":1,"col_span":2}]})), vec!["slide slide-1, element prices", "rows[0][1] holds \"Price in yen\"", "merges[0]", "Clear that cell, or move its text to rows[0][0]"]),
+        ("a merge outside the table", table(json!([["Item",""],["One","1"]]), json!({"merges":[{"row":0,"column":0,"row_span":3,"col_span":1}]})), vec!["element prices", "merges[0]", "2 rows and 2 columns"]),
+        ("a table with an uneven row", table(json!([["Item","Price"],["One"]]), json!({})), vec!["element prices", "rows[1] has 1 cells and rows[0] 2"]),
+        ("a series with a value too few", chart(json!([1, 2])), vec!["slide slide-1, element revenue", "series[1] \"Sales\"", "2 values for 3 categories", "one value for every category"]),
+        ("a value that is too large", chart(json!([1, 2e16, 3])), vec!["element revenue", "series[1] \"Sales\"", "for category 2", "use another unit"]),
+        ("a negative value in a pie", single("pie", json!(["A","B"]), json!([3, -1])), vec!["element share", "series[0] \"Share\" has -1 for category 2", "a column or bar chart takes such data"]),
+        ("a doughnut of zeros", single("doughnut", json!(["A","B"]), json!([0, 0])), vec!["element share", "every value is 0"]),
+        ("a category without a total in a 100% stack", single("percent_stacked_column", json!(["A","B"]), json!([3, 0])), vec!["element share", "the values of category 2 add up to 0", "a stacked_column or stacked_bar chart"]),
+        ("a scatter chart with words for its x values", single("scatter", json!(["1","B"]), json!([3, 1])), vec!["element share", "categories[1] is \"B\"", "x values from the categories", "use a line chart"]),
+        ("a funnel with a zero", single("funnel", json!(["A","B"]), json!([3, 0])), vec!["element share", "series[0] \"Share\" has 0 for category 2", "a bar chart"]),
+        ("a treemap without its options", single("treemap", json!(["A","B"]), json!([3, 1])), vec!["element share", "treemap and sunburst take options.hierarchy"]),
+        ("a category that is too long", single("column", json!(["A", "b".repeat(81)]), json!([3, 1])), vec!["element share", "categories[1]: text exceeds 80 characters"]),
+        ("a frame beside the slide", elements(json!([frame("inside", 40.0, 40.0), frame("outside", 1200.0, 40.0)])), vec!["slide slide-1, element outside", "x + width = 1400", "1280x720 canvas", "move or resize it"]),
+        ("a frame without a width", elements(json!([{"type":"rect","id":"thin","x":40,"y":40,"width":0,"height":50,"fill":"087F73"}])), vec!["element thin", "width 0 is not above 0"]),
+        ("a frame beside its group", elements(json!([{"type":"group","id":"box","x":40,"y":40,"width":300,"height":300,"view_width":100,"view_height":100,"children":[frame("child", 10.0, 10.0)]}])), vec!["slide slide-1, element child", "x + width = 210", "100x100 coordinate space of its group"]),
+        ("one ID for two elements", elements(json!([frame("twice", 40.0, 40.0), frame("twice", 40.0, 200.0)])), vec!["slide slide-1, element twice", "duplicate element ID", "give this one another"]),
+        ("an element without an ID", elements(json!([frame("first", 40.0, 40.0), frame("", 40.0, 200.0)])), vec!["slide slide-1, element 2 of its list", "has no ID"]),
+        ("a font size out of range", elements(json!([{"type":"text","id":"tiny","x":40,"y":40,"width":200,"height":50,"text":"Tiny","font_size":4,"color":"000000","bold":false}])), vec!["slide slide-1, element tiny", "8-120 pixels, not 4"]),
+        ("a diagram with another title", graph(&|graph| graph["title"] = json!("Flow")), vec!["the title of the part is \"Figure\"", "that of data.graph is \"Flow\"", "the same text in both"]),
+        ("an unknown variant", part("list/columns", items.clone()), vec!["\"list/columns\"", "list/balanced", "list/agenda", "part_catalog"]),
+        ("an unknown category", part("lists/balanced", items.clone()), vec!["\"lists/balanced\"", "part_catalog"]),
+        ("a preset without a variant", part("list", items.clone()), vec!["\"list\"", "category/variant", "part_catalog"]),
+    ];
+    let unclear: Vec<_> = cases.iter().flat_map(|(name, message, expected)| expected.iter().filter(|fragment| !message.contains(**fragment)).map(move |fragment| format!("{name}: expected {fragment:?} in {message}"))).collect();
+    assert!(unclear.is_empty(), "{unclear:#?}");
+
+    // A part that was scaled after it was drawn: the message says how a part gets another size.
+    let spec = json!({"version":1,"preset":"list/balanced","title":"Figure","data":items});
+    let scaled = execute_request(request(&empty, json!([
+        {"op":"add_part","slide_id":"slide-1","id":"figure","spec":spec}, {"op":"set_frame","slide_id":"slide-1","id":"figure","frame":{"x":64,"y":64,"width":700,"height":400}}
+    ]))).unwrap()["document"].clone();
+    let mut changed = spec.clone();
+    changed["title"] = json!("Another title");
+    let update = json!({"op":"update_part","slide_id":"slide-1","id":"figure","spec":changed});
+    let message = refused(&scaled, update.clone());
+    for fragment in ["part metadata is stale: figure on slide slide-1", "Undo that edit", "insert a new part", "update it with a new layout"] { assert!(message.contains(fragment), "expected {fragment:?} in {message}"); }
+    let drawn = execute_request(request(&empty, json!([{"op":"add_part","slide_id":"slide-1","id":"figure","spec":spec}]))).unwrap()["document"].clone();
+    let message = execute_request(request(&drawn, json!([{"op":"set_frame","slide_id":"slide-1","id":"figure","frame":{"x":64,"y":64,"width":700,"height":400}}, update]))).unwrap_err().to_string();
+    for fragment in ["operation 2", "stale after an earlier edit in this batch: figure on slide slide-1", "before that edit"] { assert!(message.contains(fragment), "expected {fragment:?} in {message}"); }
+    // The way that the messages name works.
+    let mut resized = spec.clone();
+    resized["layout"] = json!({"x":64,"y":64,"width":700,"height":400});
+    assert!(execute_request(request(&drawn, json!([{"op":"update_part","slide_id":"slide-1","id":"figure","spec":resized}]))).is_ok());
+
+    // Of several IDs in one call, the one that is not there.
+    let two = execute_request(request(&empty, json!([{"op":"add_elements","slide_id":"slide-1","elements":[frame("first", 40.0, 40.0)]}]))).unwrap()["document"].clone();
+    let message = refused(&two, json!({"op":"set_effects","slide_id":"slide-1","ids":["first","second"],"effects":{"glow":null}}));
+    assert!(message.contains("not found: second"), "{message}");
+}
+
+/// A gradient begins with the color of its shape. Another color alone takes its place, and what does not go together is refused in words.
+#[test]
+fn another_fill_takes_the_place_of_a_gradient() {
+    let shape = json!({"type":"shape","id":"shade","x":100,"y":100,"width":300,"height":180,"preset":"rect","fill":"123456","stroke":"000000","stroke_width":2,"rotation":0,"text":"","font_size":24,"color":"000000","bold":false,
+        "visual":{"gradient":{"kind":"linear","angle":60,"stops":[{"offset":0,"color":"123456","opacity":1},{"offset":1,"color":"ABCDEF","opacity":0.4}]}}});
+    let surface = |document: &Value, surface: Value| execute_request(request(document, json!([{"op":"set_surface","slide_id":"slide-1","ids":["shade"],"surface":surface}]))).map(|answer| answer["document"].clone()).map_err(|error| error.to_string());
+    let made = execute_request(request(&original(), json!([{"op":"add_elements","slide_id":"slide-1","elements":[shape]}]))).unwrap()["document"].clone();
+    let reopened = |document: &Value| execute_request(json!({"op":"open_presentation","id":"again","base64":execute_request(json!({"op":"export_presentation","document":document})).unwrap()["base64"]})).unwrap()["document"].clone();
+    for document in [&made, &reopened(&made)] {
+        assert_eq!(element(document, "shade")["visual"]["gradient"]["stops"].as_array().unwrap().len(), 2);
+        for patch in [json!({"fill":"12AB34"}), json!({"fill":"12AB34","gradient":null}), json!({"fill":"@accent1"})] {
+            let changed = surface(document, patch.clone()).unwrap_or_else(|error| panic!("{patch}: {error}"));
+            for shown in [&changed, &reopened(&changed)] {
+                assert_eq!((element(shown, "shade")["fill"].clone(), element(shown, "shade")["visual"]["gradient"].clone()), (patch["fill"].clone(), Value::Null), "{patch}");
+            }
+        }
+        // The same color again changes nothing, and an outline has no part in it.
+        for patch in [json!({"fill":"123456"}), json!({"stroke":"FF0000"})] {
+            assert_eq!(element(&surface(document, patch.clone()).unwrap(), "shade")["visual"]["gradient"], element(document, "shade")["visual"]["gradient"], "{patch}");
+        }
+        let other = json!({"kind":"linear","angle":60,"stops":[{"offset":0,"color":"654321","opacity":1},{"offset":1,"color":"ABCDEF","opacity":1}]});
+        let error = surface(document, json!({"gradient":other})).unwrap_err();
+        assert!(error.contains("first color of a gradient (654321)") && error.contains("(123456)") && error.contains("leave the gradient out"), "{error}");
+        assert_eq!(element(&surface(document, json!({"fill":"654321","gradient":other})).unwrap(), "shade")["fill"], "654321");
+        let error = surface(document, json!({"opacity":0.5})).unwrap_err();
+        assert!(error.contains("a gradient has the opacity of its stops"), "{error}");
+    }
 }

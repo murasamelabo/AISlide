@@ -112,7 +112,8 @@ function DocumentSetupForm({ session, onDocument, onBusy, onExport, onBeforeOpen
     </fieldset>
     <form onSubmit={(event) => { event.preventDefault(); void task.run(async (active) => {
       const document = await session.resizeCanvas({ ...size, mode }, { expectedRevision: revision })
-      if (active()) { setRevision(document.revision); onDocument(document) }
+      const kept = [...new Set(session.renderWarnings?.warnings.filter((warning) => warning.code === 'NATIVE_OBJECT_NOT_RESIZED').map((warning) => warning.page_index + 1))]
+      if (active()) { setRevision(document.revision); onDocument(document); if (kept.length) task.setMessage(`Page size applied. Objects that only PowerPoint can edit keep their size on slide ${kept.join(', ')}.`) }
     }, revision) }}><fieldset disabled={task.busy || stale}><legend>Page size</legend>
       <label>Preset<select value={preset} onChange={(event) => {
         const value = event.target.value; setPreset(value)

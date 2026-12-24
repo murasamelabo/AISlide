@@ -148,6 +148,35 @@ fn master_import_rejects_unrepresented_backgrounds_extensions_and_theme_effects(
 }
 
 #[test]
+fn a_master_of_an_earlier_version_can_be_imported_and_one_with_other_text_styles_cannot() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let exported = execute_request(json!({"op":"export_presentation","document":editing::create("source".into(), "Source".into()).unwrap()})).unwrap();
+    let package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let path = "ppt/slideMasters/slideMaster1.xml";
+    let xml = package.text(path).unwrap().to_owned();
+    let (start, end) = (xml.find("<p:bodyStyle>").unwrap(), xml.find("</p:bodyStyle>").unwrap());
+    let inspect = |style: &str| {
+        let mut package = package.clone();
+        package.replace_part(path, format!("{}<p:bodyStyle>{style}{}", &xml[..start], &xml[end..]).into_bytes()).unwrap();
+        let bytes = STANDARD.encode(package.save().unwrap());
+        (execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":bytes})).unwrap(), bytes)
+    };
+    // The first versions stated the size of the first level and nothing else.
+    let (catalog, bytes) = inspect("<a:lvl1pPr><a:defRPr sz=\"2400\"/></a:lvl1pPr>");
+    assert_eq!(catalog["masters"][0]["importable"], true, "{catalog}");
+    let target = fixture();
+    let input = json!({"kind":"pptx","base64":bytes,"source_sha256":catalog["source_sha256"],"mode":"masters","ids":[catalog["masters"][0]["id"]],"prefix":"brand","name":"Brand"});
+    let preview = execute_request(json!({"op":"preview_master_import","document":target,"expected_revision":0,"expected_hash":target["hash"],"input":input})).unwrap();
+    let applied = execute_request(json!({"op":"import_masters","document":target,"expected_revision":0,"expected_hash":target["hash"],"input":input,"expected_candidate_hash":preview["candidate_hash"]})).unwrap();
+    let saved = execute_request(json!({"op":"export_presentation","document":applied["document"]})).unwrap();
+    let saved = aislide_core::package::Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(saved.text("ppt/slideMasters/slideMaster2.xml").unwrap().contains("<a:lvl5pPr"), "the imported master has the text styles of this version");
+
+    let (catalog, _) = inspect("<a:lvl1pPr algn=\"r\"><a:defRPr sz=\"2400\"/></a:lvl1pPr>");
+    assert_eq!(catalog["masters"][0]["importable"], false, "{catalog}");
+}
+
+#[test]
 fn master_import_rejects_stale_candidates_collisions_and_wrong_dimensions() {
     let source = execute_request(json!({"op":"export_presentation","document":editing::create("source".into(), "Source".into()).unwrap()})).unwrap();
     let catalog = execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":source["base64"]})).unwrap();
@@ -183,20 +212,24 @@ fn master_import_rejects_stale_candidates_collisions_and_wrong_dimensions() {
 }
 
 #[test]
-fn master_import_sample_hides_master_but_keeps_layout_graphics() {
-    let mut source = editing::create("source".into(), "Source".into()).unwrap().deck;
-    let design = source.design.as_mut().unwrap();
-    design.masters[0].elements.push(serde_json::from_value(json!({"type":"rect","id":"hidden-master","x":0,"y":0,"width":80,"height":80,"fill":"AA0000"})).unwrap());
-    design.layouts[0].elements.push(serde_json::from_value(json!({"type":"rect","id":"visible-layout","x":100,"y":0,"width":80,"height":80,"fill":"00AA00"})).unwrap());
-    source.slides[0].hide_master_graphics = true;
-    let exported = execute_request(json!({"op":"export","deck":source})).unwrap();
-    let catalog = execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":exported["base64"]})).unwrap();
-    let original = fixture();
-    let input = json!({"kind":"pptx","base64":exported["base64"],"source_sha256":catalog["source_sha256"],"mode":"slides","ids":[catalog["slides"][0]["id"]],"prefix":"visible","name":"Visible layout"});
-    let preview = execute_request(json!({"op":"preview_master_import","document":original,"expected_revision":0,"expected_hash":original["hash"],"input":input})).unwrap();
-    let layout = preview["design"]["layouts"].as_array().unwrap().last().unwrap();
-    assert!(layout["elements"].as_array().unwrap().iter().any(|element| element["fill"] == "00AA00"));
-    assert!(!layout["elements"].as_array().unwrap().iter().any(|element| element["fill"] == "AA0000"));
+fn master_import_sample_takes_the_graphics_that_its_slide_shows() {
+    // A layout without the graphics of its master keeps its own, and a slide without them has neither those of its layout.
+    for (hidden_by_layout, hidden_by_slide, of_master, of_layout) in [(false, false, true, true), (true, false, false, true), (false, true, false, false)] {
+        let mut source = editing::create("source".into(), "Source".into()).unwrap().deck;
+        let design = source.design.as_mut().unwrap();
+        design.masters[0].elements.push(serde_json::from_value(json!({"type":"rect","id":"graphic-of-master","x":0,"y":0,"width":80,"height":80,"fill":"AA0000"})).unwrap());
+        design.layouts[0].elements.push(serde_json::from_value(json!({"type":"rect","id":"graphic-of-layout","x":100,"y":0,"width":80,"height":80,"fill":"00AA00"})).unwrap());
+        design.layouts[0].hide_master_graphics = hidden_by_layout.then_some(true);
+        source.slides[0].hide_master_graphics = hidden_by_slide;
+        let exported = execute_request(json!({"op":"export","deck":source})).unwrap();
+        let catalog = execute_request(json!({"op":"inspect_master_source","kind":"pptx","base64":exported["base64"]})).unwrap();
+        let original = fixture();
+        let input = json!({"kind":"pptx","base64":exported["base64"],"source_sha256":catalog["source_sha256"],"mode":"slides","ids":[catalog["slides"][0]["id"]],"prefix":"visible","name":"Visible layout"});
+        let preview = execute_request(json!({"op":"preview_master_import","document":original,"expected_revision":0,"expected_hash":original["hash"],"input":input})).unwrap();
+        let layout = preview["design"]["layouts"].as_array().unwrap().last().unwrap();
+        let has = |fill: &str| layout["elements"].as_array().unwrap().iter().any(|element| element["fill"] == fill);
+        assert_eq!((has("AA0000"), has("00AA00")), (of_master, of_layout), "layout {hidden_by_layout}, slide {hidden_by_slide}");
+    }
 }
 
 #[test]
@@ -403,6 +436,8 @@ fn check_insert_title(native: bool) {
         for body in slide["elements"].as_array().unwrap().iter().filter(|element| element["format"]["placeholder"]["kind"] == "body") {
             let mut expected = layout["elements"].as_array().unwrap().iter().find(|element| element["id"] == body["id"]).unwrap().clone();
             expected["format"]["inherit_layout"] = json!(true);
+            // The words of a layout that came from a file are a prompt.
+            if native { expected = serde_json::to_value(aislide_core::rich_text::replace_text_content(serde_json::from_value(expected).unwrap(), String::new()).unwrap()).unwrap(); }
             assert_eq!(body, &expected);
         }
         assert_eq!(inserted["document"]["deck"]["slides"][0], original["deck"]["slides"][0]);

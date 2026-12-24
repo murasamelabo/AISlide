@@ -54,6 +54,9 @@ fn xml_value(node: roxmltree::Node<'_, '_>, shell: bool) -> Option<Value> { xml_
 fn xml_value_bg(node: roxmltree::Node<'_, '_>, shell: bool, ignore_bg: bool) -> Option<Value> {
     use crate::native::{A, P, R};
     if shell && (crate::native::is_shape(node) || ignore_bg && node.has_tag_name((P, "bg")) || node.has_tag_name((P, "clrMapOvr")) && !crate::native::unsupported_color_mapping(node.parent().unwrap_or(node))) { return None; }
+    // The text styles that AISlide gives a master follow the sizes on its layouts, which a shell does not have, and earlier versions wrote less
+    // of them. The imported master gets them again.
+    if shell && node.has_tag_name((P, "txStyles")) && crate::design::color_slot("accent1") == "accent1" && crate::text_styles::written_by_aislide(node) { return Some(json!("own text styles")); }
     let attributes: BTreeMap<_, _> = if shell && node.has_tag_name((P, "clrMap")) && crate::native::apply_color_map_node(&mut crate::design::ColorMap::default(), node) {
         crate::design::COLOR_MAP_KEYS.into_iter().map(|key| (format!(":{key}"), crate::design::ColorMap::default().resolve(key))).collect()
     } else {
@@ -101,7 +104,7 @@ fn check_part(source: &Source, part: &NativePart, elements: &[Element], theme: &
             }
         }
     }
-    for element in elements { crate::native_save::check_copy_element(&source.package, part, element, theme, source.scale)?; }
+    for element in elements { crate::native_save::check_copy_element(&source.package, part, element, theme, source.scale, false)?; }
     Ok(())
 }
 
@@ -211,7 +214,7 @@ fn sample_elements(slide: &Slide, master: &Master, layout: &SlideLayout) -> Resu
     }
     let mut elements = Vec::new();
     for (layer, original) in [&master.elements, &layout.elements].into_iter().enumerate() {
-        if layer == 0 && slide.hide_master_graphics { continue; }
+        if slide.hide_master_graphics || layer == 0 && layout.hides_master() { continue; }
         let visible: Vec<_> = original.iter().filter(|element| !placeholder(element)).cloned().collect();
         elements.extend(remap(&visible, &format!("layer-{layer}"))?);
     }
@@ -234,7 +237,7 @@ fn candidate(document: document::Verified<'_>, revision: u64, hash: &str, input:
     let mut deck = document.deck.clone();
     let design = deck.design.get_or_insert_with(|| {
         let mut design = crate::design::Design::default();
-        design.layouts.retain(|layout| layout.elements.is_empty());
+        design.layouts.retain(|layout| layout.is_blank());
         design
     });
     let mut master_ids = Vec::new(); let mut layout_ids = Vec::new();
@@ -262,7 +265,7 @@ fn candidate(document: document::Verified<'_>, revision: u64, hash: &str, input:
                 let layout_id = format!("{}-l{}", input.prefix, layout_ids.len() + 1);
                 let background = crate::design::slide_background(slide, Some(source_design)).to_owned();
                 design.masters.push(Master { id: master_id.clone(), name, background, elements: Vec::new(), theme: Some(crate::design::master_theme(source_design, &master.id).clone()) });
-                design.layouts.push(SlideLayout { id: layout_id.clone(), name: if slide.title.chars().count() <= 100 { slide.title.clone() } else { format!("{} {}", input.name, index + 1) }, master_id: master_id.clone(), source_id: None, background: None, elements });
+                design.layouts.push(SlideLayout { id: layout_id.clone(), name: if slide.title.chars().count() <= 100 { slide.title.clone() } else { format!("{} {}", input.name, index + 1) }, master_id: master_id.clone(), source_id: None, background: None, hide_master_graphics: None, elements });
                 layout_ids.push(layout_id);
             }
         }
@@ -284,7 +287,7 @@ fn previews(deck: &Deck, layouts: &[String]) -> Result<Vec<Slide>> {
         let mut preview = crate::editing::create("master-preview".into(), "Master preview".into())?.deck;
         preview.width = deck.width; preview.height = deck.height; preview.design = deck.design.clone();
         let slide_id = preview.slides[0].id.clone();
-        let mut slide = crate::design::assign_layout(preview, &slide_id, id)?.slides.remove(0);
+        let mut slide = crate::design::put_on_layout(preview, &slide_id, id, false, true)?.slides.remove(0);
         slide.id = format!("preview-{id}");
         slides.push(slide);
     }

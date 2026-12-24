@@ -1,0 +1,305 @@
+﻿import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import * as lucideExports from 'lucide-react';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { z } from 'zod';
+import { catalogIcon, catalogPicture, contrast, createIconNames, defaultThemeColors, guidedNotes, guidedThemeColors, iconSchemas, pictureOnly, withExampleIcons } from './icon-names.mjs';
+
+const metadata = JSON.parse(await readFile(new URL('../apps/studio/src/lucide-categories.json', import.meta.url), 'utf8'));
+const library = async () => ({ icons: lucideExports.icons, exports: lucideExports, createElement, render: renderToStaticMarkup, metadata });
+const signal = new AbortController().signal;
+
+// Stands for create_graph_icon of the core: a picture that says what it shows, such as "shield-check 1976D2 1.8".
+const describeSvg = (base64) => {
+  const svg = Buffer.from(base64, 'base64').toString('utf8');
+  return `${/class="lucide lucide-([a-z0-9-]+)/.exec(svg)[1]} ${/stroke="#([0-9A-F]{6})"/.exec(svg)[1]} ${/stroke-width="([\d.]+)"/.exec(svg)[1]}`;
+};
+const shows = (icon) => Buffer.from(icon.base64, 'base64').toString('utf8');
+// The icons of a value in the order in which they stand in it.
+const iconsIn = (value) => value && typeof value === 'object'
+  ? Object.entries(value).flatMap(([key, item]) => key === 'icon' && item ? [item] : iconsIn(item)) : [];
+
+const theme = (accent1, accent2, more) => ({ name: 'Synthetic', colors: { accent1, accent2, ...more }, fonts: {} });
+// Two slides on masters with themes of their own, and one without a layout, which uses the first one.
+const deck = {
+  slides: [{ id: 'blue', layout_id: 'on-blue', background: '@lt1' }, { id: 'red', layout_id: 'on-red', background: '@lt1' }, { id: 'none', background: '@lt1' }, { id: 'dark', layout_id: 'on-dark', background: '@lt1', inherit_background: true }],
+  design: {
+    theme: theme('111111', '222222'),
+    masters: [{ id: 'blue', background: '@lt1', theme: theme('0033AA', '005544') }, { id: 'red', background: '@lt1', theme: theme('AA0011', '664400') }, { id: 'plain', background: '@dk1' }],
+    layouts: [{ id: 'on-blue', master_id: 'blue', background: null }, { id: 'on-red', master_id: 'red', background: null }, { id: 'on-dark', master_id: 'plain', background: null }],
+  },
+};
+const guided = { brand_color: '7A1FA2', slides: [] };
+
+function fixture(more = {}) {
+  const drawn = [];
+  const names = createIconNames({
+    library, concurrency: 2, deck: () => deck,
+    together: (abort, send) => Promise.all(send(abort)),
+    guidedInput: (input, input_id) => input ?? (input_id === 'gi-stored' ? guided : assert.fail('Unknown input_id')),
+    draw: async ({ base64, mime_type }) => { assert.equal(mime_type, 'image/svg+xml'); drawn.push(describeSvg(base64)); return { base64: Buffer.from(drawn.at(-1)).toString('base64'), mime_type: 'image/png', alt: 'of the core' }; },
+    ...more,
+  });
+  return { ...names, drawn, shown: async (tool, input) => iconsIn(await names.resolve(tool, input, signal)).map(shows) };
+}
+
+const icon = { name: 'shield-check' };
+const part = (data) => ({ version: 1, preset: 'any', title: 'Synthetic', data });
+const cards = (more) => part({ kind: 'icon_cards', cards: [{ label: 'A', icon, ...more }, { label: 'B', icon: null }] });
+const graph = (node, group) => ({ version: 1, title: 'Synthetic', nodes: [{ id: 'a', label: 'A', icon, ...node }, { id: 'b', label: 'B' }], ...(group ? { groups: [{ id: 'g', label: 'G', ...group }] } : {}) });
+
+test('every tool that takes a part or a graph gets a picture for an icon by name, in the colors of its slide, theme or brand', async () => {
+  const { shown, resolve, drawn } = fixture();
+  const deck_id = 'open';
+  for (const [tool, input, ...expected] of [
+    ['add_part', { deck_id, slide_id: 'blue', id: 'p', spec: cards() }, 'shield-check 0033AA 1.8'],
+    ['update_part', { deck_id, slide_id: 'red', id: 'p', spec: part({ kind: 'icon_rows', rows: [{ label: 'A', icon }] }) }, 'shield-check AA0011 1.8'],
+    ['add_part', { deck_id, slide_id: 'none', id: 'p', spec: part({ kind: 'icon_columns', items: [{ label: 'A', icon }] }) }, 'shield-check 0033AA 1.8'],
+    ['create_part', { id: 'p', spec: part({ kind: 'step_cards', steps: [{ label: 'A', icon }], accent: '@accent3' }), theme: theme('123456', '654321', { accent3: '7711AA' }) }, 'shield-check 7711AA 1.8'],
+    ['create_part', { id: 'p', spec: cards() }, `shield-check ${defaultThemeColors.accent1} 1.8`],
+    ['create_part', { id: 'p', spec: part({ kind: 'comparison_panels', panels: [{ items: [{ text: 'A', icon }] }, { items: [{ text: 'B', icon }] }] }) }, `shield-check ${defaultThemeColors.dk2} 1.8`, `shield-check ${defaultThemeColors.accent1} 1.8`],
+    ['create_part', { id: 'p', spec: part({ kind: 'diagram', graph: graph() }) }, `shield-check ${defaultThemeColors.accent1} 1.8`],
+    ['create_graph', { id: 'g', spec: graph({}, { icon: { name: 'cloud', color: '@accent2' } }), theme: theme('123456', '654321') }, 'shield-check 123456 1.8', 'cloud 654321 1.8'],
+    ['add_graph', { deck_id, slide_id: 'red', id: 'g', spec: graph() }, 'shield-check AA0011 1.8'],
+    ['update_graph', { deck_id, slide_id: 'red', id: 'g', spec: graph({ stroke: '@accent2' }) }, 'shield-check 664400 1.8'],
+    ['apply_graph', { deck_id, slide_id: 'red', id: 'g', operations: [{ op: 'put_node', node: graph().nodes[0] }, { op: 'put_group', group: { id: 'g', label: 'G', icon } }] }, 'shield-check AA0011 1.8', 'shield-check AA0011 1.8'],
+    ['apply_operations', { deck_id, operations: [{ op: 'add_part', slide_id: 'blue', id: 'p', spec: cards() }, { op: 'add_graph', slide_id: 'red', id: 'g', spec: graph() }, { op: 'compose_slide', slide_id: 'none', id: 'c', spec: { title: 'T', blocks: [{ kind: 'part', spec: cards() }] } }] }, 'shield-check 0033AA 1.8', 'shield-check AA0011 1.8', 'shield-check 0033AA 1.8'],
+    ['compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', blocks: [{ kind: 'part', spec: cards() }, { kind: 'graph', input: graph() }] } }, 'shield-check AA0011 1.8', 'shield-check AA0011 1.8'],
+    ['compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'part', spec: cards({ accent: '@accent2' }) } } } }, 'shield-check 664400 1.8'],
+    ['validate_guided_presentation', { input: { brand_color: 'AA0011', slides: [{ id: 'one', part: cards() }] } }, 'shield-check AA0011 1.8'],
+    ['validate_guided_presentation', { input_id: 'gi-stored', replace_slides: [{ id: 'one', part: cards() }] }, 'shield-check 7A1FA2 1.8'],
+    ['validate_guided_presentation', { input_id: 'gi-stored', add_slides: [{ id: 'new', part: cards() }], set: { brand_color: '00695C' } }, 'shield-check 00695C 1.8'],
+    ['create_guided_presentation', { input: { slides: [{ id: 'one', part: cards() }] } }, 'shield-check 1976D2 1.8'],
+    ['preview_slide_revision', { deck_id, slide_id: 'red', edits: [{ op: 'update_part', id: 'p', spec: cards() }, { op: 'update_graph', id: 'g', spec: graph() }] }, 'shield-check AA0011 1.8', 'shield-check AA0011 1.8'],
+  ]) assert.deepEqual(await shown(tool, input), expected, `${tool} ${JSON.stringify(input).slice(0, 160)}`);
+  // What stands beside the icon stays, the alt of the core's picture does not, and the input of the call is not changed.
+  const input = { deck_id, slide_id: 'blue', id: 'p', spec: cards({ detail: 'Kept' }) };
+  const before = structuredClone(input);
+  const { spec } = await resolve('add_part', input, signal);
+  assert.deepEqual(input, before);
+  assert.deepEqual(spec, { ...input.spec, data: { ...input.spec.data, cards: [{ label: 'A', icon: { base64: spec.data.cards[0].icon.base64, mime_type: 'image/png', alt: '', decorative: true }, detail: 'Kept' }, { label: 'B', icon: null }] } });
+  assert.equal(new Set(drawn).size, drawn.length, 'equal icons are drawn once');
+});
+
+test('an input without a name is passed on as it is, without loading the library', async () => {
+  const { resolve } = fixture({ library: () => assert.fail('The library was loaded') });
+  const input = { deck_id: 'open', slide_id: 'blue', spec: cards({ icon: { asset_id: 'handle' } }) };
+  assert.equal(await resolve('add_part', input, signal), input);
+});
+
+test('name, color and stroke width are taken in every spelling, and prepared pictures stay beside them', async () => {
+  const { shown, resolve } = fixture();
+  const input = (icons) => ({ deck_id: 'open', slide_id: 'blue', spec: part({ kind: 'icon_cards', cards: icons.map((value) => ({ label: 'A', icon: value })) }) });
+  assert.deepEqual(await shown('add_part', input([{ name: 'shield_check', color: 'abcdef' }, { name: 'ShieldCheck', color: '@accent2', stroke_width: 2.5 }, { name: 'fingerprint', color: '@hlink' }])),
+    ['shield-check ABCDEF 1.8', 'shield-check 005544 2.5', `fingerprint-pattern ${defaultThemeColors.hlink} 1.8`]);
+  const prepared = { base64: 'AAAA', mime_type: 'image/png', alt: 'Kept' };
+  const icons = iconsIn(await resolve('add_part', input([prepared, icon, { asset_id: 'handle' }]), signal));
+  assert.deepEqual([icons[0], icons[2]], [prepared, { asset_id: 'handle' }]);
+  assert.equal(shows(icons[1]), 'shield-check 0033AA 1.8');
+});
+
+test('an icon by name is decorative unless it has a description or the client says that it means something', async () => {
+  const { resolve } = fixture();
+  for (const [given, expected] of [
+    [{}, { alt: '', decorative: true }], [{ alt: ' ' }, { alt: '', decorative: true }], [{ decorative: true }, { alt: '', decorative: true }],
+    [{ alt: 'A shield' }, { alt: 'A shield' }], [{ alt: 'A shield', decorative: false }, { alt: 'A shield', decorative: false }], [{ decorative: false }, { alt: 'Shield Check icon', decorative: false }],
+    // The core refuses a decoration with a description, as for a prepared picture.
+    [{ alt: 'A shield', decorative: true }, { alt: 'A shield', decorative: true }],
+  ]) {
+    const [{ base64: _picture, mime_type: _type, ...rest }] = iconsIn(await resolve('create_part', { spec: cards({ icon: { ...icon, ...given } }) }, signal));
+    assert.deepEqual(rest, expected, JSON.stringify(given));
+  }
+});
+
+test('an icon without a color takes one from its surroundings that is readable where it stands', async () => {
+  const { shown } = fixture();
+  const colorOf = async (slide_id, spec) => (await shown('add_graph', { deck_id: 'open', slide_id, spec }))[0].split(' ')[1];
+  const { lt1 } = defaultThemeColors;
+  for (const [what, node, group, expected, slide_id = 'blue'] of [
+    ['the outline of a node', { stroke: '@accent2' }, undefined, '005544'],
+    ['the text color of a node', { fill: '@accent1', color: '@lt1', stroke: '@accent1' }, undefined, lt1],
+    ['the default text color is not a choice', { color: '@dk1', stroke: 'AA3300' }, undefined, 'AA3300'],
+    ['an outline too pale to see', { stroke: 'EEEEEE' }, undefined, '0033AA'],
+    ['a node filled in the accent, with text in the default color', { fill: '@accent1' }, undefined, lt1],
+    ['a pale node filled in yellow', { fill: 'FFDD55' }, undefined, '0033AA'],
+    ['a node that is only its icon, on a dark slide', { presentation: 'icon' }, undefined, lt1, 'dark'],
+    ['a node that is only its icon, in a pale group on a dark slide', { presentation: 'icon', group: 'g' }, { fill: '@lt1' }, '111111', 'dark'],
+    ['a node that is only its icon, in a group in the accent', { presentation: 'icon', group: 'g' }, { fill: '@accent1' }, lt1],
+  ]) assert.equal(await colorOf(slide_id, graph(node, group)), expected, what);
+  for (const [what, group, expected] of [
+    ['the accent on a group', {}, '0033AA'], ['the outline of a group', { stroke: '@accent2' }, '005544'], ['the heading of a group', { fill: '@dk1', header_color: '@lt1' }, lt1],
+  ]) assert.equal(await colorOf('blue', { nodes: [{ id: 'a', label: 'A' }], groups: [{ id: 'g', label: 'G', icon, ...group }] }), expected, what);
+
+  // A batch that paints the slide first: the icon stands on the new background, on its own slide only and not on a background set later.
+  const only = (slide_id) => ({ op: 'add_graph', slide_id, id: 'g', spec: graph({ presentation: 'icon' }) });
+  const paint = (slide_id, color) => ({ op: 'set_slide_background', slide_id, color });
+  assert.deepEqual(await shown('apply_operations', { deck_id: 'open', operations: [paint('blue', '@dk1'), only('blue'), only('red'), paint('red', '@dk1')] }),
+    [`shield-check ${lt1} 1.8`, 'shield-check AA0011 1.8']);
+
+  // A pale brand color is darkened until it stands out from its own tint and keeps its hue; a brand color that is dark enough stays.
+  const [, onPale] = (await shown('create_guided_presentation', { input: { brand_color: 'FFD54F', slides: [{ part: cards() }] } }))[0].split(' ');
+  assert.equal(onPale, '99802F');
+  assert.ok(contrast(onPale, 'FFFAEA') >= 3);
+  // Panels: their own accent, on the disc that they name.
+  const panel = async (more) => (await shown('create_part', { spec: part({ kind: 'comparison_panels', panels: [{ items: [{ text: 'A', icon }], ...more }, { items: [{ text: 'B' }] }] }) }))[0].split(' ')[1];
+  assert.equal(await panel({ accent: '@accent3' }), defaultThemeColors.accent3);
+  assert.equal(await panel({ accent: '@accent3', icon_fill: '@accent3' }), lt1);
+  assert.deepEqual(guidedThemeColors('ffd54f'), guidedThemeColors('FFD54F'));
+});
+
+test('unknown names come in one error with their places and near names, and nothing is drawn', async () => {
+  const { resolve, drawn } = fixture();
+  const input = { deck_id: 'open', operations: [
+    { op: 'add_part', slide_id: 'blue', spec: part({ kind: 'icon_cards', cards: [{ label: 'A', icon: { name: 'secure-shield' } }, { label: 'B', icon }, { label: 'C', icon: { name: 'secure-shield' } }] }) },
+    { op: 'add_graph', slide_id: 'blue', spec: graph({ icon: { name: 'qqqq' } }) },
+  ] };
+  await assert.rejects(resolve('apply_operations', input, signal), { message: [
+    '/operations/0/spec/data/cards/0/icon/name, /operations/0/spec/data/cards/2/icon/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck, Shield, ShieldCog, ShieldHalf, ShieldKeyhole',
+    '/operations/1/spec/nodes/0/icon/name: icon "qqqq" is not in the installed Lucide library; search for one with lucide_icons',
+  ].join('\n') });
+  for (const tool of ['layout_graph', 'transform_graph']) await assert.rejects(resolve(tool, { spec: graph({ icon: { name: 'databse' } }) }, signal), /^Error: \/spec\/nodes\/0\/icon\/name: icon "databse" .*near names: Database, /);
+  assert.deepEqual(drawn, []);
+});
+
+test('an icon is drawn once for all its uses, also in the next call, until 256 others have taken its place', async () => {
+  const { shown, drawn } = fixture();
+  const input = (icons) => ({ spec: part({ kind: 'icon_cards', cards: icons.map((value) => ({ label: 'A', icon: value })) }) });
+  const first = await shown('create_part', input([icon, { name: 'ShieldCheck' }, { ...icon, alt: 'Described' }]));
+  assert.deepEqual(drawn, [`shield-check ${defaultThemeColors.accent1} 1.8`]);
+  assert.deepEqual(await shown('create_part', input([icon])), first.slice(0, 1), 'the call that applies a preview gets the same picture');
+  assert.equal(drawn.length, 1);
+  await shown('create_part', input([{ ...icon, color: '123456' }, { ...icon, stroke_width: 2 }]));
+  assert.equal(drawn.length, 3, 'another color or stroke width is another picture');
+  const others = Object.keys(lucideExports.icons).filter((name) => name !== 'ShieldCheck').slice(0, 255).map((name) => ({ name }));
+  await shown('create_part', input([icon, ...others]));
+  assert.equal(drawn.length, 258);
+  await shown('create_part', input([icon]));
+  assert.equal(drawn.length, 258, 'a use keeps an icon among the last 256');
+  await shown('create_part', input([{ ...icon, color: '123456' }]));
+  assert.equal(drawn.length, 259, 'the icons used longest ago are gone');
+});
+
+test('icons are drawn side by side as far as the core allows, and an aborted call or a failure ends the drawing', async () => {
+  const wanted = Object.keys(lucideExports.icons).slice(0, 7);
+  const input = { spec: part({ kind: 'icon_cards', cards: wanted.map((name) => ({ label: name, icon: { name } })) }) };
+  // As sendTogether of the server: a failure cancels the other requests and is reported once they have ended.
+  const together = async (outer, send) => {
+    const others = new AbortController();
+    const results = await Promise.allSettled(send(AbortSignal.any([outer, others.signal])).map((sent) => sent.catch((error) => { others.abort(); throw error; })));
+    const failed = results.find(({ status }) => status === 'rejected');
+    if (failed) throw failed.reason;
+  };
+  let running = 0;
+  let most = 0;
+  let started = 0;
+  const onStart = new Map();
+  const draw = async ({ base64 }, { signal: abort }) => {
+    started += 1;
+    most = Math.max(most, running += 1);
+    onStart.get(started)?.();
+    try {
+      await new Promise((done, reject) => { const timer = setTimeout(done, 5); abort.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Operation cancelled')); }, { once: true }); });
+      if (onStart.has('fail')) throw new Error('The core failed');
+      return { base64, mime_type: 'image/png' };
+    } finally { running -= 1; }
+  };
+  await fixture({ draw, together }).resolve('create_part', input, signal);
+  assert.deepEqual([started, most, running], [7, 2, 0]);
+
+  started = 0;
+  const abort = new AbortController();
+  onStart.set(4, () => abort.abort());
+  await assert.rejects(fixture({ draw, together }).resolve('create_part', input, abort.signal), { message: 'Operation cancelled' });
+  assert.ok(started <= 5 && running === 0, `${started} icons were started`);
+  onStart.clear();
+
+  started = 0;
+  onStart.set('fail', undefined);
+  await assert.rejects(fixture({ draw, together }).resolve('create_part', input, signal), { message: 'The core failed' });
+  assert.ok(started <= 3 && running === 0, `${started} icons were started`);
+});
+
+test('layout_graph and transform_graph send a small picture to the core and answer with the names', async () => {
+  const { resolve, keepNames, drawn } = fixture();
+  const prepared = { base64: 'AAAA', mime_type: 'image/png', alt: 'Kept' };
+  const spec = { version: 1, title: 'T', nodes: [{ id: 'a', label: 'A', icon: { name: 'cloud', color: '@accent2' } }, { id: 'b', label: 'B', icon: prepared }, { id: 'c', label: 'C', icon: { name: 'database', alt: 'Records' } }] };
+  const input = { input: spec };
+  assert.equal(await resolve('layout_graph', input, signal), input, 'the names are checked and stay');
+  let sent;
+  const answer = await keepNames(spec, async (value) => { sent = value; return { ...value, nodes: value.nodes.toReversed().map((node) => ({ ...node, x: 0 })) }; });
+  assert.deepEqual(sent.nodes[1].icon, prepared);
+  for (const index of [0, 2]) {
+    assert.deepEqual(Object.keys(sent.nodes[index].icon).sort(), ['alt', 'base64', 'mime_type']);
+    assert.ok(sent.nodes[index].icon.base64.length < 100);
+  }
+  assert.deepEqual(answer.nodes, spec.nodes.toReversed().map((node) => ({ ...node, x: 0 })));
+  assert.deepEqual(drawn, []);
+});
+
+test('a guided deck with icons by name gets readable notes, unless its input chooses them', () => {
+  const input = { title: 'T', slides: [] };
+  assert.equal(guidedNotes(input, false), input);
+  assert.deepEqual(guidedNotes(input, true), { ...input, authoring: { ledger_notes: 'summary' } });
+  for (const ledger_notes of ['full', 'summary', 'none']) {
+    const chosen = { ...input, authoring: { ledger_notes } };
+    assert.equal(guidedNotes(chosen, true), chosen);
+  }
+  assert.deepEqual(guidedNotes({ ...input, authoring: { context: 'reading', ledger_notes: null } }, true).authoring, { context: 'reading', ledger_notes: 'summary' });
+  assert.deepEqual(guidedNotes({ ...input, authoring: {} }, true).authoring, { density: 'comfortable', ledger_notes: 'summary' }, 'an empty authoring asks for the default typography');
+});
+
+const fields = { base64: z.string().min(1), mime_type: z.enum(['image/png', 'image/jpeg']), alt: z.string().max(500), decorative: z.boolean(), asset_id: z.string(), color: z.string().regex(/^(?:[0-9a-fA-F]{6}|@accent[1-6])$/) };
+
+test('an icon field takes one of its three forms, and a picture field refuses a name with what it wants', () => {
+  const { graphIcon, graphPicture } = iconSchemas(fields);
+  const prepared = { base64: 'AAAA', mime_type: 'image/png' };
+  const accepts = (schema, value) => schema.safeParse(value).success;
+  for (const value of [icon, { ...icon, color: '@accent1', stroke_width: 1, alt: 'A', decorative: false }, prepared, { ...prepared, alt: '', decorative: true }, { asset_id: 'handle' }, { asset_id: 'handle', mime_type: 'image/png' }]) assert.ok(accepts(graphIcon, value), JSON.stringify(value));
+  for (const value of [{}, { ...icon, ...prepared }, { ...icon, asset_id: 'handle' }, { ...icon, mime_type: 'image/png' }, { ...prepared, asset_id: 'handle' }, { base64: 'AAAA' }, { ...prepared, color: '@accent1' }, { asset_id: 'handle', stroke_width: 2 }, { ...icon, stroke_width: 4 }, { ...icon, color: 'blue' }, { name: '' }, { ...icon, size: 24 }]) assert.ok(!accepts(graphIcon, value), JSON.stringify(value));
+  for (const value of [prepared, { asset_id: 'handle' }]) assert.ok(accepts(graphPicture, value), JSON.stringify(value));
+  const wants = /^This field takes a picture \(base64 with mime_type, or the asset_id of a registered PNG or JPEG\), not an icon by name/;
+  assert.match(graphPicture.safeParse(icon).error.issues[0].message, wants);
+  const block = z.object({ kind: z.literal('image'), base64: z.string() }, pictureOnly).strict();
+  assert.match(block.safeParse({ kind: 'image', ...icon }).error.issues.find(({ code }) => code === 'unrecognized_keys').message, wants);
+  assert.match(block.safeParse({ kind: 'image', base64: 'AAAA', nome: 'x' }).error.issues[0].message, /Unrecognized key/);
+
+  // What a tool publishes: the fields once, and the picture as the icon without the name.
+  const published = z.toJSONSchema(z.object({ icon: graphIcon.optional(), other: graphIcon, image: graphPicture }), { io: 'input', reused: 'ref' });
+  const definitions = Object.values(published.$defs).filter(({ properties }) => properties?.base64);
+  assert.equal(definitions.length, 1);
+  assert.deepEqual(definitions[0].oneOf.map(({ required }) => required), [['name'], ['asset_id'], ['base64', 'mime_type']]);
+  assert.deepEqual(published.properties.image.not, { required: ['name'] });
+  assert.equal(published.properties.image.$ref, published.properties.other.$ref);
+});
+
+test('the catalog schemas offer the same forms, and the examples of the catalog use names of the library', () => {
+  const picture = { type: 'object', additionalProperties: false, description: 'A picture.', properties: { base64: { type: 'string' }, asset_id: { type: 'string' } } };
+  const published = catalogIcon(picture, fields.color);
+  assert.deepEqual(Object.keys(published.properties), ['name', 'color', 'stroke_width', 'base64', 'asset_id']);
+  assert.deepEqual(published.oneOf.map(({ required }) => required), [['name'], ['asset_id'], ['base64', 'mime_type']]);
+  assert.match(published.description, /by name.*A picture\.$/);
+  const card = { icon: { anyOf: [{ $ref: '#/$defs/GraphIcon' }, { type: 'null' }] }, image: { anyOf: [{ $ref: '#/$defs/GraphIcon' }, { type: 'null' }] } };
+  catalogPicture(card);
+  assert.deepEqual(card.icon.anyOf[0], { $ref: '#/$defs/GraphIcon' });
+  assert.deepEqual(card.image.anyOf[0].not, { required: ['name'] });
+  const column = { image: { $ref: '#/$defs/GraphIcon' }, label: { type: 'string' } };
+  catalogPicture(column);
+  assert.deepEqual(column.image.not, { required: ['name'] });
+
+  const items = (count) => Array.from({ length: count }, (_, index) => ({ label: `${index}` }));
+  const catalog = { version: 1, presets: [
+    { id: 'list-horizontal/icon-cards', example: { title: 'T', data: { kind: 'icon_cards', cards: items(3) } } }, { id: 'list/icon-rows', example: { data: { kind: 'icon_rows', rows: items(3) } } },
+    { id: 'list-horizontal/icon-columns', example: { data: { kind: 'icon_columns', items: items(3) } } }, { id: 'flow/cards', example: { data: { kind: 'step_cards', steps: items(3) } } },
+    { id: 'contrast/panels', example: { data: { kind: 'comparison_panels', panels: [{ label: 'L', items: items(4) }, { label: 'R', items: items(4) }] } } }, { id: 'flow/process', example: { data: { kind: 'items', items: items(3) } } }, { id: 'flow/cards' },
+  ] };
+  const before = structuredClone(catalog);
+  const shown = withExampleIcons(catalog);
+  assert.deepEqual(catalog, before);
+  assert.deepEqual(shown.presets.map((preset) => iconsIn(preset).length), [3, 3, 3, 3, 8, 0, 0]);
+  assert.equal(shown.presets[0].example.title, 'T');
+  const kebab = (name) => name.replace(/([a-z0-9])([A-Z])|([a-zA-Z])(\d)/g, '$1$3-$2$4').toLowerCase();
+  const present = new Set(Object.keys(lucideExports.icons).map(kebab));
+  for (const { name } of iconsIn(shown)) assert.ok(present.has(name), name);
+});

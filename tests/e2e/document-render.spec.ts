@@ -1,16 +1,19 @@
 ﻿import { test, expect, type Page } from '@playwright/test';
-import type { Element, ChartKind } from '../../packages/client/types';
+import type { Element, ChartKind, RichParagraph } from '../../packages/client/types';
 import sharp from 'sharp';
 
 const bounds = { id: 'content', x: 80, y: 80, width: 800, height: 480 };
 const text: Extract<Element, { type: 'text' }> = { ...bounds, type: 'text', text: 'Heading\nSecond', font_size: 24, color: '202525', bold: false };
 
-async function render(page: Page, elements: Element[]) {
+// With `edited` the document comes from the core, which takes edits of no other one.
+async function render(page: Page, elements: Element[], edited = false) {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route('**/api/core', async (route) => {
     if (route.request().postDataJSON().op !== 'create_presentation') return route.continue();
-    await route.fulfill({ json: { version: 1, id: 'render-fixture', revision: 0, hash: 'synthetic', sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Synthetic renderer fixture', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Renderer', notes: '', background: 'FFFFFF', elements }] } } });
+    const deck = { version: 1, title: 'Synthetic renderer fixture', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Renderer', notes: '', background: 'FFFFFF', elements }] };
+    if (edited) return route.fulfill({ response: await route.fetch({ postData: { op: 'new_document', id: 'render-fixture', deck } }) });
+    await route.fulfill({ json: { version: 1, id: 'render-fixture', revision: 0, hash: 'synthetic', sources: [], bindings: [], parts: [], deck } });
   });
   await page.goto('/');
   await expect(page.locator('.slide-stage [data-element-id]').first()).toBeVisible();
@@ -33,6 +36,147 @@ test('rich paragraphs retain runs, units, numbering, language and explicit false
   await expect(run).toHaveCSS('background-color', 'rgb(255, 255, 0)');
   await expect(run).toHaveCSS('vertical-align', '9px');
   await expect(page.locator('.slide-stage .document-list-marker')).toHaveText('IV.');
+  const numbered = page.locator('.slide-stage .document-paragraph').nth(1);
+  await expect(numbered).toHaveCSS('margin-left', '72px');
+  await expect(numbered).toHaveCSS('text-indent', '-36px');
+});
+
+// A key figure with its change and its plan below it is one text: small lines take the room of small text, as in the core and in PowerPoint.
+test('a line is as high as the largest words of its paragraph, whatever the size of the frame', async ({ page }) => {
+  const paragraphs: RichParagraph[] = [
+    { runs: [{ text: '12.4' }, { text: ' B', style: { font_size: 18 } }] },
+    { space_before: { kind: 'percent', value: 50000 }, runs: [{ text: '+8.2%', style: { font_size: 16 } }] },
+    { line_spacing: { kind: 'points', value: 900 }, runs: [{ text: 'Plan', style: { font_size: 20 } }] },
+    { runs: [{ text: '' }] },
+    { runs: [{ text: 'Large', style: { font_size: 80 } }, { text: ' and usual' }] },
+  ];
+  await render(page, [{ ...text, font_size: 44, text: paragraphs.map((paragraph) => paragraph.runs.map((run) => run.text).join('')).join('\n'), format: { paragraphs } }]);
+  const shown = page.locator('.slide-stage .document-paragraph');
+  expect(await shown.evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).offsetHeight))).toEqual([51, 18, 20, 51, 92]);
+  await expect(shown.nth(1)).toHaveCSS('margin-top', '8px');
+  await expect(shown.nth(4).locator('span').nth(1)).toHaveCSS('font-size', '44px');
+});
+
+// Where each line of a part of a paragraph starts, in pixels of the text box. The browser gives the space at the end of a line a rectangle of its own.
+const lines = (part: HTMLElement | SVGElement) => {
+  const box = part.closest('.document-paragraph')!.parentElement!;
+  const place = box.getBoundingClientRect();
+  const scale = place.width / box.offsetWidth;
+  const starts = new Map<number, number>();
+  for (const { top, left } of part.getClientRects()) {
+    const line = Math.round((top - place.top) / scale);
+    starts.set(line, Math.min(starts.get(line) ?? Infinity, (left - place.left) / scale));
+  }
+  return [...starts].map(([top, left]) => ({ top, left }));
+};
+
+test('list lines start below their text, and numbers and bullets follow the rules of the core', async ({ page }) => {
+  const long = 'A first point that is long enough to need a second and a third line in this narrow text element';
+  const paragraphs: RichParagraph[] = [
+    { runs: [{ text: 'Heading' }] },
+    { bullet: 'numbered', runs: [{ text: long }] },
+    { bullet: 'numbered', runs: [{ text: '' }] },
+    { bullet: 'numbered', runs: [{ text: 'Second', style: { font_size: 16, color: 'CC0000', bold: true, underline: true, highlight: 'FFFF00' } }] },
+    { bullet: 'bullet', level: 1, runs: [{ text: long }] },
+    { bullet: 'bullet', runs: [{ text: '' }] },
+    { bullet: 'numbered', number_start: 9, runs: [{ text: long }] },
+    { bullet: 'numbered', number_start: 9, runs: [{ text: long }] },
+    { margin_left: 285750, indent: -285750, runs: [{ text: `1.\t${long}` }] },
+    { bullet: 'bullet', bullet_color: '0066CC', runs: [{ text: 'Label\tValue' }] },
+  ];
+  await render(page, [{ ...text, width: 360, text: paragraphs.map((paragraph) => paragraph.runs.map((run) => run.text).join('')).join('\n'), format: { paragraphs } }]);
+  const markers = page.locator('.slide-stage .document-list-marker');
+  await expect(markers).toHaveText(['1.', '2.', '\u2022', '9.', '10.', '\u2022']);
+  // The number looks like the text behind it, but is neither underlined nor highlighted.
+  await expect(markers.nth(1)).toHaveCSS('font-size', '16px');
+  await expect(markers.nth(1)).toHaveCSS('font-weight', '700');
+  await expect(markers.nth(1)).toHaveCSS('color', 'rgb(204, 0, 0)');
+  await expect(markers.nth(1)).toHaveCSS('text-decoration-line', 'none');
+  await expect(markers.nth(1)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // A color of its own is that of the bullet alone.
+  await expect(markers.nth(5)).toHaveCSS('color', 'rgb(0, 102, 204)');
+  await expect(page.locator('.slide-stage .document-paragraph').nth(9).locator('.document-tabs')).not.toHaveCSS('color', 'rgb(0, 102, 204)');
+  const paragraph = (index: number) => page.locator('.slide-stage .document-paragraph').nth(index);
+  for (const [index, margin, start] of [[1, 36, 0], [4, 60, 43.2], [6, 36, 0], [7, 36, 0]]) {
+    const [bullet] = await paragraph(index).locator('.document-list-marker').evaluate(lines);
+    const places = await paragraph(index).locator('span').nth(1).evaluate(lines);
+    expect(bullet.left).toBeCloseTo(start, 0);
+    expect(places.length).toBeGreaterThan(1);
+    for (const line of places) expect(Math.abs(line.left - margin)).toBeLessThan(0.6);
+  }
+  const columns = async (index: number) => {
+    const parts = await paragraph(index).locator('.document-list-marker, .document-tabs > span > span').all();
+    return Promise.all(parts.map(async (part) => (await part.evaluate(lines)).map(({ top, left }) => ({ top, left: Math.round(left) }))));
+  };
+  // A number that was typed, with a tab behind it, hangs in the same way.
+  const [number, item] = await columns(8);
+  expect(number.map((line) => line.left)).toEqual([0]);
+  expect(item.length).toBeGreaterThan(1);
+  expect(item.every((line) => line.left === 30)).toBe(true);
+  // Text with tabs stays on the line of its bullet.
+  const [marker, label, value] = await columns(9);
+  expect([marker[0].left, label[0].left, value[0].left]).toEqual([7, 24, 96]);
+  const tops = [marker, label, value].map((lines) => lines[0].top);
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(12);
+});
+
+// A line behind a line break, which Shift+Enter gives in PowerPoint, belongs to the paragraph before it.
+test('a list goes on behind a line break, and the paragraph has one style for its lines', async ({ page }) => {
+  const space = { kind: 'points', value: 900 } as const;
+  const paragraphs: RichParagraph[] = [
+    { bullet: 'numbered', alignment: 'right', space_before: space, space_after: space, runs: [{ text: 'First' }] },
+    { continued: true, runs: [{ text: 'goes on' }] },
+    { bullet: 'numbered', space_before: space, space_after: space, runs: [{ text: 'Second' }] },
+  ];
+  await render(page, [{ ...text, text: 'First\ngoes on\nSecond', format: { paragraphs } }], true);
+  await expect(page.locator('.slide-stage .document-list-marker')).toHaveText(['1.', '2.']);
+  const line = (index: number) => page.locator('.slide-stage .document-paragraph').nth(index);
+  await expect(line(0)).toHaveCSS('margin-bottom', '0px');
+  for (const [name, value] of [['margin-top', '0px'], ['margin-bottom', '12px'], ['margin-left', '36px'], ['text-indent', '0px'], ['text-align', 'right']]) await expect(line(1)).toHaveCSS(name, value);
+  await page.getByRole('button', { name: 'Edit content', exact: true }).click();
+  const paragraph = page.getByRole('combobox', { name: 'Paragraph', exact: true });
+  await expect(paragraph.locator('option')).toHaveText(['1', '2']);
+  const apply = page.getByRole('button', { name: 'Apply changes', exact: true });
+  await page.getByRole('button', { name: 'Paragraph align center', exact: true }).click();
+  await apply.click();
+  for (const index of [0, 1]) await expect(line(index)).toHaveCSS('text-align', 'center');
+  await paragraph.selectOption({ label: '2' });
+  await page.getByRole('combobox', { name: 'Paragraph list', exact: true }).selectOption('bullet');
+  await apply.click();
+  await expect(page.locator('.slide-stage .document-list-marker')).toHaveText(['1.', '\u2022']);
+});
+
+test('an empty placeholder says what belongs there while the slide is edited', async ({ page }) => {
+  const placeholder = (kind: 'title' | 'body', index: number) => ({ placeholder: { kind, index } });
+  await render(page, [
+    { ...text, id: 'title', height: 80, text: '', format: placeholder('title', 0) },
+    { ...text, y: 180, text: '', font_size: 28, format: { ...placeholder('body', 1), bullet: 'bullet', paragraphs: [{ runs: [{ text: '' }] }] } },
+    { ...text, id: 'note', y: 600, height: 60, text: '' },
+  ]);
+  const prompts = page.locator('.slide-stage .placeholder-prompt');
+  await expect(prompts).toHaveText(['Add a title', '\u2022Add text']);
+  await expect(prompts.nth(1).getByText('Add text')).toHaveCSS('font-size', '28px');
+  await expect(page.locator('.thumbnail-image')).not.toContainText('Add');
+  await page.getByRole('button', { name: 'Edit content', exact: true }).dblclick();
+  await expect(prompts).toHaveText(['Add a title']);
+  await page.keyboard.press('Escape');
+  await expect(prompts).toHaveCount(2);
+});
+
+test('a text that PowerPoint shrank shows in its scale and keeps the indents of its list', async ({ page }) => {
+  await render(page, [{ ...text, font_size: 40, text: 'Heading\nPoint', format: { autofit: { font_scale: 62500, line_reduction: 20000 }, paragraphs: [
+    { line_spacing: { kind: 'percent', value: 90000 }, runs: [{ text: 'Heading' }] },
+    { bullet: 'bullet', space_before: { kind: 'percent', value: 50000 }, runs: [{ text: 'Point', style: { font_size: 32 } }] },
+  ] } }]);
+  const heading = page.locator('.slide-stage .document-paragraph').first(), point = page.locator('.slide-stage .document-paragraph').nth(1);
+  await expect(heading.getByText('Heading')).toHaveCSS('font-size', '25px');
+  // Lines are never lower than their text, but for the part that PowerPoint took.
+  await expect(heading).toHaveCSS('line-height', '20px');
+  await expect(point.getByText('Point')).toHaveCSS('font-size', '20px');
+  await expect(point.locator('.document-list-marker')).toHaveCSS('font-size', '20px');
+  await expect(point).toHaveCSS('margin-top', '10px');
+  await expect(point).toHaveCSS('margin-left', '40px');
+  await expect(point).toHaveCSS('text-indent', '-28px');
 });
 
 test('table dimensions, merged followers and rich cell styles render as a native table', async ({ page }) => {
@@ -70,7 +214,7 @@ test('visual rendering keeps hidden ink absent and uses safe SVG paths, masks an
   const image = page.locator('.slide-stage img');
   await expect(image).toHaveAttribute('src', /^data:image\/svg\+xml;base64,/);
   await expect(image).toHaveJSProperty('naturalWidth', 10);
-  await expect(image.locator('..')).toHaveCSS('clip-path', 'ellipse(50% 50% at 50% 50%)');
+  await expect(image.locator('..')).toHaveCSS('clip-path', /^path\("M 0 60 C 0 26\.86/);
   await image.evaluate((node) => node.dispatchEvent(new Event('error')));
   await expect(image).toHaveAttribute('src', `data:image/png;base64,${fallback}`);
   await expect(image).toHaveJSProperty('naturalWidth', 10);
@@ -132,6 +276,19 @@ test('chartEx funnel and waterfall use distinct geometry and explicit totals', a
   expect(errors).toEqual([]);
 });
 
+test('an edit in Studio keeps the parts of a chart look that still fit the chart', async ({ page }) => {
+  await render(page, [text]);
+  const looks = await page.evaluate(async () => {
+    const path = '/src/chart-render.ts';
+    const { refitLook } = await import(path);
+    const chart = (kind: string, style: object) => ({ kind, categories: ['Start','Change','Total'], series: [{ name: 'Series', color: '@accent1', values: [120,-80,40] }], options: { style: { text_size: 18, ...style } } });
+    const [waterfall, column] = [chart('waterfall', { fall_color: '@accent6' }), chart('column', { highlight: [0, 2], series_title: false })];
+    const looks = [refitLook(waterfall, waterfall), refitLook({ ...column, categories: ['Start','Change'] }, column), refitLook({ ...column, kind: 'waterfall' }, column)];
+    return looks.map((look) => JSON.parse(JSON.stringify(look.options.style)));
+  });
+  expect(looks).toEqual([{ text_size: 18, fall_color: '@accent6' }, { text_size: 18, highlight: [0], series_title: false }, { text_size: 18 }]);
+});
+
 test('all eighteen kinds remain bounded on desktop and mobile with fonts ready', async ({ page }, testInfo) => {
   const kinds: ChartKind[] = ['column', 'bar', 'line', 'pie', 'doughnut', 'area', 'scatter', 'stacked_column', 'stacked_bar', 'percent_stacked_column', 'percent_stacked_bar', 'combo', 'bubble', 'radar', 'radar_filled', 'column3d', 'bar3d', 'pie3d'];
   const errors = await render(page, kinds.map((kind, index) => ({ ...bounds, id: kind, type: 'chart', kind, x: 12 + index % 6 * 210, y: 12 + Math.floor(index / 6) * 230, width: 200, height: 210, categories: ['1', '2', '3'], series: [{ name: 'Series', values: [1, 2, 3], color: '087F73', kind: kind === 'combo' ? 'line' : undefined, bubble_sizes: kind === 'bubble' ? [1, 2, 3] : undefined }] })));
@@ -171,6 +328,8 @@ test('visual transforms preserve legacy shape rotation, child coordinates and ed
   await expect(shape.locator('.document-ink')).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)');
   await expect(shape.locator('.preset-shape path')).toHaveAttribute('fill-opacity', '0.3');
   await expect(shape.locator('.preset-shape path')).not.toHaveAttribute('stroke-opacity');
+  // The form is mirrored with the frame; its words are mirrored back.
+  await expect(shape.locator('.slide-text')).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)');
   const group = page.locator('.slide-stage [data-element-id="group"]');
   const child = group.getByText('Child', { exact: true });
   await expect(child).toBeVisible();

@@ -64,6 +64,22 @@ fn a_request_that_asks_gets_its_timing_with_the_phases_around_the_core() {
 }
 
 #[test]
+fn a_generated_diagram_stays_one_when_the_file_is_opened_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let [input, output] = ["input.json", "report.pptx"].map(|name| directory.path().join(name));
+    let report = serde_json::json!({"title":"Synthetic rollout","subtitle":"","period":"","source":"Synthetic example","sections":[
+        {"title":"Three dates lead to the rollout","layout":"timeline","items":[{"label":"Choose the tool","date":"2027-04"},{"label":"Run the trial","date":"2027-09"},{"label":"Go live","date":"2028-01"}]}]});
+    std::fs::write(&input, serde_json::to_vec(&report).unwrap()).unwrap();
+    let generated = Command::new(env!("CARGO_BIN_EXE_aislide")).arg("generate").arg(&input).arg(&output).args(["--design-preset", "trust"]).output().unwrap();
+    assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+    let inspected = Command::new(env!("CARGO_BIN_EXE_aislide")).arg("inspect").arg(&output).output().unwrap();
+    assert!(inspected.status.success(), "{}", String::from_utf8_lossy(&inspected.stderr));
+    let opened = aislide_core::document::open_presentation("report".into(), std::fs::read(&output).unwrap()).unwrap();
+    let parts = opened["document"]["parts"].as_array().unwrap();
+    assert_eq!(parts.iter().map(|part| (part["spec"]["preset"].as_str().unwrap(), part["stale"].as_bool().unwrap())).collect::<Vec<_>>(), [("flow/milestones", false)]);
+}
+
+#[test]
 fn generate_does_not_overwrite_an_existing_destination() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("input.json");

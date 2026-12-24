@@ -25,6 +25,21 @@ fn presentation_setup_applies_design_and_fonts_before_first_revision() {
     }
 }
 
+/// The words of a layout stand for the content to come. Those that stay on a slide are reported, as they show in the presentation.
+#[test]
+fn sample_texts_that_stay_on_a_slide_are_reported() {
+    let document = execute_request(json!({"op":"create_presentation","id":"samples","title":"Samples","setup":{"design_preset":"trust"}})).unwrap();
+    let document = execute_request(json!({"op":"edit_slides","document":document,"expected_revision":0,"operations":[{"op":"insert","id":"results","title":"Results","layout_id":"preset-title-content"}]})).unwrap()["document"].clone();
+    let left = |document: &Value| execute_request(json!({"op":"preflight_presentation","document":document,"options":{"page_indices":[1]}})).unwrap()["findings"].as_array().unwrap().iter()
+        .filter(|finding| finding["code"] == "SAMPLE_TEXT").map(|finding| (finding["severity"].clone(), finding["element_ids"].clone())).collect::<Vec<_>>();
+    let body = document["deck"]["slides"][1]["elements"].as_array().unwrap().iter().find(|element| element["format"]["placeholder"]["kind"] == "body").unwrap();
+    assert_eq!(left(&document), [(json!("warning"), json!([body["id"]]))], "the title has its words");
+    for text in ["Orders grew in every region", ""] {
+        let filled = execute_request(json!({"op":"replace_text_content","document":document,"expected_revision":document["revision"],"slide_id":"results","id":body["id"],"text":text})).unwrap()["document"].clone();
+        assert_eq!(left(&filled), [], "{text:?}");
+    }
+}
+
 #[test]
 fn design_presets_define_native_layouts_typography_and_spacing() {
     let presets = execute_request(json!({"op":"design_presets"})).unwrap();
@@ -34,7 +49,7 @@ fn design_presets_define_native_layouts_typography_and_spacing() {
     for preset in presets {
         let design = preset["design"].clone();
         assert_eq!(design["masters"].as_array().unwrap().len(), 1);
-        assert_eq!(design["layouts"].as_array().unwrap().len(), 7);
+        assert_eq!(design["layouts"].as_array().unwrap().len(), 10);
         assert!(preset["rules"]["margin"].as_f64().unwrap() >= 48.0);
         assert!(preset["rules"]["gutter"].as_f64().unwrap() >= 32.0);
         assert!(!design["theme"]["fonts"]["major"].as_str().unwrap().is_empty());
@@ -64,9 +79,10 @@ fn design_presets_preserve_content_and_replace_only_the_preset_templates() {
             let text = |slide: &Value| slide["elements"].as_array().unwrap().iter().map(|entry| (&entry["id"], &entry["text"])).map(|(id, text)| json!([id, text])).collect::<Vec<_>>();
             assert_eq!(text(before), text(after));
         }
-        assert_eq!(current["design"]["masters"].as_array().unwrap().len(), 2);
-        assert_eq!(current["design"]["layouts"].as_array().unwrap().len(), 11);
-        assert_eq!(current["design"]["masters"][0]["id"], "master-1");
+        // The master and layouts that every new deck starts with go, because nothing was changed on them and no slide needs them.
+        assert_eq!(current["design"]["masters"].as_array().unwrap().len(), 1);
+        assert_eq!(current["design"]["layouts"].as_array().unwrap().len(), 10);
+        assert_eq!(current["design"]["masters"][0]["id"], "preset-master");
     }
     assert!(execute_request(json!({"op":"apply_design_preset","deck":original,"preset_id":"unknown"})).is_err());
 }
@@ -75,10 +91,10 @@ fn design_presets_preserve_content_and_replace_only_the_preset_templates() {
 fn design_presets_retain_user_added_master_elements_and_layouts() {
     let mut deck = execute_request(json!({"op":"apply_design_preset","deck":sample(),"preset_id":"public"})).unwrap();
     let custom = json!({"type":"text","id":"company-note","x":64,"y":650,"width":700,"height":30,"text":"Retained company text","font_size":14,"color":"@dk1","bold":false});
-    deck["design"]["masters"][1]["elements"].as_array_mut().unwrap().push(custom.clone());
+    deck["design"]["masters"][0]["elements"].as_array_mut().unwrap().push(custom.clone());
     deck["design"]["layouts"].as_array_mut().unwrap().push(json!({"id":"company-layout","name":"Company layout","master_id":"preset-master","background":null,"elements":[custom.clone()]}));
     let updated = execute_request(json!({"op":"apply_design_preset","deck":deck,"preset_id":"minimal"})).unwrap();
-    assert!(updated["design"]["masters"][1]["elements"].as_array().unwrap().iter().any(|element| element["id"] == custom["id"] && element["text"] == custom["text"]));
+    assert!(updated["design"]["masters"][0]["elements"].as_array().unwrap().iter().any(|element| element["id"] == custom["id"] && element["text"] == custom["text"]));
     assert!(updated["design"]["layouts"].as_array().unwrap().iter().any(|layout| layout["id"] == "company-layout"));
 }
 
@@ -118,8 +134,28 @@ fn design_presets_reject_capacity_before_appending_templates() {
         design["layouts"].as_array_mut().unwrap().push(json!({"id":format!("company-layout-{index}"),"name":"Company layout","master_id":format!("company-{index}"),"background":null,"elements":[]}));
     }
     deck["design"] = design;
+    let fitted = execute_request(json!({"op":"apply_design_preset","deck":deck,"preset_id":"public"})).unwrap();
+    assert_eq!(fitted["design"]["masters"].as_array().unwrap().len(), 8, "the untouched starter master makes room for the preset");
+    deck["design"]["masters"][0]["name"] = json!("Own master");
     let error = execute_request(json!({"op":"apply_design_preset","deck":deck,"preset_id":"public"})).unwrap_err();
     assert!(error.to_string().contains("capacity"));
+}
+
+#[test]
+fn a_preset_replaces_the_starter_master_only_when_nobody_uses_it() {
+    let apply = |deck: &Value| execute_request(json!({"op":"apply_design_preset","deck":deck,"preset_id":"minimal"})).unwrap();
+    let ids = |deck: &Value| deck["design"]["masters"].as_array().unwrap().iter().map(|master| master["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let new = execute_request(json!({"op":"create_presentation","id":"starter","title":"Starter"})).unwrap()["deck"].clone();
+    assert_eq!(ids(&apply(&new)), ["preset-master"]);
+    let mut edited = new.clone();
+    edited["design"]["masters"][0]["background"] = json!("@lt2");
+    let mut extended = new.clone();
+    extended["design"]["layouts"].as_array_mut().unwrap().push(json!({"id":"own","name":"Own layout","master_id":"master-1","background":null,"elements":[]}));
+    for (deck, what) in [(edited, "a master with another page color"), (extended, "a layout of the user on it")] {
+        let after = apply(&deck);
+        assert_eq!(ids(&after), ["master-1", "preset-master"], "{what} is kept");
+        assert_eq!(after["slides"][0]["layout_id"], "preset-blank");
+    }
 }
 
 #[test]
@@ -175,6 +211,7 @@ fn applying_a_theme_binds_existing_palette_colors_and_preserves_unrelated_colors
     theme["colors"]["accent1"] = json!("B53055");
     let updated = execute_request(json!({"op":"apply_theme","deck":deck,"theme":theme})).unwrap();
     assert_eq!(updated["slides"][0]["elements"][0]["fill"], "123456");
-    assert!(updated["slides"][0]["elements"].as_array().unwrap().iter().any(|element| element["fill"] == "@accent1"));
+    let bound = |slide: usize, field: &str| updated["slides"][slide]["elements"].as_array().unwrap().iter().any(|element| element[field] == "@accent1");
+    assert!(bound(0, "color") && bound(1, "fill"));
     assert_eq!(updated["design"]["theme"]["colors"]["accent1"], "B53055");
 }

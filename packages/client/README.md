@@ -115,18 +115,22 @@ await session.composeSlide('slide-1', {
 await session.setRichText('slide-1', {
   id: 'overview-b0-c0', paragraphs: [{ runs: [{ text: 'One content source', style: { bold: true } }] }],
 });
-const graph = await client.layoutGraph({ version: 1, title: 'Synthetic flow', columns: 2,
+const graph = await client.layoutGraph({ version: 1, title: 'Synthetic flow',
   nodes: [{ id: 'first', label: 'First' }, { id: 'second', label: 'Second' }],
   edges: [{ id: 'flow', source: 'first', target: 'second' }],
 });
 ```
 
-Use a `composeSlide` block `{kind:'graph',input:...}` to lay out and insert
-the graph in one mutation without sending the resulting coordinates back.
+The nodes are arranged along the arrows, and nodes that name one of the `groups`
+stand in its frame; `columns` gives a plain grid in input order instead. Use a
+`composeSlide` block `{kind:'graph',input:...}` to lay out and insert the graph
+in one mutation without sending the resulting coordinates back.
 
-Pattern mode fills a layout pattern instead of stacking blocks. Frames, type
+Pattern mode fills a layout pattern instead of stacking blocks. Widths, type
 sizes, spacing and theme colors come from `client.designTokens(deck)`, so a
-preset deck keeps its master decorations and scale in Japanese or English:
+preset deck keeps its master decorations and scale in Japanese or English. The
+content decides how tall the boxes are and which of the type sizes the text
+takes:
 
 ```js
 const tokens = await client.designTokens(session.document.deck); // source: 'preset:trust' after setup
@@ -149,9 +153,8 @@ not reduced in ordinary text blocks. Native tables may fall back to caption
 size; semantic recipes reject that fallback. Marker slots such as step arrows
 and numbers are drawn by core.
 
-Grid layout is not hierarchical; groups are unsupported. Parts keep their
-existing fitting rules; ordinary composition text rejects overflow without
-shrinking. `setRichText` derives plain text and retains strict canonical
+Parts keep their existing fitting rules; ordinary composition text rejects
+overflow without shrinking. `setRichText` derives plain text and retains strict canonical
 validation. See [semantic contracts](../../docs/api.md#initial-setup-and-semantic-composition).
 
 ```js
@@ -162,7 +165,7 @@ await session.assignLayout('slide-1', 'preset-two-columns');
 const exported = await session.exportPresentation();
 ```
 
-The seven presets define native masters/layouts, palette and font roles, side margins, gutters and content regions. Application retains existing slide content and original masters; custom or edited template conflicts fail before commit. The normal session revision, cancellation and Undo guards apply. New blank slides inherit the selected preset master. New parts on `preset-visual-content` are fitted to the layout's visual region without moving existing content. Reopened documents can add a supported preset structure within native preservation and capacity limits; an existing dedicated preset structure must pass its compatibility checks before replacement.
+The seven presets define native masters/layouts, palette and font roles, side margins, gutters and content regions. Application retains existing slide content and original masters, except the unchanged master that every new deck starts with; custom or edited template conflicts fail before commit. Cover, section, statement and closing slides are set again for the new preset; `session.renderWarnings` then names the texts that got smaller or do not fit, and those that keep a look from PowerPoint which cannot be written anew. The normal session revision, cancellation and Undo guards apply. New blank slides inherit the selected preset master. New parts on `preset-visual-content` are fitted to the layout's visual region without moving existing content. Reopened documents can add a supported preset structure within native preservation and capacity limits; an existing dedicated preset structure must pass its compatibility checks before replacement.
 
 ## Semantic Recipes
 
@@ -380,9 +383,27 @@ await session.applyTheme(theme, { expectedRevision: session.revision });
 console.log(catalog.charts);
 ```
 
+A deck from an outline keeps its report, and `updateReport` makes its slides anew from a changed one, in the design that the deck has by then or in that of another preset (`designPreset`):
+
+```js
+const report = {
+  title: 'Synthetic plan', subtitle: '', period: 'January 2027', source: 'Synthetic example',
+  sections: [
+    { title: 'Synthetic plan', layout: 'cover' },
+    { title: 'One portal replaces three ways to ask', layout: 'columns', items: [{ label: 'One form', detail: 'It asks only for what the approver needs.' }, { label: 'One queue', detail: 'Everybody sees the state of a request.' }] },
+  ],
+};
+const { deck, issues, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
+const outline = await client.createDocument({ id: 'plan', deck, report, parts });
+report.sections[1].items.push({ label: 'One owner', detail: 'The service desk answers for the time it takes.' });
+const { issues: remarks } = await outline.updateReport(report, { expectedRevision: outline.revision });
+```
+
+Everything edited on the slides since is replaced, in one step that `undo` takes back. `parts` keeps the diagrams of the report editable as diagrams. The [layouts and their fields](../../docs/authoring/report-sections.md) are the same as in MCP; icons and pictures are given as data.
+
 `client.createObject()` returns a validated element without mutating a session. Session helpers hold the same busy guard across the core transformation and commit, retain undo receipts, and check cancellation before committing. Reopened designs support ID-based master/layout additions, removals and reassignment, with immutable origins and unknown-XML/reference guards. Ordinary native shapes and other objects are editable only within their represented subset; unsupported replacements fail rather than flatten content. See the [authoring model](../../docs/api.md#authoring-model) for rich text, visual styles, paths, master themes and fields.
 
-`client.authoringCapabilities()` and `client.designCapabilities()` expose operation limits and supported subsets. The object catalog has 24 chart kinds: 18 classic and six chartEx; see the [chartEx guide](../../docs/authoring/chart-ex.md) for the histogram Office/schema compatibility exception. Full method signatures and payloads are in [index.d.mts](index.d.mts) and [types.ts](types.ts), including search/replacement, selection, image/table/vector editing, bounded Boolean operations, review and comments. See [capability discovery](../../docs/api.md#capability-discovery), [local proofing](../../docs/authoring/proofing-format-painter.md), [document fonts](../../docs/authoring/fonts.md) and [master fields and themes](../../docs/authoring/master-fields-themes.md) for scoped contracts rather than assuming general Office parity.
+`client.authoringCapabilities()` and `client.designCapabilities()` expose operation limits and supported subsets. The object catalog has 24 chart kinds: 18 classic and six chartEx; see the [chartEx guide](../../docs/authoring/chart-ex.md) for the histogram Office/schema compatibility exception. The `color` of a chart series is optional: without it the core takes the next theme accent. New charts get a designed look in `options.style`, which the resulting document contains; see [the look of new charts](../../docs/authoring/chart-look.md). Full method signatures and payloads are in [index.d.mts](index.d.mts) and [types.ts](types.ts), including search/replacement, selection, image/table/vector editing, bounded Boolean operations, review and comments. See [capability discovery](../../docs/api.md#capability-discovery), [local proofing](../../docs/authoring/proofing-format-painter.md), [document fonts](../../docs/authoring/fonts.md) and [master fields and themes](../../docs/authoring/master-fields-themes.md) for scoped contracts rather than assuming general Office parity.
 
 `exportProject()` rejects stale source bindings and measured text errors in newly authored documents. It returns PPTX base64 and a hash-bound checkpoint, but does not itself write to disk. The native application and MCP use create-new publication. Browser downloads can require permission for multiple files.
 

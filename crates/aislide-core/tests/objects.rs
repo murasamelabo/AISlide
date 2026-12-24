@@ -2,10 +2,26 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 
+/// What somebody types into a new table stands as it does in the tables of the core.
+#[test]
+fn a_new_table_has_the_look_of_composed_tables() {
+    let table = execute_request(json!({"op":"create_object","id":"table","kind":"table","rows":3,"columns":2})).unwrap();
+    let cells = table["format"]["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 6);
+    for cell in cells {
+        let style = &cell["style"];
+        assert_eq!((&style["vertical"], style["padding"]["left"].as_f64(), style["text_style"]["bold"] == true), (&json!("middle"), Some(12.0), cell["row"] == 0 || cell["column"] == 0), "{cell}");
+    }
+    assert!(table["format"].get("column_widths").is_none_or(serde_json::Value::is_null), "its columns are as wide as each other");
+}
+
 #[test]
 fn catalog_shapes_export_as_native_presets_with_text_and_links() {
     let catalog = execute_request(json!({"op":"object_catalog"})).unwrap();
     assert!(catalog["shapes"].as_array().unwrap().len() >= 30);
+    let adjustments = |id: &str| catalog["shapes"].as_array().unwrap().iter().find(|shape| shape["id"] == id).unwrap()["adjustments"].clone();
+    assert_eq!(adjustments("wedgeRectCallout"), json!({"adj1":-20833,"adj2":62500}));
+    assert!(adjustments("rect").is_null());
     let mut elements = Vec::new();
     for preset in ["ellipse", "roundRect", "diamond", "rightArrow", "star5", "flowChartDecision", "wedgeRoundRectCallout", "heart"] {
         let mut element = execute_request(json!({"op":"create_object","id":format!("shape-{preset}"),"kind":"shape","preset":preset})).unwrap();

@@ -23,7 +23,7 @@ enum Request {
     Compile { report: ReportInput, #[serde(default)] options: crate::report::CompileOptions },
     CreatePicture { id: String, base64: String, mime_type: String, alt: String },
     InspectRaster { base64: String, mime_type: String },
-    CreateAsset { id: String, base64: String, mime_type: String, alt: String, size: f64 },
+    CreateAsset { id: String, base64: String, mime_type: String, alt: String, size: f64, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
     CreateDiagram { id: String, steps: Vec<String> },
     GraphCatalog {},
     ArchitectureIcons {},
@@ -32,8 +32,8 @@ enum Request {
     CreateGraph { id: String, spec: crate::graphs::GraphSpec, #[serde(default)] theme: Option<crate::design::Theme>, #[serde(default)] include_diagnostics: bool },
     InsertGraph { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, spec: crate::graphs::GraphSpec },
     UpdateGraph { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, spec: crate::graphs::GraphSpec },
-    TransformGraph { spec: crate::graphs::GraphSpec, operations: Vec<crate::graphs::GraphOperation> },
-    LayoutGraph { input: crate::graphs::GraphLayoutInput },
+    TransformGraph { spec: crate::graphs::GraphSpec, operations: Vec<crate::graphs::GraphOperation>, #[serde(default)] theme: Option<crate::design::Theme>, #[serde(default)] layout: Option<crate::parts::PartLayout> },
+    LayoutGraph { input: crate::graphs::GraphLayoutInput, #[serde(default)] theme: Option<crate::design::Theme> },
     ApplyGraph { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, operations: Vec<crate::graphs::GraphOperation> },
     Ingest { input: crate::sources::SourceInput },
     OcrStatus {},
@@ -41,11 +41,11 @@ enum Request {
     DesignPresets {},
     DesignTokens { deck: Deck },
     ComponentStyles { deck: Deck, profile: crate::design_tokens::ComponentProfile },
-    ApplyDesignPreset { deck: Deck, preset_id: String },
+    ApplyDesignPreset { deck: Deck, preset_id: String, #[serde(default)] include_warnings: bool, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
     ObjectCatalog {},
     ComputeChartPresentation { kind: crate::model::ChartKind, categories: Vec<String>, series: Vec<crate::model::ChartSeries>, #[serde(default)] options: crate::model::ChartOptions },
     RenderElementPreview { element: crate::model::Element, #[serde(default)] theme: Option<crate::design::Theme> },
-    CreatePart { id: String, spec: crate::parts::PartSpec, #[serde(default)] theme: Option<crate::design::Theme> },
+    CreatePart { id: String, spec: crate::parts::PartSpec, #[serde(default)] theme: Option<crate::design::Theme>, #[serde(default)] look: Option<crate::parts::PartLook> },
     PartCatalog {},
     PreviewInteractive { id: String, spec: crate::parts::PartSpec, #[serde(default)] state: Option<crate::interactive::State>, #[serde(default)] theme: Option<crate::design::Theme> },
     CompileInteractive { id: String, spec: crate::parts::PartSpec, #[serde(default)] theme: Option<crate::design::Theme> },
@@ -59,7 +59,7 @@ enum Request {
     LayoutPatterns {},
     RankLayoutPatterns { part: String, #[serde(default)] canvas: Option<crate::layout_patterns::Canvas>, #[serde(default)] part_title: bool },
     PartAspect { spec: crate::parts::PartSpec },
-    ResolveLayoutPattern { pattern_id: String, #[serde(default)] canvas: Option<crate::layout_patterns::Canvas>, #[serde(default)] body: Option<crate::layout_patterns::Frame>, #[serde(default)] options: crate::layout_patterns::ResolveOptions },
+    ResolveLayoutPattern { pattern_id: String, #[serde(default)] canvas: Option<crate::layout_patterns::Canvas>, #[serde(default)] body: Option<crate::layout_patterns::Frame>, #[serde(default)] design: Option<crate::design::Design>, #[serde(default)] options: crate::layout_patterns::ResolveOptions },
     BestPracticeProfiles {},
     BestPracticeGuide { profile_id: String },
     ValidateGuidedPresentation { input: crate::guided::GuidedInput },
@@ -71,15 +71,16 @@ enum Request {
     InsertPart { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, spec: crate::parts::PartSpec },
     UpdatePart { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, spec: crate::parts::PartSpec },
     DetachPart { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String },
-    CreateObject { id: String, kind: crate::objects::ObjectKind, #[serde(default)] preset: Option<String>, #[serde(default)] rows: Option<usize>, #[serde(default)] columns: Option<usize> },
-    UpdateDesign { deck: Deck, design: crate::design::Design },
-    ApplyTheme { deck: Deck, theme: crate::design::Theme },
-    SetMasterTheme { deck: Deck, master_id: String, theme: Option<crate::design::Theme> },
+    CreateObject { id: String, kind: crate::objects::ObjectKind, #[serde(default)] preset: Option<String>, #[serde(default)] rows: Option<usize>, #[serde(default)] columns: Option<usize>, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
+    UpdateDesign { deck: Deck, design: crate::design::Design, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
+    ApplyTheme { deck: Deck, theme: crate::design::Theme, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
+    SetMasterTheme { deck: Deck, master_id: String, theme: Option<crate::design::Theme>, #[serde(default)] origin: Option<crate::document::ImportedOrigin>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
     SetDesignField { deck: Deck, field: crate::fields::DesignField },
     DesignCapabilities {},
     AssignLayout { deck: Deck, slide_id: String, layout_id: String, #[serde(default)] preserve_freeform: bool },
     DataReport { source: crate::sources::SourceDocument, mapping: crate::data_report::DataMapping },
-    NewDocument { id: String, deck: Deck, #[serde(default)] sources: Vec<crate::sources::SourceDocument>, #[serde(default)] bindings: Vec<crate::data_report::SourceBinding>, #[serde(default)] report: Option<ReportInput> },
+    NewDocument { id: String, deck: Deck, #[serde(default)] sources: Vec<crate::sources::SourceDocument>, #[serde(default)] bindings: Vec<crate::data_report::SourceBinding>, #[serde(default)] report: Option<ReportInput>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
+    UpdateReport { document: crate::document::Document, expected_revision: u64, report: ReportInput, #[serde(default)] design_preset: Option<String> },
     CreatePresentation { id: String, title: String, #[serde(default)] setup: crate::editing::PresentationSetup },
     EditSlides { document: crate::document::Document, expected_revision: u64, operations: Vec<crate::editing::SlideOperation> },
     EditElements { document: crate::document::Document, expected_revision: u64, slide_id: String, operations: Vec<crate::editing::ElementOperation> },
@@ -243,7 +244,11 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::Compile { report, options } => Ok(serde_json::to_value(compile_report_with(&report, &options)?)?),
         Request::CreatePicture { id, base64, mime_type, alt } => Ok(serde_json::to_value(crate::media::create_picture(&id, base64, &mime_type, &alt)?)?),
         Request::InspectRaster { base64, mime_type } => Ok(serde_json::to_value(crate::media::inspect_raster(&base64, &mime_type)?)?),
-        Request::CreateAsset { id, base64, mime_type, alt, size } => Ok(serde_json::to_value(crate::media::create_asset(&id, base64, &mime_type, &alt, size)?)?),
+        Request::CreateAsset { id, base64, mime_type, alt, size, page } => {
+            let mut asset = crate::media::create_asset(&id, base64, &mime_type, &alt, size)?;
+            crate::canvas::place_asset(&mut asset, page)?;
+            Ok(serde_json::to_value(asset)?)
+        }
         Request::CreateDiagram { id, steps } => Ok(serde_json::to_value(crate::graphics::create_diagram(&id, &steps)?)?),
         Request::GraphCatalog {} => Ok(crate::graphs::catalog()),
         Request::ArchitectureIcons {} => Ok(serde_json::to_value(crate::architecture_icons::catalog()?)?),
@@ -253,13 +258,13 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
             let theme = theme.unwrap_or_default();
             let (element, shrinks) = crate::graphs::with_detail_shrinks(|| crate::graphs::create(&id, &spec, &theme));
             let element = element?;
-            if include_diagnostics { Ok(serde_json::json!({"diagnostics":crate::graphs::diagnostics(&id, &spec, &element, &theme, &shrinks),"element":element})) }
+            if include_diagnostics { Ok(serde_json::json!({"diagnostics":crate::graphs::diagnostics(&id, &spec, &element, &theme, &shrinks, 1.0),"element":element})) }
             else { Ok(serde_json::to_value(element)?) }
         },
         Request::InsertGraph { document, expected_revision, slide_id, id, spec } => Ok(serde_json::to_value(crate::graphs::change(&document, expected_revision, &slide_id, &id, &spec, false)?)?),
         Request::UpdateGraph { document, expected_revision, slide_id, id, spec } => Ok(serde_json::to_value(crate::graphs::change(&document, expected_revision, &slide_id, &id, &spec, true)?)?),
-        Request::TransformGraph { spec, operations } => Ok(serde_json::to_value(crate::graphs::transform(&spec, &operations)?)?),
-        Request::LayoutGraph { input } => Ok(serde_json::to_value(crate::graphs::layout_graph(&input)?)?),
+        Request::TransformGraph { spec, operations, theme, layout } => Ok(serde_json::to_value(crate::graphs::transform_in(&spec, &operations, theme.as_ref(), layout.as_ref())?)?),
+        Request::LayoutGraph { input, theme } => Ok(serde_json::to_value(crate::graphs::layout_graph_in(&input, theme.as_ref())?)?),
         Request::ApplyGraph { document, expected_revision, slide_id, id, operations } => Ok(serde_json::to_value(crate::graphs::apply(&document, expected_revision, &slide_id, &id, &operations)?)?),
         Request::Ingest { input } => Ok(serde_json::to_value(crate::sources::ingest(input)?)?),
         Request::OcrStatus {} => Ok(serde_json::to_value(crate::extraction::ocr_status())?),
@@ -273,11 +278,18 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
             Ok(tokens)
         }
         Request::ComponentStyles { deck, profile } => { validate_deck(&deck)?; crate::design_tokens::component_styles(&deck, profile) }
-        Request::ApplyDesignPreset { deck, preset_id } => Ok(serde_json::to_value(crate::design_presets::apply(deck, &preset_id)?)?),
+        Request::ApplyDesignPreset { deck, preset_id, include_warnings, origin, parts } => {
+            let (deck, warnings) = crate::restage::redesign(deck, origin.as_ref(), &parts, include_warnings, |deck| crate::design_presets::apply_with_warnings(deck, &preset_id))?;
+            Ok(if include_warnings { serde_json::json!({ "deck": deck, "warnings": warnings }) } else { serde_json::to_value(deck)? })
+        }
         Request::ObjectCatalog {} => Ok(crate::objects::catalog()),
-        Request::ComputeChartPresentation { kind, categories, series, options } => Ok(serde_json::to_value(crate::model::chart_format::compute_chart_presentation(kind, &categories, &series, &options)?)?),
+        Request::ComputeChartPresentation { kind, categories, mut series, options } => { crate::chart_style::fill_colors(&mut series, &Default::default()); Ok(serde_json::to_value(crate::model::chart_format::compute_chart_presentation(kind, &categories, &series, &options)?)?) }
         Request::RenderElementPreview { element, theme } => crate::render::render_element_preview(&element, theme.as_ref()),
-        Request::CreatePart { id, spec, theme } => { crate::parts::validate_title_band(&spec)?; Ok(serde_json::to_value(crate::parts::create_with_theme(&id, &spec, &theme.unwrap_or_default())?)?) }
+        Request::CreatePart { id, spec, theme, look } => {
+            crate::parts::validate_title_band(&spec)?;
+            let look = look.unwrap_or_default().validate()?;
+            Ok(serde_json::to_value(crate::parts::with_look(look, || crate::parts::create_with_theme(&id, &spec, &theme.unwrap_or_default()))?)?)
+        }
         Request::PartCatalog {} => Ok(crate::parts::catalog()),
         Request::PreviewInteractive { id, spec, state, theme } => crate::interactive::preview(&id,&spec,state,theme),
         Request::CompileInteractive { id, spec, theme } => crate::interactive::office::compile(&id, &spec, theme),
@@ -291,7 +303,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::LayoutPatterns {} => crate::layout_patterns::catalog(),
         Request::RankLayoutPatterns { part, canvas, part_title } => crate::layout_patterns::rank(&part, canvas, part_title),
         Request::PartAspect { spec } => Ok(serde_json::to_value(crate::parts::aspect::profile(&spec)?)?),
-        Request::ResolveLayoutPattern { pattern_id, canvas, body, options } => crate::layout_patterns::resolve(&pattern_id, canvas, body, &options),
+        Request::ResolveLayoutPattern { pattern_id, canvas, body, design, options } => crate::layout_patterns::resolve(&pattern_id, canvas, body, design.as_ref(), &options),
         Request::BestPracticeProfiles {} => Ok(crate::guided::profiles()),
         Request::BestPracticeGuide { profile_id } => crate::guided::guide(&profile_id),
         Request::ValidateGuidedPresentation { input } => Ok(serde_json::to_value(crate::guided::validate(&input))?),
@@ -300,18 +312,23 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::ProposePresentation { brief } => Ok(serde_json::to_value(crate::proposal::propose(&brief)?)?),
         Request::AcceptProposal { brief, selection } => Ok(serde_json::to_value(crate::proposal::accept(&brief, &selection)?)?),
         Request::ProposalAlignment { brief, selection, input } => Ok(serde_json::to_value(crate::proposal::alignment(&brief, &selection, &input)?)?),
-        Request::InsertPart { document, expected_revision, slide_id, id, spec } => Ok(serde_json::to_value(crate::parts::state::change(&document,expected_revision,&slide_id,&id,&spec,false)?)?),
+        Request::InsertPart { document, expected_revision, slide_id, id, spec } => Ok(serde_json::to_value(crate::parts::state::change(&document,expected_revision,&slide_id,&id,&crate::canvas::placed(&document.deck,&slide_id,&spec),false)?)?),
         Request::UpdatePart { document, expected_revision, slide_id, id, spec } => Ok(serde_json::to_value(crate::parts::state::change(&document,expected_revision,&slide_id,&id,&spec,true)?)?),
         Request::DetachPart { document, expected_revision, slide_id, id } => Ok(serde_json::to_value(crate::parts::state::detach(&document,expected_revision,&slide_id,&id)?)?),
-        Request::CreateObject { id, kind, preset, rows, columns } => Ok(serde_json::to_value(crate::objects::create(id, kind, preset, rows, columns)?)?),
-        Request::UpdateDesign { deck, design } => Ok(serde_json::to_value(crate::design::update_design(deck, design)?)?),
-        Request::ApplyTheme { deck, theme } => Ok(serde_json::to_value(crate::design::apply_theme(deck, theme)?)?),
-        Request::SetMasterTheme { deck, master_id, theme } => Ok(serde_json::to_value(crate::design::set_master_theme(deck, &master_id, theme)?)?),
+        Request::CreateObject { id, kind, preset, rows, columns, page } => {
+            let mut object = crate::objects::create(id, kind, preset, rows, columns)?;
+            crate::canvas::place_object(&mut object, page)?;
+            Ok(serde_json::to_value(object)?)
+        }
+        Request::UpdateDesign { deck, design, origin, parts } => redesigned(deck, origin, parts, |deck| crate::design::update_design(deck, design)),
+        Request::ApplyTheme { deck, theme, origin, parts } => redesigned(deck, origin, parts, |deck| crate::design::apply_theme(deck, theme)),
+        Request::SetMasterTheme { deck, master_id, theme, origin, parts } => redesigned(deck, origin, parts, |deck| crate::design::set_master_theme(deck, &master_id, theme)),
         Request::SetDesignField { deck, field } => Ok(serde_json::to_value(crate::fields::set_design_field(deck, field)?)?),
         Request::DesignCapabilities {} => Ok(crate::fields::capabilities()),
         Request::AssignLayout { deck, slide_id, layout_id, preserve_freeform } => Ok(serde_json::to_value(crate::design::assign_layout_with_options(deck, &slide_id, &layout_id, preserve_freeform)?)?),
         Request::DataReport { source, mapping } => Ok(serde_json::to_value(crate::data_report::data_report(&source, &mapping)?)?),
-        Request::NewDocument { id, deck, sources, bindings, report } => Ok(serde_json::to_value(crate::document::create_with_profile(id, deck, sources, bindings, report, profile)?)?),
+        Request::NewDocument { id, deck, sources, bindings, report, parts } => Ok(serde_json::to_value(crate::document::create_with_parts(id, deck, parts, sources, bindings, report, profile)?)?),
+        Request::UpdateReport { document, expected_revision, report, design_preset } => Ok(serde_json::to_value(crate::document::update_report(&document, expected_revision, report, design_preset.as_deref())?)?),
         Request::CreatePresentation { id, title, setup } => Ok(serde_json::to_value(crate::editing::create_with_setup(id, title, &setup)?)?),
         Request::EditSlides { document, expected_revision, operations } => Ok(serde_json::to_value(crate::editing::slides(&document, expected_revision, &operations)?)?),
         Request::EditElements { document, expected_revision, slide_id, operations } => Ok(serde_json::to_value(crate::editing::elements(&document, expected_revision, &slide_id, &operations)?)?),
@@ -422,7 +439,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
             if document.bindings.iter().any(|binding| binding.stale) {
                 return Err(Error::Conflict("source bindings are stale; undo or rebind before export".into()));
             }
-            let output = crate::export_static::export_static(&document.deck, &options)?;
+            let output = crate::export_static::export_document_static(&document, &options)?;
             let total: usize = output.artifacts.iter().map(|artifact| artifact.bytes.len()).sum();
             if total > crate::limits::LEGACY.request_bytes * 3 / 4 - 1024 {
                 return Err(Error::Limit("static output bundle too large for the 4 MiB JSON protocol; reduce scale or select fewer pages".into()));
@@ -444,9 +461,10 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
                 "pdf_semantic_overlay":options.format == crate::export_static::ExportFormat::Pdf,
                 "pdf_ua_certified":false}))
         }
-        Request::Export { deck } => encoded(export_pptx(&deck)?),
-        Request::MeasureLayout { deck } => Ok(serde_json::to_value(crate::layout::measure_layout(&deck)?)?),
-        Request::Validate { deck } => {
+        Request::Export { mut deck } => { crate::chart_style::complete_deck(&mut deck); encoded(export_pptx(&deck)?) }
+        Request::MeasureLayout { mut deck } => { crate::chart_style::complete_deck(&mut deck); Ok(serde_json::to_value(crate::layout::measure_layout(&deck)?)?) }
+        Request::Validate { mut deck } => {
+            crate::chart_style::complete_deck(&mut deck);
             crate::preflight::check_deck(&deck, profile, false)?;
             validate_deck(&deck)?;
             Ok(json!({"structurally_valid":true,"slides":deck.slides.len(),"deck":deck,"warnings":["Only structure and geometry were checked. Text fit and PowerPoint visual parity require separate validation."]}))
@@ -454,7 +472,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::Inspect { base64 } => Ok(serde_json::to_value(inspect_pptx(decode(&base64)?)?)?),
         Request::ImportPptx { base64 } => Ok(serde_json::to_value(crate::import::import_pptx_with_profile(decode(&base64)?, profile)?)?),
         Request::ImportDocument { id, base64 } => crate::document::import_document_with_profile(id, decode(&base64)?, profile),
-        Request::SaveImport { base64, deck } => encoded(crate::import::save_import(decode(&base64)?, &deck)?),
+        Request::SaveImport { base64, mut deck } => { crate::chart_style::color_deck(&mut deck); encoded(crate::import::save_import(decode(&base64)?, &deck)?) }
         Request::Roundtrip { base64 } => {
             let bytes = decode(&base64)?;
             inspect_pptx(bytes.clone())?;
@@ -470,6 +488,11 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
             encoded(patch_text(decode(&base64)?, &part, &shape_id, run_index, &expected, &text)?)
         }
     }
+}
+
+/// A deck with another design or theme. `origin` and `parts` come with the deck of an opened presentation: see `restage::redesign`.
+fn redesigned(deck: Deck, origin: Option<crate::document::ImportedOrigin>, parts: Vec<crate::parts::state::PartInstance>, change: impl FnOnce(Deck) -> Result<Deck>) -> Result<Value> {
+    Ok(serde_json::to_value(crate::restage::redesign(deck, origin.as_ref(), &parts, false, |deck| Ok((change(deck)?, Vec::new())))?.0)?)
 }
 
 fn decode(value: &str) -> Result<Vec<u8>> {

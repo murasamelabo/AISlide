@@ -1,7 +1,7 @@
 ﻿import { Fragment, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Element, ElementPreview, RichParagraph, RichRun, RichSpacing, RunStyle, TextFormat, Theme, TextWarp } from './types'
-import { runStyle } from './design'
+import { fontScale, runStyle } from './design'
 import { core } from './api'
 
 let previewQueue = Promise.resolve()
@@ -9,7 +9,8 @@ const previewCache = new Map<string, ElementPreview>()
 
 export function CoreElementPreview({ element, theme, label }: { element: Extract<Element, { type: 'chart' | 'text' | 'shape' }>; theme?: Theme; label: string }) {
   const key = JSON.stringify({ element, theme })
-  const [state, setState] = useState<{ key: string; result?: ElementPreview; error?: string }>()
+  const content = JSON.stringify({ element: { ...element, width: 0, height: 0 }, theme })
+  const [state, setState] = useState<{ key: string; content: string; result?: ElementPreview; error?: string }>()
   useEffect(() => {
     let disposed = false
     const task = async () => {
@@ -19,35 +20,37 @@ export function CoreElementPreview({ element, theme, label }: { element: Extract
         if (!result) {
           result = await core<ElementPreview>({ op: 'render_element_preview', ...JSON.parse(key) })
           if (result.svg.length <= 262144) {
-            if (previewCache.size >= 24) previewCache.delete(previewCache.keys().next().value!)
+            if (previewCache.size >= 64) previewCache.delete(previewCache.keys().next().value!)
             previewCache.set(key, result)
           }
         }
-        if (!disposed) setState({ key, result })
+        if (!disposed) setState({ key, content, result })
       } catch (error) {
-        if (!disposed) setState({ key, error: error instanceof Error ? error.message : 'Preview failed' })
+        if (!disposed) setState({ key, content, error: error instanceof Error ? error.message : 'Preview failed' })
       }
     }
     previewQueue = previewQueue.then(task, task)
     return () => { disposed = true }
-  }, [key])
+  }, [key, content])
   const current = state?.key === key ? state : undefined
+  // While only the frame changes, the last picture is stretched until the new one is there; an empty frame would flicker at every step of a resize.
+  const shown = current ?? (state?.content === content && state.result ? state : undefined)
   const warnings = current?.result?.warnings.map((warning) => warning.message).join('; ')
   return <div data-core-preview={current?.result ? 'ready' : current?.error ? 'error' : 'pending'} data-preview-warnings={warnings} title={warnings} style={{ width: element.width, height: element.height, overflow: 'hidden' }}>
-    {current?.result ? <img alt={label} draggable={false} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(current.result.svg)}`} style={{ width: '100%', height: '100%', display: 'block' }} /> : current?.error ? <span role="alert">{current.error}</span> : <span role="status" aria-label="Rendering preview" />}
+    {shown?.result ? <img alt={label} draggable={false} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(shown.result.svg)}`} style={{ width: '100%', height: '100%', display: 'block' }} /> : current?.error ? <span role="alert">{current.error}</span> : <span role="status" aria-label="Rendering preview" />}
   </div>
 }
 
 function WarpedText({ text, format, size, theme, warp, baseStyle }: { text: string; format?: TextFormat | null; size: number; theme?: Theme; warp: TextWarp; baseStyle?: RunStyle | null }) {
   const host = useRef<HTMLDivElement>(null)
-  const [frame, setFrame] = useState<{ width: number; height: number; color: string; bold: boolean }>()
+  const [frame, setFrame] = useState<{ width: number; height: number; color: string; bold: boolean; padding: NonNullable<TextFormat['padding']> }>()
   useEffect(() => {
     const parent = host.current?.parentElement
     if (!parent) return
     const update = () => {
       const style = getComputedStyle(parent)
       const channels = style.color.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0]
-      const next = { width: parent.clientWidth, height: parent.clientHeight, color: channels.map((channel) => Math.round(channel).toString(16).padStart(2, '0')).join('').toUpperCase(), bold: Number(style.fontWeight) >= 600 }
+      const next = { width: parent.clientWidth, height: parent.clientHeight, color: channels.map((channel) => Math.round(channel).toString(16).padStart(2, '0')).join('').toUpperCase(), bold: Number(style.fontWeight) >= 600, padding: { left: parseFloat(style.paddingLeft), right: parseFloat(style.paddingRight), top: parseFloat(style.paddingTop), bottom: parseFloat(style.paddingBottom) } }
       setFrame((previous) => JSON.stringify(previous) === JSON.stringify(next) ? previous : next)
     }
     update()
@@ -55,13 +58,20 @@ function WarpedText({ text, format, size, theme, warp, baseStyle }: { text: stri
     observer.observe(parent)
     return () => observer.disconnect()
   }, [text, format, size, theme, warp, baseStyle])
-  const element: Extract<Element, { type: 'text' }> | undefined = frame && frame.width > 0 && frame.height > 0 ? { type: 'text', id: 'wordart-preview', x: 0, y: 0, width: frame.width, height: frame.height, text, font_size: size, color: frame.color, bold: frame.bold, format: format ? { ...format, placeholder: null, inherit_layout: false } : undefined, visual: { text_warp: warp } } : undefined
+  const element: Extract<Element, { type: 'text' }> | undefined = frame && frame.width > 0 && frame.height > 0 ? { type: 'text', id: 'wordart-preview', x: 0, y: 0, width: frame.width, height: frame.height, text, font_size: size, color: frame.color, bold: frame.bold, format: { ...format, padding: frame.padding, placeholder: null, inherit_layout: false }, visual: { text_warp: warp } } : undefined
   return <div ref={host} style={{ position: 'absolute', inset: 0 }}>{element && <CoreElementPreview element={element} theme={theme} label={text} />}</div>
 }
 
-function spacing(value: RichSpacing | null | undefined, size: number, line = false): number | string | undefined {
+function spacing(value: RichSpacing | null | undefined, size: number): number | string | undefined {
   if (!value) return undefined
-  return value.kind === 'points' ? `${value.value / 75}px` : line ? value.value / 100000 : size * value.value / 100000
+  return value.kind === 'points' ? `${value.value / 75}px` : size * value.value / 100000
+}
+
+/** The height of the lines of a paragraph, as the core gives it (`rich_text::paragraph_metrics`): never less than the text, unless PowerPoint took a part of it to fit the text into its frame. */
+function lineHeight(value: RichSpacing | null | undefined, format?: TextFormat | null): number | string | undefined {
+  if (value?.kind === 'points') return `max(${value.value / 75}px, 1em)`
+  const reduction = (format?.autofit?.line_reduction ?? 0) / 100000
+  return value || reduction ? Math.max((value?.value ?? 115000) / 100000, 1) - reduction : undefined
 }
 
 function ordinal(value: number, kind: RichParagraph['numbering']): string {
@@ -81,6 +91,56 @@ function ordinal(value: number, kind: RichParagraph['numbering']): string {
   return kind === 'arabicPlain' ? label : kind === 'arabicParenBoth' ? `(${label})` : kind?.endsWith('ParenR') ? `${label})` : `${label}.`
 }
 
+/**
+ * The lines of a text as they show (`rich_text::shown`): one behind a line break has the values of its paragraph, but no space before it and no
+ * indent of its own, and the space after the paragraph stands after its last line.
+ */
+function shownLines(paragraphs: RichParagraph[]): RichParagraph[] {
+  const none: RichSpacing = { kind: 'points', value: 0 }
+  const lines: RichParagraph[] = []
+  for (const paragraph of paragraphs) {
+    const above = lines.at(-1)
+    if (!paragraph.continued || !above) { lines.push(paragraph); continue }
+    lines[lines.length - 1] = { ...above, space_after: none }
+    lines.push({ ...above, runs: paragraph.runs, continued: true, indent: 0, space_before: none })
+  }
+  return lines
+}
+
+/**
+ * The bullet or the number in front of each paragraph, counted as the core does (`rich_text::markers`): an empty paragraph shows none and is
+ * not counted, and a number goes on from the one before it on its level that is numbered in the same way. A line behind a line break has none.
+ */
+function markers(paragraphs: RichParagraph[], format?: TextFormat | null): (string | null)[] {
+  const lists: ({ kind: string; start: number; last: number } | undefined)[] = []
+  return paragraphs.map((paragraph, index) => {
+    if (paragraph.continued) return null
+    const bullet = paragraph.bullet ?? format?.bullet ?? 'none'
+    const next = paragraphs.findIndex((line, other) => other > index && !line.continued)
+    const empty = paragraphs.slice(index, next < 0 ? undefined : next).every((line) => line.runs.every((run) => !run.text))
+    if (empty && bullet === 'numbered') return null
+    const level = paragraph.level ?? 0
+    lists.length = level + 1
+    if (bullet !== 'numbered') lists[level] = undefined
+    if (empty || bullet === 'none') return null
+    if (bullet === 'bullet') return paragraph.bullet_character ?? '\u2022'
+    const kind = paragraph.numbering ?? 'arabicPeriod'
+    const start = paragraph.number_start ?? 1
+    const open = lists[level]
+    const last = open?.kind === kind && open.start === start ? open.last + 1 : start
+    lists[level] = { kind, start, last }
+    return ordinal(last, kind)
+  })
+}
+
+/** The left margin and the indent of a paragraph in pixels, as the core gives them (`rich_text::paragraph_indents`). */
+function indents(paragraph: RichParagraph, format: TextFormat | null | undefined, size: number): [number, number] {
+  const bullet = paragraph.bullet ?? format?.bullet ?? 'none'
+  const [room, hanging] = bullet === 'none' ? [0, 0] : bullet === 'bullet' ? [1, -0.7] : [1.5, -1.5]
+  const margin = paragraph.margin_left == null ? size * (room + 1.5 * (paragraph.level ?? 0)) : paragraph.margin_left / 9525
+  return [margin, Math.max(paragraph.indent == null ? size * hanging : paragraph.indent / 9525, -margin)]
+}
+
 function runsContent(runs: RichRun[], size: number, theme?: Theme): ReactNode[] {
   return runs.map((run, index) => {
     const field = 'field' in run && run.field && typeof run.field === 'object' && 'kind' in run.field ? String(run.field.kind) : undefined
@@ -88,16 +148,24 @@ function runsContent(runs: RichRun[], size: number, theme?: Theme): ReactNode[] 
   })
 }
 
-function paragraphContent(paragraph: RichParagraph, size: number, theme?: Theme) {
+/**
+ * The runs of a paragraph. With tabs they are columns that start at the stops, as the core places them (`tabs.rs`): those of the paragraph,
+ * its margin when the first line hangs out of it, as in a list whose numbers were typed by hand, and behind them whole inches. `first` is
+ * how far from the margin the text of the first line starts.
+ */
+function paragraphContent(paragraph: RichParagraph, size: number, theme: Theme | undefined, margin: number, first: number) {
   if (!paragraph.runs.some((run) => run.text.includes('\t'))) return runsContent(paragraph.runs, size, theme)
   const groups: RichRun[][] = [[]]
   for (const run of paragraph.runs) {
     run.text.split('\t').forEach((part, index) => { if (index) groups.push([]); groups[groups.length - 1].push({ ...run, text: part }) })
   }
-  const stops = paragraph.tabs ?? []
-  const widths = groups.slice(0, -1).map((_, index) => Math.max(0, (stops[index]?.position ?? (index + 1) * 914400) - (stops[index - 1]?.position ?? index * 914400)) / 9525)
-  return <span className="document-tabs" style={{ gridTemplateColumns: [...widths.map((width) => `${width}px`), 'minmax(0, 1fr)'].join(' ') }}>
-    {groups.map((runs, index) => { const alignment = index ? stops[index - 1]?.alignment : 'left'; return <span key={index} style={{ textAlign: alignment === 'decimal' ? 'right' : alignment }}>{runsContent(runs, size, theme)}</span> })}
+  const start = margin + first
+  const own = (paragraph.tabs ?? []).map((tab) => ({ place: tab.position / 9525, alignment: tab.alignment }))
+  const stops = [...own, ...(first < 0 ? [{ place: margin, alignment: 'left' as const }] : [])].filter((stop) => stop.place > start).sort((one, other) => one.place - other.place)
+  while (stops.length < groups.length - 1) stops.push({ place: (Math.floor((stops.at(-1)?.place ?? start) / 96) + 1) * 96, alignment: 'left' })
+  const widths = groups.slice(1).map((_, index) => stops[index].place - (index ? stops[index - 1].place : start))
+  return <span className="document-tabs" style={{ width: `calc(100% - ${first}px)`, gridTemplateColumns: [...widths.map((width) => `${width}px`), 'minmax(0, 1fr)'].join(' ') }}>
+    {groups.map((runs, index) => { const alignment = index ? stops[index - 1].alignment : 'left'; return <span key={index} style={{ textAlign: alignment === 'decimal' ? 'right' : alignment }}>{runsContent(runs, size, theme)}</span> })}
   </span>
 }
 
@@ -105,20 +173,25 @@ export function RichTextSurface({ text, format, size, theme, warp, baseStyle }: 
   if (warp && (text.includes('\t') || format?.paragraphs?.some((paragraph) => paragraph.tabs?.length))) return <span data-preview-warnings="WordArt with tab stops is unsupported; unwarped rich text displayed" title="WordArt with tab stops is unsupported; unwarped rich text displayed"><RichTextSurface text={text} format={format} size={size} theme={theme} baseStyle={baseStyle} /></span>
   if (warp) return <WarpedText text={text} format={format} size={size} theme={theme} warp={warp} baseStyle={baseStyle} />
   if (!text && !format?.paragraphs?.length && (!format?.bullet || format.bullet === 'none')) return null
-  const paragraphs: RichParagraph[] = format?.paragraphs?.length ? format.paragraphs : text.split('\n').map((line) => ({ runs: [{ text: line }] }))
-  const counters = new Map<number, number>()
+  const paragraphs: RichParagraph[] = format?.paragraphs?.length ? shownLines(format.paragraphs) : text.split('\n').map((line) => ({ runs: [{ text: line }] }))
+  const lead = markers(paragraphs, format)
+  const scale = fontScale(format), drawn = size * scale
   return <>{paragraphs.map((sourceParagraph, index) => {
-    const paragraph = { ...sourceParagraph, runs: sourceParagraph.runs.map((run) => ({ ...run, style: { underline: format?.underline, ...baseStyle, ...Object.fromEntries(Object.entries(run.style ?? {}).filter(([, value]) => value != null)) } })) }
-    const level = paragraph.level ?? 0
-    const bullet = paragraph.bullet ?? format?.bullet ?? 'none'
-    const value = paragraph.number_start ?? (counters.get(level) ?? 0) + 1
-    if (bullet === 'numbered') counters.set(level, value)
-    else counters.delete(level)
-    for (const key of counters.keys()) if (key > level) counters.delete(key)
-    const marker = bullet === 'numbered' ? ordinal(value, paragraph.numbering) : bullet === 'bullet' ? paragraph.bullet_character ?? '\u2022' : null
-    return <Fragment key={index}>{index > 0 && '\n'}<div className="document-paragraph" data-level={level} style={{ textAlign: paragraph.alignment ?? format?.alignment, marginLeft: paragraph.margin_left == null ? level * size * 0.75 : paragraph.margin_left / 9525, textIndent: paragraph.indent == null ? undefined : paragraph.indent / 9525, lineHeight: spacing(paragraph.line_spacing, size, true), marginTop: spacing(paragraph.space_before, size), marginBottom: spacing(paragraph.space_after, size), paddingLeft: marker && paragraph.margin_left == null ? '1.3em' : undefined }}>
-      {marker && <span className="document-list-marker" style={{ marginLeft: paragraph.indent == null ? '-1.3em' : undefined }}>{marker}</span>}
-      {paragraphContent(paragraph, size, theme)}
+    const paragraph = { ...sourceParagraph, runs: sourceParagraph.runs.map((run) => {
+      const style: RunStyle = { underline: format?.underline, ...baseStyle, ...Object.fromEntries(Object.entries(run.style ?? {}).filter(([, value]) => value != null)) }
+      return { ...run, style: { ...style, font_size: (style.font_size ?? size) * scale } }
+    }) }
+    // The largest words of a paragraph give all its lines their height and the space around them (`rich_text::paragraph_metrics`), not the size of the frame.
+    const largest = paragraph.runs.length ? Math.max(...paragraph.runs.map((run) => run.style.font_size)) : drawn
+    const marker = lead[index]
+    // The indents of a list do not shrink with its text.
+    const [margin, indent] = indents(paragraph, format, size)
+    // A bullet looks like the first run, but is neither underlined nor raised nor highlighted, and it may have a color of its own.
+    const first = paragraph.runs.find((run) => run.text)?.style
+    const look = { ...first, underline: undefined, baseline: undefined, highlight: undefined, color: paragraph.bullet_color ?? first?.color }
+    return <Fragment key={index}>{index > 0 && '\n'}<div className="document-paragraph" data-level={paragraph.level ?? 0} style={{ fontSize: largest, textAlign: paragraph.alignment ?? format?.alignment, marginLeft: margin, textIndent: indent, lineHeight: lineHeight(paragraph.line_spacing, format), marginTop: index > 0 ? spacing(paragraph.space_before, largest) : undefined, marginBottom: index < paragraphs.length - 1 ? spacing(paragraph.space_after, largest) : undefined }}>
+      {marker && <span className="document-list-marker" style={{ ...runStyle(look, theme, drawn), minWidth: Math.max(0, -indent) }}>{marker}</span>}
+      {paragraphContent(paragraph, drawn, theme, margin, marker ? 0 : indent)}
       {paragraph.runs.every((run) => !run.text) && <br />}
     </div></Fragment>
   })}</>

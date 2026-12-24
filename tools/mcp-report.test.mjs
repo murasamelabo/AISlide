@@ -1,0 +1,166 @@
+﻿import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import sharp from 'sharp';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { contrast } from './icon-names.mjs';
+
+const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
+
+// A server with the real core and a folder with one picture that it may read, into which it may write.
+async function realServer(run) {
+  const directory = await mkdtemp(join(tmpdir(), 'aislide-report-'));
+  const picture = await sharp({ create: { width: 640, height: 360, channels: 3, background: '#4477AA' } }).png().toBuffer();
+  await writeFile(join(directory, 'screen.png'), picture);
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full', '--asset-dir', directory, '--output-dir', directory], stderr: 'pipe', env: coreEnvironment });
+  const client = new Client({ name: 'report', version: '1.0.0' });
+  const raw = (name, input = {}) => client.callTool({ name, arguments: input });
+  try {
+    await client.connect(transport);
+    await run({
+      directory, picture,
+      async call(name, input) {
+        const response = await raw(name, input);
+        assert.ok(!response.isError, `${name}: ${JSON.stringify(response.content).slice(0, 2000)}`);
+        return JSON.parse(response.content[0].text);
+      },
+      async refused(name, input) {
+        const response = await raw(name, input);
+        assert.equal(response.isError, true, `${name} was accepted`);
+        return response.content[0].text;
+      },
+    });
+  } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
+}
+
+const all = (elements) => elements.flatMap((element) => [element, ...all(element.children ?? [])]);
+const picturesIn = (elements) => all(elements).filter(({ type }) => type === 'picture');
+// The color that an icon is drawn in: that of a pixel which nothing shines through.
+async function ink({ base64 }) {
+  const { data, info } = await sharp(Buffer.from(base64, 'base64')).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  for (let at = 0; at < data.length; at += info.channels) if (data[at + 3] === 255) return data.subarray(at, at + 3).toString('hex').toUpperCase();
+  return assert.fail('The icon has no opaque pixel');
+}
+const head = { title: 'Synthetic rollout', subtitle: 'A plan for a test', period: 'January 2027', source: 'Synthetic example' };
+const item = (label, more) => ({ label, ...more });
+const icon = (name, more) => ({ icon: { name, ...more } });
+
+test('one call of compile_report makes a slide of every layout, with icons by name, a picture by asset and diagrams that stay managed', { timeout: 240000 }, async () => {
+  await realServer(async ({ call, directory, picture }) => {
+    const { asset_id } = await call('register_asset', { path: 'screen.png' });
+    const sections = [
+      { title: 'Synthetic rollout', layout: 'cover', body: ['Operations'] },
+      { title: 'Contents', layout: 'agenda' },
+      { title: 'Where we stand', layout: 'section' },
+      { title: 'Requests take four days', layout: 'chart', highlight: 2, source: 'Synthetic log', notes: 'Say where the numbers come from.', items: [item('Forms come back', { detail: 'One in three.' }), item('Nobody sees the queue', { detail: 'Teams ask by mail.' })],
+        chart: { kind: 'column', categories: ['Q1', 'Q2', 'Q3'], series: [{ name: 'Days', values: [2, 3, 4], color: 'C00000' }] } },
+      { title: 'Three numbers', layout: 'metrics', metrics: [{ label: 'Requests', value: '120', detail: 'per week', ...icon('inbox') }, { label: 'Days', value: '4.0', ...icon('timer') }, { label: 'Teams', value: '9', ...icon('users-round') }] },
+      { title: 'Two tools compared', layout: 'table', highlight: 2, rows: [['', 'Today', 'Portal'], ['Forms', '3', '1'], ['Queues', '9', '1']], body: ['The portal halves the work.'] },
+      { title: 'What changes', layout: 'section' },
+      { title: 'One portal', layout: 'columns', items: [item('One form', { detail: 'It asks for less.', ...icon('clipboard-list') }), item('One queue', { detail: 'Everybody sees it.', ...icon('list-checks') }), item('One owner', { detail: 'The service desk.', ...icon('user-check', { color: '@accent2' }) })] },
+      { title: 'Four steps', layout: 'process', items: ['Ask', 'Approve', 'Do', 'Check'].map((label) => item(label)) },
+      { title: 'Three dates', layout: 'timeline', highlight: 1, items: [item('Set up', { date: '2027-02' }), item('Trial', { date: '2027-04' }), item('Go live', { date: '2027-09' })] },
+      { title: 'The new form', layout: 'image', image: { asset_id, alt: 'The first page of the form', caption: 'Synthetic screen' }, body: ['It has four fields.'] },
+      { title: 'Who does what', layout: 'diagram', part: { preset: 'list-horizontal/icon-cards', data: { kind: 'icon_cards', cards: [{ label: 'Team', detail: 'Asks', ...icon('users-round') }, { label: 'Desk', detail: 'Answers', ...icon('headset') }] } } },
+      { title: 'How a request travels', layout: 'diagram', graph: { nodes: [{ id: 'team', label: 'Team' }, { id: 'portal', label: 'Portal', ...icon('app-window') }, { id: 'desk', label: 'Desk' }], edges: [{ id: 'a', source: 'team', target: 'portal' }, { id: 'b', source: 'portal', target: 'desk' }] } },
+      { title: 'A voice', layout: 'quote', body: ['Now I know where my request is.', 'A synthetic colleague'] },
+      { title: 'The point', layout: 'statement', body: ['One place to ask.'] },
+      { title: 'Next steps', layout: 'closing', items: [item('Approve the trial', { date: 'by 31 Jan' }), item('Name two teams', { date: 'by 15 Feb' })] },
+    ];
+    const made = await call('compile_report', { report: { ...head, sections }, design_preset: 'trust' });
+    assert.deepEqual([made.slides, made.slide_ids.length], [sections.length, sections.length]);
+    assert.deepEqual(made.issues.map(({ code }) => code).sort(), ['FONT_PARITY_UNVERIFIED', 'SERIES_COLOR_REPLACED']);
+
+    const { deck_id } = made;
+    const document = await call('get_document', { deck_id });
+    const { deck, parts, report } = document;
+    const colors = deck.design.theme.colors;
+    assert.doesNotMatch(JSON.stringify(document), /clipboard-list|list-checks|users-round|headset|app-window|asset_id/);
+    const at = (title) => deck.slides[sections.findIndex((section) => section.title === title)];
+
+    // Icons take the colors of the chosen design, not those of the default theme.
+    const inks = await Promise.all(picturesIn(at('One portal').elements).map(ink));
+    assert.deepEqual(inks, [colors.accent1, colors.accent1, colors.accent2]);
+    for (const title of ['Three numbers', 'Who does what', 'How a request travels']) {
+      const drawn = picturesIn(at(title).elements);
+      assert.equal(drawn.length, { 'Three numbers': 3, 'Who does what': 2, 'How a request travels': 1 }[title], title);
+      for (const each of drawn) assert.ok(contrast(await ink(each), colors.lt1) >= 3, `${title}: ${each.id}`);
+    }
+
+    const shown = picturesIn(at('The new form').elements);
+    assert.deepEqual(shown.map(({ alt, base64 }) => [alt, base64 === picture.toString('base64')]), [['The first page of the form', true]]);
+    assert.match(report.sections[10].image.base64, /^aislide-media:sha256:[0-9a-f]{64}$/, 'the document holds the picture once');
+    assert.match(at('Requests take four days').notes, /^Say where the numbers come from\.\n\nSource: Synthetic log$/);
+    assert.ok(all(at('Requests take four days').elements).some(({ text }) => text === 'Source: Synthetic log'));
+    const chart = all(at('Requests take four days').elements).find(({ type }) => type === 'chart');
+    assert.deepEqual([chart.series[0].color, chart.options.style.highlight], ['@accent1', [2]]);
+
+    // Diagrams of the report are parts that can be changed as such, also in the saved file.
+    assert.deepEqual(parts.map(({ spec, stale }) => [spec.preset, stale]), [['list/agenda', false], ['flow/milestones', false], ['list-horizontal/icon-cards', false], ['diagram/custom', false]]);
+    await call('export_pptx', { deck_id, filename: 'report.pptx' });
+    const opened = await call('open_pptx', { base64: (await readFile(join(directory, 'report.pptx'))).toString('base64') });
+    assert.deepEqual((await call('get_document', { deck_id: opened.deck_id })).parts.map(({ spec, stale }) => [spec.preset, stale]), parts.map(({ spec, stale }) => [spec.preset, stale]));
+    const { issues } = await call('measure_layout', { deck_id });
+    assert.deepEqual(issues.filter(({ code }) => code === 'TEXT_OVERFLOW'), []);
+  });
+});
+
+test('compile_report with a deck_id makes the slides of that deck anew, in its colors or in another design, and undo takes it back', { timeout: 120000 }, async () => {
+  await realServer(async ({ call, refused }) => {
+    const portal = { title: 'One portal', layout: 'columns', items: [item('One form', { detail: 'It asks for less.', ...icon('clipboard-list') }), item('One queue', { detail: 'Everybody sees it.', ...icon('list-checks') })] };
+    const steps = { title: 'Decide today', layout: 'closing', body: ['Then we start in March.'], items: [item('Approve the trial', { date: 'by 31 Jan' }), item('Name two teams', { date: 'by 15 Feb' })] };
+    const { deck_id } = await call('compile_report', { report: { ...head, sections: [portal] }, design_preset: 'trust' });
+    const { theme } = (await call('get_deck', { deck_id })).design;
+    await call('apply_theme', { deck_id, expected_revision: 0, theme: { ...theme, colors: { ...theme.colors, accent1: '7A2E8C' } } });
+
+    const again = (more) => ({ report: { ...head, sections: [portal, steps] }, deck_id, ...more });
+    const shown = async () => { const { design, slides } = await call('get_deck', { deck_id }); return [design.masters[0].name, design.theme.colors.accent1, slides.length, (await Promise.all(picturesIn(slides[0].elements).map(ink)))[0]]; };
+    // The deck keeps the accent that somebody chose, also where the call names its design as the first one did.
+    const made = await call('compile_report', again({ expected_revision: 1, design_preset: 'trust' }));
+    assert.deepEqual([made.deck_id, made.slides, made.slide_ids, made.revision, made.issues.map(({ code }) => code)], [deck_id, 2, ['slide-1', 'slide-2'], 2, ['FONT_PARITY_UNVERIFIED']]);
+    assert.deepEqual(await shown(), ['Trusted report', '7A2E8C', 2, '7A2E8C']);
+    const { colors } = (await call('design_presets', { preset_id: 'public' })).presets[0].design.theme;
+    await call('compile_report', again({ expected_revision: 2, design_preset: 'public' }));
+    assert.deepEqual(await shown(), ['Civic clarity', colors.accent1, 2, colors.accent1]);
+    for (const _ of [1, 2]) await call('undo', { deck_id });
+    // The icon of the first call was drawn before the theme changed.
+    assert.deepEqual(await shown(), ['Trusted report', '7A2E8C', 1, theme.colors.accent1]);
+    assert.equal((await call('list_decks')).decks.length, 1);
+
+    assert.match(await refused('compile_report', again({})), /needs expected_revision with deck_id/);
+    assert.match(await refused('compile_report', again({ expected_revision: 1 })), /Revision conflict/);
+    assert.match(await refused('compile_report', { report: { ...head, sections: [steps] }, design_preset: 'trust', expected_revision: 0 }), /expected_revision belongs to deck_id/);
+    // A plan is for new decks.
+    await call('set_proposal_mode', { mode: 'on' });
+    const { revision } = await call('get_deck_summary', { deck_id });
+    assert.equal((await call('compile_report', again({ expected_revision: revision }))).slides, 2);
+    assert.match(await refused('compile_report', { report: { ...head, sections: [steps] }, design_preset: 'trust' }), /plan_id/);
+  });
+});
+
+test('the example of the guide works as it stands', { timeout: 120000 }, async () => {
+  const page = await readFile(resolve('docs/authoring/report-sections.md'), 'utf8');
+  const input = JSON.parse(page.match(/```json\r?\n([\s\S]*?)```/)[1]);
+  await realServer(async ({ call }) => {
+    const { slides, issues } = await call('compile_report', input);
+    assert.deepEqual([slides, issues.map(({ code }) => code)], [input.report.sections.length, ['FONT_PARITY_UNVERIFIED']]);
+  });
+});
+
+test('compile_report refuses by the path of the field, says what to do, and makes no deck', { timeout: 120000 }, async () => {
+  await realServer(async ({ call, refused }) => {
+    const attempt = (section, more = { design_preset: 'trust' }) => refused('compile_report', { report: { ...head, sections: [section] }, ...more });
+    const two = [item('First'), item('Second')];
+    assert.match(await attempt({ title: 'Icons', layout: 'columns', items: [item('First', icon('secure-shield')), item('Second')] }), /\/report\/sections\/0\/items\/0\/icon\/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck/);
+    assert.match(await attempt({ title: 'Items', layout: 'columns', items: two }, {}), /report\.sections\[0\]\.items: a list of items needs a design; set design_preset, for example public, minimal or trust/);
+    assert.match(await attempt({ title: 'Dates', layout: 'timeline', items: two }), /report\.sections\[0\]\.items\[0\]\.date: an event of a timeline requires its date/);
+    assert.match(await attempt({ title: 'Diagram', layout: 'diagram' }), /report\.sections\[0\]: a diagram section requires part .* or graph/);
+    assert.match(await attempt({ title: 'Highlight', layout: 'table', rows: [['', 'A'], ['x', '1']], highlight: 4 }), /report\.sections\[0\]\.highlight: 4 is not one of the 2 columns, which are counted from 0/);
+    assert.match(await attempt({ title: 'Steps', layout: 'process', body: ['Only one'] }), /Process requires 2-6 items, or 2-4 steps in body; actual=1/);
+    assert.match(await attempt({ title: 'Long', layout: 'columns', items: Array.from({ length: 6 }, (_, index) => item(`Topic ${index + 1}`, { detail: 'A detail that goes on and on. '.repeat(8).slice(0, 240) })), body: ['And a sentence below them.'] }), /report\.sections\[0\] does not fit the trust design .*shorten the text or split the section/);
+    assert.deepEqual((await call('list_decks')).decks, []);
+  });
+});

@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import * as lucideExports from 'lucide-react';
-import { searchLucideIcons, resolveLucideIcon } from './lucide-search.mjs';
+import { searchLucideIcons, resolveLucideIcon, nearLucideNames, lucideNameFinder, lucideConcepts } from './lucide-search.mjs';
 
 const metadata = JSON.parse(await readFile(new URL('../apps/studio/src/lucide-categories.json', import.meta.url), 'utf8'));
 const entries = Object.entries(metadata.icons);
@@ -181,6 +181,83 @@ test('lookup rejects helpers, missing exports, inherited names and invented alia
   const unrelated = { ...lucideExports.icons.Lock };
   assert.equal(resolveLucideIcon({ icons: lucideExports.icons, Impostor: unrelated }, 'Impostor'), undefined);
   assert.equal(resolveLucideIcon({ icons: lucideExports.icons, Helper() {} }, 'Helper'), undefined);
+});
+
+// What business and technical slides talk about, in the words an AI client searches with: the icon that has to come first, and the Japanese
+// word, which has to find the same icons.
+const concepts = [
+  ['security', 'ShieldCheck', 'セキュリティ'], ['identity', 'IdCard', '本人確認'], ['cost', 'Coins', 'コスト'], ['speed', 'Zap', '速度'], ['growth', 'TrendingUp', '成長'],
+  ['risk', 'TriangleAlert', 'リスク'], ['approval', 'BadgeCheck', '承認'], ['schedule', 'CalendarCheck', 'スケジュール'], ['team', 'UsersRound', 'チーム'], ['customer', 'UserRound', '顧客'],
+  ['partner', 'Handshake', 'パートナー'], ['data', 'Database', 'データ'], ['integration', 'Blocks', '連携'], ['automation', 'RobotArm', '自動化'], ['monitoring', 'Activity', '監視'],
+  ['incident', 'Siren', '障害'], ['backup', 'CloudBackup', 'バックアップ'], ['migration', 'ArrowRightLeft', '移行'], ['compliance', 'Scale', 'コンプライアンス'], ['training', 'GraduationCap', '研修'],
+  ['support', 'Headset', 'サポート'], ['contract', 'FilePenLine', '契約'], ['search', 'Search', '検索'], ['mail', 'Mail', 'メール'], ['meeting', 'Presentation', '会議'],
+  ['mobile', 'Smartphone', 'モバイル'], ['cloud', 'Cloud', 'クラウド'], ['network', 'Network', 'ネットワーク'], ['database', 'Database', 'データベース'], ['AI', 'BrainCircuit', '人工知能'],
+  ['performance', 'Gauge', '性能'], ['quality', 'Award', '品質'], ['strategy', 'Compass', '戦略'], ['goal', 'Goal', '目標'], ['innovation', 'Lightbulb', 'イノベーション'],
+  ['decision', 'Signpost', '意思決定'], ['process', 'Workflow', 'プロセス'], ['deployment', 'Rocket', '展開'], ['development', 'CodeXml', '開発'], ['testing', 'FlaskConical', 'テスト'],
+  ['document', 'FileText', '文書'], ['knowledge', 'Library', '知識'], ['communication', 'MessagesSquare', 'コミュニケーション'], ['efficiency', 'Timer', '効率'], ['revenue', 'ChartColumnIncreasing', '売上'],
+  ['budget', 'Wallet', '予算'], ['investment', 'HandCoins', '投資'], ['market', 'Store', '市場'], ['product', 'Package', '製品'], ['project', 'FolderKanban', 'プロジェクト'],
+  ['plan', 'ClipboardList', '計画'], ['governance', 'Landmark', 'ガバナンス'], ['audit', 'SearchCheck', '監査'], ['policy', 'ScrollText', '方針'], ['privacy', 'UserLock', 'プライバシー'],
+  ['access', 'KeyRound', 'アクセス'], ['recovery', 'RotateCcw', '復旧'], ['infrastructure', 'Server', 'インフラ'], ['report', 'FileChartColumn', '報告'], ['global', 'Globe', 'グローバル'],
+];
+
+test('sixty concepts of business and technical slides find a fitting icon first, in English and in Japanese', () => {
+  assert.equal(new Set(concepts.map(([english]) => english)).size, 60);
+  for (const [english, first, japanese] of concepts) {
+    const found = names(searchLucideIcons(entries, english));
+    assert.equal(found[0], first, english);
+    assert.deepEqual(names(searchLucideIcons(entries, japanese)), found, japanese);
+  }
+});
+
+test('every concept names icons of the installed library, and each of its words finds them first and in that order', () => {
+  for (const [word, { word: english, icons }] of lucideConcepts) {
+    assert.deepEqual(icons.filter((name) => !Object.hasOwn(lucideExports.icons, name)), [], word);
+    const found = names(searchLucideIcons(entries, word));
+    assert.ok(found.length > 0, word);
+    // Only an icon that has the word itself for its name comes before them ("goal").
+    assert.deepEqual(found.filter((name) => name.toLowerCase() !== english).slice(0, icons.length), icons, word);
+  }
+});
+
+test('plurals, other writings and words written together find the concepts in them', () => {
+  const first = (query, count = 1) => names(searchLucideIcons(entries, query)).slice(0, count);
+  assert.deepEqual(first('risks'), ['TriangleAlert']);
+  assert.deepEqual(first('Policies'), ['ScrollText']);
+  assert.deepEqual(first('ｾｷｭﾘﾃｨ'), ['ShieldCheck']);
+  assert.deepEqual(first('users'), ['Users'], 'the icon of that name leads');
+  assert.deepEqual(first('クラウド移行'), ['CloudUpload'], 'an icon that fits both concepts');
+  // No icon fits both: each listed concept gives its best one.
+  assert.deepEqual(first('customer support', 2), ['UserRound', 'Headset']);
+  assert.deepEqual(first('顧客サポート', 2), ['UserRound', 'Headset']);
+  assert.deepEqual(first('コスト削減'), ['Coins']);
+  // A word that merely contains or starts with a listed one finds nothing.
+  for (const query of ['自動車', 'あいう', 'secured-by-nobody', 'message missing']) assert.deepEqual(first(query), [], query);
+});
+
+test('near names lead from a wrong name to at most five icons of the library', () => {
+  const near = (name) => nearLucideNames(entries, name);
+  assert.deepEqual(near('secure-shield'), ['ShieldCheck', 'Shield', 'ShieldCog', 'ShieldHalf', 'ShieldKeyhole']);
+  assert.equal(near('databse')[0], 'Database', 'a misspelled word is cut until it finds something');
+  assert.equal(near('user-group-solid')[0], 'UserGroup', 'a word of another library is left out');
+  assert.ok(near('fa-cloud-arrow-up').includes('CloudUpload'));
+  assert.equal(near('qr-scan')[0], 'ScanQrCode', 'a short word of the library counts');
+  for (const name of ['secure-shield', 'databse', 'x', 'gear', 'セキュリティ']) {
+    const found = near(name);
+    assert.ok(found.length <= 5 && new Set(found).size === found.length, name);
+    assert.ok(found.every((icon) => Object.hasOwn(lucideExports.icons, icon)), name);
+  }
+  for (const name of ['qqqq', 'fa', '--']) assert.deepEqual(near(name), [], name);
+});
+
+test('the name finder takes every spelling and earlier name of an icon and nothing else', () => {
+  const find = lucideNameFinder(lucideExports);
+  for (const name of ['shield-check', 'shield_check', 'ShieldCheck', 'shieldCheck', 'Shield Check', 'SHIELD-CHECK', 'LucideShieldCheck', 'ShieldCheckIcon']) assert.equal(find(name), 'ShieldCheck', name);
+  assert.equal(find('fingerprint'), 'FingerprintPattern', 'an earlier name');
+  const isIcon = new Map(Object.entries(lucideExports.icons).map(([name, component]) => [component, name]));
+  for (const [name, component] of Object.entries(lucideExports)) {
+    if (isIcon.has(component)) assert.equal(find(name), isIcon.get(component), name);
+  }
+  for (const name of ['icons', 'createLucideIcon', 'Icon', 'constructor', 'secure-shield', '', '-']) assert.equal(find(name), undefined, name);
 });
 
 test('both new helper files contain exactly one leading UTF-8 BOM', async () => {

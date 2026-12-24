@@ -89,7 +89,41 @@ pub struct ChartOptions {
     pub box_whisker: Option<BoxWhiskerOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hierarchy: Option<HierarchyOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<ChartStyle>,
 }
+
+/// The designed look of a chart: one text size in theme colors, quiet axes, and bars, lines and rings with set proportions, in the file and
+/// in the preview. A chart without it keeps the plain look. The core fills it for every chart it creates (`chart_style::dress`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChartStyle {
+    /// Size of the axis, legend and data labels in pixels, 8 to 40. Left out, a new chart takes the deck's caption size.
+    #[serde(default, skip_serializing_if = "unset_size")]
+    pub text_size: f64,
+    /// Color of the axis and legend text; `@dk2` when left out. Data labels use the ink color of the same page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<String>,
+    /// The lines behind the values; when left out they are drawn as long as the value axis shows its labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gridlines: Option<bool>,
+    /// Zero-based categories that carry the message, for one series of columns, bars, a line, a pie or a doughnut. The others step back to a tint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<Vec<u32>>,
+    /// Writes the name of the only series above the plot, so that a chart without a legend says what it measures and in which unit. `false` leaves
+    /// it out, for example where a text beside the chart says the same. Not for a waterfall, funnel, histogram, box plot, treemap or sunburst.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_title: Option<bool>,
+    /// Text colors of the labels that sit on a filled part: one per category of a pie or doughnut, else one per series. The core fills them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_colors: Option<Vec<String>>,
+    /// Color of the steps that go down in a waterfall whose series has the color `@accent1`. When left out, the core takes the accent that stands apart
+    /// from that one most clearly. A chart without such steps has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fall_color: Option<String>,
+}
+
+fn unset_size(size: &f64) -> bool { *size == 0.0 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "rule", rename_all = "snake_case", deny_unknown_fields)]
@@ -137,6 +171,31 @@ pub struct HierarchyOptions {
 
 impl ChartOptions { pub fn is_default(&self) -> bool { *self == Self::default() } }
 
+/// The texts that a chart shows as labels, each with its place in the definition of the chart.
+pub(crate) fn labels<'a>(categories: &'a [String], series: &'a [ChartSeries], options: &'a ChartOptions) -> Vec<(String, &'a str)> {
+    let mut labels: Vec<_> = categories.iter().enumerate().map(|(index, label)| (format!("categories[{index}]"), label.as_str())).collect();
+    labels.extend(series.iter().enumerate().map(|(index, entry)| (format!("series[{index}].name"), entry.name.as_str())));
+    for (row, path) in options.hierarchy.iter().flat_map(|hierarchy| &hierarchy.paths).enumerate() {
+        labels.extend(path.iter().enumerate().map(|(level, label)| (format!("options.hierarchy.paths[{row}][{level}]"), label.as_str())));
+    }
+    labels
+}
+
+/// Refuses a line break in a label of an authored chart: each label is drawn on one line. This is no rule of `validate`, which also reads
+/// opened presentations: a chart of theirs may have one, and the static renderer draws a space for it.
+pub(crate) fn require_one_line<'a>(chart: &str, labels: impl IntoIterator<Item = (String, &'a str)>) -> Result<()> {
+    match labels.into_iter().find(|(_, label)| label.contains(['\n', '\r'])) {
+        Some((place, label)) => Err(Error::Invalid(format!("{chart} {place} must be one line: a chart draws each label on one line, so remove the line break in \"{}\"", label.replace("\r\n", " / ").replace(['\r', '\n'], " / ")))),
+        None => Ok(()),
+    }
+}
+
+/// The first value that a kind of chart cannot take, with its series and category.
+pub(crate) fn wrong_value(series: &[ChartSeries], wrong: impl Fn(f64) -> bool) -> Option<String> {
+    series.iter().enumerate().find_map(|(index, entry)| entry.values.iter().position(|value| wrong(*value))
+        .map(|place| format!("series[{index}] \"{}\" has {} for category {}", entry.name, entry.values[place], place + 1)))
+}
+
 pub const KINDS: &[ChartKind] = &[
     ChartKind::Column, ChartKind::Bar, ChartKind::Line, ChartKind::Pie, ChartKind::Doughnut,
     ChartKind::Area, ChartKind::Scatter, ChartKind::StackedColumn, ChartKind::StackedBar,
@@ -157,7 +216,7 @@ pub fn catalog() -> Vec<serde_json::Value> {
                 _ => "Waterfall requires explicit sorted zero-based waterfall_totals indices",
             };
             let limits = if matches!(kind, ChartKind::Histogram | ChartKind::BoxWhisker) { serde_json::json!({"categories":if *kind == ChartKind::Histogram {0} else {32},"series":1,"samples":4096}) } else if matches!(kind, ChartKind::Treemap | ChartKind::Sunburst) { serde_json::json!({"categories":32,"series":1,"path_depth":4}) } else { serde_json::json!({"categories":32,"series":1}) };
-            return serde_json::json!({"id":kind,"native":true,"create":true,"read":true,"edit":true,"axis_options":false,"secondary_axis":false,"data_labels":false,"trendlines":false,"error_bars":false,"bubble_sizes":false,"derived":false,"office_validated":false,"limits":limits,"limitations":["Native chartEx requires Office 2016+; no older-Office fallback is emitted",contract,"Only default axes and optional legend placement; static rendering uses AISlide approximations with explicit warnings","Imported edits require representable chart XML and an unchanged synchronized workbook; cross-namespace conversion requires a new chart","Fixture-specific Office results are documented in docs/authoring/chart-ex.md; no general visual parity"]});
+            return serde_json::json!({"id":kind,"native":true,"create":true,"read":true,"edit":true,"axis_options":false,"secondary_axis":false,"data_labels":false,"trendlines":false,"error_bars":false,"bubble_sizes":false,"derived":false,"office_validated":false,"limits":limits,"limitations":["Native chartEx requires Office 2016+; no older-Office fallback is emitted",contract,"Only default axes, optional legend placement, and text_size, text_color and gridlines in options.style, with fall_color for a waterfall; static rendering uses AISlide approximations with explicit warnings","Imported edits require representable chart XML and an unchanged synchronized workbook; cross-namespace conversion requires a new chart","Fixture-specific Office results are documented in docs/authoring/chart-ex.md; no general visual parity"]});
         }
         let statistics = matches!(kind, ChartKind::Column | ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Scatter | ChartKind::Bubble | ChartKind::Combo);
         let mut limitations = vec!["Editing imported chart data/options requires representable chart XML and an unchanged synchronized embedded workbook", "Office visual validation is not implied by native OOXML support"];
@@ -275,11 +334,11 @@ pub(crate) fn read_axis(node: Node<'_, '_>, defaults: &AxisOptions, default_form
     Ok(options)
 }
 
-pub(crate) fn read_labels(node: Node<'_, '_>, kind: ChartKind) -> Result<Option<DataLabels>> {
-    child(node, C, "dLbls").map(|labels| Ok(DataLabels {
+pub(crate) fn read_labels(node: Node<'_, '_>, kind: ChartKind, styled: bool) -> Result<Option<DataLabels>> {
+    child(node, C, "dLbls").map(|labels| { let mut read = DataLabels {
         show_value: flag(labels, "showVal")?, show_category_name: flag(labels, "showCatName")?,
         show_series_name: flag(labels, "showSerName")?, show_percent: flag(labels, "showPercent")?,
-        position: match attribute(labels, "dLblPos") {
+        position: match attribute(labels, "dLblPos").filter(|_| !styled) {
             None => {
                 let extension = child(labels, C, "extLst").and_then(|list| list.children().find(|entry| entry.has_tag_name((C, "ext")) && entry.attribute("uri") == Some(LABEL_POSITION_NS)));
                 match extension {
@@ -292,7 +351,9 @@ pub(crate) fn read_labels(node: Node<'_, '_>, kind: ChartKind) -> Result<Option<
             _ => return Err(Error::Unsupported("chart label position".into())),
         },
         number_format: child(labels, C, "numFmt").and_then(|node| node.attribute("formatCode")).map(str::to_owned),
-    })).transpose()
+    };
+    if let Some(native) = attribute(labels, "dLblPos").filter(|_| styled) { read.position = crate::chart_style::read_position(kind, &read, native)?; }
+    Ok(read) }).transpose()
 }
 
 pub(crate) fn read_legend(node: Node<'_, '_>) -> Result<Option<LegendPosition>> {
@@ -345,13 +406,28 @@ fn validate_axis(axis: &AxisOptions, numeric: bool) -> Result<()> {
 }
 
 pub fn validate(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &ChartOptions) -> Result<()> {
-    if kind.is_extended() { return crate::chart_extended::validate(kind, categories, series, options); }
+    if kind.is_extended() {
+        if let Some(style) = &options.style { crate::chart_style::validate(kind, categories.len(), series, style)?; }
+        return crate::chart_extended::validate(kind, categories, series, options);
+    }
     validate_chart(categories, series)?;
+    if let Some(style) = &options.style { crate::chart_style::validate(kind, categories.len(), series, style)?; }
     if options.histogram.is_some() || options.box_whisker.is_some() || options.hierarchy.is_some() { return Err(invalid("typed statistical/hierarchy data requires its chartEx family")); }
     if options.waterfall_totals.is_some() { return Err(invalid("waterfall_totals requires waterfall")); }
-    if kind.is_percent() && (series.iter().flat_map(|entry| &entry.values).any(|value| *value < 0.0) || (0..categories.len()).any(|index| series.iter().map(|entry| entry.values[index]).sum::<f64>() <= 0.0)) { return Err(invalid("100% stacks require nonnegative values and positive category totals")); }
-    if kind.is_polar() && (series.len() != 1 || series[0].values.iter().any(|value| *value < 0.0) || series[0].values.iter().all(|value| *value == 0.0)) { return Err(invalid("pie/doughnut requires one non-negative series with a positive total")); }
-    if kind.is_xy() && categories.iter().any(|value| value.parse::<f64>().map_or(true, |number| !bounded(number))) { return Err(invalid("XY coordinates must be finite numbers in +/-1e15")); }
+    if kind.is_percent() {
+        let problem = wrong_value(series, |value| value < 0.0).or_else(|| (0..categories.len()).find(|index| series.iter().map(|entry| entry.values[*index]).sum::<f64>() <= 0.0).map(|index| format!("the values of category {} add up to 0", index + 1)));
+        if let Some(problem) = problem { return Err(invalid(&format!("100% stacks require nonnegative values and positive category totals: {problem}; a stacked_column or stacked_bar chart takes such data"))); }
+    }
+    if kind.is_polar() {
+        let problem = if series.len() != 1 { Some(format!("there are {} series", series.len())) }
+            else { wrong_value(series, |value| value < 0.0).or_else(|| series[0].values.iter().all(|value| *value == 0.0).then(|| "every value is 0".into())) };
+        if let Some(problem) = problem { return Err(invalid(&format!("pie/doughnut requires one non-negative series with a positive total: {problem}; a column or bar chart takes such data"))); }
+    }
+    if kind.is_xy() {
+        if let Some(index) = categories.iter().position(|value| value.parse::<f64>().map_or(true, |number| !bounded(number))) {
+            return Err(invalid(&format!("XY coordinates must be finite numbers in +/-1e15: categories[{index}] is \"{}\", and a scatter or bubble chart takes its x values from the categories; write numbers there, or use a line chart", categories[index])));
+        }
+    }
     if kind == ChartKind::Combo {
         if series.iter().any(|entry| !matches!(entry.kind, Some(ChartKind::Column | ChartKind::Line | ChartKind::Area))) { return Err(invalid("combo series require column, line or area kind")); }
         if !series.iter().any(|entry| entry.axis.unwrap_or_default() == ChartAxis::Primary) || series.iter().all(|entry| (entry.kind, entry.axis.unwrap_or_default()) == (series[0].kind, series[0].axis.unwrap_or_default())) { return Err(invalid("combo requires a primary series and at least two distinct kind/axis groups")); }

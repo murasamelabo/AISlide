@@ -181,7 +181,8 @@ test('master presets preview spacing and native layouts while retaining content 
   await expect(dialog.getByLabel('Preset gutter', { exact: true })).toHaveText('56 px');
   await expect(dialog.getByLabel('Preset heading font', { exact: true })).toHaveText('Noto Sans JP');
   await dialog.getByLabel('Preset preview layout', { exact: true }).selectOption('preset-two-columns');
-  await expect(dialog.locator('.preset-preview .slide-text')).toHaveCount(3);
+  // Title, two columns, footer and slide number.
+  await expect(dialog.locator('.preset-preview .slide-text')).toHaveCount(5);
   await dialog.getByRole('button', { name: 'Use preset', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.locator('.slide-stage').getByText('New text', { exact: true })).toBeVisible();
@@ -217,11 +218,13 @@ test('all seven master presets have fitted native previews and accessible contro
   for (const name of names) {
     await dialog.getByRole('button', { name, exact: true }).click();
     if (name === 'Preset Studio editorial') {
-      await page.evaluate(() => document.fonts.ready);
-      expect(await page.evaluate(() => [...document.fonts].some((font) => font.family.replaceAll('"', '') === 'IBM Plex Sans' && font.status === 'loaded'))).toBe(true);
+      await expect(dialog.getByLabel('Preset heading font', { exact: true })).toHaveText('Bahnschrift');
+      expect(await dialog.locator('.preset-preview .slide-text').first().evaluate((element) => getComputedStyle(element).fontFamily)).toContain('Bahnschrift');
+      // Decks saved with the first version of the preset name a font that the Studio brings along.
+      expect(await page.evaluate(async () => { await document.fonts.load('16px "IBM Plex Sans"'); return [...document.fonts].some((font) => font.family.replaceAll('"', '') === 'IBM Plex Sans' && font.status === 'loaded'); })).toBe(true);
     }
     const layouts = await dialog.getByLabel('Preset preview layout', { exact: true }).locator('option').evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
-    expect(layouts).toHaveLength(7);
+    expect(layouts).toHaveLength(10);
     for (const layout of layouts) {
       await dialog.getByLabel('Preset preview layout', { exact: true }).selectOption(layout);
       await page.evaluate(() => document.fonts.ready);

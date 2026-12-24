@@ -72,7 +72,7 @@ fn preflight_flags_stretching_beyond_each_parts_measured_tolerance() {
 
 #[test]
 fn ranking_prefers_slots_near_the_part_canvas_for_shape_sensitive_parts() {
-    let ranked = execute_request(json!({"op":"rank_layout_patterns","part":"cycle/balanced"})).unwrap();
+    let ranked = execute_request(json!({"op":"rank_layout_patterns","part":"grow/balanced"})).unwrap();
     assert_eq!(ranked["part"]["sensitivity"], "strict");
     let patterns = ranked["patterns"].as_array().unwrap();
     assert_eq!(patterns[0]["fit"], "stretch", "{}", patterns[0]);
@@ -80,7 +80,7 @@ fn ranking_prefers_slots_near_the_part_canvas_for_shape_sensitive_parts() {
     assert!(position("focus/full-band") < position("sequence/cycle"));
     let cycle = patterns.iter().find(|entry| entry["pattern_id"] == "sequence/cycle").unwrap();
     assert_eq!(cycle["fit"], "contain");
-    let resolved = execute_request(json!({"op":"resolve_layout_pattern","pattern_id":"sequence/cycle","options":{"part":"cycle/balanced"}})).unwrap();
+    let resolved = execute_request(json!({"op":"resolve_layout_pattern","pattern_id":"sequence/cycle","options":{"part":"grow/balanced"}})).unwrap();
     assert_eq!(resolved["slots"][0]["part_fit"]["fit"], "contain");
     assert!(resolved["slots"][1]["part_fit"].is_null());
     let free = execute_request(json!({"op":"rank_layout_patterns","part":"list/rows"})).unwrap();

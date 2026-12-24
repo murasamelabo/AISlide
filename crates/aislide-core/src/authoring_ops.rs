@@ -37,7 +37,7 @@ pub fn client_transaction(document: &Document, transaction: Transaction) -> Resu
     settled_review_transaction(document::verify(document)?, transaction, crate::review::settle_client_accessibility)
 }
 
-fn settled_review_transaction(verified: Verified<'_>, mut transaction: Transaction, settle: impl FnOnce(&Deck, &mut Deck)) -> Result<TransactionResult> {
+fn settled_review_transaction(verified: Verified<'_>, mut transaction: Transaction, settle: impl Fn(&Deck, &mut Deck)) -> Result<TransactionResult> {
     let document = verified.document();
     if document.revision != transaction.expected_revision { return Err(Error::Conflict("stale document revision".into())); }
     if document.hash != transaction.expected_hash { return Err(Error::Conflict("stale document content hash".into())); }
@@ -101,7 +101,7 @@ pub fn refresh_fields_with_options(document: &Document, expected_revision: u64, 
         use base64::{Engine, engine::general_purpose::STANDARD};
         if !origin.native { return Err(Error::Unsupported("field refresh requires an authored or native document".into())); }
         let bytes = STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("invalid imported origin base64".into()))?;
-        let candidate = crate::native::save(bytes, &deck)?;
+        let candidate = crate::native::save(bytes, crate::reading::Reading::of(origin), &deck, &document.parts)?;
         if crate::fields::refresh_native_with_options(candidate.clone(), reference_date, reference_time, locale)? != candidate {
             return Err(Error::Unsupported("native field refresh contains unrepresented caches; no changes applied".into()));
         }
@@ -162,7 +162,8 @@ fn append_stale_part_warnings(deck: &Deck, stale: &[text_ops::StalePartNotice], 
 
 pub fn replace_text(document: &Document, expected_revision: u64, options: &text_ops::ReplaceOptions) -> Result<TransactionResult> {
     let verified = check(document, expected_revision)?;
-    let (next_deck, mut report, edited_targets) = text_ops::replace_with_report(document.deck.clone(), &document.parts, options)?;
+    let (mut next_deck, mut report, edited_targets) = text_ops::replace_with_report(document.deck.clone(), &document.parts, options)?;
+    crate::line_ends::follow(&document.deck, &mut next_deck)?;
     let overflow = overflow_warnings_for_targets(&next_deck, &edited_targets)?;
     if options.on_overflow == text_ops::OverflowPolicy::Error && !overflow.is_empty() {
         let details = overflow.iter().map(|w| format!("{} ({})", w.element_id, w.message)).collect::<Vec<_>>().join("; ");
@@ -179,7 +180,42 @@ pub fn replace_text(document: &Document, expected_revision: u64, options: &text_
 
 pub fn replace_font(document: &Document, expected_revision: u64, from: &str, to: &str) -> Result<TransactionResult> {
     let verified = check(document, expected_revision)?;
-    replace_deck(verified, expected_revision, text_ops::replace_font(document.deck.clone(), from, to)?)
+    let mut next = text_ops::replace_font(document.deck.clone(), from, to)?;
+    let refusal = match replace_deck(verified, expected_revision, next.clone()) { Err(Error::Unsupported(message)) => message, done => return done };
+    let kept = keep_refused(document, &mut next)?;
+    if kept.is_empty() { return Err(Error::Unsupported(refusal)); }
+    let mut result = replace_deck(verified, expected_revision, next)?;
+    result.render_warnings.extend(kept.into_iter().take(256).map(|(page_index, element_id, place)| crate::export_static::RenderWarning {
+        code: "FONT_TEXT_KEPT".into(), page_index, element_id, element_ids: Vec::new(), scope: None,
+        message: format!("PowerPoint gave this text{place} formatting that AISlide cannot write anew, so it keeps the font {from}; change it in PowerPoint"),
+    }));
+    Ok(result)
+}
+
+/// Puts the texts of an opened file back as they were for which a save refuses what `next` makes of them, because PowerPoint has given them something that
+/// AISlide cannot write anew. Answers each with its page and, for one that is on no slide, where it is.
+fn keep_refused(document: &Document, next: &mut Deck) -> Result<Vec<(usize, String, String)>> {
+    let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) else { return Ok(Vec::new()); };
+    let file = crate::preflight::decode_origin(&origin.base64, crate::limits::LARGE.archive_bytes, None)?;
+    // Whatever else is wrong with the edit is for the edit itself to say.
+    let (_, refused) = crate::native_save::with_refused_texts(|| crate::native::save_origin(&file, crate::reading::Reading::of(origin), next, &document.parts));
+    fn scenes(deck: &mut Deck) -> Vec<(usize, String, String, &mut Vec<Element>)> {
+        let mut scenes: Vec<_> = deck.slides.iter_mut().enumerate().map(|(index, slide)| (index, slide.id.clone(), String::new(), &mut slide.elements)).collect();
+        if let Some(design) = &mut deck.design {
+            scenes.extend(design.masters.iter_mut().map(|master| (0, master.id.clone(), format!(" on the master {}", master.id), &mut master.elements)));
+            scenes.extend(design.layouts.iter_mut().map(|layout| (0, layout.id.clone(), format!(" on the layout {}", layout.id), &mut layout.elements)));
+        }
+        scenes
+    }
+    let mut before = document.deck.clone();
+    let (mut old, mut new, mut kept) = (scenes(&mut before), scenes(next), Vec::new());
+    for (scene, id) in refused {
+        let (Some((.., was)), Some((page, _, place, now))) = (old.iter_mut().find(|entry| entry.1 == scene), new.iter_mut().find(|entry| entry.1 == scene)) else { continue; };
+        let (Some(was), Some(now)) = (find_element(was, &id), find_element(now, &id)) else { continue; };
+        *now = was.clone();
+        kept.push((*page, id, place.clone()));
+    }
+    Ok(kept)
 }
 
 fn find_element<'a>(elements: &'a mut [Element], id: &str) -> Option<&'a mut Element> {
@@ -201,7 +237,7 @@ fn update_checked(verified: Verified<'_>, expected_revision: u64, slide_id: &str
     let document = verified.document();
     let mut deck = document.deck.clone();
     let slide = deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide not found".into()))?;
-    let element = find_element(&mut slide.elements, id).ok_or_else(|| Error::Invalid("element not found".into()))?;
+    let element = find_element(&mut slide.elements, id).ok_or_else(|| Error::Invalid(format!("element not found: {id}")))?;
     *element = update(element.clone())?;
     replace_deck(verified, expected_revision, deck)
 }
@@ -214,11 +250,14 @@ pub use crate::proofing::FormatSnapshot;
 
 pub fn copy_format(document: &Document, slide_id: &str, id: &str, paragraph_index: usize, run_index: usize) -> Result<FormatSnapshot> {
     document::verify(document)?;
-    check_copy(document, slide_id, &[id.to_owned()])?;
-    let element = document.deck.slides.iter().find(|slide| slide.id == slide_id)
-        .and_then(|slide| slide.elements.iter().find(|element| element.bounds().0 == id))
+    // Only what the answer says is copied. Whatever else PowerPoint gave the object stays with it.
+    if document.origin.as_ref().is_some_and(|origin| !origin.native) { return Err(Error::Unsupported("structural clipboard is unavailable for approximate imported documents".into())); }
+    let (slide, element) = document.deck.slides.iter().find(|slide| slide.id == slide_id)
+        .and_then(|slide| slide.elements.iter().find(|element| element.bounds().0 == id).map(|element| (slide, element)))
         .ok_or_else(|| Error::Invalid("format source not found".into()))?;
-    crate::proofing::copy_format(element, paragraph_index, run_index)
+    let mut format = crate::proofing::copy_format(element, paragraph_index, run_index)?;
+    if let FormatSnapshot::Object(crate::proofing::ObjectSnapshot::Chart { style: Some(style), .. }) = &mut format { crate::chart_style::open_color(&document.deck, slide, id, style); }
+    Ok(format)
 }
 
 pub fn apply_format(document: &Document, expected_revision: u64, slide_id: &str, ids: &[String], style: &FormatSnapshot) -> Result<TransactionResult> {
@@ -379,7 +418,9 @@ pub fn edit_table(document: &Document, expected_revision: u64, slide_id: &str, i
 
 pub fn resize_canvas(document: &Document, expected_revision: u64, width: u32, height: u32, mode: crate::canvas::ResizeMode) -> Result<TransactionResult> {
     let verified = check(document, expected_revision)?;
-    replace_deck(verified, expected_revision, crate::canvas::resize(document.deck.clone(), width, height, mode)?)
+    let mut result = replace_deck(verified, expected_revision, crate::canvas::resize(document.deck.clone(), width, height, mode)?)?;
+    if matches!(mode, crate::canvas::ResizeMode::Scale) { result.render_warnings.extend(crate::native_projection::unresized(document)?); }
+    Ok(result)
 }
 
 pub fn apply_image_edit(document: &Document, expected_revision: u64, slide_id: &str, id: &str, image: crate::image_edit::EditedImage) -> Result<TransactionResult> {
@@ -435,11 +476,11 @@ fn check_copy(document: &Document, slide_id: &str, ids: &[String]) -> Result<()>
     if document.origin.as_ref().is_some_and(|origin| !origin.native) { return Err(Error::Unsupported("structural clipboard is unavailable for approximate imported documents".into())); }
     let slide = document.deck.slides.iter().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("clipboard source slide not found".into()))?;
     for id in ids {
-        let element = slide.elements.iter().find(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid("clipboard source element not found".into()))?;
+        let element = slide.elements.iter().find(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid(format!("clipboard source element not found: {id}")))?;
         crate::native_save::check_duplicate(document, slide_id, element)?;
         let descendants = element_list(std::slice::from_ref(element));
-        if document.parts.iter().any(|part| part.slide_id == slide_id && part.stale && descendants.iter().any(|element| element.bounds().0 == part.element_id)) {
-            return Err(Error::Conflict("stale managed part cannot be copied; retain manual edits or detach metadata explicitly".into()));
+        if let Some(part) = document.parts.iter().find(|part| part.slide_id == slide_id && part.stale && descendants.iter().any(|element| element.bounds().0 == part.element_id)) {
+            return Err(Error::Conflict(format!("stale managed part cannot be copied: {} on slide {slide_id} was edited after it was drawn. Undo that edit, or keep it and detach metadata explicitly with detach_part", part.element_id)));
         }
     }
     Ok(())
@@ -497,7 +538,10 @@ fn commit_selection(verified: Verified<'_>, expected_revision: u64, slide_id: &s
             let mut expected = crate::selection::apply(&document.deck, &bundle.source_slide_id, &SelectionOperation::Copy { ids, format: bundle.format }, None)?.clipboard;
             if let Some(expected) = &mut expected { expected.source_document = bundle.source_document.clone(); }
             if crate::canonical::bytes(&expected)? != crate::canonical::bytes(&Some(bundle))? { return Err(Error::Conflict("clipboard source changed; copy again before pasting".into())); }
-            let target = result.deck.slides.iter().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("paste target missing".into()))?;
+            // The elements are the same as in the clipboard, so what the slide says about them now goes for the copies too.
+            let review = document.deck.slides.iter().find(|slide| slide.id == bundle.source_slide_id).and_then(|slide| slide.review.as_ref());
+            let target = result.deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("paste target missing".into()))?;
+            crate::review::copy_settings(review, target, &result.effects.id_map);
             let metadata_current = bundle.source_document.as_ref().is_some_and(|source| source.hash == document.hash);
             if !metadata_current { result.effects.warnings.push("Clipboard source document changed; matching semantic objects can be pasted, but part/binding metadata from a different document revision is not copied.".into()); }
             for part in document.parts.iter().filter(|part| metadata_current && part.slide_id == bundle.source_slide_id && result.effects.id_map.contains_key(&part.element_id)) {
@@ -509,7 +553,7 @@ fn commit_selection(verified: Verified<'_>, expected_revision: u64, slide_id: &s
                 let mut copied = binding.clone(); copied.slide_id = slide_id.into(); copied.element_id = result.effects.id_map[&binding.element_id].clone(); bindings.push(copied);
             }
         } else {
-            result.effects.warnings.push("External or cut clipboard pasted as representable semantic content only, not lossless native XML; no managed-part or source-binding metadata was available to map.".into());
+            result.effects.warnings.push("External or cut clipboard pasted as representable semantic content only, not lossless native XML; no managed-part or source-binding metadata, description, decoration mark or table header was available to map.".into());
         }
     }
     let transaction = document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
@@ -554,6 +598,7 @@ pub fn update_rich_notes(document: &Document, expected_revision: u64, slide_id: 
     let verified = check(document, expected_revision)?;
     let paragraphs = if paragraphs.is_empty() { vec![RichParagraph { runs: vec![crate::rich_text::RichRun::default()], ..Default::default() }] } else { paragraphs };
     crate::rich_text::validate_paragraphs_with_limit(&paragraphs, 8000)?;
+    crate::rich_text::validate_unbroken(&paragraphs, "speaker notes")?;
     let mut deck = document.deck.clone();
     let slide = deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide not found".into()))?;
     slide.notes = crate::rich_text::plain_text(&paragraphs);

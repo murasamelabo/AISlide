@@ -76,36 +76,84 @@ fn text(id: &str) -> Value {
         "font_size":20,"color":"222222","bold":false})
 }
 
+/// A table that stands below `label`. What PowerPoint makes of one in a group that is resized is not known, so such a group is drawn scaled with its
+/// texts, and comes apart that way. A text of any other resized group keeps its size.
+fn cell() -> Value { json!({"type":"table","id":"cell","x":20,"y":92,"width":100,"height":25,"rows":[["Cell"]],"font_size":10}) }
+
 #[test]
 fn native_scaled_ungroup_rebases_nonzero_child_origin_and_inherited_prefixes() {
-    let inner = json!({"type":"group","id":"inner","x":10,"y":10,"width":140,"height":80,
-        "view_width":140,"view_height":80,"children":[text("label")]});
-    let outer = json!({"type":"group","id":"outer","x":100,"y":100,"width":400,"height":240,
-        "view_width":200,"view_height":120,"children":[inner]});
-    let mut package = fixture(json!([outer, rect("front", 700.0)]));
-    let mut xml = package.text(SLIDE).unwrap().to_owned();
-    xml = xml.replacen("<p:grpSp>", "<p:grpSp xmlns:vendor=\"urn:inherited\">", 1);
-    let parsed = roxmltree::Document::parse(&xml).unwrap();
-    let offset = parsed.descendants().find(|node| node.tag_name().name() == "chOff" && node.ancestors().any(|node| node.has_tag_name((P,"grpSp")))).unwrap().range();
-    xml.replace_range(offset, "<a:chOff x=\"95250\" y=\"47625\"/>");
-    xml = xml.replacen("</p:sp>", "<p:extLst><p:ext uri=\"urn:selection\"><vendor:kept/></p:ext></p:extLst></p:sp>", 1);
-    package.replace_part(SLIDE, xml.into_bytes()).unwrap();
-    let original = package.save().unwrap();
-    let document = open(&original);
-    assert_eq!(document["deck"]["slides"][0]["elements"][0]["id"], "outer");
-    let first = select(&document, json!({"op":"ungroup","ids":["outer"]}));
-    let reopened = open(&save(&first["transaction"]["document"]));
-    assert_eq!(reopened["deck"]["slides"][0]["elements"][0]["x"], 100.0);
-    assert_eq!(reopened["deck"]["slides"][0]["elements"][0]["y"], 110.0);
-    let second = select(&reopened, json!({"op":"ungroup","ids":["inner"]}));
-    let output = save(&second["transaction"]["document"]);
-    let flat = open(&output);
-    let label = &flat["deck"]["slides"][0]["elements"][0];
-    assert_eq!(label["x"], 120.0); assert_eq!(label["y"], 130.0);
-    assert_eq!(label["font_size"], 40.0);
-    let result = Package::open(output).unwrap();
-    let parsed = roxmltree::Document::parse(result.text(SLIDE).unwrap()).unwrap();
-    assert!(parsed.descendants().any(|node| node.has_tag_name(("urn:inherited", "kept"))));
+    for (table, size) in [(true, 40.0), (false, 20.0)] {
+        let inner = json!({"type":"group","id":"inner","x":10,"y":10,"width":140,"height":80,
+            "view_width":140,"view_height":80,"children":[text("label")]});
+        let outer = json!({"type":"group","id":"outer","x":100,"y":100,"width":400,"height":240,
+            "view_width":200,"view_height":120,"children":if table { json!([inner, cell()]) } else { json!([inner]) }});
+        let mut package = fixture(json!([outer, rect("front", 700.0)]));
+        let mut xml = package.text(SLIDE).unwrap().to_owned();
+        xml = xml.replacen("<p:grpSp>", "<p:grpSp xmlns:vendor=\"urn:inherited\">", 1);
+        let parsed = roxmltree::Document::parse(&xml).unwrap();
+        let offset = parsed.descendants().find(|node| node.tag_name().name() == "chOff" && node.ancestors().any(|node| node.has_tag_name((P,"grpSp")))).unwrap().range();
+        xml.replace_range(offset, "<a:chOff x=\"95250\" y=\"47625\"/>");
+        xml = xml.replacen("</p:sp>", "<p:extLst><p:ext uri=\"urn:selection\"><vendor:kept/></p:ext></p:extLst></p:sp>", 1);
+        package.replace_part(SLIDE, xml.into_bytes()).unwrap();
+        let original = package.save().unwrap();
+        let document = open(&original);
+        assert_eq!(document["deck"]["slides"][0]["elements"][0]["id"], "outer");
+        let first = select(&document, json!({"op":"ungroup","ids":["outer"]}));
+        let reopened = open(&save(&first["transaction"]["document"]));
+        assert_eq!(reopened["deck"]["slides"][0]["elements"][0]["x"], 100.0);
+        assert_eq!(reopened["deck"]["slides"][0]["elements"][0]["y"], 110.0);
+        let second = select(&reopened, json!({"op":"ungroup","ids":["inner"]}));
+        let output = save(&second["transaction"]["document"]);
+        let flat = open(&output);
+        let label = &flat["deck"]["slides"][0]["elements"][0];
+        assert_eq!(label["x"], 120.0); assert_eq!(label["y"], 130.0);
+        assert_eq!(label["font_size"], size);
+        let result = Package::open(output).unwrap();
+        let parsed = roxmltree::Document::parse(result.text(SLIDE).unwrap()).unwrap();
+        assert!(parsed.descendants().any(|node| node.has_tag_name(("urn:inherited", "kept"))));
+    }
+}
+
+/// Issue #157: a connector of an opened presentation that was detached from a shape, or attached to another one, no longer holds that shape.
+/// The save writes the end of the connector anew, but the check before it read the opened XML only, and refused to remove or to group the
+/// former target.
+#[test]
+fn issue157_a_connector_that_left_a_shape_does_not_hold_it_on_a_reopened_slide() {
+    const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let line = json!({"type":"connector","id":"line","x":120,"y":80,"width":40,"height":1,"color":"202525","stroke_width":2,"arrow":true,"start":{"element_id":"a","site":3},"end":{"element_id":"b","site":1}});
+    let document = open(&fixture(json!([rect("b", 160.0), rect("a", 20.0), rect("c", 300.0), line])).save().unwrap());
+    let slide = document["deck"]["slides"][0]["id"].clone();
+    let apply = |document: &Value, operations: Value| execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}));
+    let ends = |bytes: &[u8]| {
+        let package = Package::open(bytes.to_vec()).unwrap();
+        let xml = roxmltree::Document::parse(package.text(SLIDE).unwrap()).unwrap();
+        let names: std::collections::BTreeMap<_, _> = xml.descendants().filter(|node| node.has_tag_name((P, "cNvPr"))).map(|node| (node.attribute("id").unwrap().to_owned(), node.attribute("name").unwrap().to_owned())).collect();
+        ["stCxn", "endCxn"].map(|tag| xml.descendants().find(|node| node.has_tag_name((A, tag))).map(|node| names[node.attribute("id").unwrap()].clone()))
+    };
+    for (name, start) in [("detached", None), ("attached to another shape", Some("c"))] {
+        let mut settings = json!({"color":"202525","stroke_width":2,"arrow":true,"end":{"element_id":"b","site":1}});
+        if let Some(target) = start { settings["start"] = json!({"element_id":target,"site":1}); }
+        let detach = json!({"op":"set_connector","slide_id":slide,"id":"line","connector":settings});
+        let remove = json!({"op":"remove_elements","slide_id":slide,"ids":["a"]});
+        let moved = apply(&document, json!([detach])).unwrap()["document"].clone();
+        for removed in [apply(&moved, json!([remove])), apply(&document, json!([detach, remove]))] {
+            let removed = removed.unwrap_or_else(|error| panic!("{name}: {error}"))["document"].clone();
+            let bytes = save(&removed);
+            assert_eq!(ends(&bytes), [start.map(str::to_owned), Some("b".to_owned())], "{name}");
+            let reopened = open(&bytes);
+            let elements = reopened["deck"]["slides"][0]["elements"].as_array().unwrap();
+            assert_eq!(elements.iter().map(|element| element["id"].as_str().unwrap()).collect::<Vec<_>>(), ["b", "c", "line"], "{name}");
+            assert_eq!((elements[2]["start"]["element_id"].as_str(), elements[2]["end"]["element_id"].as_str()), (start, Some("b")), "{name}");
+        }
+        // Its former target can go into a group that the connector does not belong to.
+        let free = if start.is_some() { apply(&moved, json!([{"op":"set_connector","slide_id":slide,"id":"line","connector":{"color":"202525","stroke_width":2,"arrow":true}}])).unwrap()["document"].clone() } else { moved };
+        let grouped = select(&free, json!({"op":"group","ids":["a","c"],"group_id":"combined"}));
+        let reopened = open(&save(&grouped["transaction"]["document"]));
+        assert!(reopened["deck"]["slides"][0]["elements"].as_array().unwrap().iter().any(|element| element["id"] == "combined"), "{name}");
+    }
+    // An end that is still attached keeps the check: the group would separate the connector from its target.
+    let error = execute_request(json!({"op":"edit_selection","document":document,"expected_revision":document["revision"],"slide_id":slide,"operation":{"op":"group","ids":["a","c"],"group_id":"combined"}})).unwrap_err().to_string();
+    assert!(error.contains("connector"), "{error}");
 }
 
 #[test]
@@ -140,9 +188,14 @@ fn native_grouping_rejects_opaque_gaps_and_ungroup_rejects_unmapped_children() {
     let xml = package.text(SLIDE).unwrap().replacen("</p:grpSp>", &format!("{opaque}</p:grpSp>"), 1);
     package.replace_part(SLIDE, xml.into_bytes()).unwrap();
     let original = package.save().unwrap(); let document = open(&original);
-    assert!(execute_request(json!({"op":"edit_selection","document":document,"expected_revision":0,"slide_id":document["deck"]["slides"][0]["id"],
-        "operation":{"op":"ungroup","ids":["group"]}})).is_err());
+    let error = execute_request(json!({"op":"edit_selection","document":document,"expected_revision":0,"slide_id":document["deck"]["slides"][0]["id"],
+        "operation":{"op":"ungroup","ids":["group"]}})).unwrap_err().to_string();
+    assert!(error.contains("group group holds opaque, which AISlide cannot show and keeps in the PPTX. The group cannot be taken apart"), "{error}");
     assert_eq!(save(&document), original);
+    // The deck is the same as before, so an earlier version opens the document too. A warning says that something is there.
+    let opened = execute_request(json!({"op":"open_presentation","id":"native","base64":STANDARD.encode(&original)})).unwrap();
+    assert!(opened["document"]["origin"]["reading"].is_null());
+    assert!(opened["warnings"].to_string().contains("element group: retained unsupported object (Unsupported: element opaque: opaque); the rest of the group is shown"), "{}", opened["warnings"]);
 }
 
 #[test]
@@ -184,9 +237,13 @@ fn mixed_runs(package: &mut Package) {
 
 #[test]
 fn native_scaled_rich_ungroup_preserves_runs_and_unknown_style_attributes() {
-    let group = json!({"type":"group","id":"group","x":100,"y":100,"width":400,"height":200,
-        "view_width":200,"view_height":100,"children":[text("label")]});
-    let mut package = fixture(json!([group])); mixed_runs(&mut package);
+    let group = |children: Value| json!({"type":"group","id":"group","x":100,"y":100,"width":400,"height":240,
+        "view_width":200,"view_height":120,"children":children});
+    let mut package = fixture(json!([group(json!([text("label")]))])); mixed_runs(&mut package);
+    let original = package.save().unwrap(); let document = open(&original);
+    let kept = save(&select(&document, json!({"op":"ungroup","ids":["group"]}))["transaction"]["document"]);
+    assert!(Package::open(kept).unwrap().text(SLIDE).unwrap().contains(r#"<a:p><a:pPr marL="12700"/><a:r><a:rPr sz="1500" b="1"/><a:t>Mixed</a:t></a:r><a:r><a:rPr sz="1800" i="1"/><a:t> text</a:t></a:r><a:endParaRPr lang="en-US"/></a:p>"#));
+    let mut package = fixture(json!([group(json!([text("label"), cell()]))])); mixed_runs(&mut package);
     let original = package.save().unwrap(); let document = open(&original);
     let changed = select(&document, json!({"op":"ungroup","ids":["group"]}));
     let output = save(&changed["transaction"]["document"]);
@@ -200,6 +257,21 @@ fn native_scaled_rich_ungroup_preserves_runs_and_unknown_style_attributes() {
     assert_eq!(reopened["deck"]["slides"][0]["elements"][0]["format"]["paragraphs"][0]["runs"][1]["style"]["font_size"], 48.0);
     let undone = execute_request(json!({"op":"undo_transaction","document":changed["transaction"]["document"],"expected_revision":1,"receipt":changed["transaction"]["receipt"]})).unwrap();
     assert_eq!(save(&undone["document"]), original);
+}
+
+/// The writer looks whether a text beside a changed group was scaled. One whose frame alone got smaller may be too small to be scaled.
+#[test]
+fn a_smaller_frame_beside_a_new_group_leaves_its_text_as_it_is() {
+    let mut package = fixture(json!([text("label"), rect("a", 300.0), rect("b", 460.0)])); mixed_runs(&mut package);
+    let document = open(&package.save().unwrap());
+    let transaction = json!({"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck/slides/0/elements/0/width","value":24.0},{"op":"replace","path":"/deck/slides/0/elements/0/height","value":12.0}]});
+    let smaller = execute_request(json!({"op":"transaction","document":document,"transaction":transaction})).unwrap()["document"].clone();
+    let grouped = select(&smaller, json!({"op":"group","ids":["a","b"],"group_id":"combined"}))["transaction"]["document"].clone();
+    let output = save(&grouped);
+    assert!(Package::open(output.clone()).unwrap().text(SLIDE).unwrap().contains(r#"<a:rPr sz="1500" b="1"/><a:t>Mixed</a:t></a:r><a:r><a:rPr sz="1800" i="1"/>"#));
+    let label = open(&output)["deck"]["slides"][0]["elements"][0].clone();
+    assert_eq!((label["width"].as_f64(), label["height"].as_f64()), (Some(24.0), Some(12.0)));
+    assert_eq!(label["format"], grouped["deck"]["slides"][0]["elements"][0]["format"]);
 }
 
 #[test]

@@ -1,4 +1,30 @@
-﻿import type { AxisOptions, ChartData, ChartDataLabels } from './types'
+﻿import type { AxisOptions, ChartData, ChartDataLabels, ChartKind, ChartSeries } from './types'
+
+const extendedKinds: ChartKind[] = ['funnel', 'waterfall', 'histogram', 'box_whisker', 'treemap', 'sunburst']
+const horizontalKinds: ChartKind[] = ['bar', 'bar3d', 'stacked_bar', 'percent_stacked_bar']
+const highlightKinds: ChartKind[] = ['column', 'bar', 'line', 'pie', 'doughnut', 'column3d', 'bar3d', 'pie3d']
+
+/** A document always holds a color for a series; only the input of the core may leave it out. */
+export const seriesColor = (series: ChartSeries): string => series.color ?? '@accent1'
+
+/** The first theme accent that no series of the chart has yet. */
+export function freeAccent(series: ChartSeries[]): string {
+  const accents = [1, 2, 3, 4, 5, 6].map((slot) => `@accent${slot}`)
+  return accents.find((accent) => !series.some((entry) => entry.color === accent)) ?? accents[series.length % 6]
+}
+
+/** Whether categories of this chart can be highlighted: one series of columns, bars, a line or slices. */
+export const canHighlight = (chart: ChartData): boolean => chart.series.length === 1 && highlightKinds.includes(chart.kind)
+
+/** Keeps the designed look of a chart valid after an edit of its kind or data. The core refuses a look that does not fit, so what no longer fits goes; bars keep reading from the top when columns become bars. */
+export function refitLook<Chart extends ChartData>(next: Chart, previous: ChartData): Chart {
+  const { style, ...options } = next.options ?? {}
+  if (!style) return next
+  if (extendedKinds.includes(next.kind)) return { ...next, options: { ...options, style: { text_size: style.text_size, text_color: style.text_color, gridlines: style.gridlines, fall_color: style.fall_color } } }
+  const highlight = canHighlight(next) ? style.highlight?.filter((index) => index < next.categories.length) : undefined
+  const turned = horizontalKinds.includes(next.kind) !== horizontalKinds.includes(previous.kind) && Boolean(options.category_axis?.reverse) === Boolean(previous.options?.category_axis?.reverse)
+  return { ...next, options: { ...options, ...(turned ? { category_axis: { ...options.category_axis, reverse: !options.category_axis?.reverse } } : {}), style: { ...style, highlight: highlight?.length ? highlight : undefined } } }
+}
 
 export function numberFormat(value: unknown, format?: string | null): string {
   const numeric = Number(value)

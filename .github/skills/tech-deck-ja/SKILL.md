@@ -75,19 +75,20 @@ Explicit user exclusions override this default.
 
 - フォントは作成前に選ぶ。日本語グリフを持つインストール済みのファミリーを確認し、公開スキーマが対応していれば `create_presentation.setup.font_family` に指定する。名前を渡してもフォントはインストールされない。テーマとプリセットも図表の配置前に確定する。
 - タイトル位置、マスター、ヘッダー、フッター、出典欄、本文領域、余白を最初に固定して再利用する。新規資料の代表ページで日本語の改行と図表を確認してから展開する。完成後の全ページ一括フォント差し替えを通常手順にしない。
-- 新規の技術ブリーフィングでは、`component_styles({deck_id,profile:"technical_briefing"})`があれば先に取得する。パターン合成とレシピは`component_profile:"technical_briefing"`で同じcoreの役割を使い、手動追加も返された枠・フォント・余白・整列・色に合わせる。既存テンプレートには強制しない。入れ子の管理パーツは仕様を更新し、子要素の直接装飾でstaleにしない。
+- 既定では `component_profile` を付けず、文字の大きさと箱をデザインに任せる。図・表・画面の横に短い説明を並べる密なページが続く技術ブリーフィングだけ、`component_styles({deck_id,profile:"technical_briefing"})`があれば先に取得する（言葉の少ないページは、このプロファイルでは余白が目立つ）。その場合はパターン合成とレシピに`component_profile:"technical_briefing"`を渡し、手動追加も返された枠・フォント・余白・整列・色に合わせる。既存テンプレートには強制しない。入れ子の管理パーツは仕様を更新し、子要素の直接装飾でstaleにしない。
 - `recommend_recipes`には実際の関係と読者の目的を渡し、必要なら原図寸法と画面上の正確な位置を示す要否を加える。`status:"no_suitable_recipe"`、`rejected`、`avoid_when`、`decision_checks`も確認する。候補APIは指定した分類を使うだけで、本文の意味や視覚品質を検証したとは扱わない。原図が主役の横長図は`visual-top`、定義→実体は`entity-instance-map`、位置注釈は`screenshot-reading`を候補にし、実入力でpreviewしてから適用する。
-- 仕組みや構成は管理対象の graphs、比較や手順は適合する parts を優先する。新規の空スライドは `compose_slide` の内容ブロックで組み立て、共通の `style` を再利用する。`graph` ブロックなら座標なしのノード・辺を直接渡せる。単独の `layout_graph` も既存グリッドを使うが、グループや階層配置は未対応。手描き SVG のアーキテクチャ図や単なる画像化を既定にしない。
+- 仕組みや構成は管理対象の graphs、比較や手順は適合する parts を優先する。新規の空スライドは `compose_slide` の内容ブロックで組み立て、共通の `style` を再利用する。`graph` ブロックには座標なしのノード・辺を直接渡す。矢印の向きに沿って自動で配置され、`groups` で枠も付けられるので、座標は書かない。手描き SVG のアーキテクチャ図や単なる画像化を既定にしない。
 - アイコン付きの技術ブリーフィング調を求められた場合は、スライド台帳の「図表の種類」を情報の関係で選ぶ。二者の対比は `contrast/panels`、2〜6 の並列概念は `list-horizontal/icon-cards`、縦に読む要点は `list/icon-rows`、役割や指標の転換は `before-after/shift`、順序と成果は `flow/cards`、アジェンダは `list/agenda`、番号付きで説明する画面キャプチャは `list-enumeration/screenshot-callouts`（番号を手作業で並べない）、構成は graphs、格子状のデータだけを表にする。同じ部品を全ページで繰り返さず、概念ごとに意味の合うアイコンを割り当てる。実行の詳細は `aislide-authoring` の `references/technical-panels.md` に従う。
 - `layout_patterns` ツールが利用でき、ユーザーが「配置パターンを使わない」「自由配置」「既存テンプレートのまま」などと指示していない場合は、本文の配置を情報の関係で選んだパターン ID で台帳に記入する。二者の対比は `split/1-1`、主要な画像・図とその説明は `split/2-1`、全体図は `focus/full`、同格の 3 概念は `columns/3`、手順は `sequence/steps-h` を基本とし、並列ページでは同じパターンを保つ。変化をつけるためだけにパターンを変えない。解決した枠をそのまま使い、`fits:false` なら `fallback` に従うか内容を分ける。本文の文字を縮小して収めない。
 - 業務分析の図表は情報の関係で選ぶ。主要指標は `list-horizontal/kpi-cards`、目標対比は `horizontal-bar-graph/bullet`、予実差異は `water-fall/variance`、選択肢の評価は `matrix/harvey-balls`、数値の濃淡は `matrix/heatmap`、役割分担は `matrix/raci`、リスク評価は `matrix/risk`、要因の偏りは `vertical-bar-graph/pareto`、工程の安定性は `line-graph/control-chart`、要因の洗い出しは `tree/fishbone`、部門間の業務の流れは `flow/swimlane`、量の分岐と合流は `flow/sankey`、顧客体験は `flow/journey`、システム構成は `correlation/c4-container` を使う。数値は承認済みの出典から渡し、部品に値を補わせない。見出しや凡例の既定語は英語なので、日本語資料では `plan_label` などのラベル項目を日本語で指定する。
 - 非カード型は情報の関係に合わせて選ぶ。短い横の手順は `flow/open-steps`、説明の長い縦の手順は `vertical-flow/rail`、時期・施策・到達点は `flow/roadmap`、同格のアイコン付き概念は `list-horizontal/icon-columns`、母数や条件を残す主要事実は `list-horizontal/fact-columns`、承認済み画像を主役にする説明は `list-horizontal/image-columns` を使う。ロードマップの等間隔を経過時間の比例と見なさず、異なる事実に因果矢印を付けない。情報の関係が違うのにカードが続く場合は見直すが、比較のために揃えた構成まで機械的に変えない。
-- グラフのノード座標、グループ境界、接続とラベルは公開スキーマの範囲で指定・確認する。自動階層レイアウト、入れ子境界、自動経路探索が任意の構成を解くとは主張しない。収まらなければ全体図と詳細図へ分ける案を示す。
+- グラフのグループ境界、接続とラベルは公開スキーマの範囲で指定・確認する。自動配置がどんな構成でも解くとは主張しない。収まらなければ全体図と詳細図へ分ける案を示す。
 - 必須の出典画像は承認済みローカルファイルから一括登録し、必要な縮小・形式変換は `prepare_assets` で事前にまとめて行う。返された `asset_id` と寸法・容量を確認し、原図は保持する。画像を再描画して原図の代わりにしない。全体保持は `fit:"contain"`、意図した切り抜きは `fit:"cover"` とし、base64 を会話に出力しない。
-- 高度な操作は `discover_tools` で探し、`get_tool_schema` で現在の仕様を確認する。parts / graphs と rich text を含むバッチの前には完全な `apply_operations` スキーマを取得する。存在しない合成 API の引数を推測しない。
+- 高度な操作は `discover_tools` で探し、`get_tool_schema` で現在の仕様を確認する。表・グラフ・graphs・rich text を含むバッチの前には、`get_tool_schema({name:"apply_operations",only:["table"]})` のように、使う要素や操作の名前を指定して仕様を取得する。パーツは `part_catalog({preset_id})` が返す例と `data_schema` に合わせる。存在しない合成 API の引数を推測しない。
 - `set_text_padding` があれば本文領域を確保し、余白適用後に診断する。`set_rich_text` があれば段落・runs を単一の入力とし、正規テキストは core の導出に任せる。動的フィールドには専用編集操作を使う。未公開の操作を呼び出さない。
 - 実行時のバッチ上限、逐次呼び出し、revision/hash ガード、画像登録上限、エラー回復、納品は `aislide-authoring` の手順に従う。
 - 量・分布・構成比・推移・増減は `add_elements` / `update_chart` のネイティブ グラフ `type:"chart"`（`bar` / `stacked_bar` / `stacked_column` / `column` / `line` / `area` / `pie` / `doughnut` / `waterfall`）または管理パーツ・ネイティブ表を使う。矩形（`rect` / `shape`）とテキストで棒・積み上げ棒・ウォーターフォール・ゲージ・KPI タイルを手描き再現しない。
+- グラフの見た目は AISlide に任せ、データと、単位を入れた系列名（例:「売上（百万円）」）を渡す。色、文字サイズ、凡例、値ラベルは自動で決まるため、意味のある色や軸だけを指定する。伝えたい項目は `options.style.highlight`（0 始まりの配列、系列が 1 つのとき）で強調する。
 - `waterfall`（`chartEx`）は単一系列でカスタム軸・`data_labels` は指定せず、合計位置を `options.waterfall_totals`（0 始まり配列）で指定する。`CHART_PREVIEW` 等の近似差でネイティブ グラフを棄却せず、実機未確認なら「実機描画は未確認」と報告する。
 - パーツ容量超過時は (1) 要点へ絞り詳細をノート・付録表へ移す → (2) スライド分割 → (3) ネイティブ表 → (4) 理由を台帳に記録して自作図形、の順で対応する。
 - 対話用ツール未公開時は章扉の問いかけ→次ページの答え合わせ、優先順位づけ演習、別添 HTML 参照を代替案とする。
