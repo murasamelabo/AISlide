@@ -1,4 +1,4 @@
-﻿use aislide_core::{Error, Result, execute_request, protocol::MAX_REQUEST_BYTES, report::{CompileOptions, ReportInput, compile_report_with}, pptx::{export_pptx, inspect_pptx}};
+﻿use aislide_core::{Error, Result, document, execute_request, protocol::MAX_REQUEST_BYTES, report::{CompileOptions, ReportInput, compile_report_with}, pptx::{export_pptx, inspect_pptx}};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -79,14 +79,18 @@ fn run() -> Result<()> {
             let input = bounded_read(std::fs::File::open(&args[1])?, MAX_REQUEST_BYTES)?;
             let report: ReportInput = serde_json::from_value(aislide_core::preflight::json(json_bytes(&input))?)?;
             let compiled = compile_report_with(&report, &CompileOptions { design_preset: args.get(4).cloned() })?;
-            let bytes = export_pptx(&compiled.deck)?;
+            let (slides, issues) = (compiled.deck.slides.len(), serde_json::to_value(&compiled.issues)?);
+            // The diagrams of a deck keep their definitions in the file, so that they can be edited as diagrams when it is opened again.
+            let bytes = if compiled.parts.is_empty() { export_pptx(&compiled.deck)? } else {
+                document::presentation_bytes(&document::create_with_parts("report".into(), compiled.deck, compiled.parts, Vec::new(), Vec::new(), Some(report), Default::default())?)?
+            };
             let destination = Path::new(&args[2]);
             let parent = destination.parent().filter(|value| !value.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
             temporary.write_all(&bytes)?;
             temporary.as_file().sync_all()?;
             temporary.persist_noclobber(destination).map_err(|error| Error::Io(error.error))?;
-            print_json(&serde_json::json!({"path":destination,"slides":compiled.deck.slides.len(),"bytes":bytes.len()}))
+            print_json(&serde_json::json!({"path":destination,"slides":slides,"bytes":bytes.len(),"issues":issues}))
         }
         "inspect" if args.len() == 2 => {
             let bytes = bounded_read(std::fs::File::open(&args[1])?, aislide_core::package::MAX_ARCHIVE_BYTES)?;

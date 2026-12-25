@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { guidedExamples } from './guided-demo.mjs';
+import { guidedChangeNames } from './guided-changes.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -72,7 +73,7 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
   const off = await connect([], 'proposal-mode-off');
   try {
     const initial = await off.listed();
-    assert.equal(initial.length, 10, 'the initial surface is unchanged while the mode is off');
+    assert.equal(initial.length, 11, 'the initial surface is unchanged while the mode is off');
     for (const name of ['propose_presentation', 'accept_proposal', 'set_proposal_mode']) assert.equal(initial.includes(name), false, name);
     assert.doesNotMatch(off.client.getInstructions(), /[Pp]roposal/);
     const found = (await off.call('discover_tools', { query: 'proposal', limit: 20 })).tools.map(tool => tool.name);
@@ -97,7 +98,7 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
     await off.settled();
     assert.equal(off.notifications(), 1);
     const whileOn = await off.listed();
-    assert.equal(whileOn.length, 13);
+    assert.equal(whileOn.length, 14);
     for (const name of ['propose_presentation', 'accept_proposal', 'set_proposal_mode']) assert.ok(whileOn.includes(name), name);
     assert.equal((await off.call('set_proposal_mode', { mode: 'on' })).changed, false);
     await off.settled();
@@ -125,7 +126,7 @@ test('proposal mode is opt-in, switches from the prompt and makes the tools that
     assert.deepEqual([turnedOff.proposal_mode, turnedOff.changed, turnedOff.source], ['off', true, 'prompt']);
     await off.settled();
     assert.equal(off.notifications(), 2);
-    assert.equal((await off.listed()).length, 10);
+    assert.equal((await off.listed()).length, 11);
     assert.ok((await off.call('create_presentation', { title: 'Synthetic direct deck 2' })).deck_id);
     for (const input of [{ mode: 'auto' }, { mode: 'ON' }, {}, { mode: 'on', extra: true }]) await off.refusal('set_proposal_mode', input);
   } finally { await off.client.close(); }
@@ -231,7 +232,8 @@ test('the calls that decide what may be built are not read-only, the brief count
     ]) assert.match(await session.refusal('propose_presentation', { brief }), new RegExp(`${field} exceeds ${limit} Unicode scalars`), field);
     const published = (await session.call('get_tool_schema', { name: 'propose_presentation' })).inputSchema;
     const fields = published.properties.brief.properties;
-    const point = published.$defs[fields.points.items.$ref.split('/').pop()].properties;
+    const { items } = fields.points;
+    const point = (items.$ref ? published.$defs[items.$ref.split('/').pop()] : items).properties;
     assert.deepEqual([fields.instruction.maxLength, fields.audience.maxLength, fields.purpose.maxLength, point.label.maxLength], [2000, 240, 600, 120], 'the published limits are the scalar limits');
 
     // Twelve steps do not fit one slide with any visual of a sequence, and the share has no measured values yet.
@@ -386,5 +388,41 @@ test('a validated guided input is stored, corrected by slide and created without
     for (let index = 1; index <= 4; index += 1) await session.call('validate_guided_presentation', { input: titled(index) });
     assert.match(await session.refusal('create_guided_presentation', { input_id: first.input_id }), /^Unknown input_id: the server keeps the 4 inputs validated last/);
     assert.match(await session.refusal('validate_guided_presentation', { input_id: first.input_id, replace_slides: [corrected] }), /^Unknown input_id/);
+  } finally { await session.client.close(); }
+});
+
+test('a guided input is sent in parts, changed by id and created', async () => {
+  const session = await connect([], 'guided-input-parts');
+  try {
+    const input = structuredClone(guidedExamples().find(entry => entry.profile_id === 'technical-explainer'));
+    const validate = args => session.call('validate_guided_presentation', args);
+    const { inputSchema } = await session.call('get_tool_schema', { name: 'validate_guided_presentation' });
+    assert.deepEqual(Object.keys(inputSchema.properties).sort(), ['input', 'input_id', 'plan_id', ...guidedChangeNames].sort(), 'every published change is one that the server applies');
+    const whole = await validate({ input });
+    // The fields with the first slide, which cites evidence that is still missing, then the other slides with all of the evidence.
+    const [first, ...others] = input.slides;
+    const started = await validate({ input: { ...input, evidence: [], slides: [first] } });
+    assert.equal(started.ready, false);
+    assert.ok(started.issues.some(issue => issue.includes('missing evidence')), JSON.stringify(started.issues));
+    const complete = await validate({ input_id: started.input_id, add_slides: others, put_evidence: input.evidence });
+    assert.equal(complete.ready, true, JSON.stringify(complete.issues));
+    assert.equal(complete.input_id, whole.input_id, 'the parts give the input that was sent whole');
+
+    // One call that takes a slide out, puts it back in front with other words, and changes a field: the ids of the inputs are hashes of their content.
+    const moved = { ...others[1], parent_message: 'governing', section: '先頭の区分' };
+    const changed = await validate({ input_id: complete.input_id, remove_slides: [moved.id], add_slides: [moved], add_after: null, set: { title: '合成の題名' } });
+    const expected = { ...input, title: '合成の題名', slides: [moved, first, others[0]] };
+    assert.equal(changed.input_id, (await validate({ input: expected })).input_id);
+    const reordered = await validate({ input_id: complete.input_id, slide_order: [others[1], first, others[0]].map(slide => slide.id) });
+    assert.equal(reordered.input_id, (await validate({ input: { ...input, slides: [others[1], first, others[0]] } })).input_id);
+    const created = await session.call('create_guided_presentation', { input_id: whole.input_id });
+    assert.equal(created.slides, input.slides.length);
+
+    const refusal = changes => session.refusal('validate_guided_presentation', { input_id: whole.input_id, ...changes });
+    assert.match(await refusal({ add_slides: [first] }), /add_slides names ".+", which the input already has/);
+    assert.match(await refusal({ slide_order: [first.id] }), /slide_order leaves out/);
+    assert.match(await refusal({ set: { slides: [] } }), /slides/, 'set takes no slides');
+    assert.match(await session.refusal('validate_guided_presentation', { input, add_slides: [moved], remove_slides: [moved.id] }), /remove_slides, add_slides correct a stored input: pass input_id with them/);
+    assert.equal((await validate({ input_id: whole.input_id })).input_id, whole.input_id, 'a refused change leaves the stored input');
   } finally { await session.client.close(); }
 });

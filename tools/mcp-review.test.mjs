@@ -222,7 +222,10 @@ test('review frames follow flipped groups and include what the layout and the ma
   const shown = slideGeometry(deck, slide);
   assert.deepEqual(shown.elements.map(item => [item.layer, item.id]), [['master:m1', 'logo'], ['layout:l1', 'band'], ['slide', 'logo']], 'the placeholder of the master is not drawn on slides');
   assert.equal(shown.truncated, false);
-  assert.deepEqual(slideGeometry(deck, { ...slide, hide_master_graphics: true }).elements.map(item => item.layer), ['layout:l1', 'slide']);
+  assert.deepEqual(slideGeometry(deck, { ...slide, hide_master_graphics: true }).elements.map(item => item.layer), ['slide'], 'a slide without background graphics shows neither the shapes of its master nor those of its layout');
+  const hiding = structuredClone(deck);
+  hiding.design.layouts[0].hide_master_graphics = true;
+  assert.deepEqual(slideGeometry(hiding, slide).elements.map(item => item.layer), ['layout:l1', 'slide'], 'a layout hides the master on all its slides');
   // Like the core, a slide whose layout is missing shows the first one.
   assert.deepEqual(slideGeometry(deck, { ...slide, layout_id: 'gone' }).elements.map(item => item.layer), ['master:m1', 'layout:l1', 'slide']);
   assert.deepEqual(slideGeometry({}, slide).elements.map(item => item.layer), ['slide']);
@@ -391,7 +394,7 @@ test('review mode puts its six tools in the initial list and adds the review ste
   const { client } = await connect(['--review-mode', 'on']);
   try {
     const names = (await client.listTools()).tools.map(tool => tool.name);
-    assert.equal(names.length, 16);
+    assert.equal(names.length, 17);
     for (const name of reviewTools) assert.ok(names.includes(name), name);
     assert.match(client.getInstructions(), /Review mode is on: after you build a deck.*open_review.*list_review_comments.*wait_for_review.*update_review_comments/s);
     const proposal = await client.readResource({ uri: 'aislide://authoring/proposal-workflow' });

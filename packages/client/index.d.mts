@@ -42,7 +42,8 @@ export type SessionSummary = {
 export type AssignLayoutOptions = TransactionOptions & { preserveFreeform?: boolean }
 export type ReplaceOptions = TransactionOptions & { sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null }
 export type CoreTransport = <T>(request: unknown, options?: RequestOptions) => Promise<T>
-export type ObjectInput = { id: string; kind: ObjectKind; preset?: string; rows?: number; columns?: number }
+/** `page` is the size of the page that the object is for, 1280 x 720 px by default; a session states that of its presentation. */
+export type ObjectInput = { id: string; kind: ObjectKind; preset?: string; rows?: number; columns?: number; page?: { width: number; height: number } }
 export class AislideClient {
   constructor(transport: CoreTransport, options?: SessionOptions)
   request<T>(request: unknown, options?: RequestOptions): Promise<T>
@@ -109,15 +110,19 @@ export class AislideClient {
   createGraph(input: { id: string; spec: GraphSpec; theme?: Theme; include_diagnostics: true }, options?: RequestOptions): Promise<GraphCreation>
   createGraph(input: { id: string; spec: GraphSpec; theme?: Theme; include_diagnostics?: false }, options?: RequestOptions): Promise<Element>
   createGraph(input: { id: string; spec: GraphSpec; theme?: Theme; include_diagnostics?: boolean }, options?: RequestOptions): Promise<Element | GraphCreation>
-  transformGraph(spec: GraphSpec, operations: GraphOperation[], options?: RequestOptions): Promise<GraphSpec>
-  layoutGraph(input: import('./types').GraphLayoutInput, options?: RequestOptions): Promise<GraphSpec>
-  createPart(input: { id: string; spec: PartSpec; theme?: Theme }, options?: RequestOptions): Promise<Element>
+  /** `arrange` places the nodes for a deck with this `theme` and for the frame `layout` of the diagram. Without them it leaves room for the text of every design. */
+  transformGraph(spec: GraphSpec, operations: GraphOperation[], options?: RequestOptions & { theme?: Theme; layout?: import('./types').PartLayout }): Promise<GraphSpec>
+  /** With the `theme` of the deck the text is measured in its font. Without it there is room for the text of every design. */
+  layoutGraph(input: import('./types').GraphLayoutInput, options?: RequestOptions & { theme?: Theme }): Promise<GraphSpec>
+  /** Without `look`, boxes look as in a deck without a design preset. */
+  createPart(input: { id: string; spec: PartSpec; theme?: Theme; look?: import('./types').PartLook }, options?: RequestOptions): Promise<Element>
   createObject(input: ObjectInput, options?: RequestOptions): Promise<Element>
   createAsset(input: AssetInput, options?: RequestOptions): Promise<Element>
   createPresentation(id: string, title?: string, options?: RequestOptions & { setup?: import('./types').PresentationSetup }): Promise<DocumentSession>
   openPresentation(id: string, base64: string, options?: RequestOptions): Promise<{ session: DocumentSession; warnings: string[]; objects: ImportedObject[]; format: 'open_xml_pptx' }>
   importPresentation(id: string, base64: string, options?: RequestOptions): Promise<{ session: DocumentSession; warnings: string[]; objects: ImportedObject[] }>
-  createDocument(input: { id: string; deck: Deck; sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null }, options?: RequestOptions): Promise<DocumentSession>
+  /** `parts` are the diagram definitions of a compiled report, so that its diagrams can be changed as a whole. */
+  createDocument(input: { id: string; deck: Deck; sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null; parts?: import('./types').PartInstance[] }, options?: RequestOptions): Promise<DocumentSession>
   openProject(input: { base64: string; checkpoint: Checkpoint }, options?: RequestOptions): Promise<DocumentSession>
 }
 export class DocumentSession {
@@ -141,6 +146,7 @@ export class DocumentSession {
   readonly busy: boolean
   readonly fieldWarnings: string[]
   readonly graphDiagnostics: GraphDiagnosticsSnapshot | null
+  /** Set by the latest accepted operation only: null unless the core had something to say of it, such as the texts for which another design or theme has too little room. */
   readonly renderWarnings: import('./types').RenderWarningsSnapshot | null
   /** Set by the latest accepted operation only: null unless remove_elements removed something. Lists group children and attached connectors removed in addition to the requested IDs. */
   readonly removedElements: import('./types').RemovedElementsSnapshot | null
@@ -171,6 +177,8 @@ export class DocumentSession {
   /** Imports selected authored source slides with matching canvas in one Undo. Native source documents fail closed. */
   importSlides(source: AislideDocument, input: SlideImportInput, options?: AuthoringOptions): Promise<AislideDocument>
   replaceDeck(deck: Deck, options?: ReplaceOptions): Promise<AislideDocument>
+  /** Makes all slides anew from a changed report, in the design that the deck has by now or in that of `designPreset`. What was edited on them since is replaced; one Undo. Values from cells of a source keep their bindings where the report still has them. */
+  updateReport(report: Report, options?: TransactionOptions & { designPreset?: string }): Promise<{ document: AislideDocument; issues: import('./types').Issue[] }>
   updateDesign(design: Design, options?: TransactionOptions): Promise<AislideDocument>
   setMasterTheme(masterId: string, theme: Theme | null, options?: TransactionOptions): Promise<AislideDocument>
   setDesignField(field: import('./types').DesignField, options?: TransactionOptions): Promise<AislideDocument>

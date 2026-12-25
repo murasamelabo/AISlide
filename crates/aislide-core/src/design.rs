@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const COLOR_KEYS: [&str; 12] = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
 pub(crate) const COLOR_MAP_KEYS: [&str; 12] = ["bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ColorMap([&'static str; 12]);
 thread_local! { static ACTIVE_COLOR_MAP: std::cell::Cell<(ColorMap, bool, usize)> = Default::default(); }
 #[must_use]
@@ -67,10 +67,35 @@ pub struct Theme { pub name: String, pub colors: BTreeMap<String, String>, pub f
 pub struct Master { pub id: String, pub name: String, pub background: String, pub elements: Vec<Element>, #[serde(default, skip_serializing_if = "Option::is_none")] pub theme: Option<Theme> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SlideLayout { pub id: String, pub name: String, pub master_id: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub source_id: Option<String>, #[serde(default)] pub background: Option<String>, pub elements: Vec<Element> }
+pub struct SlideLayout { pub id: String, pub name: String, pub master_id: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub source_id: Option<String>, #[serde(default)] pub background: Option<String>,
+    /// Whether slides on this layout leave out the shapes of its master (`showMasterSp`), as a cover with artwork of its own does. Absent
+    /// when the file does not say, which shows them.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub hide_master_graphics: Option<bool>,
+    pub elements: Vec<Element> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Design { pub theme: Theme, pub masters: Vec<Master>, pub layouts: Vec<SlideLayout> }
+
+impl SlideLayout {
+    pub(crate) fn hides_master(&self) -> bool { self.hide_master_graphics == Some(true) }
+
+    /// Nothing to fill in and nothing drawn: a layout that carries at most the date, footer and slide number placeholders.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.elements.iter().all(|element| matches!(element, Element::Text { format, .. } if format.placeholder.as_ref().is_some_and(|placeholder| matches!(placeholder.kind, PlaceholderKind::Date | PlaceholderKind::Footer | PlaceholderKind::SlideNumber))))
+    }
+}
+
+impl Design {
+    /// The layout for a slide that brings its own content: one with nothing on it, or else one of the file with nothing to fill in. A theme may
+    /// decorate that one.
+    pub(crate) fn open_layout(&self) -> Option<&SlideLayout> {
+        let unasked = |layout: &&SlideLayout| layout.source_id.is_some() && layout.elements.iter().all(|element| {
+            let Element::Text { format, .. } = element else { return true };
+            format.placeholder.as_ref().is_none_or(|placeholder| matches!(placeholder.kind, PlaceholderKind::Date | PlaceholderKind::Footer | PlaceholderKind::SlideNumber))
+        });
+        self.layouts.iter().find(|layout| layout.is_blank()).or_else(|| self.layouts.iter().find(unasked))
+    }
+}
 
 impl Default for Theme {
     fn default() -> Self {
@@ -88,10 +113,10 @@ impl Default for Design {
     fn default() -> Self {
         let title = || placeholder("title", PlaceholderKind::Title, 0, [64.0, 80.0, 1152.0, 120.0], 42.0, "Title");
         Self { theme: Theme::default(), masters: vec![Master { id: "master-1".into(), name: "Main master".into(), background: "@lt1".into(), elements: Vec::new(), theme: None }], layouts: vec![
-            SlideLayout { id: "blank".into(), name: "Blank".into(), master_id: "master-1".into(), source_id: None, background: None, elements: Vec::new() },
-            SlideLayout { id: "title-content".into(), name: "Title and content".into(), master_id: "master-1".into(), source_id: None, background: None, elements: vec![title(), placeholder("body", PlaceholderKind::Body, 1, [64.0, 230.0, 1152.0, 370.0], 28.0, "Content")] },
-            SlideLayout { id: "two-columns".into(), name: "Two columns".into(), master_id: "master-1".into(), source_id: None, background: None, elements: vec![title(), placeholder("body-left", PlaceholderKind::Body, 1, [64.0, 230.0, 548.0, 370.0], 26.0, "Left content"), placeholder("body-right", PlaceholderKind::Body, 2, [668.0, 230.0, 548.0, 370.0], 26.0, "Right content")] },
-            SlideLayout { id: "section".into(), name: "Section header".into(), master_id: "master-1".into(), source_id: None, background: Some("@lt2".into()), elements: vec![placeholder("title", PlaceholderKind::Title, 0, [100.0, 250.0, 1080.0, 200.0], 56.0, "Section")] },
+            SlideLayout { id: "blank".into(), name: "Blank".into(), master_id: "master-1".into(), source_id: None, background: None, hide_master_graphics: None, elements: Vec::new() },
+            SlideLayout { id: "title-content".into(), name: "Title and content".into(), master_id: "master-1".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![title(), placeholder("body", PlaceholderKind::Body, 1, [64.0, 230.0, 1152.0, 370.0], 28.0, "Content")] },
+            SlideLayout { id: "two-columns".into(), name: "Two columns".into(), master_id: "master-1".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![title(), placeholder("body-left", PlaceholderKind::Body, 1, [64.0, 230.0, 548.0, 370.0], 26.0, "Left content"), placeholder("body-right", PlaceholderKind::Body, 2, [668.0, 230.0, 548.0, 370.0], 26.0, "Right content")] },
+            SlideLayout { id: "section".into(), name: "Section header".into(), master_id: "master-1".into(), source_id: None, background: Some("@lt2".into()), hide_master_graphics: None, elements: vec![placeholder("title", PlaceholderKind::Title, 0, [100.0, 250.0, 1080.0, 200.0], 56.0, "Section")] },
         ] }
     }
 }
@@ -141,18 +166,98 @@ pub fn validate_design_on_canvas(design: &Design, width: u32, height: u32) -> Re
     Ok(())
 }
 
-fn inherit(existing: &Element, template: &Element) -> Element {
+/// Whether a text can follow this placeholder of a layout. One that is turned, as the dates of some themes are, gives its text the turn too, but
+/// the model has a text with a turn or an effect only as one with a look of its own.
+pub(crate) fn can_be_followed(template: &Element) -> bool { template.visual().is_none_or(|visual| *visual == Default::default()) }
+
+/// A text that takes its place and its style from the layout. Its words, the links on them and what it states for single paragraphs and runs
+/// stay its own.
+pub(crate) fn inherit(existing: &Element, template: &Element) -> Element {
     match (existing, template) {
-        (Element::Text { id, text, format: existing_format, .. }, Element::Text { .. }) => {
+        (Element::Text { id, text, height: previous_height, font_size: previous_size, format: existing_format, .. }, Element::Text { .. }) => {
             let mut result = template.clone();
-            if let Element::Text { id: new_id, text: new_text, format, .. } = &mut result {
-                *new_id = id.clone(); *new_text = text.clone(); format.inherit_layout = true;
-                format.paragraphs = existing_format.paragraphs.clone();
+            if let Element::Text { id: new_id, text: new_text, height: new_height, font_size: new_size, format, .. } = &mut result {
+                *new_id = id.clone(); *new_text = text.clone(); format.inherit_layout = can_be_followed(template);
+                format.paragraphs = existing_format.paragraphs.clone(); format.autofit = existing_format.autofit;
+                if existing_format.hyperlink.is_some() { format.hyperlink = existing_format.hyperlink.clone(); }
+                rescale(&mut format.paragraphs, (*previous_height, *new_height), (*previous_size, *new_size));
             }
             result
         }
         _ => existing.clone(),
     }
+}
+
+/// Brings what paragraphs state for the size of their frame to another frame. `heights` and `sizes` are the old and the new height of the
+/// frame and size of its text.
+pub(crate) fn rescale(paragraphs: &mut [crate::rich_text::RichParagraph], heights: (f64, f64), sizes: (f64, f64)) {
+    for paragraph in paragraphs {
+        let own = paragraph.runs.iter().filter_map(|run| run.style.font_size).fold(0.0, f64::max);
+        // Exact line spacing was set for the old size: kept as it is, larger lines would run into each other. Runs with a size of
+        // their own keep both. Above 120, the most a frame can say, they are a numeral as high as its frame, which grows with it.
+        let numeral = own > 120.0;
+        let (from, to) = if numeral { heights } else if own > 0.0 && paragraph.runs.iter().all(|run| run.style.font_size.is_some()) { continue } else { sizes };
+        if from == to { continue; }
+        if let Some(crate::rich_text::Spacing::Points(value)) = &mut paragraph.line_spacing { *value = ((f64::from(*value) * to / from).round() as u32).clamp(1, 158_400); }
+        if numeral { for size in paragraph.runs.iter_mut().filter_map(|run| run.style.font_size.as_mut()) { *size = (*size * to / from).clamp(1.0, 400.0); } }
+    }
+}
+
+fn placeholders(elements: &[Element]) -> impl Iterator<Item = &Element> { elements.iter().filter(|element| matches!(element, Element::Text { format, .. } if format.placeholder.is_some())) }
+
+/// Whether two masters or layouts give the same to the texts that take their style from their placeholders.
+pub(crate) fn same_placeholders(left: &[Element], right: &[Element]) -> Result<bool> {
+    let (left, right): (Vec<_>, Vec<_>) = (placeholders(left).collect(), placeholders(right).collect());
+    if left.len() != right.len() { return Ok(false); }
+    for (left, right) in left.into_iter().zip(right) { if crate::canonical::bytes(left)? != crate::canonical::bytes(right)? { return Ok(false); } }
+    Ok(true)
+}
+
+/// The masters of `after` that give another style to their texts than in `before`: those that are new and those whose placeholders changed.
+pub(crate) fn restyled_masters(before: Option<&Design>, after: &Design) -> Result<BTreeSet<String>> {
+    let mut masters = BTreeSet::new();
+    for master in &after.masters {
+        let same = match before.and_then(|before| before.masters.iter().find(|old| old.id == master.id)) { Some(old) => same_placeholders(&old.elements, &master.elements)?, None => false };
+        if !same { masters.insert(master.id.clone()); }
+    }
+    Ok(masters)
+}
+
+/// The layouts of `after` that give another style to their texts than in `before`: those that are new, that have another master, or whose
+/// placeholders or whose master's placeholders changed.
+pub(crate) fn restyled_layouts(before: Option<&Design>, after: Option<&Design>) -> Result<BTreeSet<String>> {
+    let Some(after) = after else { return Ok(BTreeSet::new()) };
+    let masters = restyled_masters(before, after)?;
+    let mut layouts = BTreeSet::new();
+    for layout in &after.layouts {
+        let old = before.and_then(|before| before.layouts.iter().find(|old| old.id == layout.id));
+        let same = match old { Some(old) => old.master_id == layout.master_id && !masters.contains(&layout.master_id) && same_placeholders(&old.elements, &layout.elements)?, None => false };
+        if !same { layouts.insert(layout.id.clone()); }
+    }
+    Ok(layouts)
+}
+
+/// A file repeats the look of a placeholder in its runs, so a text that follows its layout comes back as one with a look of its own. Where that
+/// look is still the one of the layout, the text is put back as it was: it follows the layout, also into the next design. `rewritable` tells
+/// whether a save can write that next look; a text in which PowerPoint left more than the model knows keeps the look it has.
+pub(crate) fn follow_layout(elements: &mut [Element], layout: &SlideLayout, rewritable: impl Fn(&Element) -> bool) -> Result<()> {
+    for element in elements {
+        let mut own = element.clone();
+        let Element::Text { font_size, color, bold, format, .. } = &mut own else { continue; };
+        if format.placeholder.is_none() { continue; }
+        // The versions before read a text that is a link as a whole as one with a look of its own.
+        let Some(template) = layout.elements.iter().find(|template| matches!(template, Element::Text { format: other, .. } if other.placeholder == format.placeholder && (other.hyperlink == format.hyperlink || !crate::rich_text::earlier()))) else { continue; };
+        format.inherit_layout = true;
+        let frame = crate::rich_text::RunStyle::frame(*font_size, color, *bold, format);
+        for paragraph in &mut format.paragraphs {
+            if paragraph.alignment == Some(format.alignment) { paragraph.alignment = None; }
+            if paragraph.bullet == Some(format.bullet) { paragraph.bullet = None; }
+            if paragraph.line_spacing == Some(crate::rich_text::Spacing::Percent(115000)) { paragraph.line_spacing = None; }
+            for run in &mut paragraph.runs { run.style.drop_frame_style(&frame); }
+        }
+        if crate::canonical::bytes(&own)? == crate::canonical::bytes(&inherit(&own, template))? && rewritable(&own) { *element = own; }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_inheritance(slide: &Slide, design: Option<&Design>) -> Result<()> {
@@ -181,10 +286,31 @@ fn keep_unset_fonts(design: &mut Design, previous: &Design) {
     }
 }
 
-pub fn update_design(mut deck: Deck, mut design: Design) -> Result<Deck> {
+/// Gives a text that follows its layout the place and the look that its placeholder has there now.
+pub(crate) fn follow(element: &mut Element, layout: &SlideLayout) {
+    let Element::Text { format, .. } = &*element else { return; };
+    if !format.inherit_layout || format.placeholder.is_none() { return; }
+    if let Some(template) = layout.elements.iter().find(|template| matches!(template, Element::Text { format: other, .. } if other.placeholder == format.placeholder)) { *element = inherit(element, template); }
+}
+
+/// `follow` for all texts of all slides.
+pub(crate) fn follow_layouts(deck: &mut Deck) {
+    let Some(design) = &deck.design else { return; };
+    for slide in &mut deck.slides {
+        let named = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id));
+        let Some(layout) = named.or_else(|| design.layouts.first()) else { continue; };
+        for element in &mut slide.elements { follow(element, layout); }
+    }
+}
+
+pub fn update_design(deck: Deck, design: Design) -> Result<Deck> { update_design_showing(deck, design, None) }
+
+/// `update_design` that also puts the date, the footer or the number of these layouts on their slides.
+pub(crate) fn update_design_showing(mut deck: Deck, mut design: Design, switched_on: Option<(PlaceholderKind, &BTreeSet<String>)>) -> Result<Deck> {
     validate_design_on_canvas(&design, deck.width, deck.height)?;
     if let Some(previous) = &deck.design { keep_unset_fonts(&mut design, previous); }
     let previous = deck.design.replace(design);
+    if let Some(previous) = &previous { crate::design_presets::settle_ink(&mut deck, previous)?; }
     crate::fields::propagate_defaults(previous.as_ref(), &mut deck)?;
     let design = deck.design.take().ok_or_else(|| Error::Invalid("design missing".into()))?;
     for slide in &mut deck.slides {
@@ -199,7 +325,7 @@ pub fn update_design(mut deck: Deck, mut design: Design) -> Result<Deck> {
             }
         }
     }
-    deck.design = Some(design); crate::fields::materialize(&mut deck)?; validate_deck(&deck)?; Ok(deck)
+    deck.design = Some(design); crate::fields::materialize(&mut deck, previous.as_ref(), switched_on)?; validate_deck(&deck)?; Ok(deck)
 }
 
 pub fn assign_layout(deck: Deck, slide_id: &str, layout_id: &str) -> Result<Deck> {
@@ -221,17 +347,40 @@ fn resolve_layout<'a>(design: &'a Design, requested: &str) -> Result<&'a SlideLa
     Err(Error::Invalid(format!("layout not found: {requested:?}. {reason}. Available document layouts: {choices}")))
 }
 
-pub fn assign_layout_with_options(mut deck: Deck, slide_id: &str, layout_id: &str, preserve_freeform: bool) -> Result<Deck> {
+/// Takes the words from a placeholder that a slide gets from a layout of a file. There they are a prompt, which PowerPoint shows while the slide
+/// is edited and nowhere else. An empty paragraph with the look of the first line stays, for the text to come.
+fn without_prompt(element: &mut Element) {
+    let Element::Text { text, format, .. } = element else { return };
+    text.clear();
+    format.paragraphs.truncate(1);
+    for paragraph in &mut format.paragraphs {
+        paragraph.runs.truncate(1);
+        for run in &mut paragraph.runs { run.text.clear(); run.field = None; }
+    }
+}
+
+pub fn assign_layout_with_options(deck: Deck, slide_id: &str, layout_id: &str, preserve_freeform: bool) -> Result<Deck> { put_on_layout(deck, slide_id, layout_id, preserve_freeform, false) }
+
+/// `assign_layout_with_options`, and with `complete` every placeholder of the layout with its prompt, as a picture of the layout shows them.
+pub(crate) fn put_on_layout(mut deck: Deck, slide_id: &str, layout_id: &str, preserve_freeform: bool, complete: bool) -> Result<Deck> {
     let design = deck.design.get_or_insert_with(Design::default);
     let layout = resolve_layout(design, layout_id)?.clone();
-    let slide = deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide not found".into()))?;
-    slide.layout_id = Some(layout.id); slide.inherit_background = true;
+    let numbered = deck.slides.iter().any(crate::fields::shows_numbers);
+    let position = deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide not found".into()))?;
+    let beside = crate::fields::beside(&deck.slides, position);
+    let slide = &mut deck.slides[position];
+    slide.layout_id = Some(layout.id.clone()); slide.inherit_background = true;
     for template in &layout.elements {
         if let Element::Text { format, .. } = template {
             if format.placeholder.is_none() { continue; }
-            if let Some(existing) = slide.elements.iter_mut().find(|existing| matches!(existing, Element::Text { format: other, .. } if (!preserve_freeform && existing.bounds().0 == template.bounds().0) || other.placeholder == format.placeholder)) { *existing = inherit(existing, template); }
-            else {
-                let mut added = inherit(template, template);
+            // The layouts of a file can number the date, the footer and the slide number each in their own way.
+            let chosen = crate::fields::chosen(&layout, template);
+            let counterpart = |element: &Element| chosen && crate::fields::special(element).map(|placeholder| placeholder.kind) == crate::fields::special(template).map(|placeholder| placeholder.kind);
+            if let Some(existing) = slide.elements.iter_mut().find(|existing| counterpart(existing) || matches!(existing, Element::Text { format: other, .. } if (!preserve_freeform && existing.bounds().0 == template.bounds().0) || other.placeholder == format.placeholder)) { *existing = inherit(existing, template); }
+            else if let Some(mut source) = if chosen && !complete { crate::fields::taken(&beside, template) } else { Some(template).filter(|_| !crate::fields::left_out(&layout, template, numbered)) }.cloned() {
+                if let Element::Text { id, .. } = &mut source { template.bounds().0.clone_into(id); }
+                let mut added = inherit(&crate::fields::instantiate(&source, &format!("slide:{}", slide.id), position + 1), template);
+                if !complete && layout.source_id.is_some() && crate::fields::special(template).is_none() { without_prompt(&mut added); }
                 let used: BTreeSet<_> = crate::model::element_list(&slide.elements).into_iter().map(|element| element.bounds().0).collect();
                 if used.contains(added.bounds().0) {
                     let id = (1..=257).map(|number| format!("layout-placeholder-{number}")).find(|id| !used.contains(id.as_str())).ok_or_else(|| Error::Limit("layout placeholder IDs exhausted".into()))?;
@@ -255,12 +404,14 @@ pub fn apply_theme(mut deck: Deck, mut theme: Theme) -> Result<Deck> {
     theme.fonts.after_edit(&previous.fonts);
     let bind = |color: &mut String| { if let Some((key, _)) = previous.colors.iter().find(|(_, value)| value.eq_ignore_ascii_case(color)) { *color = format!("@{key}"); } };
     fn visit(elements: &mut [Element], bind: &impl Fn(&mut String)) {
-        for element in elements { match element {
+        // The first stop of a gradient is the fill of its shape.
+        for element in elements { if let Some(Some(visual)) = element.visual_mut() { visual.colors_mut().for_each(bind); } match element {
             Element::Text { color, format, bold, .. } => { bind(color); if format.font_family.is_none() { format.font_family = Some(if *bold { "@major" } else { "@minor" }.into()); } }
             Element::Rect { fill, .. } => bind(fill),
             Element::Polygon { fill, stroke, .. } => { bind(fill); bind(stroke); }
-            Element::Shape { fill, stroke, color, format, .. } => { bind(fill); bind(stroke); bind(color); if format.font_family.is_none() { format.font_family = Some("@minor".into()); } }
-            Element::Chart { series, .. } => { for entry in series { bind(&mut entry.color); } }
+            // A shape without a font of its own has the one of the theme already.
+            Element::Shape { fill, stroke, color, .. } => { bind(fill); bind(stroke); bind(color); }
+            Element::Chart { series, options, .. } => { for entry in series { bind(&mut entry.color); } if let Some(color) = options.style.as_mut().and_then(|style| style.text_color.as_mut()) { bind(color); } }
             Element::Connector { color, .. } => bind(color),
             Element::Group { children, .. } => visit(children, bind),
             _ => {}
@@ -268,6 +419,10 @@ pub fn apply_theme(mut deck: Deck, mut theme: Theme) -> Result<Deck> {
     }
     let explicit_layouts: BTreeSet<_> = deck.design.as_ref().into_iter().flat_map(|design| design.layouts.iter().filter(|layout| design.masters.iter().any(|master| master.id == layout.master_id && master.theme.is_some())).map(|layout| layout.id.clone())).collect();
     let default_layout = deck.design.as_ref().and_then(|design| design.layouts.first()).map(|layout| layout.id.clone());
+    // Before the colors below are bound to the theme: a color that somebody chose is still told from white there.
+    let before = deck.design.clone().unwrap_or_default();
+    deck.design.get_or_insert_with(Design::default).theme = theme.clone();
+    crate::design_presets::settle_ink(&mut deck, &before)?;
     for slide in &mut deck.slides {
         if slide.layout_id.as_ref().or(default_layout.as_ref()).is_some_and(|id| explicit_layouts.contains(id)) { continue; }
         bind(&mut slide.background); visit(&mut slide.elements, &bind);
@@ -292,6 +447,17 @@ pub(crate) fn rendered_background<'a>(slide: &'a Slide, design: Option<&'a Desig
     layout.and_then(|layout| layout.background.as_deref()).or_else(|| master.map(|master| master.background.as_str())).unwrap_or(&slide.background)
 }
 
+/// The hue of six hexadecimal digits in degrees, and how strong the color is: 0 for a gray, 1 for a pure one.
+pub(crate) fn hue(color: &str) -> Option<(f64, f64)> {
+    let value = u32::from_str_radix(color, 16).ok().filter(|_| color.len() == 6)?;
+    let [red, green, blue] = [16, 8, 0].map(|shift| f64::from(value >> shift & 0xFF) / 255.0);
+    let most = red.max(green).max(blue);
+    let strength = most - red.min(green).min(blue);
+    if strength == 0.0 { return Some((0.0, 0.0)); }
+    let sixth = if most == red { (green - blue) / strength } else if most == green { 2.0 + (blue - red) / strength } else { 4.0 + (red - green) / strength };
+    Some(((sixth * 60.0).rem_euclid(360.0), strength))
+}
+
 pub fn resolve_color(value: &str, theme: Option<&Theme>) -> String {
     value.strip_prefix('@').and_then(|key| theme.and_then(|theme| theme.colors.get(key)).cloned().or_else(|| Theme::default().colors.get(key).cloned())).unwrap_or_else(|| value.into())
 }
@@ -301,18 +467,23 @@ pub fn master_theme<'a>(design: &'a Design, master_id: &str) -> &'a Theme {
 }
 
 pub fn slide_theme<'a>(slide: &Slide, design: Option<&'a Design>) -> Option<&'a Theme> {
-    design.map(|design| {
-        let layout = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first());
-        layout.map_or(&design.theme, |layout| master_theme(design, &layout.master_id))
-    })
+    design.map(|design| layout_theme(design, slide.layout_id.as_deref()))
+}
+
+/// The theme of the slides that name this layout, or none.
+pub(crate) fn layout_theme<'a>(design: &'a Design, id: Option<&str>) -> &'a Theme {
+    let layout = id.and_then(|id| design.layouts.iter().find(|layout| layout.id == id)).or_else(|| design.layouts.first());
+    layout.map_or(&design.theme, |layout| master_theme(design, &layout.master_id))
 }
 
 pub fn set_master_theme(mut deck: Deck, master_id: &str, theme: Option<Theme>) -> Result<Deck> {
     if let Some(theme) = &theme { validate_theme(theme)?; }
+    let before = deck.design.clone().unwrap_or_default();
     let design = deck.design.as_mut().ok_or_else(|| Error::Invalid("master not found".into()))?;
     let inherited = design.theme.fonts.clone();
     let master = design.masters.iter_mut().find(|master| master.id == master_id).ok_or_else(|| Error::Invalid("master not found".into()))?;
     master.theme = theme.map(|mut theme| { theme.fonts.after_edit(master.theme.as_ref().map_or(&inherited, |previous| &previous.fonts)); theme });
+    crate::design_presets::settle_ink(&mut deck, &before)?;
     validate_deck(&deck)?;
     Ok(deck)
 }

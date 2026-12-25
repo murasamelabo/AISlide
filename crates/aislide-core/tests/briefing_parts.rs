@@ -252,6 +252,23 @@ fn preflight_flags_unevenly_spaced_numbered_columns_but_not_screenshot_callouts(
 }
 
 #[test]
+fn preflight_leaves_the_numbers_of_a_managed_part_to_the_part_until_somebody_edits_it() {
+    let run = |document: &Value, operation: Value| execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[operation]})).unwrap()["document"].clone();
+    let uneven = |document: &Value| execute_request(json!({"op":"preflight_presentation","document":document,"options":{"page_indices":[0]}})).unwrap()["findings"].as_array().unwrap().iter()
+        .filter(|finding| finding["code"] == "NUMBERED_SEQUENCE_UNEVEN").count();
+    let document = execute_request(json!({"op":"new_document","id":"managed","deck":deck(vec![])})).unwrap();
+    // A remark's number stands beside the line of code that it is about.
+    let spec = framed(json!({"version":1,"preset":"list/code","title":"","data":{"kind":"code","code":"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight",
+        "callouts":[{"line":1,"text":"Starts."},{"line":2,"text":"Goes on."},{"line":7,"text":"Stops."}]}}));
+    let document = run(&document, json!({"op":"add_part","slide_id":"slide","id":"listing","spec":spec}));
+    assert_eq!(uneven(&document), 0);
+    let texts: Vec<&str> = document["deck"]["slides"][0]["elements"][0]["children"].as_array().unwrap().iter().filter(|child| child["type"] == "text").map(|child| child["id"].as_str().unwrap()).collect();
+    let edited = run(&document, json!({"op":"set_text_style","slide_id":"slide","ids":[texts[0]],"style":{"italic":true}}));
+    assert_eq!(edited["parts"][0]["stale"], true);
+    assert!(uneven(&edited) > 0, "after an edit by hand its numbers are checked like others");
+}
+
+#[test]
 fn briefing_presets_are_recommended_deterministic_native_size_parts() {
     let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
     for id in BRIEFING {
@@ -285,7 +302,7 @@ fn briefing_presets_are_recommended_deterministic_native_size_parts() {
 fn briefing_parts_reject_overflow_instead_of_shrinking_text() {
     let words = "Repeated synthetic words for overflow. ";
     let cases = [
-        ("list-horizontal/icon-cards", json!({"kind":"icon_cards","cards":[{"label":"Alpha","detail":words.repeat(6)},{"label":"Beta","detail":"Short."}]}), [700.0, 180.0]),
+        ("list-horizontal/icon-cards", json!({"kind":"icon_cards","cards":[{"label":"Alpha","detail":words.repeat(6)},{"label":"Beta","detail":"Short."}]}), [700.0, 140.0]),
         ("list/icon-rows", json!({"kind":"icon_rows","rows":[{"label":"Alpha","detail":words.repeat(5)},{"label":"Beta","detail":"Short."}]}), [520.0, 130.0]),
         ("before-after/shift", json!({"kind":"shift_rows","rows":[{"from":"Before","to":"After","detail":words.repeat(5)},{"from":"Old","to":"New"}]}), [900.0, 140.0]),
         ("flow/cards", json!({"kind":"step_cards","steps":[{"label":"Alpha","detail":words.repeat(6)},{"label":"Beta"}]}), [600.0, 150.0]),
@@ -329,18 +346,21 @@ fn briefing_presets_bind_to_their_data_kinds_and_bounded_fields() {
 
 #[test]
 fn icon_cards_fit_content_and_place_the_message_band_below() {
-    let element = create(&framed(example("list-horizontal/icon-cards"))).unwrap();
-    let cards: Vec<_> = children(&element).iter().filter(|child| child["preset"] == "rect" && child["fill"] == "@lt1").collect();
-    assert_eq!(cards.len(), 3);
-    let natural = FRAME[3] - 52.0 - 16.0;
-    let card_height = number(cards[0], "height");
-    assert!(card_height < natural - 40.0 && card_height >= 120.0, "cards keep empty space: {card_height}");
-    assert!(cards.iter().all(|card| number(card, "height") == card_height && number(card, "y") == 0.0));
-    let band = children(&element).iter().find(|child| child["preset"] == "rect" && child["fill"] == "@dk1").unwrap();
-    assert_eq!(number(band, "y"), card_height + 16.0);
-    assert_eq!(number(band, "width"), FRAME[2]);
-    let message = children(&element).iter().find(|child| child["text"] == "People set direction; automation extends reach.").unwrap();
-    assert!(number(message, "y") > number(band, "y"));
+    // The band has the corners of the cards above it.
+    for (look, shape, fill) in [(json!({"surface":"edge_line"}), "rect", "@lt1"), (json!({"surface":"tint","radius":10}), "roundRect", "@lt2"), (json!({"surface":"outline"}), "rect", "@lt1"), (json!({"surface":"header"}), "rect", "@lt2")] {
+        let element = execute_request(json!({"op":"create_part","id":"cards","spec":framed(example("list-horizontal/icon-cards")),"look":look})).unwrap();
+        let cards: Vec<_> = children(&element).iter().filter(|child| child["preset"] == shape && child["fill"] == fill).collect();
+        assert_eq!(cards.len(), 3, "{look}");
+        let natural = FRAME[3] - 52.0 - 16.0;
+        let card_height = number(cards[0], "height");
+        assert!(card_height < natural - 40.0 && card_height >= 120.0, "{look}: cards keep empty space: {card_height}");
+        assert!(cards.iter().all(|card| number(card, "height") == card_height && number(card, "y") == 0.0), "{look}");
+        let band = children(&element).iter().find(|child| child["preset"] == shape && child["fill"] == "@dk1").unwrap();
+        assert_eq!(number(band, "y"), card_height + 16.0, "{look}");
+        assert_eq!(number(band, "width"), FRAME[2], "{look}");
+        let message = children(&element).iter().find(|child| child["text"] == "People set direction; automation extends reach.").unwrap();
+        assert!(number(message, "y") > number(band, "y"), "{look}");
+    }
 }
 
 #[test]
@@ -491,7 +511,7 @@ fn pr21_manually_shrunken_stale_part_text_stays_a_warning() {
 fn issue18_part_text_the_author_can_resize_is_still_a_warning() {
     // Comparison panels have a body_size lever (16-28px), so their text is not fixed typography and must keep warning.
     let spec = json!({"version":1,"preset":"contrast/panels","title":"panels","data":{"kind":"comparison_panels","panels":[
-        {"label":"Before","items":[{"text":"Row"}]},{"label":"After","items":[{"text":"Row"}]}]}});
+        {"label":"Before","body_size":18,"items":[{"text":"Row"}]},{"label":"After","body_size":18,"items":[{"text":"Row"}]}]}});
     let document = execute_request(json!({"op":"create_presentation","id":"controlled","title":"Controlled"})).unwrap();
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec})).unwrap();
     let report = execute_request(json!({"op":"preflight_presentation","document":inserted["document"],"options":{"page_indices":[0],"min_font_size":20}})).unwrap();
@@ -1044,8 +1064,9 @@ fn issue139_catalog_lists_the_sequence_preset_and_its_example_is_clean() {
     assert!(keywords.contains(&"シーケンス図") && keywords.contains(&"sequence diagram"), "{keywords:?}");
     assert!(entry["use_when"].as_str().unwrap().contains("in order") && entry["avoid_when"].as_str().unwrap().contains("flow/swimlane"), "{entry}");
     assert_eq!(entry["example"]["data"]["kind"], "sequence");
-    // No other preset has keywords, so the paged listing of the others is as it was.
-    assert_eq!(catalog["presets"].as_array().unwrap().iter().filter(|entry| !entry["keywords"].is_null()).count(), 1);
+    // Beside it only the ten presets for plans, decisions and structures have keywords (tests/figure_parts.rs), so a search finds the others
+    // by what it found them before.
+    assert_eq!(catalog["presets"].as_array().unwrap().iter().filter(|entry| !entry["keywords"].is_null()).count(), 11);
     let custom = &catalog["related"][0];
     assert!(custom["avoid_when"].as_str().unwrap().contains("flow/sequence") && custom["see"].as_array().unwrap().contains(&json!("flow/sequence")), "{custom}");
     let example = example("flow/sequence");

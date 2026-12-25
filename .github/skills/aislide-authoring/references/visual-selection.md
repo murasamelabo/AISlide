@@ -41,9 +41,14 @@ where it adds interpretation, conditions or the reader's next step.
 | A concept, definition and its instances | Concept map, entity-instance diagram or a compact annotated schematic | Do not invent relations, hierarchy or causation to fill a figure |
 | Sequence, handoff or branching | Flow, steps, swimlane (`flow/swimlane`) or decision diagram | Equal peers are not stages; unsupported branches remain unknown |
 | Who sends what to whom, in order (sign-in, an API call, a protocol) | Sequence diagram (`flow/sequence`): participants, lifelines, messages and replies | Draw only the messages the source states; not a diagram of helper nodes, and not a swimlane when there are no decisions or branches |
-| Time, phase, dependency or milestone | Timeline, roadmap or dependency graph | Categorical spacing is not elapsed time; do not invent dates |
+| Time, phase, dependency or milestone | Tasks with start and end dates: `gantt-chart/schedule`; dated events: `flow/milestones`; phases without exact dates: `flow/roadmap` | Equal spacing is not elapsed time; do not invent dates |
 | Magnitude, trend, composition or distribution | Editable native charts using verified values and suitable scales | Require units, population, period and denominators; no fabricated chart data or decorative curves |
-| Options on the same criteria | Comparison, matrix, aligned small multiples or a native table | Preserve criteria and scales; use a table when precise lookup matters |
+| Options on the same criteria | Which has what: `matrix/checks`; degrees: `matrix/harvey-balls`; texts: a matrix or a native table | Preserve criteria and scales; an unknown cell stays unknown |
+| One option weighed up, or four sides of a situation | `contrast/pros-cons`; `matrix/swot` | Points come from the source; do not fill a side to balance the figure |
+| Priorities or positions on two axes | `matrix/quadrant` | Both axes named; a position is data or a stated judgement |
+| What is done and what is open | `list/checklist` | Status, owner and date from the source, never assumed |
+| Layers of a system, reporting lines | `layer/stack`; `tree/org-chart` | Calls and data flows need arrows: use an architecture graph |
+| A command, a configuration or its output | `list/code` | Text, not a screenshot; no real keys or passwords |
 | Equal-status concepts or capabilities | Open columns, aligned rows or meaningful icons with short labels | Icons need recognizable meaning; cards only when attributes really belong together |
 | A real interface, physical object or supplied figure | Large approved source image with anchored callouts or detail crops | Keep required originals and attribution; never replace evidence with invented artwork |
 | A short quotation, decision or missing relationship | Deliberate typography, compact statement or text | No diagram is better than decoration or a false implication |
@@ -59,15 +64,19 @@ Those general choices do not require that reference's optional technical style.
   Search it by relation (`architecture`, `concept`, `relationship`) or ask for
   `preset_id:"diagram/custom"` to reach the managed diagram, which `add_part`
   (`data.kind:"diagram"`) and `add_graph` create.
-  Use `recommend_recipes` only when its supported relation fits; accept no-fit
+  Use `recommend_recipes` only when its supported relation fits (layers,
+  readings, activity to outcome, definition to instance, screenshots, options on
+  criteria, milestones, handoffs, peers, architecture); accept no-fit
   rather than changing the explanation to fit a preset.
 - Prefer managed parts/graphs and native charts/tables for original diagrams
   and data so PPTX recipients can edit them. A managed graph can represent
   architecture beyond the preset catalog. Use supported typed native elements
   when no managed expression fits; do not rasterize an editable chart merely
   to make it look polished.
-- Find semantic icons with `lucide_icons`, prepare with `lucide_icon_assets`
-  and reuse returned icon objects. Missing or unsuitable icons are a reason to
+- Give semantic icons by name, `icon:{name:"shield-check"}`: one icon per concept,
+  the same icon for the same concept through the deck, none where the label is a
+  number or a date. `lucide_icons` finds names; `lucide_icon_assets` prepares
+  handles for fields that take a picture. Missing or unsuitable icons are a reason to
   omit them, not to fetch unapproved assets or invent new tool parameters.
 - Register approved local image assets; preserve aspect, attribution and
   readable labels. Use screenshots or original diagrams as evidence when
@@ -86,6 +95,13 @@ Those general choices do not require that reference's optional technical style.
   Use a native chart (`add_elements` with `type:"chart"` and `update_chart`), a
   managed part/graph, or a native table. Conceptual diagrams with no
   quantitative series remain valid when they clarify structure or flow.
+- Leave the design of a native chart to AISlide. Give the data and a series name
+  with its unit, such as `Sales (JPY million)`, and leave `color` out. The core
+  adds theme colors, the text size, values on the marks and a legend where they
+  help. Mark the category that carries the message with
+  `options.style.highlight` (zero-based, one series). Set colors, labels or axes
+  yourself only when they have a meaning. The repository describes the look in
+  `docs/authoring/chart-look.md`.
 - A preview approximation is not a reason to abandon a native chart. AISlide
   chart previews (`CHART_PREVIEW`, `CHART_PRESENTATION`, `CHART_LABEL_LAYOUT`)
   are bounded projections (`office_visual_parity: false`), while the exported
@@ -96,12 +112,8 @@ Those general choices do not require that reference's optional technical style.
   AISlide structural checks alone. When PowerPoint rendering is not separately
   verified, keep the native chart and report "chart rendering not verified in
   PowerPoint".
-- `SHAPE_APPROXIMATION` is one page-level info notice per owner (the slide or its
-  template) that lists the shapes in `element_ids`, not a per-shape defect: the
-  preview draws presets such as `roundRect` from normalized geometry and the PPTX
-  keeps the preset. Do not redraw shapes or change presets because of it; pass
-  `options.include_preview_notices:false` to `preflight_presentation` to read only
-  the findings that call for a change.
+- Pass `options.include_preview_notices:false` to `preflight_presentation` to read
+  only the findings that call for a change.
 - Record one ledger row per slide:
   `reader question | relation | primary visual (native chart / native table / part:<preset> / graph / picture / text / hand-drawn shapes) | why chosen | rejected native alternative and why | verification (preview / PowerPoint / not verified)`.
   A deck-wide rule such as "draw charts with shapes" is invalid.
@@ -138,6 +150,12 @@ part). A deck of 49 slides with 27 `list/icon-rows` and no relationship diagram
 is a reason to reread the content: are those items equal peers, or do they
 relate, bound or hand off to one another? An explicit "no diagrams" request
 still wins, and hand-drawn or imported slides are not classified.
+
+The same report lists `design_advice`: what might make the deck better to look at,
+such as a missing cover, three text slides in a row, boxes that are mostly empty,
+a second headline or a word divided at a line end. Take up what serves the reader,
+the pieces about the whole deck first. It is advice and never a finding: do not
+invent content or add decoration for it.
 
 Keep theme, typography, color semantics, spacing and component roles consistent
 while varying the expression by meaning. Preview representative pages and all

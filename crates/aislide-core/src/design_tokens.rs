@@ -2,7 +2,7 @@
 //! roles for deterministic composition. Tokens are derived from the deck's design on demand and
 //! are never persisted: an unmodified design preset yields its own scale, any other design
 //! yields neutral defaults scaled to the canvas.
-use crate::{design_presets::Geometry, layout_patterns::{Canvas, Frame, GapScale}, model::Deck, Result};
+use crate::{design_presets::Geometry, layout_patterns::{Canvas, Frame, GapScale}, model::{Deck, Element, PlaceholderKind}, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +66,7 @@ pub fn emphasis_layout(tokens: &DesignTokens, outer: Frame, spec: &EmphasisSpec)
 /// Layout of one emphasis frame; a lead sits under the title, so its rule closes the frame instead of opening it.
 pub fn emphasis_layout_at(tokens: &DesignTokens, outer: Frame, spec: &EmphasisSpec, placement: EmphasisPlacement) -> Result<EmphasisLayout> {
     let style = emphasis_style(spec);
-    let vertical = tokens.canvas.height as f64 / 720.0;
+    let vertical = scale(tokens.canvas);
     let mut result = EmphasisLayout { style, frame: outer, text_frame: outer, surface_frame: None, separator_frame: None, fill: None, stroke: None, stroke_width: 0.0, text_size: None, text_color: None };
     match style {
         EmphasisStyle::Inline => {},
@@ -119,13 +119,32 @@ pub const VERSION: u32 = 1;
 /// Line spacing used by composed text; East Asian text keeps the same value for Office parity.
 const LINE_SPACING: u32 = 115;
 /// Matches the default visual preflight floor.
-const MINIMUM_SIZE: f64 = 16.0;
+pub(crate) const MINIMUM_SIZE: f64 = 16.0;
+/// The size of the text of a slide on the usual page without one of our designs.
+pub(crate) const PLAIN_BODY: f64 = 20.0;
+
+/// What a deck's design is, which decides how its opening, section, statement and closing slides are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Setting {
+    /// Version 1 of the preset templates: composed as before.
+    First,
+    /// Version 2, which has a layout for each of these slides.
+    Second,
+    /// The design every deck starts with: they are drawn on the slide, in the theme colors.
+    Plain,
+    /// Somebody's template: the slide keeps the look of it.
+    Foreign,
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DesignTokens {
     pub version: u32,
     /// `preset:<id>` for an unmodified design preset, otherwise `default`.
     pub source: String,
+    /// Version of the preset templates the deck carries, 1 or 2; absent without a preset. Applying a preset brings the deck to version 2.
+    #[serde(skip_serializing_if = "Option::is_none")] pub template_version: Option<u32>,
+    // The profile replaces `source`, so the composer cannot tell from it.
+    #[serde(skip)] pub(crate) setting: Setting,
     pub canvas: Canvas,
     pub grid: f64,
     pub margin: f64,
@@ -146,7 +165,12 @@ pub struct DesignTokens {
 pub struct Frames { pub title: Frame, pub body: Frame, pub footer: Frame, pub full_page: Frame }
 
 #[derive(Clone, Copy, Debug, Serialize)]
-pub struct TypeScale { pub title: f64, pub statement: f64, pub metric: f64, pub body: f64, pub caption: f64, pub minimum: f64, pub line_spacing: u32 }
+pub struct TypeScale {
+    pub display: f64, pub title: f64, pub statement: f64, pub metric: f64, pub body: f64,
+    /// Larger sizes for the text of a slide with so little on it that it would look empty at `body`, from small to large.
+    pub steps: [f64; 2],
+    pub caption: f64, pub minimum: f64, pub line_spacing: u32,
+}
 
 /// Approximate character budgets for one script at the title size.
 #[derive(Clone, Debug, Serialize)]
@@ -159,8 +183,30 @@ pub struct Scripts { pub latin: Script, pub east_asian: Script }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ColorRoles { pub ink: &'static str, pub muted: &'static str, pub background: &'static str, pub surface: &'static str, pub accent: &'static str, pub accent_alt: &'static str, pub on_accent: &'static str }
 
+/// How a design shows what belongs together: a card, the tile of a number, a message. None of them has a line along one of its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Surface {
+    /// A pale area.
+    #[default]
+    Tint,
+    /// The color of the page in a thin frame that is alike on all four sides.
+    Outline,
+    /// No area: white space, and thin gray lines between neighbors.
+    Open,
+    /// The name on a head in the accent color, and the rest on a pale area below it.
+    Header,
+}
+
+/// `radius` is that of the corners. `fill` is what the words of a card stand on.
 #[derive(Clone, Copy, Debug, Serialize)]
-pub struct CardStyle { pub fill: &'static str, pub rule: f64, pub padding: f64, pub band_padding: f64 }
+pub struct CardStyle { pub surface: Surface, pub radius: f64, pub fill: &'static str, pub padding: f64, pub band_padding: f64 }
+
+impl CardStyle {
+    pub(crate) fn new((surface, radius): (Surface, f64), padding: f64) -> Self {
+        Self { surface, radius, fill: if matches!(surface, Surface::Outline | Surface::Open) { ROLES.background } else { ROLES.surface }, padding, band_padding: 16.0 }
+    }
+}
 
 const ROLES: ColorRoles = ColorRoles { ink: "@dk1", muted: "@dk2", background: "@lt1", surface: "@lt2", accent: "@accent1", accent_alt: "@accent2", on_accent: "@lt1" };
 
@@ -176,33 +222,90 @@ fn scripts(title: Frame, size: f64) -> Scripts {
     Scripts { latin: script("en-US", 0.55, 70), east_asian: script("ja-JP", 1.0, 40) }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread has asked for the tokens of a deck. To recognise its design takes longer than a small edit of a large deck.
+    pub(crate) static RESOLVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times as large as on the usual page the text of a slide is. On a page that is narrower than 4:3 its width decides, because the lines
+/// are shorter there.
+pub(crate) fn scale(canvas: Canvas) -> f64 { (f64::from(canvas.height) / 720.0).min(f64::from(canvas.width) / 960.0) }
+
+/// How many times as large as on the usual page the frames are without one of our designs. They keep their pixels, as those of the layout patterns do,
+/// up to the page on which no title would fit its frame any more.
+fn spread(canvas: Canvas) -> f64 {
+    let scale = scale(canvas);
+    if line(even(PLAIN_HEADING * scale)) > PLAIN_TITLE { scale } else { 1.0 }
+}
+
+/// The height that a frame needs for a line of this size.
+fn line(size: f64) -> f64 { (size * f64::from(LINE_SPACING) / 200.0).ceil() * 2.0 }
+
+/// Height of the title without one of our designs on this page.
+pub(crate) fn plain_title((width, height): (u32, u32)) -> f64 { (PLAIN_TITLE * spread(Canvas { width, height })).round() }
+
 /// Tokens for the deck's current design and canvas.
 pub fn resolve(deck: &Deck) -> Result<DesignTokens> {
+    #[cfg(test)]
+    RESOLVED.set(RESOLVED.get() + 1);
     crate::canvas::validate_size(deck.width, deck.height)?;
     let canvas = Canvas { width: deck.width, height: deck.height };
     let preset = deck.design.as_ref().filter(|_| deck.width == 1280 && deck.height == 720).and_then(crate::design_presets::recognize);
     Ok(match preset { Some(geometry) => preset_tokens(canvas, &geometry), None => default_tokens(canvas, deck) })
 }
 
+/// The tokens of one of our designs where somebody has changed its templates, for slides that are made anew in it. It stays that design as long as its
+/// layouts have places for the texts: the title and the footer stand where they are now, and the body between them. `tokens` are what `resolve` answers.
+pub(crate) fn of_edited(deck: &Deck, tokens: &DesignTokens) -> Option<DesignTokens> {
+    let (geometry, layout) = deck.design.as_ref().filter(|_| tokens.setting == Setting::Foreign && (deck.width, deck.height) == crate::canvas::USUAL).and_then(crate::design_presets::recognize_edited)?;
+    let mut own = preset_tokens(tokens.canvas, &geometry);
+    for element in &layout.elements {
+        let Element::Text { x, y, width, height, font_size, format, .. } = element else { continue; };
+        match format.placeholder.as_ref().map(|placeholder| placeholder.kind) {
+            Some(PlaceholderKind::Title) => { own.frames.title = frame(*x, *y, *width, *height); own.type_scale.title = *font_size; }
+            Some(PlaceholderKind::Footer) => own.frames.footer = frame(*x, *y, *width, *height),
+            _ => {}
+        }
+    }
+    own.scripts = scripts(own.frames.title, own.type_scale.title);
+    let (title, body, footer) = (&own.frames.title, &own.frames.body, &own.frames.footer);
+    let top = body.y.max((title.y + title.height + own.gaps.tight).ceil());
+    let bottom = if footer.y > top { (body.y + body.height).min(footer.y - own.gaps.tight) } else { body.y + body.height };
+    // Less than that is no room for what a slide has to show.
+    if bottom - top < 320.0 { return None; }
+    (own.frames.body.y, own.frames.body.height) = (top, bottom - top);
+    Some(own)
+}
+
+/// Height of the title in the briefing profile on a page of 720, and without one of our designs on any page. The titles of our designs have more room,
+/// and nothing else on a slide tells how it was composed.
+pub(crate) const BRIEFING_TITLE: f64 = 60.0;
+pub(crate) const PLAIN_TITLE: f64 = 88.0;
+/// The size of that title on the usual page.
+const PLAIN_HEADING: f64 = 36.0;
+
 pub fn resolve_profile(deck: &Deck, profile: Option<ComponentProfile>) -> Result<DesignTokens> {
     let mut tokens = resolve(deck)?;
     if profile == Some(ComponentProfile::TechnicalBriefing) {
         let horizontal = deck.width as f64 / 1280.0;
         let vertical = deck.height as f64 / 720.0;
+        let size = scale(tokens.canvas);
         tokens.source = "component:technical_briefing".into();
         tokens.margin = 72.0 * horizontal;
         let width = deck.width as f64 - tokens.margin * 2.0;
-        tokens.frames.title = frame(tokens.margin, 64.0 * vertical, width, 60.0 * vertical);
+        tokens.frames.title = frame(tokens.margin, 64.0 * vertical, width, BRIEFING_TITLE * vertical);
         tokens.frames.body = frame(tokens.margin, 144.0 * vertical, width, 496.0 * vertical);
         tokens.frames.footer = frame(tokens.margin, 650.0 * vertical, width, 28.0 * vertical);
-        tokens.type_scale.title = 40.0 * vertical;
-        tokens.type_scale.body = 18.0 * vertical;
-        tokens.type_scale.caption = 14.0 * vertical;
-        tokens.type_scale.minimum = 12.0 * vertical;
+        tokens.type_scale.title = 40.0 * size;
+        tokens.type_scale.body = 18.0 * size;
+        tokens.type_scale.steps = [tokens.type_scale.body; 2];
+        tokens.type_scale.caption = 14.0 * size;
+        tokens.type_scale.minimum = 12.0 * size;
         tokens.scripts = scripts(tokens.frames.title, tokens.type_scale.title);
-        tokens.card.padding = 16.0 * vertical;
-        tokens.card.band_padding = 16.0 * vertical;
-        tokens.gaps.peer = 24.0 * vertical;
+        tokens.card.padding = 16.0 * size;
+        tokens.card.band_padding = 16.0 * size;
+        tokens.gaps.peer = 24.0 * size;
     }
     Ok(tokens)
 }
@@ -211,6 +314,7 @@ pub fn component_styles(deck: &Deck, profile: ComponentProfile) -> Result<serde_
     let tokens = resolve_profile(deck, Some(profile))?;
     let horizontal = deck.width as f64 / 1280.0;
     let vertical = deck.height as f64 / 720.0;
+    let scale = scale(tokens.canvas);
     let role = |frame: Frame, size: f64, family: &str, alignment: &str, vertical_alignment: &str| serde_json::json!({
         "frame": frame, "font_size": size, "font_family": family, "alignment": alignment, "vertical": vertical_alignment
     });
@@ -230,11 +334,11 @@ pub fn component_styles(deck: &Deck, profile: ComponentProfile) -> Result<serde_
     let lead = frame(tokens.margin, tokens.frames.body.y, tokens.frames.body.width, crate::layout_patterns::LEAD_BAND * vertical);
     let lead_layout = emphasis_layout_at(&tokens, lead, &EmphasisSpec::default(), EmphasisPlacement::Lead)?;
     let message_placements = serde_json::json!([
-        {"id": "lead", "how": "pattern.lead=true and a `lead-message` slot (emphasis, text, callout or label), directly under the title", "frame": lead, "font_size": 24.0 * vertical,
+        {"id": "lead", "how": "pattern.lead=true and a `lead-message` slot (emphasis, text, callout or label), directly under the title", "frame": lead, "font_size": 24.0 * scale,
             "use_when": "The claim or conclusion should be read first: executive and decision material, a chapter claim before a long diagram or table, or a reading guide for a dense visual. One line of about 40 full-width characters.",
             "avoid_when": "Slides whose body already states the claim in its first row, and slides that also carry a closing line or solid band; give each slide one conclusion.",
             "layout": lead_layout},
-        {"id": "bottom", "how": "pattern.message_band=true (or a pattern band slot) with an emphasis style: closing, solid, rule, outline or inline", "frame": outer, "font_size": 20.0 * vertical,
+        {"id": "bottom", "how": "pattern.message_band=true (or a pattern band slot) with an emphasis style: closing, solid, rule, outline or inline", "frame": outer, "font_size": 20.0 * scale,
             "use_when": "A conclusion that follows from the body (closing or solid) or a qualifier set apart from it (rule or inline).",
             "avoid_when": "Restating what the title or the first row already says; delete it instead."},
         {"id": "fold_into_body", "how": "Write the qualifier into the row it limits and mark the phrase with detail_emphasis (icon_rows) or an emphasized run",
@@ -247,48 +351,57 @@ pub fn component_styles(deck: &Deck, profile: ComponentProfile) -> Result<serde_
     Ok(serde_json::json!({"version": 1, "profile": profile, "canvas": tokens.canvas, "roles": {
         "title": role(tokens.frames.title, tokens.type_scale.title, "@major", "left", "top"),
         "body": role(frame(tokens.margin, 144.0 * vertical, tokens.frames.body.width, 400.0 * vertical), tokens.type_scale.body, "@minor", "left", "top"),
-        "takeaway": {"frame": takeaway.text_frame, "band_frame": outer, "text_frame": takeaway.text_frame, "separator_frame": takeaway.separator_frame, "font_size": 20.0 * vertical, "font_family": "@minor", "alignment": "left", "vertical": "middle", "accent": tokens.colors.accent_alt, "padding": {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}},
+        "takeaway": {"frame": takeaway.text_frame, "band_frame": outer, "text_frame": takeaway.text_frame, "separator_frame": takeaway.separator_frame, "font_size": 20.0 * scale, "font_family": "@minor", "alignment": "left", "vertical": "middle", "accent": tokens.colors.accent_alt, "padding": {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}},
         "source": role(tokens.frames.footer, tokens.type_scale.caption, "@minor", "left", "middle"),
         "page": role(frame(deck.width as f64 - 112.0 * horizontal, 650.0 * vertical, 40.0 * horizontal, 28.0 * vertical), tokens.type_scale.caption, "@minor", "right", "middle")
     }, "emphasis_variants": emphasis_variants, "message_placements": message_placements, "emphasis_selection": "auto uses supplied strength and relationship: subtle -> inline; normal supporting or conditional -> rule; strong conditional, standalone or contrast -> outline; strong supporting -> tint. Closing and solid are never chosen automatically: select them explicitly for a conclusion (see message_placements). Explicit style overrides auto. These inputs do not verify semantic truth.", "use": "Use these roles before adding recipe, part or manual content. Keep short readings open, distinguish takeaways from source text, and choose emphasis by strength and relationship rather than always boxing or always removing boxes. Give each slide at most one conclusion and choose its placement from message_placements: lead for a claim read first, closing or solid after the body, a folded phrase for a qualifier. Use supplied meaningful icons for short peers. Resolve each body layout by its information relationship; role consistency does not require identical internal diagrams.", "office_visual_parity": false, "visual_quality_verified": false}))
 }
 
-fn preset_tokens(canvas: Canvas, preset: &Geometry) -> DesignTokens {
+/// The tokens of a preset on the usual page.
+pub(crate) fn preset_tokens(canvas: Canvas, preset: &Geometry) -> DesignTokens {
+    let second = preset.version == crate::design_presets::Version::Second;
     let margin = preset.margin;
     let content = canvas.width as f64 - margin * 2.0;
     let title = frame(margin, 64.0, content, 112.0);
+    let footer = if second { let [x, y, width, height] = crate::design_presets::footer(preset.id, margin); frame(x, y, width, height) } else { frame(margin, 644.0, content, 28.0) };
     let type_scale = TypeScale {
-        title: preset.heading, statement: even(preset.heading * 0.8), metric: even(preset.heading * 1.5).min(96.0),
-        body: preset.body, caption: (preset.body - 8.0).max(MINIMUM_SIZE), minimum: MINIMUM_SIZE, line_spacing: LINE_SPACING,
+        display: crate::design_presets::voice(preset.id, margin, preset.heading, preset.body).display, title: preset.heading, statement: even(preset.heading * 0.8), metric: even(preset.heading * 1.5).min(96.0),
+        body: preset.body, steps: [preset.body + 4.0, preset.body + 8.0], caption: (preset.body - 8.0).max(MINIMUM_SIZE), minimum: MINIMUM_SIZE, line_spacing: LINE_SPACING,
     };
     DesignTokens {
-        version: VERSION, source: format!("preset:{}", preset.id), canvas, grid: 8.0, margin, gutter: preset.gutter,
+        version: VERSION, source: format!("preset:{}", preset.id), template_version: Some(if second { 2 } else { 1 }), setting: if second { Setting::Second } else { Setting::First }, canvas, grid: 8.0, margin, gutter: preset.gutter,
         gaps: GapScale { tight: 16.0, peer: grid(preset.gutter / 2.0, 16.0, 32.0), support: grid(preset.gutter * 2.0 / 3.0, 24.0, 48.0), contrast: grid(preset.gutter, 32.0, 64.0) },
-        frames: Frames { title, body: frame(margin, preset.body_top, content, 640.0 - preset.body_top), footer: frame(margin, 644.0, content, 28.0), full_page: frame(margin, 64.0, content, 576.0) },
+        frames: Frames { title, body: frame(margin, preset.body_top, content, 640.0 - preset.body_top), footer, full_page: frame(margin, 64.0, content, 576.0) },
         type_scale, scripts: scripts(title, type_scale.title), colors: ROLES,
-        card: CardStyle { fill: ROLES.surface, rule: preset.rule, padding: 24.0, band_padding: 16.0 },
-        layout_id: Some("preset-blank".into()), master_graphics: true,
+        card: CardStyle::new(crate::design_presets::surface(preset.id), 24.0),
+        layout_id: Some(if second { "preset-title-only" } else { "preset-blank" }.into()), master_graphics: true,
     }
 }
 
 fn default_tokens(canvas: Canvas, deck: &Deck) -> DesignTokens {
     let (width, height) = (canvas.width as f64, canvas.height as f64);
     let wide = width / height >= 1.5;
-    let scale = height / 720.0;
-    let margin = if wide { 48.0 } else { 40.0 };
+    let (scale, spread) = (scale(canvas), spread(canvas));
+    let px = |value: f64| (value * spread).round();
+    let margin = px(if wide { 48.0 } else { 40.0 });
     let content = width - margin * 2.0;
-    let title = frame(margin, 24.0, content, 88.0);
+    let title = frame(margin, px(24.0), content, px(PLAIN_TITLE));
     let type_scale = TypeScale {
-        title: even(36.0 * scale), statement: even(32.0 * scale), metric: even(64.0 * scale), body: even(20.0 * scale),
+        display: even(50.0 * scale).min(120.0), title: even(PLAIN_HEADING * scale), statement: even(32.0 * scale), metric: even(64.0 * scale), body: even(PLAIN_BODY * scale), steps: [even(24.0 * scale), even(28.0 * scale)],
         caption: even(16.0 * scale).max(MINIMUM_SIZE), minimum: MINIMUM_SIZE, line_spacing: LINE_SPACING,
     };
-    let empty_layout = deck.design.as_ref().and_then(|design| design.layouts.iter().find(|layout| layout.elements.is_empty())).map(|layout| layout.id.clone());
+    let empty_layout = deck.design.as_ref().and_then(crate::design::Design::open_layout).map(|layout| layout.id.clone());
+    // The footer and the slide number take the height that their line needs, and the body ends above them.
+    let (top, foot) = (px(120.0), px(28.0).max(line(type_scale.caption)));
+    let foot = frame(margin, height - px(20.0) - foot, content, foot);
+    let gaps = GapScale::standard(wide);
+    let mut card = CardStyle::new(crate::design_presets::surface_of(deck.design.as_ref(), 720.0 * scale), px(if wide { 24.0 } else { 20.0 }));
+    card.band_padding = px(card.band_padding);
     DesignTokens {
-        version: VERSION, source: "default".into(), canvas, grid: 8.0, margin, gutter: if wide { 32.0 } else { 24.0 },
-        gaps: GapScale::standard(wide),
-        frames: Frames { title, body: frame(margin, 120.0, content, height - 180.0), footer: frame(margin, height - 48.0, content, 28.0), full_page: frame(margin, margin, content, height - margin * 2.0) },
-        type_scale, scripts: scripts(title, type_scale.title), colors: ROLES,
-        card: CardStyle { fill: ROLES.surface, rule: 3.0, padding: if wide { 24.0 } else { 20.0 }, band_padding: 16.0 },
+        version: VERSION, source: "default".into(), template_version: None, setting: if deck.design.as_ref().is_none_or(crate::design_presets::is_plain) { Setting::Plain } else { Setting::Foreign }, canvas, grid: 8.0, margin, gutter: px(if wide { 32.0 } else { 24.0 }),
+        gaps: GapScale { tight: px(gaps.tight), peer: px(gaps.peer), support: px(gaps.support), contrast: px(gaps.contrast) },
+        frames: Frames { title, body: frame(margin, top, content, foot.y - px(12.0) - top), footer: foot, full_page: frame(margin, margin, content, height - margin * 2.0) },
+        type_scale, scripts: scripts(title, type_scale.title), colors: ROLES, card,
         layout_id: empty_layout, master_graphics: false,
     }
 }

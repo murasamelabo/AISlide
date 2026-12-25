@@ -3,6 +3,7 @@ import { Search, Replace, ReplaceAll, SpellCheck, Languages, X, Check, WandSpark
 import type { DocumentSession } from '../../../packages/client/index.mjs'
 import type { AislideDocument, Element, SearchOptions, TextMatch } from './types'
 import type { ProofingDictionary, ProofResult, ProofIssue, TextAssistance, TextAssistInput } from './types'
+import { KEPT_LIMIT, KeptList } from './KeptList'
 import './text-tools.css'
 
 export type TextToolsPanelProps = {
@@ -30,6 +31,7 @@ export function TextToolsPanel({ session, onDocument, onNavigate, onNavigatePath
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [kept, setKept] = useState<string[]>([])
   const pending = useRef(false)
   const generation = useRef(0)
   const mounted = useRef(true)
@@ -39,12 +41,12 @@ export function TextToolsPanel({ session, onDocument, onNavigate, onNavigatePath
   const current = result?.session === session && result.revision === session.revision && result.key === key ? result : null
   const busy = disabled || working || session.busy
   const snapshot = session.document
-  const staleParts = snapshot.parts?.filter((part) => part.stale).length ?? 0
+  const staleParts = snapshot.parts?.filter((part) => part.stale && !part.scaled).length ?? 0
   const staleBindings = snapshot.bindings.filter((binding) => binding.stale).length
 
   async function run(action: (active: () => boolean) => Promise<void>) {
     if (busy || pending.current) return
-    pending.current = true; setWorking(true); onBusy?.(true); setError(''); setMessage('')
+    pending.current = true; setWorking(true); onBusy?.(true); setError(''); setMessage(''); setKept([])
     const token = generation.current
     const active = () => token === generation.current
     try { await action(active) }
@@ -79,7 +81,7 @@ export function TextToolsPanel({ session, onDocument, onNavigate, onNavigatePath
     for (let index = 4; path[index] === 'children' && element?.type === 'group'; index += 2) element = element.children[Number(path[index + 1])]
     onNavigate(slideIndex, element?.id, match.path)
   }
-  function setOptions(patch: Partial<SearchOptions>) { setSearch((value) => ({ ...value, ...patch })); setResult(null); setSelected([]); setMessage('') }
+  function setOptions(patch: Partial<SearchOptions>) { setSearch((value) => ({ ...value, ...patch })); setResult(null); setSelected([]); setMessage(''); setKept([]) }
 
   return <section className="text-tools-panel" aria-label="Text tools" aria-busy={busy} onKeyDown={(event) => event.stopPropagation()}>
     <div role="tablist" aria-label="Text tools views" className="panel-tabs" onKeyDown={event => {
@@ -101,6 +103,7 @@ export function TextToolsPanel({ session, onDocument, onNavigate, onNavigatePath
       <button type="submit" disabled={busy || !search.query}><Search size={18} aria-hidden="true" />Find</button>
     </fieldset></form>
     <p role="status">{current || !result ? message : 'Document changed. Run Find again.'}</p>
+    <KeptList label="Texts that keep their font" messages={kept} />
     <ul className="text-tools-results" aria-label="Text matches">{current?.matches.map((match, index) => <li key={`${match.path}:${match.start}`}>
       <input type="checkbox" aria-label={`Select match ${index + 1}`} disabled={busy} checked={selected.includes(index)} onChange={(event) => setSelected((values) => event.target.checked ? [...values, index] : values.filter((value) => value !== index))} />
       {match.path.startsWith('/slides/') || onNavigatePath ? <button type="button" aria-label={`Go to match ${index + 1}`} disabled={busy} onClick={() => navigate(match)}>{match.snippet}<small>{match.path}</small></button> : <span>{match.snippet}<small>{match.path}</small></span>}
@@ -113,9 +116,15 @@ export function TextToolsPanel({ session, onDocument, onNavigate, onNavigatePath
       event.preventDefault()
       if (!fromFont.trim() || !toFont.trim() || fromFont === toFont) return
       void run(async (active) => {
-        const document = await session.replaceFont(fromFont.trim(), toFont.trim(), { expectedRevision: session.revision })
+        const [from, before] = [fromFont.trim(), session.revision]
+        const document = await session.replaceFont(from, toFont.trim(), { expectedRevision: before })
         if (!active()) return
-        onDocument(document); setResult(null); setSelected([]); setMessage('Font replacement applied.')
+        const texts = session.renderWarnings?.warnings.filter((warning) => warning.code === 'FONT_TEXT_KEPT').map((warning) => warning.message) ?? []
+        onDocument(document); setResult(null); setSelected([]); setKept(texts)
+        const left = `Texts formatted in PowerPoint that keep their font: ${texts.length < KEPT_LIMIT ? texts.length : `at least ${KEPT_LIMIT}`}.`
+        // The core gives a document that nothing changed its old revision.
+        if (document.revision !== before) setMessage(texts.length ? `Font replacement applied. ${left}` : 'Font replacement applied.')
+        else setMessage(texts.length ? `No font was replaced. ${left}` : `No font was replaced: no text, master, layout or theme has a font named exactly "${from}".`)
       })
     }}><fieldset disabled={busy}><legend>Replace font</legend><div className="text-tools-grid">
       <label className="field">From font<input aria-label="From font" required maxLength={100} value={fromFont} onChange={(event) => setFromFont(event.target.value)} /></label>

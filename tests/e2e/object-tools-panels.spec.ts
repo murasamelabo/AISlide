@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import sharp from 'sharp';
 import type { AislideDocument, Element } from '../../packages/client/types';
-import { waitForCoreOperation } from './fixtures';
+import { chartPicture, waitForCoreOperation } from './fixtures';
 
 const bounds = { id: 'object', x: 40, y: 80, width: 500, height: 300 };
 const chart: Element = { ...bounds, type: 'chart', kind: 'combo', categories: ['A', 'B'], series: [
@@ -32,6 +32,7 @@ async function mount(page: Page, mode: 'object' | 'review' | 'setup' | 'inline',
     if (request.op === 'edit_image') return route.fulfill({ json: { base64: request.base64, mime_type: request.mime_type, width: 2, height: 2 } });
     if (request.op === 'inspect_document') return route.fulfill({ json: { findings: [{ category: 'notes', count: 1, paths: ['slides/0/notes'] }, { category: 'comments', count: 0, paths: [] }], limitations: ['No complete personal-data detection.'], complete_personal_data_detection: false } });
     if (request.op === 'check_accessibility') return route.fulfill({ json: { issues: [{ code: 'description_missing', slide_id: 'slide', element_id: 'object', status: 'warning', contrast_ratio: null, required_ratio: null }], checked_features: ['image_descriptions'], limitations: ['Not a WCAG certification.'], wcag_certified: false } });
+    if (request.op === 'preflight_presentation') return route.fulfill({ json: { findings: [{ code: 'TEXT_OVERLAP', severity: 'warning', affected_slide_ids: ['slide'], element_ids: ['object', 'other'], scopes: ['slide', 'slide'], message: 'Two texts overlap', suggestions: ['Move one of them'] }, { code: 'SMALL_TEXT', severity: 'info', affected_slide_ids: ['slide'], element_ids: ['other'], scopes: ['slide'], message: 'Small text', suggestions: [] }, { code: 'TAB_APPROXIMATION', severity: 'warning', affected_slide_ids: ['slide'], element_ids: ['object'], scopes: ['slide'], message: 'A tab is drawn as a space', suggestions: [] }], design_advice: [{ code: 'MANY_FONTS', page_indices: [], slide_ids: [], element_ids: [], message: 'The texts name 3 fonts of their own', suggestions: ['Set two in the theme'] }, { code: 'NEARLY_ALIGNED', page_indices: [0], slide_ids: ['slide'], element_ids: ['object'], message: 'Boxes miss a common line by up to 6 px', suggestions: ['Align them'] }] } });
     if (request.op === 'export_template') return route.fulfill({ json: { base64: 'UEs=', filename: `template.${request.kind}` } });
     if (request.op === 'export_clean_copy') return route.fulfill({ json: { document: { ...request.document, id: request.options.new_document_id }, base64: 'UEs=', filename: 'fixture.pptx', inspection: {} } });
     const document = structuredClone(request.document);
@@ -86,7 +87,7 @@ async function mount(page: Page, mode: 'object' | 'review' | 'setup' | 'inline',
       const onDocument = (document) => { window.panelHarness.changes.push(document); setDocument(document); };
       window.panelHarness.replacePreviewElement = async (element) => onDocument(await session.transact([{ op: 'replace', path: '/deck/slides/0/elements/0', value: element }]));
       const props = { session, onDocument, onBusy: (busy) => window.panelHarness.busy.push(busy), onExport: async (bytes, filename, mime) => { window.panelHarness.exports.push({ bytes: Array.from(bytes), filename, mime }); return !window.panelHarness.cancelExport; } };
-      const control = ${JSON.stringify(mode)} === 'inline' ? React.createElement(InlineEditor, { element: document.deck.slides[0].elements[0], onCommit: async (element) => onDocument(await session.transact([{ op: 'replace', path: '/deck/slides/0/elements/0', value: element }], { expectedRevision: document.revision })), onCancel: () => window.panelHarness.cancelled = true, onBusy: props.onBusy }) : ${JSON.stringify(mode)} === 'object' ? React.createElement(ObjectToolsPanel, { ...props, element: document.deck.slides[0].elements[0], slideId: 'slide' }) : ${JSON.stringify(mode)} === 'review' ? React.createElement(ReviewPanel, { ...props, slideId: 'slide', selectedId: 'object', onNavigate: (...args) => window.panelHarness.navigation = args }) : React.createElement(DocumentSetupPanel, { ...props, onBeforeOpen: async () => { window.panelHarness.beforeOpen = true; return window.panelHarness.allowOpen !== false; }, onReplaceSession: (next) => { window.panelHarness.replacements.push(next.document); setSession(next); setDocument(next.document); } });
+      const control = ${JSON.stringify(mode)} === 'inline' ? React.createElement(InlineEditor, { element: document.deck.slides[0].elements[0], onCommit: async (element, operations) => onDocument(operations ? await session.editTable('slide', { id: element.id, operations }, { expectedRevision: document.revision }) : await session.transact([{ op: 'replace', path: '/deck/slides/0/elements/0', value: element }], { expectedRevision: document.revision })), onCancel: () => window.panelHarness.cancelled = true, onBusy: props.onBusy }) : ${JSON.stringify(mode)} === 'object' ? React.createElement(ObjectToolsPanel, { ...props, element: document.deck.slides[0].elements[0], slideId: 'slide' }) : ${JSON.stringify(mode)} === 'review' ? React.createElement(ReviewPanel, { ...props, slideId: 'slide', selectedId: 'object', onNavigate: (...args) => window.panelHarness.navigation = args }) : React.createElement(DocumentSetupPanel, { ...props, onBeforeOpen: async () => { window.panelHarness.beforeOpen = true; return window.panelHarness.allowOpen !== false; }, onReplaceSession: (next) => { window.panelHarness.replacements.push(next.document); setSession(next); setDocument(next.document); } });
       return React.createElement(React.Fragment, {}, control,
         ${real} && document.deck.slides[0].elements[0].type === 'chart' ? React.createElement('div', { 'data-testid': 'chart-preview', style: { width: 320, height: 220 } }, React.createElement(ChartSurface, { element: { ...document.deck.slides[0].elements[0], width: 320, height: 220 } })) : null,
         ${real} && document.deck.slides[0].elements[0].type === 'text' ? React.createElement('div', { 'data-testid': 'wordart-preview', style: { position: 'relative', width: 320, height: 180, color: '#087F73', fontWeight: 700 } }, React.createElement(RichTextSurface, { text: document.deck.slides[0].elements[0].text, format: document.deck.slides[0].elements[0].format, size: document.deck.slides[0].elements[0].font_size, warp: document.deck.slides[0].elements[0].visual?.text_warp })) : null,
@@ -428,6 +429,74 @@ test('reading order is acknowledgement gated and checker issues can navigate', a
   expect(await page.evaluate('window.panelHarness.navigation')).toEqual(['slide', 'object']);
 });
 
+test('actual core takes a bar chart whose axes have settings as a doughnut', async ({ page }) => {
+  const bar: Element = { ...bounds, type: 'chart', kind: 'bar', categories: ['A', 'B'], series: [{ name: 'Revenue', values: [20, 30], color: '@accent1' }], options: { category_axis: { reverse: false }, primary_axis: { min: 0, max: 40 }, style: { text_size: 16 } } };
+  const { errors } = await mount(page, 'object', bar, true);
+  await page.getByLabel('Chart kind').selectOption('doughnut');
+  await page.getByRole('button', { name: 'Apply chart', exact: true }).click();
+  await waitRevision(page, 1);
+  const [changed] = (await documentOf(page)).deck.slides[0].elements;
+  if (changed.type !== 'chart') throw new Error('no chart');
+  expect([changed.kind, changed.series[0].values, changed.options?.style?.text_size]).toEqual(['doughnut', [20, 30], 16]);
+  expect([changed.options?.category_axis, changed.options?.primary_axis]).toEqual([undefined, undefined]);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('the design check lists advice apart from warnings and goes to the object it is about', async ({ page }) => {
+  const { calls } = await mount(page, 'review', text);
+  await page.getByLabel('Review section').selectOption('design');
+  await page.getByRole('button', { name: 'Check design', exact: true }).click();
+  await expect(page.getByText('Design advice: 2. Layout warnings: 1.', { exact: true })).toBeVisible();
+  expect(calls.at(-1)).toMatchObject({ op: 'preflight_presentation', options: { page_indices: [0], include_preview_notices: false } });
+  const advice = page.getByRole('list', { name: 'Design advice', exact: true });
+  await expect(advice).toContainText('Many fonts Whole deck');
+  await expect(advice).toContainText('Nearly aligned Slide 1');
+  await expect(page.getByRole('list', { name: 'Layout warnings', exact: true })).toBeHidden();
+  await page.getByText('Layout warnings', { exact: true }).click();
+  await expect(page.getByRole('list', { name: 'Layout warnings', exact: true })).toContainText('Text overlap Slide 1');
+  await expect(page.getByRole('button', { name: 'Go to design advice 1' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Go to design advice 2' }).click();
+  expect(await page.evaluate('window.panelHarness.navigation')).toEqual(['slide', 'object']);
+  // Another revision may look otherwise: the list goes.
+  await page.getByRole('button', { name: 'Concurrent change' }).click();
+  await page.getByRole('button', { name: 'Reload review' }).click();
+  await page.getByLabel('Review section').selectOption('design');
+  await expect(advice).toHaveCount(0);
+});
+
+test('the design check asks for crowded slides one by one, and says when a list is not complete', async ({ page }) => {
+  const { calls } = await mount(page, 'review', text);
+  await page.evaluate(async () => {
+    const { initial } = (window as unknown as { panelHarness: { initial: { document: AislideDocument; transact(operations: object[]): Promise<unknown> } } }).panelHarness;
+    const [slide] = initial.document.deck.slides;
+    await initial.transact([{ op: 'replace', path: '/deck/slides', value: Array.from({ length: 9 }, (_, index) => ({ ...slide, id: index ? `slide-${index + 1}` : slide.id })) }]);
+  });
+  await page.getByRole('button', { name: 'Concurrent change' }).click();
+  await page.getByRole('button', { name: 'Reload review' }).click();
+  // The first eight slides have 40 warnings each, and the ninth has 260 of them.
+  let notice = false;
+  await page.route('**/api/core', async (route) => {
+    const request = route.request().postDataJSON();
+    if (request.op !== 'preflight_presentation') return route.fallback();
+    const all = request.options.page_indices.flatMap((index: number) => Array.from({ length: index === 8 ? 260 : 40 }, () => ({ code: 'SMALL_TEXT', severity: 'warning', affected_slide_ids: [index ? `slide-${index + 1}` : 'slide'], element_ids: ['object'], scopes: ['slide'], message: 'Small text', suggestions: [] })));
+    const findings = notice ? [{ ...all[0], severity: 'info' }] : all.slice(0, 256);
+    await route.fulfill({ json: { findings, ...(all.length > findings.length ? { findings_left_out: all.length - findings.length } : {}), design_advice: [] } });
+  });
+  await page.getByLabel('Review section').selectOption('design');
+  await page.getByRole('button', { name: 'Check design', exact: true }).click();
+  await expect(page.getByText('Design advice: 0. Layout warnings: 576.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('note')).toContainText('4 more findings on slide 9');
+  const asked = () => calls.filter((request) => request.op === 'preflight_presentation').map((request) => (request.options as { page_indices: number[] }).page_indices);
+  expect(asked()).toEqual([[0, 1, 2, 3, 4, 5, 6, 7], ...[0, 1, 2, 3, 4, 5, 6, 7, 8].map((index) => [index])]);
+  // The least severe are left out first, so nothing that the panel lists is missing beside a notice.
+  notice = true;
+  await page.getByRole('button', { name: 'Check design', exact: true }).click();
+  await expect(page.getByText('Design advice: 0. Layout warnings: 0.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('note')).toHaveCount(0);
+  expect(asked()).toHaveLength(12);
+});
+
 test('inspection exports only a confirmed new copy, never replaces the active session', async ({ page }) => {
   const { calls } = await mount(page, 'review', text);
   await page.getByLabel('Review section').selectOption('inspection');
@@ -465,6 +534,42 @@ test('document setup resizes, exports through callback and guards template selec
   await page.getByLabel('Open POTX or THMX').setInputFiles({ name: 'brand.thmx', mimeType: 'application/octet-stream', buffer: Buffer.from('PK') });
   await expect.poll(async () => page.evaluate('window.panelHarness.beforeOpen')).toBe(true);
   expect(calls.filter((request) => request.op === 'import_template')).toHaveLength(0);
+});
+
+test('a new page size names what only PowerPoint can resize, on slides, layouts and masters', async ({ page }) => {
+  await mount(page, 'setup');
+  const keeps = 'is not read by AISlide, so it keeps the place and the size that it had; move and resize it in PowerPoint';
+  const said = [`Formula on slide 1 ${keeps}`, `Mark on layout 'Content' (layout-1) ${keeps}`, `Seal on master 'master-1' (master-1) ${keeps}`];
+  let kept = said;
+  await page.route('**/api/core', async (route) => {
+    const request = route.request().postDataJSON();
+    if (request.op !== 'resize_canvas') return route.fallback();
+    const { deck, ...document } = request.document;
+    await route.fulfill({ json: {
+      document: { ...document, revision: document.revision + 1, hash: `resized-${document.revision + 1}`, deck: { ...deck, width: request.width, height: request.height } }, receipt: null,
+      render_warnings: kept.map((message) => ({ code: 'NATIVE_OBJECT_NOT_RESIZED', page_index: 0, element_id: message.split(' ')[0], scope: message.includes('slide') ? 'slide' : 'layout:layout-1', message })),
+    } });
+  });
+  const list = page.getByRole('region', { name: 'Objects to resize in PowerPoint', exact: true });
+  const resize = async (preset: string) => {
+    await page.getByRole('combobox', { name: 'Preset', exact: true }).selectOption(preset);
+    await page.getByRole('button', { name: 'Apply page size', exact: true }).click();
+  };
+  await resize('4:3');
+  await expect(page.getByRole('status')).toHaveText('Page size applied. What only PowerPoint can edit keeps its place and size:');
+  await expect(list.getByRole('listitem')).toHaveText(said);
+  const result = await new AxeBuilder({ page }).include('.object-tools-panel').withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(result.violations).toEqual([]);
+  // The core names 256 at most.
+  kept = Array.from({ length: 256 }, (_, index) => `Formula on slide ${index + 1} ${keeps}`);
+  await resize('portrait');
+  await expect(list.getByRole('listitem')).toHaveCount(257);
+  await expect(list.getByRole('listitem').last()).toHaveText('There may be more.');
+  kept = [];
+  await resize('16:9');
+  await waitRevision(page, 3);
+  await expect(list).toHaveCount(0);
+  await expect(page.getByRole('status')).toHaveCount(0);
 });
 
 test('standalone panels fit narrow viewports and expose accessible controls', async ({ page }, testInfo) => {
@@ -553,6 +658,62 @@ test('actual core inline table prepares rich cells only on Apply and preserves n
   expect(current.type === 'table' && current.format?.cells?.[0].style.text_format?.paragraphs?.[0].runs.map((run) => run.style)).toEqual(before.type === 'table' && before.format?.cells?.[0].style.text_format?.paragraphs?.[0].runs.map((run) => run.style));
   expect(current.type === 'table' && current.format?.cells?.[0].style.text_style).toEqual(before.type === 'table' && before.format?.cells?.[0].style.text_style);
   expect(await page.evaluate(`(async () => { const { initial, client } = window.panelHarness; return (await client.openPresentation('inline-reopen', (await initial.exportPresentation()).base64)).session.document.deck.slides[0].elements[0]; })()`)).toEqual(current);
+  expect(errors).toEqual([]);
+});
+
+test('actual core inline table keeps its look and its frame with a row that is added on the slide', async ({ page }) => {
+  const fills = ['1D5093', 'FFFFFF', 'EEF3FA'];
+  const rows = [['Region', 'Sales'], ['Tokyo', '1,200'], ['Osaka', '800']];
+  const tracked: Element = { ...bounds, type: 'table', font_size: 20, rows, format: { column_widths: { unit: 'absolute', values: [320, 180] }, row_heights: { unit: 'absolute', values: [100, 100, 100] },
+    cells: rows.flatMap((cells, row) => cells.map((_, column) => ({ row, column, style: { fill: fills[row], ...(column === 1 ? { text_format: { alignment: 'right' as const } } : {}) } }))) } };
+  const { calls, errors } = await mount(page, 'inline', tracked, true, true);
+  const before = await documentOf(page);
+  const [start] = before.deck.slides[0].elements;
+  await page.getByRole('button', { name: 'Add table row', exact: true }).click();
+  await page.getByLabel('Table row 4 column 1').fill('Nagoya');
+  await page.getByLabel('Table row 4 column 2').fill('450');
+  await page.getByRole('button', { name: 'Apply on-slide edit' }).click();
+  await waitRevision(page, 1);
+  expect(calls.filter((request) => ['edit_table', 'transaction'].includes(request.op)).map((request) => [request.op, request.operations])).toEqual([['edit_table', [{ op: 'insert_row', index: 3, values: ['Nagoya', '450'] }]]]);
+  const [table] = (await documentOf(page)).deck.slides[0].elements;
+  if (table.type !== 'table' || start.type !== 'table') throw new Error('no table');
+  expect(table.rows).toEqual([...start.rows, ['Nagoya', '450']]);
+  expect([table.x, table.y, table.width, table.height]).toEqual([start.x, start.y, start.width, start.height]);
+  expect(table.format?.column_widths).toEqual(start.format?.column_widths);
+  const styles = (row: number) => table.format?.cells?.filter((cell) => cell.row === row).map((cell) => [cell.column, cell.style.fill, cell.style.text_format?.alignment ?? cell.style.text_format?.paragraphs?.[0]?.alignment ?? 'left']);
+  // The new row looks like the one before it.
+  expect(styles(3)).toEqual([[0, 'EEF3FA', 'left'], [1, 'EEF3FA', 'right']]);
+  expect(await page.evaluate(`(async () => { const { initial, client } = window.panelHarness; const again = (await client.openPresentation('row-reopen', (await initial.exportPresentation()).base64)).session.document.deck.slides[0].elements[0]; return [again.rows, again.height]; })()`)).toEqual([table.rows, table.height]);
+  // The editor of the table lies above the button.
+  await page.getByRole('button', { name: 'Undo test edit', exact: true }).dispatchEvent('click');
+  await expect.poll(async () => (await documentOf(page)).hash).toBe(before.hash);
+  expect(errors).toEqual([]);
+});
+
+test('actual core inline table takes the rows and columns that were removed, whatever words the others have by then', async ({ page }) => {
+  const fills = ['1D5093', 'AAFFCC', 'FFCCAA', 'CCAAFF'];
+  const rows = [['Region', 'Sales', 'Plan'], ['A', '1', '2'], ['C', '3', '4'], ['B', '1', '2']];
+  const tracked: Element = { ...bounds, type: 'table', font_size: 20, rows, format: { cells: rows.flatMap((cells, row) => cells.map((_, column) => ({ row, column, style: { fill: fills[row] } }))) } };
+  const { calls, errors } = await mount(page, 'inline', tracked, true, true);
+  // By the words alone, the row of A would be the missing one.
+  await page.getByLabel('Table row 2 column 1').fill('B');
+  await page.getByRole('button', { name: 'Remove last table row', exact: true }).click();
+  await page.getByRole('button', { name: 'Remove last table column', exact: true }).click();
+  // Another column in the place of the last one makes a table of the same width.
+  await page.getByRole('button', { name: 'Add table column', exact: true }).click();
+  await page.getByLabel('Table row 1 column 3').fill('Change');
+  await page.getByLabel('Table row 2 column 3').fill('+8%');
+  await page.getByRole('button', { name: 'Apply on-slide edit' }).click();
+  await waitRevision(page, 1);
+  expect(calls.filter((request) => ['edit_table', 'transaction'].includes(request.op)).map((request) => [request.op, request.operations])).toEqual([['edit_table', [
+    { op: 'remove_row', index: 3 }, { op: 'remove_column', index: 2 },
+    { op: 'set_cell_text', row: 1, column: 0, text: 'B' },
+    { op: 'insert_column', index: 2, values: ['Change', '+8%', ''] },
+  ]]]);
+  const [table] = (await documentOf(page)).deck.slides[0].elements;
+  if (table.type !== 'table') throw new Error('no table');
+  expect(table.rows).toEqual([['Region', 'Sales', 'Change'], ['B', '1', '+8%'], ['C', '3', '']]);
+  expect(table.format?.cells?.filter((cell) => cell.column === 0).map((cell) => cell.style.fill)).toEqual(fills.slice(0, 3));
   expect(errors).toEqual([]);
 });
 
@@ -652,6 +813,29 @@ test('replacement sessions with matching IDs and revision cannot inherit stale c
   expect((await documentOf(page)).deck.slides[0].elements[0]).toMatchObject({ series: [{ values: [80, 30] }, { values: [2, 3] }] });
 });
 
+test('a trendline and error bars take another kind without the settings of the former one', async ({ page }) => {
+  const series = { name: 'Measured', values: [3, 5, 7, 8], color: '087F73' };
+  const element: Element = { ...bounds, type: 'chart', kind: 'line', categories: ['1', '2', '3', '4'], series: [{ ...series, trendline: { kind: 'polynomial', order: 2, intercept: 1 }, error_bars: { kind: 'custom', plus: [1, 1, 1, 1], minus: [2, 2, 2, 2] } }] };
+  await mount(page, 'object', element, true);
+  const settings = page.locator('summary').filter({ hasText: /^Series$/ });
+  await settings.click();
+  await expect(page.getByLabel('Error minus 1', { exact: true })).toHaveValue('2');
+  await page.getByRole('combobox', { name: 'Error bar type', exact: true }).selectOption('plus');
+  await expect(page.getByLabel('Error minus 1', { exact: true })).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'Trendline', exact: true }).selectOption('power');
+  await page.getByRole('button', { name: 'Apply chart', exact: true }).click();
+  await waitRevision(page, 1);
+  const applied = async () => { const chart = (await documentOf(page)).deck.slides[0].elements[0]; return chart.type === 'chart' ? chart.series[0] : null; };
+  expect(await applied()).toMatchObject({ trendline: { kind: 'power' }, error_bars: { kind: 'custom', bar_type: 'plus', plus: [1, 1, 1, 1] } });
+  // The panel shows the changed chart anew, with its sections closed.
+  await settings.click();
+  await page.getByRole('combobox', { name: 'Error bars', exact: true }).selectOption('percentage');
+  await page.getByRole('spinbutton', { name: 'Error value', exact: true }).fill('5');
+  await page.getByRole('button', { name: 'Apply chart', exact: true }).click();
+  await waitRevision(page, 2);
+  expect(await applied()).toMatchObject({ error_bars: { kind: 'percentage', bar_type: 'plus', value: 5 } });
+});
+
 test('phase3 real statistical settings use core projection and preserve native values through Undo', async ({ page }, testInfo) => {
   const element: Element = { ...bounds, type: 'chart', kind: 'line', categories: ['1','2','3'], series: [{ name: 'Measured', values: [3,5,7], color: '087F73', trendline: { kind: 'linear', forward: 1 }, error_bars: { kind: 'fixed_value', value: 1 } }], options: { legend: 'hidden' } };
   const { errors, calls } = await mount(page, 'object', element, true, true);
@@ -688,6 +872,35 @@ test('phase3 real statistical settings use core projection and preserve native v
   await expect(page.getByRole('alert')).toHaveText('Document changed. Reload before applying.');
   await page.getByRole('button', { name: 'Reload object tools' }).click();
   await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('the look of a chart is drawn by the core, edited in the panel, saved and undone', async ({ page }) => {
+  const element: Element = { ...bounds, type: 'chart', kind: 'column', categories: ['North', 'East', 'South'], series: [{ name: 'Sales', values: [3, 5, 4], color: '@accent1' }], options: { style: { text_size: 14 } } };
+  const { errors } = await mount(page, 'object', element, true, true);
+  const picture = () => chartPicture(page, '[data-testid="chart-preview"]');
+  const colors = async () => (await picture()).bars.map((bar) => bar.fill + '/' + bar.opacity);
+  const plain = await colors();
+  expect(plain).toHaveLength(3);
+  expect(new Set(plain).size).toBe(1);
+  await page.locator('summary').filter({ hasText: /^Look$/ }).click();
+  await page.getByRole('spinbutton', { name: 'Chart text size', exact: true }).fill('16');
+  await page.getByRole('checkbox', { name: 'Highlight East', exact: true }).check();
+  await page.getByRole('button', { name: 'Apply chart', exact: true }).click();
+  await waitRevision(page, 1);
+  await expect.poll(async () => { const [north, east, south] = await colors(); return [north === south, north === east, east === plain[0]]; }).toEqual([true, false, true]);
+  const reopened = await page.evaluate(`(async () => { const { initial, client } = window.panelHarness; return (await client.openPresentation('look-reopen', (await initial.exportPresentation()).base64)).session.document.deck.slides[0].elements[0].options.style; })()`);
+  expect(reopened).toMatchObject({ text_size: 16, highlight: [1] });
+  await page.getByRole('combobox', { name: 'Chart kind', exact: true }).selectOption('line');
+  await page.getByRole('button', { name: 'Apply chart', exact: true }).click();
+  await waitRevision(page, 2);
+  await expect.poll(async () => (await picture()).lines).toBeGreaterThan(0);
+  expect((await documentOf(page)).deck.slides[0].elements[0]).toMatchObject({ kind: 'line', options: { style: { text_size: 16, highlight: [1] } } });
+  await page.getByRole('button', { name: 'Undo test edit', exact: true }).click();
+  await waitRevision(page, 3);
+  await page.getByRole('button', { name: 'Undo test edit', exact: true }).click();
+  await waitRevision(page, 4);
+  await expect.poll(colors).toEqual(plain);
   expect(errors).toEqual([]);
 });
 

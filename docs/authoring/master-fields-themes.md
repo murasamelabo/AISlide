@@ -38,6 +38,21 @@ transaction while leaving shared template caches unchanged.
 Canvas and static rendering calculate slide numbers from the current page order
 without mutating the deck. Dates remain the explicitly supplied/refreshed cache.
 
+The design presets have a footer and a slide number on their master and on every
+layout except cover and section, so that PowerPoint's Header & Footer dialog
+finds them. They start switched off: a slide has only what `compose_slide` puts
+there. `set_design_field` switches the number or a footer text on for all slides
+of these layouts, and the next preset keeps that setting. A slide whose footer
+says something of its own keeps it, and an empty footer text removes the shared
+one again without leaving an empty text box.
+
+In a presentation from PowerPoint every layout has the three placeholders, and each
+slide shows those that its author switched on. They stay as they are when another
+part of the design changes. `set_design_field` switches one on for the slides of the
+master or the layout that it names, and a new slide starts with those of its neighbor.
+A date or a number that the author typed is no field: `set_design_field` names the
+slide and the element, and gives the slide a field once the element is removed.
+
 Design updates preserve existing rich slide text. Explicit footer/date default
 changes propagate to matching still-linked content; independently changed content
 is not restored from a template. Mixed or unknown dynamic-field bodies reject
@@ -102,6 +117,13 @@ than deleting masters or flattening unchanged notes.
 The typed field input is `{ master_id, layout_id?, kind, reference_date, text? }`.
 Passing `null` to `setMasterTheme` restores default inheritance. Mutation helpers
 reuse the existing revision, cancellation, native preservation and Undo checks.
+
+Other fonts can leave texts without room. What `compose_slide` has set gets smaller,
+and what somebody has put there keeps its size
+([details](../api.md#cover-section-statement-and-closing-slides)). `renderWarnings` of
+the session, and of the answer of the MCP tool, names both, and Studio says on which
+slide it is. The core returns `{deck,warnings}` where a request has
+`include_warnings:true`.
 
 ## Limits And Verification
 

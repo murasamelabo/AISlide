@@ -63,7 +63,15 @@ For Japanese decks, set `title:"参考資料"` explicitly; the default is `Refer
   markers search the nearest free full-width horizontal band upward from the
   bottom, only in the bottom quarter (`y >= 0.75 * height`). Candidates retain
   at least 8px clearance from transformed element bounds, 32px side margins and
-  a 24px bottom margin. No free band rejects atomically: the error identifies
+  a 24px bottom margin. When no band is free over the whole width, the marker
+  becomes as narrow as its text and stands beside the source line, the footer or
+  the page number: a text box in the lowest tenth of the slide takes only the place
+  of its text there. Slides of guided creation and of the design presets fill their
+  body down to that line and get their markers this way. Some presets draw a thin
+  line across the slide above the footer. The marker then stands on that line,
+  at least 4px above it. On a title slide the date line above the footer, too,
+  takes only the place of its text. If there is no room there
+  either, the operation rejects atomically: the error identifies
   the slide, bottommost candidate frame (`x`, `y`, `width`, `height`) and only
   obstacle IDs actually intersecting that frame. It may report no intersecting
   IDs when clearance or the bottom-quarter constraint alone prevents placement.
@@ -110,8 +118,8 @@ the original slides. Marker modes reject when the bottom quarter has no suitable
 band; they no longer search the upper body. Preview every affected slide for
 reading order and whitespace; success alone is not sufficient. Diagnostic IDs
 describe the bottommost failed candidate, not all obstacles or a ranked repair
-plan. Existing-footer reuse is not implemented; obtain approval before changing
-imported layouts rather than silently replacing their labels.
+plan. A marker may stand beside the text of an existing footer, but never replaces
+or moves it; obtain approval before changing imported layouts.
 
 Footnote names/numbers and URL rows are separate text boxes. Only the URL row
 is hyperlinked in both PPTX and native PDF; page captions are plain text in a
@@ -157,7 +165,8 @@ distribution, and use the existing clean-copy workflow for explicit removal.
 
 Limits: 64 supplied references, 128 slide IDs per reference, 2048 characters per
 URL, 200 per name; normal document/output limits still apply. Preflight selects
-at most eight pages per call. Delivery PDF/preview selection may be partial, so
+at most eight pages per call; that of a delivery can cover the whole deck.
+Delivery PDF/preview selection may be partial, so
 include reference appendix pages explicitly when selecting pages.
 Caption page numbers refer to the current complete deck order, including the
 positions occupied by appendix pages. They are not imported/custom footer

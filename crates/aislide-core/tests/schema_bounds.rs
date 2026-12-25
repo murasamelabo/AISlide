@@ -24,6 +24,10 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
     ("PartData::sankey.links", &["list-max"], "a link may appear once per pair of nodes, and the cloned links repeat"),
     ("PartData::sankey.nodes", &["list-max"], "every node needs a link, and the cloned nodes have none"),
     ("PartData::swimlane.steps", &["list-max"], "steps of one lane need distinct columns, and the cloned steps share one"),
+    ("CheckRow.cells", &["list-max", "list-min", "list-over"], "a row has one cell per column; the columns are objects, so only the probe of PartData::checks.columns resizes both"),
+    ("PartData::checks.columns", &["list-max"], "one column may be highlighted, and the cloned columns all are"),
+    ("PartData::code.callouts", &["list-max"], "each remark has a line of its own, and the cloned remarks share one"),
+    ("PartData::quadrant.items", &["list-max"], "a marker may not cover another one, and the cloned items share one position"),
     // The default frame does not leave room at the maximum count.
     ("PartData::icon_cards.cards", &["list-max"], "also limited by the frame: six cards of the example text do not fit at the fixed font size"),
     ("PartData::network.edges", &["list-max"], "also limited by the frame: relationship labels need room"),
@@ -35,6 +39,7 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
     ("BulletRow.ranges[]", &["number-at-max"], "the limits ascend, so the first one cannot take the maximum"),
     ("PartData::control_chart.values[]", &["number-at-max", "number-at-min"], "the padded axis has to stay within +/-1e15 as well, so values near the limit are rejected"),
     ("PartItem.value", &["number-at-min"], "the pictogram presets narrow it to percentages from 0 to 100"),
+    ("CodeCallout.line", &["number-at-max"], "a remark points at a line of the code, and the example has fewer lines than the maximum"),
     ("SankeyLink.value", &["number-at-max"], "a node has to send what it receives, so one link cannot take the maximum alone"),
     ("WaterfallStep.value", &["number-at-max", "number-at-min"], "running totals stay within +/-1e15 too, and a total step has to reconcile with the steps before it"),
 ];

@@ -1,5 +1,5 @@
 ﻿import { test, expect } from '@playwright/test';
-import { openSample } from './fixtures';
+import { framedInHighContrast, openSample } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 import sharp from 'sharp';
 import type { PartCatalog } from '../../apps/studio/src/types';
@@ -44,7 +44,7 @@ test('specialized analysis presets stay listed without replacing category defaul
   const dialog = page.getByRole('dialog', { name: 'Parts library', exact: true });
   for (const [category, generic, specialized] of [
     ['vertical-bar-graph', 'Balanced columns', 'Pareto chart'], ['horizontal-bar-graph', 'Balanced bars', 'Bullet graphs'], ['line-graph', 'Trend overview', 'Control chart'],
-    ['water-fall', 'Running bridge', 'Plan versus actual variance'], ['matrix', 'Labeled grid', 'Risk matrix'], ['tree', 'Hierarchy blocks', 'Fishbone diagram'],
+    ['water-fall', 'Running bridge', 'Plan versus actual variance'], ['matrix', 'Check matrix', 'Risk matrix'], ['tree', 'Organization chart', 'Fishbone diagram'],
     ['correlation', 'Circular network', 'C4 container diagram'], ['flow', 'Step cards', 'Swimlane process'], ['list-horizontal', 'Open editorial columns', 'KPI cards'],
   ]) {
     await dialog.getByLabel('Part category', { exact: true }).selectOption(category);
@@ -113,6 +113,9 @@ for (const width of [1440,390]) {
     await expect(dialog.locator('.part-preview svg').first()).toBeVisible();
     await expect(dialog.locator('.part-preset.active')).toHaveCSS('border-left-color', 'rgb(0, 23, 193)');
     await expect(dialog.locator('.part-preset.active strong')).toHaveCSS('font-size', '16px');
+    const insets = await dialog.locator('.part-preset').evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).padding));
+    expect([...new Set(insets)]).toEqual([width === 390 ? '12px' : '16px']);
+    expect(await framedInHighContrast(page, dialog.locator('.part-preset'))).toEqual(['Global locations']);
     await page.evaluate(() => document.fonts.ready);
     expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     const results = await new AxeBuilder({page}).include('.parts-panel').analyze();
@@ -133,6 +136,8 @@ test('all catalog part previews render with visible content and fitted labels', 
   page.on('pageerror', (error) => errors.push(error.message));
   for (const preset of catalog.presets) {
     await dialog.getByLabel('Part category', { exact: true }).selectOption(preset.category);
+    // Documents keep a preset that is no longer offered, the library does not show it.
+    if (preset.deprecated) { await expect(dialog.getByRole('button', { name: preset.name, exact: true })).toHaveCount(0); continue; }
     await dialog.getByRole('button', { name: preset.name, exact: true }).click();
     await expect(dialog.getByRole('button', { name: 'Insert part', exact: true })).toBeEnabled();
     await expect(dialog.locator('.part-preview [role="status"]')).toHaveCount(0);

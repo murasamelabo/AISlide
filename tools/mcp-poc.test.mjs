@@ -217,12 +217,34 @@ test('MCP design presets share the native catalog and guarded application', asyn
     await client.connect(transport);
     const { presets } = await call('design_presets');
     assert.equal(presets.length, 7);
+    assert.ok(presets.every((preset) => preset.design.theme.fonts.major && preset.design.layouts.length === 10 && preset.design.layouts.every((layout) => layout.name && !('elements' in layout))), 'the list is for choosing, so it leaves out the shapes');
+    assert.ok(JSON.stringify(presets).length < 32_768, `${JSON.stringify(presets).length} characters are a lot to read for a choice of seven`);
+    const complete = (await call('design_presets', { preset_id: 'trust' })).presets;
+    assert.deepEqual([complete.length, complete[0].id, complete[0].design.layouts.every((layout) => Array.isArray(layout.elements))], [1, 'trust', true]);
     const { deck_id } = await call('create_presentation', { title: 'Preset fixture' });
     await call('apply_design_preset', { deck_id, expected_revision: 0, preset_id: 'trust' });
     assert.equal((await call('get_deck', { deck_id })).design.theme.name, 'Trusted report');
     assert.equal((await client.callTool({ name: 'apply_design_preset', arguments: { deck_id, expected_revision: 0, preset_id: 'minimal' } })).isError, true);
     await call('undo', { deck_id });
     assert.equal((await call('get_deck', { deck_id })).design.masters.length, 1);
+    // The answer names a text for which the next preset has too little room.
+    const long = await call('create_presentation', { title: 'Long title', setup: { design_preset: 'trust' } });
+    const spec = { title: '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画のご説明', pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] } } };
+    const composed = await call('compose_slide', { deck_id: long.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'c', spec });
+    const { renderWarnings } = await call('apply_design_preset', { deck_id: long.deck_id, expected_revision: composed.revision, preset_id: 'dynamic' });
+    assert.deepEqual(renderWarnings.warnings.map(({ code, page_index, element_id }) => [code, page_index, element_id]), [['PRESET_TEXT_REDUCED', 0, 'c-title']]);
+    // So do the answers of the tools that change its fonts.
+    const { deck_id: figures } = await call('create_presentation', { title: 'Figures', setup: { design_preset: 'trust' } });
+    const metric = (value, label) => ({ kind: 'metric', value, label, detail: '' });
+    const slots = { 'column-1': metric('1,200万円', '節約した額'), 'column-2': metric('94%', '見つかった割合'), 'column-3': metric('45,900 時間', '減った時間') };
+    let { revision } = await call('compose_slide', { deck_id: figures, expected_revision: 0, slide_id: 'slide-1', id: 'c', spec: { title: '数字で見る', pattern: { id: 'columns/3' }, slots } });
+    const { design } = await call('get_deck', { deck_id: figures });
+    const theme = { ...design.theme, fonts: { ...design.theme.fonts, major: 'Verdana', minor: 'Verdana' } };
+    for (const [name, input] of [['apply_theme', { theme }], ['set_master_theme', { master_id: 'preset-master', theme }], ['update_design', { design: { ...design, theme } }]]) {
+      const answer = await call(name, { deck_id: figures, expected_revision: revision, ...input });
+      assert.deepEqual(answer.renderWarnings?.warnings.map(({ code, element_id }) => [code, element_id]), [1, 2, 3].map((at) => ['PRESET_TEXT_REDUCED', `c-column-${at}-value`]), name);
+      ({ revision } = await call('undo', { deck_id: figures }));
+    }
   } finally { await client.close(); }
 });
 
@@ -323,7 +345,7 @@ test('MCP authoring tools insert objects and edit master theme with transactiona
     assert.equal(deck.design.theme.colors.accent1, design.theme.colors.accent1);
     const stale = await client.callTool({ name: 'assign_layout', arguments: { deck_id, expected_revision: 0, slide_id: 'slide-1', layout_id: 'blank' } });
     assert.equal(stale.isError, true);
-    const parts = await call('part_catalog', { detail: 'full' }); assert.equal(parts.presets.length, 144);
+    const parts = await call('part_catalog', { detail: 'full' }); assert.equal(parts.presets.length, 154);
     const spec = parts.presets.find((preset) => preset.id === 'flow/balanced').example;
     await call('add_part', { deck_id, expected_revision: 6, slide_id: 'slide-1', id: 'mcp-part', spec });
     await call('update_part', { deck_id, expected_revision: 7, slide_id: 'slide-1', id: 'mcp-part', spec: { ...spec, title: 'MCP part update' } });

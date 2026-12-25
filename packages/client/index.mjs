@@ -57,6 +57,9 @@ function receiptLength(receipt) {
   return bytes;
 }
 
+// The operations that give a whole deck another look. Their answers say what it leaves without room.
+const REDESIGNS = new Set(['update_design', 'apply_theme', 'set_master_theme', 'apply_design_preset']);
+
 export class AislideClient {
   #transport;
   #profile;
@@ -149,8 +152,8 @@ export class AislideClient {
   architectureIconAssets(ids, options) { return this.request({ op: 'architecture_icon_assets', ids }, options); }
   createGraphIcon(input, options) { return this.request({ ...input, op: 'create_graph_icon' }, options); }
   createGraph(input, options) { return this.request({ ...input, op: 'create_graph' }, options); }
-  transformGraph(spec, operations, options) { return this.request({ op: 'transform_graph', spec, operations }, options); }
-  layoutGraph(input, options) { return this.request({ op: 'layout_graph', input }, options); }
+  transformGraph(spec, operations, { theme, layout, ...options } = {}) { return this.request({ op: 'transform_graph', spec, operations, ...(theme && { theme }), ...(layout && { layout }) }, options); }
+  layoutGraph(input, { theme, ...options } = {}) { return this.request({ op: 'layout_graph', input, ...(theme && { theme }) }, options); }
   createPart(input, options) { return this.request({ ...input, op: 'create_part' }, options); }
   createObject(input, options) { return this.request({ ...input, op: 'create_object' }, options); }
   createAsset(input, options) { return this.request({ ...input, op: 'create_asset' }, options); }
@@ -371,12 +374,12 @@ export class DocumentSession {
       return this.#accept(result, options);
     }, options);
   }
-  async #commit(operations, options) {
+  async #commit(operations, options, findings) {
     const result = await this.#request({ op: 'transaction', document: this.#document, transaction: {
       expected_revision: options.expectedRevision ?? this.#document.revision,
       expected_hash: this.#document.hash, operations,
     } }, { signal: options.signal });
-    return this.#accept(result, options);
+    return this.#accept({ ...findings, ...result }, options);
   }
   #accept(result, options) {
     if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
@@ -452,6 +455,13 @@ export class DocumentSession {
   embedFont(input, options) { return this.#author('embed_font', input, options); }
   setFontUsage(sha256, licenseAcknowledged, options) { return this.#author('set_font_usage', { sha256, license_acknowledged: licenseAcknowledged }, options); }
   resizeCanvas(input, options) { return this.#author('resize_canvas', input, options); }
+  updateReport(report, { designPreset, ...options } = {}) {
+    return this.#run(async () => {
+      this.#expectRevision(options);
+      const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(designPreset === undefined ? {} : { design_preset: designPreset }) }, { signal: options.signal });
+      return { document: this.#accept(result, options), issues: result.issues };
+    }, options);
+  }
   refreshFields(referenceDate, options = {}) {
     return this.#run(async () => {
       this.#expectRevision(options);
@@ -550,16 +560,23 @@ export class DocumentSession {
   #transform(op, input, options = {}) {
     return this.#run(async () => {
       this.#expectRevision(options);
-      const deck = await this.#request({ ...input, op, deck: this.#document.deck }, { signal: options.signal });
+      const { deck: current, origin, parts } = this.#document;
+      const redesign = REDESIGNS.has(op);
+      // An opened presentation sends its file along: a text that cannot be written anew in it keeps its look, instead of stopping the change. The
+      // warnings leave out the texts of the parts, which will be drawn again.
+      const file = redesign ? { include_warnings: true, ...(origin ? { origin } : {}), ...(parts ? { parts } : {}) } : {};
+      const answer = await this.#request({ ...input, ...file, op, deck: current }, { signal: options.signal });
       if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
-      return this.#commit([{ op: 'replace', path: '/deck', value: deck }], options);
+      const { deck, warnings } = redesign ? answer : { deck: answer, warnings: [] };
+      return this.#commit([{ op: 'replace', path: '/deck', value: deck }], options, warnings.length ? { render_warnings: warnings } : {});
     }, options);
   }
+  // After these four renderWarnings names the texts for which the new look has too little room, and those that keep the one that they have in the file.
   updateDesign(design, options) { return this.#transform('update_design', { design }, options); }
   setMasterTheme(masterId, theme, options) { return this.#transform('set_master_theme', { master_id: masterId, theme }, options); }
-  setDesignField(field, options) { return this.#transform('set_design_field', { field }, options); }
   applyDesignPreset(presetId, options) { return this.#transform('apply_design_preset', { preset_id: presetId }, options); }
   applyTheme(theme, options) { return this.#transform('apply_theme', { theme }, options); }
+  setDesignField(field, options) { return this.#transform('set_design_field', { field }, options); }
   assignLayout(slideId, layoutId, options) { return this.#transform('assign_layout', { slide_id: slideId, layout_id: layoutId, ...(options?.preserveFreeform === undefined ? {} : { preserve_freeform: options.preserveFreeform }) }, options); }
   addObject(slideId, input, options) { return this.#insert('create_object', slideId, input, options); }
   addAsset(slideId, input, options) { return this.#insert('create_asset', slideId, input, options); }
@@ -568,7 +585,9 @@ export class DocumentSession {
       this.#expectRevision(options);
       const index = this.#document.deck.slides.findIndex((slide) => slide.id === slideId);
       if (index < 0) throw new Error('Unknown slide ID');
-      const element = await this.#request({ ...input, op }, { signal: options.signal });
+      // The core makes a new object for a page of 1280 x 720 px and brings it to the page of this presentation.
+      const { width, height } = this.#document.deck;
+      const element = await this.#request({ page: { width, height }, ...input, op }, { signal: options.signal });
       if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
       return this.#commit([{ op: 'add', path: `/deck/slides/${index}/elements/-`, value: element }], options);
     }, options);

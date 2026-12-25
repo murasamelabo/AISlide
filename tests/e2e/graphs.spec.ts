@@ -1,6 +1,6 @@
 ﻿import { test, expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { openSample, waitForCoreOperation } from './fixtures';
+import { framedInHighContrast, openSample, waitForCoreOperation } from './fixtures';
 import AxeBuilder from '@axe-core/playwright';
 import { readFile } from 'node:fs/promises';
 import { icons as lucideIcons } from 'lucide-react';
@@ -204,6 +204,7 @@ test('a press held on a graph library button while the first preview finishes st
   await expect(button).toHaveClass(/active/);
   await expect(dialog.getByLabel('Node label', { exact: true })).toHaveValue('Client');
   expect(await button.boundingBox()).toEqual(box);
+  expect(await framedInHighContrast(page, dialog.locator('.graph-entities button'))).toEqual(['Select node user']);
 });
 
 // A graph with findings: a label that wraps in its node, and an edge label on a group border.
@@ -315,6 +316,106 @@ test('an open findings list keeps its place and is marked busy while an edit is 
   await expect(dialog.getByRole('alert')).toHaveCount(0);
 });
 
+// Puts a graph into the editor through its JSON view and leaves that view open.
+async function validateGraph(page: Page, dialog: Locator, spec: GraphSpec) {
+  await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
+  await dialog.getByLabel('Graph JSON', { exact: true }).fill(JSON.stringify(spec));
+  // Under load the validation takes longer than an expectation waits.
+  const validated = waitForCoreOperation(page, 'create_graph');
+  await dialog.getByRole('button', { name: 'Validate JSON', exact: true }).click();
+  await validated;
+}
+
+test('the findings toggle stays in place and keeps the focus while an edit is being validated', async ({ page }) => {
+  test.setTimeout(60_000);
+  const dialog = await openGraphEditor(page);
+  const diagnostics = dialog.getByRole('region', { name: 'Graph diagnostics', exact: true });
+  const status = diagnostics.getByRole('status');
+  await expect(status).toHaveText('Diagnostics complete: 0 findings');
+  await validateGraph(page, dialog, graphWithFindings);
+  await expect(status).toHaveText(/^Diagnostics complete: [1-9]\d* findings$/);
+  await dialog.getByRole('tab', { name: 'Canvas', exact: true }).click();
+  const show = diagnostics.getByRole('button', { name: 'Show findings', exact: true });
+  const place = await show.boundingBox();
+  await dialog.getByRole('button', { name: 'Select node target', exact: true }).click();
+  await dialog.getByLabel('Node label', { exact: true }).fill('Sink');
+  const edit = await holdGraphPreviews(page);
+  await dialog.getByRole('button', { name: 'Apply node', exact: true }).click();
+  await expect.poll(edit.requests).toBe(1);
+  await expect(status).toHaveText('Diagnostics pending');
+  expect(await show.boundingBox()).toEqual(place);
+  await show.focus();
+  edit.release();
+  await expect(status).toHaveText(/^Diagnostics complete: [1-9]\d* findings$/);
+  await expect(dialog.locator('.react-flow__node[data-id="target"]')).toContainText('Sink');
+  await expect(show).toBeFocused();
+  expect(await show.boundingBox()).toEqual(place);
+
+  // A list opened during a preview shows the findings from before it.
+  const example = await holdGraphPreviews(page);
+  await dialog.getByLabel('Graph example', { exact: true }).selectOption({ index: 1 });
+  await expect.poll(example.requests).toBe(1);
+  await show.press('Enter');
+  const list = diagnostics.getByRole('list', { name: 'Diagnostic findings', exact: true });
+  await expect(list).toHaveAttribute('aria-busy', 'true');
+  await expect(list).toContainText('GRAPH_LABEL_BORDER_OVERLAP');
+  await expect(diagnostics.getByRole('button', { name: 'Hide findings', exact: true })).toBeFocused();
+  // The example has no findings: the toggle goes, and the focus stays in this area instead of falling back to the page.
+  example.release();
+  await expect(status).toHaveText('Diagnostics complete: 0 findings');
+  await expect(diagnostics.getByRole('button')).toHaveCount(0);
+  await expect(diagnostics.getByRole('list')).toHaveCount(0);
+  await expect(status).toBeFocused();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
+for (const width of [1440, 390]) {
+  test(`a refused graph shows its message without moving the editor at ${width}px`, async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height: 860 });
+    const dialog = await openGraphEditor(page);
+    const diagnostics = dialog.getByRole('region', { name: 'Graph diagnostics', exact: true });
+    const status = diagnostics.getByRole('status');
+    await expect(status).toHaveText('Diagnostics complete: 0 findings');
+    await validateGraph(page, dialog, graphWithFindings);
+    await expect(status).toHaveText(/^Diagnostics complete: [1-9]\d* findings$/);
+    await expect(diagnostics.getByRole('button', { name: 'Show findings', exact: true })).toBeVisible();
+    // The status is there to read, not cut: neither the one of this graph nor the longest one beside the toggle.
+    // The box of the letters is a little higher than their line, so only a part of a line that is outside counts.
+    const whole = () => status.evaluate(element => element.scrollWidth <= element.clientWidth && element.scrollHeight - element.clientHeight < 8);
+    expect(await whole()).toBe(true);
+    const text = (await status.textContent())!;
+    await status.evaluate(element => { element.firstChild!.nodeValue = 'Diagnostics partial: some checks could not be completed.'; });
+    expect(await whole()).toBe(true);
+    await status.evaluate((element, value) => { element.firstChild!.nodeValue = value; }, text);
+
+    const outside = structuredClone(graphWithFindings);
+    outside.nodes[1].x = 4000;
+    await dialog.getByLabel('Graph JSON', { exact: true }).fill(JSON.stringify(outside));
+    const validate = dialog.getByRole('button', { name: 'Validate JSON', exact: true });
+    await validate.scrollIntoViewIfNeeded();
+    const panels = await graphPanels(dialog);
+    const pressed = await validate.boundingBox();
+    const refused = page.waitForResponse(response => response.url().endsWith('/api/core') && response.request().method() === 'POST'
+      && response.request().postDataJSON().op === 'create_graph' && response.request().postDataJSON().spec.nodes[1].x === 4000);
+    await validate.click();
+    expect((await refused).ok()).toBe(false);
+    const alert = dialog.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toBeInViewport({ ratio: 1 });
+    expect(await graphPanels(dialog)).toEqual(panels);
+    expect(await validate.boundingBox()).toEqual(pressed);
+    const results = await new AxeBuilder({ page }).include('.graph-diagnostics').analyze();
+    expect(results.violations.filter((issue) => ['serious', 'critical'].includes(issue.impact ?? ''))).toEqual([]);
+    await dialog.screenshot({ path: `.artifacts/graph-refused-${width}.png` });
+    await alert.getByRole('button', { name: 'Dismiss error', exact: true }).click();
+    await expect(alert).toHaveCount(0);
+    await expect(status).toBeFocused();
+    expect(await graphPanels(dialog)).toEqual(panels);
+    expect(await validate.boundingBox()).toEqual(pressed);
+  });
+}
+
 test('graph authoring controls retain manual paths custom ports badges and group spacing', async ({ page }) => {
   test.setTimeout(120_000);
   const errors: string[] = [];
@@ -403,7 +504,8 @@ test('graph authoring controls retain manual paths custom ports badges and group
   await expect(source.locator('.graph-native-port')).toHaveCount(2);
   await expect(source.locator('.react-flow__handle:not(.graph-native-port)')).toHaveCount(4);
   await expect(target.locator('.graph-native-port')).toHaveCount(2);
-  await expect(target.locator('.preset-shape path').first()).toHaveAttribute('d', /A3\.3334 16\.667/);
+  // A corner of the node is round in both directions although the node is five times as wide as high.
+  await expect(target.locator('.preset-shape path').first()).toHaveAttribute('d', /^M0 13\.334C0 5\.97 5\.97 0 13\.334 0L386\.666 0/);
   await assertNativeGeometry(rendered);
   await expect(path).toHaveCSS('stroke-width', '4px');
   await expect(edge.locator('.graph-edge-label .slide-text')).toHaveCSS('color', 'rgb(170, 34, 68)');
@@ -1199,6 +1301,41 @@ test('architecture graphs can be created, edited, undone and reopened from PPTX'
   await page.getByRole('button', { name: /^Select graph-/ }).click();
   await expect(page.getByRole('button', { name: 'Edit graph', exact: true })).toBeEnabled();
   await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('a graph can be arranged along its arrows and back', async ({ page }) => {
+  await openSample(page);
+  await page.getByRole('button', { name: 'Architecture diagram', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Architecture diagram', exact: true });
+  await expect(dialog.locator('.react-flow__node')).toHaveCount(3);
+  const editor = dialog.locator('.graph-editor');
+  const node = (id: string, x: number, y: number) => ({ id, label: id, x, y, width: 176, height: 80 });
+  const initial: GraphSpec = { version: 1, title: 'Tangled', show_title: false, nodes: [node('last', 40, 40), node('first', 800, 40), node('middle', 420, 360)], edges: [{ id: 'one', source: 'first', target: 'middle' }, { id: 'two', source: 'middle', target: 'last' }] };
+  async function graphJson() {
+    await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
+    const value = JSON.parse(await dialog.getByLabel('Graph JSON', { exact: true }).inputValue()) as GraphSpec;
+    await dialog.getByRole('tab', { name: 'Canvas', exact: true }).click();
+    await expect(editor).toHaveAttribute('aria-busy', 'false');
+    return value;
+  }
+  await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
+  await dialog.getByLabel('Graph JSON', { exact: true }).fill(JSON.stringify(initial));
+  await dialog.getByRole('tab', { name: 'Canvas', exact: true }).click();
+  await expect(editor).toHaveAttribute('aria-busy', 'false');
+  const arrange = dialog.getByRole('button', { name: 'Arrange along arrows', exact: true });
+  await expect(arrange).toBeEnabled();
+  await arrange.click();
+  await expect(dialog.getByRole('button', { name: 'Undo diagram edit', exact: true })).toBeEnabled();
+  await expect(editor).toHaveAttribute('aria-busy', 'false');
+  const arranged = await graphJson();
+  const left = (id: string) => arranged.nodes.find((entry) => entry.id === id)!.x;
+  expect(arranged.arranged).toBe(true);
+  expect(left('first') < left('middle') && left('middle') < left('last')).toBe(true);
+  expect(arranged.nodes.map(({ width, height }) => [width, height])).toEqual(Array(3).fill([176, 80]));
+  await dialog.getByRole('button', { name: 'Undo diagram edit', exact: true }).click();
+  await expect(editor).toHaveAttribute('aria-busy', 'false');
+  expect((await graphJson()).nodes.map(({ x, y }) => [x, y])).toEqual(initial.nodes.map(({ x, y }) => [x, y]));
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
 });
 
 test('graph canvas movement and resizing survive preview while cancel preserves the slide', async ({ page }) => {

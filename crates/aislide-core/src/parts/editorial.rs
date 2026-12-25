@@ -142,8 +142,8 @@ fn line(drawing: &mut Drawing, start: [f64; 2], end: [f64; 2], color: &str, arro
 }
 
 fn marker(drawing: &mut Drawing, center: [f64; 2], number: usize, accent: &str) {
-    shape(drawing, Fill::solid("ellipse", accent), [center[0] - 16.0, center[1] - 16.0, 32.0, 32.0],
-        Some((label(&number.to_string(), 14.0, "@lt1", true), TextAlign::Center, [0.0, 0.0, 0.0, 0.0])));
+    let digits = label_on(drawing, accent, &number.to_string(), 14.0, "@lt1", true);
+    shape(drawing, Fill::solid("ellipse", accent), [center[0] - 16.0, center[1] - 16.0, 32.0, 32.0], Some((digits, TextAlign::Center, [0.0, 0.0, 0.0, 0.0])));
 }
 
 fn open_steps(drawing: &mut Drawing, steps: &[EditorialStep], accent: &str, frame: [f64; 4]) -> Result<Drawn> {

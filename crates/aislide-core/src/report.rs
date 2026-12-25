@@ -1,4 +1,4 @@
-﻿use crate::{model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, valid_text, validate_deck, validate_rows}, Error, Result};
+﻿use crate::{graphs::{GraphDirection, GraphEdge, GraphIcon, GraphLayoutGroup, GraphLayoutNode}, model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, valid_text, validate_deck, validate_rows}, parts::{state::PartInstance, PartData}, Error, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -16,6 +16,10 @@ pub struct ReportInput {
     pub sections: Vec<Section>,
 }
 
+/// One slide of a report. The layout says which of the other fields the slide shows. `items`, `highlight`, `part`, `graph` and `image` need a design:
+/// the fixed layouts have no place for them.
+///
+/// The JSON schema of a report is what `generation` asks a model for. It leaves out what only a design takes.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Section {
@@ -31,6 +35,83 @@ pub struct Section {
     pub rows: Vec<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chart: Option<ReportChart>,
+    /// Cards, steps, dated events, chapters, findings or next steps, whatever the layout makes of them. With items, `body` is the message below them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub items: Vec<ReportItem>,
+    /// What the slide is about, counted from 0: a column of the table, a category of the chart or an event of the timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub highlight: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub part: Option<ReportPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub graph: Option<ReportGraph>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub image: Option<ReportImage>,
+    /// Where the content of this slide comes from, shown at its foot in place of the title of the report.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(skip)]
+    pub source: String,
+    /// What the speaker says. Without it the notes repeat `body`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(skip)]
+    pub notes: String,
+}
+
+impl Section {
+    /// A section with nothing but its title.
+    pub fn new(title: impl Into<String>, layout: Layout) -> Self {
+        Self { title: title.into(), layout, body: Vec::new(), metrics: Vec::new(), rows: Vec::new(), chart: None, items: Vec::new(), highlight: None, part: None, graph: None, image: None, source: String::new(), notes: String::new() }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportItem {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// When: the date of an event or of a next step, the time of a chapter.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub date: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<GraphIcon>,
+}
+
+/// A diagram of the part catalog with its data.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportPart { pub preset: String, pub data: PartData }
+
+/// Boxes and the arrows between them, arranged along the arrows for the room that they get. With `columns` they fill a grid in the order they are
+/// given.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportGraph {
+    pub nodes: Vec<GraphLayoutNode>,
+    #[serde(default)]
+    pub edges: Vec<GraphEdge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<GraphDirection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GraphLayoutGroup>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportImage {
+    pub base64: String,
+    pub mime_type: String,
+    /// What the picture shows, for readers who do not see it.
+    pub alt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caption: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -43,14 +124,59 @@ pub struct ReportChart {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, schemars::JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum Layout { Cover, Metrics, Table, Columns, Statement, Chart, Process }
+pub enum Layout {
+    Cover, Metrics, Table, Columns, Statement, Chart, Process,
+    #[schemars(skip)] Section, #[schemars(skip)] Agenda, #[schemars(skip)] Quote, #[schemars(skip)] Timeline, #[schemars(skip)] Image, #[schemars(skip)] Diagram, #[schemars(skip)] Closing,
+}
 
-#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+impl Layout {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Cover => "cover", Self::Metrics => "metrics", Self::Table => "table", Self::Columns => "columns", Self::Statement => "statement", Self::Chart => "chart", Self::Process => "process",
+            Self::Section => "section", Self::Agenda => "agenda", Self::Quote => "quote", Self::Timeline => "timeline", Self::Image => "image", Self::Diagram => "diagram", Self::Closing => "closing",
+        }
+    }
+
+    /// The name with its article, as in `an agenda`.
+    fn named(self) -> String { format!("{} {}", if matches!(self, Self::Agenda | Self::Image) { "an" } else { "a" }, self.name()) }
+
+    /// Whether the layout is there without a design.
+    pub(crate) fn fixed(self) -> bool { matches!(self, Self::Cover | Self::Metrics | Self::Table | Self::Columns | Self::Statement | Self::Chart | Self::Process) }
+
+    /// How many items the layout takes, if any, and how long their labels and details may be.
+    fn items(self) -> Option<([usize; 2], [usize; 2])> {
+        Some(match self {
+            Self::Columns | Self::Process => ([2, 6], [80, 240]),
+            Self::Chart | Self::Image => ([1, 4], [80, 240]),
+            Self::Closing => ([2, 4], [80, 240]),
+            Self::Agenda => ([2, 7], [60, 120]),
+            Self::Timeline => ([2, 8], [40, 100]),
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Metric { pub label: String, pub value: String }
+pub struct Metric {
+    pub label: String, pub value: String,
+    /// What the number is compared with, or what it counts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(skip)]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub icon: Option<GraphIcon>,
+}
 
 #[derive(Debug, Serialize)]
-pub struct CompiledReport { pub deck: Deck, pub issues: Vec<Issue> }
+pub struct CompiledReport {
+    pub deck: Deck,
+    pub issues: Vec<Issue>,
+    /// The definitions of the diagrams in the deck. A document that is made with them can change such a diagram as a whole.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<PartInstance>,
+}
 
 /// Compilation options. Without a design preset the fixed legacy report layout is produced.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -64,6 +190,7 @@ const INK: &str = "202525";
 const MUTED: &str = "586563";
 const TEAL: &str = "087F73";
 const CORAL: &str = "CF5847";
+const PALE: &str = "EAF3EF";
 
 fn text(id: &str, bounds: [f64; 4], value: &str, size: f64, color: &str, bold: bool) -> Element {
     Element::Text { visual: None, id: id.into(), x: bounds[0], y: bounds[1], width: bounds[2], height: bounds[3], text: value.into(), font_size: size, color: color.into(), bold, format: Default::default() }
@@ -71,6 +198,16 @@ fn text(id: &str, bounds: [f64; 4], value: &str, size: f64, color: &str, bold: b
 
 fn rect(id: &str, bounds: [f64; 4], fill: &str) -> Element {
     Element::Rect { visual: None, id: id.into(), x: bounds[0], y: bounds[1], width: bounds[2], height: bounds[3], fill: fill.into() }
+}
+
+/// The ground of what a fixed layout sets apart.
+fn ground(id: &str, bounds: [f64; 4]) -> Element { crate::composition_blocks::area(id.into(), bounds, (PALE, None), 10.0, None, 16.0) }
+
+/// `text` that does not stand at the top of its frame.
+fn placed(id: &str, bounds: [f64; 4], value: &str, size: f64, bold: bool, vertical: crate::model::VerticalAlign) -> Element {
+    let mut element = text(id, bounds, value, size, INK, bold);
+    if let Element::Text { format, .. } = &mut element { format.vertical = vertical; }
+    element
 }
 
 fn validate_text_at(value: &str, limit: usize, path: &str) -> Result<()> {
@@ -87,7 +224,7 @@ pub(crate) fn validate_header(report: &ReportInput) -> Result<()> {
     validate_text_at(&report.period, 80, "report.period")?;
     validate_text_at(&report.source, 1200, "report.source")?;
     if report.title.trim().is_empty() || report.sections.is_empty() || report.sections.len() > crate::limits::LARGE.slides {
-        return Err(Error::Invalid("a title and 1-128 sections are required".into()));
+        return Err(Error::Invalid(format!("a title and 1-{} sections are required", crate::limits::LARGE.slides)));
     }
     Ok(())
 }
@@ -97,15 +234,146 @@ pub(crate) fn validate_section(index: usize, section: &Section) -> Result<()> {
     validate_text_at(&section.title, 100, &format!("{path}.title"))?;
     if section.body.len() > 4 { return Err(Error::Limit(format!("{path}.body: actual={} blocks, limit=4", section.body.len()))); }
     if section.metrics.len() > 4 { return Err(Error::Limit(format!("{path}.metrics: actual={} metrics, limit=4", section.metrics.len()))); }
-    if section.layout == Layout::Process && section.body.len() < 2 { return Err(Error::Invalid(format!("{path}.body: process requires 2-4 steps; actual={}", section.body.len()))); }
-    let body_limit = if section.layout == Layout::Process { 80 } else { 240 };
+    let steps = section.layout == Layout::Process && section.items.is_empty();
+    if steps && section.body.len() < 2 { return Err(Error::Invalid(format!("{path}.body: process requires 2-4 steps; actual={}", section.body.len()))); }
+    let body_limit = if steps { 80 } else { 240 };
     for (body_index, body) in section.body.iter().enumerate() { validate_text_at(body, body_limit, &format!("{path}.body[{body_index}]"))?; }
     for (metric_index, metric) in section.metrics.iter().enumerate() {
         validate_text_at(&metric.label, 48, &format!("{path}.metrics[{metric_index}].label"))?;
         validate_text_at(&metric.value, 20, &format!("{path}.metrics[{metric_index}].value"))?;
+        validate_text_at(&metric.detail, 120, &format!("{path}.metrics[{metric_index}].detail"))?;
     }
     if !section.rows.is_empty() { validate_rows(&section.rows)?; }
+    if let Some(chart) = &section.chart { crate::model::chart_format::require_one_line(&format!("{path}.chart"), crate::model::chart_format::labels(&chart.categories, &chart.series, &chart.options))?; }
+    validate_items(&path, section)?;
+    validate_highlight(&path, section)?;
+    validate_visual(&path, section)?;
+    validate_text_at(&section.source, 180, &format!("{path}.source"))?;
+    if section.source.contains('\n') { return Err(Error::Invalid(format!("{path}.source: the source is one line at the foot of the slide"))); }
+    validate_text_at(&section.notes, 4000, &format!("{path}.notes"))
+}
+
+fn validate_items(path: &str, section: &Section) -> Result<()> {
+    let (name, count) = (section.layout.named(), section.items.len());
+    let Some(([least, most], [label, detail])) = section.layout.items() else {
+        return if count == 0 { Ok(()) } else { Err(Error::Invalid(format!("{path}.items: {name} section shows no items; columns, process, timeline, agenda, chart, image and closing sections do"))) };
+    };
+    if count == 0 { return if section.layout == Layout::Timeline { Err(Error::Invalid(format!("{path}.items: a timeline requires {least}-{most} items, each with its date"))) } else { Ok(()) }; }
+    if !(least..=most).contains(&count) { return Err(Error::Limit(format!("{path}.items: {name} section takes {least}-{most} items; actual={count}"))); }
+    for (index, item) in section.items.iter().enumerate() {
+        let path = format!("{path}.items[{index}]");
+        validate_text_at(&item.label, label, &format!("{path}.label"))?;
+        if item.label.trim().is_empty() { return Err(Error::Invalid(format!("{path}.label: an item requires a label"))); }
+        validate_text_at(&item.detail, detail, &format!("{path}.detail"))?;
+        validate_text_at(&item.date, 16, &format!("{path}.date"))?;
+        match section.layout {
+            Layout::Timeline if item.date.trim().is_empty() => return Err(Error::Invalid(format!("{path}.date: an event of a timeline requires its date; steps without dates belong into a process section"))),
+            Layout::Timeline | Layout::Agenda | Layout::Closing => {}
+            _ if !item.date.is_empty() => return Err(Error::Invalid(format!("{path}.date: {name} section shows no dates; timeline, agenda and closing sections do"))),
+            _ => {}
+        }
+    }
     Ok(())
+}
+
+fn validate_highlight(path: &str, section: &Section) -> Result<()> {
+    let Some(index) = section.highlight else { return Ok(()); };
+    let (what, count) = match (section.layout, &section.chart) {
+        (Layout::Table, _) => ("columns", section.rows.first().map_or(0, Vec::len)),
+        (Layout::Timeline, _) => ("items", section.items.len()),
+        (Layout::Chart | Layout::Metrics, Some(chart)) => {
+            if chart.options.style.as_ref().is_some_and(|style| style.highlight.is_some()) { return Err(Error::Invalid(format!("{path}.highlight: chart.options.style.highlight says it too; give one of the two"))); }
+            ("categories", chart.categories.len())
+        }
+        _ => return Err(Error::Invalid(format!("{path}.highlight: it names a column of a table, a category of a chart or an event of a timeline; {} section has none", section.layout.named()))),
+    };
+    if index >= count { return Err(Error::Invalid(format!("{path}.highlight: {index} is not one of the {count} {what}, which are counted from 0"))); }
+    if section.layout == Layout::Table && index == 0 { return Err(Error::Invalid(format!("{path}.highlight: column 0 names the rows; name one of the columns 1-{} behind it", count - 1))); }
+    Ok(())
+}
+
+fn validate_visual(path: &str, section: &Section) -> Result<()> {
+    let name = section.layout.named();
+    match (section.layout, section.part.is_some(), section.graph.is_some()) {
+        (Layout::Diagram, false, false) => return Err(Error::Invalid(format!("{path}: a diagram section requires part (a preset of the part catalog with its data) or graph (nodes and edges)"))),
+        (Layout::Diagram, true, true) => return Err(Error::Invalid(format!("{path}: a diagram section shows part or graph, not both"))),
+        (Layout::Diagram, ..) => {}
+        (_, true, _) => return Err(Error::Invalid(format!("{path}.part: {name} section shows no diagram; use the layout diagram"))),
+        (_, _, true) => return Err(Error::Invalid(format!("{path}.graph: {name} section shows no diagram; use the layout diagram"))),
+        _ => {}
+    }
+    match (&section.image, section.layout == Layout::Image) {
+        (None, true) => Err(Error::Invalid(format!("{path}.image: an image section requires a picture"))),
+        (Some(_), false) => Err(Error::Invalid(format!("{path}.image: {name} section shows no picture; use the layout image"))),
+        (Some(image), true) => {
+            validate_text_at(&image.alt, 500, &format!("{path}.image.alt"))?;
+            if image.alt.trim().is_empty() { return Err(Error::Invalid(format!("{path}.image.alt: say what the picture shows"))); }
+            validate_text_at(&image.caption, 200, &format!("{path}.image.caption"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Checks a report that a document keeps. A slide of a design takes more than the fixed layouts do, so compiling is no check of it.
+pub(crate) fn validate(report: &ReportInput) -> Result<()> {
+    validate_header(report)?;
+    for (index, section) in report.sections.iter().enumerate() {
+        validate_section(index, section)?;
+        match section.layout {
+            Layout::Metrics if section.metrics.is_empty() => return Err(Error::Invalid("metrics layout requires metrics".into())),
+            Layout::Table => validate_rows(&section.rows)?,
+            Layout::Columns if section.body.is_empty() && section.items.is_empty() => return Err(Error::Invalid("columns layout requires body blocks".into())),
+            Layout::Chart if section.chart.is_none() => return Err(Error::Invalid("chart layout requires chart data".into())),
+            _ => {}
+        }
+        if let (Layout::Chart, Some(chart)) = (section.layout, &section.chart) {
+            // A color that the author left out is chosen whenever the slides are made.
+            let mut series = chart.series.clone();
+            crate::chart_style::fill_colors(&mut series, &Default::default());
+            crate::model::chart_format::validate(chart.kind, &chart.categories, &series, &ChartOptions { style: None, ..chart.options.clone() })?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses what only a design has a place for.
+fn require_fixed(index: usize, section: &Section) -> Result<()> {
+    let path = format!("report.sections[{index}]");
+    let what = if !section.layout.fixed() { format!("{path}.layout: {} section", section.layout.named()) }
+        else if !section.items.is_empty() { format!("{path}.items: a list of items") }
+        else if section.highlight.is_some() { format!("{path}.highlight: a highlight") }
+        else if let Some(metric) = section.metrics.iter().position(|metric| !metric.detail.is_empty() || metric.icon.is_some()) { format!("{path}.metrics[{metric}]: a metric with a detail or an icon") }
+        else { return Ok(()); };
+    Err(Error::Invalid(format!("{what} needs a design; set design_preset, for example public, minimal or trust")))
+}
+
+/// Names the content of a section that its slide does not show.
+pub(crate) fn unused(index: usize, section: &Section, designed: bool) -> Vec<Issue> {
+    let (path, name, mut issues) = (format!("report.sections[{index}]"), section.layout.named(), Vec::new());
+    let mut left_out = |field: &str, advice: &str| issues.push(Issue { severity: "warning".into(), code: "SECTION_FIELD_UNUSED".into(), message: format!("{path}.{field} is not on the slide: {name} section does not show it; {advice}") });
+    if !section.metrics.is_empty() && section.layout != Layout::Metrics { left_out("metrics", "give it a metrics section of its own"); }
+    if !section.rows.is_empty() && section.layout != Layout::Table { left_out("rows", "give it a table section of its own"); }
+    if section.chart.is_some() && !(section.layout == Layout::Chart || designed && section.layout == Layout::Metrics) { left_out("chart", "give it a chart section of its own"); }
+    if section.layout == Layout::Cover && section.body.len() > 1 { left_out("body[1]", "a cover shows the first line of the body"); }
+    let colored = section.chart.as_ref().filter(|_| designed && matches!(section.layout, Layout::Chart | Layout::Metrics)).and_then(|chart| chart.series.iter().position(|series| !series.color.is_empty() && !series.color.starts_with('@')));
+    if designed && !section.source.trim().is_empty() && (section.layout == Layout::Cover || crate::report_design::stands_alone(section)) { left_out("source", "only the notes name it, for slides that open, divide or end a deck have no line at their foot"); }
+    if matches!(section.layout, Layout::Agenda | Layout::Timeline) && section.items.iter().any(|item| item.icon.is_some()) { left_out("items[].icon", "columns, process, chart, image and closing sections do"); }
+    issues.extend(colored.map(|series| Issue { severity: "info".into(), code: "SERIES_COLOR_REPLACED".into(), message: format!("{path}.chart.series[{series}].color gives way to the colors of the design; name a theme slot such as @accent2 to choose one of them, or set another color afterwards with update_chart") }));
+    issues
+}
+
+/// The speaker notes of a section: what the author wants to be said, or else the body, and the source.
+fn notes(report: &ReportInput, section: &Section) -> String {
+    let said = if section.notes.trim().is_empty() { section.body.join("\n") } else { section.notes.trim_end().to_owned() };
+    format!("{said}\n\nSource: {}", if section.source.trim().is_empty() { &report.source } else { &section.source })
+}
+
+/// The ID of the slide that a section becomes.
+pub(crate) fn slide_id(index: usize) -> String { format!("slide-{}", index + 1) }
+
+/// A slide of a report before anything is on it.
+pub(crate) fn slide(report: &ReportInput, section: &Section, index: usize) -> Slide {
+    Slide { id: slide_id(index), title: section.title.clone(), background: "FFFFFF".into(), elements: Vec::new(), notes: notes(report, section), notes_paragraphs: Vec::new(), layout_id: None, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None }
 }
 
 pub(crate) fn font_parity_issue() -> Issue {
@@ -114,46 +382,90 @@ pub(crate) fn font_parity_issue() -> Issue {
 
 /// Compiles with options; without a design preset this is exactly `compile_report`.
 pub fn compile_report_with(report: &ReportInput, options: &CompileOptions) -> Result<CompiledReport> {
+    crate::report_pictures::require(report)?;
     match options.design_preset.as_deref() {
         None => compile_report(report),
         Some(preset) => crate::report_design::compile(report, preset),
     }
 }
 
+/// Compiles a report for the pages of a deck that was made from an earlier state of it: in the design that the deck has by now, or in that of
+/// another `preset`, which leaves what was added to the master. Our designs are composed on the usual page, and the slides come from there to the page
+/// of the deck as with `resize_canvas`.
+pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&str>) -> Result<CompiledReport> {
+    crate::report_pictures::require(report)?;
+    let page = (deck.width, deck.height);
+    let mut shell = Deck { version: deck.version, title: String::new(), width: deck.width, height: deck.height, slides: Vec::new(), design: deck.design.clone(), embedded_fonts: deck.embedded_fonts.clone(), auxiliary_design: deck.auxiliary_design.clone() };
+    if let Some(preset) = preset.filter(|preset| !deck.design.as_ref().is_some_and(|design| crate::design_presets::is_of(design, preset))) {
+        let mut chosen = crate::design_presets::preset(preset)?;
+        if deck.design.is_none() { crate::canvas::fit_templates(&mut chosen.design, page); shell.design = Some(chosen.design); }
+        else {
+            // A preset is applied to slides, of which this deck has none yet.
+            shell.slides.extend(report.sections.first().map(|section| Slide { title: "Blank".into(), notes: String::new(), ..slide(report, section, 0) }));
+            shell = crate::design_presets::apply(shell, preset)?;
+            shell.slides.clear();
+        }
+    }
+    if shell.design.is_none() {
+        let mut compiled = compile_report(report)?;
+        crate::canvas::fit_slides(&mut compiled.deck, page);
+        (compiled.deck.embedded_fonts, compiled.deck.auxiliary_design) = (shell.embedded_fonts, shell.auxiliary_design);
+        return Ok(compiled);
+    }
+    let Some((usual, scaled)) = crate::design_presets::composing_page(&shell)? else { return crate::report_design::compile_in(report, shell); };
+    let mut compiled = crate::report_design::compile_in(report, usual)?;
+    if scaled {
+        crate::canvas::fit_slides(&mut compiled.deck, page);
+        crate::parts::state::resized(&mut compiled.parts, &compiled.deck, crate::canvas::from_usual(page))?;
+    } else { (compiled.deck.width, compiled.deck.height) = page; }
+    compiled.deck.design = shell.design;
+    crate::design::follow_layouts(&mut compiled.deck);
+    if scaled && !compiled.parts.is_empty() {
+        compiled.issues.push(Issue { severity: "info".into(), code: "PARTS_SCALED".into(), message: format!("the diagrams were drawn for a page of {} x {} pixels and came to this one with their slides, so update_part refuses them; change them in the report", crate::canvas::USUAL.0, crate::canvas::USUAL.1) });
+    }
+    Ok(compiled)
+}
+
 pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
     validate_header(report)?;
-    let mut slides = Vec::new();
+    let (mut slides, mut issues) = (Vec::new(), vec![font_parity_issue()]);
     for (index, section) in report.sections.iter().enumerate() {
         validate_section(index, section)?;
+        require_fixed(index, section)?;
+        issues.extend(unused(index, section, false));
+        let footer = foot_line(report, section);
         let mut elements = vec![
             rect("accent", [64.0, 52.0, 40.0, 5.0], TEAL),
             text("period", [122.0, 42.0, 1050.0, 30.0], &report.period, 16.0, MUTED, false),
             text("title", [64.0, 105.0, 1152.0, 104.0], &section.title, 42.0, INK, true),
             rect("footer-rule", [64.0, 657.0, 1152.0, 1.0], "DDE4E1"),
-            text("footer", [64.0, 672.0, 1080.0, 25.0], &report.title, 13.0, MUTED, false),
+            text("footer", [64.0, 672.0, 1080.0, 25.0], &footer, 13.0, MUTED, false),
             text("page", [1150.0, 672.0, 66.0, 25.0], &format!("{:02}", index + 1), 14.0, MUTED, true),
         ];
         match section.layout {
             Layout::Cover => {
                 elements = vec![
-                    rect("field", [0.0, 0.0, 1280.0, 720.0], "EAF3EF"),
-                    rect("vertical-rule", [64.0, 76.0, 6.0, 560.0], TEAL),
-                    text("period", [100.0, 78.0, 1060.0, 36.0], &report.period, 20.0, TEAL, true),
-                    text("title", [100.0, 178.0, 1060.0, 214.0], &section.title, 62.0, INK, true),
-                    text("subtitle", [100.0, 418.0, 1020.0, 130.0], &report.subtitle, 26.0, MUTED, false),
-                    rect("coral-rule", [100.0, 584.0, 60.0, 5.0], CORAL),
-                    text("label", [182.0, 574.0, 970.0, 60.0], section.body.first().map_or("", String::as_str), 18.0, MUTED, false),
+                    rect("field", [0.0, 0.0, 1280.0, 720.0], PALE),
+                    text("period", [64.0, 78.0, 1096.0, 36.0], &report.period, 20.0, TEAL, true),
+                    text("title", [64.0, 178.0, 1096.0, 214.0], &section.title, 62.0, INK, true),
+                    text("subtitle", [64.0, 418.0, 1056.0, 130.0], &report.subtitle, 26.0, MUTED, false),
+                    rect("coral-rule", [64.0, 584.0, 60.0, 5.0], CORAL),
+                    text("label", [146.0, 574.0, 1006.0, 60.0], section.body.first().map_or("", String::as_str), 18.0, MUTED, false),
                 ];
             }
             Layout::Metrics => {
                 if section.metrics.is_empty() { return Err(Error::Invalid("metrics layout requires metrics".into())); }
-                let column = 1152.0 / section.metrics.len() as f64;
+                const GAP: f64 = 16.0;
+                let column = (1152.0 + GAP) / section.metrics.len() as f64;
+                let side = if section.metrics.len() > 3 { 16.0 } else { 24.0 };
                 for (metric_index, metric) in section.metrics.iter().enumerate() {
                     let left = 64.0 + metric_index as f64 * column;
-                    elements.push(rect(&format!("metric-rule-{metric_index}"), [left, 258.0, column - 32.0, 3.0], TEAL));
-                    let size = crate::layout::fit_metric_size(&metric.value, column - 32.0, 106.0)?;
-                    elements.push(text(&format!("metric-value-{metric_index}"), [left, 288.0, column - 32.0, 106.0], &metric.value, size, INK, true));
-                    elements.push(text(&format!("metric-label-{metric_index}"), [left, 412.0, column - 32.0, 94.0], &metric.label, 23.0, MUTED, false));
+                    let width = column - GAP - 2.0 * side;
+                    elements.push(ground(&format!("metric-area-{metric_index}"), [left, 246.0, column - GAP, 278.0]));
+                    let size = crate::layout::fit_metric_size(&metric.value, width, 106.0)?;
+                    // The value stands on the middle of the area and its label below that, so that both have room to grow.
+                    elements.push(placed(&format!("metric-value-{metric_index}"), [left + side, 262.0, width, 120.0], &metric.value, size, true, crate::model::VerticalAlign::Bottom));
+                    elements.push(text(&format!("metric-label-{metric_index}"), [left + side, 392.0, width, 116.0], &metric.label, 23.0, MUTED, false));
                 }
                 elements.push(text("body", [64.0, 548.0, 1152.0, 87.0], &section.body.join("\n"), 20.0, MUTED, false));
             }
@@ -164,8 +476,11 @@ pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
             }
             Layout::Chart => {
                 let chart = section.chart.as_ref().ok_or_else(|| Error::Invalid("chart layout requires chart data".into()))?;
-                crate::model::chart_format::validate(chart.kind, &chart.categories, &chart.series, &chart.options)?;
-                elements.push(Element::Chart { id: "data-chart".into(), x: 64.0, y: 225.0, width: 1152.0, height: 352.0, kind: chart.kind, categories: chart.categories.clone(), series: chart.series.clone(), options: chart.options.clone() });
+                let (mut series, mut options) = (chart.series.clone(), chart.options.clone());
+                crate::chart_style::dress(chart.kind, &chart.categories, &mut series, &mut options, [1152.0, 352.0], &crate::chart_style::Setting::new(&crate::design::Theme::default(), "@lt1", 16.0).direct());
+                crate::model::chart_format::validate(chart.kind, &chart.categories, &series, &options)?;
+                let [x, y, width, height] = crate::chart_style::frame(chart.kind, &chart.categories, &series, &options, [64.0, 225.0, 1152.0, 352.0]);
+                elements.push(Element::Chart { id: "data-chart".into(), x, y, width, height, kind: chart.kind, categories: chart.categories.clone(), series, options });
                 elements.push(text("body", [64.0, 590.0, 1152.0, 57.0], &section.body.join("\n"), 16.0, MUTED, false));
             }
             Layout::Process => elements.push(crate::graphics::create_diagram("process", &section.body)?),
@@ -180,19 +495,52 @@ pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
                 }
             }
             Layout::Statement => {
-                elements.push(rect("quote-accent", [64.0, 246.0, 6.0, 305.0], CORAL));
-                elements.push(text("body", [104.0, 244.0, 1050.0, 358.0], &section.body.join("\n\n"), 32.0, INK, false));
+                let words = section.body.join("\n\n");
+                // The area is as high as its words need, as far as the page has room for them.
+                let needed = crate::layout::text_height(&words, 1072.0, 32.0, false, &Default::default(), &Default::default()).unwrap_or(300.0);
+                let height = (needed.ceil() + 72.0).clamp(144.0, 372.0);
+                elements.push(ground("statement-area", [64.0, 236.0, 1152.0, height]));
+                elements.push(placed("body", [104.0, 236.0, 1072.0, height], &words, 32.0, false, crate::model::VerticalAlign::Middle));
             }
+            // `require_fixed` has refused them.
+            Layout::Section | Layout::Agenda | Layout::Quote | Layout::Timeline | Layout::Image | Layout::Diagram | Layout::Closing => {}
         }
-        slides.push(Slide { id: format!("slide-{}", index + 1), title: section.title.clone(), background: "FFFFFF".into(), elements, notes: format!("{}\n\nSource: {}", section.body.join("\n"), report.source), notes_paragraphs: Vec::new(), layout_id: None, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None });
+        if let Some(title) = elements.iter_mut().find(|element| element.bounds().0 == "title") { crate::line_ends::pause(title, &Default::default())?; }
+        slides.push(Slide { elements, ..slide(report, section, index) });
     }
     let deck = Deck { version: 1, title: report.title.clone(), width: 1280, height: 720, slides, design: None, embedded_fonts: Vec::new(), auxiliary_design: None };
     validate_deck(&deck)?;
-    Ok(CompiledReport { deck, issues: vec![font_parity_issue()] })
+    Ok(CompiledReport { deck, issues, parts: Vec::new() })
+}
+
+/// What stands at the foot of the slide of a section: where its content comes from, or else the title of the report, which has only one line there.
+pub(crate) fn foot_line(report: &ReportInput, section: &Section) -> String {
+    if section.source.trim().is_empty() { report.title.split('\n').map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ") } else { source_line(section) }
+}
+
+/// Whether an author has written what the line is, as in `Source: ...`. A name that only begins with the same letters, such as that of a reference
+/// room, does not say it.
+fn says_source(line: &str) -> bool {
+    const WORDS: [&str; 11] = ["sources", "source", "出典", "出所", "参考資料", "参考文献", "資料", "参考", "출처", "来源", "來源"];
+    let written = line.trim_start_matches(['(', '[', '（', '［', '【', '〔']).to_lowercase();
+    WORDS.iter().filter_map(|word| Some((word, written.strip_prefix(word)?))).any(|(word, rest)| {
+        rest.is_empty() || rest.starts_with([')', ']', '）', '］', '】', '〕']) || rest.trim_start().starts_with([':', '：', '-', '–', '—']) || !word.is_ascii() && rest.starts_with(char::is_whitespace)
+    })
+}
+
+/// The source of a section as it stands at the foot of its slide, with the word that says what it is unless the author has written one.
+fn source_line(section: &Section) -> String {
+    let source = section.source.trim();
+    if says_source(source) { return source.into(); }
+    match crate::composition_pattern::language(&format!("{}{source}", section.title)) {
+        "ja-JP" => format!("\u{51fa}\u{5178}: {source}"),
+        "ko-KR" => format!("\u{cd9c}\u{cc98}: {source}"),
+        _ => format!("Source: {source}"),
+    }
 }
 
 pub fn sample_report() -> ReportInput {
-    let make = |title: &str, layout, body: &[&str]| Section { title: title.into(), layout, body: body.iter().map(|text| (*text).into()).collect(), metrics: Vec::new(), rows: Vec::new(), chart: None };
+    let make = |title: &str, layout, body: &[&str]| Section { body: body.iter().map(|text| (*text).into()).collect(), ..Section::new(title, layout) };
     let mut sections = vec![
         make("Quarterly performance\n\u{56db}\u{534a}\u{671f}\u{30ec}\u{30dd}\u{30fc}\u{30c8}", Layout::Cover, &["SYNTHETIC DATA / DESIGN STUDY"]),
         make("The quarter at a glance", Layout::Columns, &["Growth\nRevenue increased in this synthetic scenario.", "Efficiency\nOperating costs stayed within the sample budget.", "Focus\nRetention is the next experiment, not a proven conclusion."]),
@@ -207,8 +555,8 @@ pub fn sample_report() -> ReportInput {
         make("Next quarter: three commitments", Layout::Columns, &["Baseline\nConfirm a reproducible metric definition.", "Experiment\nRun a small, measurable retention test.", "Review\nCompare outcomes with the original baseline."]),
         make("Sources & methodology", Layout::Statement, &["Every number in this deck is synthetic.", "Generated locally by AISlide. No external source or AI model was called."]),
     ];
-    sections[2].metrics = [("Sample revenue", "$12.4M"), ("Sample growth", "+18%"), ("Sample retention", "94%")].into_iter().map(|(label, value)| Metric { label: label.into(), value: value.into() }).collect();
-    sections[5].metrics = [("Gross margin", "72%"), ("Operating ratio", "0.64"), ("Payback period", "11 mo")].into_iter().map(|(label, value)| Metric { label: label.into(), value: value.into() }).collect();
+    sections[2].metrics = [("Sample revenue", "$12.4M"), ("Sample growth", "+18%"), ("Sample retention", "94%")].into_iter().map(|(label, value)| Metric { label: label.into(), value: value.into(), ..Default::default() }).collect();
+    sections[5].metrics = [("Gross margin", "72%"), ("Operating ratio", "0.64"), ("Payback period", "11 mo")].into_iter().map(|(label, value)| Metric { label: label.into(), value: value.into(), ..Default::default() }).collect();
     for (index, rows) in [
         (3, vec![vec!["Region", "Revenue", "Share"], vec!["Americas", "6.2", "50%"], vec!["Europe", "3.7", "30%"], vec!["Asia Pacific", "2.5", "20%"], vec!["Total", "12.4", "100%"]]),
         (6, vec![vec!["Channel", "Accounts", "Conversion"], vec!["Direct", "240", "12%"], vec!["Partner", "180", "9%"], vec!["Self-service", "580", "5%"]]),

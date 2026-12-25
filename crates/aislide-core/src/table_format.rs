@@ -146,16 +146,132 @@ pub struct TableFormatPatch {
     pub cells: Option<Vec<CellFormatPatch>>,
 }
 
-impl TableFormat { pub fn is_default(&self) -> bool { self == &Self::default() } }
+impl TableFormat {
+    pub fn is_default(&self) -> bool { self == &Self::default() }
+
+    /// Absolute tracks add up to the frame of their table, so they take the size of a new one. Relative tracks only share it out.
+    pub(crate) fn follow_frame(&mut self, width: f64, height: f64) {
+        for (tracks, extent) in [(&mut self.column_widths, width), (&mut self.row_heights, height)] {
+            if let Some(tracks) = tracks.as_mut().filter(|tracks| !tracks.fills(extent)) {
+                let sum: f64 = tracks.values.iter().sum();
+                for value in &mut tracks.values { *value = *value * extent / sum; }
+            }
+        }
+    }
+
+    /// Scales the cells of a table with it: their padding follows its frame, their outlines and the sizes of their runs the even factor of its text.
+    pub(crate) fn scale_cells(&mut self, horizontal: f64, vertical: f64, uniform: f64) {
+        for style in self.cells.iter_mut().map(|cell| &mut cell.style) {
+            if let Some(padding) = &mut style.padding { padding.left *= horizontal; padding.right *= horizontal; padding.top *= vertical; padding.bottom *= vertical; }
+            if let Some(outline) = &mut style.outline { outline.width = (outline.width * uniform).min(20.0); }
+            if let Some(size) = style.text_style.as_mut().and_then(|style| style.font_size.as_mut()) { crate::rich_text::scale_run(size, uniform); }
+        }
+    }
+
+    /// The texts of cells that have paragraphs of their own.
+    pub(crate) fn cell_texts(&mut self) -> impl Iterator<Item = &mut TextFormat> { self.cells.iter_mut().filter_map(|cell| cell.style.text_format.as_mut()) }
+
+    /// The sizes that runs in the cells state.
+    pub(crate) fn run_sizes(&mut self) -> impl Iterator<Item = &mut f64> {
+        self.cells.iter_mut().map(|cell| &mut cell.style).flat_map(|style| {
+            let runs = style.text_format.iter_mut().flat_map(|format| &mut format.paragraphs).flat_map(|paragraph| &mut paragraph.runs).map(|run| &mut run.style);
+            style.text_style.iter_mut().chain(runs).filter_map(|style| style.font_size.as_mut())
+        })
+    }
+}
+
+/// Whoever writes only the `rows` of a table into a document and says nothing about its cells means them too. The words tell then which row or column is
+/// new or missing: a new one looks like the one beside it, one that goes takes its look along, and other words in a cell get the look of those that were
+/// there. An edit that names its rows and columns, as `edit_table` does, is taken at its word and does not come here.
+pub(crate) fn follow_rows(before: &crate::model::Deck, deck: &mut crate::model::Deck) {
+    fn styled(element: &Element) -> bool {
+        match element { Element::Table { format, .. } => !format.is_default(), Element::Group { children, .. } => children.iter().any(styled), _ => false }
+    }
+    fn follow(element: &mut Element, before: &[&Element]) {
+        match element {
+            Element::Table { id, rows, format, .. } => {
+                let Some(was) = before.iter().find(|old| matches!(old, Element::Table { id: old_id, rows: words, format: had, .. } if old_id == id && words != rows && had == format)) else { return; };
+                // Where that cannot be, as with merged cells that would be cut, the checks of the edit say what is wrong.
+                if let Ok(Element::Table { format: next, .. }) = with_rows(was, rows) { *format = next; }
+            }
+            Element::Group { children, .. } => for child in children { follow(child, before); },
+            _ => {}
+        }
+    }
+    for slide in &mut deck.slides {
+        if !slide.elements.iter().any(styled) { continue; }
+        let Some(before) = before.slides.iter().find(|old| old.id == slide.id) else { continue; };
+        let before = crate::model::element_list(&before.elements);
+        for element in slide.elements.iter_mut().filter(|element| styled(element)) { follow(element, &before); }
+    }
+}
+
+/// Where lines of a table came or went: there, most of the other cells are what they were. Of several such places it is the last one.
+fn gap(old: &[Vec<String>], new: &[Vec<String>]) -> usize {
+    let (short, long) = if old.len() < new.len() { (old, new) } else { (new, old) };
+    let more = long.len() - short.len();
+    let alike = |at: usize| -> usize { short.iter().enumerate().map(|(line, cells)| cells.iter().zip(&long[if line < at { line } else { line + more }]).filter(|(one, other)| one == other).count()).sum() };
+    (0..=short.len()).max_by_key(|at| alike(*at)).unwrap_or(0)
+}
+
+/// The table with these rows. A line that is new or missing is found by the others where only rows or only columns have come or gone. Otherwise it is the last.
+fn with_rows(table: &Element, rows: &[Vec<String>]) -> Result<Element> {
+    let Element::Table { rows: old, .. } = table else { return Err(Error::Unsupported("table operation requires a table".into())); };
+    let ([down, across], [high, wide]) = ([old.len(), old[0].len()], [rows.len(), rows[0].len()]);
+    let mut table = table.clone();
+    let at = if across == wide { gap(old, rows) } else { down.min(high) };
+    for row in 0..high.saturating_sub(down) { table = insert_row(table, at + row, if across == wide { rows[at + row].clone() } else { vec![String::new(); across] })?; }
+    for _ in 0..down.saturating_sub(high) { table = remove_row(table, at)?; }
+    let columns = |rows: &[Vec<String>]| -> Vec<Vec<String>> { (0..rows[0].len()).map(|column| rows.iter().map(|row| row[column].clone()).collect()).collect() };
+    let at = if down == high { gap(&columns(old), &columns(rows)) } else { across.min(wide) };
+    for column in 0..wide.saturating_sub(across) { table = insert_column(table, at + column, rows.iter().map(|row| row[at + column].clone()).collect())?; }
+    for _ in 0..across.saturating_sub(wide) { table = remove_column(table, at)?; }
+    for (row, cells) in rows.iter().enumerate() {
+        for (column, text) in cells.iter().enumerate() {
+            if matches!(&table, Element::Table { rows, .. } if rows[row][column] != *text) { table = replace_cell_text(table, row, column, text.clone())?; }
+        }
+    }
+    Ok(table)
+}
+
+/// Whoever gives a table another frame and says nothing about its absolute tracks, as somebody does who drags it, means them too.
+pub(crate) fn follow_frames(before: &crate::model::Deck, deck: &mut crate::model::Deck) {
+    fn torn(element: &Element) -> bool {
+        match element {
+            Element::Table { width, height, format, .. } => [(&format.column_widths, width), (&format.row_heights, height)].into_iter().any(|(tracks, extent)| tracks.as_ref().is_some_and(|tracks| !tracks.fills(*extent))),
+            Element::Group { children, .. } => children.iter().any(torn),
+            _ => false,
+        }
+    }
+    fn follow(element: &mut Element, before: &[&Element]) {
+        match element {
+            Element::Table { id, width, height, format, .. } => {
+                let same = before.iter().any(|old| matches!(old, Element::Table { id: old_id, format: old, .. } if old_id == id && old.column_widths == format.column_widths && old.row_heights == format.row_heights));
+                if same { format.follow_frame(*width, *height); }
+            }
+            Element::Group { children, .. } => for child in children { follow(child, before); },
+            _ => {}
+        }
+    }
+    for slide in &mut deck.slides {
+        if !slide.elements.iter().any(torn) { continue; }
+        let Some(before) = before.slides.iter().find(|old| old.id == slide.id) else { continue; };
+        let before = crate::model::element_list(&before.elements);
+        for element in slide.elements.iter_mut().filter(|element| torn(element)) { follow(element, &before); }
+    }
+}
 
 impl Dimensions {
+    /// Whether the tracks fill this extent of their table, which relative ones always do.
+    fn fills(&self, extent: f64) -> bool { self.unit == DimensionUnit::Relative || (self.values.iter().sum::<f64>() - extent).abs() <= 0.001 }
+
     pub fn resolve(&self, count: usize, extent: f64) -> Result<Vec<f64>> {
         if count == 0 || count > 12 || self.values.len() != count || !extent.is_finite() || !(0.01..=4096.0).contains(&extent)
             || self.values.iter().any(|value| !value.is_finite() || !(0.000001..=1_000_000.0).contains(value)) {
             return Err(Error::Invalid("table dimensions require bounded positive values for every track".into()));
         }
         let sum: f64 = self.values.iter().sum();
-        if self.unit == DimensionUnit::Absolute && (sum - extent).abs() > 0.001 { return Err(Error::Invalid("absolute table dimensions must sum to the frame extent".into())); }
+        if !self.fills(extent) { return Err(Error::Invalid("absolute table dimensions must sum to the frame extent".into())); }
         let values: Vec<_> = self.values.iter().map(|value| value * extent / sum).collect();
         if values.iter().any(|value| *value < 0.01) { return Err(Error::Invalid("table track is smaller than 0.01px".into())); }
         Ok(values)
@@ -180,22 +296,25 @@ impl TableFormat {
         tracks(self.row_heights.as_ref(), rows.len(), height)?;
         if self.merges.len() > 96 || self.cells.len() > 96 { return Err(Error::Limit("table formatting exceeds 96 cells or merges".into())); }
         let mut occupied = std::collections::BTreeSet::new();
-        for region in &self.merges {
+        for (index, region) in self.merges.iter().enumerate() {
             if region.row_span == 0 || region.col_span == 0 || (region.row_span == 1 && region.col_span == 1)
                 || region.row.checked_add(region.row_span).is_none_or(|end| end > rows.len())
                 || region.column.checked_add(region.col_span).is_none_or(|end| end > rows[0].len()) {
-                return Err(Error::Invalid("merged table region is outside the grid or has no span".into()));
+                return Err(Error::Invalid(format!("merged table region is outside the grid or has no span: merges[{index}] starts at row {}, column {} and spans {} rows and {} columns of a table of {} rows and {} columns (rows and columns count from 0)", region.row, region.column, region.row_span, region.col_span, rows.len(), rows[0].len())));
             }
             for row in region.row..region.row + region.row_span {
                 for column in region.column..region.column + region.col_span {
-                    if !occupied.insert((row,column)) { return Err(Error::Invalid("table merges must be disjoint".into())); }
-                    if (row,column) != (region.row,region.column) && !rows[row][column].is_empty() { return Err(Error::Invalid("merged subordinate cells must be empty; contents are never silently discarded".into())); }
+                    if !occupied.insert((row,column)) { return Err(Error::Invalid(format!("table merges must be disjoint: merges[{index}] covers rows[{row}][{column}], which another merge covers too"))); }
+                    if (row,column) != (region.row,region.column) && !rows[row][column].is_empty() {
+                        let text: String = rows[row][column].replace('\n', " ").chars().take(40).collect();
+                        return Err(Error::Invalid(format!("merged subordinate cells must be empty; contents are never silently discarded: rows[{row}][{column}] holds \"{text}\" and merges[{index}] covers it. Clear that cell, or move its text to rows[{}][{}], where the merge starts", region.row, region.column)));
+                    }
                 }
             }
         }
         let mut cells = std::collections::BTreeSet::new();
-        for cell in &self.cells {
-            if cell.row >= rows.len() || cell.column >= rows[0].len() || !cells.insert((cell.row,cell.column)) { return Err(Error::Invalid("cell style index outside grid or duplicated".into())); }
+        for (index, cell) in self.cells.iter().enumerate() {
+            if cell.row >= rows.len() || cell.column >= rows[0].len() || !cells.insert((cell.row,cell.column)) { return Err(Error::Invalid(format!("cell style index outside grid or duplicated: cells[{index}] is for row {}, column {} of a table of {} rows and {} columns (rows and columns count from 0)", cell.row, cell.column, rows.len(), rows[0].len()))); }
             let style = &cell.style;
             if let Some(fill) = &style.fill { if fill != "none" { valid_color(fill)?; } }
             if let Some(outline) = &style.outline {
@@ -209,9 +328,10 @@ impl TableFormat {
             if let Some(format) = &style.text_format {
                 if format.padding.is_some() { return Err(Error::Unsupported("table text padding uses cell style.padding, not text_format.padding".into())); }
                 if format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).any(|run| run.field.is_some()) { return Err(Error::Unsupported("dynamic fields in table cells are not supported".into())); }
-                if format.hyperlink.is_some() || format.placeholder.is_some() || format.inherit_layout || format.vertical != VerticalAlign::Top { return Err(Error::Unsupported("table text does not support links, placeholders, inheritance or body vertical alignment; use cell vertical".into())); }
+                if format.hyperlink.is_some() || format.placeholder.is_some() || format.inherit_layout || format.autofit.is_some() || format.vertical != VerticalAlign::Top { return Err(Error::Unsupported("table text does not support links, placeholders, inheritance, autofit or body vertical alignment; use cell vertical".into())); }
                 RunStyle { font_family: format.font_family.clone(), ..Default::default() }.validate()?;
                 crate::rich_text::validate_paragraphs(&format.paragraphs)?;
+                crate::rich_text::validate_unbroken(&format.paragraphs, "table cells")?;
                 if !format.paragraphs.is_empty() && crate::rich_text::plain_text(&format.paragraphs) != rows[cell.row][cell.column] { return Err(Error::Invalid("cell text must equal joined rich paragraph runs".into())); }
             }
         }
@@ -389,6 +509,19 @@ fn edit_axis(mut element: Element, index: usize, values: Option<Vec<String>>, ve
         let coordinate = if vertical { &mut cell.row } else { &mut cell.column };
         if (inserting && *coordinate >= index) || (!inserting && *coordinate > index) { *coordinate = if inserting {*coordinate + 1} else {*coordinate - 1}; }
     }
+    // A new row looks like the one before it and a new column like the one on its left, but not like the row of headings and the column of names,
+    // unless it takes their place.
+    let beside = if !inserting { None } else { match index { 0 => Some(0), 1 if count == 1 => (!vertical).then_some(0), 1 => Some(1), _ => Some(index - 1) } };
+    if let Some(beside) = beside.map(|beside| if beside >= index { beside + 1 } else { beside }) {
+        for along in 0..other {
+            let at = |line: usize| if vertical { (line, along) } else { (along, line) };
+            let (row, column) = at(beside);
+            let (row, column) = format.merge_at(row, column).map_or((row, column), |region| (region.row, region.column));
+            let style = format.cell_style(row, column).look();
+            let (row, column) = at(index);
+            if style != CellStyle::default() { format.cells.push(CellFormat { row, column, style }); }
+        }
+    }
     let dimensions = if vertical { &mut format.row_heights } else { &mut format.column_widths };
     if let Some(dimensions) = dimensions {
         let sum: f64 = dimensions.values.iter().sum();
@@ -424,7 +557,29 @@ pub(crate) fn effective_default_color(row: usize, fill: Option<&str>, theme: Opt
     }
 }
 
+/// The words of a cell with their look as a text element, for the writer of texts that stay as the file has them (`native_text`).
+pub(crate) fn cell_text(rows: &[Vec<String>], size: f64, format: &TableFormat, [row, column]: [usize; 2], theme: &crate::design::Theme) -> Element {
+    let (style, text) = (format.cell_style(row, column), rows[row][column].clone());
+    let color = effective_default_color(row, style.fill.as_deref(), Some(theme)).into();
+    Element::Text { id: String::new(), x: 0.0, y: 0.0, width: 1.0, height: 1.0, format: style.text(&text), text, font_size: size, color, bold: row == 0, visual: None }
+}
+
 impl CellStyle {
+    /// What another cell may take from this one: the look, without the words and without what belongs to single words.
+    fn look(mut self) -> Self {
+        if let Some(format) = &mut self.text_format {
+            if let Some(first) = std::mem::take(&mut format.paragraphs).into_iter().next() {
+                format.alignment = first.alignment.unwrap_or(format.alignment);
+                if let Some(run) = first.runs.into_iter().next() { self.text_style.get_or_insert_with(Default::default).overlay(&run.style); }
+            }
+            format.hyperlink = None;
+        }
+        if let Some(style) = &mut self.text_style { (style.baseline, style.highlight, style.language, style.alternative_language) = (None, None, None, None); }
+        self.text_format = self.text_format.filter(|format| !format.is_default());
+        self.text_style = self.text_style.filter(|style| *style != Default::default());
+        self
+    }
+
     pub(crate) fn text(&self, text: &str) -> TextFormat {
         let mut format = self.text_format.clone().unwrap_or_default();
         if let Some(style) = &self.text_style {
@@ -456,6 +611,7 @@ fn native_flags(cell: roxmltree::Node<'_, '_>) -> Result<(usize,usize,bool,bool)
 fn native_fill(node: roxmltree::Node<'_, '_>) -> Option<String> {
     use crate::native::{child,A};
     if child(node,A,"noFill").is_some() { return Some("none".into()); }
+    if let Some(color) = crate::shape_style::plain(node) { return Some(color); }
     let fill = child(node,A,"solidFill")?;
     if let Some(color) = child(fill,A,"srgbClr").and_then(|node| node.attribute("val")) { return Some(color.into()); }
     child(fill,A,"schemeClr").and_then(|node| node.attribute("val")).map(|value| format!("@{}", crate::design::color_slot(value)))

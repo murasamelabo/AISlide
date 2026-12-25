@@ -10,6 +10,8 @@ const PRESETS: &[(&str, [f64; 4])] = &[
     ("diamond", [50.0, 25.0, 50.0, 25.0]),
     ("can", [0.0, 25.0, 0.0, 12.5]),
     ("cloud", [200.0 * 2977.0 / 21600.0, 100.0 * 3262.0 / 21600.0, 200.0 * 4513.0 / 21600.0, 100.0 * 4263.0 / 21600.0]),
+    ("triangle", [50.0, 50.0, 50.0, 0.0]),
+    ("chevron", [50.0, 0.0, 50.0, 0.0]),
 ];
 
 fn shape(id: &str, preset: &str, y: f64) -> Value {
@@ -30,7 +32,7 @@ fn insets(xml: &str, name: &str) -> [f64; 4] {
 
 #[test]
 fn explicit_shape_padding_is_written_relative_to_the_preset_text_rectangle_and_read_back() {
-    let elements: Vec<_> = PRESETS.iter().enumerate().map(|(index, (preset, _))| shape(preset, preset, 20.0 + index as f64 * 110.0)).chain([shape("triangle", "triangle", 20.0)].into_iter().map(|mut value| { value["x"] = json!(400); value })).collect();
+    let elements: Vec<_> = PRESETS.iter().enumerate().map(|(index, (preset, _))| { let mut value = shape(preset, preset, 20.0 + (index % 6) as f64 * 110.0); value["x"] = json!(40 + index / 6 * 360); value }).collect();
     let exported = execute_request(json!({"op":"export","deck":deck(elements)})).unwrap();
     let bytes = STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap();
     let xml = Package::open(bytes).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
@@ -40,7 +42,6 @@ fn explicit_shape_padding_is_written_relative_to_the_preset_text_rectangle_and_r
             assert!((actual - expected).abs() <= 1.0 / 9525.0 + 0.01, "{preset}: {written:?}");
         }
     }
-    assert_eq!(insets(&xml, "triangle"), [12.0; 4], "unmodelled presets keep frame-relative insets");
     let opened = execute_request(json!({"op":"open_presentation","id":"inset-open","base64":exported["base64"]})).unwrap();
     for element in opened["document"]["deck"]["slides"][0]["elements"].as_array().unwrap() {
         for side in ["left", "top", "right", "bottom"] {

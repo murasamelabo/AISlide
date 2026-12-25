@@ -18,13 +18,41 @@ fn layer_input() -> RecipeInput {
 fn catalog_exposes_initial_and_specialized_information_relationships() {
     let catalog = recipes::catalog();
     let entries = catalog["recipes"].as_array().unwrap();
-    assert_eq!(entries.len(), 5, "all implemented recipe families must be discoverable");
+    assert_eq!(entries.len(), 10, "all implemented recipe families must be discoverable");
     let ids: Vec<_> = entries.iter().map(|entry| entry["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["layer-role-map", "source-reading", "activity-outcome", "entity-instance-map", "screenshot-reading"]);
+    assert_eq!(ids, ["layer-role-map", "source-reading", "activity-outcome", "entity-instance-map", "screenshot-reading",
+        "option-comparison", "milestone-plan", "process-handoff", "peer-concepts", "architecture-overview"]);
     for entry in entries {
         assert!(!entry["use_when"].as_str().unwrap().is_empty());
         assert!(!entry["avoid_when"].as_str().unwrap().is_empty());
         assert!(!entry["variants"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_variant_that_takes_less_than_its_recipe_says_so_in_the_catalog() {
+    let document = create_with_setup("limits".into(), "Synthetic recipes".into(), &PresentationSetup::default()).unwrap();
+    let catalog = recipes::catalog();
+    let limit = |recipe: &str, variant: &str, name: &str| {
+        let entry = |list: &Value, id: &str| list.as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
+        entry(&entry(&catalog["recipes"], recipe)["variants"], variant)["limits"][name].as_u64().unwrap() as usize
+    };
+    let page = |data: Value| serde_json::from_value::<RecipeInput>(json!({"version": 1, "title": "Synthetic choice", "source_caption": "Synthetic layout fixture", "takeaway": "Choose after the pilot.", "data": data})).unwrap();
+    let named = |index: usize, length: usize| format!("{index} of the names that have more letters").chars().take(length).collect::<String>();
+    let rated = |count: usize, length: usize| {
+        let criteria: Vec<Value> = (0..count).map(|index| json!({"label": named(index, length), "cells": ["1", "3"]})).collect();
+        page(json!({"kind": "option_comparison", "options": [{"label": "Plan A"}, {"label": "Plan B"}], "criteria": criteria, "scale": ["None", "Low", "Fair", "Good", "Full"]}))
+    };
+    let dated = |count: usize, length: usize| {
+        let events: Vec<Value> = (0..count).map(|index| json!({"date": format!("2027-0{}-15", index + 1), "label": named(index, length)})).collect();
+        page(json!({"kind": "milestone_plan", "events": events, "tasks": [{"label": "Design", "start": "2027-01-05", "end": "2027-01-30"}, {"label": "Build", "start": "2027-02-01", "end": "2027-08-10"}]}))
+    };
+    let rated_limits = ["criteria_max", "criterion_chars"].map(|name| limit("option-comparison", "rated-matrix", name));
+    let dated_limits = ["events_max", "label_chars"].map(|name| limit("milestone-plan", "dated-schedule", name));
+    for (variant, make, [count, length]) in [("rated-matrix", &rated as &dyn Fn(usize, usize) -> RecipeInput, rated_limits), ("dated-schedule", &dated, dated_limits)] {
+        for (input, taken) in [(make(count, 4), true), (make(2, length), true), (make(count + 1, 4), false), (make(2, length + 1), false)] {
+            assert_eq!(recipes::prepare(&document.deck, &input, variant).map_err(|error| error.to_string()).err().is_none(), taken, "{variant}: {}", serde_json::to_string(&input.data).unwrap());
+        }
     }
 }
 
@@ -109,7 +137,9 @@ fn layer_recipe_table_uses_compact_header_and_matches_diagram_typography() {
     let table = elements.iter().find(|element| element["type"] == "table").unwrap();
     let heights = table["format"]["row_heights"]["values"].as_array().expect("a header must not inherit equal full-slot row heights");
     assert_eq!(heights.len(), 3);
-    assert!(heights[0].as_f64().unwrap() <= 56.0, "a one-line header must stay compact");
+    // On a page that is not full every row grows by up to a fifth.
+    let heights: Vec<f64> = heights.iter().map(|height| height.as_f64().unwrap()).collect();
+    assert!(heights[0] <= 56.0 * 1.2 && heights[0] < heights[2] && heights[2] < heights[1], "a one-line header must stay compact: {heights:?}");
     fn diagram_label_size(element: &Value) -> Option<f64> {
         if element["text"] == "Signals" { return element["font_size"].as_f64(); }
         element["children"].as_array().and_then(|children| children.iter().find_map(diagram_label_size))
@@ -628,7 +658,7 @@ fn recipe_protocol_previews_without_mutation_and_applies_the_exact_candidate_onc
     let input = layer_input();
     let before = serde_json::to_value(&document).unwrap();
     let catalog = execute_request(json!({"op": "recipe_catalog"})).unwrap();
-    assert_eq!(catalog["recipes"].as_array().unwrap().len(), 5);
+    assert_eq!(catalog["recipes"].as_array().unwrap().len(), 10);
     let recommendation = execute_request(json!({"op": "recommend_recipes", "intent": {"relationship": "layers", "item_count": 3}})).unwrap();
     assert_eq!(recommendation["candidates"].as_array().unwrap().len(), 2);
     let preview = execute_request(json!({"op": "preview_recipe", "document": document, "slide_id": "slide-1", "id": "recipe", "input": input, "variant": "diagram-table", "max_dimension": 640})).unwrap();
@@ -711,7 +741,144 @@ fn recipe_review_keeps_both_layer_headings_visible_and_bound_to_the_candidate() 
 fn recipe_review_rejects_table_content_that_requires_caption_size() {
     let document = create_with_setup("table-size-recipes".into(), "Synthetic recipes".into(), &PresentationSetup::default()).unwrap();
     let mut input = layer_input();
-    if let recipes::RecipeData::LayerRoleMap { layers, .. } = &mut input.data { layers[0].role = ["Measure"; 13].join("\n"); }
+    if let recipes::RecipeData::LayerRoleMap { layers, .. } = &mut input.data { layers[0].role = ["Measure"; 15].join("\n"); }
     let error = recipes::prepare(&document.deck, &input, "diagram-table").unwrap_err();
     assert!(error.to_string().contains("recipe table would shrink"), "recipe tables must not silently fall back from the paired body scale to caption size: {error}");
+}
+
+/// A page of a recipe that shows one figure.
+fn figure_page(data: &Value) -> RecipeInput {
+    serde_json::from_value(json!({
+        "version": 1, "title": "Synthetic page", "source_caption": "Synthetic example; not evidence.", "takeaway": "The figure carries this message.",
+        "notes": "Notes kept verbatim.", "data": data
+    })).unwrap_or_else(|error| panic!("{data}: {error}"))
+}
+
+/// Each variant of the five recipes that show one figure, with data for it and the preset that draws it.
+fn figures() -> Vec<(&'static str, &'static str, &'static str, Value)> {
+    let options = json!([{"label": "Build"}, {"label": "Buy", "highlight": true}, {"label": "Extend"}]);
+    let rated = json!([{"label": "Build"}, {"label": "Buy"}, {"label": "Extend"}]);
+    let events = json!([{"date": "2027-04-12", "label": "Kick-off"}, {"date": "2027-06-30", "label": "Pilot result"}]);
+    let peers = json!([{"label": "Collect", "detail": "Signals from every source."}, {"label": "Relate", "detail": "One context for all of them."}, {"label": "Act", "detail": "A response that somebody owns."}]);
+    vec![
+        ("option-comparison", "check-matrix", "matrix/checks", json!({"kind": "option_comparison", "criterion_heading": "Criterion", "options": options, "criteria": [
+            {"label": "Runs in our region", "cells": ["yes", "partial", "yes"]}, {"label": "Price per user", "cells": ["$12", "$9", "na"]}]})),
+        ("option-comparison", "rated-matrix", "matrix/harvey-balls", json!({"kind": "option_comparison", "options": rated, "criteria": [
+            {"label": "Coverage", "cells": ["1", "4", "3"]}, {"label": "Effort", "cells": ["0", "3", "2"]}], "scale": ["None", "Low", "Medium", "High", "Full"]})),
+        ("milestone-plan", "milestone-axis", "flow/milestones", json!({"kind": "milestone_plan", "events": [
+            {"date": "April", "label": "Kick-off", "detail": "Team and scope are agreed."}, {"date": "June", "label": "Pilot result", "emphasis": true}]})),
+        ("milestone-plan", "dated-schedule", "gantt-chart/schedule", json!({"kind": "milestone_plan", "events": events, "today": "2027-05-20", "tasks": [
+            {"label": "Prepare the pilot", "start": "2027-04-12", "end": "2027-05-14", "status": "done"}, {"label": "Run the pilot", "start": "2027-05-17", "end": "2027-06-25", "status": "active"}]})),
+        ("process-handoff", "swimlane", "flow/swimlane", json!({"kind": "process_handoff", "lanes": ["Requester", "Reviewer"], "steps": [
+            {"id": "ask", "label": "Request access", "lane": 0}, {"id": "check", "label": "Check the reason", "lane": 1}, {"id": "use", "label": "Use the system", "lane": 0}]})),
+        ("peer-concepts", "icon-rows", "list/icon-rows", json!({"kind": "peer_concepts", "peers": peers})),
+        ("peer-concepts", "icon-cards", "list-horizontal/icon-cards", json!({"kind": "peer_concepts", "peers": peers})),
+        ("architecture-overview", "layered-stack", "layer/stack", json!({"kind": "architecture_overview", "layers": [
+            {"label": "Channels", "items": [{"label": "Web"}, {"label": "Phone"}]}, {"label": "Services", "detail": "Orders and accounts", "emphasis": true}, {"label": "Data"}], "side": {"label": "Identity"}})),
+        ("architecture-overview", "container-diagram", "correlation/c4-container", json!({"kind": "architecture_overview", "system": "Order system", "elements": [
+            {"id": "clerk", "label": "Clerk", "kind": "person"}, {"id": "web", "label": "Web client", "kind": "container"}, {"id": "store", "label": "Order store", "kind": "database"}],
+            "relations": [{"from": "clerk", "to": "web", "label": "Places orders"}, {"from": "web", "to": "store", "label": "Reads"}]})),
+    ]
+}
+
+#[test]
+fn a_figure_recipe_draws_one_managed_part_above_its_takeaway() {
+    let catalog = recipes::catalog();
+    let listed: Vec<_> = catalog["recipes"].as_array().unwrap().iter().skip(5)
+        .flat_map(|entry| entry["variants"].as_array().unwrap().iter().map(|variant| (entry["id"].as_str().unwrap(), variant["id"].as_str().unwrap(), variant["part"].as_str().unwrap()))).collect();
+    let figures = figures();
+    assert_eq!(listed, figures.iter().map(|(recipe, variant, preset, _)| (*recipe, *variant, *preset)).collect::<Vec<_>>(), "the catalog lists what is drawn");
+    for design in [None, Some("trust"), Some("luxury")] {
+        let setup = PresentationSetup { design_preset: design.map(Into::into), ..Default::default() };
+        let document = create_with_setup("figure-recipes".into(), "Synthetic recipes".into(), &setup).unwrap();
+        for (recipe, variant, preset, data) in &figures {
+            let place = format!("{design:?}/{variant}");
+            let input = figure_page(data);
+            let prepared = recipes::prepare(&document.deck, &input, variant).unwrap_or_else(|error| panic!("{place}: {error}"));
+            assert_eq!(serde_json::to_value(prepared.composition()).unwrap()["pattern"]["id"], "focus/full", "{place}");
+            let result = apply(&document, &input, variant);
+            let slide = &result["document"]["deck"]["slides"][0];
+            let content: String = slide["elements"].as_array().unwrap().iter().map(text).collect();
+            for supplied in [&input.title, &input.source_caption, &input.takeaway] { assert!(content.contains(supplied.as_str()), "{place} lost {supplied}"); }
+            assert_eq!(slide["notes"], input.notes, "{place}");
+            let parts = result["document"]["parts"].as_array().unwrap();
+            assert_eq!(parts.len(), 1, "{place}");
+            assert_eq!(parts[0]["spec"]["preset"], **preset, "{place} of {recipe}");
+            let measured = execute_request(json!({"op": "measure_layout", "deck": result["document"]["deck"]})).unwrap();
+            assert!(measured["measurements"].as_array().unwrap().iter().all(|measurement| measurement["overflow"] != true), "{place}: {measured}");
+            let undo = execute_request(json!({"op": "undo_transaction", "document": result["document"], "expected_revision": result["document"]["revision"], "receipt": result["receipt"]})).unwrap();
+            assert_eq!(undo["document"]["hash"], document.hash, "{place}: one undo takes the page away");
+            let exported = execute_request(json!({"op": "export_presentation", "document": result["document"]})).unwrap();
+            let opened = execute_request(json!({"op": "open_presentation", "id": "figure-reopened", "base64": exported["base64"]})).unwrap();
+            assert_eq!((opened["document"]["parts"][0]["spec"]["preset"].as_str(), opened["document"]["parts"][0]["stale"].as_bool()), (Some(*preset), Some(false)), "{place} stays an editable part");
+        }
+    }
+}
+
+#[test]
+fn a_figure_recipe_refuses_what_its_variant_would_leave_out() {
+    let document = create_with_setup("figure-refusals".into(), "Synthetic recipes".into(), &PresentationSetup::default()).unwrap();
+    let figures = figures();
+    let data = |variant: &str| figures.iter().find(|figure| figure.1 == variant).unwrap().3.clone();
+    let with = |variant: &str, path: &str, value: Value| {
+        let mut data = data(variant);
+        let (parent, field) = path.rsplit_once('/').unwrap();
+        data.pointer_mut(parent).unwrap_or_else(|| panic!("no {parent} in {variant}"))[field] = value;
+        data
+    };
+    let cases = [
+        ("check-matrix", with("check-matrix", "/scale", json!(["a", "b", "c", "d", "e"])), "recipe scale: check-matrix does not show it; use rated-matrix"),
+        ("rated-matrix", with("rated-matrix", "/scale", json!(["Low", "High"])), "recipe scale has 2 words; rated-matrix requires five"),
+        ("rated-matrix", with("rated-matrix", "/criteria/0/cells", json!(["1", "yes", "3"])), "recipe criteria/0/cells/1 is \"yes\"; rated-matrix takes levels from 0 to 4"),
+        ("rated-matrix", with("rated-matrix", "/criteria/1/cells", json!(["1", "2"])), "recipe criteria/1/cells has 2 of 3 entries"),
+        ("rated-matrix", with("rated-matrix", "/options/1/highlight", json!(true)), "recipe options/1/highlight: rated-matrix does not show it"),
+        ("milestone-axis", with("milestone-axis", "/today", json!("2027-05-20")), "recipe today: milestone-axis does not show it; use dated-schedule"),
+        ("dated-schedule", with("dated-schedule", "/tasks", json!([])), "recipe tasks is empty; dated-schedule requires 1-10 tasks"),
+        ("dated-schedule", with("dated-schedule", "/events/1/detail", json!("Two sites")), "recipe events/1/detail: dated-schedule does not show it"),
+        ("swimlane", with("swimlane", "/steps/1/lane", json!(0)), "recipe steps are all in one lane"),
+        ("icon-rows", with("icon-rows", "/peers/2/tag", json!("New")), "recipe peers/2/tag: icon-rows does not show it; use icon-cards"),
+        ("layered-stack", with("layered-stack", "/system", json!("Order system")), "recipe system: layered-stack does not show it; use container-diagram"),
+        ("container-diagram", with("container-diagram", "/side", json!({"label": "Identity"})), "recipe side: container-diagram does not show it; use layered-stack"),
+        ("swimlane", data("icon-rows"), "peer-concepts requires icon-rows or icon-cards"),
+    ];
+    for (variant, data, expected) in cases {
+        let error = recipes::prepare(&document.deck, &figure_page(&data), variant).err().unwrap_or_else(|| panic!("{variant} accepts {data}")).to_string();
+        assert!(error.contains(expected), "{variant}: {error}");
+    }
+    // The part itself refuses what is not one of its values, and one step more than a page holds needs a second page.
+    assert!(recipes::prepare(&document.deck, &figure_page(&with("check-matrix", "/criteria/0/cells", json!(["yes", "no"]))), "check-matrix").is_err());
+    let steps: Vec<_> = (0..13).map(|step| json!({"id": format!("s{step}"), "label": "Step", "lane": step % 2})).collect();
+    let error = recipes::prepare(&document.deck, &figure_page(&with("swimlane", "/steps", json!(steps))), "swimlane").unwrap_err();
+    assert!(matches!(&error, aislide_core::Error::Limit(message) if message.contains("13 entries")), "{error}");
+}
+
+#[test]
+fn every_relation_has_a_recipe_and_the_reader_goal_names_the_first_variant() {
+    let recommend = |relationship: &str, item_count: usize, goal: Option<&str>| execute_request(json!({"op": "recommend_recipes", "intent": {"relationship": relationship, "item_count": item_count, "reader_goal": goal}}));
+    for (relationship, count, goal, recipe, variants) in [
+        ("comparison", 3, Some("compare_options"), "option-comparison", vec!["check-matrix", "rated-matrix"]),
+        ("comparison", 7, None, "option-comparison", vec!["rated-matrix"]),
+        ("milestones", 4, None, "milestone-plan", vec!["milestone-axis", "dated-schedule"]),
+        ("milestones", 4, Some("plan_actions"), "milestone-plan", vec!["dated-schedule", "milestone-axis"]),
+        ("milestones", 9, None, "milestone-plan", vec!["dated-schedule"]),
+        ("sequence", 6, Some("trace_flow"), "process-handoff", vec!["swimlane"]),
+        ("peers", 3, Some("scan_peers"), "peer-concepts", vec!["icon-rows", "icon-cards"]),
+        ("peers", 6, None, "peer-concepts", vec!["icon-rows", "icon-cards"]),
+        ("architecture", 5, None, "architecture-overview", vec!["layered-stack", "container-diagram"]),
+        ("architecture", 5, Some("trace_flow"), "architecture-overview", vec!["container-diagram", "layered-stack"]),
+    ] {
+        let report = recommend(relationship, count, goal).unwrap();
+        let candidates = report["candidates"].as_array().unwrap();
+        assert_eq!(report["status"], "candidates_ready", "{relationship}");
+        assert!(candidates.iter().all(|candidate| candidate["recipe_id"] == recipe && candidate["missing_inputs"].as_array().unwrap().is_empty()), "{report}");
+        assert_eq!(candidates.iter().map(|candidate| candidate["variant"].as_str().unwrap()).collect::<Vec<_>>(), variants, "{relationship}/{count}/{goal:?}");
+        // A variant that is left out for its capacity says so, and what to use instead.
+        let left_out = report["rejected"].as_array().unwrap();
+        assert_eq!(left_out.len(), if variants.len() == 1 && relationship != "sequence" { 1 } else { 0 }, "{report}");
+        assert!(left_out.iter().all(|entry| entry["code"] == "too_many_items" && entry["reason"].as_str().unwrap().contains("holds at most") && !entry["alternative"].as_str().unwrap().is_empty()), "{report}");
+    }
+    for (relationship, count, limit) in [("comparison", 9, "2-8"), ("peers", 7, "2-6"), ("milestones", 11, "2-10"), ("sequence", 1, "2-12")] {
+        let error = recommend(relationship, count, None).unwrap_err().to_string();
+        assert!(error.contains(&format!("requires {limit} items")), "{relationship}: {error}");
+    }
 }

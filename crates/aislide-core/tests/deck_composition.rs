@@ -22,8 +22,8 @@ fn guided(parts: &[&str]) -> Value {
 #[test]
 fn issue85_part_catalog_lists_diagram_custom_as_a_related_part_with_an_example_add_part_accepts() {
     let catalog = catalog();
-    // The 144 presets are unchanged; the managed graph is listed beside them.
-    assert_eq!(catalog["presets"].as_array().unwrap().len(), 144);
+    // The managed graph is listed beside the 154 presets, not among them.
+    assert_eq!(catalog["presets"].as_array().unwrap().len(), 154);
     let related = catalog["related"].as_array().unwrap();
     assert_eq!(related.len(), 1);
     let entry = &related[0];

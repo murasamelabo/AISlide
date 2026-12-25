@@ -1,6 +1,7 @@
 ﻿import type { CSSProperties } from 'react'
 import type { Element, Gradient, Theme, VectorPath, VisualStyle } from './types'
 import { cssColor } from './design'
+import { shapeParts } from './preset-shapes'
 
 export function visualOf(element: Element): VisualStyle | undefined {
   return 'visual' in element ? element.visual ?? undefined : undefined
@@ -19,7 +20,6 @@ export function visualWarnings(element: Element): string[] {
   if (visual?.shadow || visual?.glow || visual?.soft_edge || visual?.reflection) warnings.push('Effects are browser approximations')
   if (visual?.reflection?.blur) warnings.push('Reflection-only blur is preserved, not previewed')
   if (visual?.text_warp) warnings.push('WordArt uses core-shaped glyph outlines with default-adjustment approximation; not Office parity')
-  if (visual?.adjustments?.length) warnings.push('Preset adjustments use a bounded preview mapping')
   if ('format' in element && element.type !== 'table' && element.format?.paragraphs?.some((paragraph) => paragraph.tabs?.some((tab) => tab.alignment !== 'left'))) warnings.push('Centered, right and decimal tabs use a grid approximation')
   if ('format' in element && element.type !== 'table' && element.format?.hyperlink) warnings.push('Hyperlink retained; canvas text does not navigate')
   return warnings
@@ -65,8 +65,8 @@ export function pathData(path: VectorPath, width: number, height: number): strin
   }).join(' ')
 }
 
-export function pictureMask(mask: VisualStyle['picture_mask']): string | undefined {
-  return mask ? { ellipse: 'ellipse(50% 50% at 50% 50%)', round_rect: 'inset(0 round 16.667%)', diamond: 'polygon(50% 0,100% 50%,50% 100%,0 50%)', hexagon: 'polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%)' }[mask] : undefined
+export function pictureMask(mask: VisualStyle['picture_mask'], width: number, height: number): string | undefined {
+  return mask ? `path("${shapeParts(mask === 'round_rect' ? 'roundRect' : mask, width, height)[0].d}")` : undefined
 }
 
 export function svgImageSource(svg: string): string {

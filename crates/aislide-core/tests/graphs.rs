@@ -53,10 +53,10 @@ fn layout_graph_matches_existing_grid_and_preserves_node_edge_properties() {
         {"id":"store","label":"Store","kind":"cylinder"}
     ],"edges":[{"id":"request","source":"client","target":"api","label":"HTTPS","source_port":"right","target_port":"left","route":"manual","waypoints":[[500,200]],"source_offset":0.2,"target_offset":-0.2,"color":"@accent3","stroke_width":2,"label_color":"@dk2","label_font_size":14,"label_placement":{"position":0.3,"side":"below","offset":8},"badge":{"number":1},"arrow":false,"start_arrow":true,"dashed":true}]});
     for show_title in [true, false] {
-        for columns in [None, Some(2)] {
+        // Without `columns` a diagram with edges is arranged along them: see graph_arrange.rs.
+        for columns in [3, 2] {
             input["show_title"] = json!(show_title);
-            input.as_object_mut().unwrap().remove("columns");
-            if let Some(columns) = columns { input["columns"] = json!(columns); }
+            input["columns"] = json!(columns);
             let before = input.clone();
             let positioned = execute_request(json!({"op":"layout_graph","input":input})).unwrap();
             let mut seed = input.clone();
@@ -64,7 +64,7 @@ fn layout_graph_matches_existing_grid_and_preserves_node_edge_properties() {
             for node in seed["nodes"].as_array_mut().unwrap() {
                 node["x"] = json!(0); node["y"] = json!(if show_title { 88 } else { 0 });
             }
-            let expected = execute_request(json!({"op":"transform_graph","spec":seed,"operations":[{"op":"layout","columns":columns.unwrap_or(3)}]})).unwrap();
+            let expected = execute_request(json!({"op":"transform_graph","spec":seed,"operations":[{"op":"layout","columns":columns}]})).unwrap();
             assert_eq!(positioned, expected);
             assert_eq!(input, before);
             assert_eq!(positioned["groups"], json!([]));
@@ -86,7 +86,7 @@ fn layout_graph_matches_existing_grid_and_preserves_node_edge_properties() {
 #[test]
 fn layout_graph_rejects_unsupported_fields_and_invalid_graphs() {
     let input = json!({"version":1,"title":"Strict input","nodes":[{"id":"first","label":"First"},{"id":"second","label":"Second"}],"edges":[{"id":"edge","source":"first","target":"second"}]});
-    for (field, value) in [("groups", json!([])), ("groups", Value::Null), ("layout", json!("hierarchical")), ("columns", json!(0)), ("columns", json!(9)), ("columns", json!(1.5)), ("columns", Value::Null), ("version", json!(2)), ("nodes", json!([])), ("title", json!("x".repeat(81)))] {
+    for (field, value) in [("groups", Value::Null), ("layout", json!("hierarchical")), ("columns", json!(0)), ("columns", json!(9)), ("columns", json!(1.5)), ("columns", Value::Null), ("version", json!(2)), ("nodes", json!([])), ("title", json!("x".repeat(81)))] {
         let mut invalid = input.clone(); invalid[field] = value;
         assert!(execute_request(json!({"op":"layout_graph","input":invalid})).is_err(), "accepted {field}");
     }
@@ -1024,9 +1024,46 @@ fn graph_manual_routes_and_offsets_reject_ambiguous_or_unsupported_input() {
         let mut spec = graph(); spec["edges"][0].as_object_mut().unwrap().extend(edge.as_object().unwrap().clone());
         assert!(execute_request(json!({"op":"create_graph","id":"invalid-manual","spec":spec})).is_err(), "{edge}");
     }
-    for kind in ["cylinder", "cloud"] {
-        let mut spec = graph(); spec["nodes"][0]["kind"] = json!(kind); spec["edges"][0]["source_offset"] = json!(0.2);
-        assert!(execute_request(json!({"op":"create_graph","id":"unsupported-offset","spec":spec})).unwrap_err().to_string().contains("offset"));
+}
+
+/// Several arrows at a database or a network begin side by side on its outline, in the drawing, in the file and in the file that is opened again.
+#[test]
+fn arrows_join_a_cylinder_and_a_cloud_beside_the_middle_of_a_side() {
+    let number = |value: &Value| value.as_f64().unwrap();
+    for (kind, preset) in [("cylinder", "can"), ("cloud", "cloud")] {
+        for (port, other) in [("right", "left"), ("left", "right"), ("top", "bottom"), ("bottom", "top")] {
+            let spec = json!({"version":1,"title":"Ports","show_title":false,"groups":[],
+                "nodes":[{"id":"store","label":"Orders","kind":kind,"x":480,"y":200,"width":200,"height":96},
+                    {"id":"app","label":"App","x":if port == "right" { 900 } else if port == "left" { 40 } else { 480 },"y":if port == "top" { 20 } else if port == "bottom" { 400 } else { 200 },"width":200,"height":96}],
+                "edges":[{"id":"write","source":"app","target":"store","source_port":other,"target_port":port,"source_offset":-0.2,"target_offset":-0.2},
+                    {"id":"read","source":"store","target":"app","source_port":port,"target_port":other,"source_offset":0.2,"target_offset":0.2}]});
+            let graph = execute_request(json!({"op":"create_graph","id":"ports","spec":spec})).unwrap();
+            let children = graph["children"].as_array().unwrap();
+            let store = children.iter().find(|child| child["id"].as_str().unwrap().ends_with("-n-store")).unwrap();
+            assert_eq!(store["preset"], preset);
+            let sites = store["visual"]["connection_sites"].as_array().unwrap();
+            assert_eq!(sites.len(), 2);
+            let upright = matches!(port, "top" | "bottom");
+            for (site, along) in sites.iter().zip([0.3, 0.7]) {
+                let (along_side, inside) = if upright { (number(&site["x"]), number(&site["y"])) } else { (number(&site["y"]), number(&site["x"])) };
+                assert_eq!(along_side, along, "{kind} {port}");
+                let depth = if matches!(port, "right" | "bottom") { 1.0 - inside } else { inside };
+                // The sides of a cylinder are straight there, its lid falls by a twelfth of 12 pixels, and a cloud is round everywhere.
+                match (kind, upright) {
+                    ("cylinder", false) => assert_eq!(depth, 0.0),
+                    ("cylinder", true) => assert!((depth * 96.0 - 12.0 * (1.0 - 0.84_f64.sqrt())).abs() < 0.01, "{port} {depth}"),
+                    _ => assert!((0.0..0.2).contains(&depth), "{port} {depth}"),
+                }
+            }
+            let ends: Vec<_> = children.iter().filter(|child| child["type"] == "connector").map(|child| (number(&child["x"]), number(&child["y"]))).collect();
+            assert!(ends.len() == 2 && ends[0] != ends[1], "{kind} {port}: {ends:?}");
+            let exported = execute_request(json!({"op":"export","deck":deck(graph.clone())})).unwrap();
+            let opened = execute_request(json!({"op":"open_presentation","id":"ports","base64":exported["base64"]})).unwrap();
+            // The first warning says what an opened file is in general.
+            assert_eq!(opened["warnings"].as_array().unwrap().len(), 1, "{kind} {port}: {}", opened["warnings"]);
+            let again = opened["document"]["deck"]["slides"][0]["elements"].as_array().unwrap().last().unwrap()["children"].as_array().unwrap().iter().find(|child| child["preset"] == preset).unwrap().clone();
+            assert_eq!(again["visual"]["connection_sites"], store["visual"]["connection_sites"], "{kind} {port}");
+        }
     }
 }
 
@@ -1923,7 +1960,7 @@ fn graph_contract_rejects_ambiguous_ids_missing_endpoints_and_excessive_counts()
     let catalog = execute_request(json!({"op":"graph_catalog"})).unwrap();
     assert_eq!(catalog["limits"]["nodes"], 48);
     assert!(catalog["examples"].as_array().is_some_and(|examples| examples.len() >= 3));
-    assert_eq!(execute_request(json!({"op":"part_catalog"})).unwrap()["presets"].as_array().unwrap().len(), 144);
+    assert_eq!(execute_request(json!({"op":"part_catalog"})).unwrap()["presets"].as_array().unwrap().len(), 154);
 }
 
 #[test]
@@ -2607,4 +2644,93 @@ fn issue143_an_icon_label_without_detail_starts_under_the_icon_like_one_with_det
     let with_detail = gap(json!({}));
     let without_detail = gap(json!({"detail":null,"detail_font_size":null,"height":124}));
     assert!((with_detail - 8.0).abs() < 1e-6 && (without_detail - 8.0).abs() < 1e-6, "{with_detail} / {without_detail}");
+}
+
+fn issue159_graph(node: Value) -> Value {
+    let mut first = json!({"id":"a","label":"大きい文字","x":40,"y":40,"width":64,"height":40,"font_size":40});
+    for (name, value) in node.as_object().unwrap() { first[name] = value.clone(); }
+    json!({"version":1,"title":"構成","show_title":false,"nodes":[first,{"id":"b","label":"B","x":900,"y":40,"width":200,"height":80}],"edges":[]})
+}
+
+/// Issue #159: a wrapped label that is still too tall for its node was drawn smaller, down to 12px, and the diagnostics only said that it
+/// wraps. A warning now gives the size that was asked for and the size that was drawn, and the height that it names holds the label.
+#[test]
+fn issue159_a_label_that_is_drawn_smaller_than_its_font_size_is_a_warning() {
+    let created = |node: Value| execute_request(json!({"op":"create_graph","id":"sizes","spec":issue159_graph(node),"include_diagnostics":true})).unwrap();
+    let codes = |result: &Value| result["diagnostics"]["findings"].as_array().unwrap().iter().map(|finding| (finding["code"].as_str().unwrap().to_owned(), finding["severity"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
+    let pair = |code: &str, severity: &str| (code.to_owned(), severity.to_owned());
+    let mut nodes = vec![json!({}), json!({"label":"OpenTelemetryCollectorExporter","width":200,"height":80}), json!({"label":"二行に\n分けた見出し","width":160,"height":70}), json!({"label":"二行に\n分けた見出し","width":160,"height":70,"label_fit":"shrink"})];
+    for kind in ["rectangle", "ellipse", "diamond", "cylinder", "cloud"] { nodes.push(json!({"kind":kind,"label":"大きい文字の見出し","width":220,"height":90})); }
+    for node in nodes {
+        let result = created(node.clone());
+        let drawn = embedded_label(&result["element"], "-nt-a")["font_size"].as_f64().unwrap();
+        assert!((12.0..40.0).contains(&drawn), "{node}: {drawn}");
+        let finding = result["diagnostics"]["findings"].as_array().unwrap().iter().find(|finding| finding["code"] == "GRAPH_NODE_LABEL_SHRUNK").unwrap_or_else(|| panic!("{node}: {result}"));
+        assert_eq!((&finding["severity"], &finding["entity_id"], finding["font_size"].as_f64()), (&json!("warning"), &json!("a"), Some(drawn)), "{node}");
+        let message = finding["message"].as_str().unwrap();
+        assert!(message.contains(&format!("drawn at {drawn:.1}px instead of 40.0px")), "{message}");
+        // The advice is one that works.
+        let height: f64 = message.split("about ").nth(1).unwrap().split("px").next().unwrap().parse().unwrap();
+        let mut taller = node.clone();
+        taller["height"] = json!(height);
+        let result = created(taller);
+        assert_eq!(embedded_label(&result["element"], "-nt-a")["font_size"], 40.0, "{node}: {height}");
+        assert!(!codes(&result).iter().any(|(code, _)| code == "GRAPH_NODE_LABEL_SHRUNK"), "{node}: {result}");
+    }
+    // A label that keeps its size is not reported, and one that may shrink is reported as before.
+    assert_eq!(codes(&created(json!({"width":300,"height":120}))), []);
+    assert_eq!(codes(&created(json!({"label_fit":"shrink"}))), [pair("GRAPH_NODE_LABEL_SHRINK_LIMIT", "warning")]);
+    assert_eq!(codes(&created(json!({"label_fit":"shrink","width":200,"height":80}))), [pair("GRAPH_NODE_LABEL_SHRUNK", "info")]);
+}
+
+/// Issue #159: the edit of the diagram, the preflight and a reopened presentation say the same. Preflight does not advise a larger font size
+/// for a label that already asks for more than the floor.
+#[test]
+fn issue159_edits_and_preflight_name_the_node_whose_label_is_drawn_smaller() {
+    let added = lane_result(issue159_graph(json!({})));
+    let finding = added["diagnostics"]["findings"].as_array().unwrap().iter().find(|finding| finding["code"] == "GRAPH_NODE_LABEL_SHRUNK").unwrap_or_else(|| panic!("{added}")).clone();
+    assert_eq!((&finding["graph_id"], &finding["slide_id"]), (&json!("lanes"), &json!("slide-1")));
+    let saved = execute_request(json!({"op":"export_presentation","document":added["document"]})).unwrap();
+    let reopened = execute_request(json!({"op":"open_presentation","id":"issue159","base64":saved["base64"]})).unwrap()["document"].clone();
+    for document in [&added["document"], &reopened] {
+        let shrunk = preflight_codes(document, "GRAPH_NODE_LABEL_SHRUNK");
+        assert_eq!(shrunk.len(), 1, "{shrunk:?}");
+        assert_eq!((&shrunk[0]["severity"], &shrunk[0]["part_ids"]), (&json!("warning"), &json!(["lanes"])));
+        assert!(shrunk[0]["message"].as_str().unwrap().starts_with("Node 'a' of diagram 'lanes': Node label is drawn at 14.0px instead of 40.0px"), "{}", shrunk[0]);
+        let small = preflight_codes(document, "SMALL_TEXT").into_iter().find(|finding| finding["element_ids"][0].as_str().unwrap().ends_with("-n-a")).unwrap();
+        assert!(small["message"].as_str().unwrap().contains("the node asks for 40.0px through font_size; its label_fit is wrap"), "{small}");
+        let advice = small["suggestions"].to_string();
+        assert!(!advice.contains("Raise font_size") && advice.contains("Make node 'a' wider or taller"), "{small}");
+    }
+    // A label whose own size is below the floor still gets the advice to raise it.
+    let low = lane_result(issue159_graph(json!({"font_size":13,"width":300,"height":120})));
+    let small = preflight_codes(&low["document"], "SMALL_TEXT").into_iter().find(|finding| finding["element_ids"][0].as_str().unwrap().ends_with("-n-a")).unwrap();
+    assert!(small["suggestions"].to_string().contains("Raise font_size on node 'a' to at least 16"), "{small}");
+}
+
+/// Issue #159, the same for the text under a heading: a layout that is lower than the diagram leaves a detail less room, and it was drawn
+/// smaller although `detail_fit` was not `shrink`.
+#[test]
+fn issue159_a_layout_that_reduces_a_detail_is_reported() {
+    let graph = json!({"version":1,"title":"構成","show_title":false,"nodes":[{"id":"n","label":"見出し","detail":"説明の文が二行に渡る長さになっている場合の例です","font_size":28,"detail_font_size":16,"x":40,"y":40,"width":240,"height":120}],"edges":[]});
+    let part = |height: u32| execute_request(json!({"op":"create_presentation","id":"issue159","title":"Layout"})).and_then(|document| execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part",
+        "spec":{"version":1,"preset":"diagram/custom","title":"構成","data":{"kind":"diagram","graph":graph},"layout":{"x":64,"y":100,"width":1152,"height":height,"show_title":false}}}))).unwrap();
+    let detail = |result: &Value| embedded_label(&result["document"]["deck"]["slides"][0]["elements"][0], "-nd-n")["font_size"].as_f64().unwrap();
+    let reported = |result: &Value| result["diagnostics"]["findings"].as_array().unwrap().iter().filter(|finding| finding["code"] == "GRAPH_NODE_DETAIL_SHRUNK").cloned().collect::<Vec<_>>();
+    let full = part(512);
+    assert_eq!((detail(&full), reported(&full)), (16.0, Vec::new()));
+    let lower = part(320);
+    let drawn = detail(&lower);
+    assert!((12.0..16.0).contains(&drawn), "{drawn}");
+    let found = reported(&lower);
+    assert!(found.len() == 1 && found[0]["severity"] == "warning" && found[0]["font_size"] == drawn, "{found:?}");
+    assert!(found[0]["message"].as_str().unwrap().contains(&format!("drawn at {drawn:.1}px instead of 16.0px, its detail_font_size")), "{found:?}");
+    // The label is reduced as well, and the height that would do for the label alone is no advice for the two.
+    let label = lower["diagnostics"]["findings"].as_array().unwrap().iter().find(|finding| finding["code"] == "GRAPH_NODE_LABEL_SHRUNK").unwrap_or_else(|| panic!("{lower}"));
+    assert!(label["message"].as_str().unwrap().contains("Make the node taller or wider"), "{label}");
+    let saved = execute_request(json!({"op":"export_presentation","document":lower["document"]})).unwrap();
+    let reopened = execute_request(json!({"op":"open_presentation","id":"issue159-layout","base64":saved["base64"]})).unwrap()["document"].clone();
+    for document in [&lower["document"], &reopened] {
+        for code in ["GRAPH_NODE_DETAIL_SHRUNK", "GRAPH_NODE_LABEL_SHRUNK"] { assert_eq!(preflight_codes(document, code).len(), 1, "{code}"); }
+    }
 }

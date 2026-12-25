@@ -248,7 +248,7 @@ fn refresh_captions(deck: &mut Deck, state: &mut ReferenceState) -> Result<()> {
         if let Some(family) = &format.font_family {
             theme.fonts.minor = match family.as_str() { "@major" => theme.fonts.major.clone(), "@minor" => theme.fonts.minor.clone(), _ => family.clone() };
         }
-        let frame = format.content_frame(*width, *height, false);
+        let frame = format.padded(*width, *height);
         let available_width = frame[2].min(*width - 16.0);
         let available_height = frame[3].min(*height - 16.0);
         let (per_line, _) = caption_metrics(available_width + 16.0, *font_size, &theme)?;
@@ -274,6 +274,51 @@ fn footer_clear(deck: &Deck, page: usize, height: f64) -> Result<bool> {
         let overlap = bounds.intersect(footer);
         overlap.width() <= 0.0 || overlap.height() <= 0.0
     }))
+}
+
+/// The left edge and the top of a marker of `width` by `height` beside what stands at the foot of a page, as near to the bottom and to the
+/// right edge as possible: AISlide's own slides fill their body down to the source line, and between that line and the page number there is
+/// room for a short marker (issue 161). With `lines`, one line of text above them takes only its own place too, on a page that has one.
+fn beside_foot(deck: &Deck, page: usize, width: f64, height: f64, lines: bool) -> Result<Option<[f64; 2]>> {
+    let taken = crate::authoring_preflight::foot_obstacles(deck, page, lines)?;
+    if lines && taken == crate::authoring_preflight::foot_obstacles(deck, page, false)? { return Ok(None); }
+    let taken: Vec<_> = taken.into_iter().map(|bounds| bounds.inflate(8.0, 8.0)).collect();
+    let maximum = f64::from(deck.height) - 24.0 - height;
+    let mut tops = vec![maximum];
+    tops.extend(taken.iter().map(|bounds| bounds.y0 - height));
+    tops.retain(|top| (f64::from(deck.height) * 0.75..=maximum).contains(top));
+    tops.sort_by(|left, right| right.total_cmp(left));
+    for top in tops {
+        let mut row: Vec<_> = taken.iter().filter(|bounds| bounds.y0 < top + height && bounds.y1 > top).collect();
+        row.sort_by(|left, right| right.x1.total_cmp(&left.x1));
+        // The gaps of this row, from the right margin to the left one.
+        let mut end = f64::from(deck.width) - 32.0;
+        for bounds in row {
+            if end - bounds.x1.max(32.0) >= width { return Ok(Some([end - width, top])); }
+            end = end.min(bounds.x0);
+        }
+        if end - 32.0 >= width { return Ok(Some([end - width, top])); }
+    }
+    Ok(None)
+}
+
+/// The frame of a marker on a thin line that runs across the page, such as the rule of a design preset between the body and the footer. Such a
+/// line takes little room: the text may come as near as 4 px to it and keeps the usual 8 px from everything above. The frame is as high as its
+/// text here, because the room that a frame has to spare elsewhere is what is missing between such a rule and the body.
+fn above_rule(deck: &Deck, page: usize, text: &str, size: f64, theme: &crate::design::Theme) -> Result<Option<[f64; 4]>> {
+    let (width, height) = (f64::from(deck.width), f64::from(deck.height));
+    let taken = crate::authoring_preflight::foot_obstacles(deck, page, false)?;
+    let mut rules: Vec<_> = taken.iter().filter(|bounds| bounds.height() <= 3.0 && bounds.width() >= width / 2.0).collect();
+    rules.sort_by(|left, right| right.y0.total_cmp(&left.y0));
+    for rule in rules {
+        let (left, right) = (rule.x0.max(32.0), rule.x1.min(width - 32.0));
+        let needed = text_height(text, right - left, size, theme)? - 16.0;
+        let above = taken.iter().filter(|other| other.y0 < rule.y0 && other.x0 < right + 8.0 && other.x1 > left - 8.0).map(|other| other.y1).fold(0.0, f64::max);
+        let clearance = (rule.y0 - above - 8.0 - needed).min(8.0);
+        let top = rule.y0 - clearance - needed;
+        if clearance >= 4.0 && top >= height * 0.75 && top + needed <= height - 24.0 { return Ok(Some([left, top, right - left, needed])); }
+    }
+    Ok(None)
 }
 
 fn marker_top(deck: &Deck, page: usize, height: f64) -> Result<f64> {
@@ -327,7 +372,7 @@ fn arrange(document: &mut Document) -> Result<()> {
     let height = f64::from(document.deck.height);
     if width < 240.0 || height < 240.0 { return Err(Error::Invalid("references require a canvas at least 304x240 pixels".into())); }
     let size = state.options.font_size;
-    let appendix_layout = document.deck.design.as_ref().and_then(|design| design.layouts.iter().find(|layout| layout.elements.is_empty())).cloned();
+    let appendix_layout = document.deck.design.as_ref().and_then(crate::design::Design::open_layout).cloned();
     let appendix_theme = document.deck.design.as_ref().zip(appendix_layout.as_ref()).map(|(design, layout)| crate::design::master_theme(design, &layout.master_id).clone()).unwrap_or_default();
     let theme_color = crate::design::resolve_color("@dk1", Some(&appendix_theme));
     let appendix_color = if crate::review::contrast_ratio(&theme_color, "FFFFFF")? >= 4.5 { theme_color } else { "000000".into() };
@@ -364,8 +409,20 @@ fn arrange(document: &mut Document) -> Result<()> {
             appendix.extend(cited.iter().map(|(number, _)| *number));
             let text = format!("{}: {}", state.options.title.lines().collect::<Vec<_>>().join(" "), cited.iter().map(|(number, _)| format!("[{}]", number + 1)).collect::<Vec<_>>().join(" "));
             let needed = text_height(&text, width, size, &theme)?;
-            let top = marker_top(&document.deck, page, needed)?;
-            add(&mut document.deck.slides[page], &mut state, text_element("aislide-ref-marker".into(), text, 32.0, top, width, needed, size, color, None))?;
+            let [x, top, width, needed] = match marker_top(&document.deck, page, needed) {
+                Ok(top) => [32.0, top, width, needed],
+                Err(refused) => {
+                    // As wide as its text on one line, with a tenth to spare for another program's fonts.
+                    let (line, _) = crate::layout::graph_text_metrics(&text, 10000.0, 10000.0, size, false, &theme)?;
+                    let narrow = (f64::from(line.measured_width) * 1.1 + 16.0).ceil();
+                    if let Some([x, top]) = beside_foot(&document.deck, page, narrow, needed, false)? { [x, top, narrow, needed] }
+                    else if let Some(frame) = above_rule(&document.deck, page, &text, size, &theme)? { frame }
+                    // On a title slide the date and the footer follow each other closely. A frame that is as high as its text fits beside the lower one.
+                    else if let Some([x, top]) = beside_foot(&document.deck, page, narrow, needed - 16.0, true)? { [x, top, narrow, needed - 16.0] }
+                    else { return Err(refused); }
+                }
+            };
+            add(&mut document.deck.slides[page], &mut state, text_element("aislide-ref-marker".into(), text, x, top, width, needed, size, color, None))?;
         }
     }
     if !appendix.is_empty() && !readable_links(&appendix_theme, "FFFFFF")? {

@@ -25,16 +25,18 @@ pub fn elements(document: &Document, expected_revision: u64, slide_id: &str, ope
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
     if operations.is_empty() || operations.len() > 128 { return Err(Error::Limit("element editing requires 1-128 operations".into())); }
     let mut deck = document.deck.clone(); let mut parts = document.parts.clone(); let mut bindings = document.bindings.clone();
+    let canvas = (f64::from(deck.width), f64::from(deck.height));
     let slide = deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide not found".into()))?;
     for operation in operations {
         let id = match operation { ElementOperation::Duplicate { id, .. } | ElementOperation::Remove { id } | ElementOperation::Order { id, .. } => id };
-        let index = slide.elements.iter().position(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid("element not found".into()))?;
+        let index = slide.elements.iter().position(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid(format!("element not found: {id}")))?;
         match operation {
             ElementOperation::Remove { .. } => {
                 let removed: std::collections::BTreeSet<_> = element_list(&[slide.elements[index].clone()]).iter().map(|element| element.bounds().0.to_owned()).collect();
                 slide.elements.retain(|element| element.bounds().0 != id && !matches!(element, Element::Connector { start, end, .. } if [start,end].into_iter().flatten().any(|connection| removed.contains(&connection.element_id))));
                 parts.retain(|part| part.slide_id != slide_id || &part.element_id != id);
                 bindings.retain(|binding| binding.slide_id != slide_id || !removed.contains(&binding.element_id));
+                crate::review::forget_removed(slide);
             }
             ElementOperation::Order { index: target, .. } => {
                 if *target >= slide.elements.len() { return Err(Error::Invalid("element order is outside the slide".into())); }
@@ -44,7 +46,7 @@ pub fn elements(document: &Document, expected_revision: u64, slide_id: &str, ope
                 identity(new_id)?; valid_text(new_id, 40)?;
                 let source = &slide.elements[index];
                 let part = parts.iter().find(|part| part.slide_id == slide_id && &part.element_id == id).cloned();
-                if part.as_ref().is_some_and(|part| part.stale) { return Err(Error::Conflict(format!("stale part metadata cannot be duplicated (slide_id={slide_id}, element_id={id}); call detach_part to remove only metadata (native shapes remain), or insert a new managed part"))); }
+                if part.as_ref().is_some_and(|part| part.edited()) { return Err(Error::Conflict(format!("stale part metadata cannot be duplicated (slide_id={slide_id}, element_id={id}); call detach_part to remove only metadata (native shapes remain), or insert a new managed part"))); }
                 if part.is_none() { crate::native_save::check_duplicate(document, slide_id, source)?; }
                 let mapping: std::collections::BTreeMap<_, _> = element_list(&[source.clone()]).iter().enumerate().map(|(index, element)| (element.bounds().0.to_owned(), if index == 0 { new_id.clone() } else { format!("{new_id}-{index}") })).collect();
                 fn rename(value: &mut serde_json::Value, mapping: &std::collections::BTreeMap<String, String>) {
@@ -53,11 +55,14 @@ pub fn elements(document: &Document, expected_revision: u64, slide_id: &str, ope
                     if let Some(children) = value.get_mut("children").and_then(|children| children.as_array_mut()) { for child in children { rename(child, mapping); } }
                 }
                 let mut value = serde_json::to_value(source)?; rename(&mut value, &mapping);
-                let (_, x, y, width, height) = source.bounds(); value["x"] = json!((x + 24.0).min(1280.0 - width)); value["y"] = json!((y + 24.0).min(720.0 - height));
-                let copy: Element = serde_json::from_value(value)?;
-                if let Some(mut part) = part { part.element_id = new_id.clone(); part.native_sha256 = None; part.render_sha256 = crate::parts::state::render_hash(&copy)?; parts.push(part); }
+                let (_, x, y, width, height) = source.bounds(); value["x"] = json!((x + 24.0).min(canvas.0 - width)); value["y"] = json!((y + 24.0).min(canvas.1 - height));
+                let mut copy: Element = serde_json::from_value(value)?;
+                // A slide has one title, one footer and one number. The copy is a text of its own that looks like it.
+                if let Element::Text { format, .. } = &mut copy { format.placeholder = None; format.inherit_layout = false; }
+                if let Some(mut part) = part { part.element_id = new_id.clone(); part.native_sha256 = None; *part.digest_mut() = crate::parts::state::render_hash(&copy)?; parts.push(part); }
                 let copied: Vec<_> = bindings.iter().filter(|binding| binding.slide_id == slide_id && mapping.contains_key(&binding.element_id)).map(|binding| { let mut copy = binding.clone(); copy.element_id = mapping[&copy.element_id].clone(); copy }).collect();
                 bindings.extend(copied); slide.elements.insert(index + 1, copy);
+                let review = slide.review.clone(); crate::review::copy_settings(review.as_ref(), slide, &mapping);
             }
         }
     }
@@ -91,7 +96,7 @@ pub fn create(id: String, title: String) -> Result<Document> {
 pub fn create_with_setup(id: String, title: String, setup: &PresentationSetup) -> Result<Document> {
     valid_text(&title, 200)?;
     let design = crate::design::Design::default();
-    let layout = design.layouts.iter().find(|layout| layout.elements.is_empty()).map(|layout| layout.id.clone());
+    let layout = design.layouts.iter().find(|layout| layout.is_blank()).map(|layout| layout.id.clone());
     let mut deck = Deck { version: 1, title, width: 1280, height: 720, slides: vec![blank("slide-1".into(), "Slide 1".into(), layout)], design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None };
     if let Some(preset) = &setup.design_preset { deck = crate::design_presets::apply(deck, preset)?; }
     if setup.theme.is_some() || setup.font_family.is_some() {
@@ -120,7 +125,7 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
                 identity(id)?; valid_text(title, 200)?;
                 if deck.slides.iter().any(|slide| &slide.id == id) { return Err(Error::Conflict("slide ID already exists".into())); }
                 let index = after.as_deref().map(locate).transpose()?.map_or(deck.slides.len(), |index| index + 1);
-                let layout = layout_id.clone().or_else(|| deck.design.as_ref().and_then(|design| design.layouts.iter().filter(|layout| layout.elements.is_empty()).min_by_key(|layout| usize::from(layout.id != "preset-blank" || layout.master_id != "preset-master")).map(|layout| layout.id.clone())));
+                let layout = layout_id.clone().or_else(|| deck.design.as_ref().and_then(|design| design.layouts.iter().filter(|layout| layout.is_blank()).min_by_key(|layout| usize::from(layout.id != "preset-blank" || layout.master_id != "preset-master")).or_else(|| design.open_layout()).map(|layout| layout.id.clone())));
                 deck.slides.insert(index, blank(id.clone(), title.clone(), layout.clone()));
                 if layout_id.is_some() {
                     deck = crate::design::assign_layout(deck, id, layout.as_deref().unwrap_or(""))?;
@@ -142,7 +147,7 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
                     if copied.native_source_id.is_none() && opened.native()?.1.slides.iter().any(|slide| &slide.id == slide_id) { copied.native_source_id = Some(slide_id.clone()); }
                 }
                 let copied_parts: Vec<_> = parts.iter().filter(|part| &part.slide_id == slide_id).map(|part| {
-                    if part.stale { return Err(Error::Conflict(format!("stale part metadata cannot be duplicated (slide_id={slide_id}, element_id={}); call detach_part to remove only metadata (native shapes remain), or insert a new managed part",part.element_id))); }
+                    if part.edited() { return Err(Error::Conflict(format!("stale part metadata cannot be duplicated (slide_id={slide_id}, element_id={}); call detach_part to remove only metadata (native shapes remain), or insert a new managed part",part.element_id))); }
                     let mut copy = part.clone(); copy.slide_id = id.clone(); copy.native_sha256 = None; Ok(copy)
                 }).collect::<Result<_>>()?;
                 let copied_bindings: Vec<_> = bindings.iter().filter(|binding| &binding.slide_id == slide_id).map(|binding| { let mut copy = binding.clone(); copy.slide_id = id.clone(); copy }).collect();
@@ -164,6 +169,9 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
             }
         }
         if deck.slides.len() > document.capacity_profile.limits().slides { return Err(Error::Limit(format!("presentation exceeds {} slides", document.capacity_profile.limits().slides))); }
+    }
+    for (index, slide) in deck.slides.iter_mut().enumerate() {
+        if !document.deck.slides.iter().any(|before| before.id == slide.id) { crate::fields::number_slide(&mut slide.elements, index + 1); }
     }
     crate::document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
         {"op":"replace","path":"/deck","value":deck}, {"op":"add","path":"/parts","value":parts},

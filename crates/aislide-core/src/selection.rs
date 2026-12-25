@@ -7,7 +7,7 @@
 //! Generate the operation contract with `schemars::schema_for!(SelectionOperation)`;
 //! the separate serde `ElementBundle` carries structural elements and source theme.
 
-use crate::{design::{Theme, resolve_color}, model::{Deck, Element, TextFormat, element_list, validate_deck, valid_text}, Error, Result};
+use crate::{design::{Theme, resolve_color, slide_theme}, model::{Deck, Element, TextFormat, TextPadding, element_list, validate_deck, valid_text}, Error, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,7 +102,7 @@ pub fn apply(deck: &Deck, slide_id: &str, operation: &SelectionOperation, clipbo
         identity(id_prefix, 60)?;
         let bundle = clipboard.ok_or_else(|| Error::Invalid("paste requires an element bundle".into()))?;
         validate_bundle(bundle)?;
-        let theme = deck.design.as_ref().map(|design| design.theme.clone()).unwrap_or_default();
+        let theme = slide_theme(&deck.slides[slide_index], deck.design.as_ref()).cloned().unwrap_or_default();
         compatible_theme(&bundle.elements, &bundle.source_theme, &theme)?;
         let mut copied = bundle.elements.clone();
         freeze_formatting(&mut copied, &bundle.source_theme)?;
@@ -139,7 +139,8 @@ pub fn apply(deck: &Deck, slide_id: &str, operation: &SelectionOperation, clipbo
             }
             SelectionOperation::Resize { x, y, width, height, .. } => {
                 finite(&[*x, *y, *width, *height])?;
-                if *x < 0.0 || *y < 0.0 || *width <= 0.0 || *height <= 0.0 { return Err(Error::Invalid("resize requires positive size and nonnegative origin".into())); }
+                // Whether everything stays on the page is seen when each element has its place (`on_canvas`).
+                if *width <= 0.0 || *height <= 0.0 { return Err(Error::Invalid("resize requires a positive size".into())); }
                 let scale = [width / bounds[2], height / bounds[3]];
                 for index in selected { transform(&mut elements[index], [bounds[0], bounds[1]], [*x, *y], scale)?; }
             }
@@ -194,15 +195,16 @@ pub fn apply(deck: &Deck, slide_id: &str, operation: &SelectionOperation, clipbo
                     };
                     let mut flattened = children.clone();
                     for child in &mut flattened {
-                        transform(child, [0.0, 0.0], [*x, *y], [width / view_width, height / view_height])?;
+                        follow(child, [*x, *y], [width / view_width, height / view_height])?;
                         detach(child);
                     }
                     elements.splice(index..=index, flattened);
                 }
             }
             SelectionOperation::Copy { format, .. } | SelectionOperation::Cut { format, .. } => {
-                let source_theme = deck.design.as_ref().map(|design| design.theme.clone()).unwrap_or_default();
+                let source_theme = slide_theme(&deck.slides[slide_index], deck.design.as_ref()).cloned().unwrap_or_default();
                 let mut copied: Vec<_> = selected.iter().map(|index| original[*index].clone()).collect();
+                crate::chart_style::open_colors(deck, &deck.slides[slide_index], &mut copied);
                 freeze_formatting(&mut copied, &source_theme)?;
                 let bundle = ElementBundle { version: 1, format: *format, source_slide_id: slide_id.into(), source_theme, elements: copied, source_document: None };
                 validate_bundle(&bundle)?;
@@ -214,6 +216,7 @@ pub fn apply(deck: &Deck, slide_id: &str, operation: &SelectionOperation, clipbo
             SelectionOperation::Paste { .. } => unreachable!(),
         }
     }
+    crate::review::forget_removed(&mut candidate.slides[slide_index]);
     validate_deck(&candidate)?;
     let before = containers(original);
     let after = containers(&candidate.slides[slide_index].elements);
@@ -228,7 +231,7 @@ pub fn apply(deck: &Deck, slide_id: &str, operation: &SelectionOperation, clipbo
         effects.warnings.push("Keep-source-formatting resolves representable colors and Latin fonts; implicit script fonts and table/chart styles require a compatible destination theme. Bundles do not contain raw XML or part/binding metadata.".into());
     }
     if matches!(operation, SelectionOperation::Resize { .. } | SelectionOperation::Ungroup { .. }) {
-        effects.warnings.push("Fonts and strokes scale by the smaller axis ratio without clamping; implicit chart label sizes and rotated-shape visual bounds are not modeled.".into());
+        effects.warnings.push("Fonts and strokes scale by the smaller axis ratio, a run of text up to 400px; implicit chart label sizes and rotated-shape visual bounds are not modeled.".into());
     }
     Ok(SelectionResult { deck: candidate, clipboard: output_clipboard, effects })
 }
@@ -290,7 +293,7 @@ fn identity(id: &str, limit: usize) -> Result<()> {
     Ok(())
 }
 
-fn geometry_mut(element: &mut Element) -> (&mut String, &mut f64, &mut f64, &mut f64, &mut f64) {
+pub(crate) fn geometry_mut(element: &mut Element) -> (&mut String, &mut f64, &mut f64, &mut f64, &mut f64) {
     match element {
         Element::Text { id, x, y, width, height, .. } | Element::Rect { id, x, y, width, height, .. }
         | Element::Polygon { id, x, y, width, height, .. } | Element::Shape { id, x, y, width, height, .. }
@@ -310,8 +313,15 @@ fn translate(element: &mut Element, dx: f64, dy: f64) -> Result<()> {
     let (_, x, y, _, _) = geometry_mut(element);
     *x += dx; *y += dy;
     finite(&[*x, *y])?;
-    if *x < 0.0 || *y < 0.0 { return Err(Error::Invalid("selection would have negative coordinates".into())); }
+    on_canvas(element)?;
     if dx != 0.0 || dy != 0.0 { detach(element); }
+    Ok(())
+}
+
+/// The upright frame of a turned object may reach over the edge, where the object itself does not. The check of the deck knows that.
+fn on_canvas(element: &Element) -> Result<()> {
+    let (_, x, y, width, height) = element.bounds();
+    if (x < 0.0 || y < 0.0) && crate::model::covered(element) == [x, y, width, height] { return Err(Error::Invalid("selection would have negative coordinates".into())); }
     Ok(())
 }
 
@@ -323,26 +333,158 @@ pub(crate) fn transform(element: &mut Element, origin: [f64; 2], destination: [f
     *y = destination[1] + (*y - origin[1]) * scale[1];
     *width *= scale[0]; *height *= scale[1];
     finite(&[*x, *y, *width, *height])?;
-    if *x < 0.0 || *y < 0.0 { return Err(Error::Invalid("selection would have negative coordinates".into())); }
+    on_canvas(element)?;
     let scalar = scale[0].min(scale[1]);
     match element {
         Element::Group { width, height, view_width, view_height, children, .. } => {
             let child_scale = [*width / *view_width, *height / *view_height];
-            for child in children { transform(child, [0.0, 0.0], [0.0, 0.0], child_scale)?; }
+            for child in children { follow(child, [0.0, 0.0], child_scale)?; }
             *view_width = *width; *view_height = *height;
         }
-        Element::Text { font_size, format, .. } => { *font_size *= scalar; scale_paragraphs(format, scale)?; }
-        Element::Table { font_size, .. } => *font_size *= scalar,
-        Element::Shape { font_size, stroke_width, format, .. } => { *font_size *= scalar; *stroke_width *= scalar; scale_paragraphs(format, scale)?; }
+        Element::Text { font_size, format, .. } => { crate::rich_text::scale_frame(font_size, &format.paragraphs, scalar); scale_paragraphs(format, scale)?; }
+        Element::Table { width, height, font_size, format, .. } => {
+            *font_size *= scalar;
+            format.follow_frame(*width, *height);
+            format.scale_cells(scale[0], scale[1], scalar);
+            for text in format.cell_texts() { scale_paragraphs(text, scale)?; }
+            if format.run_sizes().any(|size| *size < 8.0) { return Err(small_run()); }
+        }
+        Element::Shape { font_size, stroke_width, format, .. } => { crate::rich_text::scale_frame(font_size, &format.paragraphs, scalar); *stroke_width *= scalar; scale_paragraphs(format, scale)?; }
         Element::Polygon { stroke_width, .. } | Element::Connector { stroke_width, .. } => *stroke_width *= scalar,
-        Element::Rect { .. } | Element::Chart { .. } | Element::Picture { .. } => {}
+        Element::Chart { options, .. } => if let Some(style) = options.style.as_mut() { style.text_size = (style.text_size * scalar).clamp(8.0, 40.0); },
+        Element::Rect { .. } | Element::Picture { .. } => {}
     }
     detach(element);
+    crate::canvas::say_in_words(std::slice::from_mut(element));
     Ok(())
 }
 
+/// Scales an object with the group that it is in, whose corner comes to `corner`.
+fn follow(element: &mut Element, corner: [f64; 2], scale: [f64; 2]) -> Result<()> {
+    if !crate::native::lies_on_side(crate::model::turn(element), (scale[0], scale[1])) { return transform(element, [0.0, 0.0], corner, scale); }
+    let [x, y, _, _] = crate::model::placed(element, (scale[0], scale[1]));
+    let (_, before_x, before_y, _, _) = element.bounds();
+    transform(element, [before_x, before_y], [corner[0] + x, corner[1] + y], [scale[1], scale[0]])
+}
+
+/// Moves and stretches the frame of an element, and nothing in it but the tracks of a table, which add up to its frame.
+pub(crate) fn put(element: &mut Element, scale: [f64; 2]) {
+    let place = crate::model::placed(element, (scale[0], scale[1]));
+    let (_, x, y, width, height) = geometry_mut(element);
+    [*x, *y, *width, *height] = place;
+    if let Element::Table { width, height, format, .. } = element { format.follow_frame(*width, *height); }
+}
+
+/// What the content of a group does when an edit gives the group another size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Resizing {
+    /// Everything in the group is scaled, as `Resize` does it.
+    Scaled,
+    /// The frames alone are, as where PowerPoint resizes a group.
+    Stretched,
+}
+
+/// Gives a group the size of its frame within itself, and everything in it the frame that it has on the page then. In a deck that was opened, the
+/// insets stay those of the file.
+fn stretch(group: &mut Element, opened: bool) {
+    let Element::Group { width, height, view_width, view_height, children, .. } = group else { return };
+    let scale = [*width / *view_width, *height / *view_height];
+    (*view_width, *view_height) = (*width, *height);
+    for child in children {
+        let before = (opened && matches!(child, Element::Shape { .. })).then(|| child.clone());
+        put(child, scale);
+        if let Some(before) = &before { keep_insets(before, child); }
+        stretch(child, opened);
+    }
+}
+
+/// Keeps the insets that the file has for the text of a shape whose frame or form was changed (`before`). PowerPoint measures them from the text
+/// rectangle of the form, which goes with the frame, and the model measures its padding from the frame, so that one follows. A padding that the edit
+/// has set stays as it is.
+pub(crate) fn keep_insets(before: &Element, shape: &mut Element) {
+    let (Element::Shape { format: was, .. }, Element::Shape { format, width, height, .. }) = (before, &*shape) else { return };
+    let Some(padding) = was.padding.as_ref().filter(|_| was.padding == format.padding) else { return };
+    let (Some(from), Some(to), Some(insets)) = (crate::model::preset_text_inset(before), crate::model::preset_text_inset(shape), crate::model::drawing_text_insets(before)) else { return };
+    if from == to { return; }
+    let emu = |padding: &TextPadding| [padding.left, padding.right, padding.top, padding.bottom].map(|value| (value * 9525.0).round() as i64);
+    let (stated, insets) = (emu(padding), emu(&insets));
+    // Where the insets left no room in the form, the padding is these insets themselves (`native::shown_insets`).
+    let bare = (stated == crate::text_styles::INSETS || insets.iter().any(|value| *value < 0)) && emu(&crate::native::shown_insets(before, stated, [0.0; 4])) == stated;
+    let mut next = crate::native::shown_insets(shape, if bare { stated } else { insets }, [0.0; 4]);
+    for side in [&mut next.left, &mut next.right, &mut next.top, &mut next.bottom] { *side = side.max(0.0); }
+    let fits = next.validate(*width, *height).is_ok();
+    if let (true, Element::Shape { format, .. }) = (fits, shape) { format.padding = Some(next); }
+}
+
+/// `keep_insets` for all the shapes of a deck that an edit has changed by hand. A part sets the insets of its shapes itself; `managed` tells whether an
+/// element of a slide is one.
+pub(crate) fn settle_insets(before: &Deck, deck: &mut Deck, managed: &dyn Fn(&str, &str) -> bool) {
+    fn page(before: &[Element], after: &mut [Element], managed: &dyn Fn(&str) -> bool) {
+        let shapes: BTreeMap<&str, &Element> = element_list(before).into_iter().filter(|element| matches!(element, Element::Shape { .. })).map(|element| (element.bounds().0, element)).collect();
+        if !shapes.is_empty() { visit(&shapes, after, managed); }
+    }
+    fn visit(shapes: &BTreeMap<&str, &Element>, elements: &mut [Element], managed: &dyn Fn(&str) -> bool) {
+        for element in elements {
+            if managed(element.bounds().0) { continue; }
+            if let Some(before) = shapes.get(element.bounds().0) { keep_insets(before, element); }
+            if let Element::Group { children, .. } = element { visit(shapes, children, managed); }
+        }
+    }
+    let Deck { slides, design, .. } = deck;
+    for slide in slides {
+        let Some(source) = crate::text_styles::source(before, slide) else { continue };
+        let id = slide.id.clone();
+        page(&source.elements, &mut slide.elements, &|element| managed(&id, element));
+    }
+    let (Some(design), Some(source)) = (design, &before.design) else { return };
+    for master in &mut design.masters { if let Some(source) = source.masters.iter().find(|source| source.id == master.id) { page(&source.elements, &mut master.elements, &|_| false); } }
+    for layout in &mut design.layouts { if let Some(source) = source.layouts.iter().find(|source| source.id == layout.id) { page(&source.elements, &mut layout.elements, &|_| false); } }
+}
+
+/// The size of the frame of a group, and its size within itself.
+fn sizes(element: &Element) -> Option<[f64; 4]> { if let Element::Group { width, height, view_width, view_height, .. } = element { Some([*width, *height, *view_width, *view_height]) } else { None } }
+
+/// `settle_groups` for the elements of one page.
+fn settle_page<'a>(before: impl Iterator<Item = &'a Element>, mut waiting: Vec<&mut Element>, opened: bool, resizing: Resizing, found: &std::cell::Cell<bool>) -> Result<()> {
+    let uneven = |element: &Element| sizes(element).filter(|[width, height, view_width, view_height]| (width - view_width).abs() > crate::native::EVEN || (height - view_height).abs() > crate::native::EVEN);
+    if !waiting.iter().any(|element| element_list(std::slice::from_ref(&**element)).into_iter().any(|element| uneven(element).is_some())) { return Ok(()); }
+    let before: BTreeMap<&str, [f64; 4]> = before.flat_map(|element| element_list(std::slice::from_ref(element))).filter_map(|element| Some((element.bounds().0, sizes(element)?))).collect();
+    while let Some(element) = waiting.pop() {
+        let resized = uneven(element).is_some_and(|now| match before.get(element.bounds().0) { Some(was) => was[2..] == now[2..] && was[..2] != now[..2] || opened && *was != now, None => opened });
+        if resized {
+            found.set(true);
+            match resizing { Resizing::Scaled => transform(element, [0.0, 0.0], [0.0, 0.0], [1.0, 1.0])?, Resizing::Stretched => stretch(element, opened) }
+        } else if let Element::Group { children, .. } = element { waiting.extend(children); }
+    }
+    Ok(())
+}
+
+/// Gives a group that an edit made larger or smaller than it is within itself the size of its frame, with everything in it. Without that AISlide draws
+/// the group scaled with its texts, and PowerPoint stretches the frames in it alone. A managed part keeps the size that its definition has; `managed`
+/// tells whether an element of a slide is one, for the deck before the edit and for the edited one. In a deck that was opened (`opened`), a new
+/// group and one that got another size within itself count too, because the file is read that way. `found` tells whether there was such a group.
+pub(crate) fn settle_groups(before: &Deck, deck: &mut Deck, managed: [&dyn Fn(&str, &str) -> bool; 2], opened: bool, resizing: Resizing, found: &std::cell::Cell<bool>) -> Result<()> {
+    let [was, is] = managed;
+    let Deck { slides, design, .. } = deck;
+    for slide in slides {
+        let id = slide.id.clone();
+        // A part that is no part any more is a group like a new one.
+        let old = crate::text_styles::source(before, slide).into_iter().flat_map(|source| source.elements.iter().filter(|element| !was(&source.id, element.bounds().0) || is(&id, element.bounds().0)));
+        settle_page(old, slide.elements.iter_mut().filter(|element| !is(&id, element.bounds().0)).collect(), opened, resizing, found)?;
+    }
+    let (Some(design), Some(source)) = (design, &before.design) else { return Ok(()) };
+    for master in &mut design.masters { settle_page(source.masters.iter().filter(|source| source.id == master.id).flat_map(|source| &source.elements), master.elements.iter_mut().collect(), opened, resizing, found)?; }
+    for layout in &mut design.layouts { settle_page(source.layouts.iter().filter(|source| source.id == layout.id).flat_map(|source| &source.elements), layout.elements.iter_mut().collect(), opened, resizing, found)?; }
+    Ok(())
+}
+
+fn small_run() -> Error { Error::Invalid("scaled run font size must be at least 8 pixels".into()) }
+
+/// Scales the text of a frame with it, and what is measured from its edges.
 fn scale_paragraphs(format: &mut TextFormat, scale: [f64; 2]) -> Result<()> {
     let scalar = scale[0].min(scale[1]);
+    // The versions before left the insets of a text as they were.
+    if let Some(padding) = format.padding.as_mut().filter(|_| !crate::rich_text::earlier()) { padding.scale(scale[0], scale[1]); }
     let integer = |value: i32, factor: f64| -> Result<i32> {
         let result = (f64::from(value) * factor).round();
         if !result.is_finite() || result < i32::MIN as f64 || result > i32::MAX as f64 { return Err(Error::Limit("scaled paragraph geometry overflows".into())); }
@@ -351,8 +493,8 @@ fn scale_paragraphs(format: &mut TextFormat, scale: [f64; 2]) -> Result<()> {
     for paragraph in &mut format.paragraphs {
         for run in &mut paragraph.runs {
             if let Some(size) = &mut run.style.font_size {
-                *size *= scalar;
-                if !size.is_finite() || !(8.0..=120.0).contains(size) { return Err(Error::Invalid("scaled run font size must be 8-120 pixels".into())); }
+                crate::rich_text::scale_run(size, scalar);
+                if !size.is_finite() || *size < 8.0 { return Err(small_run()); }
             }
         }
         for value in [&mut paragraph.margin_left, &mut paragraph.indent].into_iter().flatten() { *value = integer(*value, scale[0])?; }
@@ -411,6 +553,7 @@ fn freeze_font(format: &mut TextFormat, theme: &Theme) -> Result<()> {
     format.font_family = Some(explicit_font(format.font_family.as_deref(), theme)?);
     format.placeholder = None; format.inherit_layout = false;
     for paragraph in &mut format.paragraphs {
+        if let Some(color) = &mut paragraph.bullet_color { *color = resolve_color(color, Some(theme)); }
         for run in &mut paragraph.runs {
             if run.style.font_family.is_some() { run.style.font_family = Some(explicit_font(run.style.font_family.as_deref(), theme)?); }
             for color in [&mut run.style.color, &mut run.style.highlight].into_iter().flatten() { *color = resolve_color(color, Some(theme)); }
@@ -422,11 +565,15 @@ fn freeze_font(format: &mut TextFormat, theme: &Theme) -> Result<()> {
 fn freeze_formatting(elements: &mut [Element], theme: &Theme) -> Result<()> {
     let resolve = |color: &mut String| { *color = resolve_color(color, Some(theme)); };
     for element in elements {
+        if let Some(Some(visual)) = element.visual_mut() { visual.colors_mut().for_each(resolve); }
         match element {
             Element::Text { color, format, .. } => { resolve(color); freeze_font(format, theme)?; }
             Element::Rect { fill, .. } => resolve(fill),
             Element::Polygon { fill, stroke, .. } => { resolve(fill); resolve(stroke); }
             Element::Shape { fill, stroke, color, format, .. } => { resolve(fill); resolve(stroke); resolve(color); freeze_font(format, theme)?; }
+            // The steps of a waterfall and the branches of a hierarchy take the accents of the theme, which the page of the copy has too. A color in
+            // six digits would be that of all of them.
+            Element::Chart { kind, categories, series, options, .. } if crate::chart_style::takes_accents(*kind, categories, series, options) => {}
             Element::Chart { series, .. } => { for series in series { resolve(&mut series.color); } }
             Element::Connector { color, .. } => resolve(color),
             Element::Group { children, .. } => freeze_formatting(children, theme)?,

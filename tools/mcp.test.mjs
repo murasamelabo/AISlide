@@ -132,8 +132,8 @@ test('issue83 preflight schema exposes the preview notice switch and rejects oth
     assert.throws(() => config.inputSchema.parse({ ...input, options: { include_preview_notice: false } }));
     assert.throws(() => config.inputSchema.parse({ ...input, options: { include_preview_notices: 'no' } }));
     const jsonSchema = z.toJSONSchema(config.inputSchema, { io: 'input' });
-    assert.match(jsonSchema.properties.options.properties.include_preview_notices.description, /Default true.*SHAPE_APPROXIMATION/);
-    assert.match(config.description, /SHAPE_APPROXIMATION.*element_ids.*include_preview_notices:false/);
+    assert.match(jsonSchema.properties.options.properties.include_preview_notices.description, /Default true.*CHART_PREVIEW/);
+    assert.match(config.description, /chart parity notices.*element_ids.*include_preview_notices:false/);
   });
 });
 
@@ -165,7 +165,7 @@ test('issue51 full tool-profile defaults detail to summary, omits filtered part_
           return {
             revision: 0, hash: request.document.hash,
             files: [{ kind: 'pptx', suffix: '.pptx', mime_type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', page_indices: slides.map((_, index) => index), byte_length: pptxBytes.length, sha256: pptxSha, base64: pptxBytes.toString('base64') }],
-            manifest: { format: 'aislide.delivery', version: 1, producer: { name: 'aislide', version: '0.1.0', engine: 'aislide-core', contract_version: 1 }, document: { id: request.document.id, revision: 0, hash: request.document.hash, title: 'repro', slide_count: 9 }, options: { page_indices: selected }, files: [], preview_pages: [], multi_file_atomic: false, checks: { preflight_page_indices: selected, static_render_page_indices: selected, office_visual_parity: false }, preflight: null, render_warnings: [], privacy: {}, limitations: [] },
+            manifest: { format: 'aislide.delivery', version: 1, producer: { name: 'aislide', version: '0.1.0', engine: 'aislide-core', contract_version: 1 }, document: { id: request.document.id, revision: 0, hash: request.document.hash, title: 'repro', slide_count: 9 }, options: { page_indices: selected }, files: [], preview_pages: [], multi_file_atomic: false, checks: { preflight_page_indices: request.options?.preflight_scope === 'all' ? slides.map((_, index) => index) : selected, static_render_page_indices: selected, office_visual_parity: false }, preflight: null, render_warnings: [], privacy: {}, limitations: [] },
           };
         }
         if (request.op === 'part_catalog') return { version: 1, presets, schema: { marker: 'FULL_SCHEMA' }, style: 'Synthetic', default_bounds: {} };
@@ -175,9 +175,10 @@ test('issue51 full tool-profile defaults detail to summary, omits filtered part_
       const preview = await call('preview_presentation', { deck_id, include_images: false });
       assert.deepEqual(preview.page_scope, { total: 9, selected: 8, unselected: 1 });
       const finalizedDefault = await call('finalize_presentation', { deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), name: 'bundle-default', include_images: false });
-      assert.deepEqual(finalizedDefault.page_scope, { total: 9, selected: 8, unselected: 1 });
+      // Eight pages are on the sheet, and all nine are inspected.
+      assert.deepEqual(finalizedDefault.page_scope, { total: 9, selected: 9, unselected: 0, drawn: 8 });
       const finalizedOptions = await call('finalize_presentation', { deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), name: 'bundle-options', options: {}, include_images: false });
-      assert.deepEqual(finalizedOptions.page_scope, { total: 9, selected: 8, unselected: 1 });
+      assert.deepEqual(finalizedOptions.page_scope, { total: 9, selected: 9, unselected: 0, drawn: 8 });
 
       const previewTool = registrations.get('preview_presentation');
       const previewError = await previewTool.callback(previewTool.config.inputSchema.parse({ deck_id, detail: 'full', include_images: false }), { signal: new AbortController().signal });
@@ -237,8 +238,8 @@ test('issue145 finalize_presentation page_scope counts the pages the core record
         const bytes = Buffer.from(`PK\x03\x04synthetic ${kind}`);
         return { kind, suffix, mime_type: 'application/octet-stream', page_indices, byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), base64: bytes.toString('base64') };
       };
-      // The stand-in core records a scope of its own for each part of a delivery. The real core renders and preflights the same
-      // selection, so only a stand-in can show that page_scope is the union of what was recorded and not an echo of the request.
+      // The stand-in core records a scope of its own for each part of a delivery. The real core preflights the pages it renders or
+      // every page, so only a stand-in can show that page_scope is the union of what was recorded and not an echo of the request.
       let recorded;
       fixture.onRequest = async request => {
         if (request.op === 'create_presentation') return { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: request.title, width: 1280, height: 720, slides } };
@@ -258,25 +259,34 @@ test('issue145 finalize_presentation page_scope counts the pages the core record
         return call('finalize_presentation', { deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), name: `scope-${deliveries += 1}`, options, include_images: false });
       };
       const requested = () => calls.findLast(entry => entry.request.op === 'prepare_delivery').request.options.page_indices;
+      const scope = () => calls.findLast(entry => entry.request.op === 'prepare_delivery').request.options.preflight_scope;
 
       // Nothing per page: the key stays, and no page is reported as selected, with or without an explicit selection.
       assert.deepEqual((await finalize({ rendered: [], preflight: [], files: [] }, { preview: 'none', preflight: false })).page_scope, { total: 12, selected: 0, unselected: 12 });
+      assert.equal(requested(), undefined, 'the manifest repeats the options, so nothing is selected that nobody looks at');
       assert.deepEqual((await finalize({ rendered: [], preflight: [], files: [] }, { preview: 'none', preflight: false, page_indices: [1, 3, 5] })).page_scope, { total: 12, selected: 0, unselected: 12 });
       assert.deepEqual(requested(), [1, 3, 5]);
       // Whole-deck files (PPTX, notes, source report) are not a page check.
       assert.deepEqual((await finalize({ rendered: [], preflight: [], files: [file('notes', '-notes.txt', everyPage), file('source_report', '-sources.json', everyPage)] }, { preview: 'none', preflight: false, notes: true, source_report: true })).page_scope, { total: 12, selected: 0, unselected: 12 });
       // Rendering only, preflight only, and both: a page in both is counted once.
       assert.deepEqual((await finalize({ rendered: [0, 1, 2], preflight: [], files: [file('preview', '-overview.png', [0, 1, 2])] }, { preflight: false })).page_scope, { total: 12, selected: 3, unselected: 9 });
-      assert.deepEqual((await finalize({ rendered: [], preflight: [4, 5], files: [] }, { preview: 'none' })).page_scope, { total: 12, selected: 2, unselected: 10 });
-      assert.deepEqual((await finalize({ rendered: [0, 1, 2], preflight: [2, 3], files: [file('preview', '-overview.png', [0, 1, 2])] }, {})).page_scope, { total: 12, selected: 4, unselected: 8 });
+      assert.deepEqual((await finalize({ rendered: [], preflight: [4, 5], files: [] }, { preview: 'none' })).page_scope, { total: 12, selected: 2, unselected: 10, drawn: 0 });
+      assert.deepEqual((await finalize({ rendered: [0, 1, 2], preflight: [2, 3], files: [file('preview', '-overview.png', [0, 1, 2])] }, {})).page_scope, { total: 12, selected: 4, unselected: 8, drawn: 3 });
       // The pages of a rendered file count even where the checks do not list them.
-      assert.deepEqual((await finalize({ rendered: [], preflight: [9], files: [file('pdf', '.pdf', [6, 7]), file('preview', '-page-012.png', [11])] }, { pdf: true, preview: 'pages' })).page_scope, { total: 12, selected: 4, unselected: 8 });
+      assert.deepEqual((await finalize({ rendered: [], preflight: [9], files: [file('pdf', '.pdf', [6, 7]), file('preview', '-page-012.png', [11])] }, { pdf: true, preview: 'pages' })).page_scope, { total: 12, selected: 4, unselected: 8, drawn: 3 });
       // An explicit selection still reaches the core, and the pages it records for that selection are the ones reported.
       const echo = options => ({ rendered: options.page_indices, preflight: options.page_indices, files: [file('preview', '-overview.png', options.page_indices)] });
       assert.deepEqual((await finalize(echo, { page_indices: [9, 10, 11] })).page_scope, { total: 12, selected: 3, unselected: 9 });
-      assert.deepEqual(requested(), [9, 10, 11]);
+      assert.deepEqual([requested(), scope()], [[9, 10, 11], undefined]);
       assert.deepEqual((await finalize(echo, undefined)).page_scope, { total: 12, selected: 8, unselected: 4 });
-      assert.deepEqual(requested(), [0, 1, 2, 3, 4, 5, 6, 7]);
+      assert.deepEqual([requested(), scope()], [[0, 1, 2, 3, 4, 5, 6, 7], 'all']);
+      // Only the drawn pages, all pages beside a selection, and no drawn page at all.
+      await finalize(echo, { preflight_scope: 'selected' });
+      assert.deepEqual([requested(), scope()], [[0, 1, 2, 3, 4, 5, 6, 7], 'selected']);
+      await finalize(echo, { page_indices: [11], preflight_scope: 'all' });
+      assert.deepEqual([requested(), scope()], [[11], 'all']);
+      await finalize({ rendered: [], preflight: everyPage, files: [] }, { preview: 'none' });
+      assert.deepEqual([requested(), scope()], [undefined, 'all']);
     }, ['--tool-profile', 'full', '--output-dir', directory]);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -303,12 +313,15 @@ test('issue145 finalize_presentation through the real core reports no selected p
       return call('finalize_presentation', { deck_id, expected_revision: revision, expected_hash: hash, name: `scope-${deliveries += 1}`, ...(options ? { options } : {}), include_images: false });
     };
     const firstEight = [0, 1, 2, 3, 4, 5, 6, 7];
+    const allTwelve = [...firstEight, 8, 9, 10, 11];
     for (const [label, deck_id, total, options, rendered, preflight] of [
       ['PPTX only, 12 pages', twelve.deck_id, 12, { preview: 'none', preflight: false }, [], []],
       ['PPTX only, 1 page', single.deck_id, 1, { preview: 'none', preflight: false }, [], []],
       ['PPTX only with a selection', twelve.deck_id, 12, { preview: 'none', preflight: false, page_indices: [9, 10] }, [], []],
       ['preview only', twelve.deck_id, 12, { preflight: false }, firstEight, []],
-      ['preflight only', twelve.deck_id, 12, { preview: 'none' }, [], firstEight],
+      ['defaults, 12 pages', twelve.deck_id, 12, undefined, firstEight, allTwelve],
+      ['preflight only', twelve.deck_id, 12, { preview: 'none' }, [], allTwelve],
+      ['preflight of the drawn pages only', twelve.deck_id, 12, { preflight_scope: 'selected' }, firstEight, firstEight],
       ['preview and preflight of a selection', twelve.deck_id, 12, { page_indices: [9, 10, 11] }, [9, 10, 11], [9, 10, 11]],
       ['PDF only', twelve.deck_id, 12, { preview: 'none', preflight: false, pdf: true, page_indices: [0, 11] }, [0, 11], []],
       ['defaults, 1 page', single.deck_id, 1, undefined, [0], [0]],
@@ -317,9 +330,11 @@ test('issue145 finalize_presentation through the real core reports no selected p
       assert.deepEqual(delivery.checks.static_render_page_indices, rendered, label);
       assert.deepEqual(delivery.checks.preflight_page_indices, preflight, label);
       const selected = new Set([...rendered, ...preflight]).size;
-      assert.deepEqual(delivery.page_scope, { total, selected, unselected: total - selected }, label);
+      assert.deepEqual(delivery.page_scope, { total, selected, unselected: total - selected, ...(rendered.length < selected ? { drawn: rendered.length } : {}) }, label);
       assert.deepEqual(delivery.files.filter(entry => !['pptx', 'notes', 'source_report'].includes(entry.kind)).flatMap(entry => entry.page_indices).filter(index => !rendered.includes(index)), [], label);
       if (!selected) assert.deepEqual(delivery.files.map(entry => entry.kind), ['pptx'], label);
+      const recorded = JSON.parse(await readFile(delivery.manifest.path, 'utf8')).options.page_indices;
+      assert.deepEqual(recorded ?? [], options?.page_indices ?? rendered, label);
     }
   } finally {
     await client.close();
@@ -499,7 +514,7 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
     assert.equal(iconColumnsVariant.properties.items.minItems, 2);
     assert.equal(iconColumnsVariant.properties.items.maxItems, 4);
 
-    // Core describes the inline form only; every catalog schema this server republishes offers the asset handle as well.
+    // Core describes the inline form only; every catalog schema this server republishes offers the icon by name and the asset handle as well.
     const graphCatalog = await call('graph_catalog', {});
     const guide = await call('best_practice_guide', { profile_id: 'technical-explainer' });
     for (const [source, schema] of [['part_catalog', catalog.schema], ['graph_catalog', graphCatalog.schema], ['graph_catalog operation_schema', graphCatalog.operation_schema], ['best_practice_guide', guide.input_schema]]) {
@@ -512,7 +527,7 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
       assert.equal(icon.properties.alt.maxLength, 500, source);
       assert.equal(icon.additionalProperties, false, source);
       assert.equal(icon.required, undefined, `${source}: the required fields live in the oneOf alternatives`);
-      assert.equal(icon.oneOf.length, 2, source);
+      assert.deepEqual(icon.oneOf.map(form => form.required), [['name'], ['asset_id'], ['base64', 'mime_type']], source);
     }
 
     assert.equal(defs.ComparisonPanel.properties.body_size.minimum, 16);
@@ -698,6 +713,7 @@ test('issue61 every GraphIcon site accepts a prepared asset handle through MCP a
       'IconRow.icon': ['icon_rows', data => [data.rows[0], 'icon']],
       'ImageColumn.image': ['image_columns', data => [data.items[0], 'image']],
       'PartData.image': ['screenshot_callouts', data => [data, 'image']],
+      'StackLayer.icon': ['stack', data => [data.layers[0], 'icon']],
       'StepCard.icon': ['step_cards', data => [data.steps[0], 'icon']],
       'StepCard.image': ['step_cards', data => [data.steps[0], 'image']],
     };
@@ -1018,7 +1034,7 @@ test('recipe MCP actual eight-variant workflow preserves input through PPTX reop
   const content = element => [element.text ?? '', ...(element.children ?? []).map(content), ...(element.rows ?? []).flat()].join('');
   try {
     await client.connect(transport);
-    assert.equal((await call('recipe_catalog')).recipes.length, 5);
+    assert.equal((await call('recipe_catalog')).recipes.length, 10);
     const missing = await call('recommend_recipes', { intent: { relationship: 'evidence_reading', item_count: 2 } });
     assert.ok(missing.candidates.every(candidate => candidate.missing_inputs.includes('image')));
     const created = await call('create_presentation', { title: 'Synthetic recipe workflow', setup: { design_preset: 'minimal', font_family: 'Yu Gothic' } });
@@ -1109,6 +1125,62 @@ test('recipe MCP actual eight-variant workflow preserves input through PPTX reop
   } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test('recipe MCP applies the recipes that show one figure, with icons by name', { timeout: 180000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aislide-figure-recipes-'));
+  const client = new Client({ name: 'figure-recipe-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'compact', '--output-dir', directory], stderr: 'pipe', env: coreEnvironment });
+  const call = async (name, argumentsValue = {}) => {
+    const result = await client.callTool({ name, arguments: argumentsValue });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return JSON.parse(result.content[0].text);
+  };
+  const page = data => ({ version: 1, title: 'Synthetic page', source_caption: 'Synthetic example; not evidence.', takeaway: 'The figure carries this message.', data });
+  const peers = [{ label: 'Collect', detail: 'Signals from every source.', icon: { name: 'radar' } }, { label: 'Act', detail: 'A response that somebody owns.', icon: { name: 'zap' } }];
+  const figures = [
+    ['check-matrix', 'matrix/checks', { kind: 'option_comparison', criterion_heading: 'Criterion', options: [{ label: 'Build' }, { label: 'Buy', highlight: true }], criteria: [{ label: 'Runs in our region', cells: ['yes', 'partial'] }, { label: 'Price per user', cells: ['$12', '$9'] }] }],
+    ['rated-matrix', 'matrix/harvey-balls', { kind: 'option_comparison', options: [{ label: 'Build' }, { label: 'Buy' }], criteria: [{ label: 'Coverage', cells: ['1', '4'] }, { label: 'Effort', cells: ['0', '3'] }], scale: ['None', 'Low', 'Medium', 'High', 'Full'] }],
+    ['milestone-axis', 'flow/milestones', { kind: 'milestone_plan', events: [{ date: 'April', label: 'Kick-off', detail: 'Team and scope are agreed.' }, { date: 'June', label: 'Pilot result', emphasis: true }] }],
+    ['dated-schedule', 'gantt-chart/schedule', { kind: 'milestone_plan', today: '2027-05-20', events: [{ date: '2027-06-30', label: 'Pilot result' }], tasks: [{ label: 'Run the pilot', start: '2027-04-12', end: '2027-06-25', status: 'active', progress: 0.5 }] }],
+    ['swimlane', 'flow/swimlane', { kind: 'process_handoff', lanes: ['Requester', 'Reviewer'], steps: [{ id: 'ask', label: 'Request access', lane: 0 }, { id: 'check', label: 'Check the reason', lane: 1 }] }],
+    ['icon-rows', 'list/icon-rows', { kind: 'peer_concepts', peers }],
+    ['icon-cards', 'list-horizontal/icon-cards', { kind: 'peer_concepts', peers: peers.map(peer => ({ ...peer, points: ['Synthetic attribute'] })) }],
+    ['layered-stack', 'layer/stack', { kind: 'architecture_overview', layers: [{ label: 'Channels', items: [{ label: 'Web' }], icon: { name: 'monitor' } }, { label: 'Data', emphasis: true }], side: { label: 'Identity' } }],
+    ['container-diagram', 'correlation/c4-container', { kind: 'architecture_overview', system: 'Order system', elements: [{ id: 'clerk', label: 'Clerk', kind: 'person' }, { id: 'web', label: 'Web client', kind: 'container' }], relations: [{ from: 'clerk', to: 'web', label: 'Places orders' }] }],
+  ];
+  const pictures = element => [...(element.type === 'picture' ? [element] : []), ...(element.children ?? []).flatMap(pictures)];
+  try {
+    await client.connect(transport);
+    const { recipes } = await call('recipe_catalog');
+    const listed = recipes.slice(5).flatMap(recipe => recipe.variants.map(variant => [variant.id, variant.part]));
+    assert.deepEqual(listed, figures.map(([variant, preset]) => [variant, preset]), 'the input schema takes every variant that the catalog lists');
+    const { candidates } = await call('recommend_recipes', { intent: { relationship: 'milestones', item_count: 4, reader_goal: 'plan_actions' } });
+    assert.deepEqual(candidates.map(candidate => candidate.variant), ['dated-schedule', 'milestone-axis']);
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic figure recipes' });
+    await call('edit_slides', { deck_id, expected_revision: 0, operations: figures.slice(1).map((_figure, index) => ({ op: 'insert', id: `slide-${index + 2}`, after: `slide-${index + 1}`, title: '' })) });
+    for (const [index, [variant, preset, data]] of figures.entries()) {
+      const selection = { deck_id, slide_id: `slide-${index + 1}`, id: `recipe${index + 1}`, input: page(data), variant };
+      const preview = await call('preview_recipe', { ...selection, include_images: false });
+      await call('apply_recipe', { ...selection, expected_revision: preview.base_revision, expected_hash: preview.base_hash, candidate_hash: preview.candidate_hash });
+      const document = await call('get_document', { deck_id });
+      const part = document.parts.find(entry => entry.slide_id === selection.slide_id);
+      assert.deepEqual([part.spec.preset, part.stale], [preset, false], variant);
+      const icons = pictures({ children: document.deck.slides[index].elements });
+      assert.equal(icons.length, JSON.stringify(data).split('"icon"').length - 1, `${variant} draws each icon that was named`);
+    }
+    const saved = await call('export_pptx', { deck_id, filename: 'figure-recipes.pptx' });
+    const reopened = await call('open_pptx', { base64: (await readFile(saved.path)).toString('base64') });
+    assert.ok((await call('get_document', { deck_id: reopened.deck_id })).parts.every(part => part.stale === false), 'the figures stay editable parts in the exported file');
+    // What a variant would leave out is refused with the variant that shows it, and the schema knows no other field.
+    const refused = async (variant, data) => {
+      const result = await client.callTool({ name: 'preview_recipe', arguments: { deck_id, slide_id: 'slide-1', id: 'refused', input: page(data), variant } });
+      assert.equal(result.isError, true, variant);
+      return result.content[0].text;
+    };
+    assert.match(await refused('icon-rows', { kind: 'peer_concepts', peers: peers.map(peer => ({ ...peer, tag: 'New' })) }), /peers\/0\/tag: icon-rows does not show it; use icon-cards/);
+    assert.match(await refused('swimlane', { kind: 'process_handoff', lanes: ['Requester', 'Reviewer'], steps: [{ id: 'ask', label: 'Request access', lane: 0, owner: 'nobody' }, { id: 'check', label: 'Check the reason', lane: 1 }] }), /owner/);
+  } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
 test('issue22 MCP discovers bounded metadata detach without raw patch paths', async () => {
   await feedbackMcpFixture(async ({ registrations, call, calls, fixture }) => {
     const tool = registrations.get('detach_part');
@@ -1145,6 +1217,19 @@ test('issue16 MCP returns creation effect warnings outside graph diagnostics', a
     assert.equal(changed.renderWarnings.revision, 2);
     const resized = await call('set_frames', { deck_id: created.deck_id, expected_revision: 2, slide_id: 'slide-1', frames: [{ id: 'soft-0', frame: { x: 20, y: 20, width: 640, height: 390 } }] });
     assert.equal(resized.renderWarnings.revision, 3);
+  });
+});
+
+test('MCP says what a change of the page or of a font leaves in an opened file as it is', async () => {
+  await feedbackMcpFixture(async ({ call, fixture }) => {
+    const created = await call('create_presentation', { title: 'Synthetic objects' });
+    let revision = 0;
+    for (const [tool, input, code] of [['resize_canvas', { width: 960, height: 540, mode: 'scale' }, 'NATIVE_OBJECT_NOT_RESIZED'], ['replace_font', { from: 'Arial', to: 'Verdana' }, 'FONT_TEXT_KEPT']]) {
+      const warnings = [{ code, page_index: 0, element_id: 'Formula', message: 'Synthetic object' }];
+      fixture.onRequest = async request => ({ document: { ...request.document, revision: request.document.revision + 1, hash: 'b'.repeat(64) }, receipt: { inverse: [] }, render_warnings: warnings });
+      const changed = await call(tool, { deck_id: created.deck_id, expected_revision: revision++, ...input });
+      assert.deepEqual(changed.renderWarnings, { revision, hash: 'b'.repeat(64), status: 'complete', warnings }, tool);
+    }
   });
 });
 
@@ -1372,14 +1457,17 @@ test('layout_graph MCP uses strict coordinate-free input and one pure core reque
     assert.ok(tool, 'Missing layout_graph tool');
     assert.equal(tool.config.annotations.readOnlyHint, true);
     assert.equal(tool.config.annotations.openWorldHint, false);
-    assert.match(tool.config.description, /grid.*not.*hierarchical/i);
+    assert.match(tool.config.description, /follows the arrows.*columns.*only for a plain grid/);
     assert.match(tool.config.description, /add_graph/);
     const input = { version: 1, title: 'Synthetic grid', columns: 2, nodes: [{ id: 'first', label: 'First', width: 200, height: 96, fill: '@accent2', detail: 'Detail', text_align: 'left', heading_bold: false }, { id: 'second', label: 'Second' }], edges: [{ id: 'link', source: 'first', target: 'second', label: 'Relationship', route: 'elbow', dashed: true }] };
     const schema = tool.config.inputSchema;
     assert.deepEqual(schema.parse({ input }), { input });
+    const { columns, ...flow } = input;
+    const arranged = { ...flow, direction: 'down', nodes: [{ ...input.nodes[0], group: 'inner' }, input.nodes[1]], groups: [{ id: 'outer', label: 'Outer' }, { id: 'inner', label: 'Inner', parent: 'outer', fill: '@lt2', padding: 12 }] };
+    assert.deepEqual(schema.parse({ input: arranged }), { input: arranged });
     for (const change of [
-      { columns: 0 }, { columns: 9 }, { columns: 1.5 }, { columns: null },
-      { version: 2 }, { groups: [] }, { layout: 'hierarchical' },
+      { columns: 0 }, { columns: 9 }, { columns: 1.5 }, { columns: null }, { direction: 'left' }, { direction: null },
+      { version: 2 }, { groups: null }, { groups: [{ id: 'zone', label: 'Zone', x: 0, y: 0, width: 200, height: 200 }] }, { groups: Array(17).fill({ id: 'zone', label: 'Zone' }) }, { arranged: true }, { layout: 'hierarchical' },
       { nodes: [] }, { nodes: Array(49).fill(input.nodes[0]) }, { edges: Array(65).fill(input.edges[0]) },
       ...['x', 'y', 'group', 'parent', 'children', 'unknown'].map(field => ({ nodes: [{ ...input.nodes[0], [field]: 0 }] })),
       { nodes: [{ id: 'bad/id', label: 'Invalid' }] }, { nodes: [{ id: 'node', label: 'x'.repeat(161) }] },
@@ -1421,13 +1509,16 @@ test('layout_graph MCP transport discovers an advanced strict schema and forward
       assert.equal(inputSchema.additionalProperties, false);
       assert.equal(nodeSchema.additionalProperties, false);
       assert.deepEqual(nodeSchema.required, ['id', 'label']);
-      for (const field of ['x', 'y', 'group']) assert.equal(Object.hasOwn(nodeSchema.properties, field), false);
-      assert.equal(Object.hasOwn(inputSchema.properties, 'groups'), false);
+      for (const field of ['x', 'y']) assert.equal(Object.hasOwn(nodeSchema.properties, field), false);
+      const groups = resolveSchemaRef(root, inputSchema.properties.groups);
+      assert.equal(groups.maxItems, 16);
+      assert.deepEqual(resolveSchemaRef(root, groups.items).required, ['id', 'label']);
+      assert.deepEqual(resolveSchemaRef(root, inputSchema.properties.direction).enum, ['right', 'down']);
       assert.equal(resolveSchemaRef(root, inputSchema.properties.nodes).maxItems, 48);
       assert.equal(resolveSchemaRef(root, inputSchema.properties.edges).maxItems, 64);
       assert.equal(resolveSchemaRef(root, inputSchema.properties.columns).maximum, 8);
       const input = { version: 1, title: 'Transport grid', nodes: [{ id: 'only', label: 'Only' }] };
-      for (const argumentsValue of [{ input, extra: true }, { input: { ...input, groups: [] } }, { input: { ...input, nodes: [{ ...input.nodes[0], x: 0 }] } }, { input: { ...input, columns: 9 } }]) {
+      for (const argumentsValue of [{ input, extra: true }, { input: { ...input, groups: [{ id: 'zone', label: 'Zone', x: 0 }] } }, { input: { ...input, nodes: [{ ...input.nodes[0], x: 0 }] } }, { input: { ...input, columns: 9 } }]) {
         const response = await invoke('layout_graph', argumentsValue);
         assert.equal(response.isError, true);
       }
@@ -1573,6 +1664,31 @@ test('briefing parts MCP keeps strict data and Lucide assets return reusable ico
       ['correlation/c4-container', { kind: 'architecture', system: 'Shop', elements: [{ id: 'u', label: 'User', kind: 'person' }, { id: 'w', label: 'Web', kind: 'container', detail: 'UI' }], relations: [{ from: 'u', to: 'w', label: 'Uses' }] }],
     ];
     for (const [preset, data] of business) assert.equal(schema.safeParse({ ...input, spec: { ...spec, preset, data } }).success, true, preset);
+    const figures = [
+      ['gantt-chart/schedule', { kind: 'schedule', start: '2027-04-01', end: '2027-09-30', scale: 'month', today: '2027-06-25', tasks: [{ label: 'Plan', start: '2027-04-01', end: '2027-05-15', group: 'Prepare', status: 'done', owner: 'IT' }, { label: 'Build', start: '2027-05-17', end: '2027-08-31', status: 'active', progress: 0.4 }], milestones: [{ label: 'Approved', date: '2027-05-15', task: 'Plan' }, { label: 'Live', date: '2027-09-01' }], legend: false, words: { today: 'Now' } }],
+      ['gantt-chart/schedule', { kind: 'schedule', scale: null, tasks: [{ label: 'Plan', start: '2027-04-01', end: '2027-05-15', progress: null }] }],
+      ['flow/milestones', { kind: 'milestones', spacing: 'proportional', events: [{ date: '2027-01', label: 'Start' }, { date: '2027-04-15', label: 'Review', detail: 'Two\nlines', emphasis: true }] }],
+      ['matrix/checks', { kind: 'checks', corner_label: 'Need', columns: [{ label: 'A' }, { label: 'B', highlight: true }], rows: [{ label: 'Sign-in', cells: ['yes', 'partial'] }, { label: 'Price', cells: ['$12', 'na'] }], legend: null, note: 'List prices', words: { partial: 'Planned' } }],
+      ['matrix/quadrant', { kind: 'quadrant', x_axis: { label: 'Effort', low: 'Low', high: 'High' }, y_axis: { label: 'Benefit' }, quadrants: ['Do', 'Plan', 'Maybe', 'No'], highlight: 'top_left', items: [{ label: 'A', x: 0, y: 1, detail: 'Why', emphasis: true }] }],
+      ['matrix/swot', { kind: 'swot', panels: [{ points: ['One'] }, { points: ['Two'] }, { points: ['Three'] }, { points: ['Four'], emphasis: true }], columns: ['Good', 'Bad'], rows: ['In', 'Out'] }],
+      ['contrast/pros-cons', { kind: 'pros_cons', pros: ['One place'], cons: ['Training', 'Migration'], pros_label: 'For', cons_label: 'Against', verdict: 'Start small.' }],
+      ['list/checklist', { kind: 'checklist', items: [{ label: 'Access', status: 'done', owner: 'IT', due: '2027-08-20' }, { label: 'Training', detail: 'One session is left.', due: 'Week 3' }], words: { owner: 'Who' } }],
+      ['layer/stack', { kind: 'stack', layers: [{ label: 'Portal', items: [{ label: 'Search', emphasis: true }], icon: { name: 'globe' } }, { label: 'Data', detail: 'Shared' }], side: { label: 'Security', items: [{ label: 'Sign-in' }], position: 'left' } }],
+      ['tree/org-chart', { kind: 'org_chart', nodes: [{ id: 'top', name: 'Board', role: 'Decides' }, { id: 'pmo', parent: 'top', name: 'Office', assistant: true }, { id: 'a', parent: 'top', name: 'Team A', emphasis: true }] }],
+      ['list/code', { kind: 'code', code: '$ npm test\nok', language: 'Shell', caption: 'Check', style: 'terminal', line_numbers: true, highlight: [{ from: 1, to: 2 }], callouts: [{ line: 2, text: 'All tests pass.' }] }],
+    ];
+    for (const [preset, data] of figures) assert.equal(schema.safeParse({ ...input, spec: { ...spec, preset, data } }).success, true, `${preset} ${JSON.stringify(data).slice(0, 80)}`);
+    for (const data of [
+      { kind: 'schedule', tasks: [] }, { kind: 'schedule', tasks: Array(11).fill({ label: 'A', start: '2027-04-01', end: '2027-04-02' }) }, { kind: 'schedule', tasks: [{ label: 'A', start: '1 April', end: '2027-04-02' }] },
+      { kind: 'schedule', tasks: [{ label: 'A', start: '2027-04-01', end: '2027-04-02', status: 'open' }] }, { kind: 'schedule', tasks: [{ label: 'A', start: '2027-04-01', end: '2027-04-02', progress: 40 }] }, { kind: 'schedule', scale: 'day', tasks: [{ label: 'A', start: '2027-04-01', end: '2027-04-02' }] },
+      { kind: 'milestones', events: [{ date: 'Q1', label: 'One' }] }, { kind: 'milestones', events: [{ date: 'Q1', label: 'One\ntwo' }, { date: 'Q2', label: 'Two' }] }, { kind: 'milestones', spacing: 'even', events: [{ date: 'Q1', label: 'One' }, { date: 'Q2', label: 'Two' }] },
+      { kind: 'checks', columns: [{ label: 'A' }], rows: [{ label: 'x', cells: ['yes'] }, { label: 'y', cells: ['no'] }] }, { kind: 'checks', columns: [{ label: 'A' }, { label: 'B' }], rows: [{ label: 'x', cells: [true, false] }, { label: 'y', cells: ['no', 'no'] }] },
+      { kind: 'quadrant', x_axis: { label: 'X' }, y_axis: { label: 'Y' }, items: [{ label: 'A', x: 1.2, y: 0 }] }, { kind: 'quadrant', x_axis: { label: 'X' }, y_axis: { label: 'Y' }, highlight: 'left', items: [{ label: 'A', x: 1, y: 0 }] },
+      { kind: 'swot', panels: Array(3).fill({ points: ['One'] }) }, { kind: 'swot', panels: Array(4).fill({ points: Array(5).fill('One') }) }, { kind: 'pros_cons', pros: [], cons: ['One'] }, { kind: 'pros_cons', pros: Array(7).fill('One'), cons: ['One'] },
+      { kind: 'checklist', items: [{ label: 'A' }] }, { kind: 'checklist', items: [{ label: 'A', status: 'yes' }, { label: 'B' }] }, { kind: 'stack', layers: [{ label: 'A' }] }, { kind: 'stack', layers: [{ label: 'A', items: ['Search'] }, { label: 'B' }] },
+      { kind: 'org_chart', nodes: [{ id: 'a', name: 'A' }] }, { kind: 'org_chart', nodes: [{ id: 'a a', name: 'A' }, { id: 'b', parent: 'a a', name: 'B' }] },
+      { kind: 'code', code: '' }, { kind: 'code', code: 'x', style: 'dark' }, { kind: 'code', code: 'x', highlight: [{ from: 0, to: 1 }] }, { kind: 'code', code: 'x', callouts: [{ line: 19, text: 'x' }] },
+    ]) assert.equal(schema.safeParse({ ...input, spec: { ...spec, data } }).success, false, JSON.stringify(data).slice(0, 120));
     for (const data of [
       { kind: 'kpi_cards', cards: [{ label: 'A', value: '1\n2' }] }, { kind: 'kpi_cards', cards: [{ label: 'A', value: '1', status: 'great' }] },
       { kind: 'bullet_graphs', rows: [{ label: 'A', actual: 1, target: 1, ranges: [0] }] }, { kind: 'bullet_graphs', rows: [{ label: 'A', actual: 1, target: 1, ranges: [1, 2, 3, 4] }] },
@@ -1634,6 +1750,7 @@ test('semantic authoring MCP forwards pattern compositions, design tokens and pr
       { title: 'Data', pattern: { id: 'compare/table-full' }, slots: { table: { kind: 'table', rows: [['A', 'B'], ['1', '2']] }, decision: { kind: 'callout', text: 'Synthetic' } } },
       { title: 'Emphasis', pattern: { id: 'compare/table-full' }, slots: { table: { kind: 'table', rows: [['A', 'B'], ['1', '2']] }, decision: { kind: 'emphasis', paragraphs: [{ runs: [{ text: 'Keep the condition visible.' }] }], emphasis: { strength: 'strong', relationship: 'conditional' } } } },
       { title: 'Chart', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'chart', chart: { kind: 'column', categories: ['A'], series: [{ name: 'Synthetic', values: [1], color: '@accent1' }] } } } },
+      { title: 'Chart with its look', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'chart', chart: { kind: 'bar', categories: ['A', 'B'], series: [{ name: 'Synthetic', values: [1, 2] }], options: { style: { highlight: [1] } } } } } },
       { title: 'Lead', pattern: { id: 'focus/full', lead: true }, slots: { primary: { kind: 'table', rows: [['A', 'B'], ['1', '2']] }, 'lead-message': { kind: 'emphasis', paragraphs: [{ runs: [{ text: 'Read this first.' }] }], emphasis: { style: 'rule' } } } },
       { title: 'Closing', pattern: { id: 'focus/full', message_band: true }, slots: { primary: { kind: 'table', rows: [['A', 'B'], ['1', '2']] }, message: { kind: 'emphasis', paragraphs: [{ runs: [{ text: 'Decide the owner.' }] }], emphasis: { style: 'solid' } } } },
       { title: 'Folded', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'part', spec: { version: 1, preset: 'list/icon-rows', title: '', data: { kind: 'icon_rows', rows: [{ label: 'Scope', detail: 'Cover the rest with another control.', detail_emphasis: ['another control'] }, { label: 'Mode', detail: 'Review first.' }] } } } } },
@@ -1848,7 +1965,9 @@ test('roundtrip feedback skill and initialization expose the short safe authorin
       await McpServer.prototype.connect.call(fixture.instance, serverTransport);
       await client.connect(clientTransport);
       const instructions = client.getInstructions();
-      if (patterns === 'off') assert.ok(Buffer.byteLength(instructions) < 1024);
+      if (patterns === 'off') assert.ok(Buffer.byteLength(instructions) < 1536);
+      // A client that defers its tools shows no more than the first words.
+      assert.match(instructions.slice(0, 160), /compile_report.*design_preset.*Prefer explanatory visuals by default/);
       for (const text of ['Serialize core-backed AISlide calls', 'apply_operations', 'asset_id', 'get_deck_summary', 'unmet requirements', 'at most 8 decks stay open']) assert.ok(instructions.includes(text), text);
       for (const text of ['Prefer explanatory visuals by default', 'Explicit user exclusions override this default', 'never force decoration']) assert.ok(instructions.includes(text), text);
       for (const text of ['bounded cross-slide', 'accessibility edits', 'revision/hash guards',
@@ -1945,7 +2064,7 @@ test('retest default batch schema defers advanced shapes while full runtime vali
       const basic = listed.tools.find(tool => tool.name === 'apply_operations').inputSchema;
       assert.ok(Buffer.byteLength(JSON.stringify(listed)) < 40 * 1024);
       assert.equal(variants(basic).some(variant => resolveSchemaRef(basic, variant.properties.op).const === 'add_graph'), false);
-      const expanded = JSON.parse((await call('get_tool_schema', { name: 'apply_operations' })).content[0].text);
+      const expanded = JSON.parse((await call('get_tool_schema', { name: 'apply_operations', complete: true })).content[0].text);
       assert.ok(variants(expanded.inputSchema).some(variant => resolveSchemaRef(expanded.inputSchema, variant.properties.op).const === 'add_graph'));
       const detailed = (await client.listTools()).tools.find(tool => tool.name === 'apply_operations').inputSchema;
       assert.deepEqual(detailed, expanded.inputSchema);
@@ -2011,9 +2130,9 @@ test('lightweight MCP defaults to a bounded tool surface with on-demand schemas'
       await McpServer.prototype.connect.call(fixture.instance, serverTransport);
       await client.connect(clientTransport);
       const initial = await client.listTools();
-      assert.ok(initial.tools.length <= 10, `Unexpected initial tool count: ${initial.tools.length}`);
+      assert.ok(initial.tools.length <= 11, `Unexpected initial tool count: ${initial.tools.length}`);
       assert.ok(Buffer.byteLength(JSON.stringify(initial)) < 65536);
-      for (const name of ['discover_tools', 'get_tool_schema', 'create_presentation', 'edit_slides', 'apply_operations', 'preview_presentation', 'finalize_presentation']) assert.ok(initial.tools.some(tool => tool.name === name), name);
+      for (const name of ['discover_tools', 'get_tool_schema', 'compile_report', 'create_presentation', 'edit_slides', 'apply_operations', 'preview_presentation', 'finalize_presentation']) assert.ok(initial.tools.some(tool => tool.name === name), name);
       assert.equal(initial.tools.some(tool => tool.name === 'get_document'), false);
       const search = await client.callTool({ name: 'discover_tools', arguments: { query: 'graph', limit: 4 } });
       const catalog = JSON.parse(search.content[0].text);
@@ -2236,7 +2355,7 @@ test('scoped asset batch MCP stays advanced with strict shape and ordered cross-
         await McpServer.prototype.connect.call(fixture.instance, serverTransport);
         await client.connect(clientTransport);
         const initial = await client.listTools();
-        assert.equal(initial.tools.length, 10);
+        assert.equal(initial.tools.length, 11);
         assert.equal(initial.tools.some(tool => tool.name === 'register_assets'), false);
         const found = await call('discover_tools', { query: 'register_assets' });
         const advanced = found.tools.find(tool => tool.name === 'register_assets');
@@ -2550,7 +2669,7 @@ test('lightweight asset cache retains batches atomically at its capacity boundar
 test('lightweight MCP bounds default previews and catalogs while allowing explicit full detail', async () => {
   await feedbackMcpFixture(async ({ call, calls, fixture, registrations }) => {
     const image = { base64: 'aW1hZ2U=', mime_type: 'image/png', width: 10, height: 10, alt: 'Synthetic' };
-    const presets = Array.from({ length: 30 }, (_, index) => ({ id: `list/${index}`, category: 'list', name: `Synthetic ${index}`, example: { version: 1, preset: `list/${index}` }, recommended: index === 0, use_when: 'Equal-status topics' }));
+    const presets = Array.from({ length: 30 }, (_, index) => ({ id: `list/${index}`, category: 'list', name: `Synthetic ${index}`, example: { version: 1, preset: `list/${index}`, data: { kind: 'items' } }, recommended: index === 0, use_when: 'Equal-status topics' }));
     fixture.onRequest = async request => {
       if (request.op === 'create_presentation') return { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: request.title, width: 1280, height: 720, slides: Array.from({ length: 14 }, (_, index) => ({ id: `slide-${index + 1}`, title: `Synthetic ${index}`, background: 'FFFFFF', elements: [], notes: '' })) } };
       if (request.op === 'preview_presentation') return { revision: 0, hash: request.document.hash, pages: (request.options.page_indices ?? [0]).map(page_index => ({ page_index, slide_id: `slide-${page_index + 1}`, image_index: 0 })), images: [{ ...image, mime_type: `image/${request.options.format ?? 'png'}` }], warnings: [], office_visual_parity: false };
@@ -2566,7 +2685,7 @@ test('lightweight MCP bounds default previews and catalogs while allowing explic
     assert.equal(response.isError, undefined);
     assert.equal(response.structuredContent, undefined);
     assert.equal(response.content[1].mimeType, 'image/jpeg');
-    assert.deepEqual(calls.at(-1).request.options, { max_dimension: 640, layout: 'contact_sheet', format: 'jpeg', max_output_bytes: 393216, page_indices: [0, 1, 2, 3, 4, 5, 6, 7] });
+    assert.deepEqual(calls.at(-1).request.options, { max_dimension: 640, layout: 'contact_sheet', format: 'jpeg', max_output_bytes: 393216, preflight: true, page_indices: [0, 1, 2, 3, 4, 5, 6, 7] });
     const preview = JSON.parse(response.content[0].text);
     assert.deepEqual(preview.page_scope, { total: 14, selected: 8, unselected: 6 });
     assert.ok(Buffer.byteLength(response.content[0].text) < 4096);
@@ -2581,6 +2700,7 @@ test('lightweight MCP bounds default previews and catalogs while allowing explic
     assert.equal(catalog.presets[0].recommended, true);
     const selected = await call('part_catalog', { preset_id: 'list/0' });
     assert.deepEqual(selected.presets[0].example, presets[0].example);
+    assert.equal(selected.presets[0].data_schema.properties.kind.const, 'items');
     assert.equal((await call('part_catalog', { detail: 'full' })).presets.length, 30);
     const icons = await call('architecture_icons', { provider: 'aws', limit: 5, offset: 95 });
     assert.equal(icons.icons.length, 5);
@@ -2594,6 +2714,60 @@ test('lightweight MCP bounds default previews and catalogs while allowing explic
     assert.equal(iconAssets.icons[0].base64, undefined);
     await call('close_deck', { deck_id });
   }, []);
+});
+
+test('a preview and a delivery say in short what the preflight of their pages found', async () => {
+  const finding = (code, severity, page_index, element_ids, extra = {}) => ({ code, severity, evidence: 'geometry', page_index, slide_id: `slide-${page_index + 1}`, affected_page_indices: [page_index], affected_slide_ids: [`slide-${page_index + 1}`], element_ids, scopes: ['slide'], bounds: { x: 0, y: 0, width: 1, height: 1 }, message: `${code} of ${element_ids[0]}`, suggestions: ['First', 'Second'], ...extra });
+  const advice = index => ({ code: `ADVICE_${index}`, page_indices: [index], slide_ids: [`slide-${index + 1}`], element_ids: [], message: `Advice ${index}`, suggestions: ['First', 'Second'] });
+  const report = (findings, design_advice = []) => ({ revision: 0, hash: 'a'.repeat(64), page_indices: [0], findings, checks: [], limitations: [], design_advice, office_visual_parity: false, semantic_truth_verified: false });
+  let preflight;
+  const directory = await mkdtemp(join(tmpdir(), 'aislide-short-report-'));
+  try {
+    await feedbackMcpFixture(async ({ call, fixture }) => {
+      fixture.onRequest = async request => {
+        if (request.op === 'create_presentation') return { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: request.title, width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Synthetic', background: 'FFFFFF', elements: [], notes: '' }] } };
+        if (request.op === 'preview_presentation') return { revision: 0, hash: request.document.hash, pages: [{ page_index: 0, slide_id: 'slide-1', image_index: 0 }], images: [{ base64: 'aW1hZ2U=', mime_type: 'image/jpeg', width: 10, height: 10 }], warnings: [], office_visual_parity: false, ...(request.options.preflight ? { preflight } : {}) };
+        if (request.op === 'prepare_delivery') {
+          const bytes = Buffer.from('synthetic');
+          return { revision: 0, hash: request.document.hash, files: [{ kind: 'pptx', suffix: '.pptx', mime_type: 'application/octet-stream', page_indices: [0], byte_length: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), base64: bytes.toString('base64') }],
+            manifest: { format: 'aislide.delivery', version: 1, producer: { name: 'aislide', version: '0.1.0' }, checks: { preflight_page_indices: [0] }, preflight, render_warnings: [], limitations: [] } };
+        }
+        throw new Error(`Unexpected request: ${request.op}`);
+      };
+      const { deck_id } = await call('create_presentation', { title: 'Synthetic' });
+      const preview = (args = {}) => call('preview_presentation', { deck_id, include_images: false, ...args });
+
+      preflight = report([finding('NOTE', 'info', 0, ['a'])]);
+      assert.deepEqual((await preview()).preflight, { errors: 0, warnings: 0, findings: [], design_advice: [] }, 'information is counted nowhere and asks for nothing');
+
+      // The same rule on one page is one entry, errors come first, and each entry keeps what helps.
+      preflight = report([...['a', 'b', 'c'].map(id => finding('CONTAINER_PADDING', 'warning', 0, [id, 'frame'], { part_ids: ['part'] })), finding('CONTAINER_PADDING', 'warning', 1, ['d']), finding('TEXT_OVERFLOW', 'error', 1, ['e'])], [advice(3)]);
+      const short = (await preview()).preflight;
+      assert.deepEqual([short.errors, short.warnings, short.more], [1, 4, undefined]);
+      assert.deepEqual(short.findings, [
+        { code: 'TEXT_OVERFLOW', severity: 'error', page_index: 1, count: 1, message: 'TEXT_OVERFLOW of e', suggestion: 'First', element_ids: ['e'] },
+        { code: 'CONTAINER_PADDING', severity: 'warning', page_index: 0, count: 3, message: 'CONTAINER_PADDING of a', suggestion: 'First', element_ids: ['a', 'frame', 'b', 'c'], part_ids: ['part'] },
+        { code: 'CONTAINER_PADDING', severity: 'warning', page_index: 1, count: 1, message: 'CONTAINER_PADDING of d', suggestion: 'First', element_ids: ['d'] },
+      ]);
+      assert.deepEqual(short.design_advice, [{ code: 'ADVICE_3', page_indices: [3], element_ids: [], message: 'Advice 3', suggestion: 'First' }]);
+      assert.match(short.next_action, /^Correct the errors and warnings/);
+      const delivered = await call('finalize_presentation', { deck_id, expected_revision: 0, expected_hash: 'a'.repeat(64), name: 'short-report', include_images: false });
+      assert.deepEqual(delivered.preflight, short, 'the delivery says the same');
+      assert.deepEqual([delivered.checks.preflight_errors, delivered.checks.preflight_warnings, delivered.checks.design_advice], [1, 4, 1]);
+
+      // The answer stays short, and says how much more there is.
+      preflight = { ...report(Array.from({ length: 20 }, (_, index) => finding(`CODE_${index}`, index === 19 ? 'error' : 'warning', 0, Array.from({ length: 9 }, (_, id) => `id-${id}`))), Array.from({ length: 14 }, (_, index) => advice(index))), findings_left_out: 5 };
+      const long = (await preview()).preflight;
+      assert.deepEqual([long.errors, long.warnings, long.findings.length, long.findings[0].code, long.findings[0].element_ids.length, long.design_advice.length, long.more], [1, 19, 12, 'CODE_19', 6, 12, '15 more in preflight_presentation']);
+
+      preflight = { unavailable: 'Resource limit exceeded: synthetic' };
+      assert.deepEqual((await preview()).preflight, preflight, 'a page that the preflight refuses is shown all the same');
+      assert.equal((await preview({ options: { preflight: false } })).preflight, undefined);
+      assert.equal((await preview({ detail: 'full' })).preflight, undefined);
+      preflight = report([finding('NOTE', 'info', 0, ['a'])]);
+      assert.deepEqual((await preview({ detail: 'full', options: { preflight: true } })).preflight, preflight, 'full detail gives the report as it is');
+    }, ['--output-dir', directory]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 test('lightweight MCP live 14-slide authoring resumes and exports a complete native presentation', { timeout: 180000 }, async context => {
@@ -2612,7 +2786,7 @@ test('lightweight MCP live 14-slide authoring resumes and exports a complete nat
   try {
     await client.connect(transport);
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 10);
+    assert.equal(listed.tools.length, 11);
     assert.ok(Buffer.byteLength(JSON.stringify(listed)) < 65536);
     const created = await call('create_presentation', { title: 'Synthetic compact fourteen-slide proof' });
     const blank = await call('edit_slides', { deck_id: created.deck_id, expected_revision: created.revision, operations: Array.from({ length: 13 }, (_, index) => ({ op: 'insert', id: `slide-${index + 2}`, after: `slide-${index + 1}`, title: `Synthetic ${index + 2}` })) });
@@ -2852,7 +3026,7 @@ function assertFeedbackWorkflow(prompt, resource) {
   const text = prompt.messages[0].content.text;
   assert.equal(resource.contents[0].text, text);
   for (const pattern of [
-    /Default compact mode exposes ten common tools/, /discover_tools.*get_tool_schema/, /list_decks and get_deck_summary/,
+    /Default compact mode exposes eleven common tools/, /discover_tools.*get_tool_schema/, /list_decks and get_deck_summary/,
     /No manual progress file or full-document read/, /last successful compact mutation response or get_deck_summary/,
     /Pass asset_id instead of base64/, /page_scope reports unselected pages/,
     /typed_authoring/, /freeform.*high-volume/, /apply_operations.*complete add_elements/,
@@ -2869,10 +3043,10 @@ function assertFeedbackWorkflow(prompt, resource) {
     /prefer apply_operations with add_part\/add_graph and explicit layouts/, /create_part\/create_graph plus add_elements ONLY as an explicit unmanaged choice/,
     /never automatically fall back.*timeout/, /128 metadata entries.*capacity limits/, /Reduce chunk size for progress and cancellation/,
     /batch update_graph has no layout field and preserves the existing PartLayout/, /corner_label.*48 Unicode scalars.*default empty/,
-    /Set theme before add_part\/add_graph/, /no automatic theme-driven regeneration/,
+    /Set the theme before you add icons/, /parts and graphs go along with a theme.*stay current/,
     /set_accessibility after its target exists.*same apply_operations batch/, /at least 65 seconds.*size-aware.*180 seconds.*opt-in MCP progress/,
     /Batch update_notes.*set_table_headers.*set_accessibility across slides in one Undo/, /Serialize core-backed AISlide calls/,
-    /process sections require 2-4 body entries of at most 80 Unicode scalars/, /_meta.aislide_timing.*handler_elapsed_ms.*core_calls.*core_roundtrip_ms/,
+    /compile_report section says what its slide is about.*items.*highlight.*part or graph.*asset_id.*agenda/, /_meta.aislide_timing.*handler_elapsed_ms.*core_calls.*core_roundtrip_ms/,
     /disclose substitutions and unmet requirements/,
     /All three venn variants support PartSpec\.layout\.show_title=false/,
     /Keep card text at least 8 slide pixels/, /CONTAINER_CORNER_OVERFLOW and CONTAINER_PADDING.*require preview review/,
@@ -4328,7 +4502,7 @@ test('MCP open list recommendations render native text and keep failed edits ato
   try {
     await client.connect(transport);
     const catalog = await call('part_catalog', { detail: 'full' });
-    assert.equal(catalog.presets.length, 144);
+    assert.equal(catalog.presets.length, 154);
     for (const id of ['list/rows', 'list-horizontal/columns', 'list-enumeration/grid']) {
       const preset = catalog.presets.find(entry => entry.id === id);
       assert.equal(preset.recommended, true);
@@ -4391,7 +4565,7 @@ test('MCP layout patterns are opt-in and resolve frames for the deck canvas', as
     assert.equal(contrast.patterns[0].slots, undefined);
     assert.equal(contrast.guidance.length, 8);
     const all = await enabled.call('layout_patterns', { limit: 50, offset: 50 });
-    assert.equal(all.total, 55);
+    assert.equal(all.total, 61);
     assert.equal(all.next_offset, null);
     const standard = await enabled.call('layout_patterns', { pattern_id: 'columns/4', canvas: { width: 960, height: 720 } });
     assert.equal(standard.fits, false);
@@ -4403,11 +4577,14 @@ test('MCP layout patterns are opt-in and resolve frames for the deck canvas', as
       ['support', { x: 848, y: 120, width: 384, height: 444 }],
       ['message', { x: 48, y: 588, width: 1184, height: 72 }],
     ]);
-    const ranked = await enabled.call('layout_patterns', { part_preset: 'cycle/balanced' });
+    const ranked = await enabled.call('layout_patterns', { part_preset: 'grow/balanced' });
     assert.equal(ranked.part.sensitivity, 'strict');
     assert.equal(ranked.patterns[0].fit, 'stretch');
-    const fitted = await enabled.call('layout_patterns', { pattern_id: 'sequence/cycle', deck_id, part_preset: 'cycle/balanced' });
+    const fitted = await enabled.call('layout_patterns', { pattern_id: 'sequence/cycle', deck_id, part_preset: 'grow/balanced' });
     assert.equal(fitted.slots[0].part_fit.fit, 'contain');
+    // A part whose boxes are drawn in the size of its frame fits every slot.
+    const free = await enabled.call('layout_patterns', { part_preset: 'cycle/balanced' });
+    assert.equal(free.part.sensitivity, 'free');
     assert.equal(fitted.slots[1].part_fit, null);
     for (const input of [{ pattern_id: 'split/1-1', query: 'contrast' }, { mirror: true }, { pattern_id: 'split/1-1', deck_id, canvas: { width: 1280, height: 720 } }, { pattern_id: 'columns/3', count: 3 }]) {
       assert.equal((await enabled.client.callTool({ name: 'layout_patterns', arguments: input })).isError, true, JSON.stringify(input));
@@ -4918,11 +5095,12 @@ test('issues 97-105 MCP preserves paragraph styles, rehomes or reports dropped t
     );
 
     // #99 & #100: matrix/labeled sets table headers automatically, rejects layoutless cell overflow, and reports droppedReview when replaced by a non-table preset.
+    // A row with more lines gets more height, so it takes 24 of them.
     const overflowingMatrix = {
       version: 1, preset: 'matrix/labeled', title: '比較',
       data: {
         kind: 'matrix', rows: ['行 1', '行 2', '行 3', '行 4'], columns: ['列 A', '列 B', '列 C'], corner_label: '観点',
-        cells: [['値 1A', '値 1B', '値 1C'], ['これは合成の文字列。セルに収まるかを確かめるための長い文です', '値 2B', '値 2C'], ['値 3A', '値 3B', '値 3C'], ['値 4A', '値 4B', '値 4C']],
+        cells: [['値 1A', '値 1B', '値 1C'], [Array.from({ length: 24 }, (_, index) => String.fromCharCode(65 + index)).join('\n'), '値 2B', '値 2C'], ['値 3A', '値 3B', '値 3C'], ['値 4A', '値 4B', '値 4C']],
       },
     };
     const rejectedAdd = await client.callTool({ name: 'add_part', arguments: { deck_id, expected_revision: step.revision, slide_id: 'slide-1', id: 'mx', spec: overflowingMatrix } });
@@ -5040,6 +5218,63 @@ test('P0 MCP revision capacity rejects the seventeenth candidate and releases st
   } finally { await client.close(); }
 });
 
+test('a new chart gets its look through MCP and the answer says what was filled in', async () => {
+  const client = new Client({ name: 'chart-look-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  const call = async (name, args = {}) => { const result = await client.callTool({ name, arguments: args }); assert.ok(!result.isError, JSON.stringify(result.content)); return JSON.parse(result.content[0].text); };
+  try {
+    await client.connect(transport);
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic chart look' });
+    const guard = async () => { const { revision, hash } = await call('get_document', { deck_id }); return { deck_id, expected_revision: revision, expected_hash: hash }; };
+    const apply = async (...operations) => call('apply_operations', { ...await guard(), operations });
+    const refused = async (pattern, operation) => {
+      const before = await guard();
+      const result = await client.callTool({ name: 'apply_operations', arguments: { ...before, operations: [operation] } });
+      assert.equal(result.isError, true); assert.match(result.content[0].text, pattern);
+      assert.deepEqual(await guard(), before);
+    };
+    const chart = { type: 'chart', y: 120, width: 560, height: 420, categories: ['North', 'East', 'South'] };
+    const sales = { name: 'Sales (units)', values: [3, 5, 4] };
+    const update = { op: 'update_chart', slide_id: 'slide-1', id: 'several' };
+    const added = await apply({ op: 'add_elements', slide_id: 'slide-1', elements: [
+      { ...chart, id: 'several', x: 60, kind: 'column', series: [sales, { name: 'Plan', values: [4, 4, 4], color: '@accent1' }, { name: 'Last year', values: [1, 2, 3] }] },
+      { ...chart, id: 'single', x: 660, kind: 'bar', series: [sales], options: { style: { highlight: [1] } } },
+    ] });
+    assert.deepEqual(added.charts, [
+      { slide_id: 'slide-1', id: 'several', colors: ['@accent2', '@accent1', '@accent3'], style: { text_size: 16 } },
+      { slide_id: 'slide-1', id: 'single', colors: ['@accent1'], style: { text_size: 16, highlight: [1] } },
+    ]);
+    const turned = await apply({ ...update, kind: 'doughnut', series: [sales], options: { style: { highlight: [0], text_size: 18 } } });
+    assert.deepEqual(turned.charts, [{ slide_id: 'slide-1', id: 'several', colors: ['@accent2'], style: { text_size: 18, highlight: [0] } }]);
+    assert.deepEqual((await apply({ ...update, options: { style: { highlight: [] } } })).charts[0].style, { text_size: 18 });
+    await refused(/highlight needs one series/, { ...update, kind: 'area', options: { style: { highlight: [0] } } });
+    await refused(/highlight/, { ...update, options: { style: { highlight: [3] } } });
+    await refused(/text_size/, { ...update, options: { style: { text_size: 7 } } });
+    await refused(/series_title is not available for waterfall, funnel/, { ...update, kind: 'funnel', options: { style: { series_title: false } } });
+    assert.deepEqual((await apply({ ...update, options: { style: { highlight: [0] } } }, { ...update, kind: 'funnel' })).charts.at(-1).style, { text_size: 18 }, 'a chartEx kind keeps the text size and has no highlight');
+    const bridge = { ...update, id: 'single' };
+    const steps = await apply({ ...bridge, kind: 'waterfall', series: [{ ...sales, values: [5, -2, 3] }], options: { waterfall_totals: [2] } });
+    assert.deepEqual(steps.charts[0].style, { text_size: 16, fall_color: '@accent4' }, 'the answer names the accent of the falls');
+    assert.deepEqual((await apply({ ...bridge, options: { style: { fall_color: 'C00000' } } })).charts[0].style, { text_size: 16, fall_color: 'C00000' });
+    const plan = { name: 'Plan', values: [4, 4, 4] };
+    const second = await apply({ ...update, kind: 'column', options: { style: { highlight: [0] } } }, { ...update, series: [sales, plan], options: { style: { highlight: null } } });
+    assert.deepEqual(second.charts.at(-1).style, { text_size: 18 }, 'an edit never fails because of a highlight that it does not ask for');
+    assert.deepEqual(second.renderWarnings.warnings.filter(({ code }) => code === 'CHART_HIGHLIGHT_DROPPED').map(({ element_id, page_index }) => [element_id, page_index]), [['several', 0]]);
+    await refused(/highlight: \[\]/, { ...update, options: { style: { highlight: [0] } } });
+
+    // A deck from outside keeps its charts plain; only the missing color is filled in. The look comes with the first call that asks for it.
+    const { deck } = await call('get_document', { deck_id });
+    deck.slides[0].elements = [{ ...chart, id: 'plain', x: 60, kind: 'column', series: [sales] }];
+    const { expected_revision } = await guard();
+    await call('replace_deck', { deck_id, expected_revision, deck });
+    const plain = async () => (await call('get_document', { deck_id })).deck.slides[0].elements[0];
+    assert.deepEqual([(await plain()).series[0].color, (await plain()).options?.style], ['@accent1', undefined]);
+    const single = async options => call('update_chart', { ...await guard(), slide_id: 'slide-1', id: 'plain', ...options });
+    assert.deepEqual((await single({ series: [{ ...sales, values: [6, 5, 4] }] })).charts, [{ slide_id: 'slide-1', id: 'plain', colors: ['@accent1'] }]);
+    assert.deepEqual((await single({ options: { style: {} } })).charts[0].style, { text_size: 16 });
+  } finally { await client.close(); }
+});
+
 test('phase3 MCP projection and generated SVG are strict read-only helpers', async () => {
   const client = new Client({ name: 'phase3-test', version: '1.0.0' });
   const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
@@ -5102,6 +5337,36 @@ test('G23 G25 MCP master fields and themes use strict typed revisioned tools', a
     assert.equal((await client.callTool({ name: 'set_master_theme', arguments: { deck_id: created.deck_id, expected_revision: before.revision, master_id: 'master-1', theme: null } })).isError, true);
     await call('undo', { deck_id: created.deck_id });
     assert.equal((await call('get_document', { deck_id: created.deck_id })).hash, before.hash);
+  } finally { await client.close(); }
+});
+
+test('MCP takes the frame of a turned object that begins beyond the edge of the page', async () => {
+  const client = new Client({ name: 'turned-object-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  const run = async (name, args) => client.callTool({ name, arguments: args });
+  // PowerPoint writes such a frame for a date that stands at the side of a page: what is drawn covers 40 by 300 px from 11.2, 170 on.
+  const upright = { type: 'text', id: 'note', x: 400, y: 300, width: 300, height: 40, text: 'Note', font_size: 16, color: '@dk1', bold: false };
+  const date = { ...upright, id: 'date', x: -118.8, text: '2026', visual: { rotation: 90 } };
+  try {
+    await client.connect(transport);
+    const { deck_id } = JSON.parse((await run('create_presentation', { title: 'A turned object' })).content[0].text);
+    let revision = 0;
+    const edit = async (name, args) => {
+      const result = await run(name, { deck_id, expected_revision: revision, ...args });
+      assert.ok(!result.isError, `${name}: ${JSON.stringify(result.content)}`); revision++;
+      const { deck } = JSON.parse((await run('get_document', { deck_id })).content[0].text);
+      return deck.slides[0].elements.find(element => element.id === 'date');
+    };
+    const frame = ({ x, y, width, height }) => ({ x, y, width, height });
+    assert.deepEqual(frame(await edit('add_elements', { slide_id: 'slide-1', elements: [date, upright] })), frame(date));
+    assert.deepEqual(frame(await edit('set_frame', { slide_id: 'slide-1', id: 'date', frame: { x: -120, y: 280, width: 300, height: 40 } })), { x: -120, y: 280, width: 300, height: 40 });
+    assert.deepEqual(frame(await edit('set_frames', { slide_id: 'slide-1', frames: [{ id: 'date', frame: { x: -125, y: 300, width: 300, height: 40 } }] })), { x: -125, y: 300, width: 300, height: 40 });
+    assert.deepEqual(frame(await edit('edit_selection', { slide_id: 'slide-1', operation: { op: 'resize', ids: ['date'], x: -60, y: 300, width: 150, height: 20 } })), { x: -60, y: 300, width: 150, height: 20 });
+    // The object itself stays on the page, and so does an upright one.
+    for (const [id, x] of [['date', -300], ['note', -10]]) {
+      const refused = await run('set_frame', { deck_id, expected_revision: revision, slide_id: 'slide-1', id, frame: { x, y: 300, width: 150, height: 20 } });
+      assert.ok(refused.isError && /below 0|must lie inside|frame/i.test(refused.content[0].text), refused.content[0].text);
+    }
   } finally { await client.close(); }
 });
 
@@ -5358,10 +5623,24 @@ test('issue85 MCP part_catalog finds the relationship diagram by architecture an
     const sequence = await catalog({ query: 'sequence diagram', limit: 50 });
     assert.ok(sequence.presets.some(preset => preset.id === 'flow/sequence'), JSON.stringify(sequence.presets.map(preset => preset.id)));
     assert.match(direct.presets[0].avoid_when, /flow\/sequence/);
+    const { presets } = await requestCore({ op: 'part_catalog' });
+    const retired = presets.filter(preset => preset.deprecated);
     const listing = await catalog();
-    assert.equal(listing.total, 144);
-    assert.equal(listing.presets.some(preset => preset.id === 'diagram/custom'), false, 'the paged listing stays the 144 presets of the catalog');
+    assert.equal(listing.total, presets.length - retired.length);
+    assert.equal(listing.presets.some(preset => preset.id === 'diagram/custom'), false, 'the paged listing stays the presets of the catalog');
     assert.equal(listing.next_offset, 12);
+    // A deprecated preset is found by nobody who looks around. Its ID still returns it, with the preset to use instead.
+    assert.ok(retired.length);
+    for (const { id, replacement } of retired) {
+      const found = await catalog({ query: id, limit: 50 });
+      assert.equal(found.presets.some(preset => preset.id === id), false, id);
+      const [named] = (await catalog({ preset_id: id })).presets;
+      assert.deepEqual([named.id, named.deprecated, named.replacement], [id, true, replacement]);
+      assert.equal(named.example.preset, id);
+      assert.ok(presets.some(preset => preset.id === replacement && !preset.deprecated), `${id} names a preset that is offered`);
+    }
+    const everything = await catalog({ detail: 'full' });
+    assert.equal(everything.presets.length, presets.length, 'the complete catalog keeps every preset');
   } finally { await client.close(); }
 });
 
@@ -6646,4 +6925,93 @@ test('the counts that the tool descriptions and the documents state are the coun
   assert.deepEqual(stated(api, /(\d+) presets across (\d+) categories/, 'docs/api.md, the interactive presets'), [presets.length, categories]);
   const authoring = (await readFile(resolve('docs/authoring/README.md'), 'utf8')).replace(/\r?\n/g, ' ');
   assert.deepEqual(stated(authoring, /not one of the (\d+) presets/, 'docs/authoring/README.md'), [presets.length]);
+});
+
+test('issue163 undo, redo and every edit answer with the revision and the hash that the next edit starts from', { timeout: 120000 }, async () => {
+  for (const profile of ['full', 'compact']) {
+    const client = new Client({ name: 'history-state-test', version: '1.0.0' });
+    const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', profile], stderr: 'pipe', env: coreEnvironment });
+    const call = async (name, args = {}) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.ok(!result.isError, `${profile} ${name}: ${JSON.stringify(result.content)}`);
+      return JSON.parse(result.content[0].text);
+    };
+    try {
+      await client.connect(transport);
+      const { deck_id } = await call('create_presentation', { title: 'Synthetic history' });
+      const state = async () => { const { revision, hash } = await call('get_document', { deck_id }); return { deck_id, revision, hash }; };
+      const start = await state();
+      const element = { type: 'text', id: 'note', x: 64, y: 64, width: 400, height: 60, text: 'First', font_size: 20, color: '000000', bold: false };
+      const added = await call('apply_operations', { deck_id, expected_revision: start.revision, expected_hash: start.hash, operations: [{ op: 'add_elements', slide_id: 'slide-1', elements: [element] }] });
+      assert.equal(added.hash, (await state()).hash);
+      const undone = await call('undo', { deck_id });
+      assert.deepEqual(undone, { ...await state(), can_undo: false, can_redo: true }, profile);
+      assert.equal(undone.hash, start.hash);
+      const redone = await call('redo', { deck_id });
+      assert.deepEqual(redone, { ...await state(), can_undo: true, can_redo: false }, profile);
+      assert.equal(redone.hash, added.hash);
+      // The answer is enough to go on: a guarded edit takes its revision and hash. An edit of an older tool names the hash as well.
+      await call('apply_operations', { deck_id, expected_revision: redone.revision, expected_hash: redone.hash, operations: [{ op: 'set_text_style', slide_id: 'slide-1', ids: ['note'], style: { bold: true } }] });
+      const edited = await call('update_text', { deck_id, slide_id: 'slide-1', element_id: 'note', text: 'Second' });
+      assert.equal(edited.hash, (await state()).hash, profile);
+    } finally { await client.close(); }
+  }
+});
+
+test('issue163 half of a surrogate pair is refused with the place of the text that has it', { timeout: 120000 }, async () => {
+  const client = new Client({ name: 'surrogate-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  try {
+    await client.connect(transport);
+    const { deck_id } = JSON.parse((await call('create_presentation', { title: 'Synthetic text' })).content[0].text);
+    const { hash } = JSON.parse((await call('get_document', { deck_id })).content[0].text);
+    const element = (id, text) => ({ type: 'text', id, x: 64, y: 64, width: 400, height: 60, text, font_size: 20, color: '000000', bold: false });
+    const add = elements => call('apply_operations', { deck_id, expected_revision: 0, expected_hash: hash, operations: [{ op: 'add_elements', slide_id: 'slide-1', elements }] });
+    for (const [half, code] of [['\ud83d', 'U+D83D'], ['\ude00', 'U+DE00']]) {
+      const refused = await add([element('whole', '\u{1f600}'), element('half', `cut ${half}`)]);
+      assert.equal(refused.isError, true);
+      const message = refused.content[0].text;
+      assert.ok(message.includes('operations[0].elements[1].text') && message.includes(code) && message.includes('send the whole character'), message);
+    }
+    // A whole pair is text like any other.
+    assert.ok(!(await add([element('whole', '\u{1f600}')])).isError);
+  } finally { await client.close(); }
+});
+
+test('issue158 a chart label is one line: the published schema of a chart part says it, and guided validation lists each label once with its path', { timeout: 120000 }, async () => {
+  const chart = { kind: 'chart', categories: ['Q1', 'Q2\n2026', 'Q3'], series: [{ name: 'Sales\nplan', values: [1, 2, 3] }], y_axis: 'Units\nsold' };
+  await feedbackMcpFixture(async ({ registrations }) => {
+    const published = z.toJSONSchema(registrations.get('create_part').config.inputSchema, { io: 'input' });
+    const open = schema => resolveSchemaRef(published, schema);
+    const data = open(published.properties.spec.properties.data);
+    const fields = (data.anyOf ?? data.oneOf).map(open).find(branch => branch.properties?.kind?.const === 'chart').properties;
+    const series = open(open(fields.series).items).properties;
+    for (const schema of [open(fields.categories).items, series.name, fields.x_axis, fields.y_axis]) assert.equal(open(schema).pattern, '^[^\\r\\n]*$', JSON.stringify(schema));
+    // An element is not held to it by the schema: a chart of an opened presentation may have such a label and must survive get_deck and replace_deck.
+    const element = { type: 'chart', id: 'chart', x: 64, y: 64, width: 600, height: 300, kind: 'column', categories: chart.categories, series: [{ ...chart.series[0], color: '1F4E8C' }] };
+    const operations = [{ op: 'add_elements', slide_id: 'slide-1', elements: [element] }];
+    assert.equal(registrations.get('apply_operations').config.inputSchema.safeParse({ deck_id: randomUUID(), expected_revision: 0, expected_hash: '0'.repeat(64), operations }).success, true);
+  });
+  const client = new Client({ name: 'chart-label-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  try {
+    await client.connect(transport);
+    const input = issue94Input();
+    input.slides[0].part.data.panels[1].items.pop();
+    input.slides[1].part = { version: 1, preset: 'vertical-bar-graph/balanced', title: '売上', data: chart };
+    input.slides[1].support[0].body_paths = ['/data/categories/0'];
+    const checked = await client.callTool({ name: 'validate_guided_presentation', arguments: { input } });
+    assert.ok(!checked.isError, JSON.stringify(checked.content));
+    const review = JSON.parse(checked.content[0].text);
+    assert.equal(review.ready, false);
+    assert.deepEqual(review.diagnostics.map(diagnostic => [diagnostic.slide_id, diagnostic.path, diagnostic.message]), [
+      ['r2', '/data/categories/1', 'Chart category must be one line'],
+      ['r2', '/data/series/0/name', 'Chart series name must be one line'],
+      ['r2', '/data/y_axis', 'y_axis must be one line'],
+    ], JSON.stringify(review));
+    // The core refuses the first one by itself, with the same path, for a caller that does not come through this schema.
+    const raw = await requestCore({ op: 'validate_guided_presentation', input });
+    assert.deepEqual(raw.diagnostics.map(diagnostic => [diagnostic.slide_id, diagnostic.path]), [['r2', '/data/categories/1']], JSON.stringify(raw.diagnostics));
+  } finally { await client.close(); }
 });

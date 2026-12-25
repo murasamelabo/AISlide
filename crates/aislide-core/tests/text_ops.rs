@@ -217,6 +217,37 @@ fn search_limited_lists_a_prefix_and_says_when_more_exist_while_search_and_repla
     assert!(error.to_string().contains("lies beyond max_matches"), "{error}");
 }
 
+/// Nobody wrote the line breaks inside a paragraph as one of its words. A break took the place of a space, or stands between two characters that
+/// need none.
+#[test]
+fn a_search_goes_over_the_line_breaks_inside_a_paragraph_and_not_over_the_end_of_one() {
+    let lines = |lines: [&str; 2], continued: bool| {
+        let mut body = text("body", &lines.join("\n"));
+        body["format"] = json!({"paragraphs":[{"runs":[{"text":lines[0]}]}, {"runs":[{"text":lines[1]}], "continued":continued}]});
+        deck(vec![body])
+    };
+    let found = |deck: &Deck, query: &SearchOptions| search(deck, query).unwrap().into_iter().map(|found| (found.start, found.end)).collect::<Vec<_>>();
+    let english = ["One help desk for the", "whole company"];
+    let mut query = options("the whole");
+    assert_eq!(found(&lines(english, true), &query), [(18, 27)]);
+    query.whole_word = true;
+    assert_eq!(found(&lines(english, true), &query), [(18, 27)]);
+    assert_eq!(found(&lines(english, true), &options("thewhole")), []);
+    assert_eq!(found(&lines(english, true), &options("the\nwhole")), [(18, 27)]);
+    assert_eq!(found(&lines(english, false), &options("the whole")), []);
+    let japanese = ["問い合わせ対応を", "一つの窓口にまとめる"];
+    assert_eq!(found(&lines(japanese, true), &options("対応を一つの窓口")), [(5, 14)]);
+    assert_eq!(found(&lines(japanese, true), &options("対応を 一つの窓口")), []);
+    assert_eq!(found(&lines(japanese, false), &options("対応を一つの窓口")), []);
+    // Some authors put a space between Japanese and Latin words, and the break does not tell.
+    let mixed = ["来年度に広げる", "Copilot の使い方"];
+    for query in ["広げるCopilot", "広げる Copilot"] { assert_eq!(found(&lines(mixed, true), &options(query)), [(4, 15)], "{query}"); }
+
+    let replaced = replace(lines(english, true), &replace_all("the whole", "our")).unwrap();
+    let Element::Text { text, .. } = &replaced.slides[0].elements[0] else { panic!() };
+    assert_eq!(text, "One help desk for our company");
+}
+
 #[test]
 fn the_search_limit_has_one_ceiling_and_a_message_that_does_not_offer_more() {
     let deck = deck(vec![text("body", &"a ".repeat(MAX_MATCHES + 1))]);
@@ -454,11 +485,23 @@ fn rich_font_replacement_visits_runs_cell_defaults_and_master_layout_content() {
     let mut design = Design::default();
     design.masters[0].elements = vec![serde_json::from_value(group("master-group", vec![body.clone(), styled_table()])).unwrap()];
     design.layouts[0].elements = vec![serde_json::from_value(body).unwrap()];
+    // Another master with a theme of its own, whose slides take their fonts from there.
+    let mut second = design.masters[0].clone();
+    second.id = "second".into();
+    second.elements = vec![];
+    second.theme = Some(design.theme.clone());
+    second.theme.as_mut().unwrap().fonts.minor = "Arial".into();
+    design.masters.push(second);
+    let mut layout = design.layouts[0].clone();
+    (layout.id, layout.master_id, layout.elements) = ("second-layout".into(), "second".into(), vec![]);
+    design.layouts.push(layout);
     original.design = Some(design);
     let target = "TextOps Fixture Font";
     let result = replace_font(original.clone(), "Arial", target).unwrap();
     validate_deck(&result).unwrap();
     let value = serde_json::to_value(&result).unwrap();
+    assert_eq!((&value["design"]["theme"]["fonts"]["complex_script"], &value["design"]["theme"]["fonts"]["minor"]), (&json!(target), &json!("Aptos")));
+    assert_eq!((&value["design"]["masters"][1]["theme"]["fonts"]["complex_script"], &value["design"]["masters"][1]["theme"]["fonts"]["minor"]), (&json!(target), &json!(target)));
     for path in ["/slides/0/elements/0", "/design/masters/0/elements/0/children/0", "/design/layouts/0/elements/0"] {
         let element = value.pointer(path).unwrap();
         assert_eq!(element["text"], "Arial unchanged");
@@ -515,4 +558,25 @@ fn unknown_inline_math_and_token_payloads_are_not_silently_treated_as_editable_r
         assert!(error.to_string().contains("unknown field"));
         assert!(error.to_string().contains(property));
     }
+}
+
+
+/// Where composing ends a line, the space stays in front of the break, and a compound is divided behind its hyphen. Neither changes what a search finds.
+#[test]
+fn a_search_reads_a_composed_line_break_as_nothing() {
+    let broken = |lines: [&str; 2]| {
+        let mut body = text("body", &lines.join("\n"));
+        body["format"] = json!({"paragraphs":[{"runs":[{"text":lines[0]}]}, {"runs":[{"text":lines[1]}], "continued":true}]});
+        deck(vec![body])
+    };
+    let found = |lines: [&str; 2], query: &str| search(&broken(lines), &options(query)).unwrap().into_iter().map(|found| (found.start, found.end)).collect::<Vec<_>>();
+    for (lines, query, expected) in [
+        (["One help desk for the ", "whole company"], "the whole", vec![(18, 28)]),
+        (["One help desk for the ", "whole company"], "thewhole", vec![]),
+        (["Answers by self-", "service first"], "self-service", vec![(11, 24)]),
+        (["Files in OneDrive/", "SharePoint only"], "OneDrive/SharePoint", vec![(9, 29)]),
+        (["Files in OneDrive/", "SharePoint only"], "OneDrive/ SharePoint", vec![(9, 29)]),
+        (["来年度に Copilot を", "広げる"], "Copilot を広げる", vec![(5, 18)]),
+        (["来年度に Copilot を", "広げる"], "Copilot を 広げる", vec![]),
+    ] { assert_eq!(found(lines, query), expected, "{lines:?} {query}"); }
 }

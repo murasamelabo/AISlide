@@ -253,7 +253,7 @@ fn patch_owner_theme(package: &mut Package, path: &str, after: &crate::design::T
         let targets = relationship_targets(package, path, "theme")?;
         if targets.len() != 1 { return Err(Error::Unsupported("master requires exactly one native theme".into())); }
         let (id, source) = targets.iter().next().ok_or_else(|| Error::Invalid("master theme missing".into()))?;
-        let before = crate::native::read_theme(package, source)?;
+        let before = crate::native::read_theme_as(package, source, true)?;
         if crate::canonical::bytes(&before)? == crate::canonical::bytes(after)? { return Ok(()); }
         let owner = relations_path(path);
         let mut shared = false;
@@ -297,7 +297,7 @@ pub(crate) fn read_auxiliary(package: &Package, main: &str, warnings: &mut Vec<S
             let themes = relationship_targets(package, path, "theme")?;
             if themes.len() != 1 { warnings.push(format!("{kind} theme unavailable; part retained")); continue; }
             let theme = crate::native::read_theme(package, themes.values().next().unwrap())?;
-            let (name, background, elements, _) = crate::native::read_part(package, path, kind.into(), scale, &[], warnings, None, (width, height), &theme)?;
+            let (name, background, elements, _) = crate::native::read_part(package, path, kind.into(), scale, &[], warnings, None, (width, height), &theme, None)?;
             *target = Some(crate::model::AuxiliaryMaster { name, background: background.unwrap_or_else(|| "@lt1".into()), elements, theme });
         }
     }
@@ -322,7 +322,7 @@ pub(crate) fn patch_auxiliary(package: &mut Package, original: &NativeDeck, deck
         let binding = if let Some(previous) = previous {
             if targets.len() != 1 { return Err(Error::Unsupported("ambiguous auxiliary master".into())); }
             let path = targets.values().next().unwrap();
-            let (_, _, _, binding) = crate::native::read_part(package, path, kind.into(), (1.0 / scale.0, 1.0 / scale.1), &[], &mut Vec::new(), None, (after.width, after.height), &next.theme)?;
+            let (_, _, _, binding) = crate::native::read_part(package, path, kind.into(), (1.0 / scale.0, 1.0 / scale.1), &[], &mut Vec::new(), None, (after.width, after.height), &next.theme, None)?;
             crate::native_save::patch_part(package, &binding, &previous.elements, &next.elements, &next.theme, (previous.name != next.name).then_some(next.name.as_str()), (previous.background != next.background).then_some(Some(next.background.as_str())), scale)?;
             patch_owner_theme(package, path, &next.theme)?;
             binding

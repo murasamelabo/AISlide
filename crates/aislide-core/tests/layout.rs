@@ -230,11 +230,23 @@ fn table_padding_without_positive_text_area_overflows_only_nonempty_cells() {
 #[test]
 fn shape_text_is_measured_inside_the_rendered_padding() {
     let measured = measure_elements(json!([
-        {"type":"shape","id":"shape","x":0,"y":0,"width":200,"height":28,"text":"Short text","font_size":20,"color":"000000","bold":false,"preset":"rect","fill":"FFFFFF","stroke":"000000","stroke_width":1},
+        {"type":"shape","id":"padded","x":0,"y":0,"width":200,"height":28,"text":"Short text","font_size":20,"color":"000000","bold":false,"preset":"rect","fill":"FFFFFF","stroke":"000000","stroke_width":1,"format":{"padding":{"left":6,"right":6,"top":4,"bottom":4}}},
         {"type":"text","id":"inner","x":0,"y":0,"width":188,"height":20,"text":"Short text","font_size":20,"color":"000000","bold":false},
         {"type":"text","id":"outer","x":0,"y":0,"width":200,"height":28,"text":"Short text","font_size":20,"color":"000000","bold":false}
     ]));
     assert_same_text_measurement(&measured["measurements"][0], &measured["measurements"][1]);
     assert_eq!(measured["measurements"][0]["overflow"], true);
     assert_eq!(measured["measurements"][2]["overflow"], false);
+}
+
+/// Without a padding the text of a shape has the text rectangle of its form: all of a rectangle, and what the corners leave of a rounded one.
+#[test]
+fn shape_text_without_a_padding_is_measured_inside_its_form() {
+    let shape = |preset: &str| json!({"type":"shape","id":preset,"x":0,"y":0,"width":200,"height":40,"text":"Short text","font_size":20,"color":"000000","bold":false,"preset":preset,"fill":"FFFFFF","stroke":"000000","stroke_width":1});
+    let measured = measure_elements(json!([shape("rect"), {"type":"text","id":"outer","x":0,"y":0,"width":200,"height":40,"text":"Short text","font_size":20,"color":"000000","bold":false}, shape("roundRect"), shape("ellipse")]));
+    let measured = measured["measurements"].as_array().unwrap();
+    assert_same_text_measurement(&measured[0], &measured[1]);
+    for (measured, [width, height]) in [(&measured[2], [200.0 - 2.0 * 40.0 * 0.16667 * 0.29289, 40.0 - 2.0 * 40.0 * 0.16667 * 0.29289]), (&measured[3], [200.0 * std::f64::consts::FRAC_1_SQRT_2, 40.0 * std::f64::consts::FRAC_1_SQRT_2])] {
+        for (field, expected) in [("width", width), ("height", height)] { assert!((measured[field].as_f64().unwrap() - expected).abs() < 0.01, "{field} {expected}: {measured}"); }
+    }
 }

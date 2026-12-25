@@ -17,7 +17,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { CloseRequestedEvent } from '@tauri-apps/api/window'
 import { Blocks } from 'lucide-react'
-import type { PartCatalog, PartInstance, GraphCatalog } from './types'
+import type { PartCatalog, PartInstance, PartLook, GraphCatalog } from './types'
 import { ThemePanel } from './ThemePanel'
 import { DesignPanel } from './DesignPanel'
 import { ColorField, TextControls } from './TextControls'
@@ -36,16 +36,31 @@ import type { SessionRecoveryScheduler } from './recovery-v2'
 import { FileOutput, History } from 'lucide-react'
 import { Search, SlidersHorizontal, MessageSquare, Settings2, Eye, EyeOff, Lock, Unlock } from 'lucide-react'
 import { SelectionTools } from './SelectionTools'
+import { copyOffset } from './copy-offset'
+import { placeOnPage } from './place-on-page'
 import { visualOf } from './visual-render'
 import type { ElementBundle, SelectionOperation, SelectionEditResult, CombineShapesInput } from './types'
-import type { FormatSnapshot } from './types'
+import type { FormatSnapshot, Issue, TableOperation } from './types'
 import { chartNames } from './design'
+import { refitLook } from './chart-render'
+import { PreviewsLater } from './preview-queue'
+import { IssueList } from './IssueList'
+import { reportNotes } from './report-notes'
 import { AislideClient, DocumentSession } from '../../../packages/client/index.mjs'
 import type { CapacityProfile, SessionRecovery } from '../../../packages/client/index.mjs'
 import type { ReplaceOptions } from '../../../packages/client/index.mjs'
 import type { AislideDocument, Deck, Element, Compiled, Exported, Report, Inspection, ProviderStatus, LayoutReport, Design, DesignPreset, ObjectCatalog, Theme } from './types'
 
 const client = new AislideClient(core)
+
+/** Why the definition of a part cannot be edited, and what can be done about it. */
+function staleReason({ scaled }: PartInstance) {
+  if (!scaled) return 'Part data is out of sync with native edits.'
+  // The way back from a page of other proportions makes the texts of the whole deck smaller, or is refused for them.
+  if (Math.abs(scaled.across / scaled.down - 1) > 0.005) return 'This part came from a page of other proportions. Undo the change of the page or insert the part again to edit it.'
+  return 'This part got another size with its page. Bring the page back to its former size to edit the part.'
+}
+
 type PanelSizes = { slides: number; inspector: number; notes: number }
 const panelDefaults: PanelSizes = { slides: 192, inspector: 288, notes: 44 }
 const panelStorageKey = 'aislide.workspace-panels.v1'
@@ -135,6 +150,8 @@ function Properties({ element, theme, busy, width, height, onApply, onReplaceIma
   const [pendingText, setPendingText] = useState(false)
   const textPreparation = useRef<{ prepare: () => Promise<Element | undefined> }>(null)
   const submitting = useRef(false)
+  // The frame of a turned object may begin beyond the edge of the page, and a place in a presentation of PowerPoint is seldom a whole pixel.
+  const turned = Boolean(draft.type === 'shape' ? draft.rotation : visualOf(draft)?.rotation)
   const hasDraft = pendingText || JSON.stringify(draft) !== JSON.stringify(element)
     || element.type === 'table' && rows !== JSON.stringify(element.rows, null, 2)
     || element.type === 'chart' && chartData !== JSON.stringify({ categories: element.categories, series: element.series }, null, 2)
@@ -149,7 +166,8 @@ function Properties({ element, theme, busy, width, height, onApply, onReplaceIma
         if (prepared) await onApply(prepared)
       } else if (draft.type === 'chart') {
         const data = JSON.parse(chartData)
-        await onApply({ ...draft, categories: data.categories, series: data.series })
+        if (!Array.isArray(data?.categories) || !Array.isArray(data.series)) throw new SyntaxError('categories or series missing')
+        await onApply(element.type === 'chart' ? refitLook({ ...draft, categories: data.categories, series: data.series }, element) : draft)
       } else await onApply(draft.type === 'table' ? { ...draft, rows: JSON.parse(rows) } : draft)
     } catch (reason) { setError(reason instanceof SyntaxError ? 'Data must be valid JSON with the required fields' : reason instanceof Error ? reason.message : String(reason)) }
     finally { submitting.current = false }
@@ -157,7 +175,7 @@ function Properties({ element, theme, busy, width, height, onApply, onReplaceIma
   return <form className="properties" onSubmit={(event) => { event.preventDefault(); void submit() }}>
     <fieldset className="properties-body" disabled={busy}>
     <div className="section-label">POSITION & SIZE <span>px</span></div>
-    <div className="geometry-inputs">{(['x', 'y', 'width', 'height'] as const).map((field) => <label key={field}><span>{field.toUpperCase()}</span><input aria-label={`Element ${field}`} type="number" required step="1" min={field === 'width' || field === 'height' ? 1 : 0} max={field === 'y' || field === 'height' ? height : width} value={draft[field]} onChange={(event) => setDraft({ ...draft, [field]: event.currentTarget.valueAsNumber })} /></label>)}</div>
+    <div className="geometry-inputs">{(['x', 'y', 'width', 'height'] as const).map((field) => <label key={field}><span>{field.toUpperCase()}</span><input aria-label={`Element ${field}`} type="number" required step="any" min={field === 'width' || field === 'height' ? 1 : turned ? undefined : 0} max={field === 'y' || field === 'height' ? height : width} value={draft[field]} onChange={(event) => setDraft({ ...draft, [field]: event.currentTarget.valueAsNumber })} /></label>)}</div>
     {(draft.type === 'text' || draft.type === 'shape') && <TextControls element={draft} theme={theme} onChange={setDraft} onPendingTextChange={setPendingText} onBusy={onTextBusy} disabled={busy} prepareRef={textPreparation} />}
     {(draft.type === 'rect' || draft.type === 'shape') && <ColorField label="Fill" value={draft.fill} theme={theme} onChange={(fill) => setDraft({ ...draft, fill })} />}
     {draft.type === 'shape' && <><ColorField label="Outline" value={draft.stroke} theme={theme} onChange={(stroke) => setDraft({ ...draft, stroke })} /><label className="field">Outline width<input aria-label="Outline width" type="number" min={0} max={20} step={0.5} value={draft.stroke_width} onChange={(event) => setDraft({ ...draft, stroke_width: event.currentTarget.valueAsNumber })} /></label><label className="field">Rotation<input aria-label="Rotation" type="number" min={-360} max={360} value={draft.rotation} onChange={(event) => setDraft({ ...draft, rotation: event.currentTarget.valueAsNumber })} /></label></>}
@@ -210,6 +228,7 @@ export default function Studio() {
   const [graphCatalog, setGraphCatalog] = useState<GraphCatalog | null>(null)
   const [partCatalog, setPartCatalog] = useState<PartCatalog | null>(null)
   const [partEditing, setPartEditing] = useState<PartInstance | null>(null)
+  const [cardLook, setCardLook] = useState<PartLook>()
   const [designDefaults, setDesignDefaults] = useState<Design | null>(null)
   const [catalog, setCatalog] = useState<ObjectCatalog | null>(null)
   const [layoutReport, setLayoutReport] = useState<LayoutReport | null>(null)
@@ -217,6 +236,7 @@ export default function Studio() {
   const [provider, setProvider] = useState<ProviderStatus | null>(null)
   const [designChoices, setDesignChoices] = useState<Pick<DesignPreset, 'id' | 'name'>[]>([])
   const [reportJson, setReportJson] = useState('')
+  const [notes, setNotes] = useState<Issue[]>([])
   const [inspection, setInspection] = useState<Inspection | null>(null)
   const [imported, setImported] = useState('')
   const [importedSlide, setImportedSlide] = useState(0)
@@ -428,18 +448,44 @@ export default function Studio() {
     setDocumentState(await session.current.replaceDeck(next, options))
     setStatus('Unsaved changes')
   }
+  // Another look for the whole deck, in one or more steps. The status bar says on which slides it has less room for a text, or a text keeps the look of the file.
+  async function redesign(...steps: { op: string; [field: string]: unknown }[]) {
+    if (!deck) throw new Error('No document is open')
+    let next = deck
+    const warnings: { code: string; page_index: number }[] = []
+    for (const step of steps) {
+      const answer = await core<{ deck: Deck; warnings: { code: string; page_index: number }[] }>({ deck: next, parts: documentState?.parts ?? [], ...file, include_warnings: true, ...step })
+      next = answer.deck; warnings.push(...answer.warnings)
+    }
+    await apply(next); setModal(null)
+    const slides = (kept: boolean) => [...new Set(warnings.filter((warning) => (warning.code === 'PRESET_TEXT_KEPT') === kept).map((warning) => warning.page_index + 1))].sort((a, b) => a - b).join(', ')
+    const [tight, kept] = [slides(false), slides(true)]
+    if (tight || kept) setStatus(['Unsaved changes', tight && `The new look has less room for the text on slide ${tight}`, kept && `Text formatted in PowerPoint keeps its look on slide ${kept}`].filter(Boolean).join(' / '))
+  }
   function replaceElement(next: Element) {
     if (!deck || !slide) return
     if (visualOf(slide.elements.find((item) => item.id === next.id) ?? next)?.locked) { setError('Unlock the object before editing'); return }
     if (next.type === 'text' && next.format?.inherit_layout) next = { ...next, format: { ...next.format, inherit_layout: false } }
     return run(() => apply({ ...deck, slides: deck.slides.map((item) => item.id === slide.id ? { ...item, elements: item.elements.map((old) => old.id === next.id ? next : old) } : item) }))
   }
-  async function editOnSlide(next: Element) {
+  async function editOnSlide(next: Element, operations?: TableOperation[]) {
     if (!deck || !slide || activeOperation.current || documentBusy) throw new Error('Another edit is in progress')
     if (visualOf(slide.elements.find((item) => item.id === next.id) ?? next)?.locked) throw new Error('Unlock the object before editing')
     activeOperation.current = true; setBusy(true); setError('')
-    try { await apply({ ...deck, slides: deck.slides.map((item) => item.id === slide.id ? { ...item, elements: item.elements.map((old) => old.id === next.id ? next : old) } : item) }) }
-    finally { activeOperation.current = false; setBusy(false) }
+    try {
+      if (operations && session.current) { setDocumentState(await session.current.editTable(slide.id, { id: next.id, operations })); setStatus('Unsaved changes') }
+      else await apply({ ...deck, slides: deck.slides.map((item) => item.id === slide.id ? { ...item, elements: item.elements.map((old) => old.id === next.id ? next : old) } : item) })
+    } finally { activeOperation.current = false; setBusy(false) }
+  }
+  async function compileReport() {
+    if (!session.current) throw new Error('No document is open')
+    setNotes([])
+    const { document, issues } = await session.current.updateReport(JSON.parse(reportJson))
+    setDocumentState(document); setStatus('Unsaved changes'); changeSlide(0)
+    const next = reportNotes(issues)
+    setNotes(next)
+    // They name their places in the report, so it stays open with them.
+    if (!next.length) setModal(null)
   }
   function changeSlide(index: number) { setSlideIndex(index); setSelected(null) }
   function selectElement(id: string, toggle = false) {
@@ -460,10 +506,11 @@ export default function Studio() {
       setStatus('Unsaved selection changes')
     } else setStatus('Selection copied in Studio')
   }
-  function selectionCommand(operation: SelectionOperation) {
+  function selectionCommand(command: SelectionOperation) {
     return run(async () => {
       if (!session.current || !slide) return
-      if (operation.op !== 'copy' && operation.op !== 'paste' && slide.elements.some((item) => operation.ids.includes(item.id) && visualOf(item)?.locked)) throw new Error('Unlock the selection before editing')
+      if (command.op !== 'copy' && command.op !== 'paste' && slide.elements.some((item) => command.ids.includes(item.id) && visualOf(item)?.locked)) throw new Error('Unlock the selection before editing')
+      const operation = command.op === 'paste' && clipboard ? { ...command, ...copyOffset(clipboard.elements, session.current.document.deck) } : command
       const result = await session.current.editSelection(slide.id, operation, { expectedRevision: session.current.revision, ...(operation.op === 'paste' ? { clipboard } : {}) })
       acceptSelection(result, operation)
     })
@@ -506,7 +553,7 @@ export default function Studio() {
     void run(async () => {
       if (!session.current) return
       const copied = await session.current.editSelection(slide.id, { op: 'copy', ids: selectedIds, format: 'keep_source_formatting' })
-      const operation: SelectionOperation = { op: 'paste', id_prefix: `copy-${crypto.randomUUID().slice(0, 8)}`, dx: 24, dy: 24 }
+      const operation: SelectionOperation = { op: 'paste', id_prefix: `copy-${crypto.randomUUID().slice(0, 8)}`, ...copyOffset(slide.elements.filter((item) => selectedIds.includes(item.id)), session.current.document.deck) }
       const result = await session.current.editSelection(slide.id, operation, { clipboard: copied.clipboard })
       acceptSelection(result, operation)
     })
@@ -599,8 +646,20 @@ export default function Studio() {
       openContext(kind, { x: bounds.left + 12, y: bounds.top + 12, anchor: event.currentTarget }, slideId, id)
     } else { event.preventDefault(); event.stopPropagation(); openContext(kind, { x: event.clientX, y: event.clientY, anchor: event.currentTarget }, slideId, id) }
   }
+  /** Opens the parts library for a new part, or for changes to `part`. Its previews show the boxes as the slide will. */
+  async function openParts(part: PartInstance | null) {
+    if (!deck) return
+    const { card } = await client.designTokens({ ...deck, slides: deck.slides.slice(0, 1) })
+    // A new part is drawn for the usual page, and its corners grow with it on a larger one.
+    const larger = Math.max(1, Math.min(deck.width / 1280, deck.height / 720))
+    setCardLook({ surface: card.surface, radius: Math.round(card.radius / larger) }); setPartCatalog(await client.partCatalog()); setPartEditing(part); setModal('parts')
+  }
   function editMetadata(part: PartInstance) {
-    void run(async () => { setPartEditing(part); if (part.spec.data.kind === 'diagram') { setGraphCatalog(await client.graphCatalog()); setModal('graph') } else { setPartCatalog(await client.partCatalog()); setModal(part.spec.data.kind === 'interactive' ? 'interactive' : 'parts') } })
+    void run(async () => {
+      if (part.spec.data.kind === 'diagram') { setPartEditing(part); setGraphCatalog(await client.graphCatalog()); setModal('graph') }
+      else if (part.spec.data.kind === 'interactive') { setPartEditing(part); setPartCatalog(await client.partCatalog()); setModal('interactive') }
+      else await openParts(part)
+    })
   }
   async function insertAssets(assets: AssetInput[], location?: { x: number; y: number }) {
     if (!session.current || !slide) throw new Error('No slide is open')
@@ -608,12 +667,11 @@ export default function Studio() {
     const document = session.current.document
     const index = document.deck.slides.findIndex((entry) => entry.id === slide.id)
     if (index < 0) throw new Error('The destination slide is no longer available')
-    const elements: Element[] = []
+    const elements: Element[] = [], { width, height } = document.deck
     for (const [offset, asset] of assets.entries()) {
-      const element = await client.createAsset(asset)
-      if (location) { element.x = Math.max(0, Math.min(document.deck.width - element.width, location.x + offset * 24)); element.y = Math.max(0, Math.min(document.deck.height - element.height, location.y + offset * 24)) }
-      else { element.x += offset * 24; element.y += offset * 24 }
-      elements.push(element)
+      const element = await client.createAsset({ ...asset, page: { width, height } })
+      const { x, y } = location ?? element
+      elements.push({ ...element, x: Math.max(0, Math.min(width - element.width, x + offset * 24)), y: Math.max(0, Math.min(height - element.height, y + offset * 24)) })
     }
     const next = await session.current.transact(elements.map((element) => ({ op: 'add', path: `/deck/slides/${index}/elements/-`, value: element })), { expectedRevision: document.revision })
     setDocumentState(next); setSelected(elements.at(-1)?.id ?? null); setStatus('Unsaved asset changes')
@@ -686,13 +744,18 @@ export default function Studio() {
     if (!deck || !slide) return
     const id = `${type}-${crypto.randomUUID().slice(0, 8)}`
     const common = { id, x: 100, y: 220, width: 360, height: 110 }
-    const next: Element = type === 'text' ? { ...common, type, text: 'New text', font_size: 32, color: '202525', bold: false }
-      : type === 'chart' ? { ...common, type, width: 800, height: 350, kind: 'column', categories: ['A', 'B', 'C'], series: [{ name: 'Synthetic values', values: [4, 7, 5], color: '087F73' }] }
-      : { ...common, type, fill: 'E3EFEB' }
-    void run(async () => { await apply({ ...deck, slides: deck.slides.map((item) => item.id === slide.id ? { ...item, elements: [...item.elements, next] } : item) }); setSelected(id) })
+    void run(async () => {
+      // The core gives a new chart its look, so that one from this button looks like one from the catalog.
+      const next = placeOnPage<Element>(type === 'text' ? { ...common, type, text: 'New text', font_size: 32, color: '202525', bold: false }
+        : type === 'chart' ? { ...await core<Extract<Element, { type: 'chart' }>>({ op: 'create_object', id, kind: 'chart', preset: 'column' }), ...common, width: 800, height: 350, categories: ['A', 'B', 'C'], series: [{ name: 'Synthetic values', values: [4, 7, 5], color: '@accent1' }] }
+        : { ...common, type, fill: 'E3EFEB' }, deck)
+      await apply({ ...deck, slides: deck.slides.map((item) => item.id === slide.id ? { ...item, elements: [...item.elements, next] } : item) }); setSelected(id)
+    })
   }
   const disable = busy || !deck
   const hasOrigin = Boolean(documentState?.origin)
+  // Another design leaves alone what the file does not let the core write anew, and needs the file to know it.
+  const file = documentState?.origin ? { origin: documentState.origin, parts: documentState.parts } : {}
   const importedMode = hasOrigin && !documentState?.origin?.native
   const closeModal = () => { if (!busy && !recoveryWorking) { setModal(null); setError('') } }
   function menuCommands(context: { kind: 'file' | 'canvas' | 'slide' | 'element'; slideId?: string; id?: string }): MenuCommand[] {
@@ -735,7 +798,7 @@ export default function Studio() {
     { label: 'Add picture', icon: ImagePlus, action: () => { pictureTarget.current = null; pictureInput.current?.click() } },
     { label: 'Insert objects', icon: Shapes, action: () => void run(async () => { setCatalog(await client.objectCatalog()); setModal('insert') }), disabled: importedMode },
     { label: 'Architecture diagram', icon: Network, action: () => void run(async () => { setGraphCatalog(await client.graphCatalog()); setPartEditing(null); setModal('graph') }), disabled: importedMode },
-    { label: 'Parts library', icon: Blocks, action: () => void run(async () => { setPartCatalog(await client.partCatalog()); setPartEditing(null); setModal('parts') }), disabled: importedMode },
+    { label: 'Parts library', icon: Blocks, action: () => void run(() => openParts(null)), disabled: importedMode },
     { label: 'New slide', icon: Plus, action: () => newSlide(), separator: true, disabled: importedMode || (deck?.slides.length ?? 0) >= 32 },
     ...fileCommands.map((command, index) => ({ ...command, separator: index === 0 })),
   ]
@@ -751,7 +814,7 @@ export default function Studio() {
         <Tool label="New presentation" disabled={disable} onClick={() => replacePresentation(newPresentation)}><FilePlus2 size={18} /></Tool>
         <Tool label="Sources" disabled={disable || importedMode} onClick={() => setModal('sources')}><Database size={18} /></Tool>
         <Tool className="secondary" label="Generate with AI" disabled={disable || hasOrigin} onClick={() => void run(async () => { setProvider(await core<ProviderStatus>({ op: 'provider_status' })); if (!designChoices.length) setDesignChoices((await core<DesignPreset[]>({ op: 'design_presets' })).map(({ id, name }) => ({ id, name }))); setModal('generate') })}><Sparkles size={20} /><span>Generate</span></Tool>
-        <Tool className="secondary" label="Report data" disabled={disable || hasOrigin || !report} onClick={() => { setReportJson(JSON.stringify(report, null, 2)); setError(''); setModal('report') }}><FileJson2 size={20} /><span>Report data</span></Tool>
+        <Tool className="secondary" label="Report data" disabled={disable || hasOrigin || !report} onClick={() => { setReportJson(JSON.stringify(report, null, 2)); setNotes([]); setError(''); setModal('report') }}><FileJson2 size={20} /><span>Report data</span></Tool>
         <Tool label="Open PPTX" disabled={disable} onClick={() => nativeInput.current?.click()}><FolderOpen size={19} /></Tool>
         <Tool label="Inspect PPTX" disabled={disable} onClick={() => pptxInput.current?.click()}><FileInput size={19} /></Tool>
         <Tool className="primary" label="Save PPTX" disabled={disable} onClick={() => void run(async () => { await savePresentation() })}><Save size={20} /><span>Save .pptx</span></Tool>
@@ -787,7 +850,7 @@ export default function Studio() {
       <div className="ribbon-group" role="group" aria-label="Editing and review"><Tool label="Find and replace" disabled={disable} onClick={openTextTools}><Search /></Tool><Tool label="Advanced object settings" disabled={disable || !element || selectionLocked || selectedIds.length > 1} onClick={() => openEditingPanel('object-tools')}><SlidersHorizontal /></Tool><Tool label="Review document" disabled={disable} onClick={() => openEditingPanel('review')}><MessageSquare /></Tool><Tool label="Document setup" disabled={disable} onClick={() => openEditingPanel('setup')}><Settings2 /></Tool></div>
       <div className="ribbon-group"><Tool label="Add text" disabled={disable} onClick={() => addElement('text')}><Type size={19} /></Tool><Tool label="Add rectangle" disabled={disable} onClick={() => addElement('rect')}><Square size={18} /></Tool><Tool label="Add chart" disabled={disable} onClick={() => addElement('chart')}><ChartNoAxesCombined size={18} /></Tool>
         <Tool label="Insert objects" disabled={disable || importedMode} onClick={() => void run(async () => { setCatalog(await core<ObjectCatalog>({ op: 'object_catalog' })); setModal('insert') })}><Shapes size={18} /></Tool>
-        <Tool label="Parts library" disabled={disable || importedMode} onClick={() => void run(async () => { setPartCatalog(await client.partCatalog()); setPartEditing(null); setModal('parts') })}><Blocks size={18} /></Tool>
+        <Tool label="Parts library" disabled={disable || importedMode} onClick={() => void run(() => openParts(null))}><Blocks size={18} /></Tool>
         <Tool label="Interactive part" disabled={disable || importedMode} onClick={() => void run(async () => { setPartCatalog(await client.partCatalog()); setPartEditing(null); setModal('interactive') })}><Presentation size={18} /></Tool>
         <Tool label="PowerPoint interactive export" disabled={disable || !documentState?.parts?.some(part => part.spec.data.kind === 'interactive')} onClick={() => setModal('office-export')}><FileOutput size={18} /></Tool>
         <Tool label="Add picture" disabled={disable} onClick={() => { pictureTarget.current = null; pictureInput.current?.click() }}><ImagePlus size={18} /></Tool>
@@ -795,7 +858,7 @@ export default function Studio() {
         <Tool label="Architecture diagram" disabled={disable || importedMode} onClick={() => void run(async () => { setGraphCatalog(await client.graphCatalog()); setPartEditing(null); setModal('graph') })}><Network size={18} /></Tool>
         <Tool label="Add process diagram" disabled={disable} onClick={() => void run(async () => {
           if (!deck || !slide) return
-          const next = await core<Element>({ op: 'create_diagram', id: `process-${crypto.randomUUID().slice(0, 8)}`, steps: ['Collect', 'Verify', 'Publish'] })
+          const next = await core<Element>({ op: 'create_diagram', id: `process-${crypto.randomUUID().slice(0, 8)}`, steps: ['Collect', 'Verify', 'Publish'], page: { width: deck.width, height: deck.height } })
           await apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, elements: [...entry.elements, next] } : entry) })
           setSelected(next.id)
         })}><Workflow size={18} /></Tool>
@@ -807,7 +870,7 @@ export default function Studio() {
         const target = pictureTarget.current
         void run(async () => {
           if (file.size > 1024 * 1024) throw new Error('Picture must be at most 1 MiB')
-          const next = await core<Element>({ op: 'create_picture', id: target ?? `picture-${crypto.randomUUID().slice(0, 8)}`, base64: await fileBase64(file), mime_type: file.type, alt: file.name })
+          const next = await core<Element>({ op: 'create_picture', id: target ?? `picture-${crypto.randomUUID().slice(0, 8)}`, base64: await fileBase64(file), mime_type: file.type, alt: file.name, page: { width: deck.width, height: deck.height } })
           await apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, elements: target ? entry.elements.map((old) => old.id === target ? { ...next, x: old.x, y: old.y, width: old.width, height: old.height } : old) : [...entry.elements, next] } : entry) })
           setSelected(next.id)
         })
@@ -834,9 +897,9 @@ export default function Studio() {
     <div ref={workbench} style={workspacePanels.style} className={`workbench ${showInspector ? '' : 'inspector-hidden'}`}>
       <aside id="workspace-slides" className="slide-list" aria-label="Slides">
         <div className="panel-heading"><h2>Slides</h2><span>{deck?.slides.length ?? 0}</span></div>
-        <div className="thumbnails">{deck?.slides.map((item, index) => <button key={item.id} disabled={busy || hasDrafts} className={`thumbnail ${index === slideIndex ? 'active' : ''}`} aria-label={`Slide ${index + 1}: ${item.title.replaceAll('\n', ' ')}`} aria-current={index === slideIndex ? 'true' : undefined} onClick={() => changeSlide(index)} onContextMenu={(event) => handleContext(event, 'slide', item.id)} onKeyDown={(event) => handleContext(event, 'slide', item.id)}>
+        <div className="thumbnails"><PreviewsLater value>{deck?.slides.map((item, index) => <button key={item.id} disabled={busy || hasDrafts} className={`thumbnail ${index === slideIndex ? 'active' : ''}`} aria-label={`Slide ${index + 1}: ${item.title.replaceAll('\n', ' ')}`} aria-current={index === slideIndex ? 'true' : undefined} onClick={() => changeSlide(index)} onContextMenu={(event) => handleContext(event, 'slide', item.id)} onKeyDown={(event) => handleContext(event, 'slide', item.id)}>
           <div className="thumbnail-image"><SlideSurface slide={item} pageNumber={index + 1} design={deck?.design} width={deck.width} height={deck.height} /></div><div className="thumbnail-caption"><span>{String(index + 1).padStart(2, '0')}</span><strong>{item.title.split('\n')[0]}</strong></div>
-        </button>)}</div>
+        </button>)}</PreviewsLater></div>
       </aside>
 
       <PaneResizeHandle label="Slide list width" controls="workspace-slides" orientation="vertical" disabled={!workspacePanels.desktop} {...workspacePanels.slides} />
@@ -875,7 +938,7 @@ export default function Studio() {
         <div className="panel-tabs" role="tablist" aria-label="Inspector views"><button role="tab" disabled={busy || hasDrafts} aria-selected={panel === 'elements'} onClick={() => setPanel('elements')}><Layers size={16} />Elements</button><button role="tab" disabled={busy || hasDrafts} aria-selected={panel === 'notes'} onClick={() => setPanel('notes')}><FileText size={16} />Notes</button></div>
         {panel === 'elements' ? <>
           <div className="layer-list">{slide?.elements.map((item) => <div className="selection-layer" key={item.id}><button disabled={busy} className={selectedIds.includes(item.id) ? 'active' : ''} aria-label={`Select ${item.id}`} aria-pressed={selectedIds.includes(item.id)} onClick={(event) => selectElement(item.id, event.shiftKey || event.ctrlKey || event.metaKey)} onContextMenu={(event) => handleContext(event, 'element', slide.id, item.id)} onKeyDown={(event) => handleContext(event, 'element', slide.id, item.id)}>{item.type === 'text' ? <Type size={15} /> : item.type === 'table' ? <Table2 size={15} /> : <Square size={15} />}<span>{item.id}</span></button><Tool label={`${visualOf(item)?.hidden ? 'Show' : 'Hide'} ${item.id}`} disabled={busy || hasDrafts || item.type === 'table' || item.type === 'chart'} onClick={() => toggleLayer(item, 'hidden')}>{visualOf(item)?.hidden ? <EyeOff /> : <Eye />}</Tool><Tool label={`${visualOf(item)?.locked ? 'Unlock' : 'Lock'} ${item.id}`} disabled={busy || hasDrafts || item.type === 'table' || item.type === 'chart'} onClick={() => toggleLayer(item, 'locked')}>{visualOf(item)?.locked ? <Lock /> : <Unlock />}</Tool></div>)}</div>
-          {selectedPart && <div className="part-data-action"><button className="secondary" aria-label={selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'} disabled={busy || selectedPart.stale} onClick={() => editMetadata(selectedPart)}><Blocks size={16} />{selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'}</button>{selectedPart.stale && <p>Part data is out of sync with native edits.</p>}</div>}
+          {selectedPart && <div className="part-data-action"><button className="secondary" aria-label={selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'} disabled={busy || selectedPart.stale} onClick={() => editMetadata(selectedPart)}><Blocks size={16} />{selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'}</button>{selectedPart.stale && <p>{staleReason(selectedPart)}</p>}</div>}
           {element && selectedIds.length === 1 ? <><div className="selection-heading"><strong>{element.id}</strong><span>{element.type}</span></div><Properties key={JSON.stringify(element)} element={element} theme={deck?.design?.theme} width={deck?.width ?? 1280} height={deck?.height ?? 720} busy={busy || selectionLocked || Boolean(visualOf(element)?.hidden)} onTextBusy={setPropertiesWorking} onDraftChange={setPropertiesDraft} onApply={async (value) => editOnSlide(value.type === 'text' && value.format?.inherit_layout ? { ...value, format: { ...value.format, inherit_layout: false } } : value)} onReplaceImage={() => { pictureTarget.current = element.id; pictureInput.current?.click() }} /></> : <div className="empty-properties"><Layers size={24} /><p>{selectedIds.length ? `${selectedIds.length} elements selected` : 'No element selected'}</p></div>}
           {slide && deck && <div className="slide-design-properties"><ColorField label="Slide background" value={slide.background} theme={deck.design?.theme} onChange={(background) => void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, background, inherit_background: false } : entry) }))} />{deck.design && <><label className="checkbox"><input type="checkbox" disabled={busy} checked={Boolean(slide.inherit_background)} onChange={(event) => { const inherit_background = event.target.checked; void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, inherit_background } : entry) })) }} />Use layout background</label><label className="checkbox"><input type="checkbox" disabled={busy} checked={!slide.hide_master_graphics} onChange={(event) => { const hide_master_graphics = !event.target.checked; void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, hide_master_graphics } : entry) })) }} />Show master graphics</label></>}</div>}
           <div className="slide-order"><span>Slide order</span><Tool label="Move slide up" disabled={disable || importedMode || slideIndex === 0} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex - 1 }]) }}><ArrowUp size={16} /></Tool><Tool label="Move slide down" disabled={disable || importedMode || !deck || slideIndex >= deck.slides.length - 1} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex + 1 }]) }}><ArrowDown size={16} /></Tool></div>
@@ -931,10 +994,10 @@ export default function Studio() {
       {error && <p role="alert" className="error modal-error">{error}</p>}
     </Modal>}
 
-    {modal === 'insert' && catalog && deck && slide && <Modal title="Insert objects" onClose={closeModal}><InsertPanel catalog={catalog} onBusy={setBusy} onInsert={async (next) => {
+    {modal === 'insert' && catalog && deck && slide && <Modal title="Insert objects" onClose={closeModal}><InsertPanel catalog={catalog} page={{ width: deck.width, height: deck.height }} onBusy={setBusy} onInsert={async (next) => {
       await apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, elements: [...entry.elements, next] } : entry) }); setSelected(next.id); setModal(null)
     }} /></Modal>}
-    {modal === 'parts' && partCatalog && deck && slide && <Modal title="Parts library" onClose={closeModal}><PartsPanel catalog={partCatalog} theme={deck.design?.theme} instance={partEditing} onBusy={setBusy} onApply={async (spec) => {
+    {modal === 'parts' && partCatalog && deck && slide && <Modal title="Parts library" onClose={closeModal}><PartsPanel catalog={partCatalog} theme={deck.design?.theme} cards={cardLook} instance={partEditing} onBusy={setBusy} onApply={async (spec) => {
       if (!session.current) throw new Error('No document is open')
       const id = partEditing?.element_id ?? `part-${crypto.randomUUID().slice(0, 8)}`
       const document = partEditing ? await session.current.updatePart(slide.id, { id, spec }) : await session.current.addPart(slide.id, { id, spec })
@@ -946,19 +1009,14 @@ export default function Studio() {
       const document = partEditing ? await session.current.updatePart(slide.id, { id, spec }) : await session.current.addPart(slide.id, { id, spec })
       setDocumentState(document); setSelected(id); setStatus('Unsaved interactive default changes'); setModal(null)
     }} /></Suspense></Modal>}
-    {modal === 'graph' && graphCatalog && deck && slide && <Modal title="Architecture diagram" onClose={closeModal}><Suspense fallback={<p role="status">Loading diagram editor</p>}><GraphEditor catalog={graphCatalog} initial={partEditing?.spec.data.kind === 'diagram' ? partEditing.spec.data.graph : undefined} editing={Boolean(partEditing)} theme={deck.design?.theme} onBusy={setBusy} onApply={async (spec) => {
+    {modal === 'graph' && graphCatalog && deck && slide && <Modal title="Architecture diagram" onClose={closeModal}><Suspense fallback={<p role="status">Loading diagram editor</p>}><GraphEditor catalog={graphCatalog} initial={partEditing?.spec.data.kind === 'diagram' ? partEditing.spec.data.graph : undefined} editing={Boolean(partEditing)} theme={deck.design?.theme} layout={partEditing?.spec.layout ?? undefined} onBusy={setBusy} onApply={async (spec) => {
       if (!session.current) throw new Error('No document is open')
       const id = partEditing?.element_id ?? `graph-${crypto.randomUUID().slice(0, 8)}`
       const document = partEditing ? await session.current.updateGraph(slide.id, { id, spec }) : await session.current.addGraph(slide.id, { id, spec })
       setDocumentState(document); setSelected(id); setStatus('Unsaved graph changes'); setModal(null)
     }} /></Suspense></Modal>}
-    {modal === 'theme' && designDefaults && deck && <Modal title="Theme" onClose={closeModal}><ThemePanel theme={designDefaults.theme} onBusy={setBusy} onApply={async (theme) => {
-      await apply(await core<Deck>({ op: 'apply_theme', deck, theme })); setModal(null)
-    }} /></Modal>}
-    {modal === 'design' && designDefaults && deck && <Modal title="Masters and layouts" onClose={closeModal}><DesignPanel design={designDefaults} deck={deck} onBusy={setBusy} onSave={async (design, auxiliary_design) => { await apply(await core<Deck>({ op: 'update_design', deck: { ...deck, auxiliary_design }, design })); setModal(null) }} onPreset={async (preset_id, design) => {
-      const updated = await core<Deck>({ op: 'update_design', deck, design })
-      await apply(await core<Deck>({ op: 'apply_design_preset', deck: updated, preset_id })); setModal(null)
-    }} /></Modal>}
+    {modal === 'theme' && designDefaults && deck && <Modal title="Theme" onClose={closeModal}><ThemePanel theme={designDefaults.theme} onBusy={setBusy} onApply={(theme) => redesign({ op: 'apply_theme', theme })} /></Modal>}
+    {modal === 'design' && designDefaults && deck && <Modal title="Masters and layouts" onClose={closeModal}><DesignPanel design={designDefaults} deck={deck} onBusy={setBusy} onSave={(design, auxiliary_design) => redesign({ op: 'update_design', deck: { ...deck, auxiliary_design }, design })} onPreset={(preset_id, design, auxiliary_design) => redesign({ op: 'update_design', deck: { ...deck, auxiliary_design }, design }, { op: 'apply_design_preset', preset_id })} /></Modal>}
 
     {modal === 'sources' && <Modal title="Sources" onClose={closeModal}>
       <SourcePanel sources={documentState?.sources ?? []} onBusy={setBusy} onApply={async (result, source) => {
@@ -975,7 +1033,7 @@ export default function Studio() {
     {modal === 'layout' && layoutReport && <Modal title="Layout validation" onClose={closeModal}>
       <div className="source-form"><div className="source-identity"><strong>{layoutReport.measurements.length} measured text frames/cells</strong><span>{layoutReport.engine}</span></div>
         <p className="warning">Office visual parity is not verified. Used fonts: {layoutReport.fonts.join(', ')}</p>
-        <ul className="layout-issues">{layoutReport.issues.map((issue, index) => <li key={index} className={issue.severity === 'error' ? 'error' : 'warning'}><strong>{issue.code}</strong><span>{issue.message}</span></li>)}</ul>
+        <IssueList issues={layoutReport.issues} />
       </div>
     </Modal>}
     {modal === 'import' && <Modal title="PPTX details" onClose={closeModal}>
@@ -984,8 +1042,10 @@ export default function Studio() {
 
     {modal === 'report' && <Modal title="Report data" onClose={closeModal}>
       <label className="field report-field">Report JSON<textarea aria-label="Report JSON" className="code-input" value={reportJson} onChange={(event) => setReportJson(event.target.value)} rows={19} spellCheck={false} /></label>
+      <p id="report-replaces" className="report-note">Compiling the report makes all slides anew and replaces changes made on the slides. Undo brings them back unless they take more than 4 MiB, as several photos can.</p>
       {error && <p className="error modal-error" role="alert">{error}</p>}
-      <div className="modal-actions"><label className="secondary upload-label"><FolderOpen size={16} />Open JSON<input type="file" accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void run(async () => { if (file.size > 2 * 1024 * 1024) throw new Error('JSON must be smaller than 2 MiB'); setReportJson((await file.text()).replace(/^\uFEFF/, '')) }) }} /></label><button className="primary" disabled={busy} onClick={() => void run(async () => { const input = JSON.parse(reportJson); const result = await core<Compiled>({ op: 'compile', report: input }); await apply(result.deck, { report: input, sources: [], bindings: [] }); changeSlide(0); setModal(null) })}><Check size={16} />Compile report</button></div>
+      {notes.length > 0 && <section className="source-form" role="status" aria-label="Report notes"><p className="warning">The slides have been made, but they do not show everything as the report has it:</p><IssueList issues={notes} /></section>}
+      <div className="modal-actions"><label className="secondary upload-label"><FolderOpen size={16} />Open JSON<input type="file" accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void run(async () => { if (file.size > 2 * 1024 * 1024) throw new Error('JSON must be smaller than 2 MiB'); setReportJson((await file.text()).replace(/^\uFEFF/, '')) }) }} /></label><button className="primary" disabled={busy} aria-describedby="report-replaces" onClick={() => void run(compileReport)}><Check size={16} />Compile report</button></div>
     </Modal>}
 
     {modal === 'inspect' && <Modal title="PPTX text inspector" onClose={closeModal}>

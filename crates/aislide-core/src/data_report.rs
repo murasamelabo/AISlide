@@ -20,11 +20,17 @@ pub struct SourceBinding {
     pub stale: bool,
 }
 
+/// What the notes of a slide say about the file that it was made from. `selection` names the cells.
+pub(crate) fn source_note(source: &SourceDocument, selection: &str) -> String {
+    let citation = source.attribution.as_ref().map(|attribution| format!("\nCitation: {}\nURL (not fetched by the core): {}\nLicense: {}\nTransformation: {}", attribution.citation, attribution.url, attribution.license, attribution.transformation));
+    format!("\n\nSource ID: {}\nSelection: {selection}{}", source.id, citation.unwrap_or_default())
+}
+
 #[derive(Serialize)]
 pub struct DataReport { pub report: ReportInput, pub compiled: CompiledReport, pub bindings: Vec<SourceBinding> }
 
 fn section(title: &str, layout: Layout, body: Vec<String>) -> Section {
-    Section { title: title.into(), layout, body, metrics: Vec::new(), rows: Vec::new(), chart: None }
+    Section { body, ..Section::new(title, layout) }
 }
 
 pub(crate) fn display(value: &Value) -> String { match value { Value::String(text) => text.clone(), Value::Null => String::new(), value => value.to_string() } }
@@ -44,14 +50,14 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping) -> Result<Dat
     let selected = &table.rows[mapping.row_start..end];
     let categories: Vec<String> = selected.iter().map(|row| display(&row[mapping.category_column])).collect();
     for category in &categories { valid_text(category, 80)?; if category.is_empty() { return Err(Error::Invalid("category cells must not be empty".into())); } }
-    let palette = ["087F73", "CF5847", "416CA5", "C68B19", "677C54", "9A506B"];
-    let series = mapping.value_columns.iter().enumerate().map(|(index, column)| Ok(ChartSeries { name: table.columns[*column].clone(), values: selected.iter().map(|row| number(&row[*column])).collect::<Result<Vec<_>>>()?, color: palette[index].into(), ..Default::default() })).collect::<Result<Vec<_>>>()?;
+    // Without a color of its own a series takes the next accent of the deck's theme.
+    let series = mapping.value_columns.iter().map(|column| Ok(ChartSeries { name: table.columns[*column].clone(), values: selected.iter().map(|row| number(&row[*column])).collect::<Result<Vec<_>>>()?, ..Default::default() })).collect::<Result<Vec<_>>>()?;
     let mut sections = vec![
         section(&mapping.title, Layout::Cover, vec!["SOURCE-BOUND DATA REPORT".into()]),
         section("Source and selection", Layout::Statement, vec![format!("File: {}", source.name), format!("Table: {}", table.name), format!("Rows {}-{}, selected explicitly. Source data is not independently verified.", mapping.row_start + 1, end)]),
         section("Selected data scope", Layout::Metrics, vec!["Counts describe the selected input rectangle, not business outcomes.".into()]),
     ];
-    sections[2].metrics = [Metric { label: "Rows selected".into(), value: mapping.row_count.to_string() }, Metric { label: "Numeric series".into(), value: series.len().to_string() }, Metric { label: "Provided values".into(), value: (mapping.row_count * series.len()).to_string() }].into();
+    sections[2].metrics = [Metric { label: "Rows selected".into(), value: mapping.row_count.to_string(), ..Default::default() }, Metric { label: "Numeric series".into(), value: series.len().to_string(), ..Default::default() }, Metric { label: "Provided values".into(), value: (mapping.row_count * series.len()).to_string(), ..Default::default() }].into();
     let mut bindings = Vec::new();
     for (position, (title, kind)) in [("Provided values by category", mapping.chart_kind), ("Ordered values", ChartKind::Line), ("Category comparison", ChartKind::Bar)].into_iter().enumerate() {
         let mut slide = section(title, Layout::Chart, vec![format!("{} / {}. Same source values; no causal inference.", source.name, table.name)]);
@@ -87,10 +93,8 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping) -> Result<Dat
     sections.push(section("Source identity", Layout::Statement, vec![source.name.clone(), format!("SHA-256:\n{}", source.sha256), "Source-byte and extracted-content hashes support integrity checks, not authentication or fact verification.".into()]));
     let report = ReportInput { title: mapping.title.clone(), subtitle: source.name.clone(), period: mapping.period.clone(), source: format!("{} / SHA-256 {} / input data not independently verified", source.name, source.sha256), sections };
     let mut compiled = compile_report(&report)?;
-    for slide in &mut compiled.deck.slides {
-        slide.notes.push_str(&format!("\n\nSource ID: {}\nSelection: table {}, rows {}-{}, category column {}, numeric columns {:?}", source.id, table.name, mapping.row_start + 1, end, mapping.category_column + 1, mapping.value_columns.iter().map(|column| column + 1).collect::<Vec<_>>()));
-        if let Some(attribution) = &source.attribution { slide.notes.push_str(&format!("\nCitation: {}\nURL (not fetched by the core): {}\nLicense: {}\nTransformation: {}", attribution.citation, attribution.url, attribution.license, attribution.transformation)); }
-    }
+    let selection = format!("table {}, rows {}-{}, category column {}, numeric columns {:?}", table.name, mapping.row_start + 1, end, mapping.category_column + 1, mapping.value_columns.iter().map(|column| column + 1).collect::<Vec<_>>());
+    for slide in &mut compiled.deck.slides { slide.notes.push_str(&source_note(source, &selection)); }
     crate::model::validate_deck(&compiled.deck)?;
     Ok(DataReport { report, compiled, bindings })
 }

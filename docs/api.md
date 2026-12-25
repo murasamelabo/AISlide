@@ -2,7 +2,7 @@
 
 Every operation is strict JSON with a discriminator `op`. Unknown JSON request properties fail validation; this is distinct from preserving unknown native XML or unevaluated dynamic-field kinds. The CLI reads one request from stdin and prints one response; errors use stderr and a nonzero exit code. Tauri and the development adapter share the same dispatch in `aislide-core`.
 
-`compile_report` / core `compile` validate process step labels before layout: 2-4 `body` entries, each at most 80 Unicode scalars, compared with 240 for other body layouts. Text-limit diagnostics include paths such as `report.sections[1].body[0]`, actual count and limit, without echoing content. MCP publishes the layout-dependent constraint and rejects it before calling core. Correct the named field, not every slide; successful rendering is unchanged.
+`compile_report` / core `compile` turn a list of sections into a whole deck; [a deck from an outline](authoring/report-sections.md) describes the fourteen layouts and their fields. The number and the length of texts are checked before layout: a process has 2-6 `items`, or 2-4 `body` entries of at most 80 Unicode scalars, compared with 240 for other body layouts. Text-limit diagnostics include paths such as `report.sections[1].body[0]`, actual count and limit, without echoing content. MCP rejects such a report before calling core. Correct the named field, not every slide; successful rendering is unchanged.
 
 ## Capacity Profiles
 
@@ -55,6 +55,54 @@ A request without `timing`, or with `timing: false`, is not measured, and its an
 
 SDK: `client.openPresentation(id, base64)` returns a session and warnings; `session.exportPresentation()` returns the single-file export. MCP: `open_pptx` opens the caller-supplied bytes; `export_pptx` writes only one file to the operator-approved output directory. `open_project`, `export_project`, `import_pptx` and the legacy SDK equivalents remain compatibility APIs, not the Studio file workflow.
 
+### Inherited Text Styles
+
+A text of an opened presentation takes each value from the first place that states it: the run, the paragraph, the list style of the shape, the placeholder of the layout, the placeholder of the master, the text styles of that master, and the default text style of the presentation. Each of the nine paragraph levels has its own values. Titles and centered titles take `p:titleStyle`; body, subtitle and content placeholders take `p:bodyStyle`; everything else, including text boxes and shapes, takes `p:otherStyle`. Previews, exports, measurements and checks use these values. The text element holds the style of the first level. Where the text states a value itself and all of it shows that value, the element holds that one. A paragraph or a run that shows another value than the element states it.
+
+An edit writes what it changes. A value that the text still inherits stays out of the file, so the text keeps following its layout and master: `set_text_style` with `{bold:true}` writes `b="1"` and leaves the size where it is, and paragraphs of `set_rich_text` keep the inherited size, alignment and bullet where they state none. A link or a strike-through that only some words have is not in the model: `format.hyperlink` is the link that all words of the text have, and leads to a web page or a mail address. Any other one stays with its words wherever an edit moves them, and goes when an edit takes them away.
+
+What else PowerPoint has given the words and the model does not have stays where it is, such as a shadow, letter spacing, or the mark on everything typed with a Japanese keyboard, when the words, the style, the page or the design change. That holds for decks of AISlide that somebody has gone on with in PowerPoint as well, and for the cells of tables. A text with an equation or another object among its words keeps its words and style: an edit of them is refused.
+
+An edit of a layout or a master reaches the texts on it as in PowerPoint: what a text leaves open follows, and what it states itself stays. On another layout of the file (`assign_layout`) a text takes the place and the style of its new placeholder in the same way and keeps the formatting of its own. A text that finds no placeholder there keeps the look that it had and states it. Assigning the layout that the slide already has, and a design preset, replace the style of the text as a whole; what it states for single paragraphs and words stays.
+
+The model has no picture bullets, bullets in a font or a size of their own, characters of a symbol font (such as the arrow that PowerPoint makes of `-->`), capitals, letter spacing from a tenth of a point on, strikethrough, text outlines or effects, distributed alignment and right-to-left paragraphs. Nor has it equations and other objects among the words, vertical text (`vert`), text that is turned in its shape (`rot`) or stays upright in a turned one (`upright`), text that stands in the middle of its shape as a block (`anchorCtr`), columns (`numCol`), text that does not wrap (`wrap="none"`) and is longer than its shape, and links of single words, to slides or to files. The space above the first and below the last paragraph of a text counts for nothing, and a text that asks for it (`spcFirstLastPara`) is one of these too. Such a text is drawn without them or with the nearest style, the file keeps them, and one `TEXT_STYLE_APPROXIMATED` warning names them for the whole deck: in `warnings` of `open_presentation`, in the previews and in `preflight_presentation`.
+
+`format.autofit` marks a text that PowerPoint shrinks to fit its frame, with the scale that it has now: `{font_scale, line_reduction?}` in thousandths of a percent (`a:normAutofit`), `font_scale: 100000` while it shows in its own sizes. `font_size` and the sizes of the runs stay those that the text states. Previews, measurements, contrast and size checks multiply them with the scale. An edit that changes the words, the sizes, the font or the frame of such a text gives it the largest scale, in PowerPoint's steps of 7.5%, with which it fits its frame; other edits leave it. Without `autofit` a text keeps its sizes and overflows, which the checks report.
+
+### Inherited Shape Styles, Placeholders and Page
+
+A shape from Insert > Shapes in PowerPoint states no fill, line or text color of its own. It names entries of the theme (`p:style`), and `open_presentation` looks them up:
+
+- The fill, the line and the effects come from the format scheme of the theme (`a:fmtScheme`), with the color of the reference for `phClr`. The font and the color of the text stand between the list style of the shape and the text styles of the master. What the shape states itself comes first, and a line that states only its width, its color or its dashes takes the rest from the style. Connectors and pictures are read the same way.
+- A theme color without a change stays a reference (`@accent1`). With changes, such as `lumMod` and `lumOff`, it is the RGB that they give in their order. The file still names the theme color, so this RGB follows when that color changes, or when the slide or its layout gets another master, unless the same edit gives it another value. An `alpha` is the opacity of a fill, a gradient stop, a shadow or a glow.
+- A text box or a rectangle with a visible fill or line is a `shape`, and without them a `text`. A rectangle with a fill and neither a text nor a line is a `rect`, and one that shows nothing at all is a `shape` with the fill `none`. A placeholder is always a `text`, so that it can follow its layout.
+- A shape whose outline the model lacks gets the nearest one, such as a rounded rectangle for a plaque. Where none is near, as for a ring, a pie, a brace or a bent arrow, a shape without a text is a `polygon` with the path of its preset, and one with a text is that text alone. A line that is a shape in the file is a `connector`. A line of width 0 is drawn a quarter of a point wide.
+- A background by reference (`p:bgRef`) is the entry of the theme that it names. A page has one color in the model: for a gradient the mean of its stops, for a pattern that of its two colors, and for a picture the color of the reference, or the first background color without one.
+- The parent of a placeholder is the one of its layout with the same `idx`, or else the only one there of its type, and the parent of that one is the placeholder of its type on the master. Dates, footers, slide numbers and pictures in placeholders have their frames from there.
+- A page with sides of 320-4096 px at 96 px per inch is read in this size: 10 x 5.625 inches are 960x540 px. Any other page is scaled into it. Slides and masters of a deck of another size can be imported once `resize_canvas` has given a copy of it the same page.
+- A group that was resized (`a:ext` is not `a:chExt`) has the size of its frame as `view_width` and `view_height`. The frames of the objects in it are stretched with it, at every depth, and their texts, lines and insets have the size that the file states. Where an object would not lie in the group then, as one that is turned askew at its edge, and where a table is in it, the group keeps the size of the file within itself and is drawn scaled with everything in it. So does a managed part.
+- An object of a group that the model cannot have, such as SmartArt, a picture that is only linked, or one that lies outside of its group, does not hide the rest of the group. One line in `warnings` names the group and what is missing in it. The rest can be edited, and the file keeps the missing object at its place in the group: it moves, stretches and goes with it. Such a group cannot be taken apart or copied, and no object can be moved into it or out of it, because the missing one would be lost or stand elsewhere. Duplicate its slide to have a second one. A managed part and a group with a table keep their size within themselves then: another frame draws them scaled, and an edit that resizes their content is refused. A group of which nothing can be shown is left out as a whole. When the objects of a slide or a group are put into another order, one that the model cannot have goes on standing on the same object as before, or on the next one below it when that one was moved or removed. When all of those below it were moved, it keeps its place in the order.
+- An object that PowerPoint keeps in two forms (`mc:AlternateContent`), one for the versions of Office that know it and a picture for the others, is not read: a text with an equation of its own, ink, a chart of a newer kind, a 3-D model. A line in `warnings` names it, a preview reports it (`NATIVE_OBJECT_NOT_PREVIEWED`), and the file keeps both forms. The rest of the slide can be edited. A change of the page size leaves such an object as it is (`NATIVE_OBJECT_NOT_RESIZED`, see [Page Size](#page-size)).
+- Of two placeholders with the same `idx` on one layout or master only the first is read, and none with an `idx` above 255. A line in `warnings` names what is left out.
+- `showMasterSp="0"` hides on a slide the shapes of its layout and its master, and on a layout those of the master. In the model this is `hide_master_graphics`.
+
+An edit writes only what it changes. A new fill, line color, line width or effect goes into the shape, whose `p:style` stays, and a new background replaces the reference. Where it writes several colors at once, as with the stops of a gradient or the words of a table cell, those that it leaves as they are go on naming the theme. Another color in a gradient, or another size of a shadow, leaves the rest of it as the file has it, such as whether it turns with the shape or is slanted. A gradient that gets another direction is written anew, and so is a shadow or a reflection of which more than one value is another than in the file. A copy of an element, or an element in a new place, gets the colors that it shows. On another layout a picture that has its place from a placeholder keeps that place; its texts follow as described [above](#inherited-text-styles). What is drawn only nearly can be replaced as a whole, but not in part: a pattern takes a new color or gradient, and refuses an opacity.
+
+The file keeps what the model does not have. A warning of each kind names it once for the whole deck. The first three also come with previews and with `preflight_presentation`:
+
+| Code | What is not as in the file |
+| --- | --- |
+| `TEXT_STYLE_APPROXIMATED` | The text styles named [above](#inherited-text-styles) |
+| `SHAPE_STYLE_APPROXIMATED` | Pattern and picture fills (a picture is drawn in the color of its style, in the middle of the two colors that it is recolored with, or in the gray `757575`); gradients along a path or with more than 16 colors; gradient, transparent, compound and very wide lines; other dashes and arrowheads; effects and 3-D formats; borders of pictures and recolored pictures; fills and lines of placeholders; outlines that the model lacks, drawn with the nearest one, or not at all around a text, and adjustments that are formulas; text warps |
+| `BACKGROUND_APPROXIMATED` | Gradients, pictures (as in shapes) and patterns behind a page, and colors that are not opaque, which are drawn as if they were. Contrast is checked against the one color that is drawn |
+| `PAGE_SIZE_APPROXIMATED` | A page that had to be scaled: texts and lines keep their size, so they look larger or smaller than they are |
+
+These rules follow ECMA-376 and files that PowerPoint wrote. They have not been compared with what PowerPoint draws.
+
+A document that an earlier version made of a presentation keeps the reading of that version: 18 pt texts without bullets, white shapes and backgrounds, a page 1280 px wide, and no dates, footers and slide numbers. It verifies and exports as before, and only its edits reach the file. Open the PPTX again to see it with the rules above. A document that differs by them says so in `origin.reading: 2`, and an earlier version refuses it. A file that AISlide itself wrote can be one of these, for example with a numbered list, with bullets in a color of their own, or with words in a hexagon or a chevron.
+
+With all of these rules a document can have twice the values that it had in an earlier version, and more objects. A large file for which the limits of the [capacity profile](#capacity-profiles) leave no room for that and for edits opens in the reading of the earlier version, and a warning says so.
+
 OLE containers, which include encrypted/protected Office files and legacy `.ppt`, receive an explicit format error before ZIP parsing. AISlide does not decrypt, remove labels or alter protection settings. The native reader currently supports Transitional PresentationML, not the separate ISO Strict namespace profile. Reopened designs support ID-based master/layout additions, removals and reassignment within the modeled subset and capacity limits. Unknown XML is preserved, and edits that would invalidate retained references or replace unsupported content are rejected. Supported slide structure commands are described below; complex text or chart changes outside the representable subset are rejected rather than flattened.
 
 ### Stored Part Metadata
@@ -90,6 +138,11 @@ after another editor replaced or recompressed it, `PART_METADATA_UNMANAGED` name
 image path (such as `spec.data.image.base64`) and the record leaves management;
 native geometry stays. For the creation record, the warning names
 `guided_record.input.slides[N]`, and the record keeps that slide without its part.
+The 1 MiB limit of the creation record counts an image as this reference, however
+large it is and however many slides use it. An image of the record that no slide
+draws any more, for example because its slide was deleted, stays in the record as
+base64 while the record keeps to that limit; past it the largest ones are stored as
+references, and opening the presentation reports them as above.
 Opening puts the images back one definition at a time, and only within what the
 selected capacity profile leaves of the complete document after the deck, the rest
 of the metadata and the archive kept as origin. A definition past that budget leaves
@@ -116,12 +169,24 @@ original XML untouched on no-op and unrelated edits. Warnings identify the nativ
 owner, part path, element and each edge's overflow in pixels. New authored elements
 retain strict canvas bounds; this is not a general permission for negative frames.
 
-Larger overflow can be clipped for flat axis-aligned rectangles and stretched
-PNG/JPEG pictures within existing limits. Picture clipping composes the original
-crop rather than shifting or stretching pixels. These projections are locked until
-explicit unlock; unlocking can materialize the clipped frame in a supported edit.
-Rotated, warped, grouped or otherwise unrepresentable clipping stays opaque with a
-quantified warning. This is bounded preview support, not Office visual parity.
+Larger overflow can be clipped for flat rectangles, stretched PNG/JPEG pictures and
+straight lines within existing limits. Rectangles and pictures may be turned by
+quarter turns. Picture clipping composes the original crop rather than shifting or
+stretching pixels. These projections are locked until explicit unlock; unlocking can
+materialize the clipped frame in a supported edit. An upright text box, placeholder or
+rectangle with a text is cut as well. Its insets give up as much as its frame loses, so
+that the text stays where it is. It is not locked, and its frame stays in the file until
+an edit moves it. Any other element that stands out by at most 4px is set back or made
+smaller by as much. An elbow connector that leaves the page, and anything else that
+stands out further, is left out with a quantified warning, and the file keeps it.
+This is bounded preview support, not Office visual parity.
+
+The frame of a turned element stands upright and may reach over the edge of the page
+while what the element covers lies on it, such as a date that is turned at the side.
+One that is turned by 45 to 135 degrees, or by half a turn more, also lies on the page,
+or in its group, where its frame with exchanged sides does, about the same center. In
+the themes of Office groups end with this frame, and what an object covers there that is
+turned by 100 degrees reaches a little farther.
 
 ### Label-Preserving Edits
 
@@ -190,11 +255,11 @@ Options are `format: "png" | "jpeg" | "pdf"` (default PNG), `page_indices?: numb
 
 The result is `{files, warnings, office_parity_verified:false, pdf_rasterized:false, pdf_text_outlined, pdf_editable_text:false, pdf_tagged, pdf_searchable_text, pdf_selectable_text, pdf_semantic_overlay, pdf_ua_certified:false}`. The five format-dependent flags are true for PDF and false for images. Each file has `{filename, base64, byte_length, mime_type, page_indices, width, height}`. PNG/JPEG produce one image per page, named `report-page-NNN.png` or `.jpg` using the original one-based page number. PDF produces `report.pdf` with all selected pages in order. PDF paper size is the scene size at 96 dpi, independent of preview scale. Visible text remains outlined, not editable; an invisible positioned Unicode layer provides search/selection. This is not PDF/A, PDF/UA or WCAG certification. Pictures remain embedded rasters and Office visual parity is unverified. Render warnings include code, page index, element ID and message.
 
-PDF semantics use the renderer's shaped clusters, baselines, widths and group/rotation transforms, including rich text and table cells. `Identity-H` fonts and `ToUnicode` maps encode Unicode, including Japanese; no installed or document font programs are embedded or redistributed. Existing document-font fsType validation and license-consent gating remain in force. Semantic working data has an additional cumulative 8 MiB bound. Missing glyphs/font fallback and clipped overflow retain renderer warnings and `deny_warnings` behavior. Fully clipped clusters are omitted; complex-script cluster selection and partially clipped glyphs require viewer review. Appearance is unchanged by the invisible layer, but it is not an editable-font PDF.
+A picture that several pages show, such as the logo or the paper of a master, is in the PDF once. Colors are written as device RGB, as Office writes them, so that shapes and pictures have the same colors in every viewer. PDF semantics use the renderer's shaped clusters, baselines, widths and group/rotation transforms, including rich text and table cells. `Identity-H` fonts and `ToUnicode` maps encode Unicode, including Japanese; no installed or document font programs are embedded or redistributed. Existing document-font fsType validation and license-consent gating remain in force. Semantic working data has an additional cumulative 8 MiB bound. Missing glyphs/font fallback and clipped overflow retain renderer warnings and `deny_warnings` behavior. Fully clipped clusters are omitted; complex-script cluster selection and partially clipped glyphs require viewer review. Appearance is unchanged by the invisible layer, but it is not an editable-font PDF.
 
 The PDF contains `StructTreeRoot`, `MarkInfo`, per-page `StructParents`, a `ParentTree` and marked content with MCIDs. Each selected page has a `Sect`, text has paragraph tags, and tables have correctly parented row/header/data-cell tags with merge spans. Explicit `slide.review.table_headers` controls semantics: unknown/none (including missing metadata) produce TD only; first_row produces TH with Scope Column, first_column with Scope Row, and both uses Scope Both at the corner. Visual first-row styling never implies semantic headers. Complex merged associations require manual review. `slide.review.reading_order` controls top-level logical order; absent metadata uses scene order. Groups use child order. Decorative/hidden content is excluded from semantic reading. Figure descriptions use review metadata or picture `alt`, with nonpainting tagged geometry proxies; original visual artwork is marked Artifact. Alt-text adequacy, document language, inherited-layer reading order and assistive-technology behavior are not certified.
 
-The renderer supports represented basic forms of all 24 chart kinds, plus six SVD trendline types, forecasts, error bars, secondary axes, log/reverse scales and bounded custom ticks. Numeric formatting is limited and reports General fallback; unsupported combinations reject rather than disappear. Axis options also accept `label_position` (`next_to` default, `low`, `high`, `hidden`), written as native `c:tickLblPos`; use `category_axis.label_position:"low"` for tornado, butterfly and diverging Likert bars so category names stay at the plot edge instead of the zero line. Native export places a secondary value axis at the far side (`c:crosses="max"`) so Office does not stack it beside the primary axis. Eight default WordArt presets use shaped glyph outlines. See [shared chart/WordArt display contracts](authoring/chart-wordart-presentation.md). PNG/JPEG render modeled effect filters. PDF rasterizes effect-bearing top-level objects at 2x with `PDF_EFFECT_RASTERIZED`; other visual objects and outlines remain vector. Visible text inside such an affected object/group is rasterized with it; the semantic layer remains separate. `pdf_rasterized:false` is not a promise of an entirely raster-free PDF. No Office visual parity is implied.
+The renderer supports represented basic forms of all 24 chart kinds, plus six SVD trendline types, forecasts, error bars, secondary axes, log/reverse scales and bounded custom ticks. Numeric formatting is limited and reports General fallback; unsupported combinations reject rather than disappear. Axis options also accept `label_position` (`next_to` default, `low`, `high`, `hidden`), written as native `c:tickLblPos`; use `category_axis.label_position:"low"` for tornado, butterfly and diverging Likert bars so category names stay at the plot edge instead of the zero line. Native export places a secondary value axis at the far side (`c:crosses="max"`) so Office does not stack it beside the primary axis. Charts that AISlide creates carry a designed look in `options.style`, and one renderer in the core draws them as the file describes them. A chart without a style is drawn and written as before. See [the look of new charts](authoring/chart-look.md). Eight default WordArt presets use shaped glyph outlines. See [shared chart/WordArt display contracts](authoring/chart-wordart-presentation.md). PNG/JPEG render modeled effect filters. PDF rasterizes effect-bearing top-level objects at 2x with `PDF_EFFECT_RASTERIZED`; other visual objects and outlines remain vector. Visible text inside such an affected object/group is rasterized with it; the semantic layer remains separate. `pdf_rasterized:false` is not a promise of an entirely raster-free PDF. No Office visual parity is implied.
 
 SDK: `session.exportStatic(options?, requestOptions?)` is read-only, serialized with other session operations and rejects early/late cancellation. `client.verifyRecovery(document, requestOptions?)` calls core `verify_recovery` and returns a deeply frozen copy. `client.recoverPresentation(document, requestOptions?)` additionally creates a separate `DocumentSession` with empty Undo/Redo history. The core verifier calls `document::verify`, including shape, canonical hash, sources and native-origin checks; storage hashes are never a substitute. Hashes are unkeyed consistency checks, not authentication. Protected/unsupported origins are not decrypted, detached or bypassed.
 
@@ -271,40 +336,241 @@ scope:
   (warning). The finding concerns parts that have a layout, for the same reason.
 
 Pattern mode replaces `blocks` with `pattern:{id,count?,mirror?,message_band?}`
-and `slots:{<slot id>:block}`. Core resolves the [layout pattern](#layout-patterns)
+and `slots:{<slot id>:block}`, and takes an optional `page_number`. Core resolves the [layout pattern](#layout-patterns)
 inside the deck's [design tokens](#design-tokens) and places one block per
 non-marker slot; marker slots (step connectors, numbers, the timeline axis)
 are drawn automatically, and arrows point from each slot to the next (right
 to left when `mirror` is set). `count` is inferred from the supplied slot IDs
 for variable patterns. Full-page patterns fill their own `title` slot from
 `spec.title` unless one is supplied. Pattern mode adds `statement:{text}`,
-`quote:{text,attribution?}`, `metric:{value,label,detail?}`, `label:{text}`,
-`image:{base64,mime_type,alt,fit?}` (PNG/JPEG, `contain` default or `cover`),
-`table:{rows}` and `chart:{chart}` to the block kinds; legacy stacking rejects
+`quote:{text,attribution?}`, `metric:{value,label,detail?,icon?}`,
+`label:{text}`, `image:{base64,mime_type,alt,fit?,caption?}` (PNG/JPEG),
+`table:{rows}` and `chart:{chart}` to the block kinds and an optional `icon`
+to the items of `cards`; legacy stacking rejects
 them. A block fits a slot when one of its content types appears in the slot's
 `accepts` list (metrics also fill card slots). Card slots hold one card; panel
 slots lay out several. Quotations require an attribution, which fills a
 pattern `attribution` slot when present; no quotation marks are inserted.
 Title, slot text and footer use token sizes, theme slot colors and a
 `language` on every run (`ja-JP`, `ko-KR` or `en-US`, chosen from the run's
-script). Preset decks keep the preset master decorations on `preset-blank`;
+script). A Japanese text in a placeholder that says nothing else has no
+`paragraphs`: a text without a language is `ja-JP` in the file.
+Preset decks use the preset's own layouts and keep its decorations;
 other designs hide master graphics as block mode does. `subtitle` and
 `style` reject. Undersized slots, overflowing text and unmatched slots reject
-the whole batch and name the pattern fallback. Ordinary text is not reduced;
+the whole batch and name the pattern fallback. Ordinary text is never set
+smaller than the body size of the design;
 managed parts retain bounded fitting, and native tables may use caption size.
 Semantic recipes below reject that table fallback.
 
+#### How A Content Slide Is Set
+
+The pattern decides the widths of the slots and what stands beside what. The
+content decides the rest, and the same call always gives the same slide:
+
+- **Heights.** Cards, text, metrics, tables and messages are as tall as their
+  content needs, with some air. Charts, parts and pictures take what that
+  leaves. Cards of one row share a height, and so do the headings, pictures and
+  captions of columns beside each other. A message stands right below the
+  content. On a slide that they do not fill, cards and the rows of a table get
+  up to a fifth taller, but not with a picture on the slide, whose captions
+  belong right under it. What then stays free is at the bottom. Text beside a
+  chart, a picture or a part has no box and stands at the middle of it, unless
+  it takes more than 60% of its height.
+- **Text size.** A slide with little text takes one of the two larger sizes in
+  `type_scale.steps`, the same one in all of its slots. With a chart, a
+  picture or a table on the slide only the first of them is used, and with a
+  part none. The column of `text/reading` gets wider with larger text.
+- **Lines and paragraphs.** The lines of running text are 1.4 times its size
+  apart in Japanese, Chinese and Korean and 1.35 times in other languages; on
+  a full slide 1.25 and at last 1.15 times. Half the text size stands between
+  paragraphs, and more in front of a bold paragraph that heads a group.
+  Bullets have the accent color, and the text hangs beside them. What a
+  paragraph sets itself, such as `line_spacing`, `space_after`, `indent` or
+  `bullet_color`, is kept.
+- **Line ends.** A text whose paragraphs have up to eight lines gets a frame
+  that is a little narrower where its lines then end at a pause, and not inside
+  a word or with one or two characters on the last line. A card or a text beside
+  a chart that has room for it takes one line more for that. Longer text fills
+  its frame. A larger text size is not taken when more words would be divided.
+- **Line breaks.** Running text gets none, so it flows again when somebody edits
+  it. Where no width ends all lines of a text well, it gets the line breaks of
+  Shift+Enter (`continued` in the [authoring model](#authoring-model)) where a
+  reader pauses: a title of two lines, the title and the large sentence of a cover,
+  section, statement or closing slide, and in Japanese, Chinese or Korean the name of a
+  card and each sentence of up to eight lines, on it, beside a chart, a diagram or
+  a picture, or alone on its slide. Such a sentence takes a line or two more than it needs only where the
+  words stay whole that way and its frame has the height. A word that is longer
+  than a line, as in a very narrow column, is divided once. A space at such a
+  break stays at the end of its line, so the text has every character that you
+  gave it. `slide.title` has the title without the breaks. An edit that changes the words, the
+  size, the font or the width of such a text sets its line breaks anew in the same
+  step, and so do another preset and another page size. Line breaks that somebody
+  typed, moved or took out stay as they are. So do those of a text that got a
+  bullet or words in several sizes, as long as each line holds its words.
+- **Cards.** The label is bold and a little larger than the detail. The steps
+  of `sequence/steps-h` get numbers, unless their labels have them already.
+  Cards that are all names, of up to about 28 full-width characters, become
+  large tiles with their words in the middle; longer ones are read as sentences
+  and stay at the left. `grid/3x2` also takes five cards, and the last two
+  names then stand in the middle of their row.
+- **Icons.** `icon` is a PNG or JPEG as in a part, and over MCP also a name
+  such as `{"name":"shield-check"}`. It stands on a tinted disc above the
+  label, beside the text on a wide card or on a flat one whose text needs no
+  further line for that, or at the right of a metric value. An icon without
+  `alt` is recorded as decorative, because the label says what it shows. When one
+  card has an icon, the text of its neighbors starts on the same line as its own.
+- **Lanes.** The names of the lanes in `sequence/swimlane` have one size: that of
+  the text where their narrow column leaves each word whole, and less otherwise,
+  down to `type_scale.caption`. With a graph in `canvas` that has one row for each
+  lane (`columns` is then the number of boxes in a lane) every name stands beside
+  its row, and all names get smaller where a row is too low for one of them. A
+  grid of five rows needs `show_title:false` or boxes no taller than 68.
+- **Metrics.** The value is as large as its tile allows, and all values of a
+  row have one size. A long one that would make the numbers beside it small, such as
+  `2026年10月から`, is smaller alone, as long as at most half of the values are
+  that long. Words around the number, as in `年約 45,900 時間`, are
+  about half as large as it is. The labels have one size, too: that of the text where each of them
+  fits on one line, and less in narrow tiles, down to `type_scale.caption`.
+  The tile of `focus/kpi-hero` follows its words, with a value of up to 120 px.
+- **Tables.** Columns are as wide as their content asks, and those that say the
+  same kind of thing, such as the options of a comparison, are equally wide. A
+  column of amounts in one unit is aligned at the right with its header, the
+  first column is bold, and a row with one line of text grows up to 60 px, or to 72 px on a slide that is not full. All amounts of one currency
+  have one unit, such as `1,200万円` and `3.5億円`, and a number without a unit
+  goes with any other. A column with different units compares criteria and stays
+  at the left. A cell whose text needs several lines gets a wider margin at the
+  right (`padding.right`) where its lines then end at a pause. The text itself gets
+  no line breaks. The margin follows an edit of the words, the columns or the size
+  until somebody sets another one.
+- **Pictures.** `fit:"auto"`, the default, lets a JPEG fill its slot when that
+  cuts off at most 15% on each side, and shows any other picture whole, because
+  a screenshot has words up to its edges. `contain` always shows the whole
+  picture and `cover` always fills the slot. `caption` is a short text below
+  the picture; where the pattern has a caption slot, use one of the two.
+- **Parts.** The text of a part becomes as large as the text of the slide where
+  the part has room for that, and its lines end like those of other text. It
+  does so only when no text of the part gets smaller, headings still stand out
+  and take at most two lines, and no words run into a shape, a line or another
+  text. A part whose definition sets a text size keeps it, and so do charts and
+  interactive parts. In `flow/swimlane` and in an architecture diagram a name
+  that is long for its box may be up to 15% smaller than the others.
+
+A slide is refused only when its content does not fit with the least of these
+distances either. Slides with `component_profile:"technical_briefing"` keep
+the sizes of that profile, and their message has the same place on every slide.
+
+#### Cover, Section, Statement And Closing Slides
+
+`structure/cover`, `structure/section`, `focus/statement`, `text/quote` and
+`structure/closing` open, divide and close a deck. The design of the deck
+decides what they, and the slides between them, look like:
+
+| Design of the deck | These five patterns | Every other pattern |
+| --- | --- | --- |
+| Preset with the current templates (`template_version:2`) | Layouts `preset-cover`, `preset-section`, `preset-statement` (statement and quotation) and `preset-closing`. The text fills their placeholders; the art belongs to the layout | Layout `preset-title-only`. Title, footer and slide number fill its placeholders |
+| No preset (the default design) | Drawn on the slide in the theme colors. The decoration is one group, `{id}-art`; a closing slide also has the band `{id}-band` | The title is a title placeholder, and the slide number stands at the end of the footer line |
+| Preset with version 1 of the templates | As before version 2, on `preset-blank` | Composed like the slides of any other deck, on `preset-blank` and without placeholders |
+| Any other template | The same places and sizes for the text, in the colors of ordinary text. No art is painted and no placeholder is used | Composed in the same way, with all text in its ordinary color and without numbers, lines and colored bullets of its own |
+
+A slide has one headline. On a cover or section slide it is the title. On the
+others it is the statement, quotation or closing message, and the title of the
+slide becomes the small label above it; when both say the same, only the
+headline is shown. A cover or section title keeps its size and grows upwards
+to four lines, or more where its page has the room. A statement, quotation or
+closing message takes the
+largest of the display, title and statement sizes at which it needs at most
+three lines and no word is divided; at the statement size it may take six
+lines. Text that needs more room is refused.
+
+Slots marked `optional:true` by `layout_patterns` may be left out, and nothing
+is put in their place: `meta` (date, organization or presenter) on a cover,
+`number` and `subtitle` on a section slide, and the last cell of `grid/3x2`.
+A section number of up to three
+Latin letters or digits, such as `01`, is shown as a large numeral; any other,
+such as `Part 2`, is a line above the title.
+
+Headlines of more than one line are broken where a reader would pause: in
+Japanese after a particle or punctuation or where the script changes, in other
+languages at spaces, with lines of similar length. So is the `subtitle` of a
+cover or section slide, unless its runs carry a format of their own. Each line
+is a paragraph of its own. Breaks in the supplied text are kept, and
+`slide.title` stays without the added ones.
+
+Content slides show their number with the current preset templates and in the
+default design; `page_number:false` leaves it out, and `page_number:true` asks
+for it in the other two cases. Cover and section slides never show one.
+`footer` fills the footer placeholder and may be as long as fits on one line
+beside the number; on a cover or section slide it is a line below the other text.
+
+Without a preset, these slides bring the color of their page: `@lt1` for a
+cover, `@accent1` for a section slide, `@lt2` for a statement or quotation. It
+replaces a page color that the slide had before, so call
+`set_slide_background` after `compose_slide`. A closing slide and the slides
+between keep their page color, except that content on a slide in `@accent1`, the
+color of a section slide, gets `@lt1` back. With a preset the page is that of the
+layout.
+
+Words on the accent color are white (`@lt1`) or dark (`@dk1`), whichever can be
+read on it at 4.5:1. That is chosen again when the theme changes, in the preset
+layouts and on the slides. Any other color that somebody gave to a text stays. The
+header of a table follows the same rule at the contrast that its text size needs.
+
+Some words have an accent color themselves: the numbers of metric tiles,
+emphasized sentences and, in designs whose cards have no area (`minimal`,
+`luxury`), the names of cards and lanes and the message. Where a pale or bright
+accent cannot be read on the page or the tile, they are dark (`@dk1`) instead, on
+new slides and after a change of the theme, and the next theme whose accent can be
+read gives it back to them. A number, or a card with a name and an explanation,
+that somebody has set to `@dk1` stays so. A message, or a name alone, does not tell
+who has made it dark, and gets the accent as well. In a presentation opened from a
+file no text tells it. There only the numbers of tiles and the headers of tables
+get the accent back.
+
+Another preset (`apply_design_preset`) sets these slides again from their words,
+as composing with it would: color, size, line breaks and place, also of the
+lines that have no placeholder, such as the footer of a cover. IDs, order,
+notes and alternative texts stay, and so does what somebody changed: the color,
+font, size or place of a text, a link, or line breaks that composing would not
+make. A changed title, footer or slide number on the other slides, or a changed
+text in another placeholder of the layout, keeps its change in the same way and
+takes the rest from the new preset. A headline for which the new preset has no
+room gets smaller in steps down to 24px, any other text down to the smallest
+size of the design. So does a title or footer on the other slides. Words without
+a placeholder, such as the numbers of metric tiles and the text of cards, keep
+their size and place. Where the new typeface has no room for one of them, all
+texts of its slide that look the same get smaller together; on a slide without a
+layout of a preset, only those that `compose_slide` has set. The
+answer names each text that got smaller (`PRESET_TEXT_REDUCED`), and one that does
+not fit at that size either (`PRESET_TEXT_OVERFLOW`), also in a table or a group. A
+later preset with more room gives the headlines, the other texts with a
+placeholder and the numbers their size back. The text of cards and other words
+without a placeholder stay small: undo the change instead, or set their size
+again.
+
+Other fonts of the theme (`apply_theme`, `set_master_theme`, `update_design`) can
+leave texts without room in the same way. The numbers, cards and other words without
+a placeholder that `compose_slide` has set get smaller together. A text that somebody
+has put there keeps its size. With `include_warnings:true` the answer names both.
+
+In an opened presentation a text that PowerPoint gave formatting which
+AISlide cannot write anew, such as an equation among its words, stays as it is, and so
+does a table with such a text (`PRESET_TEXT_KEPT`). A deck with version 1 of the
+templates keeps its slides as they are, but for words without a placeholder that
+would have no room. The gray of the thin frames around cards (`stylish`) is worked
+out from the colors of the theme and follows them in every deck.
+
 ### Semantic Recipes
 
-`recipe_catalog` lists five whole-page families with use/avoid cases, required
-fields, limits and eight variants. `recommend_recipes:{intent}` compares at most
+`recipe_catalog` lists ten whole-page families with use/avoid cases, required
+fields, limits and 17 variants. `recommend_recipes:{intent}` compares at most
 three candidates using the supplied `relationship` and `item_count`, optional
 `reader_goal`, `actual_relationship`, `source_dimensions:{width,height}` and
 `needs_exact_positions`. Missing image/conditions/coordinates remain explicit.
 Responses retain `candidates` and add `status`, `rejected` alternatives with
 codes/reasons, `next_steps`, `avoid_when` and `decision_checks`. A mismatched
-classification or an unsupported relation returns `no_suitable_recipe`; do not
-force available containers. Classification is supplied, never inferred as truth.
+classification returns `no_suitable_recipe`; do not force available containers.
+Classification is supplied, never inferred as truth.
 These are deterministic suitability rules, not visual scores or model calls.
 
 All inputs have `version:1`, `title`, `source_caption`, `takeaway`, optional
@@ -320,6 +586,11 @@ roles with ordinary pattern compositions; omitted profiles keep legacy design.
 | `activity-outcome` | `kind:activity_outcome`, `from_label`/`to_label`, 2-3 `changes:{activity,outcome,definition}`, required visible `measurement_conditions`; labels 48, definitions/conditions 160 scalars | `shift-rows` |
 | `entity-instance-map` | `kind:entity_instance_map`, `definition:{label,detail}`, 1-4 `instances:{label,detail}`, explicit `relation_label`; label 48, detail 120, relation 24 scalars | `definition-instances` |
 | `screenshot-reading` | `kind:screenshot_reading`, supplied `image`, 1-6 `callouts:{x,y,label,detail}`; x/y are source-image fractions 0-1, label 48, detail 200 scalars | `position-callouts` |
+| `option-comparison` | `kind:option_comparison`, 2-8 `options:{label,highlight?}`, 2-8 `criteria:{label,cells}` with one cell per option, optional `criterion_heading`, `scale`; option 24, criterion 48, cell 12 scalars | `check-matrix` (up to 5 options), `rated-matrix` (levels `0`-`4`, the five words of `scale`, 2-6 criteria of 24 scalars) |
+| `milestone-plan` | `kind:milestone_plan`, `events:{date,label,detail?,emphasis?}`, optional `tasks` and `today` of `gantt-chart/schedule` | `milestone-axis` (2-8 events), `dated-schedule` (1-10 `tasks`, up to 6 events, all dates `YYYY-MM-DD`) |
+| `process-handoff` | `kind:process_handoff`, 2-5 `lanes`, 2-12 `steps:{id,label,lane,shape?,column?}` in at least two lanes, optional `flows:{from,to,label?,exception?}`; lane 24, step 40, flow label 16 scalars | `swimlane` |
+| `peer-concepts` | `kind:peer_concepts`, 2-6 `peers:{label,detail?,caption?,points?,tag?,icon?,accent?}`; label 48, detail 200 scalars | `icon-rows` (peers with `label`, `detail` and `icon`), `icon-cards` |
+| `architecture-overview` | `kind:architecture_overview`, `layers` and optional `side` of `layer/stack`, or `system`, `elements` and `relations` of `correlation/c4-container` | `layered-stack`, `container-diagram` |
 
 Use `visual-top` for a wide figure whose paths/labels must be traced before
 compact open readings (`media/figure-readings`). Recommendation compares actual
@@ -337,14 +608,28 @@ Without it the outline identifies the expanded crop, not an inferred UI control.
 Regions that cannot fit at readable zoom reject instead of shrinking.
 Definition/instance is not
 an ordered layer stack; its node labels/details share the same typography.
-Unsupported comparison/peers/sequence/milestone/arbitrary architecture intents
-return no-fit with existing part/graph guidance rather than invented recipes.
+The last five recipes put one native part above the takeaway and take the data
+of that part, so limits, text sizes and refusals are those of the part. A field
+that a variant cannot show is refused with the variant that can, never dropped:
+`detail` and `emphasis` of an event belong to `milestone-axis`, `tasks` and
+`today` to `dated-schedule`, `caption`, `points` and `tag` of a peer to
+`icon-cards`. Without `flows` each step of a handoff passes on to the next one;
+steps that are all in one lane are refused, since nothing changes hands. A
+variant that holds fewer items than its recipe has `items_max` in the catalog,
+and a recommendation for more items lists it under `rejected` as
+`too_many_items`. Its `limits` are the other limits in which it takes less
+than the recipe, such as the length of a name. Phases without dates stay with `flow/roadmap`, two
+explanations without shared criteria with `contrast/panels`, and an
+architecture that is neither layered nor one system boundary with
+`diagram/custom`.
 
 `component_styles:{deck,profile:"technical_briefing"}` returns shared
 title/body/takeaway/source/page frames, type, family, padding, alignment and
 color roles. Distances scale with the actual canvas. Recipes and ordinary
 pattern compositions pass the same optional `component_profile` before
-creation; manual authoring uses the returned roles. Existing templates are not
+creation; manual authoring uses the returned roles. The profile has one small
+text size and fixed places on every page and is meant for dense technical pages;
+without it a design sizes text and boxes to the content. Existing templates are not
 automatically restyled. Technical short cards stay open; a normal supporting
 takeaway has a thin separator and explicit spacing before its text. Legacy
 omitted-profile rendering is unchanged. A band/message slot accepts rich `text`
@@ -357,7 +642,9 @@ inline, a normal supporting or conditional one uses a rule, a strong conditional
 standalone or contrast one uses an outline, a strong supporting one uses a tint.
 `closing` (ruled 28px single line) and `solid` (reversed 24px single line on the
 ink role) are never chosen automatically; fixed fonts reject text that does not
-fit. Explicit style wins.
+fit. Explicit style wins. On a slide of a design preset without the profile an
+emphasis has the first accent and the corners of the cards beside it; with the
+profile and in other decks it keeps the second accent and square corners.
 `component_styles.message_placements` lists `lead`, `bottom`, `fold_into_body` and
 `none` with `how`, `use_when` and `avoid_when`. `pattern.lead:true` (also a
 `layout_patterns` resolution option, 56px plus one gap) adds a `lead-message` slot
@@ -415,27 +702,68 @@ Image rights and improvement in model output quality are not verified.
 
 `design_tokens:{deck}` returns frames (`title`, `body`, `footer`,
 `full_page`), `gaps` (tight/peer/support/contrast on the 8px grid), a
-`type_scale` (title, statement, metric, body, caption, minimum 16px, 115%
-line spacing), per-script budgets (`latin`/`east_asian`: language, average
+`type_scale` (display, title, statement, metric, body, `steps` with two larger
+body sizes for slides with little text, caption, minimum 16px,
+115% line spacing of titles), per-script budgets (`latin`/`east_asian`: language, average
 advance in em, comfortable reading measure, characters per title line and
 title lines), theme color roles, the card style, the layout composed slides
 use and whether master graphics stay visible. An unmodified design preset on
 a 1280x720 canvas yields `source:"preset:<id>"` with that preset's margins,
-heading/body sizes and gutter-derived gaps; any other or edited design yields
+heading/body sizes and gutter-derived gaps, and `template_version` tells which
+version of the preset templates the deck carries; any other or edited design yields
 `source:"default"` with the layout-pattern body and sizes scaled to the canvas
-height. Tokens are derived on demand and never stored, so theme or preset
+height, or to its width on a page that is narrower than 4:3. The footer and the
+slide number get the height that their line needs. On a page that is so large that
+a title would not fit its 88 px (above about 1500 px of height), margins, gaps and
+frames are scaled as well. Tokens are derived on demand and never stored, so theme or preset
 changes apply to later compositions. SDK: `client.designTokens(deck)`; MCP:
 read-only `design_tokens({deck_id})`. Character budgets are approximations;
 measured text and preview remain authoritative.
 
+`card` is `{surface,radius,fill,padding,band_padding}` and says how the design
+draws a box. Cards, metrics and the message below the content of a composed slide
+look like that, and so do the [parts with boxes](#parts-with-boxes):
+
+| `surface` | A box is | Presets (`radius`) |
+| --- | --- | --- |
+| `tint` | a pale area without a line | `public` (10), `trust` (6), `pop` (24), and every deck without a preset (10) |
+| `outline` | the color of the page in a thin frame that is alike on all sides | `stylish` (2) |
+| `open` | white space, with the name in the accent color and thin gray lines between neighbors | `minimal`, `luxury` |
+| `header` | the name on the accent color, and the rest on a pale area below it | `dynamic` |
+
+No box has a strong line along one of its edges. A slide that was composed keeps
+its boxes when the deck gets another preset; its colors follow the theme.
+
+### Diagrams Without Coordinates
+
 `layout_graph({input})` is a pure core/MCP operation; SDK `client.layoutGraph(input)`
 returns a canonical `GraphSpec`. `input` has `version:1`, `title`, optional
-`subtitle`, `show_title`, `columns` (1-8, default 3), 1-48 nodes and up to 64
-edges. Nodes use ordinary `GraphNode` properties except `x`, `y`, and `group`.
-Groups and unknown fields reject. It reuses the existing grid, retains node
-dimensions, and validates edges after placement. It is not a hierarchical
-layout engine. A `compose_slide` graph block performs this step internally
-and inserts a managed graph in the same transaction, returning graph diagnostics.
+`subtitle` and `show_title`, 1-48 nodes, up to 64 edges and up to 16 groups, all
+without coordinates. It gives every box room for its text in each design preset. The
+core and the SDK also take the `theme` of the deck and measure in its font then.
+
+A diagram with edges is arranged along them. The flow runs to the right or down
+(`direction`; left out, the one that leaves the larger text), a long chain goes on
+in a second or third row, arrows run around boxes, and labels stand beside their
+arrows. Nodes of one kind get one size and all nodes one size of text, unless
+`width`, `height` or `font_size` are given. `groups` have an `id`, a `label` and
+optionally a `parent`, an `icon` and colors. Nodes name theirs with `group`, and
+the frames follow from the members, up to four deep. The order in which nodes and
+edges are given decides between arrangements that are equally good, so name the
+usual answer of a decision first. `route:"manual"` and `waypoints` reject.
+
+With `columns` (1-8) the nodes fill a grid in input order, whatever the edges say;
+so do nodes without edges and groups, in three columns. A grid keeps the size of
+the nodes, 176x80 by default, and has no groups.
+
+A `compose_slide` graph block arranges its diagram for the frame of its slot, with
+text from 12px up to the size of the running text, and inserts a managed graph in
+the same transaction, returning graph diagnostics. A diagram that does not fit
+rejects: give the diagram a larger place, fewer nodes or shorter labels. `{"op":"arrange"}` in
+`transform_graph` and `apply_graph`, with an optional `direction`, arranges a graph
+that exists anew and keeps the sizes, words and colors of its nodes.
+
+### Padding And Rich Text
 
 Text/shape `TextFormat.padding:{left?,right?,top?,bottom?}` declares inner
 padding; omitted edges are zero and the content area must remain positive.
@@ -443,18 +771,28 @@ padding; omitted edges are zero and the content area must remain positive.
 or changing font sizes; individual edits detach layout inheritance. `null`
 restores legacy defaults. Explicit all-zero shape padding survives PPTX
 reopening; zero text-box padding may normalize to omission because they are
-equivalent. Legacy shape preview defaults remain 6px horizontal / 4px vertical;
-legacy export defaults remain zero. New composition cards use explicit padding.
+equivalent. A shape without a padding is exported with insets of zero, so its
+text starts at the edge of the text rectangle of its form, and previews, checks
+and the Studio place it there too. Words that are higher than this rectangle and
+stay inside the form, as a number in a small circle does, are no `TEXT_OVERFLOW`. New composition cards use explicit padding.
 Padding is always measured from the element frame. DrawingML measures `bodyPr`
-insets from a preset's own text rectangle, so explicit padding on `roundRect`
-(with its `adj`), `ellipse`, `diamond`, `can` and `cloud` shapes is written as
-padding minus that rectangle's inset (negative insets are valid OOXML and
-PowerPoint honors them) and read back by adding it, rounded to whole EMU so
-reopening reproduces the padding. Resizing a native shape rewrites its insets.
-Shapes with custom connection sites use a full-frame text rectangle; other
-presets keep writing padding unchanged. An imported shape whose insets plus
-its text rectangle would leave no content area keeps the raw insets so it
-remains editable.
+insets from the text rectangle that ECMA-376 defines for each preset (for its
+size and its `adj`), so explicit padding on a shape is written as padding minus
+that rectangle's inset (negative insets are valid OOXML and PowerPoint honors
+them) and read back by adding it, rounded to whole EMU so reopening reproduces
+the padding. Resizing a native shape rewrites its insets. In a presentation with
+`origin.reading: 2` it is the other way around, as in PowerPoint: a shape that
+gets another size, another form or another adjustment keeps its insets, and its
+padding follows the text rectangle, unless the same edit sets one. Where an edit
+scales the text of a shape with it, as `resize` of `edit_selection`, a transaction
+that gives a group another size and `resize_canvas` do, the padding is scaled too.
+Shapes with custom connection sites use a full-frame text rectangle. An imported
+shape whose insets plus its text rectangle would leave no content area keeps the
+raw insets so it remains editable.
+
+A flip mirrors the form of an element and its pictures, never its words: a shape
+that is flipped horizontally keeps its text upright, and one that is flipped
+vertically turns it upside down, as in PowerPoint. The flips of groups count in.
 Studio exposes four numeric controls and a default-reset control. Table cells
 use their existing `CellStyle.padding`, not `text_format.padding`.
 
@@ -469,15 +807,21 @@ agreement between plain text and rich runs; validation is not weakened.
 The optional `contrast/panels` part is distinct from a matrix. Its data is
 `{kind:"comparison_panels",panels:[left,right],transition?:boolean}`; each
 panel has `label`, 1-5 `items:{text,icon?}`, and optional `fill`, `heading_fill`,
-`heading_color`, `accent`, `icon_fill`, `body_size` (16-28, default 18). Two
+`heading_color`, `accent`, `icon_fill`, `body_size` (16-28). Two
 panels and matching row counts are required; label/text limits are 64/240
-Unicode scalars. The heading band is measured: it widens with its label from
-216px up to 480px, and a heading that does not fit on one line at 18px bold
-within 480px is rejected at `panels[i].label`. Icons use the existing PNG/JPEG
-`GraphIcon` contract and MCP asset handles. Supplied symbols preserve aspect
-ratio in explicit layouts. Typography does not silently shrink: a text that
-cannot keep its fixed size is reported by its place, `panels[i].label` or
-`panels[i].items[j].text`. All 111 earlier presets are retained.
+Unicode scalars. The two texts of a row are a pair and stand side by side, or the
+panels stand one below the other in a frame that is too narrow for that. The
+panels look like the cards of the deck ([Parts With Boxes](#parts-with-boxes)):
+the name of the first one has the color `@dk2`, that of the second one
+`@accent1`, and the second panel is set apart by that color. The text is as large
+as that of the slide where it fits. Leave the optional fields out unless the
+author asks for a color or a size. `accent` is the color of the name and of the
+discs behind the icons, `fill` that of the panel, `heading_fill` an area behind
+the name. `body_size` fixes the size of the statements of a panel in pixels of a
+slide of 1280 x 720: a text that does not fit at it is refused by its place,
+`panels[i].items[j].text`, and never drawn smaller. Icons use the existing
+PNG/JPEG `GraphIcon` contract; MCP also takes [icons by name](#icons-by-name) and
+asset handles. All 111 earlier presets are retained.
 See the portable
 [technical briefing style contract](../.github/skills/aislide-authoring/references/technical-panels.md).
 In `compose_slide`, request it through `kind:"part"`; the existing `comparison`
@@ -546,7 +890,7 @@ their custom routes are freeform lines that keep their shape but do not follow
 a moved box. Where a label field is omitted, English defaults such as `Plan`,
 `Actual`, `Variance`, `Value`, `Cumulative` and `Emotion` are used; pass
 localized labels in the data. Including the five interactive prototypes, the
-catalog now has 144 entries in 37 categories. These 14 analysis entries are
+catalog now has 154 entries in 37 categories. These 14 analysis entries are
 marked `specialized: true`: they stay
 `recommended` for agents whose data fits `use_when`, while Studio lists them
 after the general variants and never selects one as a category default.
@@ -581,6 +925,126 @@ order they are sent, with a reply marked. The entry is not `specialized`, and
 its catalog entry carries `keywords` (`sequence diagram`, `シーケンス図` and
 related words) that the MCP `part_catalog` search matches.
 
+Ten presets cover what most decks need beside charts and processes: a plan with
+dates, options against requirements, a position on two axes, four blocks of
+text, arguments for and against, open items, layers, reporting lines and code.
+They share the native frame and the overflow rejection of the briefing parts,
+but choose their text size themselves: each begins with large type and steps
+down until everything fits its frame, never below 14px, and rows grow into free
+height up to a limit. A part with few entries therefore fills its frame, and one
+with many stays readable.
+
+| Preset | Data |
+| --- | --- |
+| `gantt-chart/schedule` | `schedule`: 1-10 `tasks:{label,start,end,group?,status?,progress?,owner?}`, 0-6 `milestones:{label,date,task?}`, optional `start`, `end`, `scale` (`week`, `month`, `quarter`), `today`, `legend`, `words` |
+| `flow/milestones` | `milestones`: 2-8 `events:{date,label,detail?,emphasis?}` in the order of their dates, `spacing` `equal` or `proportional` |
+| `matrix/checks` | `checks`: 2-5 `columns:{label,highlight?}`, 2-8 `rows:{label,cells}` with one cell per column, optional `corner_label`, `legend`, `note`, `words` |
+| `matrix/quadrant` | `quadrant`: `x_axis` and `y_axis:{label,low?,high?}`, 1-8 `items:{label,x,y,detail?,emphasis?}`, optional four `quadrants` and `highlight` |
+| `matrix/swot` | `swot`: exactly four `panels:{heading?,points,emphasis?}` with 1-4 points each, optional two `columns` and two `rows` |
+| `contrast/pros-cons` | `pros_cons`: 1-6 `pros` and 1-6 `cons`, optional `pros_label`, `cons_label`, `verdict` |
+| `list/checklist` | `checklist`: 2-8 `items:{label,detail?,status?,owner?,due?}`, optional `legend`, `words` |
+| `layer/stack` | `stack`: 2-6 `layers:{label,detail?,items?,emphasis?,icon?}` from the top, optional `side:{label,items?,position?,emphasis?}` |
+| `tree/org-chart` | `org_chart`: 2-15 `nodes:{id,parent?,name,role?,emphasis?,assistant?}` in at most four levels |
+| `list/code` | `code`: `code` of at most 18 lines and 80 columns, optional `language`, `caption`, `style` (`code`, `terminal`), `line_numbers`, 0-4 `highlight:{from,to}`, 0-4 `callouts:{line,text}` |
+
+What they have in common:
+
+- **One accent.** Where an entry has `emphasis` (a column `highlight`) it alone
+  has the accent color and the rest steps back; without one the accent marks
+  what the preset is about. Marks and statuses differ in shape as well as in
+  color.
+- **Words of their own.** A legend, `Owner` and `Due`, `Today`, `Pros` and
+  `Cons` and the four headings of a SWOT are written in the language of the
+  part's own text: Japanese where its title or most of its texts are Japanese,
+  otherwise English. `words`, `pros_label`, `cons_label` or your own headings
+  replace them. `legend:false` leaves the legend out.
+- **Whole words.** Japanese has no spaces, so a full line often ends in the
+  middle of a word. Where that can be avoided a figure makes the frame of the
+  text a little narrower, gives a long name a wider box or column, or sets its
+  text smaller: by a fifth at most, or down to 18px where it is above 22px. It
+  adds no line breaks: the text stays as you wrote it.
+- **Dates.** A day is `YYYY-MM-DD` and shown as `15 May` or `5月15日`.
+  `flow/milestones` adds the year to its first date and wherever it changes; a
+  schedule names the years above its columns. No date is assumed: `today` is a
+  line only where it is given, and no task has a date that you did not write.
+- **Refusals.** What does not fit is reported before anything is drawn: which
+  text or which list it is, the size at which it was measured, what its place
+  holds at that size and what would change it. Too many entries name how many
+  fit. In guided creation it is a `PART_TEXT_OVERFLOW` with the `path` of the
+  text (`/data/rows/3/label`), and the sizes in the message are those to which
+  the context raises the text.
+
+How much a figure holds depends on the size of its text. With typical short
+texts the frame of a guided slide takes at 24px (`authoring.context:
+"projection"`) about 7 tasks, or 5 with groups; 8 events; 6 rows of marks; 7
+items of a quadrant, or 5 with a detail; 2 points in each field of a SWOT; 6
+pros and cons of one line, or 3 of two; 7 items of a checklist, or 4 with a
+detail; 5 layers, or 4 with a detail below the name; 3 levels of an organization
+chart with roles; and 10 lines of code. At 16px (`reading`) nearly everything
+fits up to the limits in the table.
+
+`gantt-chart/schedule` draws tasks from their first to their last day. Without
+`start` and `end` the axis covers all tasks and milestones; without `scale` it
+has the shortest periods that give at most 14 columns (at most 24 are allowed).
+Weeks begin on Monday, and a quarter is named by its months, since `Q1` differs
+between organizations. Tasks with the same `group` (at most four groups) stand
+under that heading. `status` is `planned` (the default, an outline), `active`
+(filled; `progress` from 0 to 1 fills a part of the bar), `done` (grey with a
+tick) or `late` (red with an exclamation mark; `progress` as well). A milestone
+stands above the tasks with a dashed line down through their rows, or, with
+`task` set to the label of a task, in the row of that task.
+
+`flow/milestones` sets the events alternately above and below one axis. With
+`equal` spacing `date` may be any short text (`Q3`, `Spring`); with
+`proportional` every date must be a day or a month (`2027-04`), and dates that
+leave an event too little room are refused. The description says which of the
+two the distances mean.
+
+`matrix/checks` draws `yes` as a filled disc with a tick, `partial` as a half
+filled ring, `no` as a cross and `na` as a dash; any other text of up to 12
+characters, such as a price, is shown as it is. `Yes` or `N/A` is refused, not
+shown as a word. `matrix/quadrant` numbers its items and lists them beside the
+plot. `x` and `y` run from 0 to 1, and two items whose markers would cover each
+other are refused with the distance they need. `matrix/swot` without headings, or
+with the four usual ones written out, is a SWOT with the letters S, W, O and T,
+whose columns are named helpful and harmful and whose rows internal and external;
+with four headings of your own it is any other frame of two by two texts, and
+`columns` and `rows` name its axes.
+`contrast/pros-cons` sets what speaks for one option against what speaks against
+it. The two lists need not be equally long, and `verdict` adds a closing band.
+
+`list/checklist` marks an item as `open` (the default), `done`, `blocked` or
+`na`. `due` is a day or a short text such as `Week 3`. `layer/stack` draws the
+first layer at the top. A layer without `items` shows its `detail` in their
+place, and `side` is a pillar as high as all layers for what cuts across them.
+`tree/org-chart` needs exactly one node without `parent`. `assistant` places up
+to two nodes beside the top box. Boxes with nobody below them stand side by side
+where the width allows it and otherwise in a stack under their lead. The lines
+are connectors that stay attached to the boxes. `list/code` keeps the text as
+text, in Consolas (MS Gothic for characters it lacks), at an exact line distance
+that guided creation does not change. A full-width character counts as two
+columns and a tab goes to the next multiple of four. In a `terminal` the lines
+that begin with a prompt (`$ `, `> `, `PS C:\> `) are strong and the output
+steps back; `callouts` stand beside the block, or below it where the lines need
+the width.
+
+In guided creation a date and a position are claims like a number: `today`,
+`start`, `end` and `date` of a schedule, `date` of an event, `due` of a checklist
+item and `x` and `y` of a quadrant item need a `numbers` entry with their path
+and their value (`{"path":"/data/tasks/0/start","value":"2027-04-01","evidence_id":"E1"}`).
+A text that is not a day or a month, such as `Q3`, needs none.
+
+Nine older presets are marked `deprecated: true` in the catalog and name their
+`replacement`: they draw what another preset draws as well or better. The three
+tables `contrast/balanced`, `contrast/focus` and `contrast/labeled` are those of
+`matrix/*`; `scale-contrast/focus`, `grow/labeled` and `infographic/labeled` give
+way to `ranking/balanced`, `triangle/labeled` to `triangle/balanced`,
+`radiation/focus` to `radiation/balanced` and `gantt-chart/labeled` to
+`gantt-chart/schedule`. Every ID keeps working, and stored parts are drawn,
+updated and exported as before. The core catalog and the SDK return all entries;
+MCP `part_catalog` leaves the marked ones out of its listing and searches and
+returns one only for its `preset_id` or with `detail:"full"` and no filter.
+
 Six non-card presets share the native-frame and fixed-font validation path:
 
 | Preset | Data |
@@ -608,18 +1072,25 @@ rendering and is not a `PartLayout.fit` enum value. Legacy IDs are unchanged.
 editable parts and checks update/Undo without overwriting an existing deck.
 
 MCP `lucide_icons({query?,category?,offset?,limit?})` searches the installed
-Lucide React library (ISC) and `lucide_icon_assets({icons:[{name,color?,
-stroke_width?,alt?}]})` renders 1-32 icons through the existing SVG icon
-preparation to 256px PNG handles. Each result carries
+Lucide React library (ISC). Icon fields of parts, graphs and composed slides take what it finds
+[by name](#icons-by-name). For clients that want handles, and for fields that
+take a picture, `lucide_icon_assets({icons:[{name,color?,stroke_width?,alt?}]})`
+renders 1-32 icons through the existing SVG icon preparation to 256px PNG
+handles. Each result carries
 `icon:{asset_id,mime_type,alt}` for part or graph icon fields. No downloads
 occur; the tools fail clearly when the host lacks `lucide-react`, `react` and
 `react-dom`. `tools/briefing-demo.mjs` builds a seven-page synthetic example
 through the official MCP SDK and verifies preflight, preview, native reopen
 and update/Undo byte identity.
 
-Search normalizes PascalCase, kebab-case, snake_case and whitespace. All query
-words must match; exact normalized names rank before name words/prefixes and
-metadata words/prefixes. Internal substring matches are not used. Actual
+Search normalizes PascalCase, kebab-case, snake_case and whitespace. About 80
+concepts of business and technical slides, such as `security`, `cost`,
+`approval` or `migration`, lead to chosen icons, in English and in Japanese
+(`セキュリティ`, `コスト削減`). All query words must match; where no icon fits all
+of them, the concepts among them give their best icons in turn. Exact normalized
+names rank before the icons chosen for a concept, name words/prefixes and
+metadata words/prefixes; within a rank, plain names come before compound ones.
+Internal substring matches are not used. Actual
 installed module aliases are accepted for assets (`History` resolves to
 `RotateCcwClock`, `Fingerprint` to `FingerprintPattern` in the pinned library).
 Responses use canonical names; aliases do not duplicate the icon catalog.
@@ -649,12 +1120,12 @@ Every operation has `op` and `slide_id`, plus the following fields:
 
 | `op` | Payload | Behavior |
 | --- | --- | --- |
-| `add_elements` | `elements` | Append 1-128 complete typed `Element` roots with final content, geometry and supported formatting; normal scene budgets still apply |
+| `add_elements` | `elements` | Append 1-128 complete typed `Element` roots with final content, geometry and supported formatting; normal scene budgets still apply. A chart without `options.style` gets the [look of new charts](authoring/chart-look.md), and a table without cells of its own the [look of composed tables](#the-look-of-new-tables) |
 | `add_part` | `id`, `spec: PartSpec` | Insert editable objects and managed metadata; use `spec.layout` for final placement |
-| `update_part` | `id`, `spec: PartSpec` | Replace a current managed part's specification and rendering atomically; stale metadata rejects |
+| `update_part` | `id`, `spec: PartSpec` | Replace a current managed part's specification and rendering atomically; an unchanged specification changes nothing, a new `layout` gives the part another size, and stale metadata rejects |
 | `add_graph` | `id`, `spec: GraphSpec`, optional `layout: PartLayout \| null` | Insert a managed `diagram/custom` part with the requested placement; a visible title band (`layout.show_title` and `GraphSpec.show_title` both true) needs a nonempty `spec.title` |
 | `update_graph` | `id`, `spec: GraphSpec` | Regenerate a current managed graph, preserving its existing `PartLayout`; a `layout` field is not accepted, and a blank title cannot newly introduce an empty band |
-| `set_frame` | `id`, `frame` | Set geometry without changing font or stroke sizes |
+| `set_frame` | `id`, `frame` | Set geometry without changing font or stroke sizes. A managed part that only moves stays current; for another size call `update_part` with a new `layout` |
 | `set_text_style` | `ids`, `style` | Overlay a nonempty partial `RunStyle` on 1-128 distinct text/shape targets, their defaults and existing runs; retain unspecified run and paragraph attributes |
 | `set_surface` | `ids`, `surface` | Overlay supplied fill/outline/opacity/gradient on 1-128 rect/shape/polygon targets without changing rich text; outlines require shape/polygon |
 | `set_effects` | `ids`, `effects` | Overlay supplied shadow/glow/soft-edge/reflection on 1-128 visual targets without changing rich text |
@@ -665,15 +1136,19 @@ Every operation has `op` and `slide_id`, plus the following fields:
 | `set_connector` | `id`, `connector`, optional `frame` | Replace all connector settings, optionally changing its frame |
 | `set_picture_crop` | `id`, `crop` | Replace a picture's crop |
 | `set_hyperlink` | `id`, required `link` | Set a validated text/shape URL; explicit `null` clears it, an absent field is an error |
-| `set_shape_adjustment` | `id`, `adjustment` | Set a supported typed shape adjustment; not arbitrary DrawingML formulas |
-| `add_picture` | `id`, `base64`, `mime_type`, `alt`, optional `frame`, `crop` | Decode PNG/JPEG and insert at the supplied frame/crop in the same transaction; omission retains the fitted picture defaults |
-| `update_chart` | `id`, optional `kind`, `categories`, `series`, `options`, `replace_options`, `frame` | Update an existing native `Element::Chart` in place without rebuilding the slide; omitted fields are preserved (`options` merges non-empty fields unless `replace_options: true` resets/replaces `options`) and `chartEx` rules are re-validated |
+| `set_shape_adjustment` | `id`, `adjustment` | Set one named adjustment of a preset shape; not arbitrary DrawingML formulas |
+| `add_picture` | `id`, `base64`, `mime_type`, `alt`, optional `frame`, `crop` | Decode PNG/JPEG and insert at the supplied frame/crop in the same transaction; without `frame` the picture stands where `create_picture` has it on a page of this size |
+| `update_chart` | `id`, optional `kind`, `categories`, `series`, `options`, `replace_options`, `frame` | Update an existing native `Element::Chart` in place without rebuilding the slide; omitted fields are preserved (`options` merges non-empty fields unless `replace_options: true` resets/replaces `options`) and `chartEx` rules are re-validated. The [look](authoring/chart-look.md) of the chart stays; a highlight that the chart can no longer have is dropped and reported as `CHART_HIGHLIGHT_DROPPED` in core `render_warnings` and SDK/MCP `renderWarnings` |
 | `remove_elements` | `ids` | Remove 1-128 distinct top-level elements on one slide, cleaning up managed part metadata, source bindings and review metadata. The children of a removed group and the connectors attached to a removed element go with it and are reported, not silent |
 
 `update_chart` replaces `categories` and `series` as whole lists and merges
 `options` field by field, so a flag that was set (for example
 `primary_axis.reverse`) is cleared only with `replace_options: true` plus the
-options to keep. Any data or style change marks source bindings on the chart
+options to keep. That call still keeps the text size and text color of the
+chart's look. A series without `color` keeps the color of the series that stood
+at its place. Labels and axis settings that the look had chosen by itself follow
+a new kind or new data; settings of the author stay. The answer lists the colors
+and the style of that chart in `charts`. Any data or style change marks source bindings on the chart
 stale. On an imported presentation, a data or style change rewrites the chart part
 and its embedded workbook together, and only when both match what AISlide
 generates for the current chart; custom chart XML, custom workbook content and
@@ -687,6 +1162,26 @@ SDK `session.removedElements` and the MCP `apply_operations` and `remove_element
 responses expose it as `removedElements:{revision,hash,status,removed}`. Status
 is `complete` or `unavailable`; later accepted edits and Undo/Redo clear the
 snapshot. Undo restores the whole batch, including the cascaded elements.
+
+#### The Look Of New Tables
+
+A table on the slide itself that `add_elements` adds without `format.cells` gets
+the look of the tables that `compose_slide` makes: columns as wide as their
+content asks, amounts at the right edge with their header, the first column in
+bold, and words in the middle of their row with 12 px beside them, and more at the
+right of a text whose lines end better so. The frame,
+the font size and every track or merge that the call sets stay as they are, and
+rows share the height of the frame so that each has room for its text. A table
+that has room for its text only without this look stays plain, and so does a
+table with a cell of its own, such as `cells:[{row:0,column:0,style:{}}]`.
+`create_object` gives its table the same look. A table in a group, a raw
+`transaction`, `new_document` and an opened presentation keep what they say.
+
+An edit, another typeface or another size can put a number or a short word of
+such a table on a second line, or leave a row too low for its text. The other
+columns and rows then give it room, and the more one has to spare, the more it
+gives. The width and the height of the table stay. An edit that sets the columns or
+the rows itself is taken as it is.
 
 Table parts (`matrix/labeled`, `contrast/labeled`) record `TableHeaders::Both`
 automatically on creation and carry any existing `table_headers` setting (including
@@ -702,9 +1197,15 @@ mutations. Later accepted edits and Undo/Redo clear the snapshot.
 
 `Frame` is `{x,y,width,height}`: finite nonnegative coordinates, positive
 dimensions, each bounded by 4096 scene pixels, with final page/group bounds
-also enforced. Nested target coordinates are parent-local. Resizing a group
+also enforced. The frame of a turned object is the one that it has upright, and
+its coordinates may be negative where the object itself lies on the page. Nested
+target coordinates are parent-local. Resizing a group
 normalizes child geometry and its view dimensions recursively, but leaves
-fonts and strokes unchanged. Absolute table column/row tracks scale
+fonts and strokes unchanged. A `transaction` that changes the frame of a group
+and not its view, as dragging its corner in Studio does, scales everything in it
+instead, like `resize` of `edit_selection`; where a text would become too small
+or the file protects it, the frames alone change. Managed parts keep their view.
+Absolute table column/row tracks scale
 proportionally; relative tracks retain their proportions. Text-frame edits
 detach layout inheritance. Locked/hidden targets or traversed parent groups
 reject, as do locked/hidden descendants encountered during group resizing.
@@ -719,10 +1220,14 @@ existing connection/routing representability checks still apply.
 `set_text_style`, `set_surface` and `set_effects` are partial-style APIs.
 `surface` accepts `{fill?,stroke?,stroke_width?,opacity?,gradient?}`;
 `effects` accepts `{shadow?,glow?,soft_edge?,reflection?}`. Omitted properties
-are preserved; explicit `null` clears opacity, gradient or an effect. A supplied
+are preserved; explicit `null` clears opacity, gradient or an effect. A new
+`fill` without a `gradient` takes the place of the gradient that a shape has,
+because a gradient begins with the color of the fill. A supplied
 gradient/effect is a complete typed value, not a nested property merge. Empty
 patches reject. These updates retain text runs, geometry, z-order and reading
 order, so appearance changes do not require deleting and re-adding a shape.
+In an opened presentation, a text keeps taking what the style does not name
+from its layout and master (see "Inherited Text Styles").
 
 `apply_format` / `session.applyFormat` remains the compatible-object format
 painter. A text snapshot applies its supplied run style across all target text,
@@ -747,6 +1252,17 @@ cleared, and each cell that loses an explicit property is reported as
 `TABLE_STYLE_CLEARED` in core `render_warnings` and SDK/MCP `renderWarnings`.
 Grid, merge, native-preservation and Undo guards remain enforced.
 
+A new row looks like the row above it, and a new column like the column on its
+left: its cells take the fill, padding, alignment and text style of that
+neighbor, not its words. Behind the header the new row looks like the first row
+below it, behind the first column the new column like the second, and in the
+first place like the row or column that was there.
+
+These operations name the rows, columns and cells that they change, so every
+other cell keeps its look, whatever the words are afterwards. A `transaction`
+that replaces only the `rows` of a table with cell styles names none. There the
+words tell which row or column is new or missing, and the styles follow them.
+
 On a table opened from PPTX, `insert_row`, `remove_row`, `insert_column` and
 `remove_column` are saved as a local edit of the table XML when that row or
 column change is the table's only content change since the file was opened. The
@@ -767,16 +1283,45 @@ that leaves the grid size unchanged patches cells in place and keeps every ID
 where it is. A table whose XML formatting the document does not represent
 rejects a change of its grid size and names the first differing XML path.
 
+Two things do not count there, because they stay with their cells: what
+PowerPoint has given only words, such as a strikethrough, a link or the mark of a
+Japanese keyboard, and a theme color with a change of its own, such as a tint.
+They go to the place that the cell has after the edit, also where rows change
+places, or where one goes and another comes so that the grid keeps its size. A row
+is known by its words, and some of them can change with the same edit or later: it
+is enough that it keeps its name, which is what it begins with, or more than half of
+its words. The same goes for a column and its heading. A cell color can stay at its
+place, as in a table where every other row has one. Where words have a strikethrough
+or the like, the rows and columns that stay keep their IDs with every edit. An edit
+is rejected where nothing tells to which row or column it belongs: when the file has
+a strikethrough in only one of two rows that look the same, and one of the two goes,
+or when nothing is left of the words in the row with the strikethrough and a new row
+comes beside it. The first case also covers two rows of one color, where the file has
+a tint of the theme in one of them and the same color as plain RGB in the other. Give
+one of the two other words in the first case, change the words
+and the rows one after the other in the second, and export and open the presentation
+again in between. In a document that an earlier version made these things stay at
+their place in a grid of the same size, whatever its cells say then: open the PPTX
+again before you change the order of its rows.
+
 Partial style updates do not bypass native text guards. Imported rich text can
 reject frame-default style changes even when the same partial update works on
 authored text; use the supported rich-range/paragraph APIs where appropriate.
 Partial inherited native transforms and other unsafe updates still reject.
-Shape adjustments support only `{name:"adj",value}` for `roundRect` (0-50000),
-`chevron` and `triangle` (0-100000). Multiple named guides and arc adjustments
-are not supported. Static previews draw `roundRect`, and the `round_rect` picture
-mask, as PowerPoint does: circular corners whose radius is `adj` (16667 when
-omitted) per 100000 of the frame's shorter side, so wide and tall frames keep
-round corners.
+Shape adjustments are `{name,value}` with the names of ECMA-376 for the preset, for
+example `adj1` and `adj2` for the tip of a callout or for the shaft and the head of
+an arrow. `object_catalog` lists the names and the standard values of each shape. A
+value is an integer from -10000000 to 10000000 (0-50000 for `roundRect`, 0-100000
+for `triangle`, not negative for `chevron`, and at least 1 for `hf` and `vf`); a form
+stops at what it can show.
+`set_shape_adjustment` sets one and leaves the others. An opened file keeps
+adjustments that are formulas; the shape is then shown in its standard proportions,
+and a `roundRect`, `chevron` or `triangle` with one is retained as raw XML.
+Previews, PDF and the Studio draw every preset, and the picture
+masks, from the definitions of ECMA-376 for the size of the frame: `roundRect` has
+circular corners whose radius is `adj` (16667 when omitted) per 100000 of the
+shorter side, and the tip of a callout lies outside the frame. Only the brightness
+of the lid of a `can` is an estimate.
 
 SDK: `session.applyOperations(operations,options?)`,
 `addElements(slideId,elements,options?)`,
@@ -897,16 +1442,36 @@ The shared core additionally exposes the following bounded read/preview/apply op
 
 | Core operation | Inputs besides op | Result |
 | --- | --- | --- |
-| `preview_presentation` | `document`, optional `options:{page_indices,max_dimension,layout,max_output_bytes,format,overflow}` | `revision`, `hash`, requested/actual max dimension, quality-reduction flag, ordered page IDs/image coordinates, PNG/JPEG images with base64/size/SHA-256 and renderer warnings |
-| `preflight_presentation` | `document`, optional `options:{page_indices,min_font_size,include_inherited,include_preview_notices}` | Bounded findings with IDs/scopes/bounds/evidence/suggestions; no mutation |
+| `preview_presentation` | `document`, optional `options:{page_indices,max_dimension,layout,max_output_bytes,format,overflow,preflight}` | `revision`, `hash`, requested/actual max dimension, quality-reduction flag, ordered page IDs/image coordinates, PNG/JPEG images with base64/size/SHA-256 and renderer warnings; with `preflight:true` also the preflight of the drawn pages |
+| `preflight_presentation` | `document`, optional `options:{page_indices,min_font_size,include_inherited,include_preview_notices}` | At most 256 findings with IDs/scopes/bounds/evidence/suggestions (`findings_left_out` counts the rest), and `design_advice`; no mutation |
 | `preview_slide_revision` | `document`, `expected_revision`, `expected_hash`, `slide_id`, `edits`, optional `max_dimension` | Base/candidate hashes, before/after previews, affected IDs and stale part/source impact; no mutation |
 | `apply_slide_revision` | Same base and edits, plus `candidate_hash`, without `max_dimension` | Normal atomic transaction result with one inverse Undo receipt |
 
 Previews use the existing shared static renderer with 2MiB encoded/4MiB wire budgets, 160-1600px edges and 1-8 selected pages. `format` is `png` (default) or `jpeg` (quality 90, lossy). `overflow` is `shrink` (default) or `error`. Only encoded-byte overflow retries at the original size, then floor(75%) and floor(56.25%), minimum 160px, at most three distinct attempts. All pages are retained; other errors do not trigger retry. `requested_max_dimension`, `actual_max_dimension` and `quality_reduced` disclose dimension reduction, accompanied by `PREVIEW_DOWNSCALED`. JPEG selection itself is not a dimension reduction. Strict `overflow:"error"` forbids shrinking. Exhaustion returns suggestions, not partial pages or a promised resolution that will fit. Before/after images reserve 1MiB each. No network fetch, automatic font installation or file write is performed. Stale bindings are reported for inspection; export still rejects them. Diagnostics remain heuristics, not Office parity or full accessibility certification.
 
+`preflight:true` (default `false`) checks the drawn pages in the same request, so
+a look at the slides also says what is wrong with them. `preflight` is then the
+report that `preflight_presentation` gives for these pages with its default
+options. A page that can be drawn and not checked, such as one with more than 1024
+visible objects, is shown all the same, and `preflight` is `{unavailable}` with
+the reason. The report does not count toward the budgets of the images.
+
 SDK methods: `session.previewPresentation(options?,requestOptions?)`, `preflightPresentation(options?,requestOptions?)`, `previewSlideRevision(slideId,edits,{expectedRevision?,expectedHash?,maxDimension?,signal?})`, and `applySlideRevision(slideId,edits,{expectedRevision,expectedHash,candidateHash,signal?})`. Session reads serialize with writes and reject early/late cancellation. Pure core candidates carry no session authority; callers supply and recheck the base and candidate hashes.
 
-MCP substitutes `deck_id` for `document`. Preview tools return metadata in the first text block and standard MCP `image` blocks; `include_images:false` omits images but still renders. By default (`detail:"summary"` in all tool profiles), `preview_presentation` renders a 640px JPEG contact sheet with a 384KiB image budget and the first eight pages. Explicit options override these defaults; `page_scope` discloses selected/unselected counts. `detail:"full"` restores the core preview defaults. Use `get_deck_summary` for metadata without rendering. `preview_slide_revision` retains only bounded edit instructions under an opaque process-local candidate ID (16 candidates, ten-minute expiry, 128KiB each). `apply_slide_revision` accepts that ID plus the exact base revision/hash rather than replacement edits. Stale/closed-deck candidates release capacity; applied candidates are single-use. No-op applies do not add history. `author_presentation` and `aislide://authoring/workflow` expose the workflow through the official MCP prompt/resource APIs.
+MCP substitutes `deck_id` for `document`. Preview tools return metadata in the first text block and standard MCP `image` blocks; `include_images:false` omits images but still renders. By default (`detail:"summary"` in all tool profiles), `preview_presentation` renders a 640px JPEG contact sheet with a 384KiB image budget and the first eight pages, and adds what the preflight of these pages found in short (below). Explicit options override these defaults; `page_scope` discloses selected/unselected counts. `detail:"full"` restores the core preview defaults. Use `get_deck_summary` for metadata without rendering. `preview_slide_revision` retains only bounded edit instructions under an opaque process-local candidate ID (16 candidates, ten-minute expiry, 128KiB each). `apply_slide_revision` accepts that ID plus the exact base revision/hash rather than replacement edits. Stale/closed-deck candidates release capacity; applied candidates are single-use. No-op applies do not add history. `author_presentation` and `aislide://authoring/workflow` expose the workflow through the official MCP prompt/resource APIs.
+
+The summary answers of `preview_presentation` and `finalize_presentation` carry the
+same short form of the report as
+`preflight:{errors,warnings,findings,design_advice,more?,next_action?}`. A finding is
+`{code,severity,page_index,count,message,suggestion,element_ids,part_ids?}`: all
+findings of one rule on one page are one entry with their `count` and at most six
+IDs, the errors come first, and those of severity `info` are left out. A piece of
+advice keeps its code, pages, elements, message and first suggestion. At most twelve
+entries of each list are given, and `more` says how many are left for
+`preflight_presentation`, which returns the whole report. The preview takes about
+170 ms longer for eight pages with it; `options.preflight:false` leaves it out, and
+a delivery without a preflight has none. With `detail:"full"` the preview has no
+report unless `options.preflight` is `true`, and then the whole one.
 
 For `preview_presentation`, `preflight_presentation` and
 `finalize_presentation`, page selection is nested under `options.page_indices`,
@@ -915,38 +1480,32 @@ A top-level `page_indices` is rejected with guidance showing the correct nesting
 
 Template-owned `SMALL_TEXT` and `FONT_FALLBACK` findings have severity `info`
 and are deduplicated by source scope, element and diagnostic before the
-256-finding budget is enforced. `affected_page_indices` and
+256-finding budget is enforced. A report that has no room for more leaves out
+the least severe findings, those of the later pages first; `findings_left_out`
+counts them. `affected_page_indices` and
 `affected_slide_ids` list every affected selected page; `page_index` and
 `slide_id` remain the representative first page. Slide-owned findings remain
 individual and actionable, even when an element ID matches a template element,
-with one exception: the `SMALL_TEXT` information about the source line
+with two exceptions. The `SMALL_TEXT` information about the source line
 (`source`) and page number (`page`) that guided creation draws at a fixed 12px
 says the same on every guided slide, so each is one finding per element ID and
 message with every selected page in `affected_page_indices` and
 `affected_slide_ids`. A source line or page number that the author resized is
-not part of it and is checked on its own page. A consumer that groups findings
-by page should read `affected_page_indices`, not only `page_index`.
+not part of it and is checked on its own page. The dates, footers and slide
+numbers of an opened presentation have the size of its template: where they are
+below the floor, one `SMALL_TEXT` finding of severity `info` says so for all
+selected pages, with the elements and the bounds of the first one. A consumer that groups findings
+by page should read `affected_page_indices`, not only `page_index`. A
+slide-number placeholder raises no `FONT_FALLBACK`, whatever font its digits are
+drawn in.
 Renderer warnings include their optional `scope` for this distinction.
 `options.include_inherited` defaults to `true`; `false` omits inherited-only
 findings, not collisions involving slide-owned objects or unprojected native
 content. This is a diagnostic filter, not a change to document content.
 
-`SHAPE_APPROXIMATION` states that the preview draws a preset from normalized
-geometry (every preset except `rect`, `ellipse`, `flowChartProcess` and
-`flowChartConnector`); the exported PPTX keeps the native preset. It is a limit
-of the preview, not a defect to repair shape by shape, so `preview_presentation`
-and `preflight_presentation` report one notice per page and owner (the slide
-itself, or the template it inherits from) and list the shapes in `element_ids`.
-The `element_id` of such a preview warning is empty. In preflight the notice has
-severity `info`; template-owned notices are aggregated across pages like the
-other inherited findings, so `include_inherited:false` omits them and keeps the
-slide-owned ones. `options.include_preview_notices` defaults to `true`; `false`
-omits `SHAPE_APPROXIMATION` and the generic `CHART_PREVIEW` parity notice, and
-leaves every other finding as it was. No preset is excluded automatically: a
-"small difference" has no defined threshold, and excluding by preset or by the
-part that drew the shape would hide real differences. `export_static` keeps the
-per-shape renderer warnings (and `deny_warnings` still counts them);
-`prepare_delivery` reports the same page-level notice for its PDF and overview.
+`options.include_preview_notices` defaults to `true`; `false` omits the generic
+`CHART_PREVIEW` notice, which says that the preview only comes near a chart, and
+leaves every other finding as it was.
 
 `THEME_FONT_UNSET` states that text depends on a theme font slot the template
 leaves empty or omits, so PowerPoint chooses its font while the preview draws a
@@ -957,6 +1516,51 @@ keeps severity `warning` and is not aggregated across pages; `include_inherited:
 omits the template's finding. Preview warnings and `prepare_delivery` list the
 affected elements once per page; `export_static` keeps the per-element warnings
 (and `deny_warnings` counts them).
+
+`SAMPLE_TEXT` warns that a text of a slide still has the words of its layout,
+such as `Supporting content`. A presentation shows them like any other text.
+Replace them, remove the element, or leave them when they are the words that the
+slide is meant to show.
+
+`design_advice` is a list of its own beside `findings`: what a practised author
+might change so that the deck is better to look at and easier to follow. Each
+piece is `{code,page_indices,slide_ids,element_ids,message,suggestions}`. It has
+no severity, because it is neither an error nor a warning: nothing is refused for
+it, and a good deck may leave any of it as it is. The pieces about the deck as a
+whole come first and are the same whichever pages are selected; the others are
+about the selected pages. At most 24 pieces are listed. They go by places, sizes
+and words, and cannot tell what a slide means.
+
+| Code | When |
+| --- | --- |
+| `DECK_WITHOUT_OPENING` | Five or more slides, and the first one is a content slide |
+| `DECK_WITHOUT_SECTIONS` | Twelve or more slides without an agenda or a divider |
+| `NO_PAGE_NUMBERS` | Ten or more slides, and none shows its number |
+| `TEXT_ONLY_RUN` | Three or more slides in a row with nothing but text |
+| `SAME_ARRANGEMENT_RUN` | Four or more slides in a row with the same arrangement |
+| `TITLE_JUMPS` | A title a little (more than 4px) off the place that it has on most slides |
+| `TITLE_SIZES` | More than two sizes among the titles of the content slides |
+| `MANY_FONTS` | More than two fonts beside those of the theme |
+| `COLORS_OUTSIDE_THEME` | Two or more strong colors that are not in the theme, and are no tint or shade of its colors, on three or more elements outside managed parts, or one such color on six; not in a deck that was opened from a file |
+| `BOXES_WITH_EDGE_LINE` | Two or more boxes with words that have a strong line along their left or top edge, outside managed parts; not in a deck that was opened from a file |
+| `BOX_MOSTLY_EMPTY` | Words fill less than 30 percent of the height of every box in a row; boxes lower than a quarter of the page do not count |
+| `SLIDE_MOSTLY_EMPTY` | The content, with the lines between its columns, takes less than 35 percent of the height below the title; less than 20 percent where it has 60 or more half-width characters or three or more pictures |
+| `SLIDE_CROWDED` | More than 900 half-width characters, which are 450 kanji and kana |
+| `SECOND_HEADLINE` | A text of 14 or more half-width characters that is about as large as the title |
+| `LONG_TITLE` | A title of three or more lines |
+| `TITLE_REPEATED` | A text with the same words as the title |
+| `MANY_TEXT_SIZES` | More than six sizes of text outside groups and managed parts |
+| `CHART_DRAWN_BY_HAND` | Three or more boxes with one foot or one left edge whose lengths follow the numbers beside them, outside managed parts |
+| `NEARLY_ALIGNED` | Boxes of one kind and about one size that miss a common line by 1.5 to 12px; not the texts that `compose_slide` sets in different sizes, or with and without a card |
+| `UNEVEN_GAPS` | Three or more such boxes in a row or column with gaps that differ by more than 4px and hold nothing else; texts without a box only where neither their left edges nor their middles are evenly apart. The gaps between the cards of one slot of a composed slide are compared with each other, and so are those between its slots |
+| `CLOSE_TO_EDGE` | Words less than 16px from the edge of the page |
+| `LINE_ENDS` | A text of two or three lines that divides a katakana word, a Latin word or a number and its unit, or leaves one or two characters for its last line. A word of two characters below a line of up to twelve is no such rest |
+| `PICTURE_ENLARGED` | A picture shown at more than 1.5 times its own pixels |
+
+Covers, dividers, statements and closing slides are known by their layout, or by
+few words of which some are clearly larger than the titles of the other slides.
+They end a run, and the rules about empty boxes and slides, titles and the edge of
+the page do not look at them.
 
 `SLIDE_TRANSITION` and `SLIDE_ANIMATIONS` are page-level `info` findings (evidence
 `document`) for documents opened from an imported package. `SLIDE_TRANSITION` names the
@@ -973,12 +1577,33 @@ preview omits them. Strip them while importing with `import_template` options
 `strip_transitions` / `strip_animations` (see Selective Template Factory). Documents
 AISlide created report neither.
 
-Default integral chart ticks omit a redundant `.0`. Both the Plotters and
+A tab character in left-aligned text is drawn as PowerPoint draws it: the text
+behind it starts at the next tab stop of its paragraph (`tabs`) or, without one,
+at the next inch (96px) from the start of the text area. `TAB_APPROXIMATION`
+(warning) names the element where the place is only approximate: centred,
+right-aligned, justified and right-to-left text, centre, right and decimal tab
+stops, a table cell, and a chart label, which gets a space. A file that sets
+another default distance (`defTabSz`) is drawn with one inch. The exported PPTX
+keeps every tab.
+
+A chart draws each label on one line. An authored chart or chart part whose
+category, series name or axis title has a line break is refused with the path of
+that label. An opened presentation may have such a chart, and so may one that an
+earlier version made: it is drawn with a space, `CHART_LABEL_LINE_BREAK` (warning)
+names the chart and the labels, and an edit may leave them as they are.
+
+A table cell that is smaller than its own padding has no room for its text.
+`TEXT_OVERFLOW` names the table and the cells, and the other slides are checked,
+previewed and delivered as usual.
+
+Default integral chart ticks omit a redundant `.0`. For a chart without
+`options.style`, both the Plotters and
 explicit-format Cartesian adapters reserve axis space from the actual shaped
 tick labels in the selected document font. Explicit number formats remain
 explicit; when labels leave insufficient plot space, preview returns an
 actionable error identifying `page_index`, scope and chart ID instead of
-silently clipping digits. These are AISlide
+silently clipping digits. The renderer of a styled chart does not fail there: it
+wraps or leaves out labels and reports them as `CHART_LABEL_LAYOUT`. These are AISlide
 rendering guarantees, not Office chart-layout parity.
 
 `TEXT_OVERLAP` uses positioned, clipped shaped-glyph metric bounds, including
@@ -986,7 +1611,7 @@ paragraph/run sizes, padding, alignment, vertical placement and group transforms
 A label at the top of a container no longer makes its entire frame collide with
 the contained text. Real label/body intersections still warn. This is not exact
 ink intersection; rotated bounds are conservative and warped text uses its
-content frame. Text clipped outside its content frame is excluded from overlap
+content frame. Text clipped outside the frame of its element is excluded from overlap
 checks; it still produces `TEXT_OVERFLOW`, even if the unclipped text would
 intersect another element. Native objects retained without an editing projection return
 `NATIVE_OBJECT_NOT_PREVIEWED` in preview warnings and preflight findings, rather
@@ -1001,9 +1626,10 @@ so these warnings do not multiply by the number of selected slides or exhaust
 the 256-finding budget. Design date/footer/slide-number placeholders are
 templates, not separately rendered objects, so they are excluded regardless
 of slide instances or `p:hf` settings. An unprojected field instance on the slide
-itself still produces a warning for that slide part. Hidden objects and masters
-suppressed by the layout's `showMasterSp` flag are also excluded. The static
-renderer remains an approximation, not Office parity.
+itself still produces a warning for that slide part. Hidden objects are also
+excluded, and so are the objects of layouts and masters that a slide or a layout
+hides with its `showMasterSp` flag. The static renderer remains an approximation,
+not Office parity.
 Native verification reuses a content-hash-keyed projection inventory for these
 diagnostics, avoiding a second full origin import per preview/preflight call.
 The thread-local inventory cache retains at most eight origins and 2 MiB of
@@ -1017,9 +1643,9 @@ Typed edits: `translate{ids,dx,dy}`, `align{ids,alignment,relative_to}`, `set_te
 
 `prepare_delivery({document,expected_revision,expected_hash,options?})` returns `{revision,hash,files,manifest}` without filesystem access or document changes. SDK: `session.prepareDelivery(options?,{expectedRevision?,expectedHash?,signal?})`; the existing session read lock and early/late cancellation checks apply. Each file has `kind`, server-independent `suffix`, `mime_type`, `page_indices`, `byte_length`, `sha256`, `base64` and optional image dimensions. Native PPTX export checks, including immutable origin and stale source-binding rejection, remain authoritative.
 
-Options: `page_indices?`, `pdf:false`, `preview:"contact_sheet"` (`pages` / `none` also accepted), `notes:false`, `source_report:false`, `preflight:true`, `max_dimension:1280` (160-1600), `min_font_size:16` (8-48), and lower-only `max_output_bytes` (up to 32MiB). All options are strict. The complete PPTX is always included. Supplemental visual output/preflight is limited to eight selected pages; notes and source metadata span the whole deck. The report excludes raw source text, table rows, raw binding values and original bytes, but attributions/locators may still be sensitive. Separate plaintext notes and source-report output require explicit opt-in; the PPTX itself remains an ordinary unredacted export.
+Options: `page_indices?`, `pdf:false`, `preview:"contact_sheet"` (`pages` / `none` also accepted), `notes:false`, `source_report:false`, `preflight:true`, `preflight_scope:"selected"` (`all` also accepted), `max_dimension:1280` (160-1600), `min_font_size:16` (8-48), and lower-only `max_output_bytes` (up to 32MiB). All options are strict. The complete PPTX is always included. PDF and images are limited to eight selected pages, and so is the preflight, unless `preflight_scope:"all"` has it inspect the whole deck, whatever is drawn (about 20 ms a page, and no more findings than for eight pages); notes and source metadata span the whole deck. The report excludes raw source text, table rows, raw binding values and original bytes, but attributions/locators may still be sensitive. Separate plaintext notes and source-report output require explicit opt-in; the PPTX itself remains an ordinary unredacted export.
 
-MCP `finalize_presentation({deck_id,expected_revision,expected_hash,name,options?,include_images?,detail?})` prepares the same bundle, binds safe filenames, verifies hashes and budgets, then exclusively publishes beneath the startup-approved output root. By default (`detail:"summary"` in all tool profiles), supplemental previews/checks use 640px and the first eight pages; `page_scope` counts the distinct pages the call actually rendered (PDF, preview images) or preflighted as `selected` and the rest as `unselected`, so a PPTX-only call (`preview:"none"`, `preflight:false`, no PDF) reports `selected:0`, and the manifest `checks` list the pages; the PPTX always contains every slide. Explicit options override defaults; `detail:"full"` restores core defaults. At most 13 files including the manifest; 32MiB decoded total and at most 4MiB MCP response (capacity limits also apply). A thumbnail plus actual paths, hashes, sizes, check scope and manifest path are returned. `include_images:false` suppresses only the response image. Every destination is checked, all temporary files staged, and the manifest published last. Existing files are never replaced. No directory, URL or arbitrary file path is accepted from the request.
+MCP `finalize_presentation({deck_id,expected_revision,expected_hash,name,options?,include_images?,detail?})` prepares the same bundle, binds safe filenames, verifies hashes and budgets, then exclusively publishes beneath the startup-approved output root. By default (`detail:"summary"` in all tool profiles), the contact sheet shows the first eight pages at 640px and the preflight inspects every page; `page_indices` limits both to the pages that it names, and `preflight_scope:"all"` with it draws these and inspects all. `page_scope` counts the distinct pages the call actually rendered (PDF, preview images) or preflighted as `selected`, the rest as `unselected` and, where fewer were rendered than looked at, the rendered ones as `drawn`, so a PPTX-only call (`preview:"none"`, `preflight:false`, no PDF) reports `selected:0` and records `page_indices` in the manifest `options` only when the call gave them, and the manifest `checks` list the pages; the PPTX always contains every slide. Explicit options override defaults; `detail:"full"` restores core defaults. At most 13 files including the manifest; 32MiB decoded total and at most 4MiB MCP response (capacity limits also apply). A thumbnail plus actual paths, hashes, sizes, check scope and manifest path are returned. `include_images:false` suppresses only the response image. Every destination is checked, all temporary files staged, and the manifest published last. Existing files are never replaced. No directory, URL or arbitrary file path is accepted from the request.
 
 The manifest format is `aislide.delivery`, version 1. It records actual producer/core versions and MCP transport, document revision/hash, file hashes, visual page scope, checks, findings and limitations. `producer.git_commit`, `core_git_commit` and `mcp_git_commit` are the HEAD short SHAs recorded at build or start (`unknown` when unavailable, or an `AISLIDE_GIT_COMMIT` override); they do not distinguish uncommitted working-tree changes, so they do not prove a clean build. `complete` is publication success, not quality approval; preflight can report findings. No source authenticity/freshness, semantic truth, accessibility certification or Office parity is asserted. Files are not a crash-atomic group. A structured `BUNDLE_PUBLICATION_FAILED` result lists exact successful paths and pending filenames with a `not_published`, `partially_published` or `published_with_error` status. When a name of the delivery is already taken in the output directory, the code is `NAME_TAKEN` instead and `existing_filenames` lists the names that are there; the other fields are the same, and nothing is overwritten. A single-file export onto an existing name (`export_pptx`, `export_static`) fails with `<filename> already exists in the output directory; choose another filename`, without a local path. Published files are never cleaned up automatically; only owned temporary paths are removed. Cancellation after a link may leave outputs; inspect the manifest and hashes before retrying with a new name. Root checks do not establish hard immunity to hostile local path races. See [delivery workflow and example](authoring/README.md#delivery-bundles).
 
@@ -1041,7 +1667,9 @@ Preview, preflight (scale 1) and delivery PDF (scale 2) omit shadow, glow,
 soft edge and reflection on an over-budget page's disposable rendered view.
 `EFFECT_APPROXIMATION` identifies the slide, highest-cost element, scale and
 budget totals. Fills, text, opacity and native PPTX remain unchanged; raw static
-export stays strict. Preview `quality_reduced` also covers effect omission.
+export stays strict, except for an opened presentation with `origin.reading: 2`,
+whose theme may give every large shape a shadow: its pages go out without them.
+Preview `quality_reduced` also covers effect omission.
 Other resource limits and unsupported-content errors remain enforced.
 
 Typed `apply_operations`, including `add_elements`, returns optional
@@ -1147,7 +1775,9 @@ guards, without accepting it into a session. Input contains `kind`, `base64`,
 alphanumeric/underscore/hyphen `prefix` of 1-32 bytes and a nonblank `name`
 of at most 60 characters. The response contains the base revision/hash,
 candidate hash, complete candidate `design`, added `master_ids`, `layout_ids`,
-unique `preview_slides`, warnings and `office_visual_parity:false`.
+unique `preview_slides`, warnings and `office_visual_parity:false`. The
+`preview_slides` show the words that a layout has in its placeholders. On a
+slide that gets the layout they are a prompt and stay out.
 
 `import_masters` takes the same arguments plus `expected_candidate_hash`,
 recomputes the candidate and returns the normal transaction result. The
@@ -1185,14 +1815,15 @@ environment when needed, because the official SDK uses an environment allowlist.
 
 | Operation | Request fields besides op | Result |
 | --- | --- | --- |
-| `new_document` | `id`, `deck`, optional `sources`, `bindings`, `report` | Canonical document with revision 0 and content hash |
+| `new_document` | `id`, `deck`, optional `sources`, `bindings`, `report`, `parts` | Canonical document with revision 0 and content hash. `parts` are the diagrams of the deck as `compile` returns them; without them the diagrams stay groups of shapes |
+| `update_report` | `document`, `expected_revision`, `report`, optional `design_preset` | Updated document, inverse receipt, changed JSON paths and the `issues` of `compile`. The slides of a document that was made from a report are made anew in its present design or in that of another preset; edits on slides are replaced, and the `bindings` to cells of `sources`, comments and settings such as descriptions go with what they are about ([changing the report later](authoring/report-sections.md#changing-the-report-later)) |
 | `transaction` | `document`, `transaction: {expected_revision, expected_hash, operations}` | Updated document, inverse receipt, changed JSON paths |
 | `undo_transaction` | `document`, `expected_revision`, `receipt` | Updated document and a receipt usable for redo |
 | `export_project` | `document` | `base64`, `filename`, `checkpoint`, `checkpoint_filename`, layout evidence |
 | `open_project` | `base64`, `checkpoint` | Verified document, only if the exact PPTX matches |
 | `import_document` | `id`, `base64` | Origin-bound document, warnings, per-object editable fields |
 
-Content JSON Patch paths start with `/deck`, `/sources`, `/bindings`, `/parts`, `/report`, `/references`, `/guided_record` or the immutable import origin. A batch has 1-128 operations; a stale revision/hash, failed test/path, oversized intermediate result or invalid final state aborts the batch. Revisions increase on real changes and Undo/Redo; no-op transactions do not create history. Deleting a part root also removes its metadata in that transaction, so Undo restores both. Core receipts are not signed capabilities and undergo the same validation as edits.
+Content JSON Patch paths start with `/deck`, `/sources`, `/bindings`, `/parts`, `/report`, `/references`, `/guided_record` or the immutable import origin. A batch has 1-128 operations; a stale revision/hash, failed test/path, oversized intermediate result or invalid final state aborts the batch. Revisions increase on real changes and Undo/Redo; no-op transactions do not create history. Deleting a part root also removes its metadata in that transaction, so Undo restores both. Core receipts are not signed capabilities and undergo the same validation as edits. A receipt above 512 KiB names each picture and font that the edited document still has (`aislide-kept:sha256:…`) instead of holding it, and `undo_transaction` takes these from the document: a change of all slides in a deck with photos fits in an undo history then.
 
 ### Authored Slide Import
 
@@ -1208,9 +1839,11 @@ produces one Undo receipt and does not change the source document.
 Matching master/theme/layout content is reused; unmatched required design is
 copied with the source's effective theme. Selected slides retain notes,
 supported review metadata, current authored part metadata and evidence
-bindings with their referenced source records. Stale/native part fingerprints,
-stale bindings, conflicting source hashes, native slide references and modern
-comment threads reject. All source embedded fonts require explicit embedding
+bindings with their referenced source records. Parts that somebody has changed
+by hand, native part fingerprints, stale bindings, conflicting source hashes,
+native slide references and modern comment threads reject. A part that is stale
+only because its page got another size comes along and stays what it is
+([Page Size](#page-size)). All source embedded fonts require explicit embedding
 and editing license acknowledgement; matching family/style entries must have
 matching bytes and consent. Font budgets remain enforced. Differing source
 notes/handout masters cannot replace the target's auxiliary design. The
@@ -1239,12 +1872,13 @@ guards, which can reject otherwise valid authored additions.
 | `edit_slides` | `document`, `expected_revision`, `operations` | Atomic transaction and inverse receipt |
 | `edit_elements` | Same, plus `slide_id` | Atomic top-level element operation |
 | `detach_part` | `document`, `expected_revision`, `slide_id`, `id` | Remove one managed record only, preserving figures, sources, bindings and origin; one Undo |
-| `create_asset` | `id`, `base64`, `mime_type`, `alt`, `size` | Validated picture element; accepted inert SVG is retained with a PNG fallback |
+| `resize_canvas` | `document`, `expected_revision`, `width`, `height`, `mode` | Change the page size in one transaction; `mode` is `scale` or `keep`, see [Page Size](#page-size) |
+| `create_asset` | `id`, `base64`, `mime_type`, `alt`, `size`, optional `page` | Validated picture element; accepted inert SVG is retained with a PNG fallback |
 
 Slide operations, in a batch of 1-128:
 
-- `{op:"insert",id,after?,title,layout_id?}` inserts after the specified slide, or appends when omitted. An omitted layout produces a blank slide; an explicit layout creates its placeholders and fills every title placeholder with `title`. An empty title clears the placeholder's sample text; other placeholders are unchanged.
-- `{op:"duplicate",slide_id,id}` creates a copy immediately after its source. Part metadata and source bindings follow the new slide ID; stale part metadata blocks duplication with the offending slide/element and `detach_part` recovery guidance.
+- `{op:"insert",id,after?,title,layout_id?}` inserts after the specified slide, or appends when omitted. An omitted layout produces a blank slide; an explicit layout creates its placeholders and fills every title placeholder with `title`. An empty title clears the placeholder's sample text. The other placeholders keep the sample text of a layout that was made in AISlide, and `preflight_presentation` reports it as `SAMPLE_TEXT` until it is replaced. On a layout that came from a file they are empty: its words are a prompt, which PowerPoint shows only while the slide is edited. On the layouts of an opened file, a new slide shows a date, a footer and a slide number only where the slide before it does, or at the start the slide behind it.
+- `{op:"duplicate",slide_id,id}` creates a copy immediately after its source. Part metadata and source bindings follow the new slide ID; the metadata of a part that was changed by hand blocks duplication with the offending slide/element and `detach_part` recovery guidance.
 - `{op:"remove",slide_id}` removes the slide and its part/binding records; the last remaining slide cannot be removed.
 - `{op:"move",slide_id,index}` moves to a zero-based index in the final list.
 - `{op:"rename",slide_id,title}` changes its displayed title (`slide.title`, exported as `p:cSld/@name` in PPTX and shown in `get_deck_summary`), not the contents of text boxes. On guided slides (`layout_id: "guided-content"`), text edits to the `headline` element automatically synchronize `slide.title` unless `slide.title` is explicitly renamed in the same transaction; on ordinary slides or legacy documents where `slide.title` was not updated, use `edit_slides` `rename` (`preflight_presentation` reports guided mismatches as `SLIDE_TITLE_MISMATCH`, info).
@@ -1267,11 +1901,23 @@ is `{"op":"remove","path":"/parts/N"}` with the current revision/hash and verifi
 record index. Prefer ID-based `detach_part`; indices can change after other edits.
 Never use raw patches to bypass native protection or restore cached geometry.
 
-Element operations are `{op:"duplicate",id,new_id}`, `{op:"remove",id}` or `{op:"order",id,index}`. They apply to the selected slide's top-level objects. Duplication remaps descendant IDs and connection references and copies bindings/part metadata. Removal also removes connectors that lose their target. Unsupported individual native copies fail rather than flatten custom formatting; duplicating the slide is the preservation-oriented alternative. All operations are undoable and require a current revision.
+Element operations are `{op:"duplicate",id,new_id}`, `{op:"remove",id}` or `{op:"order",id,index}`. They apply to the selected slide's top-level objects. Duplication remaps descendant IDs and connection references and copies bindings/part metadata, descriptions, decoration marks and table headers. `edit_selection` takes the last three along when it pastes a copy into the same presentation, but not for a cut. The copy of a title, footer or other placeholder is an ordinary text with the same look, because a slide has each placeholder once. Removal also removes connectors that lose their target. Unsupported individual native copies fail rather than flatten custom formatting; duplicating the slide is the preservation-oriented alternative. All operations are undoable and require a current revision.
 
-Assets support PNG/JPEG, inert SVG and a bounded EMF/WMF record subset converted locally to SVG. `size` is the displayed longest side, 8-640px; aspect ratio is retained. Raster files use the existing 1 MiB, 4096px and 64 MiB decode limits. SVG is limited to 256 KiB, 2,048 elements, XML depth 32, viewport 4096px, reference depth 48 and expanded reference cost 4,096. Safe text and embedded PNG/JPEG are supported within validation limits; cycles, missing/wrong-type fragment targets, external resources, scripts, `foreignObject`, styles, filters and unsupported effects reject. Outlined paths, basic shapes, gradients, clipping and masks remain supported. Raster output has a 1024px longest side, transparency and a 1 MiB limit, and is decoded again as PNG before use. Accepted SVG bytes are retained in the picture's optional `svg` field and embedded through the native SVG picture extension alongside the PNG fallback. This is not arbitrary SVG/metafile support, HTML execution or conversion into editable shape paths. These budgets are not an OS process sandbox.
+Assets support PNG/JPEG, inert SVG and a bounded EMF/WMF record subset converted locally to SVG. `size` is the displayed longest side, 8-640px; aspect ratio is retained. `page:{width,height}` is the page that the picture is for, 1280x720 unless it says something else; `session.addAsset` and MCP `add_asset` state that of the deck. The picture keeps its size on it, gets smaller only where the page does not hold it, and stands in the middle where its usual place would lead it over an edge. Raster files use the existing 1 MiB, 4096px and 64 MiB decode limits. SVG is limited to 256 KiB, 2,048 elements, XML depth 32, viewport 4096px, reference depth 48 and expanded reference cost 4,096. Safe text and embedded PNG/JPEG are supported within validation limits; cycles, missing/wrong-type fragment targets, external resources, scripts, `foreignObject`, styles, filters and unsupported effects reject. Outlined paths, basic shapes, gradients, clipping and masks remain supported. Raster output has a 1024px longest side, transparency and a 1 MiB limit, and is decoded again as PNG before use. Accepted SVG bytes are retained in the picture's optional `svg` field and embedded through the native SVG picture extension alongside the PNG fallback. This is not arbitrary SVG/metafile support, HTML execution or conversion into editable shape paths. These budgets are not an OS process sandbox.
 
 SDK: `client.createPresentation(id,title?,options?)`, `session.editSlides(operations,options?)`, `session.editElements(slideId,operations,options?)`, `client.createAsset(input,options?)`, `session.addAsset(slideId,input,options?)`. Session options retain `expectedRevision` and cancellation. MCP exposes the same names with `add_asset` for insertion; mutations take `deck_id`, `expected_revision` and, for assets/elements, `slide_id`. Core/SDK `create_asset` remains stateless and has no filesystem/network authority. By default (`detail:"summary"` in all tool profiles), MCP `create_asset` retains the prepared bytes under a process-local asset handle; `detail:"full"` retains the legacy complete Element result.
+
+### Page Size
+
+`resize_canvas` changes the width and the height of the page, 320-4096px each, in one revision with one Undo. SDK: `session.resizeCanvas({width,height,mode},options?)`. MCP: `resize_canvas({deck_id,expected_revision,width,height,mode})`. The `mode` decides about the content:
+
+- `scale` scales the masters, the layouts and every element of the slides to the new page: frames by the factor of each axis, and text sizes, stroke widths, tab stops, indents and fixed spacing by the smaller of the two. An object that is turned nearer to its side than upright has its width along the height of the page, and gets it by the factor of the height. An element states a text size of 8-120px. A text on a slide that gets larger than that has its size at its words (`runs`) from then on, up to 400px, where it stops; `resize` of `edit_selection` does the same. A text that would get smaller than 8px, and a table whose text would leave the range, are refused with their slide, their element and the size they would get. The text of a master or layout stops at the end of the range instead, a text that follows a layout stops at 8px with it, and so does the text of a chart with the [designed look](authoring/chart-look.md), whose range is 8-40px. A presentation with `origin.reading: 2` is saved with every level of the text styles of its masters and layouts in the new size, so that a text that is added in PowerPoint is as large as the others.
+  An object of an opened file that AISlide does not read keeps its place and its size, unless it stands in a group. `render_warnings` has one `NATIVE_OBJECT_NOT_RESIZED` for each slide, layout and master with such objects, 256 at most. It names the objects and their place, to move them in PowerPoint. Its `scope` is `slide`, `layout:<id>` or `master:<id>`, and the `page_index` of a layout or a master is the first slide on it.
+- `keep` leaves the elements of the slides where they are. Masters and layouts stay as they are too as long as all of their elements fit the new page. When one does not, they are scaled to the page, together with the placeholders on the slides that take their frame from the layout. An element of a slide that would lie outside the page is refused with its slide, its ID, its frame and the new page size: move or resize it first, or use `scale`.
+
+`apply_design_preset` works on a page of any size. The templates of a preset are made for 1280x720 and come to another page as `scale` would bring them there; the slides follow as they do on the usual page, and the warnings name the sizes of this page. A slide that is composed on a page of another size has the colors and fonts of the preset, but the plain arrangement of a deck without one (`design_tokens` with `source:"default"`). To give such slides its cover, section slides and margins, compose them on a page of 1280x720 and change the size afterwards, as `update_report` does with the slides of a report; the next paragraph says what that means for parts.
+
+Every managed part that `scale` changes becomes stale, because its definition does not draw what is on the slide any more, and `update_part` refuses it until the page has its former size again. Until then it still takes the colors of another theme and can be copied, alone or with its slide, as long as nobody changes it by hand. A page of other proportions makes every text smaller, and so does the way back from it, which is refused where a text would get less than 8px: undo the change of the page instead. A part that came back that way has the smaller texts too, until an update draws it in the sizes of its definition. Set the page size before adding parts. Where parts are there already and must stay editable as parts, use `keep`, and `update_part` with a new `layout` for each part, which draws it for that frame: before the resize for a smaller page, after it for a larger one.
 
 ## Proposal Mode
 
@@ -1325,8 +1971,8 @@ MCP keeps what it proposed, so that later calls name it by ID instead of sending
 
 The mode is off by default. `--proposal-mode on` at startup or `set_proposal_mode({mode:"on"})` turns it on for the server process; the choice is not saved. While the mode is on:
 
-- `propose_presentation`, `accept_proposal` and `set_proposal_mode` join the initial tool list: thirteen tools and about 50KB of serialized JSON instead of ten and about 39.6KB. `set_proposal_mode` and `accept_proposal` are not marked read-only (`readOnlyHint:false`), because they change what the tools that start a deck accept: a client that asks before it runs a tool which changes state asks for them. A server started with the flag also says in its initialization instructions to propose first; a switch from the prompt returns that instruction in the tool result, because the instructions are fixed at initialization.
-- The tools that start a new deck require `plan_id`: `create_presentation`, `create_guided_presentation`, `compile_report`, `generate_report`, `compile_data_report` and `import_template`. Without it they answer with the steps to take and with how the user can turn the mode off. The requirement is that a plan exists: these tools do not check that what they build follows it.
+- `propose_presentation`, `accept_proposal` and `set_proposal_mode` join the initial tool list: fourteen tools and about 49.7KB of serialized JSON instead of eleven and about 39.6KB. `set_proposal_mode` and `accept_proposal` are not marked read-only (`readOnlyHint:false`), because they change what the tools that start a deck accept: a client that asks before it runs a tool which changes state asks for them. A server started with the flag also says in its initialization instructions to propose first; a switch from the prompt returns that instruction in the tool result, because the instructions are fixed at initialization.
+- The tools that start a new deck require `plan_id`: `create_presentation`, `create_guided_presentation`, `compile_report`, `generate_report`, `compile_data_report` and `import_template`. Without it they answer with the steps to take and with how the user can turn the mode off. `compile_report` with `deck_id` changes a deck that exists and needs none. The requirement is that a plan exists: these tools do not check that what they build follows it.
 - Opening a file, recovery and every edit of an existing deck are unchanged.
 
 In either mode the proposal tools are found through `discover_tools`, and a creation tool accepts `plan_id`; its answer then carries `plan:{plan_id,plan_hash,outline_id}`. Only `validate_guided_presentation` and `create_guided_presentation` compare with the plan: with `plan_id` they add `plan_alignment`. Creation does not refuse an input that differs from the plan; it reports the difference. `create_presentation`, `compile_report`, `generate_report`, `compile_data_report` and `import_template` name the plan in their answer and compare nothing.
@@ -1337,7 +1983,7 @@ The server keeps the 16 proposals made last and the 16 plans accepted last in me
 
 Review mode shows a deck to the user on a page of this machine, each slide as the core renders it, and collects the user's comments for the assistant: on an element, on a point, on a whole slide or on the whole deck. The assistant reads them, edits the deck with the usual tools and answers each comment; the page follows the edits by itself. A request can carry up to three part presets of `part_catalog`, which the user picks from sample pictures, and the assistant can answer a request for candidates with presets and the reason each fits. The first request of a comment can also carry up to three images that the user attaches, as a reference or as material; the assistant sees them with the request and can register them as assets. When the user wants no more changes, Finish review on the page tells the assistant so. It is an experiment of the MCP server: the core and the SDK are unchanged, the page renders through the core's `preview_presentation`, and the comments never enter the presentation. Nothing in it calls a model. A comment is the user's request, not a verified fact, and the assistant's answer is its own statement, which nothing checks.
 
-The mode is off by default and is set at startup only: with `--review-mode on`, the first `open_review` starts the page server. There is no switch from the prompt, because the mode opens a local port, which is the operator's decision. With the mode on, the six tools below join the initial tool list: sixteen tools and about 48.9KB of serialized JSON instead of ten and about 39.6KB, or nineteen and about 59.3KB together with proposal mode. The initialization instructions then say when to open the review and which tool reads the comments, and `aislide://authoring/workflow` and `aislide://authoring/proposal-workflow` add the review to their steps. Without the flag the tools do not exist, and `discover_tools` does not list them.
+The mode is off by default and is set at startup only: with `--review-mode on`, the first `open_review` starts the page server. There is no switch from the prompt, because the mode opens a local port, which is the operator's decision. With the mode on, the six tools below join the initial tool list: seventeen tools and about 48.7KB of serialized JSON instead of eleven and about 39.3KB, or twenty and about 58.8KB together with proposal mode. The initialization instructions then say when to open the review and which tool reads the comments, and `aislide://authoring/workflow` and `aislide://authoring/proposal-workflow` add the review to their steps. Without the flag the tools do not exist, and `discover_tools` does not list them.
 
 | MCP tool | Inputs | Result |
 | --- | --- | --- |
@@ -1371,7 +2017,7 @@ An edit or a reply makes the comment a new request: it is open again and counts 
 
 Finish review, the button beside it, tells the assistant that the user wants no more changes. It is for when nothing is left to send: while a comment is open, the page keeps the button disabled and the server refuses it with 409 and the code `open_comments`, so the user sends, resolves or deletes such comments first; the page's notice names Send to AI first. The button also waits until the image of the slide shown has loaded in the revision of the page: the user finishes what they have looked at, not a revision whose image is still loading or could not be drawn. The page names the `revision` and the `hash` of the deck whose slides it shows. An edit and its undo make a new revision of the same content, which a poll finds without loading the slides again; when the last poll found the content of the slides, the page names the revision of that poll. When the deck has changed since, by an edit of the assistant that the page has not loaded yet, the user has not seen that revision: the server refuses the finish with 409 and the code `deck_changed` and records nothing, and the page loads the new revision, which the user looks at before finishing again. The page asks before it finishes while text typed on the page is not saved, or while questions from the AI have no answer. Finishing changes no comment: an answer of the assistant that the user did not resolve stays as it is. A pending sending, whose comments are all resolved or deleted by then, is dropped. A waiting `wait_for_review` returns `finished:{at,revision}` at once, and so does every later call while the review stays finished, which it does until the user makes a new request (a new comment, an edit or a reply) or the deck changes: after an edit of the assistant, the user looks at the new revision and finishes again. The page shows "Review finished" in place of whether the assistant is waiting. When the assistant is not waiting, the user tells it in the conversation, and `list_review_comments` reports the finish. Finishing again changes nothing.
 
-The form of a new comment, of an edit and of a reply offers Choose parts and Ask the AI for parts. Choose parts opens a gallery of the presets of `part_catalog`, listed by family (charts and diagrams) and category; a Japanese page gives the categories Japanese names, while the names of the presets and the text of their samples stay in English. A search looks through the IDs, the names and the category names. Each preset shows a sample picture, labelled as a sample, that the core draws from the synthetic example of the catalog: it shows the form of the part, not facts. The user chooses up to three presets, which the form shows by name and category and which the user can take away. They go with the request, and the text says what to do with them. Ask the AI for parts adds a request for two or three candidates with their reasons to the text; the assistant answers it with `suggestions` (above), which the page shows as samples with the reasons and a box to tick, on the latest answer of a comment that waits for the user. Reply with the chosen parts opens a reply that carries the ticked presets and a few words that the user can change. A comment asked again meanwhile from another tab, which its card may not show yet while the user types in another form, takes no such reply: the page opens none, draws the card as it is now and says so. A reply that carries presets needs text, and the server refuses one without (400). An edit names the presets of the request as its form holds them: none takes them away, and an edit that names none keeps them. A comment asked again without a reply ends with the assistant's answer; its edit adds the request anew after the answer, and the presets of the last request go with it unless the edit names others. The thread shows the presets of each request with their samples. The page treats the presets chosen in a form as it treats typed text: while they are not saved, Cancel, Escape, opening the form of another comment, Finish review and closing or reloading the tab ask first; presets changed while a form is being saved stay in it; a form whose save is refused keeps them; and when the deck is closed, the page lists their IDs with the text to copy and closes the gallery, or keeps it from opening when the catalog is still being read. A reply that Reply with the chosen parts opens counts as unsaved from the start, though the page filled in its words. The gallery can be opened while a form is being saved. The form then stays from the click on Choose parts, while the page reads the catalog, until the gallery closes, whatever the save answers, and Attach gives it the presets chosen in the gallery, even one that the form lost meanwhile, as when a refused save starts the form again from the comment as it is now, takes away those that the user took away in the gallery, and keeps those that the form took in meanwhile, such as the presets of a request asked again. A new comment whose add comes back while the gallery is open on it becomes the edit of the comment just added, and the form of a comment found deleted becomes a new comment; the gallery goes with either, and with a new comment that the user gives another place while the page reads the catalog. Presets beyond three are not dropped, when the form of a deleted comment joins a new comment that holds presets already or when Attach adds to presets that the form took in: the page writes their IDs at the end of the text and says so.
+The form of a new comment, of an edit and of a reply offers Choose parts and Ask the AI for parts. Choose parts opens a gallery of the presets of `part_catalog` that are not deprecated, listed by family (charts and diagrams) and category; a Japanese page gives the categories Japanese names, while the names of the presets and the text of their samples stay in English. A search looks through the IDs, the names and the category names. Each preset shows a sample picture, labelled as a sample, that the core draws from the synthetic example of the catalog: it shows the form of the part, not facts. The user chooses up to three presets, which the form shows by name and category and which the user can take away. They go with the request, and the text says what to do with them. Ask the AI for parts adds a request for two or three candidates with their reasons to the text; the assistant answers it with `suggestions` (above), which the page shows as samples with the reasons and a box to tick, on the latest answer of a comment that waits for the user. Reply with the chosen parts opens a reply that carries the ticked presets and a few words that the user can change. A comment asked again meanwhile from another tab, which its card may not show yet while the user types in another form, takes no such reply: the page opens none, draws the card as it is now and says so. A reply that carries presets needs text, and the server refuses one without (400). An edit names the presets of the request as its form holds them: none takes them away, and an edit that names none keeps them. A comment asked again without a reply ends with the assistant's answer; its edit adds the request anew after the answer, and the presets of the last request go with it unless the edit names others. The thread shows the presets of each request with their samples. The page treats the presets chosen in a form as it treats typed text: while they are not saved, Cancel, Escape, opening the form of another comment, Finish review and closing or reloading the tab ask first; presets changed while a form is being saved stay in it; a form whose save is refused keeps them; and when the deck is closed, the page lists their IDs with the text to copy and closes the gallery, or keeps it from opening when the catalog is still being read. A reply that Reply with the chosen parts opens counts as unsaved from the start, though the page filled in its words. The gallery can be opened while a form is being saved. The form then stays from the click on Choose parts, while the page reads the catalog, until the gallery closes, whatever the save answers, and Attach gives it the presets chosen in the gallery, even one that the form lost meanwhile, as when a refused save starts the form again from the comment as it is now, takes away those that the user took away in the gallery, and keeps those that the form took in meanwhile, such as the presets of a request asked again. A new comment whose add comes back while the gallery is open on it becomes the edit of the comment just added, and the form of a comment found deleted becomes a new comment; the gallery goes with either, and with a new comment that the user gives another place while the page reads the catalog. Presets beyond three are not dropped, when the form of a deleted comment joins a new comment that holds presets already or when Attach adds to presets that the form took in: the page writes their IDs at the end of the text and says so.
 
 The page reads the presets from `GET /api/decks/<deck_id>/parts`, `{note,max_per_request,presets}`, each `{id,name,category,category_name,family}` and, where the catalog has them, `use_when` and `avoid_when`, which the gallery shows when the pointer rests on a preset; and a sample from `GET /api/decks/<deck_id>/parts/<preset_id>`, a PNG at most 640 pixels on the long side. The server reads the catalog once. It draws the samples of a category together, when the first of them is asked for: four presets to a core call, one page each, on a document of its own that no tool sees and that it drops once drawn. Like a page of the deck, each of these calls is a read-only caller named `review_page`. A call that the core refuses is split down to one preset, so that only a preset that cannot be drawn fails; a call that fails because the core is busy, out of time or cancelled is not split, and the page asks again later; the samples that the calls before it drew are served all the same. The server keeps up to 24 MiB of samples and the page keeps those it has shown while it is open. A request whose presets include an unknown ID, or more than three, is refused with 400; a preset named twice counts once. A comment stores the IDs, and so does the comment file. A review service without part presets, which the MCP server never is, answers these requests with 404 and the code `parts_unavailable`, and refuses requests and answers that carry presets the same way.
 
@@ -1408,7 +2054,7 @@ The server keeps the images of a review in its process, at most 128 MiB, and ref
 | --- | --- | --- |
 | `best_practice_profiles` | None | Four purpose-specific English profiles and default color |
 | `best_practice_guide` | `profile_id` | English common/profile guide, pattern capabilities, limits and Rust-derived `GuidedInput` schema |
-| `validate_guided_presentation` | `input: GuidedInput` | Pure preflight `{ready,issues,diagnostics?,warnings?,warnings_omitted?,review_required,expression?,semantic_truth_verified:false,office_visual_parity:false}`. Slide problems from every slide are collected in `issues`, each led by the input's slide ID and the part field path (or the slide's own `field`), and in `diagnostics` (`{code,slide_id,preset?,path?,field?,evidence_ids?,message,measured_px?,available_px?}`): a text that does not fit at its fixed size (`PART_TEXT_OVERFLOW`, `PART_MISSING_GLYPHS`) or on the finished slide (`LAYOUT_TEXT_OVERFLOW`, `LAYOUT_MISSING_GLYPHS`), and a part that cannot be created (`PART_INVALID`, with `path` for a diagram node or group outside the canvas). Through MCP the one-line and three-line rules of part texts and the paired item counts of comparison panels are `PART_INVALID` diagnostics here, while `create_guided_presentation` rejects them. `warnings` (`SOURCE_LINE_SHORTENED`, `SMALL_TEXT`, and for a `diagram/custom` part the graph findings `GRAPH_LABEL_OVERLAP`, `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_LABEL_WRAPPED`, `GRAPH_NODE_LABEL_SHRINK_LIMIT` and `GRAPH_NODE_PADDING`, see [Graph Diagnostics](#graph-diagnostics)) do not change `ready`; at most 200 are listed, and `warnings_omitted` counts the rest. `expression` is the deck's part mix: `{slides,parts:[{preset,slides,instances}],other_presets?,longest_runs:[{preset,slides,first_slide_id,last_slide_id}],relationship_diagrams,relationship_presets,without_parts,note}`, information for review and never a quota |
+| `validate_guided_presentation` | `input: GuidedInput` | Pure preflight `{ready,issues,diagnostics?,warnings?,warnings_omitted?,review_required,expression?,semantic_truth_verified:false,office_visual_parity:false}`. Slide problems from every slide are collected in `issues`, each led by the input's slide ID and the part field path (or the slide's own `field`), and in `diagnostics` (`{code,slide_id,preset?,path?,field?,evidence_ids?,message,measured_px?,available_px?}`): a text that does not fit at its fixed size (`PART_TEXT_OVERFLOW`, `PART_MISSING_GLYPHS`) or on the finished slide (`LAYOUT_TEXT_OVERFLOW`, `LAYOUT_MISSING_GLYPHS`), and a part that cannot be created (`PART_INVALID`, with `path` for a diagram node or group outside the canvas and for a chart label with a line break). Through MCP the one-line and three-line rules of part texts and the paired item counts of comparison panels are `PART_INVALID` diagnostics here, while `create_guided_presentation` rejects them. `warnings` (`SOURCE_LINE_SHORTENED`, `SMALL_TEXT`, and for a `diagram/custom` part the graph findings `GRAPH_LABEL_OVERLAP`, `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_LABEL_WRAPPED`, `GRAPH_NODE_LABEL_SHRINK_LIMIT`, `GRAPH_NODE_LABEL_SHRUNK`, `GRAPH_NODE_DETAIL_SHRUNK` and `GRAPH_NODE_PADDING`, see [Graph Diagnostics](#graph-diagnostics)) do not change `ready`; at most 200 are listed, and `warnings_omitted` counts the rest. `expression` is the deck's part mix: `{slides,parts:[{preset,slides,instances}],other_presets?,longest_runs:[{preset,slides,first_slide_id,last_slide_id}],relationship_diagrams,relationship_presets,without_parts,note}`, information for review and never a quota |
 | `create_guided_presentation` | `id`, `input: GuidedInput` | New `{document,validation,profile_id,model_inference:false}`; no existing document or file is replaced |
 
 Profiles are `consulting-decision`, `technical-explainer`, `event-talk`, and `status-report`. The [guided authoring contract](authoring/README.md) defines the evidence, headline ledger, numeric JSON pointers and decision issue fields. All actual document behavior is computed in Rust; no model or source URL is contacted. `ready` means compilable input and measured text layout, not factual or semantic verification. Notes and creation records require privacy review before redistribution.
@@ -1429,8 +2075,8 @@ Frame padding scales with resized content; pictures and small square/circular
 markers are contained and centered in their scaled slots without changing
 their aspect, and picture crops remain unchanged. Text scales by the smaller
 of the two axis factors, within 8-120px: the font size of each element and,
-with it, the sizes written on its rich runs and paragraph spacing given in
-points. The heading and detail of a diagram node and the heading of a group are
+with it, the sizes written on its rich runs (up to 400px) and paragraph spacing
+given in points. The heading and detail of a diagram node and the heading of a group are
 such runs, so they are drawn at the scaled size, like edge labels; the same
 holds for `add_part` on a `preset-visual-content` layout and for `update_part`
 of a part without `layout`. Guided creation keeps a run that was at least 12px
@@ -1452,13 +2098,14 @@ fields still report that they use stored display text.
 Page footers are now dynamic-field text, not freely replaceable labels.
 `replace_text_content` cannot modify or remove the field runs. Use
 `refresh_fields` for their caches, or `set_text_style` on the authored source
-for font/bold styling before export; it retains the field IDs and kinds.
+for font/bold styling; it retains the field IDs and kinds.
 `set_rich_text` rejects replacement of field-bearing paragraphs even when the
-caller retains those IDs. After native
-reopening, changing the field-bearing text's run/frame typography remains
-protected rather than flattening or replacing native fields; `set_rich_text`
-is not a bypass for that native guard. Frame geometry and supported cache/padding
-edits remain available.
+caller retains those IDs. After native reopening the style, the frame and the
+padding of such a text can change as those of any other text, also with
+`resize_canvas`, `replace_font` or a design preset: its fields stay fields with
+their IDs, kinds and values. A document that keeps the reading of an earlier
+version ([above](#inherited-text-styles)) changes the style only where AISlide
+wrote the text itself and refuses it for the others.
 
 Numeric evidence declarations cover factual data, not recognized layout/style
 positions: root column counts and body sizes for their supported preset kinds,
@@ -1490,6 +2137,13 @@ in the order they are sent: `題名。参加者：利用者、アプリ。メッ
 User, reply (show)`. A message of a participant to itself reads
 `アプリの内部処理：確認` and `App -> itself (check)`, and its reply to itself
 `アプリの内部処理（応答）：確認` and `App -> itself, reply (check)`.
+The ten presets that choose their text size (`gantt-chart/schedule` to
+`list/code`) are described by what they say and not by a list of their labels:
+a schedule by its period, its tasks with their dates and states and its
+milestones, a check matrix row by row with the words of its marks, a quadrant by
+its axes and the place of each item, a checklist by status, an organization
+chart by who reports to whom, a code block by its length, its highlighted lines
+and its remarks (the code itself stays text on the slide).
 Picture/icon `alt` is retained. Titles are bounded to 500
 Unicode scalars and descriptions to 4000; overlong descriptions carry an explicit
 truncation marker and do not alter source data. This metadata is a starting
@@ -1532,6 +2186,10 @@ correct a description that `update_part` has already kept.
 references), or `none` (speaker text only, empty when not supplied).
 `speaker_notes` allows 4000 Unicode scalars per slide; complete notes allow
 8000 including all generated text and separators, with no silent truncation.
+The full ledger repeats the pictures of a slide, and one icon is about 6000
+characters of base64. MCP therefore uses `summary` for an input with
+[icons by name](#icons-by-name) that sets no `ledger_notes`. An input with
+prepared pictures needs `summary` or `none` set.
 Summary/none preserve the complete typed creation input, excluding duplicated
 speaker notes, in `document.guided_record:{version:1,input}`. Retrieve it via
 MCP `get_document` or SDK `session.document.guided_record`; it also roundtrips
@@ -1561,16 +2219,16 @@ All profiles accept `native-part` with an existing `PartSpec`. Consulting multi-
 
 MCP exposes the same four operation names. It allocates an opaque new `deck_id` only after successful validation and cancellation checks, within the existing eight-deck limit. File output still requires a separate `export_pptx` call. SDK creation returns `{session,validation,profile_id,model_inference:false}` through `client.createGuidedPresentation(id,input,options?)`; getter/validator methods are `bestPracticeProfiles`, `bestPracticeGuide` and `validateGuidedPresentation`. Use the returned revision; creation and later manual edits are not a continuously maintained semantic-proof record.
 
-MCP also keeps the guided inputs it validated, so that a deck is sent once and a correction sends only the slides that change. `validate_guided_presentation` returns `input_id`: `gi-` and the first 16 hex digits of the SHA-256 of the input's JSON. The server keeps the four inputs validated last, each up to 8 MiB, in memory until it restarts; a larger input is validated and gets no `input_id`. `create_guided_presentation({input_id})` creates from the stored input. `validate_guided_presentation({input_id,replace_slides})` replaces whole slides of the stored input by `id` (1-32 slides), validates the result and stores it under a new `input_id`; the other slides and fields stay as stored. A repeated ID, or one the stored input does not have, is refused: adding, removing or reordering slides and changing another field need the whole input again. Each call takes exactly one of `input` and `input_id`, and an unknown `input_id` is refused with the instruction to send the input again. Validation reports an input that breaks a document rule and still stores it; creation from that `input_id` is refused with the rule and its path. The core operations and the SDK are unchanged, and core validates on every call: what the reuse saves is sending and writing the same input again. With `plan_id` both tools add `plan_alignment`; see [Proposal Mode](#proposal-mode).
+MCP also keeps the guided inputs it validated, so that a deck is sent once and a correction sends only the slides that change. `validate_guided_presentation` returns `input_id`: `gi-` and the first 16 hex digits of the SHA-256 of the input's JSON. The server keeps the four inputs validated last, each up to 8 MiB, in memory until it restarts; a larger input is validated and gets no `input_id`. `create_guided_presentation({input_id})` creates from the stored input. `validate_guided_presentation({input_id,replace_slides})` replaces whole slides of the stored input by `id` (1-32 slides), validates the result and stores it under a new `input_id`; the other slides and fields stay as stored. The same call takes the other changes, alone or together, in this order: `remove_slides` (IDs), `replace_slides`, `add_slides` (1-32 whole slides, at the end, after the slide that `add_after` names, or first with `add_after:null`), `slide_order` (the ID of every slide once), `remove_evidence` (IDs), `put_evidence` (entries that replace the one with the same `id` or are added) and `set` (`profile_id`, `title`, `audience`, `purpose`, `governing_message`, `language`, `brand_color` and `issues`, each replaced whole, and the named options of `authoring`). An input can therefore be sent in parts: the fields with the first slides and their evidence, then `add_slides` with `put_evidence` on the `input_id` of the call before; `issues` name what an unfinished input still lacks. A change that repeats an ID or names one that is not there is refused as a whole, and the stored input stays. Icons by name are kept by name beside their pictures: when `set` changes `brand_color`, the icons of every slide get the new color, as in the same input sent whole. Each call takes exactly one of `input` and `input_id`, and an unknown `input_id` is refused with the instruction to send the input again. Validation reports an input that breaks a document rule and still stores it; creation from that `input_id` is refused with the rule and its path. The core operations and the SDK are unchanged, and core validates on every call: what the reuse saves is sending and writing the same input again. With `plan_id` both tools add `plan_alignment`; see [Proposal Mode](#proposal-mode).
 
 ## Metadata Parts
 
 | Operation | Request fields besides op | Result |
 | --- | --- | --- |
-| `part_catalog` | None | Version, 144 presets (including five interactive prototypes; a preset may carry search `keywords`), `related` (parts a preset does not cover: the managed `diagram/custom` graph with keywords, use_when/avoid_when and an `add_part` example), Rust-derived `PartSpec` schema, style and default bounds |
-| `create_part` | `id`, `spec`, optional `theme` | Validated ordinary `Element::Group`; does not create persistent metadata |
+| `part_catalog` | None | Version, 154 presets (including five interactive prototypes; a preset may carry search `keywords`, one whose boxes look like the cards of the deck `boxes:true`, one that says by a color which values are good and which are bad `signals:true`, one whose words stand in the middle of their boxes `centered:true`, and one that should no longer be chosen `deprecated` with its `replacement`), `related` (parts a preset does not cover: the managed `diagram/custom` graph with keywords, use_when/avoid_when and an `add_part` example), Rust-derived `PartSpec` schema, style and default bounds |
+| `create_part` | `id`, `spec`, optional `theme`, optional `look` | Validated ordinary `Element::Group`; does not create persistent metadata. `look` is described under [Parts With Boxes](#parts-with-boxes) |
 | `insert_part` | `document`, `expected_revision`, `slide_id`, `id`, `spec` | Atomic `TransactionResult`, including part metadata and undo receipt |
-| `update_part` | Same as insert | Regenerates a current metadata part; retains placement unless an explicit layout changes it |
+| `update_part` | Same as insert | Regenerates a current metadata part; retains placement unless an explicit layout changes it. An unchanged specification changes nothing: the document keeps its revision and hash |
 
 `PartSpec` is `{version:1, preset, title, subtitle?, data, layout?}`. The 108 existing preset IDs are `<category>/balanced`, `<category>/focus` or `<category>/labeled`. Three additive open-list IDs are described below. Root IDs are nonempty and at most 40 characters; title/subtitle limits are 80/120. The catalog provides a valid synthetic example for every preset. Unknown fields and unsupported preset/data combinations fail.
 
@@ -1605,7 +2263,7 @@ Empty labels are omitted from canonical serialization and retain the old
 blank rendering, hashes and generated IDs. A nonempty label changes the
 specification and its derived rendering identities normally.
 
-New parts normally use theme-linked native objects at `{x:64,y:144,width:1152,height:512}`. In `preset-visual-content`, insertion instead fits the native group to that layout's `preset-visual-region`, preserving aspect ratio and normalizing child coordinates, fonts and strokes. Updates preserve the fitted coordinate space and outer placement. The ordinary compiler's text fitting bottoms out at 12px; the explicit visual-region fit follows the model's 8px floor and can require a wider layout for dense content. Chart values remain raw in embedded XLSX, including percentage stacks. This is deterministic compilation, not model inference.
+New parts normally use theme-linked native objects at `{x:64,y:144,width:1152,height:512}`. On a page that is too small for that, such as one of 960x540, they take the same share of the page, and on a page that is larger in both directions, such as one of 1920x1080, all of the part is larger, its text and lines included. A definition with a `layout` is drawn there as it is. In `preset-visual-content`, insertion instead fits the native group to that layout's `preset-visual-region`, preserving aspect ratio and normalizing child coordinates, fonts and strokes. Updates preserve the fitted coordinate space and outer placement. The ordinary compiler's text fitting bottoms out at 12px; the explicit visual-region fit follows the model's 8px floor and can require a wider layout for dense content. Chart values remain raw in embedded XLSX, including percentage stacks. This is deterministic compilation, not model inference.
 
 An explicit `layout:{x,y,width,height,show_title?}` bypasses automatic preset
 region fitting. Coordinates must be finite and nonnegative, dimensions
@@ -1616,12 +2274,16 @@ band (see the `part` block above). False
 removes the part title/subtitle and maps its body below the former 88px band
 into the requested frame. Geometry and absolute table tracks are normalized;
 text fitting enforces a 12px floor and rejects measured overflow or missing
-glyphs. It does not guarantee that every preset fits every region. Titleless
-charts keep nonempty axis labels and units, including `Share (%)`: the unit is
-placed below the removed band and the native chart frame is shortened at its top
-without changing its bottom edge or data. Waterfall units are also retained.
-Other body elements crossing the removed band still reject. Chart-internal typography is not newly qualified
-by this text/table measurement. Omitted `layout` preserves the existing
+glyphs. Where a word of up to 24 characters is wider than its box, all texts of
+that size get smaller together, down to 12px, before the word is divided at the
+end of a line. A longer one, such as an address, is divided.
+Fitting does not guarantee that every preset fits every region. Titleless
+charts keep nonempty axis labels and units, including `Share (%)`: the unit
+stands above the native chart, which takes the rest of the frame. Waterfall units are also retained.
+Other body elements crossing the removed band still reject. The text inside a chart part has
+the size of the labels around it, chosen from the size of the frame. On a slide that `compose_slide` makes
+from a pattern, the text of the other parts grows up to the body size of the slide where they have room for
+that ([How A Content Slide Is Set](#how-a-content-slide-is-set)). Omitted `layout` preserves the existing
 placement path. Retain the layout specification when regenerating a part.
 
 `layout.fit` selects how the 1152x424 body canvas (1152x512 with the title)
@@ -1629,38 +2291,70 @@ maps into the frame. `stretch` (default, legacy) scales each axis
 independently, so circles, arcs and hexagons become ovals when the frame aspect
 differs. `contain` scales both axes by the smaller factor and centers the
 result, leaving empty margins instead of distortion; text fitting and the 12px
-floor apply to the smaller result. Briefing parts lay out natively within the
-frame and are unaffected. With `stretch`, small square markers and images
+floor apply to the smaller result. Briefing parts and [parts with
+boxes](#parts-with-boxes) lay out natively within the frame and are unaffected. The chart presets (`pie-chart`, the bar, area, line and
+`scatter` graphs and `water-fall`, each `balanced`, `focus` and `labeled`) lay out for a
+`stretch` frame too: a ring stays round and text keeps its size. A frame narrower
+than 560px has the figure above the chart, and the table beside or below it, where
+the chart gets larger. With `contain` the texts of these presets shrink with the
+part, but not below 12px. A frame that is too small for the chart and its texts is
+refused with a message that says so. With `stretch`, small square markers and images
 (number badges, milestone diamonds, icons, unit tiles) are re-squared around
-their centers so they never distort. `part_aspect({spec})` classifies the
+their centers so they never distort. In a diagram the ends of the lines at such a
+shape, its icon and its text go with it. A part with a text that its shapes cannot
+hold in this frame is refused when it is made, not only by the export.
+`part_aspect({spec})` classifies the
 rendered geometry, not the category: `free` (rectangles, text, tables, native
 charts), `tolerant` (large diagonal edges, arrows, chevrons, ovals; 1.15) or
 `strict` (large circles, curved outlines, square shapes or images; 1.05), and
 categories whose area, unit count or geography encodes data are strict at
 1.02. Visual preflight reports `PART_ASPECT_DISTORTED` when a stretched part
-exceeds its measured tolerance.
+exceeds its measured tolerance. A definition that `create_part` would refuse is
+refused here as well, unless only a text is too long for its frame: another frame
+can hold it.
 
 This placement override applies to part creation/direct insertion. Guided
 creation subsequently fits its part into the guided body region, so use
 direct insertion or complete typed elements for exact slide coordinates.
 Pictures and icons preserve their aspect within those scaled guided slots.
-Labeled chart value lists use exact shortest decimal values with thousands
-grouping (for example `41,172 / 7,497` and `4.3 / 2.2`); native chart values
-are unchanged. These exact lists can wrap long multi-series values within their
-row; they do not promise one line for arbitrary magnitudes or silently abbreviate
-the data to force one. Focus/KPI magnitude formatting remains separate.
+The `labeled` chart parts put a table beside or below the chart: one row per
+category and one right-aligned column per series, with exact values, thousands
+grouping and the same number of decimals within a column (for example `41,172`
+and `7,497`, or `4.3` and `2.2`). Values are not abbreviated to fit; the text
+of the table shrinks, but not below 12px, and long names wrap. Native chart values are
+unchanged. Focus/KPI magnitude formatting remains separate.
 
-`Document.parts` is optional when empty. An instance contains `slide_id`, `element_id`, `spec`, `render_sha256`, optional `native_sha256`, and `stale`. Hashes cover rendered children and original native group/resources, including chart workbooks. Root-only movement/resizing in Studio is allowed; mismatched manual/native edits mark the part stale and block semantic update. Missing fingerprints on existing native roots also mark stale. There is no automatic regeneration, no cryptographic authentication, and benign external XML reserialization can conservatively mark stale. Ordinary native objects remain available even without metadata.
+`Document.parts` is optional when empty. An instance contains `slide_id`, `element_id`, `spec`, `render_sha256`, optional `native_sha256`, `stale`, for a part that guided creation made `text_finish`, for a part whose text may grow to the size of the text around it `text_up_to`, for a part whose preset has one of the marks `boxes`, `signals` and `centered` ([Parts With Boxes](#parts-with-boxes)) `look`, and for a part that came to a page of another size with its slide ([Page Size](#page-size)) `scaled`: how many times as wide (`across`) and as high (`down`) as its definition draws it it is there, and the hash of what it looks like there. Hashes cover rendered children and original native group/resources, including chart workbooks. Root-only movement/resizing in Studio is allowed; mismatched manual/native edits mark the part stale and block semantic update. Missing fingerprints on existing native roots also mark stale. There is no automatic regeneration, no cryptographic authentication, and benign external XML reserialization can conservatively mark stale. Ordinary native objects remain available even without metadata.
+
+`text_finish` is what `update_part` needs to draw a part of a guided deck again as creation finished it: `{kind:"preset"}` or `{kind:"event_talk"}` for an input without typography settings, and `{kind:"authored",body_floor,line_spacing,paragraph_spacing,font_family?}` for one with them. A changed specification is drawn at the text sizes, line spacing and box padding of the deck; text that does not fit at its smallest size is refused in the words of creation, not drawn smaller. This works the same after saving and reopening, and does not depend on `authoring.ledger_notes`. A part without the field, such as one that an earlier version saved, is drawn at the sizes of its preset, as it was then. Earlier versions open a presentation that has it, ignore it, and leave it out when they save the metadata again.
+
+`text_up_to` is the body size of the slide in pixels. The part is drawn with its text up to that size where it has room for it ([How A Content Slide Is Set](#how-a-content-slide-is-set)), by `compose_slide` and by every later `update_part`. It is stored and read like `text_finish`. `add_part` and `insert_part` give it to a new part with a `spec.layout`: the `type_scale.body` of [`design_tokens`](#design-tokens), so that a part in a large frame is as easy to read as the text beside it. They do so for no part with boxes, which choose their size for the frame, and for no diagram, whose nodes have the sizes that you give them. A part without the field, such as one that an earlier version made or one without a `layout`, has the text sizes of its preset in every update.
+
+#### Parts With Boxes
+
+The catalog marks with `boxes:true` the presets whose entries stand in boxes: `before-after`, `cycle`, `set`, `list-set`, `list-horizontal` and `list-enumeration` in the variants `balanced`, `focus` and `labeled`, `cross/balanced`, `cross/focus`, `layer/balanced`, `layer/labeled`, `list/focus`, `list/labeled`, `list-horizontal/kpi-cards`, `list-horizontal/icon-cards` and `contrast/panels`. It also marks `matrix/labeled` and `contrast/labeled`, a native table that looks like the tables of `compose_slide` in every design. The boxes of the others look like the cards of the deck (`card` of [`design_tokens`](#design-tokens)). They are drawn in the size of their frame, so nothing in them is stretched, with the largest text that fits and is no larger than the text of the slide. A box ends where its words end, and what a tall frame has left stays free. In a frame that is too small for that text, `add_part`, `insert_part`, `update_part` and `create_part` draw the whole part smaller, but never smaller than a drawing of 1152 x 512 px scaled into the frame, and preflight names text that has become hard to read. `compose_slide` and guided creation refuse the part instead, because the text sizes of their slides are those of the design. Key figure cards and icon cards have fixed sizes and are refused in both cases; on a page larger than 1280 x 720 they grow with the page. `balanced` and `focus` of `list-horizontal` and `list-enumeration` and `list/focus` have thin lines between their entries in every design.
+
+It marks with `signals:true` the presets that say by a color which values are good and which are bad: `list-horizontal/kpi-cards`, `horizontal-bar-graph/bullet`, `water-fall/variance`, `matrix/heatmap`, `matrix/risk` and `flow/journey`. The colors mean the same in every design. Good is the accent color or, where that is close to a red, the first color of the theme that is not, and a blue (`2B6CB0`) in a theme of reds. Bad is a red (`C0392B`). What is neither has the color of the secondary text or, where nobody would tell that from the other two, the one of the text or a gray. The middle zone of a risk matrix is a yellow or an orange of the theme, and so is what lies on the worse side of the midpoint of a heatmap, because a value below an average is not bad by itself. Where the good color of a theme is a yellow or an orange as well, the better side of a heatmap has the first accent color between a blue-green and a violet, or a blue (`2B6CB0`), so that the two sides never look alike. The bars of `gantt-chart/schedule` and the boxes of `list/checklist` have the same colors. A key figure whose `status` is `good` or `bad` has a dot in that color beside its label, or the color under its label where the cards have a name on a color; `accent` sets a color of your own.
+
+It marks with `centered:true` the presets in which a word stands at the middle of the height of its box and a name next to what explains it, in which no box stays empty where the entries have no explanations, and in which lines end where a reader pauses, as they do on composed slides: `flow`, `vertical-flow`, `tree`, `correlation`, `radiation`, `venn`, `triangle`, `pyramid`, `puzzle` and `step` in the variants `balanced`, `focus` and `labeled`, `matrix`, `contrast` and `gantt-chart` in `balanced` and `focus`, and `layer/focus`. They look alike in every design. In `gantt-chart/focus` a percentage stands in the larger part of its bar, the one that is done or the one that is left.
+
+`add_part`, `insert_part`, `compose_slide`, recipes and guided creation take the look from the deck. `create_part`, which knows no deck, takes `look:{surface,radius?}`, with a `surface` of `design_tokens` and a `radius` of 0-64px, and draws `{"surface":"tint","radius":10}` without it. The look is stored with the part and read like `text_finish`, and `update_part` keeps it, also when the deck has another preset by then. A part with boxes that has no `look` was drawn by an earlier version (`surface:"edge_line"`): most with a line in an accent color along one edge of each box, `contrast/panels` with colors of its own and text of 18px. A part with `signals:true` that has no `look` has the first two accent colors for good and bad values, and one with `centered:true` has its words higher in their boxes, and boxes also for explanations that it does not have. All of them keep that in every update; insert the part anew to give it the look of the deck. A chart part has no such record: when an update changes one of an earlier version, even only its title, it is drawn like the [charts of this version](authoring/chart-look.md), and may then look different from the charts beside it.
+
+When a slide gets another theme, by `apply_design_preset`, `apply_theme`, `update_design`, `set_master_theme` or a layout of another master, its parts go along and stay current. A color that names a slot of the theme follows by itself. A color that was worked out from the theme, such as a pale tint of the accent color, the words on it or the color of a good value, becomes the one that the part would be drawn with in the new theme. Words, sizes, places and the look of the boxes stay. Only a part with a text that has no room in the new typefaces is drawn again for the frame that it has, as `update_part` does it, and where that does not help either it stays as it is. A part that was changed by hand and figures without a record keep their fixed colors, and so does the picture of an icon, which has the color that it was drawn in.
+
+An unchanged specification is not drawn again, even where this version would draw it differently from the version that made the part, unless one of its texts has no room in the typefaces of its slide. To have it drawn anew, change the specification, for example its title, and change it back; the document then has two more revisions.
+
+To give a part another size, call `update_part` with a new `layout`. `set_frame` moves a part and keeps it current; a new size makes it stale, and leaves its text as large as it was, so that the text can overflow and stop an export. `resize_canvas` with `scale` makes parts stale too (see [Page Size](#page-size)). `update_part` refuses a stale part with its ID and its slide: undo the edit that changed it, keep the part as it is, or insert a new one.
 
 The `schema` that `part_catalog` returns publishes the limits that the validators enforce for every preset, as `minLength`/`maxLength` (Unicode scalar values), `minItems`/`maxItems` and `minimum`/`maximum`, so a caller can build an input that passes. Presets share a variant and can narrow its limits (`set/*` takes two or three `groups` where the other group presets take up to six, and the frame limits how many rows or cards fit), so each published range is the widest any preset accepts, and the validation error names the narrower one. Some rules cannot be expressed in the schema and are enforced by the validators only: a list whose length must equal another list's (`values` of each row for `columns`, `cells` for `stages`, the two panels of `comparison_panels`, which the description of `panels` states), the line rules of texts (LF only and at most three lines for most briefing texts, one line for others; the MCP input schema publishes them as a `pattern` as well), uniqueness of IDs, cross-references between IDs, indexes and their order, the frame a preset needs, and the other fields of one record. Part values (`value`, `values`, `plan`, `actual`, `midpoint` and the like) must also be finite and within ±1e15, and the schema publishes that range on each of those fields. Wherever the schema publishes a `minLength` of 1, the validators also reject whitespace-only text, which `minLength` cannot say. Tests probe every published bound against the validators and compare the MCP input schema with the core schema, so a bound that moves in one place and not in the other fails.
 
-SDK: `client.partCatalog()`, `client.createPart({id,spec,theme?})`, `session.addPart(slideId,{id,spec},options?)`, `session.updatePart(slideId,{id,spec},options?)`, `session.detachPart(slideId,{id},options?)`. Session options accept `expectedRevision` and cancellation; detach additionally accepts `expectedHash` through `AuthoringOptions`. Late transport success after cancellation cannot commit. MCP: `part_catalog`, `create_part`, `add_part`, `update_part`, `detach_part`; mutations require `deck_id`, `expected_revision`, `slide_id`, `id` and optional `expected_hash`; add/update also require `spec`. Detach removes only metadata, retaining the native figures, manual edits and source bindings in one undoable transaction, including stale records. Protected native packages reject detach.
+SDK: `client.partCatalog()`, `client.createPart({id,spec,theme?,look?})`, `session.addPart(slideId,{id,spec},options?)`, `session.updatePart(slideId,{id,spec},options?)`, `session.detachPart(slideId,{id},options?)`. Session options accept `expectedRevision` and cancellation; detach additionally accepts `expectedHash` through `AuthoringOptions`. Late transport success after cancellation cannot commit. MCP: `part_catalog`, `create_part`, `add_part`, `update_part`, `detach_part`; mutations require `deck_id`, `expected_revision`, `slide_id`, `id` and optional `expected_hash`; add/update also require `spec`. Detach removes only metadata, retaining the native figures, manual edits and source bindings in one undoable transaction, including stale records. Protected native packages reject detach.
 
 ### Interactive parts (prototype)
 
 The catalog includes `interactive/summary`, `interactive/dashboard`,
 `interactive/timeline`, `interactive/comparison`, and `interactive/map`:
-144 presets across 37 categories. These are typed components, not imported
+154 presets across 37 categories. These are typed components, not imported
 HTML or a connection to PowerPoint Copilot's private web-extension catalog.
 
 Core operation `preview_interactive` and SDK
@@ -1772,17 +2466,22 @@ CSP is unchanged.
 
 ### Layout patterns
 
-`layout_patterns` returns 55 original slide-body patterns (focus, split, stack,
+`layout_patterns` returns 61 original slide-body patterns (focus, split, stack,
 columns, grid, compound, sequence, compare, text, media and structure) with
 ratio, relationship tags, `use_when`, `avoid_when`, suggested parts, optional
 count range, fallback, spacing tokens and guidance. `resolve_layout_pattern`
-takes `{pattern_id, canvas?, body?, options?:{mirror?, message_band?,
+takes `{pattern_id, canvas?, body?, design?, options?:{mirror?, message_band?,
 reference_band?, count?, body_size?}}` and returns integer slot frames with
 their kind, accepted content, minimum size, approximate full-width character
 capacity, `fits`, `issues` and `fallback`. The default body is x=48, y=120 and
 1184x540 on 1280x720; canvases narrower than 1.5:1 (for example 960x720) use a
 40px margin and narrower support/contrast gaps. `reference_band` ends the
-default body at the reserved reference band. Patterns allocate body regions only
+default body at the reserved reference band. The titles, subtitles, sentences and
+messages of `structure/cover`, `structure/section`, `focus/statement`,
+`text/quote` and `structure/closing` are placed by the design of the deck, so
+their capacity is what `compose_slide` accepts there: in the deck whose `design`
+is given (the MCP tool passes that of `deck_id`), otherwise in every design of
+AISlide. Patterns allocate body regions only
 and do not change part rendering; they are deterministic guidance, not a
 visual-quality certification.
 
@@ -1831,14 +2530,15 @@ Graphs have a separate catalog, not an additional preset counted among the 111 p
 | `architecture_icon_assets` | `ids`: 1-60 distinct catalog strings, each at most 256 bytes | Read-only `{icons:[{id,base64,mime_type,alt,width,height}]}`; PNG bytes from the consented local pack |
 | `create_graph_icon` | `base64`, `mime_type`, optional `alt` | Validated `GraphIcon`; SVG to PNG, larger PNG/JPEG fitted to 256px, no document mutation |
 | `create_graph` | `id`, `spec`, optional `theme`, `include_diagnostics` | Native group by default; `{element,diagnostics}` when explicitly requested |
+| `layout_graph` | `input` without coordinates | `GraphSpec` [arranged along its arrows](#diagrams-without-coordinates), or on a grid with `columns`; no document mutation |
 | `transform_graph` | `spec`, `operations` | Validated candidate specification; no document mutation |
 | `insert_graph` / `update_graph` | `document`, `expected_revision`, `slide_id`, `id`, `spec` | Atomic transaction, metadata and inverse receipt |
 | `apply_graph` | Same identity fields, `operations` instead of `spec` | Applies operations to a current managed graph in one transaction |
 
-`GraphSpec` remains backward-compatible version 1: `{version:1,title,subtitle?,show_title?,nodes,edges?,groups?}`. Coordinates are absolute within 1152x512, with nodes/boundaries below the 88px title band by default. `show_title:false` omits title/subtitle objects and permits content from y=0; omission retains the band. Minimum size is 64x40; card nodes default to 176x80. There are 1-48 nodes, at most 64 edges and 16 boundaries, with boundary depth at most four. IDs are 1-24 ASCII letters/digits/hyphens/underscores, unique across all three collections. Root ID limit is 40 characters. Title/subtitle limits are 80/120; node labels 160, edge/boundary labels 64. The `schema` that `part_catalog` and `graph_catalog` return publishes these bounds as `minLength`/`maxLength`, `minItems`/`maxItems` and `minimum`/`maximum` on `GraphSpec`, `GraphNode`, `GraphEdge` and `GraphGroup`, so callers can read them without a failed call. Because a node or boundary has to fit the canvas, `x` is published up to 1088 and `y` up to 472 (the canvas minus the 64x40 minimum), `width` and `height` up to 1152 and 512; a position that satisfies each bound can still fail together with the size, and `y` below 88 needs `show_title:false`. Route points of a manual edge lie within 0-1152 and 0-512 (from y=88 while the title band is shown). The rendered scene still obeys 256 elements per slide and document size limits; not every combination of collection maxima fits.
+`GraphSpec` remains backward-compatible version 1: `{version:1,title,subtitle?,show_title?,nodes,edges?,groups?,arranged?}`; `arranged:true` marks a graph that was arranged along its arrows, whose text is not enlarged a second time when a slide draws it. Coordinates are absolute within 1152x512, with nodes/boundaries below the 88px title band by default. `show_title:false` omits title/subtitle objects and permits content from y=0; omission retains the band. Minimum size is 64x40; card nodes default to 176x80. There are 1-48 nodes, at most 64 edges and 16 boundaries, with boundary depth at most four. IDs are 1-24 ASCII letters/digits/hyphens/underscores, unique across all three collections. Root ID limit is 40 characters. Title/subtitle limits are 80/120; node labels 160, edge/boundary labels 64. The `schema` that `part_catalog` and `graph_catalog` return publishes these bounds as `minLength`/`maxLength`, `minItems`/`maxItems` and `minimum`/`maximum` on `GraphSpec`, `GraphNode`, `GraphEdge` and `GraphGroup`, so callers can read them without a failed call. Because a node or boundary has to fit the canvas, `x` is published up to 1088 and `y` up to 472 (the canvas minus the 64x40 minimum), `width` and `height` up to 1152 and 512; a position that satisfies each bound can still fail together with the size, and `y` below 88 needs `show_title:false`. Route points of a manual edge lie within 0-1152 and 0-512 (from y=88 while the title band is shown). The rendered scene still obeys 256 elements per slide and document size limits; not every combination of collection maxima fits.
 
 - Node: `{id,label,label_fit?,detail?,detail_font_size?,detail_fit?,text_align?,heading_bold?,kind?,x,y,width?,height?,fill?,stroke?,color?,font_size?,group?,icon?,presentation?}`. Kinds: `rectangle`, `rounded_rectangle`, `ellipse`, `diamond`, `cylinder`, `cloud`. Font size 12-40, default 18; colors accept RGB/theme references. Default fill/outline/text: `@lt1`/`@accent1`/`@dk1`. `presentation` is `card` (default) or `icon`; icon mode requires an icon and retains the six kinds and four logical ports.
-- Edge: `{id,source,target,source_port?,target_port?,label?,route?,color?,arrow?,start_arrow?,dashed?}`. Ports: `auto`, `top`, `left`, `bottom`, `right`. Route: `straight` (default) or `elbow`. End arrow defaults true; start arrow/dashed false; color `@dk2`. Endpoints must reference distinct existing nodes.
+- Edge: `{id,source,target,source_port?,target_port?,label?,route?,bend?,color?,arrow?,start_arrow?,dashed?}`. Ports: `auto`, `top`, `left`, `bottom`, `right`. Route: `straight` (default) or `elbow`; `bend` (0-1) says where an elbow between two opposite sides bends, by default in the middle. End arrow defaults true; start arrow/dashed false; color `@dk2`. Endpoints must reference distinct existing nodes.
 - Boundary: `{id,label,x,y,width,height,fill?,stroke?,parent?,icon?}`. Defaults `@lt2`/`@dk2`, with solid outlines. A member or child boundary must fit below its parent's 40px heading with 8px side/bottom padding. Missing parents, cycles, excess depth and containment violations reject. Core coordinates stay absolute; React Flow uses relative child positions only in the UI, with stable outer-first rendering.
 
 Node `detail` is a nonblank description of at most 240 characters, rendered as
@@ -1856,14 +2556,23 @@ Manual waypoints receive the same coordinate translation as nodes and groups.
 `GraphGroup.header_color?: string | null` selects an RGB/theme text color,
 defaulting to `@dk1`; it never implicitly adopts a potentially pale outline
 color. `GraphNode.label_fit` is `wrap` (default, omitted from serialization)
-or `shrink`. Shrink prefers one line, testing the final text frame in 0.5px
-steps down to 12px without altering hard newlines. If one line still cannot
-fit, normal readable wrapping remains and diagnostics report the limit.
+or `shrink`. Wrap keeps `font_size` for as long as the wrapped label fits its
+node. A label without a detail that is still too tall is drawn smaller, in 1px
+steps down to 12px, and `GRAPH_NODE_LABEL_SHRUNK` (warning) gives the size that
+was asked for, the size that was drawn and the height that would hold the
+label; below 12px the node is refused. Under a heading with a `detail` nothing is
+reduced: text that does not fit is refused, except that a `PartSpec.layout` lower
+than the diagram reduces it with the same warning. Shrink prefers one line,
+testing the final text frame in 0.5px steps down to 12px without altering hard
+newlines. If one line still cannot fit, normal readable wrapping remains and
+diagnostics report the limit.
 These options preserve legacy rendering when omitted, except `detail_fit`.
 
 `GraphNode.detail_fit` is `wrap` (default, omitted from serialization) or
 `shrink`. A detail keeps the size it asks for: `detail_font_size`, or 80% of the
-heading size (at least 12px). Earlier versions silently reduced it by 0.5px steps,
+heading size (at least 12px). A `PartSpec.layout` lower than the diagram can
+leave it too little room; it is then drawn smaller, and
+`GRAPH_NODE_DETAIL_SHRUNK` says so as a warning. Earlier versions silently reduced it by 0.5px steps,
 down to 12px, whenever a wrapped last line held only one CJK character, without a
 diagnostic. That reduction now happens only with `shrink`, and each detail it
 reduced is reported as `GRAPH_NODE_DETAIL_SHRUNK` (information, with the node ID,
@@ -1888,11 +2597,14 @@ at 32 KiB, and contain `code`, `severity`, `graph_id`, `entity_id`, `element_ids
 `bounds:[x,y,width,height]`, `message`, and optional `slide_id`, `lines`, `font_size`.
 Bounds are in the final graph group's local coordinate space.
 
-Codes include `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_LABEL_OVERLAP`,
-`GRAPH_EDGE_LABEL_WRAPPED` (info),
-`GRAPH_NODE_LABEL_WRAPPED` (info), `GRAPH_NODE_LABEL_SHRUNK` (info),
-`GRAPH_NODE_LABEL_SHRINK_LIMIT` (warning), `GRAPH_NODE_DETAIL_SHRUNK` (info) and
-`GRAPH_NODE_PADDING` (warning). The engine raises the top and bottom padding of
+Codes include `GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_LABEL_OVERLAP` (warning: in a
+diagram that is arranged along its edges also for an arrow that runs through the
+words of a label, with the arrow in the message), `GRAPH_EDGE_THROUGH_NODE` (warning: an edge runs through a node that is none of its
+ends, and on which none of them stands), `GRAPH_EDGE_LABEL_WRAPPED` (info),
+`GRAPH_NODE_LABEL_WRAPPED` (info), `GRAPH_NODE_LABEL_SHRUNK` (warning; info
+where `label_fit:"shrink"` asked for it), `GRAPH_NODE_LABEL_SHRINK_LIMIT`
+(warning), `GRAPH_NODE_DETAIL_SHRUNK` (info where `detail_fit:"shrink"` asked for
+it, else warning) and `GRAPH_NODE_PADDING` (warning). The engine raises the top and bottom padding of
 node text to the 8px floor of preflight's `CONTAINER_PADDING` whenever the
 measured text still fits with a pixel to spare: centered labels as before, and now
 also the top-aligned text of a node with a `detail`, whose padding used to stay at
@@ -1925,19 +2637,22 @@ lines, then the larger font, then the least within the 3px margin. A label that 
 lines than the author broke is reported as `GRAPH_EDGE_LABEL_WRAPPED` with
 `lines` and `font_size`; move the nodes it connects apart, shorten it or set
 `label_placement`. A label with `label_placement` keeps its one-line frame and
-is not reported as wrapped.
+is not reported as wrapped, unless `label_placement.width` (16-1152) gives the
+width in which it wraps.
 
 Outside a graph transaction, the findings an author has to act on are repeated
 where the diagram is checked: `validate_guided_presentation` and
 `create_guided_presentation` list `GRAPH_LABEL_OVERLAP`,
-`GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_LABEL_WRAPPED`,
-`GRAPH_NODE_LABEL_SHRINK_LIMIT` and `GRAPH_NODE_PADDING` of a `diagram/custom`
-part among `warnings`, with `path` pointing at the edge label or the node
-(`/data/graph/edges/0/label`), and `preflight_presentation` reports the first
-four for a verified managed diagram under the check `diagram_labels`, with the
-same code and severity, the label and the elements it touches as `element_ids`
-and the part in `part_ids` (a card without its padding is `CONTAINER_PADDING`
-there). The message starts with the edge or node and the diagram:
+`GRAPH_LABEL_BORDER_OVERLAP`, `GRAPH_EDGE_THROUGH_NODE`, `GRAPH_EDGE_LABEL_WRAPPED`,
+`GRAPH_NODE_LABEL_SHRINK_LIMIT`, `GRAPH_NODE_LABEL_SHRUNK` and
+`GRAPH_NODE_DETAIL_SHRUNK` as warnings, and `GRAPH_NODE_PADDING` of a
+`diagram/custom` part among `warnings`, with `path` pointing at the edge label,
+the node or the size that was not kept (`/data/graph/edges/0/label`,
+`/data/graph/nodes/0/font_size`), and `preflight_presentation` reports all but
+the last for a verified managed diagram under the check `diagram_labels`, with
+the same code and severity, the label and the elements it touches as
+`element_ids` and the part in `part_ids` (a card without its padding is
+`CONTAINER_PADDING` there). The message starts with the edge or node and the diagram:
 `Edge 'e2' of diagram 'guided-part-1': ...`.
 
 Successful graph insert/update/apply, including no-ops and diagram parts in
@@ -1963,17 +2678,14 @@ slide-owned objects inside a managed part carry `part_ids` (the part's element I
 for example `["lanes"]`), which tells you to repair them through `update_part` or
 `update_graph`; the field is omitted for other findings. Generic chart
 parity notices become one informational `CHART_PREVIEW` finding per selected
-page; specific `CHART_PRESENTATION` limits remain warnings. `SHAPE_APPROXIMATION`
-follows the same rule, one `info` finding per page and owner with the shapes in
-`element_ids`; `options.include_preview_notices:false` omits both notices. Per-shape
-renderer warnings remain available from `export_static`, and `office_visual_parity`
-remains false.
+page, which `options.include_preview_notices:false` omits; specific
+`CHART_PRESENTATION` limits remain warnings. `office_visual_parity` remains false.
 
-`GraphIcon` is `{base64,mime_type,alt?}` in direct core/SDK calls, with PNG/JPEG bytes rather than a path, URL or raw SVG. MCP accepts either that form or a prepared handle, `{asset_id,mime_type?,alt?}`, and resolves the handle to inline data before calling core. The `schema.$defs.GraphIcon` entry that MCP returns from `part_catalog`, `graph_catalog` and `best_practice_guide` documents both forms. The catalogs from core, the CLI and the SDK describe only the inline form, and core rejects `asset_id`. Set `icon` to null or omit it on a complete replacement to remove an icon; an icon-mode node must also return to `presentation: "card"`. Each payload uses the existing 1 MiB/4096px/64 MiB decoder bounds; total encoded node and boundary icons share a 3 MiB budget. Document/metadata/response budgets can reject a graph before these maxima. Use `create_graph_icon` for generic imported images: inert SVG becomes PNG at a 256px longest side, larger PNG/JPEG images are downsampled in their format, and smaller rasters retain their bytes. Prepared cloud PNGs bypass this helper to preserve originals up to 512px. Normal `create_asset` behavior is unchanged. Alt text is at most 500 characters.
+`GraphIcon` is `{base64,mime_type,alt?}` in direct core/SDK calls, with PNG/JPEG bytes rather than a path, URL or raw SVG. MCP accepts that form, a prepared handle, `{asset_id,mime_type?,alt?}`, or an [icon by name](#icons-by-name), `{name,color?,stroke_width?,alt?,decorative?}`, and puts inline data in the place of both before calling core. The `schema.$defs.GraphIcon` entry that MCP returns from `part_catalog`, `graph_catalog` and `best_practice_guide` documents the three forms. The catalogs from core, the CLI and the SDK describe only the inline form, and core rejects `asset_id` and `name`. Set `icon` to null or omit it on a complete replacement to remove an icon; an icon-mode node must also return to `presentation: "card"`. Each payload uses the existing 1 MiB/4096px/64 MiB decoder bounds; total encoded node and boundary icons share a 3 MiB budget. Document/metadata/response budgets can reject a graph before these maxima. Use `create_graph_icon` for generic imported images: inert SVG becomes PNG at a 256px longest side, larger PNG/JPEG images are downsampled in their format, and smaller rasters retain their bytes. Prepared cloud PNGs bypass this helper to preserve originals up to 512px. Normal `create_asset` behavior is unchanged. Alt text is at most 500 characters.
 
 Omitted presentation preserves legacy card output, including the aspect-fitted picture beside the label at up to 48 graph pixels. Icon mode places a picture above an editable label with a transparent native connection anchor; Studio service icons start at 160x140 with 16px labels. The text of an icon node starts 8px under the room of the icon and is aligned to the top, with or without a `detail`. The icon takes what the text leaves, at most 55 % of the node height and 96px: a label without detail reserves two lines (2.5 times its size), and a heading with a detail reserves 1.25 times the size per line plus the 8px gap, or what the heading and the detail measure at the node width where they wrap by themselves (a heading with `label_fit:"shrink"` counts as one line). The icon gives way to wrapped text down to 24px; text that needs more is rejected as not fitting. Node headings and details are written as paragraphs inside the node shape (or icon-mode anchor), with text padding reproducing the fitted label frame and an 8px-scaled space before the detail, so Office moves and resizes the text with its shape. Boundary headers are likewise written inside the boundary rectangle. Centered single-frame labels raise thin top/bottom padding toward 8 px only when the measured text still fits. A boundary with an icon becomes a nested PowerPoint group of its rectangle and picture. A node icon stays a separate sibling picture because AISlide connectors attach only to siblings; direct Office movement of only the node shape does not move that picture. Edge labels and badges remain separate objects because PowerPoint connectors cannot hold text. Logical boundary nesting is metadata, not nested PowerPoint groups. Graph-editor movement moves the complete node. Vendor colors and proportions remain unchanged, not live theme bindings.
 
-Operation batches contain 1-128 entries. `put_node`, `put_edge`, `put_group` carry a complete typed `node`, `edge` or `group`. `move` takes `{ids,dx,dy}`; `remove` takes `{ids}`; `align` takes `{ids,alignment}` with left/center/right/top/middle/bottom; `layout` takes `{columns}` in 1-8. Selection is 1-120 unique existing IDs. Alignment requires at least two nodes. Moving an ancestor moves every descendant once, including multi-selection. Removing a node removes incident edges; removing boundaries promotes direct children to the nearest remaining parent without changing absolute bounds. Grid preserves sizes and fails when they do not fit; with boundaries, all nodes must belong to a group. Grid is disabled/rejected for nested boundaries. Validation is atomic.
+Operation batches contain 1-128 entries. `put_node`, `put_edge`, `put_group` carry a complete typed `node`, `edge` or `group`. `move` takes `{ids,dx,dy}`; `remove` takes `{ids}`; `align` takes `{ids,alignment}` with left/center/right/top/middle/bottom; `layout` takes `{columns}` in 1-8; `arrange` takes an optional `direction`, `right` or `down`, and places the whole graph [anew along its edges](#diagrams-without-coordinates). Selection is 1-120 unique existing IDs. Alignment requires at least two nodes. Moving an ancestor moves every descendant once, including multi-selection. Removing a node removes incident edges; removing boundaries promotes direct children to the nearest remaining parent without changing absolute bounds. Grid preserves sizes and fails when they do not fit; with boundaries, all nodes must belong to a group. Grid is disabled/rejected for nested boundaries, which `arrange` takes. Validation is atomic.
 
 Native output uses ordinary shapes with embedded node and boundary text and attached `p:cxnSp` objects with `straightConnector1` or `bentConnector2/3/4`. Manual routes and other `routing.custom` polylines are written as open freeform `p:sp` shapes (`a:custGeom`, no fill) marked with the `urn:aislide:connector:v1` extension that keeps endpoint bindings, because PowerPoint refuses packages whose `p:cxnSp` uses custom geometry; Office edits them as freeform lines without glue, and AISlide reopens them as connectors. Editing a route that an earlier export stored in `p:cxnSp` rewrites it in the freeform form. Shape-specific connection indices are independent of logical port direction. Standard adjustment values/flips retain reverse and vertical routes. Raw connector `routing` accepts only representable 2-4 normalized points plus `start_arrow`/`dashed`; arbitrary waypoints, curves and unsupported formulas fail closed. Routing is deterministic midpoint routing, not obstacle avoidance. Straight and elbow edges align endpoints that are less than 0.01 px apart on an axis, the smallest connector frame, so an offset endpoint that faces the center of the other node's side draws a straight or bent preset. In Office, moving a node shape moves its embedded text; edge labels, badges and node icon pictures stay where they are.
 
@@ -2012,7 +2724,7 @@ Use `get_document({deck_id})` and its `parts` array to inspect `spec.layout`, si
 Legacy individual graph tools keep their existing payloads without a layout
 argument. Managed graphs count toward the same 128-entry metadata total.
 
-SDK: `client.graphCatalog()`, `client.createGraphIcon({base64,mime_type,alt?})`, `client.createGraph({id,spec,theme?})`, `client.transformGraph(spec,operations)`, `session.addGraph(slideId,{id,spec},options?)`, `session.updateGraph(...)`, `session.applyGraph(slideId,{id,operations},options?)`. Options include `expectedRevision` and cancellation. MCP uses `add_graph` for `insert_graph`; other names are unchanged. Mutations require `deck_id`, `expected_revision`, `slide_id`, `id` and payload. `get_graph` takes `deck_id`, `slide_id`, `id` and returns `{deck_id,revision,slide_id,element_id,spec,stale}` without unrelated sources. No new filesystem/network authority is granted.
+SDK: `client.graphCatalog()`, `client.createGraphIcon({base64,mime_type,alt?})`, `client.createGraph({id,spec,theme?})`, `client.transformGraph(spec,operations,{theme?,layout?})`, `session.addGraph(slideId,{id,spec},options?)`, `session.updateGraph(...)`, `session.applyGraph(slideId,{id,operations},options?)`. Options include `expectedRevision` and cancellation. MCP uses `add_graph` for `insert_graph`; other names are unchanged. Mutations require `deck_id`, `expected_revision`, `slide_id`, `id` and payload. `get_graph` takes `deck_id`, `slide_id`, `id` and returns `{deck_id,revision,slide_id,element_id,spec,stale}` without unrelated sources. No new filesystem/network authority is granted.
 
 Catalog SDK methods are `client.architectureIcons(options?)` and `client.architectureIconAssets(ids,options?)`; MCP uses the two read-only core names. `configured` checks consent for this exact catalog, not all assets. Each asset batch rechecks consent and all selected file hashes, PNG magic/dimensions, 1 MiB per-file and 4 MiB raw-batch limits before any return. Strip `id`, `width` and `height` before passing assets to strict `GraphIcon`. Requests accept no paths, URLs or manifests. Only the host may set `AISLIDE_ICON_PACK_ROOT` to an absolute local version directory. Lexically invalid paths and Windows remote/unknown drives reject before filesystem probes; subsequent ancestor/opened-file checks reject symlinks and reparse points. There is no runtime network access or external-relationship fetch. See [setup, rights and concurrent-filesystem limitations](authoring/cloud-icons.md).
 
@@ -2022,13 +2734,18 @@ Catalog SDK methods are `client.architectureIcons(options?)` and `client.archite
 
 `data_report` takes a source document and `mapping: {title, period, table_index, category_column, value_columns, row_start, row_count, chart_kind}`. Indices are zero-based. It creates exactly twelve slides, native charts/tables/process graphics, and field bindings; it is deterministic source compilation, not AI generation. Missing/formula/nonnumeric selected cells fail rather than becoming zero.
 
-MCP `compile_report` compiles a supplied `ReportInput` deterministically. Its
-seven fixed section layouts are `cover`, `metrics`, `table`, `columns`,
-`statement`, `chart` and `process`; they are not a general PPTX replication
+MCP `compile_report` compiles a supplied `ReportInput` deterministically and
+answers the `slide_ids` to go on with. It is in the initial tool list, because it is
+the shortest way from an outline to a designed deck. Its
+section layouts `cover`, `metrics`, `table`, `columns`, `statement`, `chart`
+and `process` work with and without a design; `section`, `agenda`, `quote`,
+`timeline`, `image`, `diagram` and `closing`, and the `items` with their icons,
+need a `design_preset` ([a deck from an outline](authoring/report-sections.md)).
+They are not a general PPTX replication
 engine. Use guided technical outlines, parts/native graphs or complete typed
 elements according to the required evidence structure and placement control.
-Design presets remain optional, unchanged styles. Typed batches do not add
-a stateful core, a general report-layout catalog, general preflight overlap
+Typed batches do not add
+a stateful core, general preflight overlap
 aggregation, finding prioritization or contrast analysis. Preview shrink
 retries separately reuse at most eight request-local SVG/warning entries,
 up to 16 MiB and within the existing 128 MiB working-allocation budget.
@@ -2042,7 +2759,23 @@ latency remains workload-dependent, not constant-time.
 
 `generate` takes `input: {prompt, source_text?, slide_count, allow_remote?, max_repairs?, outline?, design_preset?, language?}`. Each outline entry is `{title, layout}`. Model configuration comes only from the host environment. `max_repairs` accepts 0 or 1, default 0; repair is a separately authorized model call for report validation, not HTTP retry. Provenance includes model, local/remote mode, source hash, duration, attempts and `verified:false`. Model output never grants filesystem/network authority. `language` (`ja` or `en`) instructs the model to write all slide text in that language. `design_preset` compiles the draft as described for `compile` and adds a `layout_budget` with per-language section and cover title character budgets to the model request; a draft that still does not fit is a validation failure eligible for the single repair.
 
-`compile` takes `report` and optional `options:{design_preset?}`. Without a preset the fixed layouts above are produced unchanged. With a preset the deck carries only that preset's master and layouts; covers fill the `preset-cover` title/subtitle placeholders (period and label as captions), and every other section becomes a pattern composition: statements use `focus/statement` then `text/reading`; columns use `split/1-1`, `columns/3`, `grid/2x2` or `columns/4` cards with `text/label-detail` fallbacks; metrics use metric cards with the body in a message band (a single metric needs a body string); tables use `compare/table-full` or `focus/full`; charts use theme accents, a top legend when none is set and `split/2-1`, `stack/2-1` or `split/3-2`; processes use `sequence/steps-h` then `sequence/steps-v`. The first candidate whose slots and text fit at token sizes wins; otherwise the error names the section and the last candidate. CLI: `generate input.json out.pptx --design-preset <id>`.
+`compile` takes `report` and optional `options:{design_preset?}` and returns `{deck,issues,parts?}`; `parts` holds the definitions of the diagrams, for `new_document`. Without a preset the seven fixed layouts are produced unchanged. With a preset the deck carries only that preset's master and layouts; covers fill the title, subtitle and date line of `preset-cover` (the period and the first body line share the date line), and every other section becomes a composition in a [layout pattern](#layout-patterns):
+
+| Layout | Patterns, in the order in which they are tried where the content allows them |
+| --- | --- |
+| `section`, `closing` | `structure/section`; with next steps `structure/closing` |
+| `agenda` | `structure/agenda`, with a body `focus/full-band`, both with the part `list/agenda` |
+| `statement`, `quote` | `focus/statement` or `text/quote`, then `text/reading` |
+| `columns` | `split/1-1`, `columns/3`, `grid/2x2`, `columns/4` or `grid/3x2` for 2 to 6 cards, then rows: the part `list/icon-rows`, or `text/label-detail`. Five names take `columns/5-compact` where each has at most about six full-width characters, otherwise `grid/3x2`, and as sentences the rows |
+| `metrics` | `split/1-1`, `columns/3`, `grid/2x2`, `columns/4`, with a chart `compound/kpi-chart`; the body stands in the message band, for a single metric beside it |
+| `table` | `focus/full`, with a body `compare/table-full`, then `split/2-1` |
+| `chart` | `focus/full`, with a body `split/2-1`, `stack/2-1`, `split/3-2`, with items `compound/main-stack` and `stack/2-1` first. Charts take the [look of new charts](authoring/chart-look.md) |
+| `process` | `sequence/steps-h`, `sequence/steps-v`; the list first where explanations are long. Longer ones stand beside their names in `text/label-detail`, and at last on the part `vertical-flow/rail` |
+| `timeline` | `focus/full` with the part `flow/milestones` |
+| `image` | By the form of the picture `split/2-1`, `split/3-2`, `split/1-1`, `compound/main-stack`, `stack/2-1`, `focus/full` or `focus/full-band` |
+| `diagram` | `focus/full`, with one sentence `focus/full-band`, with more `split/2-1`, `split/3-2`, `stack/2-1` |
+
+The first candidate whose slots and text fit at token sizes and whose diagram keeps its text at 14px or more wins. Without one the error names the field to shorten, or the section and the last candidate. CLI: `generate input.json out.pptx --design-preset <id>`; the diagrams stay managed parts in the file.
 
 The core's report schema is generated from Rust types in schema mode and further constrained by the requested count/outline. Not every OpenAI-compatible server supports every JSON Schema keyword; runtime validation remains authoritative. The pinned local llama.cpp qualification includes a regression for `items` masking `prefixItems`.
 
@@ -2051,17 +2784,18 @@ The core's report schema is generated from Rust types in schema mode and further
 Review operations `modern_comment`, `set_table_headers`, `check_accessibility`, `inspect_document` and `export_clean_copy` share the core/SDK/MCP contracts in [Phase 6 review](authoring/review-phase6.md). `check_accessibility` also returns `contrast_checked` and `contrast_unsupported` (text elements compared with a known solid background, and those that could not be) and a `reason` on each unsupported contrast issue. Modern threads are optional and separate from legacy comments; repeated rich-body edit/reopen preserves end-paragraph namespaces, while native thread/reply array reordering rejects rather than being silently ignored. PII candidates are masked, numeric-location manual findings and never cleanup categories. Inspection does not return content-derived paths. PDF consumes explicit table-header metadata; anchor, old-client omission and Office/assistive-technology limits remain explicit.
 
 - `object_catalog`: no fields; returns the allowlisted preset shapes, 24 chart kinds (18 classic and six chartEx) and table limits. See the [chartEx contract and histogram compatibility exception](authoring/chart-ex.md); the Office-compatible histogram encoding has two Open XML schema errors per histogram resource.
-- `create_object`: `id`, `kind` (`text`, `shape`, `table`, `chart`, `line`, `arrow`), optional `preset`, `rows`, `columns`; returns a validated element. Shape presets are OOXML names from the catalog; chart presets are chart kinds. Tables are 1-12 rows by 1-8 columns. Factory chart values are synthetic.
+- `create_object`: `id`, `kind` (`text`, `shape`, `table`, `chart`, `line`, `arrow`), optional `preset`, `rows`, `columns`, `page:{width,height}`; returns a validated element. An object is made for a page of 1280x720. For another `page`, which `session.addObject` and MCP `add_object` take from the deck, it gets the same share of the sides of a smaller page, with its text at its size, and all of it is larger on a page that is larger in both directions. Shape presets are OOXML names from the catalog; chart presets are chart kinds. Tables are 1-12 rows by 1-8 columns and have the [look of composed tables](#the-look-of-new-tables). Factory chart values are synthetic, and a factory chart has the [look of new charts](authoring/chart-look.md).
 - `design_defaults`: no fields; returns a theme, one master and four layouts without changing a document.
-- `design_presets`: no fields; returns seven original `{id,name,design,rules}` presets. Rules include side margin, gutter, heading/body sizes and named layout regions.
+- `design_presets`: no fields; returns seven original `{id,name,design,rules}` presets, each with one master and ten layouts. Rules include side margin, gutter, heading/body sizes and named layout regions.
 - `design_tokens`: `deck`; returns the derived [design tokens](#design-tokens) without changing the deck.
-- `apply_design_preset`: `deck`, `preset_id`; accepts `public`, `minimal`, `stylish`, `pop`, `dynamic`, `trust` or `luxury`. Adds or replaces a verified dedicated preset master and seven layouts, retaining original masters and slide content. Foreign/edited templates, conflicting IDs and insufficient capacity fail before commit.
+- `apply_design_preset`: `deck`, `preset_id`, optional `include_warnings`; accepts `public`, `minimal`, `stylish`, `pop`, `dynamic`, `trust` or `luxury`. Returns the deck, or `{deck,warnings}` with `include_warnings:true`. The warnings name texts that got smaller, do not fit or stay as they were (`PRESET_TEXT_REDUCED`, `PRESET_TEXT_OVERFLOW`, `PRESET_TEXT_KEPT`); the SDK keeps them in `session.renderWarnings` and MCP returns them as `renderWarnings`. Adds or replaces a verified dedicated preset master and ten layouts, retaining original masters and slide content. The master and layouts that every new deck starts with make way when they are unchanged; slides on them move to the preset's layouts of the same name. A deck with version 1 of the templates moves to version 2 and keeps what was added to its master and layouts. Texts that follow their layout take its new look, and [cover, section, statement and closing slides](#cover-section-statement-and-closing-slides) are set again. The colors of [parts](#parts-with-boxes) follow; other elements stay as they are. Foreign/edited templates, conflicting IDs and insufficient capacity fail before commit.
 - `update_design`: `deck`, `design`; validates the complete design and propagates inherited placeholder geometry/style while preserving text.
 - `apply_theme`: `deck`, `theme`; binds previous-palette RGB values to theme slots and retains unrelated custom colors. A font you name is written even when it equals the one shown for a slot the template left empty; send `fonts.unset` back unchanged to keep a slot empty ([theme fonts](authoring/fonts.md#theme-fonts-a-template-leaves-empty)). Does not install fonts or fetch resources.
 - `set_master_theme` / `set_design_field`: owner-scoped theme overrides and dynamic-field/footer updates; see the [typed master-field contract](authoring/master-fields-themes.md#interfaces). `design_capabilities` reports the supported design subset and limitations.
-- `assign_layout`: `deck`, `slide_id`, `layout_id`; assigns/resets a layout, retains matching text, creates missing placeholders and detaches obsolete ones.
-- `create_picture`: `id`, `base64`, `mime_type`, `alt`; returns a decoded, fitted picture element.
-- `create_diagram`: `id`, `steps`; returns native rectangles, text and connected arrows in a group.
+- `apply_design_preset`, `update_design`, `apply_theme` and `set_master_theme` also take the optional `origin` and `parts` of the document of an opened presentation. Send them with its deck, as the SDK does: a text whose look the file does not let AISlide write anew then stays as it is. Without them the edit of the document is refused because of that text. With `include_warnings:true` each of the four returns `{deck,warnings}`, whose warnings name the texts for which [other fonts](#cover-section-statement-and-closing-slides) have too little room. The `parts` may be those of any document: with them the warnings leave out the texts of [parts](#parts-with-boxes) that will be drawn again when the deck goes into the document.
+- `assign_layout`: `deck`, `slide_id`, `layout_id`; assigns/resets a layout, retains matching text, creates missing placeholders (with sample text or empty, as `insert` does) and detaches obsolete ones.
+- `create_picture`: `id`, `base64`, `mime_type`, `alt`, optional `page`; returns a decoded, fitted picture element.
+- `create_diagram`: `id`, `steps`, optional `page`; returns native rectangles, text and connected arrows in a group. Both are made for a page of 1280x720. `page:{width,height}` names another one, on which they take as much room and are as large as there.
 - `compile`: `report`; returns a scene and issues. `sample` returns the explicitly synthetic twelve-slide input.
 - `validate`: `deck`; returns structural status and a canonical deck with serde defaults applied.
 - `measure_layout`: `deck`; reports text/table metrics, fonts, overflow and missing glyphs, never Office parity.
@@ -2082,9 +2816,9 @@ Layouts or slides without `<p:bg>` whose `p:clrMapOvr` remaps a solid parent bac
 
 Remapped placeholder text whose resolved color differs from its layout placeholder's sets `inherit_layout: false`, so editing that text can write explicit formatting instead of following the layout. Layout changes fail closed if unmodeled, timing, diagram or chart `schemeClr` values would change.
 
-Incomplete/extension color maps (including notes) or overrides remapping explicit `a:schemeClr` ancestor artwork emit `NATIVE_COLOR_MAPPING_UNSUPPORTED` without claiming Office visual parity. An explicit override that repeats the standard mapping does not warn merely because `overrideClrMapping` is present. The artwork check is conservative: a slide with `showMasterSp="0"` is still checked against its layout's shapes, so it can warn or reject a save even when the slide hides that artwork. Writing `@slot` backgrounds, elements, charts or rich notes on unresolvable color maps fails closed while title, plain-notes, RGB-only slide insertions and unrelated theme/master-name edits succeed. See [master fields and themes](authoring/master-fields-themes.md) for owner isolation and native preservation limits.
+Incomplete/extension color maps (including notes) or overrides remapping explicit `a:schemeClr` ancestor artwork emit `NATIVE_COLOR_MAPPING_UNSUPPORTED` without claiming Office visual parity. An explicit override that repeats the standard mapping does not warn merely because `overrideClrMapping` is present. The artwork check takes the shapes that show: a slide with `showMasterSp="0"` is not checked against those of its layout and its master, and a layout with it not against those of its master. Writing `@slot` backgrounds, elements, charts or rich notes on unresolvable color maps fails closed while title, plain-notes, RGB-only slide insertions and unrelated theme/master-name edits succeed. See [master fields and themes](authoring/master-fields-themes.md) for owner isolation and native preservation limits.
 
-Slides optionally contain `layout_id`, `inherit_background`, `hide_master_graphics`. Text and shape elements accept `format: {italic?, underline?, alignment?, vertical?, bullet?, font_family?, hyperlink?, placeholder?, inherit_layout?, paragraphs?}`. Alignment is left/center/right/justify; vertical is top/middle/bottom; bullet is none/bullet/numbered. Fonts may be explicit names or `@major`/`@minor`. Hyperlinks are absolute HTTP(S)/mailto URLs without embedded credentials or control characters; the application never fetches or activates them.
+Slides optionally contain `layout_id`, `inherit_background`, `hide_master_graphics`. A slide with `hide_master_graphics:true` shows neither the shapes of its layout nor those of its master. A layout may carry `hide_master_graphics:true` too: the shapes of its master are then left out on every slide of that layout, and its own stay. Send `false` to show them again. Text and shape elements accept `format: {italic?, underline?, alignment?, vertical?, bullet?, font_family?, hyperlink?, placeholder?, inherit_layout?, autofit?, paragraphs?}`. Alignment is left/center/right/justify; vertical is top/middle/bottom; bullet is none/bullet/numbered. Fonts may be explicit names or `@major`/`@minor`. Hyperlinks are absolute HTTP(S)/mailto URLs without embedded credentials or control characters; the application never fetches or activates them.
 
 Supported native hyperlink edits remain editable after saving and reopening.
 Geometry-only edits reuse existing external hyperlink relationships. Changed native
@@ -2101,7 +2835,9 @@ An orphan relationship part whose owning source part is missing is retained
 unchanged: cleanup does not treat an uninspectable owner as proof that its
 links are unused. Such a malformed package is not certified as valid OPC.
 
-`format.paragraphs` represents rich runs and paragraph formatting, not HTML. It supports run styles, numbering, indentation, spacing and tab stops within bounded typed inputs. When paragraphs are present, the element's `text` must equal their run texts joined with newline separators. Unknown or unrepresentable native rich content remains protected rather than flattened. Font measurement and rendering do not establish Office typography parity.
+`format.paragraphs` represents rich runs and paragraph formatting, not HTML. It supports run styles, numbering, indentation, spacing and tab stops within bounded typed inputs. When paragraphs are present, the element's `text` must equal their run texts joined with newline separators. An entry with `continued:true` is no paragraph but a line that goes on with the one before it, behind a line break (`a:br`, Shift+Enter in PowerPoint). It has `runs` alone: alignment, margin and spacing are those of its paragraph, other values on it are ignored, it has no bullet and no space before it, and the numbers of a list go on behind it. Opened presentations have their line breaks as such lines, and `replace_text_content` keeps them while it leaves the break in place. The first entry cannot be one, and table cells, speaker notes and comments have none. Unknown or unrepresentable native rich content remains protected rather than flattened. Font measurement and rendering do not establish Office typography parity.
+
+`bullet_color` gives the bullet or the number of a paragraph a color of its own, as RRGGBB or a theme slot such as `@accent1`; without it the marker has the color of the text. In an opened presentation a list has the bullet color that its layout or its master gives it, and only another one is written into the text. A theme color with a change of its own, such as a darker shade, is given as the RGB that it shows. The file keeps how it is made while the bullet keeps its color.
 
 Paragraph numbers use OOXML units, unlike the canvas's pixel coordinates:
 
@@ -2121,26 +2857,37 @@ newline join and show at most 160 Unicode scalars of the expected text, with a
 truncation marker when needed. `set_rich_text` derives the canonical text instead
 of requiring it twice. Measurement and rendering share rich-paragraph font-size
 and line-height calculations: explicit run sizes determine the paragraph size;
-frame defaults apply only to unspecified styles and empty paragraphs. AISlide
-measurement includes the same synthesized inline bullet/numbering runs as
-rendering, so their font size and width also contribute to wrapping and line
-height. Plain and rich bullets share the writer's default `marL=font_size` and
-`indent=-0.7*font_size` (rounded to EMUs), including after native reopening.
-Explicit paragraph values override those defaults. Hanging indentation remains
-an approximation, not Office parity. Both measurement and rendering reserve
-the full `marL` for continuation-line wrapping; a negative first-line `indent`
-does not widen that area. Positive indentation is conservatively reserved on
-all lines. The marker remains an inline run within that width, so it can add
-an extra line rather than understate overflow. Left and justified paragraphs use
-a separate approximate glyph origin of `max(0, marL + indent)` on all lines.
-Right and centered paragraphs instead start at the reserved wrap inset, so their
-alignment box reaches the content-frame right edge after padding; centering is
-within that usable box. This preserves conservative wrapping without shifting
-right/center-aligned hanging or bulleted text inward. It is not exact Office
-first-line/hanging placement. AISlide
-exports separate frame defaults when run styles override them, so reopening does
-not promote the first large/bold run into the defaults for the remaining
-paragraphs. Uniform multiline text retains its legacy plain-text editing path.
+frame defaults apply only to unspecified styles and empty paragraphs.
+
+The lines of a paragraph start at `margin_left`, the first one at `margin_left +
+indent`. A bullet or number stands at `margin_left + indent`, and the text behind
+it goes on to `margin_left`: wrapped lines start below the text, not below the
+bullet. A bullet that is wider than this room pushes the text of its line
+further. Measurement and rendering lay a paragraph out with the same code, and
+the exported PPTX has the same margin and indent. The defaults follow the
+`font_size` of the text element, rounded to EMUs, and a value that the paragraph
+states takes the place of its default:
+
+| | `margin_left` | `indent` |
+|---|---|---|
+| No bullet | `1.5*font_size` for each `level` | 0 |
+| `bullet` | `font_size`, and `1.5*font_size` for each `level` | `-0.7*font_size` |
+| `numbered` | `1.5*font_size`, and as much again for each `level` | `-1.5*font_size` |
+
+A default `indent` never reaches further out than the margin.
+
+A bullet has the size, color, weight and font of the first run of its paragraph,
+and an empty paragraph shows none. A number goes on from the one before it on its
+level that has the same `numbering` and `number_start`. Paragraphs of deeper
+levels may stand in between and count on their own; any other paragraph starts
+the list again. The bullet of centered or right-aligned text is drawn in front of
+its first line; PowerPoint may place it elsewhere, so previews report it as
+`BULLET_LAYOUT_APPROXIMATION`. None of this is Office typography parity.
+
+AISlide exports separate frame defaults when run styles override them, so
+reopening does not promote the first large/bold run into the defaults for the
+remaining paragraphs. Uniform multiline text retains its legacy plain-text
+editing path.
 
 Optional `visual` styles represent supported transforms, visibility/locking, gradients, effects, picture masks and text warps; applicability and bounds depend on element type. These are modeled DrawingML properties, not arbitrary CSS or full Office effect support.
 
@@ -2158,7 +2905,9 @@ Imported origins remain immutable. Supported design, ordinary-shape, rich-text, 
 
 Core/MCP `authoring_capabilities` and SDK `client.authoringCapabilities()` report supported authoring operations and limits, not a guarantee that an arbitrary imported object is writable. The [SDK method declarations](../packages/client/index.d.mts) and [payload types](../packages/client/types.ts) define search/replacement, selection, image/table/vector editing, bounded Boolean operations, review and comments. Their native preservation, revision and cancellation requirements still apply.
 
-`search_text` (core operation, MCP tool and SDK `searchText`) returns `{matches,truncated}`: at most `max_matches` matches (default 100, 1-1024) in document order, and `truncated:true` when more exist. A caller that only checks for a text or reads the first few matches therefore never has to guess the total; raise `max_matches` or narrow the query to see the rest. `replace_text` stays strict: `replace_all` fails with a Limit error (`more than N text matches; ...`) instead of replacing a prefix, while `selected` matches taken from a search with the same options apply even when that search was truncated. A selected match beyond the first `max_matches` is rejected with a conflict that names the limit. Before this contract the SDK returned the bare match array and `search_text` failed once more than `max_matches` matches existed, returning none.
+`search_text` (core operation, MCP tool and SDK `searchText`) returns `{matches,truncated}`: at most `max_matches` matches (default 100, 1-1024) in document order, and `truncated:true` when more exist. A match goes over a line break inside a paragraph (`continued`), which counts as nothing, and also as a space where somebody typed it in the place of one: `the whole company` is found in a title that ends its first line behind `the`, and so is a URL that is divided behind a slash. `start`, `end` and `expected` are those of the stored text, and a query that contains a line break is compared as it is. A caller that only checks for a text or reads the first few matches therefore never has to guess the total; raise `max_matches` or narrow the query to see the rest. `replace_text` stays strict: `replace_all` fails with a Limit error (`more than N text matches; ...`) instead of replacing a prefix, while `selected` matches taken from a search with the same options apply even when that search was truncated. A selected match beyond the first `max_matches` is rejected with a conflict that names the limit. Before this contract the SDK returned the bare match array and `search_text` failed once more than `max_matches` matches existed, returning none.
+
+`replace_font` (core operation and MCP tool with `expected_revision`, `from` and `to`; SDK `replaceFont`) gives another name to a font wherever texts, masters, layouts, the theme and the themes of single masters state it, and installs nothing. In an opened presentation a text that PowerPoint gave something AISlide cannot write anew, such as an equation among its words, keeps its font. The answer names 256 of them at most (`FONT_TEXT_KEPT` in `render_warnings`, with the `scope` `slide`, `layout:<id>` or `master:<id>`), and the rest is replaced. A document that nothing changed keeps its revision.
 
 See the [current support boundaries](support-matrix.md#current-single-file-path), [local proofing and text-format painter](authoring/proofing-format-painter.md), [local-only model assistance and segmentation](authoring/local-ai.md), [opt-in document fonts](authoring/fonts.md), [master fields and themes](authoring/master-fields-themes.md), and [chartEx contract](authoring/chart-ex.md). Capability discovery itself performs no inference and certifies neither model quality nor Office/font compatibility. Optional proofread/translation and U2NetP segmentation use the separate local-only contracts, review/revision/cancellation guards and rights requirements.
 
@@ -2166,9 +2915,40 @@ See the [current support boundaries](support-matrix.md#current-single-file-path)
 
 ### Lightweight Discovery And State
 
-The default `compact` profile initially advertises ten tools: `discover_tools`, `get_tool_schema`, `list_decks`, `get_deck_summary`, `create_presentation`, `edit_slides`, `apply_operations`, `preview_presentation`, `finalize_presentation`, and `register_asset`. While [proposal mode](#proposal-mode) is on, `propose_presentation`, `accept_proposal` and `set_proposal_mode` are advertised with them, and while [review mode](#review-mode-experimental) is on, `open_review`, `list_review_comments`, `update_review_comments` and `wait_for_review`. `discover_tools({query?,offset?,limit?})` returns names and concise descriptions; `get_tool_schema({name})` returns one complete self-contained JSON Schema and announces a tool-list change. The initial batch schema exposes common text/rect/shape/connector elements, picture placement and metadata; `get_tool_schema({name:"apply_operations"})` exposes full table/chart/polygon/group and managed part/graph details. Four recent advanced detail requests are retained, including the complete batch schema; eviction restores the basic batch declaration without rejecting otherwise valid existing calls. Profiles control initial tool discovery and `structuredContent` duplication, not authorization or `detail` defaults: the full runtime validator is unchanged, and `--tool-profile full` exposes all tools while keeping `detail:"summary"` as the default when `detail` is omitted across `preview_presentation`, `finalize_presentation`, `part_catalog`, `layout_patterns`, `architecture_icons`, `architecture_icon_assets`, `create_asset`, `create_graph_icon`, and `validate_deck`. (Migration note: previously `--tool-profile full` restored `detail:"full"` when `detail` was omitted; callers that relied on implicit full responses under `--tool-profile full` must now pass `detail:"full"` explicitly.)
+The default `compact` profile initially advertises eleven tools: `discover_tools`, `get_tool_schema`, `list_decks`, `get_deck_summary`, `compile_report`, `create_presentation`, `edit_slides`, `apply_operations`, `preview_presentation`, `finalize_presentation`, and `register_asset`. While [proposal mode](#proposal-mode) is on, `propose_presentation`, `accept_proposal` and `set_proposal_mode` are advertised with them, and while [review mode](#review-mode-experimental) is on, `open_review`, `list_review_comments`, `update_review_comments` and `wait_for_review`. `discover_tools({query?,offset?,limit?})` returns names and concise descriptions; `get_tool_schema({name,only?,complete?})` returns one self-contained JSON Schema, as described below. Profiles control initial tool discovery and `structuredContent` duplication, not authorization or `detail` defaults: the full runtime validator is unchanged, and `--tool-profile full` exposes all tools while keeping `detail:"summary"` as the default when `detail` is omitted across `preview_presentation`, `finalize_presentation`, `part_catalog`, `layout_patterns`, `architecture_icons`, `architecture_icon_assets`, `create_asset`, `create_graph_icon`, and `validate_deck`. (Migration note: previously `--tool-profile full` restored `detail:"full"` when `detail` was omitted; callers that relied on implicit full responses under `--tool-profile full` must now pass `detail:"full"` explicitly.)
 
-Published schemas use local `$defs`/`$ref` within each tool, generated lazily and cached. No cross-tool schema registry is assumed. The official SDK still validates calls against the original Zod schema. The follow-up regression measurement is about 1.26MB for an expanded full list, 627KB for the referenced full list and 32KB for the default ten-tool list (previously 54KB). The default list has grown with its tools since that measurement: it is about 39.6KB now, and a test keeps it under 40KiB. The initial batch schema is about 20KB; its explicitly requested full form is about 44KB. These are serialized JSON bytes, not token counts or an end-to-end timing guarantee.
+A published schema is short: it shows what most calls need, and names the rest
+together with the call that shows it. The initial batch schema has text, rect, shape
+and connector elements, pictures, managed parts and metadata; it names the
+other elements and operations, and of the data of a part only its `kind`. Fields
+of an object that few calls need are named in its description (`Also axis,
+bubble_sizes, …`). Three calls go further:
+
+| Call | Answer |
+| --- | --- |
+| `get_tool_schema({name})` | The short schema of the tool. It joins the tool list, unless it stands there already |
+| `get_tool_schema({name,only})` | 1-32 names of operations, element types, kinds of data, part presets or such fields, with all their fields: `{name:"apply_operations",only:["table","update_chart"]}` or `{name:"add_part",only:["flow/swimlane"]}`. A tool of the initial list keeps its listed form, so the list does not change |
+| `get_tool_schema({name,complete:true})` | The whole schema, which also takes the place of the short one in the tool list |
+
+What a short schema leaves out is no restriction: a call that the server accepts
+agrees with every published form of its schema, and the runtime validator is the
+same for all of them. Four tools outside the initial list are retained, a complete
+batch schema among them; the oldest one makes room for the next, and eviction
+restores the short batch declaration without rejecting otherwise valid calls. Each
+change is announced as a tool-list change. For a managed part,
+`part_catalog({preset_id})` returns an example and its `data_schema`, so no other
+schema has to be read before `add_part`.
+
+A definition stands where it is used, or once in local `$defs` where a reference is
+shorter; schemas are generated lazily and cached. No cross-tool schema registry is
+assumed. The official SDK still validates calls against the original Zod schema. The
+initial list of eleven tools is about 39.6KB, and a test keeps it under 40KiB; the
+list of `--tool-profile full` is about 1.31MB. The initial batch schema is about 17KB,
+2 to 22KB with one or two names in `only` (the longest is `compose_slide`), and about
+100KB complete; that of `add_part` is 3 to 5KB with one preset and 52KB complete. These
+are serialized JSON bytes, not token counts or an end-to-end timing guarantee.
+
+`undo` and `redo` answer with `{deck_id,revision,hash,can_undo,can_redo}`: the state that the next edit starts from, as after every other edit, and whether there is another step to take. With the full tool profile, too, an edit whose answer names the revision names the hash.
 
 `list_decks()` returns current IDs, titles, revisions/hashes, slide counts, Undo/Redo state, last successful operation and last presentation export, plus `max_decks`, the number of decks that can stay open at once (8). Every tool that adds a deck (`create_presentation`, `create_guided_presentation`, `open_pptx`, `import_pptx`, `import_template`, `open_project`, `recover_presentation`, `recover_session`, `generate_report`, `compile_report`, `compile_data_report`) fails with the same message once that many are open: `At most 8 open decks per session (8 open). Use list_decks to find handles you no longer need and close_deck to release one; export unsaved work first.` A deck that an overlapping call is still opening counts toward the limit, and the message then names both numbers, for example `(6 open, 2 opening)`. `close_deck` releases a handle and its Undo history; `authoring_capabilities` reports the limit as `limits.open_decks`. `get_deck_summary({deck_id,offset?,limit?,slide_id?})` returns up to 32 slides (16 by default); selecting a slide instead returns paginated element IDs, parent IDs, parent-local frames and at most 160 Unicode scalars of text per element. `next_offset` identifies more entries. Neither call clones the complete document, calls core, renders, writes files or includes image bytes, original packages, source text or notes. SDK consumers can use `session.getSummary({offset?,limit?,slideId?})`. Summaries do not prove a slide is finished or visually correct.
 
@@ -2178,9 +2958,39 @@ independent of slide/element pagination and contain no design element payloads.
 
 Compact successful mutation replies include current revision/hash and Undo/Redo flags. Stale revision/hash guards are unchanged: hashes are not silently omitted or replaced with the latest value. The server automatically tracks successful operations and exports; callers do not need a manual progress file to recover an open handle after context loss. This is process-local memory, not crash recovery or automatic plaintext persistence. Export or explicitly retain recovery data before reconnecting.
 
-`part_catalog` returns 12 entries without examples/schema by default in every profile; `preset_id` returns one example. `architecture_icons` defaults to 20 metadata entries and supports a provider filter. Both accept `query`, `offset`, `limit`, and `detail:"full"`. Unfiltered `detail:"full"` (including when `query` is omitted or whitespace-only) returns the complete catalog (`part_catalog` includes all examples and `schema`, while filtered `part_catalog` with `detail:"full"` returns matched examples without `schema`). `discover_tools`, `part_catalog`, `layout_patterns`, and `architecture_icons` split `query` on whitespace and match items containing all terms as case-insensitive substrings in any order. When a nonempty `query` matches zero items, the response includes `match_mode:"all_terms"`, `terms`, `unmatched_terms`, and up to five `partial_matches:[{id,name,matched_terms}]` ordered by matched-term count descending and then candidate order (original catalog order, or `part_preset` ranking order when `layout_patterns` is called with `part_preset`). Generated `create_asset`, `create_graph_icon`, and `architecture_icon_assets` (up to 32 distinct icon IDs by default) results use reusable asset IDs by default; `detail:"full"` preserves the original byte-bearing results and up to 60 distinct icon IDs. Core and SDK contracts are unchanged.
+`part_catalog` returns 12 entries without examples/schema by default in every profile; `preset_id` returns one example and `data_schema`, the JSON Schema of the `data` that this kind of part takes. `architecture_icons` defaults to 20 metadata entries and supports a provider filter. Both accept `query`, `offset`, `limit`, and `detail:"full"`. Unfiltered `detail:"full"` (including when `query` is omitted or whitespace-only) returns the complete catalog (`part_catalog` includes all examples and `schema`, while filtered `part_catalog` with `detail:"full"` returns matched examples without `schema`). `discover_tools`, `part_catalog`, `layout_patterns`, and `architecture_icons` split `query` on whitespace and match items containing all terms as case-insensitive substrings in any order. When a nonempty `query` matches zero items, the response includes `match_mode:"all_terms"`, `terms`, `unmatched_terms`, and up to five `partial_matches:[{id,name,matched_terms}]` ordered by matched-term count descending and then candidate order (original catalog order, or `part_preset` ranking order when `layout_patterns` is called with `part_preset`). Generated `create_asset`, `create_graph_icon`, and `architecture_icon_assets` (up to 32 distinct icon IDs by default) results use reusable asset IDs by default; `detail:"full"` preserves the original byte-bearing results and up to 60 distinct icon IDs. Core and SDK contracts are unchanged.
 
 `validate_deck({deck_id,detail?})` returns `structurally_valid`, the slide count and warnings in every profile. The validated deck is the one the session already holds, so it is returned only with `detail:"full"`. The core `validate` operation is unchanged and still returns the canonical deck. For a 12-slide report deck the MCP response is about 163 bytes instead of about 21.9KB. The call checks structure and geometry only and does not prove Office visual parity or text fit.
+
+### Icons By Name
+
+An `icon` field of a part, a graph, a card or a metric takes a Lucide icon by its name, in one step:
+
+```json
+{ "label": "Access control", "icon": { "name": "shield-check" } }
+{ "label": "Backup", "icon": { "name": "database-backup", "color": "@accent2" } }
+```
+
+This holds for graph nodes and boundaries, icon cards, icon rows, icon columns, step cards, the items of `contrast/panels`, and the items of `cards` and the `metric` of a slide composed from a pattern, in every tool that takes a part, a graph, a composition, a batch, a guided presentation or a slide revision. `{base64,mime_type}` and `{asset_id}` stay the two other forms; a field takes one of the three.
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Lucide name in kebab-case, snake_case or PascalCase. `lucide_icons` finds it |
+| `color` | Six-digit RGB or a theme color such as `@accent2`, used as given. Without it the icon takes the accent of its card, row, column, panel or part; in a graph the text or outline color of its node, or the heading or outline color of its boundary, where one is set; otherwise the accent of the deck |
+| `stroke_width` | 1 to 3, default 1.8 |
+| `alt`, `decorative` | Without either the icon is decorative, because the label beside it says what it means. An `alt` makes it a described picture; `decorative:false` alone describes it by its name |
+
+A color that the icon takes from its surroundings has to reach a contrast of 3:1 against the fill behind it. If none does, the accent is darkened, or the icon gets the dark or light text color of the theme.
+
+The server draws the icon as `lucide_icon_assets` does and sends core the picture, about 6 KB. The document holds that picture and never the name: `get_document`, `get_graph` and a reopened PPTX return the picture, and the icon keeps its color when the theme changes later. To draw it again, give the name in `update_part` or `update_graph`. `layout_graph` and `transform_graph` return the names they were given, so that `add_graph` draws the icons for its slide. `create_part` and `create_graph` use the colors of their `theme`, guided creation those of `brand_color`. The server keeps the 256 icons it drew last, so a preview and the call that applies it use the same bytes. The 128 KiB of edits in `preview_slide_revision` count the pictures.
+
+An unknown name is refused before anything is drawn or changed. One error lists all unknown names of the call, each with its path and up to five near names:
+
+```text
+/spec/data/cards/0/icon/name: icon "secure-shield" is not in the installed Lucide library; near names: ShieldCheck, Shield, ShieldCog, ShieldHalf, ShieldKeyhole
+```
+
+Fields that take a picture refuse a name: `image` of a step card or an image column, `screenshot_callouts`, the `image` block, `add_picture` and recipe images. `lucide_icon_assets` prepares an icon for them. Names belong to the MCP server; core, the CLI and the SDK take the picture.
 
 ### Local Asset Handles
 
@@ -2212,14 +3022,14 @@ The operator can add up to eight repeatable `--asset-dir path` startup options. 
 
 Limits: PNG/JPEG 1MiB, SVG 256KiB, PPTX/POTX/THMX 16MiB, TTF/OTF 12MiB, and CSV/JSON/XLSX/Markdown/text/PDF evidence 2MiB. At most 32 immutable handles and 64MiB of raw bytes are retained, deduplicated by format and SHA-256; base64 storage additionally costs about one third. Multi-icon retention is all-or-nothing on capacity failure. `list_assets()` recovers IDs without scanning folders or returning content; `close_asset({asset_id})` releases registry bytes without changing documents that already contain the asset. Registry success validates PNG/JPEG decoding only; other formats remain validated when used. It does not establish rights, a license or Office compatibility.
 
-Existing top-level binary inputs accept exactly one of `base64` or `asset_id`; MIME type can be inferred for a handle. `apply_operations` supports handles in `add_picture`, and managed graph/part inputs support `icon:{asset_id,alt?}`. For example, `open_pptx({asset_id})` reuses registered archive bytes. Expansion is budgeted and passed through strict input validation and the same shared core, retaining type, source protection and font-consent requirements. Existing document-capacity limits can be lower than registry limits. Generated icon handles require no filesystem root; up to 32 icons can be retained per compact catalog-asset call, subject to remaining registry capacity. No URL fetch, imported relationship execution or source overwrite is added.
+Existing top-level binary inputs accept exactly one of `base64` or `asset_id`; MIME type can be inferred for a handle. `apply_operations` supports handles in `add_picture`, and managed graph/part inputs support `icon:{asset_id,alt?}`. A Lucide icon needs no handle there: give it [by name](#icons-by-name). For example, `open_pptx({asset_id})` reuses registered archive bytes. Expansion is budgeted and passed through strict input validation and the same shared core, retaining type, source protection and font-consent requirements. Existing document-capacity limits can be lower than registry limits. Generated icon handles require no filesystem root; up to 32 icons can be retained per compact catalog-asset call, subject to remaining registry capacity. No URL fetch, imported relationship execution or source overwrite is added.
 
 MCP retains up to eight document and source handles. `ingest_source` returns a source handle; `compile_data_report` consumes it. `get_document` includes revision and sources, while `get_deck` retains the legacy scene-only shape. `apply_transaction` requires a revision. `update_text`, `undo`, `redo`, `add_picture`, `add_diagram`, `measure_layout`, `import_pptx`, `open_project`, `export_project` and legacy `export_pptx` use the shared document/session behavior.
 
 One MCP answer carries at most 8 MiB, and no more than the request budget of the capacity profile or, with images, 4 MiB. Clients built on the MCP SDK end the connection when a message is above 10 MiB, which would end the server and lose every open deck. An answer above the limit is replaced by an error that names the tool, the size and the limit and says what to ask for instead, for example `get_document: the answer is 27.3 MiB (28580342 bytes), above the 8.0 MiB (8388608 bytes) that one answer may carry. Nothing was changed and every deck stays open. Call get_document with binary:"omit" …`. A tool that changes the deck has changed it by the time its answer is measured; its error says so and asks to read the current revision before any retry. The error of `ingest_source` names the `source_id` under which the source is kept, so that `close_source` can release it: a deck made from a source of that size could not be saved as PPTX, whose provenance record holds at most 2 MiB. An error can quote what its request held, such as the name of a field that does not exist; an error above 8 MiB is cut to its beginning and states its size. The id of a request goes back with its answer and is never cut: a request whose id is above 1 MiB as JSON is not carried out, and the error that says so (code -32600) has no id.
 
-`get_document({deck_id})` and `get_deck({deck_id})` return every value by default, which `verify_recovery` and `recover_presentation` need. For a deck with pictures or an opened file, pass `binary:"omit"`: every base64 value (`base64` of pictures, icons and embedded fonts, `svg` of vector pictures, and `origin.base64`, the opened file) is then `""`, and `omitted.binary` lists each as `{path, bytes}`, a JSON Pointer from the root of the answer and the size of the bytes left out. Everything else, including `revision` and `hash`, is the same as in the whole document. That answer is for reading, not for recovery; `export_pptx` saves the whole deck to a file.
+`get_document({deck_id})` and `get_deck({deck_id})` return every value by default, which `verify_recovery` and `recover_presentation` need. For a deck with pictures or an opened file, pass `binary:"omit"`: every base64 value (`base64` of pictures, icons and embedded fonts, `svg` of vector pictures, and `origin.base64`, the opened file) is then `""`, and `omitted.binary` lists each as `{path, bytes}`, a JSON Pointer from the root of the answer and the size of the bytes left out. Everything else, including `revision` and `hash`, is the same as in the whole document. Only a report names its pictures by their hash (`aislide-media:sha256:…`) instead, so that `compile_report` with the `deck_id` takes it back after a change. That answer is for reading, not for recovery; `export_pptx` saves the whole deck to a file.
 
-`object_catalog`, `design_defaults`, `design_presets` and `design_tokens` are read-only MCP tools; `design_presets` wraps its array in `{presets}` for MCP structured content and `design_tokens` takes `deck_id`. `add_object`, `update_design`, `apply_design_preset`, `apply_theme`, and `assign_layout` require `deck_id` and `expected_revision`, plus their operation-specific inputs. `add_object` also requires `slide_id`. `update_text` accepts top-level text boxes and preset-shape text. All these mutations are undoable and reject stale revisions.
+`object_catalog`, `design_defaults`, `design_presets` and `design_tokens` are read-only MCP tools; `design_presets` wraps its array in `{presets}` for MCP structured content, lists masters and layouts without their elements, and returns one complete preset for `preset_id`; `design_tokens` takes `deck_id`. `add_object`, `update_design`, `apply_design_preset`, `apply_theme`, and `assign_layout` require `deck_id` and `expected_revision`, plus their operation-specific inputs. `add_object` also requires `slide_id`. `update_text` accepts top-level text boxes and preset-shape text. All these mutations are undoable and reject stale revisions.
 
 Only `--output-dir` enables MCP file output. Each export accepts a bounded plain filename normalized to Unicode NFC: the stem must start with a Unicode letter or digit (`\p{L}`, `\p{N}`), use only Unicode letters, digits, combining marks (`\p{M}`), `_` or `-` (Japanese and other non-ASCII names are accepted, e.g. `109_取り込み量の検証結果_性能の説明.pptx`), stay within 1-80 stem scalars (1-60 for `finalize_presentation`'s `name`) and 255 UTF-8 bytes including any derived suffix (such as `.manifest.json` or `-page-NNN.png`), and reject path separators (`/` / `\`), `..`, control/format characters, Windows-forbidden characters (`<>:"|?*`), trailing whitespace or periods, and Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, including superscript digits). Exact extensions are required per operation: `.pptx` for presentation and clean-copy exports, `.potx` or `.thmx` matching the template kind, and `.png`, `.jpg` or `.pdf` matching the static format. Legacy `export_project` accepts a `.pptx` name and derives its paired `.aislide.json` checkpoint name; it does not accept an arbitrary checkpoint path. No export overwrites a file: a name that is taken is refused with an error that names the files in the way (for `export_project` the presentation, its checkpoint or both) and not their directory. When the checkpoint's name is taken only after `export_project` has published the presentation, the error names the checkpoint and also gives the path of the presentation, which is not removed. Exports are written under a temporary name in the output directory first. When another program, such as a virus scanner, keeps that file open, its removal is tried again for less than half a second; if the file stays, the export is still a success and `cleanup_errors` in its answer names the file (`finalize_presentation` reports it as `published_with_error`). No generic path or shell operation exists. Model tools declare external-world behavior because operator-approved remote inference is possible. Imported relationships remain inaccessible regardless of model permissions.

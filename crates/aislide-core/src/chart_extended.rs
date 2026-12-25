@@ -45,7 +45,7 @@ pub(crate) fn validate(kind: ChartKind, categories: &[String], series: &[ChartSe
         if categories.iter().collect::<BTreeSet<_>>().len() != categories.len() { return Err(invalid("sample group labels must be unique")); }
         crate::model::valid_text(&series[0].name, 80)?; crate::model::valid_color(&series[0].color)?;
     } else { crate::model::validate_chart(categories, series)?; }
-    if (kind == ChartKind::Histogram) != options.histogram.is_some() || (kind == ChartKind::BoxWhisker) != options.box_whisker.is_some() || matches!(kind, ChartKind::Treemap | ChartKind::Sunburst) != options.hierarchy.is_some() { return Err(invalid("chart family requires exactly its typed data options")); }
+    if (kind == ChartKind::Histogram) != options.histogram.is_some() || (kind == ChartKind::BoxWhisker) != options.box_whisker.is_some() || matches!(kind, ChartKind::Treemap | ChartKind::Sunburst) != options.hierarchy.is_some() { return Err(invalid("chart family requires exactly its typed data options: histogram takes options.histogram, box_whisker takes options.box_whisker, treemap and sunburst take options.hierarchy, and no other kind takes one of them")); }
     if kind != ChartKind::Waterfall && options.waterfall_totals.is_some() { return Err(invalid("waterfall_totals requires waterfall")); }
     if series.len() != 1 || series.iter().any(|entry| entry.kind.is_some() || entry.axis.is_some() || entry.bubble_sizes.is_some() || entry.trendline.is_some() || entry.error_bars.is_some()) {
         return Err(invalid("chartEx requires one plain series without combo, bubble, trendline or error-bar options"));
@@ -54,7 +54,9 @@ pub(crate) fn validate(kind: ChartKind, categories: &[String], series: &[ChartSe
         return Err(invalid("chartEx custom axes and data labels are not supported; omit primary_axis, secondary_axis, category_axis and data_labels (for waterfall totals, use options.waterfall_totals with 0-based category indices)"));
     }
     if kind == ChartKind::Funnel {
-        if options.waterfall_totals.is_some() || series[0].values.iter().any(|value| *value <= 0.0) { return Err(invalid("funnel requires strictly positive values and no waterfall_totals")); }
+        let problem = if options.waterfall_totals.is_some() { Some("leave options.waterfall_totals out".into()) }
+            else { crate::model::chart_format::wrong_value(series, |value| value <= 0.0).map(|place| format!("{place}; a bar chart takes such data")) };
+        if let Some(problem) = problem { return Err(invalid(&format!("funnel requires strictly positive values and no waterfall_totals: {problem}"))); }
     } else if kind == ChartKind::Waterfall {
         let totals = options.waterfall_totals.as_ref().ok_or_else(|| invalid("waterfall requires explicit waterfall_totals indices (empty means all changes)"))?;
         if totals.len() > categories.len() || totals.iter().any(|index| *index as usize >= categories.len()) || totals.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -141,6 +143,8 @@ fn chart_with_boundaries(kind: ChartKind, categories: &[String], series: &[Chart
     let (paths, values) = source_rows(categories, series, options);
     let depth = paths[0].len();
     let numeric_column = char::from(b'A' + depth as u8);
+    let look = if boundaries { crate::chart_style::Look::of(kind, categories, series, options) } else { None };
+    let parent_labels = look.map_or_else(|| options.hierarchy.as_ref().and_then(|hierarchy| hierarchy.parent_labels), |look| look.parent_labels());
     xml("cx:chartSpace", |writer| {
         writer.write_attribute("xmlns:cx", NS);
         writer.start_element("cx:chartData");
@@ -169,20 +173,22 @@ fn chart_with_boundaries(kind: ChartKind, categories: &[String], series: &[Chart
         writer.start_element("cx:chart"); writer.start_element("cx:plotArea"); writer.start_element("cx:plotAreaRegion");
         writer.start_element("cx:series"); writer.write_attribute("layoutId", match kind { ChartKind::Funnel => "funnel", ChartKind::Histogram => "clusteredColumn", ChartKind::BoxWhisker => "boxWhisker", ChartKind::Treemap => "treemap", ChartKind::Sunburst => "sunburst", _ => "waterfall" });
         writer.start_element("cx:tx"); writer.start_element("cx:txData"); text(writer, "cx:f", &format!("Sheet1!${numeric_column}$1")); text(writer, "cx:v", &series[0].name); writer.end_element(); writer.end_element();
-        writer.start_element("cx:spPr"); color(writer, &series[0].color);
-        if boundaries && kind == ChartKind::Sunburst {
-            writer.start_element("a:ln"); writer.write_attribute("w", "19050"); color(writer, "@lt1"); writer.end_element();
+        if let Some(look) = &look { look.write_extended_series(writer); } else {
+            writer.start_element("cx:spPr"); color(writer, &series[0].color);
+            if boundaries && kind == ChartKind::Sunburst {
+                writer.start_element("a:ln"); writer.write_attribute("w", "19050"); color(writer, "@lt1"); writer.end_element();
+            }
+            writer.end_element();
         }
-        writer.end_element();
         empty(writer, "cx:dataId", &[("val", "0")]);
         if let Some(totals) = &options.waterfall_totals {
             writer.start_element("cx:layoutPr"); writer.start_element("cx:subtotals");
             for index in totals { empty(writer, "cx:idx", &[("val", &index.to_string())]); }
             writer.end_element(); writer.end_element();
         }
-        if options.histogram.is_some() || options.box_whisker.is_some() || options.hierarchy.as_ref().is_some_and(|hierarchy| hierarchy.parent_labels.is_some()) {
+        if options.histogram.is_some() || options.box_whisker.is_some() || parent_labels.is_some() {
             writer.start_element("cx:layoutPr");
-            if let Some(layout) = options.hierarchy.as_ref().and_then(|hierarchy| hierarchy.parent_labels) { empty(writer, "cx:parentLabelLayout", &[("val", match layout { ParentLabelLayout::None => "none", ParentLabelLayout::Banner => "banner", ParentLabelLayout::Overlapping => "overlapping" })]); }
+            if let Some(layout) = parent_labels { empty(writer, "cx:parentLabelLayout", &[("val", match layout { ParentLabelLayout::None => "none", ParentLabelLayout::Banner => "banner", ParentLabelLayout::Overlapping => "overlapping" })]); }
             if let Some(statistics) = &options.box_whisker { empty(writer, "cx:visibility", &[("meanLine", if statistics.mean_line { "1" } else { "0" }), ("meanMarker", if statistics.mean_marker { "1" } else { "0" }), ("nonoutliers", if statistics.nonoutliers { "1" } else { "0" }), ("outliers", if statistics.outliers { "1" } else { "0" })]); }
             if let Some(histogram) = &options.histogram {
                 writer.start_element("cx:binning"); writer.write_attribute("intervalClosed", if histogram.interval_closed == IntervalClosed::Left { "l" } else { "r" });
@@ -195,16 +201,17 @@ fn chart_with_boundaries(kind: ChartKind, categories: &[String], series: &[Chart
             writer.end_element();
         }
         writer.end_element(); writer.end_element();
-        if matches!(kind, ChartKind::Waterfall | ChartKind::Histogram | ChartKind::BoxWhisker) {
+        if let Some(look) = &look { look.write_extended_axes(writer); } else if matches!(kind, ChartKind::Waterfall | ChartKind::Histogram | ChartKind::BoxWhisker) {
             writer.start_element("cx:axis"); writer.write_attribute("id", "0"); empty(writer, "cx:catScaling", &[]); empty(writer, "cx:tickLabels", &[]); writer.end_element();
             writer.start_element("cx:axis"); writer.write_attribute("id", "1"); empty(writer, "cx:valScaling", &[]); empty(writer, "cx:majorGridlines", &[]); empty(writer, "cx:tickLabels", &[]); writer.end_element();
         }
         writer.end_element();
-        if options.legend != Some(LegendPosition::Hidden) {
+        if let Some(look) = &look { look.write_extended_legend(writer); } else if options.legend != Some(LegendPosition::Hidden) {
             let position = match options.legend.unwrap_or(LegendPosition::Bottom) { LegendPosition::Bottom | LegendPosition::Hidden => "b", LegendPosition::Top => "t", LegendPosition::Left => "l", LegendPosition::Right | LegendPosition::TopRight => "r" };
             empty(writer, "cx:legend", &[("pos", position), ("align", if options.legend == Some(LegendPosition::TopRight) { "max" } else { "ctr" }), ("overlay", "0")]);
         }
         writer.end_element();
+        if let Some(look) = &look { look.write_extended_text(writer, look.text_color()); }
     })
 }
 
@@ -233,6 +240,8 @@ fn cache_level(level: Node<'_, '_>) -> Result<Vec<String>> {
 
 pub(crate) fn read(document: &roxmltree::Document<'_>, read_color: fn(Node<'_, '_>, &str) -> String) -> Result<(ChartKind, Vec<String>, Vec<ChartSeries>, ChartOptions)> {
     let root = document.root_element();
+    let style = crate::chart_style::read_extended(root, read_color); let styled = style.is_some();
+    let _own = styled.then(|| crate::native_color::Palette::enter_opt(None));
     let chart = required(root, "chart")?;
     let plot = required(chart, "plotArea")?;
     let region = required(plot, "plotAreaRegion")?;
@@ -240,13 +249,13 @@ pub(crate) fn read(document: &roxmltree::Document<'_>, read_color: fn(Node<'_, '
     let kind = match entry.attribute("layoutId") { Some("funnel") => ChartKind::Funnel, Some("waterfall") => ChartKind::Waterfall, Some("clusteredColumn") => ChartKind::Histogram, Some("boxWhisker") => ChartKind::BoxWhisker, Some("treemap") => ChartKind::Treemap, Some("sunburst") => ChartKind::Sunburst, _ => return Err(Error::Unsupported("unimplemented chartEx layout".into())) };
     if matches!(entry.attribute("hidden"), Some(value) if value != "0" && value != "false") || entry.attribute("ownerIdx").is_some() { return Err(Error::Unsupported("hidden/dependent chartEx series".into())); }
     let allowed_layout: &[&str] = match kind { ChartKind::Waterfall => &["subtotals"], ChartKind::Histogram => &["binning"], ChartKind::BoxWhisker => &["visibility", "statistics"], ChartKind::Treemap => &["parentLabelLayout"], _ => &[] };
-    if child(entry, NS, "dataLabels").is_some() || child(chart, NS, "title").is_some() || child(entry, NS, "layoutPr").is_some_and(|node| node.children().any(|child| child.is_element() && !allowed_layout.iter().any(|tag| child.has_tag_name((NS, *tag))) && !child.has_tag_name((NS, "extLst")))) {
+    if !styled && child(entry, NS, "dataLabels").is_some() || child(chart, NS, "title").is_some() || child(entry, NS, "layoutPr").is_some_and(|node| node.children().any(|child| child.is_element() && !allowed_layout.iter().any(|tag| child.has_tag_name((NS, *tag))) && !child.has_tag_name((NS, "extLst")))) {
         return Err(Error::Unsupported("chartEx unrepresented labels/title/layout options".into()));
     }
     let axes: Vec<_> = plot.children().filter(|node| node.has_tag_name((NS, "axis"))).collect();
     let mut references = entry.children().filter(|node| node.has_tag_name((NS, "axisId"))).map(|node| node.text().and_then(|value| value.parse::<u32>().ok()).ok_or_else(|| Error::Unsupported("chartEx axis reference".into()))).collect::<Result<Vec<_>>>()?;
     if matches!(kind, ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst) {
-        if !axes.is_empty() || !references.is_empty() { return Err(Error::Unsupported("funnel axes".into())); }
+        if !axes.is_empty() && !(styled && kind == ChartKind::Funnel && axes.len() == 1) || !references.is_empty() { return Err(Error::Unsupported("funnel axes".into())); }
     } else {
         if references.is_empty() {
             for role in ["catScaling", "valScaling"] {
@@ -258,9 +267,9 @@ pub(crate) fn read(document: &roxmltree::Document<'_>, read_color: fn(Node<'_, '
         let mut axis_ids = BTreeSet::new();
         for axis in axes {
             let id = axis.attribute("id").and_then(|value| value.parse::<u32>().ok()).ok_or_else(|| Error::Unsupported("chartEx axis identity".into()))?;
-            if !axis_ids.insert(id) || !references.contains(&id) || matches!(axis.attribute("hidden"), Some(value) if value != "0" && value != "false") { return Err(Error::Unsupported("chartEx axis identity/visibility".into())); }
+            if !axis_ids.insert(id) || !references.contains(&id) || !styled && matches!(axis.attribute("hidden"), Some(value) if value != "0" && value != "false") { return Err(Error::Unsupported("chartEx axis identity/visibility".into())); }
             let scaling = required(axis, if id == references[0] { "catScaling" } else { "valScaling" })?;
-            if scaling.attributes().len() != 0 || scaling.children().any(|node| node.is_element()) || axis.children().any(|node| node.is_element() && !["catScaling", "valScaling", "majorGridlines", "minorGridlines", "tickLabels", "spPr", "txPr", "extLst"].iter().any(|tag| node.has_tag_name((NS, *tag)))) {
+            if scaling.attributes().any(|attribute| !styled || attribute.name() != "gapWidth") || scaling.children().any(|node| node.is_element()) || axis.children().any(|node| node.is_element() && !(styled && node.has_tag_name((NS, "numFmt"))) && !["catScaling", "valScaling", "majorGridlines", "minorGridlines", "tickLabels", "spPr", "txPr", "extLst"].iter().any(|tag| node.has_tag_name((NS, *tag)))) {
                 return Err(Error::Unsupported("chartEx custom axis options".into()));
             }
         }
@@ -296,6 +305,7 @@ pub(crate) fn read(document: &roxmltree::Document<'_>, read_color: fn(Node<'_, '
     let legend = match child(chart, NS, "legend") {
         None => Some(LegendPosition::Hidden),
         Some(node) => match (node.attribute("pos").unwrap_or("r"), node.attribute("align").unwrap_or("ctr")) {
+            ("t", "min") if styled => None, ("b", "ctr") if styled => Some(LegendPosition::Bottom),
             ("b", "ctr") => None, ("t", "ctr") => Some(LegendPosition::Top), ("l", "ctr") => Some(LegendPosition::Left),
             ("r", "ctr") => Some(LegendPosition::Right), ("r", "max") => Some(LegendPosition::TopRight),
             _ => return Err(Error::Unsupported("chartEx legend alignment".into())),
@@ -344,6 +354,12 @@ pub(crate) fn read(document: &roxmltree::Document<'_>, read_color: fn(Node<'_, '
         options.hierarchy = Some(HierarchyOptions { paths: (0..categories.len()).map(|index| levels.iter().rev().map(|level| level[index].clone()).collect()).collect(), parent_labels });
     }
     let series = vec![ChartSeries { name, values, color: shade, ..Default::default() }];
+    let fills = crate::chart_style::read_fills(entry, read_color);
+    if styled {
+        options.style = style;
+        crate::chart_style::settle_extended(kind, &categories, &series, &mut options, plot.descendants().any(|node| node.has_tag_name((NS, "majorGridlines"))), &fills);
+    }
+    crate::chart_style::check_fills(kind, &categories, &series, &options, &fills);
     crate::model::chart_format::validate(kind, &categories, &series, &options)?;
     Ok((kind, categories, series, options))
 }

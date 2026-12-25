@@ -7,7 +7,7 @@
 .parts-count { font-size: 14px; color: var(--muted); }
 .parts-presets { display: flex; flex-direction: column; gap: 10px; }
 .part-preset { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; text-align: left; padding: 16px; border: 1px solid var(--input-border); background: var(--surface); border-radius: var(--radius); color: var(--text); min-height: 112px; overflow-wrap: anywhere; }
-.part-preset.active { border-color: var(--action); border-left-width: 4px; padding-left: 13px; }
+.part-preset.active { border-color: var(--action); box-shadow: inset 0 0 0 1px var(--action); }
 .part-preset:hover { background: var(--action-soft); }
 .part-preset span, .part-preset small { font-size: 14px; color: var(--muted); }
 .part-preset strong { font-size: 16px; font-weight: 700; }
@@ -41,7 +41,6 @@
   .parts-count { display: none; }
   .parts-presets { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
   .part-preset { flex: 0 0 176px; min-height: 96px; padding: 12px; }
-  .part-preset.active { padding-left: 9px; }
   .part-editor { padding: 12px 12px 0; }
   .part-title-fields { grid-template-columns: minmax(0, 1fr); }
   .part-actions > span { display: none; }

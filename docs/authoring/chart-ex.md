@@ -80,6 +80,13 @@ computed bin counts are never substituted into its embedded workbook.
   are rejected for these families. Waterfall has distinct category/value
   axis identities with implicit series association; funnel has no axes.
 - Statistical and hierarchy options follow the dedicated contracts above.
+- A new chart of these kinds gets a [designed look](chart-look.md)
+  (`options.style`): text size and colors as `cx:txPr`, the axis, gap and
+  label elements that Office writes for such charts by default, and in a
+  waterfall a fill for every step (`cx:dataPt`). This form
+  passes the schema check. The Office results on this page were obtained with
+  charts without a style, whose XML is unchanged. PowerPoint has not opened
+  the styled form yet.
 
 Example chart data, usable in a scene chart element (add its ID and bounds):
 

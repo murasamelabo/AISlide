@@ -223,4 +223,4 @@ PPTX の作成・MCP の変更・公開はまだ行わないでください。
 
 実資料では S1 を出典名、ページ・節・表セル等の位置、取得日、バージョン、適用条件を持つ根拠 ID に置き換え、仮定は仮定として残します。出典画像が必須なら利用者が承認したローカル原図を登録し、再描画で代用しません。画像のバイナリや base64 は会話へ出力しません。
 
-作成時の `setup`、余白、単一入力の rich text、画像一括登録の条件は [日本語技術資料の実行手順](../../docs/authoring/README.md#japanese-technical-decks) を参照してください。公開スキーマにない操作や自動階層レイアウトを前提にせず、`discover_tools` / `get_tool_schema` で接続先の機能を確認します。
+作成時の `setup`、余白、単一入力の rich text、画像一括登録の条件は [日本語技術資料の実行手順](../../docs/authoring/README.md#japanese-technical-decks) を参照してください。公開スキーマにない操作を前提にせず、`discover_tools` / `get_tool_schema` で接続先の機能を確認します。

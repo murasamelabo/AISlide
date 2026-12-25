@@ -13,7 +13,7 @@
 //! only blur, distance, start/end alpha and fade end position are adjustable.
 //! Text warps are eight validated default-adjustment bodyPr presets;
 //! shape effects are not rich-run WordArt fills/outlines or 3D text.
-//! Shape adj is limited to roundRect [0,50000], chevron/triangle [0,100000].
+//! Shape adjustments are the named numbers of the preset (`preset_shapes`), without formulas.
 //! Picture masks are native prstGeom plus the existing srcRect crop.
 //! None/empty visuals preserve authored legacy XML; unsupported native subtrees
 //! remain raw and replacements fail closed. Office and UI rendering still need
@@ -91,11 +91,19 @@ pub fn sample_slide_pixel(document: &crate::document::Document, slide_id: &str, 
     let deck = &document.deck;
     if x>=deck.width || y>=deck.height { return Err(Error::Invalid("sample coordinates must be inside the slide".into())); }
     let index = deck.slides.iter().position(|slide| slide.id==slide_id).ok_or_else(|| Error::Invalid("sample slide not found".into()))?;
-    let rendered = crate::export_static::export_static(deck,&crate::export_static::ExportOptions { page_indices:Some(vec![index]),..Default::default() })?;
+    let rendered = crate::export_static::export_document_static(document,&crate::export_static::ExportOptions { page_indices:Some(vec![index]),..Default::default() })?;
     let artifact = rendered.artifacts.first().ok_or_else(|| Error::Invalid("sample render missing".into()))?;
     let image = image::load_from_memory_with_format(&artifact.bytes,image::ImageFormat::Png).map_err(|_| Error::Invalid("sample raster decode failed".into()))?.to_rgba8();
     let pixel = image.get_pixel(x,y).0;
     Ok(serde_json::json!({"x":x,"y":y,"color":format!("{:02X}{:02X}{:02X}",pixel[0],pixel[1],pixel[2]),"rgba":pixel,"warnings":rendered.warnings,"office_parity_verified":false}))
+}
+
+impl VisualStyle {
+    /// The colors of the style. Like a fill, each may name a slot of the theme.
+    pub(crate) fn colors_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let stops = match &mut self.gradient { Some(Gradient::Linear { stops, .. } | Gradient::Radial { stops, .. }) => stops.as_mut_slice(), None => &mut [] };
+        stops.iter_mut().map(|stop| &mut stop.color).chain(self.shadow.as_mut().map(|shadow| &mut shadow.color)).chain(self.glow.as_mut().map(|glow| &mut glow.color))
+    }
 }
 
 impl Element {
@@ -132,7 +140,8 @@ pub fn validate(element: &Element) -> Result<()> {
     if let Some(gradient) = &style.gradient {
         let stops = gradient.stops();
         if !(2..=16).contains(&stops.len()) || stops.windows(2).any(|pair| pair[0].offset > pair[1].offset) { return Err(Error::Invalid("gradient needs 2-16 ordered stops".into())); }
-        if fill != Some(stops[0].color.as_str()) || style.opacity.is_some() { return Err(Error::Invalid("gradient first color must equal base fill; use stop opacity instead of visual.opacity".into())); }
+        if fill != Some(stops[0].color.as_str()) { return Err(Error::Invalid(format!("the first color of a gradient ({}) must be the fill of its shape ({}); give both the same color, or leave the gradient out for a plain color", stops[0].color, fill.unwrap_or("none")))); }
+        if style.opacity.is_some() { return Err(Error::Invalid("a gradient has the opacity of its stops; leave visual.opacity out".into())); }
         for stop in stops { bounded(stop.offset, 0.0, 1.0)?; bounded(stop.opacity, 0.0, 1.0)?; crate::model::valid_color(&stop.color)?; }
         match gradient { Gradient::Linear { angle, .. } => positive_angle(*angle)?, Gradient::Radial { center, .. } => { for value in center { bounded(*value, 0.0, 1.0)?; } } }
     }
@@ -143,8 +152,14 @@ pub fn validate(element: &Element) -> Result<()> {
     if style.text_warp.is_some() && !matches!(element, Element::Text { .. } | Element::Shape { .. }) { return Err(Error::Invalid("text warp requires a text body".into())); }
     if !style.adjustments.is_empty() {
         let Element::Shape { preset, .. } = element else { return Err(Error::Invalid("adjustments require a preset shape".into())); };
-        let maximum = match preset.as_str() { "roundRect" => 50000, "chevron" | "triangle" => 100000, _ => return Err(Error::Unsupported("adjustments supported only for roundRect, chevron, triangle".into())) };
-        if style.adjustments.len() != 1 || style.adjustments[0].name != "adj" || !(0..=maximum).contains(&style.adjustments[0].value) { return Err(Error::Invalid("preset adjustment must be one bounded adj value".into())); }
+        for (index, ShapeAdjustment { name, value }) in style.adjustments.iter().enumerate() {
+            let Some(range) = crate::preset_shapes::adjustment_range(preset, name) else {
+                let known: Vec<&str> = crate::preset_shapes::adjustments(preset).into_iter().flatten().map(|(name, _)| name.as_str()).collect();
+                return Err(Error::Unsupported(if known.is_empty() { format!("the shape {preset} has no adjustment") } else { format!("the shape {preset} has no adjustment '{name}', only {}", known.join(", ")) }));
+            };
+            if !range.contains(value) { return Err(Error::Invalid(format!("the adjustment '{name}' of {preset} must be {} to {}", range.start(), range.end()))); }
+            if style.adjustments[..index].iter().any(|other| other.name == *name) { return Err(Error::Invalid(format!("the adjustment '{name}' of {preset} is given twice"))); }
+        }
     }
     if style.picture_mask.is_some() && !matches!(element, Element::Picture { .. }) { return Err(Error::Invalid("picture mask requires a picture".into())); }
     if !style.connection_sites.is_empty() {
@@ -160,7 +175,7 @@ pub fn validate(element: &Element) -> Result<()> {
 }
 
 type Edits = Vec<(Range<usize>, String)>;
-const ORDER: &[&str] = &["xfrm", "prstGeom", "custGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"];
+pub(crate) const ORDER: &[&str] = &["xfrm", "prstGeom", "custGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"];
 fn number(value: f64, unit: f64) -> String { (value * unit).round().to_string() }
 fn color_xml(color: &str, opacity: f64) -> String {
     let (tag, value) = color.strip_prefix('@').map_or(("srgbClr", color), |slot| ("schemeClr", slot));
@@ -190,7 +205,7 @@ fn insert(xml: &str, parent: Node<'_, '_>, fragment: &str, order: &[&str], name:
     let before = parent.children().find(|node| node.is_element() && order.iter().position(|tag| *tag == node.tag_name().name()).is_some_and(|position| position > rank));
     crate::native_save::insert_child(xml, parent, fragment, before, edits)
 }
-fn replace(xml: &str, parent: Node<'_, '_>, names: &[&str], fragment: &str, order: &[&str], edits: &mut Edits) -> Result<()> {
+pub(crate) fn replace(xml: &str, parent: Node<'_, '_>, names: &[&str], fragment: &str, order: &[&str], edits: &mut Edits) -> Result<()> {
     let nodes: Vec<_> = parent.children().filter(|node| node.tag_name().namespace() == Some(A) && names.contains(&node.tag_name().name())).collect();
     if let Some(first) = nodes.first() {
         edits.push((first.range(), fragment.into()));
@@ -266,11 +281,23 @@ pub(crate) fn read_color(node: Node<'_, '_>) -> Result<(String, f64)> {
     Ok((color, opacity))
 }
 
-pub(crate) fn read(node: Node<'_, '_>) -> Result<Option<VisualStyle>> {
+/// Whether the letters of a text follow a line that the model does not have, or not with these adjustments.
+pub(crate) fn adjusted_warp(node: Node<'_, '_>) -> bool {
+    let warp = child(node, P, "txBody").and_then(|node| child(node, A, "bodyPr")).and_then(|node| child(node, A, "prstTxWarp"));
+    warp.is_some_and(|warp| {
+        let preset = warp.attribute("prst").unwrap_or("textNoShape");
+        preset != "textNoShape" && (child(warp, A, "avLst").is_some_and(|list| list.children().any(|node| node.is_element())) || !TextWarp::ALL.into_iter().any(|known| known.preset() == preset))
+    })
+}
+
+/// The visual style of a shape, a picture, a connector or a group. `element` is what the reader made of `node`. `look` is that of the shape in the
+/// second reading and has its effects, in which the theme takes part. The opacity and the gradient of its fill belong to the kinds of elements that
+/// have a fill, and are left to the caller then.
+pub(crate) fn read(node: Node<'_, '_>, element: &Element, look: Option<&crate::shape_style::Look>) -> Result<Option<VisualStyle>> {
     let mut style = VisualStyle::default();
     let Some(parent) = child(node, P, if node.has_tag_name((P, "grpSp")) { "grpSpPr" } else { "spPr" }) else { return Ok(None); };
     if let Some(transform) = child(parent, A, "xfrm") {
-        if !node.has_tag_name((P, "cxnSp")) && crate::native::connector_marker(node).is_none() {
+        if !node.has_tag_name((P, "cxnSp")) && !matches!(element, Element::Connector { .. }) {
             let rotation = numeric(transform, "rot", 0.0)? / 60000.0;
             if rotation != 0.0 { style.rotation = Some(rotation); }
             style.flip_h = is_true(transform, "flipH"); style.flip_v = is_true(transform, "flipV");
@@ -278,10 +305,12 @@ pub(crate) fn read(node: Node<'_, '_>) -> Result<Option<VisualStyle>> {
     }
     style.hidden = properties(node).is_some_and(|node| is_true(node, "hidden"));
     style.locked = locks(node).and_then(|(node, tag)| child(node, A, tag)).is_some_and(|node| ["noMove", "noResize", "noRot"].iter().all(|name| is_true(node, name)));
-    if let Some(fill) = child(parent, A, "solidFill") {
+    if let Some(look) = look { style.shadow = look.shadow.clone(); style.glow = look.glow.clone(); style.soft_edge = look.soft_edge; style.reflection = look.reflection.clone(); }
+    let own = Some(parent).filter(|_| look.is_none());
+    if let Some(fill) = own.and_then(|parent| child(parent, A, "solidFill")) {
         if fill.descendants().any(|node| node.has_tag_name((A, "alpha"))) { style.opacity = Some(read_color(fill)?.1); }
     }
-    if let Some(gradient) = child(parent, A, "gradFill") {
+    if let Some(gradient) = own.and_then(|parent| child(parent, A, "gradFill")) {
         let stops = child(gradient, A, "gsLst").ok_or_else(|| Error::Invalid("gradient stops missing".into()))?.children().filter(|node| node.has_tag_name((A, "gs"))).map(|node| { let (color, opacity) = read_color(node)?; Ok(GradientStop { offset: numeric(node, "pos", 0.0)? / 100000.0, color, opacity }) }).collect::<Result<Vec<_>>>()?;
         style.gradient = Some(if let Some(linear) = child(gradient, A, "lin") { Gradient::Linear { angle: numeric(linear, "ang", 0.0)? / 60000.0, stops } }
         else if let Some(path) = child(gradient, A, "path").filter(|node| node.attribute("path") == Some("circle")) {
@@ -289,7 +318,7 @@ pub(crate) fn read(node: Node<'_, '_>) -> Result<Option<VisualStyle>> {
             Gradient::Radial { center: [numeric(rect, "l", 0.0)? / 100000.0, numeric(rect, "t", 0.0)? / 100000.0], stops }
         } else { return Err(Error::Unsupported("gradient geometry".into())); });
     }
-    if let Some(effects) = child(parent, A, "effectLst") { for effect in effects.children().filter(|node| node.is_element()) { if effect.tag_name().namespace() != Some(A) { continue; } match effect.tag_name().name() {
+    if let Some(effects) = own.and_then(|parent| child(parent, A, "effectLst")) { for effect in effects.children().filter(|node| node.is_element()) { if effect.tag_name().namespace() != Some(A) { continue; } match effect.tag_name().name() {
         "glow" => { let (color, opacity) = read_color(effect)?; style.glow = Some(Glow { color, opacity, radius: numeric(effect, "rad", 0.0)? / 9525.0 }); }
         "outerShdw" => { let (color, opacity) = read_color(effect)?; style.shadow = Some(Shadow { color, opacity, blur: numeric(effect, "blurRad", 0.0)? / 9525.0, distance: numeric(effect, "dist", 0.0)? / 9525.0, angle: numeric(effect, "dir", 0.0)? / 60000.0 }); }
         "softEdge" => style.soft_edge = Some(numeric(effect, "rad", 0.0)? / 9525.0),
@@ -297,21 +326,38 @@ pub(crate) fn read(node: Node<'_, '_>) -> Result<Option<VisualStyle>> {
         _ => {}
     } } }
     if let Some(warp) = child(node, P, "txBody").and_then(|node| child(node, A, "bodyPr")).and_then(|node| child(node, A, "prstTxWarp")) {
-        if child(warp, A, "avLst").is_some_and(|list| list.children().any(|node| node.is_element())) { return Err(Error::Unsupported("nondefault WordArt adjustments retained as raw XML".into())); }
+        if child(warp, A, "avLst").is_some_and(|list| list.children().any(|node| node.is_element())) {
+            if look.is_none() { return Err(Error::Unsupported("nondefault WordArt adjustments retained as raw XML".into())); }
+            crate::reading::touch();
+        }
         style.text_warp = TextWarp::ALL.into_iter().find(|preset| Some(preset.preset()) == warp.attribute("prst"));
     }
-    if node.has_tag_name((P, "sp")) {
+    // A text has no outline in the model.
+    let outlined = look.is_none() || !matches!(element, Element::Text { .. });
+    if node.has_tag_name((P, "sp")) && outlined {
         if let Some(geometry) = child(parent,A,"custGeom") {
             if let Some((_, adjustments, sites)) = crate::vector::read_connection_geometry(geometry)? {
                 style.adjustments = adjustments; style.connection_sites = sites;
-            } else if crate::vector::native_requires_override(geometry) { style.path = Some(crate::vector::read_path(geometry)?); }
+            } else if crate::vector::native_requires_override(geometry) && (look.is_none() || matches!(element, Element::Polygon { .. })) { style.path = Some(crate::vector::read_path(geometry, look.map(|look| look.surface.visible()))?); }
+        } else if let (Some(look), Element::Polygon { width, height, .. }) = (look, element) {
+            style.path = crate::preset_path::read(parent, [*width, *height], look.surface.visible()).filter(crate::vector::VectorPath::requires_override);
         }
     }
     if node.has_tag_name((P, "pic")) {
-        if child(parent,A,"custGeom").is_some() { return Err(Error::Unsupported("custom picture mask retained as raw XML".into())); }
-        style.picture_mask = match child(parent, A, "prstGeom").and_then(|node| node.attribute("prst")) { Some("ellipse") => Some(PictureMask::Ellipse), Some("roundRect") => Some(PictureMask::RoundRect), Some("diamond") => Some(PictureMask::Diamond), Some("hexagon") => Some(PictureMask::Hexagon), Some("rect") | None => None, _ => return Err(Error::Unsupported("picture mask geometry".into())) };
+        if child(parent,A,"custGeom").is_some() {
+            if look.is_none() { return Err(Error::Unsupported("custom picture mask retained as raw XML".into())); }
+            crate::reading::touch();
+        }
+        style.picture_mask = match child(parent, A, "prstGeom").and_then(|node| node.attribute("prst")) { Some("ellipse") => Some(PictureMask::Ellipse), Some("roundRect") => Some(PictureMask::RoundRect), Some("diamond") => Some(PictureMask::Diamond), Some("hexagon") => Some(PictureMask::Hexagon), Some("rect") | None => None,
+            // The model shows a picture whole where it has no mask that is near.
+            Some(other) if look.is_some() => {
+                crate::reading::touch();
+                match crate::native::nearest_outline(other) { Some("ellipse") => Some(PictureMask::Ellipse), Some("roundRect") => Some(PictureMask::RoundRect), Some("diamond") => Some(PictureMask::Diamond), Some("hexagon") => Some(PictureMask::Hexagon), _ => None }
+            }
+            _ => return Err(Error::Unsupported("picture mask geometry".into())),
+        };
         if let Some(alpha) = child(node, P, "blipFill").and_then(|node| child(node, A, "blip")).and_then(|node| child(node, A, "alphaModFix")) { style.opacity = Some(numeric(alpha, "amt", 100000.0)? / 100000.0); }
-    } else if node.has_tag_name((P, "sp")) {
+    } else if node.has_tag_name((P, "sp")) && outlined {
         if let Some(geometry) = child(parent, A, "prstGeom").filter(|node| matches!(node.attribute("prst"), Some("roundRect" | "chevron" | "triangle"))) {
             for guide in child(geometry, A, "avLst").into_iter().flat_map(|node| node.children()).filter(|node| node.is_element()) {
                 let name = guide.attribute("name").unwrap_or("");
@@ -322,6 +368,24 @@ pub(crate) fn read(node: Node<'_, '_>) -> Result<Option<VisualStyle>> {
         }
     }
     Ok((style != VisualStyle::default()).then_some(style))
+}
+
+/// The adjustments of a preset shape that `read` leaves out: those of all presets but three. A list with a formula, or with a name or a value that
+/// the model does not take, says nothing here: the shape is shown in the proportions of its preset, and the file keeps the list.
+pub(crate) fn read_proportions(node: Node<'_, '_>) -> Vec<ShapeAdjustment> {
+    let Some(geometry) = child(node, P, "spPr").and_then(|node| child(node, A, "prstGeom")) else { return Vec::new(); };
+    let preset = geometry.attribute("prst").unwrap_or("");
+    if crate::preset_shapes::earlier() || matches!(preset, "roundRect" | "chevron" | "triangle") { return Vec::new(); }
+    let mut found: Vec<ShapeAdjustment> = Vec::new();
+    for guide in child(geometry, A, "avLst").into_iter().flat_map(|node| node.children()).filter(|node| node.is_element()) {
+        let name = guide.attribute("name").unwrap_or("");
+        let value = guide.attribute("fmla").and_then(|formula| formula.strip_prefix("val ")).and_then(|value| value.trim().parse().ok());
+        match value.filter(|value| crate::preset_shapes::adjustment_range(preset, name).is_some_and(|range| range.contains(value)) && found.iter().all(|other| other.name != name)) {
+            Some(value) => found.push(ShapeAdjustment { name: name.into(), value }),
+            None => return Vec::new(),
+        }
+    }
+    found
 }
 
 pub(crate) fn signature(node: Node<'_, '_>, references: bool) -> serde_json::Value {
@@ -352,7 +416,9 @@ fn picture_changed(old: &Element, new: &Element) -> bool {
 /// Patches only represented visual properties, never an entire native shape.
 /// Unmodeled XML inside a replaced paint/effect/geometry subtree blocks edits;
 /// sibling extensions and unrelated attributes remain byte-for-byte intact.
-pub(crate) fn patch(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, previous: Node<'_, '_>, old: &Element, new: &Element, edits: &mut Edits) -> Result<()> {
+/// `look` is that of the shape in the file where the deck has what a shape takes from its theme (`native_look`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn patch(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, previous: Node<'_, '_>, old: &Element, new: &Element, look: Option<&crate::shape_style::Look>, edits: &mut Edits) -> Result<()> {
     if matches!(new, Element::Table { .. } | Element::Chart { .. }) { return Ok(()); }
     if let (Element::Picture { base64, svg: Some(svg), .. }, Element::Picture { base64: next, svg: Some(next_svg), .. }) = (old,new) {
         if base64 != next && svg == next_svg { return Err(Error::Invalid("raster edits must remove or replace the retained SVG in the same element replacement".into())); }
@@ -362,16 +428,13 @@ pub(crate) fn patch(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'
     let parent = child(node, P, tag).ok_or_else(|| Error::Unsupported("native visual properties missing".into()))?;
     let expected = child(previous, P, tag).ok_or_else(|| Error::Invalid("previous visual properties missing".into()))?;
     let next_parent = child(next, P, tag).ok_or_else(|| Error::Invalid("generated visual properties missing".into()))?;
-    if let (Element::Group { children: old_children, .. }, Element::Group { children: new_children, .. }) = (old,new) {
-        let origin = child(parent,A,"xfrm").and_then(|node| child(node,A,"chOff"));
-        if origin.is_some_and(|node| node.attribute("x") != Some("0") || node.attribute("y") != Some("0")) && old_children.iter().map(|element| element.bounds().0).collect::<Vec<_>>() != new_children.iter().map(|element| element.bounds().0).collect::<Vec<_>>() {
-            return Err(Error::Unsupported("nonzero native group origins preserve child topology; edit child visuals/positions without reparenting".into()));
-        }
-    }
     if (before.rotation, before.flip_h, before.flip_v) != (after.rotation, after.flip_h, after.flip_v) {
-        let transform = child(parent, A, "xfrm").ok_or_else(|| Error::Unsupported("detach inherited geometry before applying visual transforms".into()))?;
+        // The frame of a text that goes back to its layout is taken away with its turn.
+        let transform = child(parent, A, "xfrm").filter(|_| !matches!(new, Element::Text { format, .. } if format.inherit_layout));
+        // `native_save` has written the whole frame with its turn, or the text goes back to that of its layout.
+        if transform.is_none() && look.is_none() { return Err(Error::Unsupported("detach inherited geometry before applying visual transforms".into())); }
         for (name, changed, value) in [("rot", before.rotation != after.rotation, number(after.rotation.unwrap_or(0.0), 60000.0)), ("flipH", before.flip_h != after.flip_h, u8::from(after.flip_h).to_string()), ("flipV", before.flip_v != after.flip_v, u8::from(after.flip_v).to_string())] {
-            if changed { crate::native_save::set_attribute(xml, transform, name, &value, edits)?; }
+            if let Some(transform) = transform.filter(|_| changed) { crate::native_save::set_attribute(xml, transform, name, &value, edits)?; }
         }
     }
     if before.hidden != after.hidden { crate::native_save::set_attribute(xml, properties(node).ok_or_else(|| Error::Unsupported("native nonvisual properties missing".into()))?, "hidden", if after.hidden { "1" } else { "0" }, edits)?; }
@@ -380,11 +443,12 @@ pub(crate) fn patch(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'
         if let Some(lock) = child(parent, A, tag) { for name in ["noMove", "noResize", "noRot"] { crate::native_save::set_attribute(xml, lock, name, if after.locked { "1" } else { "0" }, edits)?; } }
         else if after.locked { insert(xml, parent, &format!("<a:{tag} xmlns:a=\"{A}\" noMove=\"1\" noResize=\"1\" noRot=\"1\"/>"), &[tag, "stCxn", "endCxn", "extLst"], tag, edits)?; }
     }
-    let fill = |element: &Element| match element { Element::Rect { fill, .. } | Element::Polygon { fill, .. } | Element::Shape { fill, .. } => Some(fill.clone()), _ => None };
+    if let Some(look) = look { crate::native_look::patch(xml, node, parent, generated, next_parent, old, new, look, edits)?; }
+    let fill = |element: &Element| match element { Element::Rect { fill, .. } | Element::Polygon { fill, .. } | Element::Shape { fill, .. } if look.is_none() => Some(fill.clone()), _ => None };
     if fill(new).is_some() && (fill(old) != fill(new) || before.opacity != after.opacity || before.gradient != after.gradient) {
         replace_generated(xml, parent, generated, next_parent, expected, &["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"], ORDER, edits)?;
     }
-    if (&before.shadow, &before.glow, before.soft_edge, &before.reflection) != (&after.shadow, &after.glow, after.soft_edge, &after.reflection) {
+    if look.is_none() && (&before.shadow, &before.glow, before.soft_edge, &before.reflection) != (&after.shadow, &after.glow, after.soft_edge, &after.reflection) {
         replace_generated(xml, parent, generated, next_parent, expected, &["effectLst", "effectDag"], ORDER, edits)?;
     }
     if before.text_warp != after.text_warp {
@@ -398,7 +462,16 @@ pub(crate) fn patch(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'
         (Element::Picture { .. }, Element::Picture { .. }) => before.picture_mask != after.picture_mask,
         _ => false,
     };
-    if geometry_changed { replace_generated(xml, parent, generated, next_parent, expected, &["prstGeom", "custGeom"], ORDER, edits)?; }
+    // The path of a preset is another one in another size. The deck has the one that it read, and the shape gets that where they are not the same.
+    let resized = { let ((.., width, height), (.., next_width, next_height)) = (old.bounds(), new.bounds()); (width, height) != (next_width, next_height) };
+    let drawn = matches!(new, Element::Polygon { .. }) && child(parent, A, "prstGeom").is_some();
+    if geometry_changed || drawn && resized && look.is_some_and(|look| !crate::preset_path::fits(parent, new, look.surface.visible())) {
+        // Another preset or mask replaces the outline whatever it was, so an object with one that the model does not have can get it.
+        let preset = drawn || matches!((old, new), (Element::Shape { preset, .. }, Element::Shape { preset: next, .. }) if preset != next) || matches!(new, Element::Picture { .. });
+        if look.is_some() && preset { replace(xml, parent, &["prstGeom", "custGeom"], &next_parent.children().find(|node| node.has_tag_name((A, "prstGeom")) || node.has_tag_name((A, "custGeom"))).map(|node| crate::native_save::fragment(generated, node)).unwrap_or_default(), ORDER, edits)?; }
+        else { replace_generated(xml, parent, generated, next_parent, expected, &["prstGeom", "custGeom"], ORDER, edits)?; }
+    }
+    if look.is_some() && !matches!(new, Element::Picture { .. }) { return Ok(()); }
     let outline_changed = matches!((old,new), (Element::Shape { stroke, stroke_width, .. }, Element::Shape { stroke: next, stroke_width: next_width, .. }) | (Element::Polygon { stroke, stroke_width, .. }, Element::Polygon { stroke: next, stroke_width: next_width, .. }) if stroke != next || stroke_width != next_width);
     if outline_changed { replace_generated(xml, parent, generated, next_parent, expected, &["ln"], ORDER, edits)?; }
     if let (Element::Connector { routing: Some(before), color, stroke_width, arrow, .. }, Element::Connector { routing: Some(after), color: next_color, stroke_width: next_width, arrow: next_arrow, .. }) = (old, new) {

@@ -1,17 +1,30 @@
 ﻿import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, X, Rows3, Columns3, Minus } from 'lucide-react'
-import type { Element, Theme } from './types'
+import type { Element, TableOperation, Theme } from './types'
 import { textStyle } from './design'
 import { RunControls, selectedRunStyle, unicodeRange } from './TextControls'
 import type { TextDraftAdapters, TextElement } from './TextControls'
 import type { RunStyle } from './types'
 import { core } from './api'
 
-export type InlineEditorProps = TextDraftAdapters & { element: Element; theme?: Theme; onCommit: (element: Element) => Promise<void>; onCancel: () => void; onDraftChange?: (dirty: boolean) => void; onBusy?: (busy: boolean) => void; disabled?: boolean; spellCheck?: boolean }
+/** Tables whose rows or columns came or went are committed with the `operations` that lead to them: the rows alone do not say which ones those are. */
+export type InlineEditorProps = TextDraftAdapters & { element: Element; theme?: Theme; onCommit: (element: Element, operations?: TableOperation[]) => Promise<void>; onCancel: () => void; onDraftChange?: (dirty: boolean) => void; onBusy?: (busy: boolean) => void; disabled?: boolean; spellCheck?: boolean }
 
 export function InlineEditor(props: InlineEditorProps) {
   return <InlineEditorDraft key={props.element.id} {...props} />
+}
+
+/** The edits from `before` to a table with these `rows`, of whose cells the first ones up to `kept` were there all the time. */
+function tableOperations(before: string[][], rows: string[][], kept: { rows: number; columns: number }): TableOperation[] {
+  const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from) }, (_, index) => from + index)
+  return [
+    ...range(kept.rows, before.length).reverse().map((index) => ({ op: 'remove_row' as const, index })),
+    ...range(kept.columns, before[0].length).reverse().map((index) => ({ op: 'remove_column' as const, index })),
+    ...range(0, kept.rows).flatMap((row) => range(0, kept.columns).filter((column) => rows[row][column] !== before[row][column]).map((column) => ({ op: 'set_cell_text' as const, row, column, text: rows[row][column] }))),
+    ...range(kept.rows, rows.length).map((index) => ({ op: 'insert_row' as const, index, values: rows[index].slice(0, kept.columns) })),
+    ...range(kept.columns, rows[0].length).map((index) => ({ op: 'insert_column' as const, index, values: rows.map((cells) => cells[index]) })),
+  ]
 }
 
 function InlineEditorDraft({ element, theme, onCommit, onCancel, onDraftChange, onBusy, disabled = false, spellCheck = false,
@@ -21,6 +34,10 @@ function InlineEditorDraft({ element, theme, onCommit, onCancel, onDraftChange, 
   const [draft, setDraft] = useState<Element>(structuredClone(element))
   const [texts, setTexts] = useState<Record<string, string>>({})
   const [cellTexts, setCellTexts] = useState<Record<string, string>>({})
+  const table = element.type === 'table' ? element.rows : undefined
+  // A row that is removed and added again is a new one.
+  const [kept, setKept] = useState({ rows: table?.length ?? 0, columns: table?.[0].length ?? 0 })
+  const resized = table && draft.type === 'table' && (kept.rows < Math.max(table.length, draft.rows.length) || kept.columns < Math.max(table[0].length, draft.rows[0].length))
   const [selection, setSelection] = useState<{ id: string; start: number; end: number } | null>(null)
   const [error, setError] = useState('')
   const [working, setBusy] = useState(false)
@@ -30,7 +47,7 @@ function InlineEditorDraft({ element, theme, onCommit, onCancel, onDraftChange, 
   const composing = useRef(false)
   const pending = useRef(false)
   const cancelled = useRef(false)
-  const hasDraft = JSON.stringify(draft) !== JSON.stringify(element) || Object.keys(texts).length > 0 || Object.keys(cellTexts).length > 0
+  const hasDraft = Boolean(resized) || JSON.stringify(draft) !== JSON.stringify(element) || Object.keys(texts).length > 0 || Object.keys(cellTexts).length > 0
   useEffect(() => { onDraftChange?.(hasDraft); return () => onDraftChange?.(false) }, [hasDraft, onDraftChange])
   useEffect(() => {
     cancelled.current = false
@@ -74,6 +91,7 @@ function InlineEditorDraft({ element, theme, onCommit, onCancel, onDraftChange, 
   }
   async function prepare(target: Element): Promise<Element> {
     if (target.type === 'table') {
+      if (resized) return { ...target, rows: target.rows.map((cells, row) => cells.map((text, column) => cellTexts[`${row}:${column}`] ?? text)) }
       let prepared: Element = target
       for (const [row, cells] of target.rows.entries()) {
         for (const [column, text] of cells.entries()) {
@@ -111,7 +129,7 @@ function InlineEditorDraft({ element, theme, onCommit, onCancel, onDraftChange, 
   async function commit() {
     if (pending.current || busy || composing.current || cancelled.current) return
     pending.current = true; setBusy(true); onBusy?.(true); setError('')
-    try { const prepared = await prepare(draft); if (!cancelled.current) { await onCommit(prepared); if (!cancelled.current) onCancel() } }
+    try { const prepared = await prepare(draft); if (!cancelled.current) { await onCommit(prepared, resized && prepared.type === 'table' ? tableOperations(table, prepared.rows, kept) : undefined); if (!cancelled.current) onCancel() } }
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)) }
     finally { pending.current = false; if (!cancelled.current) setBusy(false); onBusy?.(false) }
   }
@@ -125,7 +143,7 @@ function InlineEditorDraft({ element, theme, onCommit, onCancel, onDraftChange, 
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void commit() }
     }}>
     {(draft.type === 'text' || draft.type === 'shape') && <textarea aria-label="Slide text editor" className="inline-text" maxLength={8000} disabled={busy} style={textStyle(draft, theme)} {...textInput(draft)} />}
-    {draft.type === 'group' && <div style={{ width: draft.view_width, height: draft.view_height, transformOrigin: 'top left', transform: `scale(${draft.width / draft.view_width}, ${draft.height / draft.view_height})` }}>{draft.children.map((child) => (child.type === 'text' || child.type === 'shape') && <textarea key={child.id} aria-label={`Group text ${child.id}`} className="inline-text" disabled={busy} maxLength={8000} style={{ ...textStyle(child, theme), position: 'absolute', left: child.x, top: child.y, width: child.width, height: child.height }} {...textInput(child)} />)}</div>}
+    {draft.type === 'group' && <div style={{ width: draft.view_width, height: draft.view_height, transformOrigin: 'top left', transform: `scale(${draft.width / draft.view_width}, ${draft.height / draft.view_height})` }}>{draft.children.map((child) => (child.type === 'text' || child.type === 'shape') && <textarea key={child.id} aria-label={`Group text ${child.id}`} className="inline-text" disabled={busy} maxLength={8000} style={{ ...textStyle(child, theme), position: 'absolute', left: draft.visual?.flip_h ? draft.view_width - child.x - child.width : child.x, top: draft.visual?.flip_v ? draft.view_height - child.y - child.height : child.y, width: child.width, height: child.height }} {...textInput(child)} />)}</div>}
     {activeText && toolbar && createPortal(<details className="inline-rich-tools" open style={{ left: toolbar.left, top: toolbar.top }}><summary>Text formatting</summary><RunControls theme={theme} disabled={busy || range.start === range.end} style={selectedRunStyle(activeText, range.start, range.end)} onChange={(style) => { void formatRange(style) }} /></details>, toolbar.container)}
     {draft.type === 'table' && <table className="slide-table inline-table" style={{ fontSize: draft.font_size }}><tbody>
       {draft.rows.map((row, rowIndex) => <tr key={rowIndex} style={{ height: `${100 / draft.rows.length}%` }}>{row.map((value, column) => <td key={column}>
@@ -136,9 +154,9 @@ function InlineEditorDraft({ element, theme, onCommit, onCancel, onDraftChange, 
     <div className="inline-edit-actions" style={element.y + element.height > 660 ? { bottom: 'auto', top: -46 } : undefined}>
       {draft.type === 'table' && <>
         <button type="button" aria-label="Add table row" title="Add row" disabled={busy || draft.rows.length >= 12} onClick={() => setDraft({ ...draft, rows: [...draft.rows, draft.rows[0].map(() => '')] })}><Rows3 size={20} /></button>
-        <button type="button" aria-label="Remove last table row" title="Remove last row" disabled={busy || draft.rows.length <= 1} onClick={() => { setCellTexts((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) => Number(key.split(':')[0]) < draft.rows.length - 1))); setDraft({ ...draft, rows: draft.rows.slice(0, -1) }) }}><Minus size={20} /></button>
+        <button type="button" aria-label="Remove last table row" title="Remove last row" disabled={busy || draft.rows.length <= 1} onClick={() => { setCellTexts((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) => Number(key.split(':')[0]) < draft.rows.length - 1))); setKept({ ...kept, rows: Math.min(kept.rows, draft.rows.length - 1) }); setDraft({ ...draft, rows: draft.rows.slice(0, -1) }) }}><Minus size={20} /></button>
         <button type="button" aria-label="Add table column" title="Add column" disabled={busy || draft.rows[0].length >= 8} onClick={() => setDraft({ ...draft, rows: draft.rows.map((row) => [...row, '']) })}><Columns3 size={20} /></button>
-        <button type="button" aria-label="Remove last table column" title="Remove last column" disabled={busy || draft.rows[0].length <= 1} onClick={() => { setCellTexts((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) => Number(key.split(':')[1]) < draft.rows[0].length - 1))); setDraft({ ...draft, rows: draft.rows.map((row) => row.slice(0, -1)) }) }}><Minus size={20} /></button>
+        <button type="button" aria-label="Remove last table column" title="Remove last column" disabled={busy || draft.rows[0].length <= 1} onClick={() => { setCellTexts((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) => Number(key.split(':')[1]) < draft.rows[0].length - 1))); setKept({ ...kept, columns: Math.min(kept.columns, draft.rows[0].length - 1) }); setDraft({ ...draft, rows: draft.rows.map((row) => row.slice(0, -1)) }) }}><Minus size={20} /></button>
       </>}
       <button type="submit" aria-label="Apply on-slide edit" title="Apply edit" disabled={busy}><Check size={20} /></button>
       <button type="button" aria-label="Cancel on-slide edit" title="Cancel edit" disabled={busy} onClick={() => { cancelled.current = true; onCancel() }}><X size={20} /></button>

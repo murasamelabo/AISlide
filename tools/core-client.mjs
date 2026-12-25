@@ -117,6 +117,21 @@ const lanes = coreLanes();
 // request runs or waits for its place.
 export function coreConcurrency(value) { return lanes.concurrency(value); }
 
+// The first text of a request that holds half of a surrogate pair, as `operations[0].elements[0].text`: a text that was cut in the middle of
+// an emoji does. JSON has no way to carry it, and the core can only name a column in text that the caller never saw.
+function halfPair(value, place = '') {
+  if (typeof value === 'string') {
+    const [half] = /\p{Surrogate}/u.exec(value) ?? [];
+    return half && { place, code: `U+${half.charCodeAt(0).toString(16).toUpperCase()}` };
+  }
+  if (value === null || typeof value !== 'object') return undefined;
+  for (const [key, entry] of Object.entries(value)) {
+    const found = halfPair(entry, Array.isArray(value) ? `${place}[${key}]` : place ? `${place}.${key}` : key);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 export async function requestCore(request, { signal, admit } = {}) {
   if (signal?.aborted) throw new Error('Operation cancelled');
   // The encoder has counted the bytes for its own limit; a request of tens of megabytes is not counted a second time.
@@ -152,6 +167,8 @@ export async function requestCore(request, { signal, admit } = {}) {
           else if (error.killed) { message = coreTimeoutMessage(request, timeout, performance.now() - started); }
           else if (stderr) {
             try { message = JSON.parse(stderr).error ?? message; } catch { message = 'Core failed without a valid error response'; }
+            const half = /^JSON: .*hex escape/.test(message) && halfPair(request);
+            if (half) message = `Invalid input: ${half.place} has half of a surrogate pair (${half.code}), which is no character and cannot be stored; send the whole character or leave that half out`;
           }
           // The request ends when its process has ended. Node reports a cancellation as soon as it has sent the kill, before the process
           // is gone: until it has closed, the process is one of those that the lane runs at once, and the request keeps its place.

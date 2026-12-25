@@ -25,8 +25,13 @@ struct Entry {
     sha256: String,
     package: Option<Package>,
     native: Option<Arc<NativeDeck>>,
-    /// The digest of the canonical form of `native.deck`, which a save compares with the deck it is given.
-    native_deck_sha256: Option<String>,
+    /// The first reading, where that is another deck than `native` (`Origin::native_for`).
+    first: Option<Arc<NativeDeck>>,
+    /// The digests of the canonical forms of `first.deck` and `native.deck`, which a save compares with the deck it is given. A deck that
+    /// is the same either way has the first.
+    native_deck_sha256: [Option<String>; 2],
+    /// What the file shows with other themes, masters and layouts (`environment`), by the digest of these: before an edit and after it.
+    shown: Vec<(String, Arc<crate::environment::Shown>)>,
     saved: Option<Saved>,
 }
 
@@ -117,11 +122,35 @@ impl Origin {
         Ok((package, native))
     }
 
-    /// The digest of the canonical form of the deck read from the package.
+    /// The deck as a document has it that was opened from this origin (`ImportedOrigin::reading`). For most files both readings are the same.
+    pub(crate) fn native_for(&self, reading: crate::reading::Reading) -> Result<(Package, Arc<NativeDeck>)> {
+        let read = self.native();
+        // A document of an earlier version does not depend on what the second reading makes of its file.
+        let native = match (reading, read) { (crate::reading::Reading::Second, read) => return read, (_, Ok((package, native))) if !native.differs => return Ok((package, native)), (_, read) => read.ok().map(|(_, native)| native) };
+        let package = self.package()?;
+        if let Some(first) = self.kept(|entry| entry.first.clone()) { return Ok((package, first)); }
+        let _phase = crate::timing::span(crate::timing::Phase::Origin);
+        let mut first = crate::native::read_first(&package)?;
+        // The text styles that cannot be drawn are the same for both.
+        if let Some(native) = native { first.text_losses = native.text_losses.clone(); }
+        let first = Arc::new(first);
+        self.keep(|entry| entry.first = Some(Arc::clone(&first)));
+        Ok((package, first))
+    }
+
+    /// What the file shows with the themes, the masters and the layouts of this digest, when it was one of the last two.
+    pub(crate) fn shown(&self, key: &str) -> Option<Arc<crate::environment::Shown>> { self.kept(|entry| entry.shown.iter().find(|(other, _)| other == key).map(|(_, shown)| Arc::clone(shown))) }
+
+    pub(crate) fn remember_shown(&self, key: String, shown: &Arc<crate::environment::Shown>) {
+        self.keep(|entry| { if entry.shown.len() > 1 { entry.shown.remove(0); } entry.shown.push((key, Arc::clone(shown))); });
+    }
+
+    /// The digest of the canonical form of a deck read from the package.
     pub(crate) fn native_deck_sha256(&self, native: &NativeDeck) -> Result<String> {
-        if let Some(sha256) = self.kept(|entry| entry.native_deck_sha256.clone()) { return Ok(sha256); }
+        let reading = usize::from(native.differs);
+        if let Some(sha256) = self.kept(|entry| entry.native_deck_sha256[reading].clone()) { return Ok(sha256); }
         let sha256 = digest(&crate::canonical::bytes(&native.deck)?);
-        self.keep(|entry| entry.native_deck_sha256 = Some(sha256.clone()));
+        self.keep(|entry| entry.native_deck_sha256[reading] = Some(sha256.clone()));
         Ok(sha256)
     }
 

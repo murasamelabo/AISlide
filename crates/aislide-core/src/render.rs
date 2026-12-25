@@ -1,11 +1,10 @@
 ﻿//! Static scene projection. Text uses the same cosmic-text shaping/wrapping
-//! primitives as layout measurement, with installed-font outlines. Preset
-//! shapes are preview approximations, not Office geometry or parity evidence.
+//! primitives as layout measurement, with installed-font outlines.
 //! Unsupported effects/chart options fail closed. Returned SVG is generated
 //! solely from validated types; there is no arbitrary-SVG rendering endpoint.
 //!
-//! Shapes: all catalog presets plus can/cloud; nontrivial preset geometry is
-//! explicitly approximate. Supports polygons/curves, connectors, groups,
+//! Shapes: all catalog presets plus can/cloud, from their definitions in the
+//! standard (`preset_shapes`). Supports polygons/curves, connectors, groups,
 //! rotation/flips, fill opacity, gradients, picture crop/masks, master/layout
 //! artwork and inherited backgrounds. Generated shadow/glow/soft-edge filters
 //! and mirrored reflections are warned approximations. Eight default WordArt
@@ -13,7 +12,10 @@
 //! Effect work is preflighted at output scale within 32 MiB and 8192px edges.
 //! Rich text supports installed-font shaping, wrap/alignment, run
 //! color/size/weight/style, underline/highlight/baseline and paragraph spacing.
-//! Tabs and non-Arabic numbering reject; hanging indentation is approximate.
+//! Tabs reach the paragraph's own stops or the next whole inch, as in PowerPoint;
+//! in table cells, chart labels and text that is not left-aligned they are warned
+//! approximations. Lines hang from their left margin with the bullet in front of
+//! it; the bullet of centred or right-aligned text is a warned approximation.
 //! Fields use cached display text. Text overflow clips with an explicit warning.
 //! Tables use core dimension/merge/padding/style resolution, not equal-cell math.
 //! Charts use Plotters primitives for all 24 accepted families. 3D uses a warned
@@ -28,13 +30,14 @@
 use crate::{
     design::Theme,
     export_static::{RenderWarning, MAX_SVG_BYTES},
-    model::{validate_deck, Bullet, Deck, Element, TextAlign, TextFormat, VerticalAlign},
+    model::{validate_deck, Deck, Element, TextAlign, TextFormat, VerticalAlign},
+    paragraph_lines::{Lines, INDENT},
     rich_text::{RunStyle, Spacing},
     visual::{Gradient, VisualStyle},
     Error, Result,
 };
 use cosmic_text::{
-    Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Wrap,
+    Align, Attrs, Buffer, Family, FontSystem, LayoutGlyph, Metrics, Shaping,
 };
 use std::{
     collections::BTreeSet,
@@ -58,52 +61,7 @@ pub struct RenderedSlide {
     pub(crate) objects: Vec<(String, String)>,
 }
 
-pub(crate) const SHAPE_APPROXIMATION: &str = "SHAPE_APPROXIMATION";
 pub(crate) const THEME_FONT_UNSET: &str = "THEME_FONT_UNSET";
-
-// The preview draws the shapes that are not rect, ellipse, flowChartProcess or flowChartConnector from normalized geometry. The renderer
-// warns once per shape; previews and preflight report one notice per page (see summarize_shape_approximations).
-fn shape_approximation_message(preset: &str) -> String {
-    format!("{preset}: normalized preset preview geometry, not Office parity")
-}
-
-/// The preset that a per-shape SHAPE_APPROXIMATION warning names.
-pub(crate) fn approximated_preset(message: &str) -> &str {
-    message.split(':').next().unwrap_or(message)
-}
-
-/// What a page-level SHAPE_APPROXIMATION notice says about `count` shapes drawn from the given presets.
-pub(crate) fn shape_approximation_summary(count: usize, presets: &BTreeSet<&str>) -> String {
-    format!(
-        "{count} shape(s) use normalized preset preview geometry ({}); the preview is not Office visual parity, so compare in Office when exact shape geometry matters (the exported PPTX keeps the native preset)",
-        presets.iter().copied().collect::<Vec<_>>().join(", ")
-    )
-}
-
-/// Collapses the per-shape SHAPE_APPROXIMATION warnings of each page and scope into one notice at the position of the first of them.
-/// The notice lists the shapes in `element_ids`; other warnings keep their order and content.
-pub(crate) fn summarize_shape_approximations(warnings: Vec<RenderWarning>) -> Vec<RenderWarning> {
-    type Key = (usize, Option<String>);
-    let mut groups: std::collections::BTreeMap<Key, (Vec<String>, BTreeSet<String>)> = std::collections::BTreeMap::new();
-    for warning in warnings.iter().filter(|warning| warning.code == SHAPE_APPROXIMATION) {
-        let (ids, presets) = groups.entry((warning.page_index, warning.scope.clone())).or_default();
-        if !ids.contains(&warning.element_id) { ids.push(warning.element_id.clone()); }
-        presets.insert(approximated_preset(&warning.message).to_owned());
-    }
-    let mut emitted: BTreeSet<Key> = BTreeSet::new();
-    let mut summarized = Vec::with_capacity(warnings.len());
-    for warning in warnings {
-        if warning.code != SHAPE_APPROXIMATION { summarized.push(warning); continue; }
-        let key = (warning.page_index, warning.scope.clone());
-        if !emitted.insert(key.clone()) { continue; }
-        let (ids, presets) = &groups[&key];
-        summarized.push(RenderWarning {
-            code: SHAPE_APPROXIMATION.into(), page_index: warning.page_index, element_id: String::new(), element_ids: ids.clone(), scope: warning.scope,
-            message: shape_approximation_summary(ids.len(), &presets.iter().map(String::as_str).collect()),
-        });
-    }
-    summarized
-}
 
 /// Collapses the THEME_FONT_UNSET warnings that share a page, scope and message into one at the position of the first; its `element_ids`
 /// list the text elements. A warning for a single element stays as it is.
@@ -132,17 +90,20 @@ pub(crate) struct RenderedText {
     pub svg_id: String,
     pub glyphs: Vec<RenderedGlyph>,
     frame: [f64; 4],
+    /// Left, top, width and height of the area in which the text may appear, seen from `frame`.
+    visible: [f64; 4],
     warped: bool,
 }
 
 impl RenderedText {
     pub(crate) fn occupied_bounds(&self) -> Option<kurbo::Rect> {
         let [x, y, width, height] = self.frame;
+        let [left, top, visible_width, visible_height] = self.visible;
         if self.warped { return Some(kurbo::Rect::new(x, y, x + width, y + height)); }
         self.glyphs.iter().filter(|glyph| !glyph.text.chars().all(char::is_whitespace))
             .map(|glyph| kurbo::Rect::new(glyph.origin[0], glyph.origin[1] - glyph.size, glyph.origin[0] + glyph.width, glyph.origin[1] + glyph.size * 0.15))
             .reduce(|bounds, next| bounds.union(next))
-            .map(|bounds| bounds.intersect(kurbo::Rect::new(0.0, 0.0, width, height)) + kurbo::Vec2::new(x, y))
+            .map(|bounds| bounds.intersect(kurbo::Rect::new(left, top, left + visible_width, top + visible_height)) + kurbo::Vec2::new(x, y))
             .filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0)
     }
 }
@@ -171,16 +132,17 @@ pub fn render_element_preview(element: &Element, theme: Option<&Theme>) -> Resul
     let (_, _, _, width, height) = element.bounds();
     let mut value = serde_json::to_value(element)?;
     value["x"] = serde_json::json!(0); value["y"] = serde_json::json!(0);
-    let deck: Deck = serde_json::from_value(serde_json::json!({"version":1,"title":"Read-only preview","width":width.ceil().max(320.0) as u32,"height":height.ceil().max(320.0) as u32,"slides":[{"id":"preview","title":"Preview","background":"FFFFFF","notes":"","elements":[value]}]}))?;
-    validate_deck(&deck)?;
+    let mut deck: Deck = serde_json::from_value(serde_json::json!({"version":1,"title":"Read-only preview","width":width.ceil().max(320.0) as u32,"height":height.ceil().max(320.0) as u32,"slides":[{"id":"preview","title":"Preview","background":"FFFFFF","notes":"","elements":[value]}]}))?;
     let fallback = Theme::default();
     let theme = theme.unwrap_or(&fallback);
+    crate::chart_style::complete_element(&mut deck.slides[0].elements[0], theme);
+    validate_deck(&deck)?;
     crate::design::validate_theme(theme)?;
     let mut budget = EffectBudget::default();
     filter_budget(&deck.slides[0].elements[0], 1.0, 1.0, 1, &mut budget)?;
     budget.check("preview", 1.0)?;
     let mut fonts = FONTS.get_or_init(|| Mutex::new(crate::fonts::system())).lock().map_err(|_| Error::Invalid("render font state unavailable".into()))?;
-    let mut scene = Scene { writer: XmlWriter::new(Options { indent: xmlwriter::Indent::None, ..Default::default() }), theme, fonts: &mut fonts, page_index: 0, warnings: vec![], omit_effects: false, sequence: 0, path_bytes: 0, scope: "slide".into(), text: vec![], objects: vec![] };
+    let mut scene = Scene { writer: XmlWriter::new(Options { indent: xmlwriter::Indent::None, ..Default::default() }), theme, fonts: &mut fonts, page_index: 0, warnings: vec![], omit_effects: false, sequence: 0, path_bytes: 0, scope: "slide".into(), text: vec![], objects: vec![], mirrored: false, turned_back: None };
     scene.writer.start_element("svg"); scene.writer.write_attribute("xmlns", "http://www.w3.org/2000/svg"); scene.writer.write_attribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
     scene.writer.write_attribute("width", &width); scene.writer.write_attribute("height", &height); scene.writer.write_attribute("viewBox", &format!("0 0 {width} {height}"));
     scene.element(&deck.slides[0].elements[0])?;
@@ -216,7 +178,8 @@ pub(crate) fn render_preview_at_scale(
     render_with_effect_policy(deck, page_index, transparent, scale, EffectPolicy::Preview)
 }
 
-pub(crate) enum EffectPolicy { Strict, Preview, Preflight, DeliveryPdf }
+#[derive(Clone, Copy)]
+pub(crate) enum EffectPolicy { Strict, Preview, Preflight, DeliveryPdf, Opened }
 
 pub(crate) fn render_layers(deck: &Deck, page_index: usize) -> Result<Vec<(String, &[Element])>> {
     let slide = deck.slides.get(page_index)
@@ -224,15 +187,16 @@ pub(crate) fn render_layers(deck: &Deck, page_index: usize) -> Result<Vec<(Strin
     Ok(slide_layers(deck, slide))
 }
 
-/// The master, layout and slide content of `slide` in the order they are painted. The master drops out when the slide hides its graphics.
+/// The master, layout and slide content of `slide` in the order they are painted. A slide that hides the background graphics shows neither the
+/// shapes of its master nor those of its layout; a layout that hides them shows its own.
 pub(crate) fn slide_layers<'a>(deck: &'a Deck, slide: &'a crate::model::Slide) -> Vec<(String, &'a [Element])> {
     let layout = deck.design.as_ref().and_then(|design| {
         slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id))
             .or_else(|| design.layouts.first())
     });
     let master = layout.and_then(|layout| deck.design.as_ref()?.masters.iter().find(|master| master.id == layout.master_id));
-    master.filter(|_| !slide.hide_master_graphics).map(|master| (format!("master:{}", master.id), master.elements.as_slice())).into_iter()
-        .chain(layout.map(|layout| (format!("layout:{}", layout.id), layout.elements.as_slice())))
+    master.filter(|_| !slide.hide_master_graphics && !layout.is_some_and(|layout| layout.hides_master())).map(|master| (format!("master:{}", master.id), master.elements.as_slice())).into_iter()
+        .chain(layout.filter(|_| !slide.hide_master_graphics).map(|layout| (format!("layout:{}", layout.id), layout.elements.as_slice())))
         .chain(std::iter::once(("slide".into(), slide.elements.as_slice()))).collect()
 }
 
@@ -289,6 +253,7 @@ pub(crate) fn render_with_effect_policy(
         EffectPolicy::Preview => "preview",
         EffectPolicy::Preflight => "preflight",
         EffectPolicy::DeliveryPdf => "delivery PDF",
+        EffectPolicy::Opened => "static export of an opened presentation",
     };
     let warning = budget.warning(&deck.slides[page_index].id, page_index, scale, Some(mode));
     let omit_effects = warning.is_some();
@@ -360,6 +325,8 @@ pub(crate) fn render_with_effect_policy(
         scope: String::new(),
         text: Vec::new(),
         objects: Vec::new(),
+        mirrored: false,
+        turned_back: None,
     };
     scene.writer.start_element("svg");
     scene
@@ -389,7 +356,7 @@ pub(crate) fn render_with_effect_policy(
             {
                 continue;
             }
-            scene.element(&crate::fields::display_element(element, page_index + 1))?;
+            scene.element(&crate::autofit::drawn(&crate::fields::display_element(element, page_index + 1)))?;
         }
     }
     scene.writer.end_element();
@@ -420,6 +387,10 @@ struct Scene<'a> {
     scope: String,
     text: Vec<RenderedText>,
     objects: Vec<(String, String)>,
+    /// The groups around the element that is drawn mirror it an odd number of times.
+    mirrored: bool,
+    /// The width of a frame whose text is mirrored once more about the middle, so that it reads as it should.
+    turned_back: Option<f64>,
 }
 impl Scene<'_> {
     fn color(&self, value: &str) -> String {
@@ -465,12 +436,12 @@ impl Scene<'_> {
         }
         self.writer.end_element();
     }
-    fn clip(&mut self, width: f64, height: f64) {
+    fn clip(&mut self, area: [f64; 4]) {
         let id = self.identity();
         self.writer.start_element("defs");
         self.writer.start_element("clipPath");
         self.writer.write_attribute("id", &id);
-        self.rectangle([0.0, 0.0, width, height], "#FFFFFF", None);
+        self.rectangle(area, "#FFFFFF", None);
         self.writer.end_element();
         self.writer.end_element();
         self.writer.start_element("g");
@@ -611,9 +582,23 @@ impl Scene<'_> {
         if filter.is_some() || visual.reflection.is_some() {
             self.warning(id, "EFFECT_APPROXIMATION", "Generated SVG Gaussian shadow/glow/soft-edge and local mirrored reflection approximate DrawingML; PDF may rasterize only effect groups, not the page");
         }
-        self.writer.start_element("g");
-        self.writer.write_attribute("id", &effect_id);
-        if let Some(filter) = filter { self.writer.write_attribute("filter", &format!("url(#{filter})")); }
+        // Only an effect needs a group of its own. The PDF converter takes 28 groups inside each other at most, and the eight levels that a
+        // deck may have came to more with three for each.
+        let effect = filter.is_some() || visual.reflection.is_some();
+        if effect {
+            self.writer.start_element("g");
+            self.writer.write_attribute("id", &effect_id);
+            if let Some(filter) = filter { self.writer.write_attribute("filter", &format!("url(#{filter})")); }
+        }
+        // A flip mirrors the form and the pictures and never the words, as in PowerPoint: a text in a shape that is mirrored an odd number of
+        // times is mirrored once more. A shape that is flipped from left to right keeps its text upright, and one that is flipped from top to
+        // bottom has it upside down and readable.
+        let mirrored = self.mirrored ^ visual.flip_h ^ visual.flip_v;
+        let words = mirrored && matches!(element, Element::Table { .. } | Element::Chart { .. });
+        if words {
+            self.writer.start_element("g");
+            self.writer.write_attribute("transform", &format!("matrix(-1 0 0 1 {width} 0)"));
+        }
         match element {
             Element::Rect { fill, .. } => {
                 let paint = self.fill(fill, visual);
@@ -660,33 +645,32 @@ impl Scene<'_> {
                 format,
                 ..
             } => {
-                let path = shape_path(preset, width, height, visual)?;
-                if !matches!(
-                    preset.as_str(),
-                    "rect" | "ellipse" | "flowChartProcess" | "flowChartConnector"
-                ) {
-                    self.warning(id, SHAPE_APPROXIMATION, shape_approximation_message(preset));
+                use crate::preset_shapes::{Fill, LIGHTER};
+                for part in shape_outline(preset, width, height, &visual.adjustments)? {
+                    let stroke = if part.stroke { stroke } else { "none" };
+                    match part.fill {
+                        Fill::Normal => self.path(&part.d, fill, stroke, *stroke_width, visual)?,
+                        Fill::Lighten if fill == "none" => {}
+                        Fill::Lighten => {
+                            let lighter = VisualStyle { opacity: Some(LIGHTER * visual.opacity.unwrap_or(1.0)), ..Default::default() };
+                            self.path(&part.d, "FFFFFF", stroke, *stroke_width, &lighter)?;
+                        }
+                        Fill::None => self.path(&part.d, "none", stroke, *stroke_width, &VisualStyle::default())?,
+                    }
                 }
-                self.path(&path, fill, stroke, *stroke_width, visual)?;
-                for extra in shape_details(preset, width, height) {
-                    self.path(
-                        &extra,
-                        "none",
-                        stroke,
-                        *stroke_width,
-                        &VisualStyle::default(),
-                    )?;
-                }
+                self.turned_back = mirrored.then_some(width);
                 self.shaped_text(
                     id,
                     text,
-                    format.content_frame(width, height, true),
+                    element.content_frame_in(self.mirrored),
                     *font_size,
                     color,
                     *bold,
                     format,
                     visual.text_warp,
+                    Some(element),
                 )?;
+                self.turned_back = None;
             }
             Element::Text {
                 text,
@@ -695,16 +679,21 @@ impl Scene<'_> {
                 bold,
                 format,
                 ..
-            } => self.shaped_text(
-                id,
-                text,
-                format.content_frame(width, height, false),
-                *font_size,
-                color,
-                *bold,
-                format,
-                visual.text_warp,
-            )?,
+            } => {
+                self.turned_back = mirrored.then_some(width);
+                self.shaped_text(
+                    id,
+                    text,
+                    element.content_frame(),
+                    *font_size,
+                    color,
+                    *bold,
+                    format,
+                    visual.text_warp,
+                    Some(element),
+                )?;
+                self.turned_back = None;
+            }
             Element::Table {
                 rows,
                 font_size,
@@ -766,25 +755,25 @@ impl Scene<'_> {
                         text_format.vertical = style.vertical.unwrap_or(VerticalAlign::Top);
                         let text_width = cell_width - padding.left - padding.right;
                         let text_height = cell_height - padding.top - padding.bottom;
-                        if !text.is_empty() && (text_width <= 0.0 || text_height <= 0.0) {
-                            return Err(Error::Invalid(format!(
-                                "static table {id} has no padded text area"
-                            )));
+                        if text.contains('\t') && text_format.alignment == TextAlign::Left {
+                            self.warning(&format!("{id}[{row_index},{column_index}]"), crate::tabs::TAB_APPROXIMATION, crate::tabs::approximation("a table cell"));
                         }
+                        // PowerPoint makes a row higher that is smaller than its padding; here the text has the cell without it.
+                        let padded = text_width > 0.0 && text_height > 0.0;
                         self.text(
                             &format!("{id}[{row_index},{column_index}]"),
                             text,
-                            [
-                                left + padding.left,
-                                top + padding.top,
-                                text_width.max(1.0),
-                                text_height.max(1.0),
-                            ],
+                            if padded { [left + padding.left, top + padding.top, text_width, text_height] } else { [left, top, cell_width, cell_height] },
                             *font_size,
                             crate::table_format::effective_default_color(row_index, style.fill.as_deref(), Some(self.theme)),
                             row_index == 0,
                             &text_format,
                         )?;
+                        if !padded && !text.is_empty() {
+                            let cell = format!("{id}[{row_index},{column_index}]");
+                            self.warnings.retain(|warning| warning.element_id != cell || warning.code != "TEXT_OVERFLOW");
+                            self.warning(&cell, "TEXT_OVERFLOW", "Table cell is smaller than its padding and has no room for text; enlarge the table, its rows or its columns, use fewer of them or reduce the cell padding");
+                        }
                         left += columns[column_index];
                     }
                     top += heights[row_index];
@@ -808,15 +797,15 @@ impl Scene<'_> {
                         "Sanitized SVG image projected through the core's 1024px PNG renderer",
                     );
                 }
-                self.clip(width, height);
+                self.clip([0.0, 0.0, width, height]);
                 if let Some(mask) = visual.picture_mask {
                     let mask_id = self.identity();
                     self.writer.start_element("defs");
                     self.writer.start_element("clipPath");
                     self.writer.write_attribute("id", &mask_id);
-                    let path = shape_path(mask.preset(), width, height, &VisualStyle::default())?;
+                    let outline = shape_outline(mask.preset(), width, height, &[])?;
                     self.writer.start_element("path");
-                    self.writer.write_attribute("d", &path);
+                    self.writer.write_attribute("d", &outline[0].d);
                     self.writer.end_element();
                     self.writer.end_element();
                     self.writer.end_element();
@@ -849,6 +838,7 @@ impl Scene<'_> {
                 self.writer.write_attribute("preserveAspectRatio", "none");
                 self.writer
                     .write_attribute("opacity", &visual.opacity.unwrap_or(1.0));
+                let screen = if prepared.is_none() { crate::media::for_screen(base64, mime_type) } else { None };
                 self.writer.write_attribute(
                     "xlink:href",
                     &format!(
@@ -858,7 +848,7 @@ impl Scene<'_> {
                         } else {
                             mime_type
                         },
-                        prepared.as_deref().unwrap_or(base64)
+                        prepared.as_deref().or(screen.as_deref()).unwrap_or(base64)
                     ),
                 );
                 self.writer.end_element();
@@ -931,9 +921,11 @@ impl Scene<'_> {
                     "transform",
                     &format!("scale({} {})", width / view_width, height / view_height),
                 );
+                let around = std::mem::replace(&mut self.mirrored, mirrored);
                 for child in children {
                     self.element(child)?;
                 }
+                self.mirrored = around;
                 self.writer.end_element();
             }
             Element::Chart {
@@ -943,6 +935,10 @@ impl Scene<'_> {
                 options,
                 ..
             } => {
+                let one_line = self.one_line_labels(id, categories, series, options);
+                let (categories, series, options) = one_line.as_ref().map_or((categories, series, options), |(categories, series, options)| (categories, series, options));
+                if let Some(look) = crate::chart_style::Look::of(*kind, categories, series, options) { self.styled_chart(id, look, width, height)?; }
+                else {
                 let svg = chart_svg(
                     *kind, categories, series, options, width, height, self.theme, self.fonts,
                 ).map_err(|error| match error {
@@ -966,12 +962,27 @@ impl Scene<'_> {
                     self.warning(id, "HIERARCHY_LAYOUT", "Stable proportional slice-and-dice treemap / angular sunburst; parent labels overlay data regions, not Office layout");
                 }
                 self.copy_chart(roxmltree::Document::parse(&svg)?.root_element(), id)?;
+                }
             }
         }
-        self.writer.end_element();
+        if words { self.writer.end_element(); }
+        if effect { self.writer.end_element(); }
         if let Some(reflection) = &visual.reflection { self.reflection(&effect_id, reflection, width, height); }
         self.writer.end_element();
         Ok(())
+    }
+    /// The labels of a chart with a space for each tab and line break, `None` for a chart that has none. A label is drawn on one line;
+    /// authoring refuses a line break in it (`chart_format::require_one_line`), so one comes from an opened file.
+    fn one_line_labels(&mut self, id: &str, categories: &[String], series: &[crate::model::ChartSeries], options: &crate::model::ChartOptions) -> Option<(Vec<String>, Vec<crate::model::ChartSeries>, crate::model::ChartOptions)> {
+        let places = |marks: &[char]| crate::model::chart_format::labels(categories, series, options).into_iter().filter(|(_, label)| label.contains(marks)).map(|(place, _)| place).collect::<Vec<_>>().join(", ");
+        let (tabs, breaks) = (places(&['\t']), places(&['\n', '\r']));
+        if tabs.is_empty() && breaks.is_empty() { return None; }
+        if !tabs.is_empty() { self.warning(id, crate::tabs::TAB_APPROXIMATION, format!("A tab in a chart label ({tabs}) is drawn as a space; PowerPoint may place the text after it elsewhere (the exported PPTX keeps the tab). Use a space instead")); }
+        if !breaks.is_empty() { self.warning(id, "CHART_LABEL_LINE_BREAK", format!("A line break in a chart label ({breaks}) is drawn as a space; PowerPoint may draw the label on several lines (the exported PPTX keeps the line break)")); }
+        let one_line = |label: &mut String| *label = label.replace("\r\n", " ").replace(['\t', '\n', '\r'], " ");
+        let (mut categories, mut series, mut options) = (categories.to_vec(), series.to_vec(), options.clone());
+        categories.iter_mut().chain(series.iter_mut().map(|entry| &mut entry.name)).chain(options.hierarchy.iter_mut().flat_map(|hierarchy| hierarchy.paths.iter_mut().flatten())).for_each(one_line);
+        Some((categories, series, options))
     }
     fn path(
         &mut self,
@@ -1033,8 +1044,9 @@ impl Scene<'_> {
         bold: bool,
         format: &TextFormat,
     ) -> Result<()> {
-        self.shaped_text(id, text, bounds, size, color, bold, format, None)
+        self.shaped_text(id, text, bounds, size, color, bold, format, None, None)
     }
+    /// `owner` is the element whose whole text this is; a cell and a label of a chart have none.
     fn shaped_text(
         &mut self,
         id: &str,
@@ -1045,16 +1057,19 @@ impl Scene<'_> {
         bold: bool,
         format: &TextFormat,
         warp: Option<crate::visual::TextWarp>,
+        owner: Option<&Element>,
     ) -> Result<()> {
         if text.is_empty() {
             return Ok(());
         }
+        // PowerPoint draws a text on where its area ends. Here it may reach to the sides of its element.
+        let visible = owner.map_or([0.0, 0.0, bounds[2], bounds[3]], |element| { let (_, _, _, width, height) = element.bounds(); [-bounds[0], -bounds[1], width, height] });
         if self.fonts.db().faces().next().is_none() {
             return Err(Error::Unsupported(
                 "installed fonts required for static text".into(),
             ));
         }
-        let paragraphs = crate::rich_text::paragraphs(text, format);
+        let paragraphs = crate::rich_text::shown(text, format);
         let mut glyphs = Vec::new();
         let mut top = 0.0;
         let mut used = BTreeSet::new();
@@ -1062,167 +1077,89 @@ impl Scene<'_> {
         let mut unset_slots = BTreeSet::new();
         let mut fallbacks = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
         let mut overflow = false;
-        for (paragraph_index, paragraph) in paragraphs.iter().enumerate() {
-            if !paragraph.tabs.is_empty()
-                || paragraph.runs.iter().any(|run| run.text.contains('\t'))
-            {
-                return Err(Error::Unsupported(format!(
-                    "static text {id}: custom/default tab stops"
-                )));
-            }
-            if paragraph.numbering.as_deref().is_some_and(|value| {
-                !matches!(
-                    value,
-                    "arabicPeriod" | "arabicParenR" | "arabicParenBoth" | "arabicPlain"
-                )
-            }) {
-                return Err(Error::Unsupported(format!(
-                    "static text {id}: non-Arabic numbering"
-                )));
-            }
+        let mut widest = 0.0_f64;
+        let mut approximate_tabs = None;
+        let frame = RunStyle::frame(size, color, bold, format);
+        let markers = crate::rich_text::markers(&paragraphs, format);
+        for (paragraph_index, (paragraph, marker)) in paragraphs.iter().zip(&markers).enumerate() {
             if paragraph.runs.iter().any(|run| run.field.as_ref().is_some_and(|field| field.kind != "slidenum" && field.kind != crate::fields::SLIDE_TOTAL)) {
                 self.warning(id,"FIELD_CACHED_TEXT","Date/time or unsupported fields render their stored display text; explicitly refresh supported fields before export");
             }
-            let runs = crate::rich_text::paragraph_runs(paragraph, format, paragraph_index);
-            let bullet = paragraph.bullet.unwrap_or(format.bullet);
-            if bullet != Bullet::None {
-                self.warning(
-                    id,
-                    "BULLET_LAYOUT_APPROXIMATION",
-                    "Bullet uses shaped inline prefix; hanging indent differs from Office",
-                );
-            }
-            let paragraph_text = runs.iter().map(|run| run.text.as_str()).collect::<String>();
-            let styles: Vec<_> = runs
-                .iter()
-                .map(|run| {
-                    let mut style = RunStyle::frame(size, color, bold, format);
-                    style.overlay(&run.style);
-                    style
-                })
-                .collect();
-            let families: Vec<_> = runs
-                .iter()
-                .zip(&styles)
-                .map(|(run, style)| self.family(&run.text, style.font_family.as_deref()))
-                .collect();
-            requested.extend(families.iter().cloned());
-            for (run, style) in runs.iter().zip(&styles) {
-                if let Some(slot) = crate::theme_fonts::unset_slot(&run.text, style.font_family.as_deref(), self.theme) { unset_slots.insert(slot); }
-            }
-            let (maximum, line_height) = crate::rich_text::paragraph_metrics(&styles, size, paragraph.line_spacing);
-            let (wrap_inset, inset) = crate::rich_text::paragraph_insets(paragraph, format, size);
-            if paragraph.indent.is_some_and(|value| value != 0) || paragraph.level.is_some() {
-                self.warning(
-                    id,
-                    "INDENT_APPROXIMATION",
-                    "Paragraph indent applies to all wrapped lines; hierarchy is not auto-indented",
-                );
-            }
-            let available = bounds[2] - wrap_inset;
-            overflow |= available <= 0.0;
-            let available = available.max(1.0);
-            top += paragraph
-                .space_before
-                .map_or(0.0, |value| spacing(value, maximum));
-            let mut buffer =
-                Buffer::new(self.fonts, Metrics::new(maximum as f32, line_height as f32));
-            buffer.set_size(Some(available as f32), None);
-            buffer.set_wrap(Wrap::WordOrGlyph);
-            let attrs = Attrs::new();
-            buffer.set_rich_text(
-                runs.iter().zip(&styles).zip(&families).enumerate().map(
-                    |(index, ((run, style), family))| {
-                        (
-                            run.text.as_str(),
-                            Attrs::new()
-                                .family(Family::Name(family))
-                                .weight(crate::fonts::weight(self.fonts, family, style.bold.unwrap_or(bold), style.italic.unwrap_or(false)))
-                                .style(if style.italic.unwrap_or(false) {
-                                    Style::Italic
-                                } else {
-                                    Style::Normal
-                                })
-                                .metrics(Metrics::new(
-                                    style.font_size.unwrap_or(size) as f32,
-                                    line_height as f32,
-                                ))
-                                .metadata(index),
-                        )
-                    },
-                ),
-                &attrs,
-                Shaping::Advanced,
-                None,
-            );
             let align = match paragraph.alignment.unwrap_or(format.alignment) {
                 TextAlign::Left => Align::Left,
                 TextAlign::Center => Align::Center,
                 TextAlign::Right => Align::Right,
                 TextAlign::Justify => Align::Justified,
             };
-            let inset = if matches!(align, Align::Right | Align::Center) { wrap_inset } else { inset };
-            for line in &mut buffer.lines {
-                line.set_align(Some(align));
+            if marker.is_some() && matches!(align, Align::Center | Align::Right) {
+                self.warning(id, "BULLET_LAYOUT_APPROXIMATION", "The bullet of centred or right-aligned text is drawn in front of its first line; PowerPoint may place it elsewhere");
             }
-            buffer.shape_until_scroll(self.fonts, false);
-            let mut height = line_height;
-            for run in buffer.layout_runs() {
+            let laid_out = Lines::new(self.fonts, paragraph, marker.as_deref(), format, &frame, size, bounds[2], Some(align), self.theme);
+            requested.extend(laid_out.families.iter().cloned());
+            for (run, style) in paragraph.runs.iter().zip(&laid_out.styles) {
+                if let Some(slot) = crate::theme_fonts::unset_slot(&run.text, style.font_family.as_deref(), self.theme) { unset_slots.insert(slot); }
+            }
+            approximate_tabs = approximate_tabs.or(laid_out.approximate_tabs);
+            overflow |= laid_out.exhausted;
+            // The space above the first paragraph and below the last one counts for nothing, as in PowerPoint (`spcFirstLastPara`).
+            top += paragraph
+                .space_before
+                .filter(|_| paragraph_index > 0)
+                .map_or(0.0, |value| spacing(value, laid_out.size));
+            let mut font = |glyph: &LayoutGlyph, requested: &String| {
+                let Some(face) = self.fonts.db().face(glyph.font_id) else { return; };
+                used.extend(face.families.iter().map(|(name, _)| name.clone()));
+                if !face.families.iter().any(|(name, _)| name.eq_ignore_ascii_case(requested)) {
+                    fallbacks.entry(requested.clone()).or_default().insert(face.families.first().map_or("unknown", |(name, _)| name.as_str()).to_owned());
+                }
+            };
+            let mut height = laid_out.line_height;
+            // The bullet comes first in the text of the page.
+            let behind = laid_out.marker.as_ref().map_or(0, |marker| marker.text.len());
+            for (line, run) in laid_out.buffer.layout_runs().enumerate() {
                 height = height.max((run.line_top + run.line_height) as f64);
-                overflow |= run.line_w as f64 > available + 1.0;
-                for glyph in run.glyphs {
+                widest = widest.max(laid_out.margin + run.line_w as f64);
+                overflow |= laid_out.margin + run.line_w as f64 > bounds[2].max(laid_out.margin + 1.0) + 1.0;
+                let marker = laid_out.marker.as_ref().filter(|_| line == 0);
+                let text = run.glyphs.iter().filter(|glyph| glyph.metadata != INDENT)
+                    .map(|glyph| (glyph, laid_out.margin, &laid_out.styles[glyph.metadata], &laid_out.families[glyph.metadata], laid_out.text.get(glyph.start..glyph.end), if run.line_i == 0 { behind } else { 0 }));
+                for (glyph, left, style, family, cluster, offset) in marker.iter().flat_map(|marker| marker.glyphs.iter()
+                    .map(|glyph| (glyph, marker.left, &marker.style, &marker.family, marker.text.get(glyph.start..glyph.end), 0))).chain(text) {
                     if glyphs.len() >= 200_000 {
                         return Err(Error::Limit("static glyph count > 200000".into()));
                     }
-                    let fallback = self.fonts.db().face(glyph.font_id).and_then(|face| {
-                        for (name, _) in &face.families {
-                            used.insert(name.clone());
-                        }
-                        let requested = &families[glyph.metadata];
-                        if face
-                            .families
-                            .iter()
-                            .any(|(name, _)| name.eq_ignore_ascii_case(requested))
-                        {
-                            None
-                        } else {
-                            Some((requested.clone(), face.families.first().map_or("unknown", |(name, _)| name.as_str()).to_owned()))
-                        }
-                    });
-                    if let Some((requested, actual)) = fallback {
-                        fallbacks.entry(requested).or_default().insert(actual);
-                    }
-                    let whitespace = paragraph_text
-                        .get(glyph.start..glyph.end)
-                        .unwrap_or("")
-                        .chars()
-                        .all(char::is_whitespace);
+                    font(glyph, family);
+                    let cluster = cluster.unwrap_or("");
                     glyphs.push((
                         glyph.clone(),
                         top + run.line_y as f64,
-                        inset,
-                        styles[glyph.metadata].clone(),
-                        whitespace,
-                        paragraph_text.get(glyph.start..glyph.end).unwrap_or("").to_owned(),
-                        (paragraph_index, run.line_i, glyph.start),
+                        left,
+                        style.clone(),
+                        cluster.chars().all(char::is_whitespace),
+                        cluster.to_owned(),
+                        (paragraph_index, run.line_i, offset + glyph.start),
                     ));
                 }
             }
             top += height
                 + paragraph
                     .space_after
-                    .map_or(0.0, |value| spacing(value, maximum));
+                    .filter(|_| paragraph_index + 1 < paragraphs.len())
+                    .map_or(0.0, |value| spacing(value, laid_out.size));
         }
-        overflow |= top > bounds[3] + 1.0;
+        overflow |= top > bounds[3] + 1.0 && !owner.is_some_and(|element| crate::preset_shapes::holds(element, [widest, top]));
         if overflow {
             self.warning(id,"TEXT_OVERFLOW","Shaped text exceeds its frame and is clipped; shorten content or enlarge the frame");
+        }
+        if let Some(place) = approximate_tabs {
+            self.warning(id, crate::tabs::TAB_APPROXIMATION, crate::tabs::approximation(place));
         }
         for family in requested {
             if !used.iter().any(|name| name.eq_ignore_ascii_case(&family)) {
                 fallbacks.entry(family).or_default().extend(used.iter().cloned());
             }
         }
-        if !fallbacks.is_empty() {
+        if !fallbacks.is_empty() && !crate::fields::is_slide_number(format) {
             let message = fallbacks.into_iter().map(|(family, actual)| format!("Requested {family}; used {}", actual.into_iter().collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join("; ");
             self.warning(id, "FONT_FALLBACK", message);
         }
@@ -1231,17 +1168,20 @@ impl Scene<'_> {
         }
         let offset = match format.vertical {
             VerticalAlign::Top => 0.0,
-            VerticalAlign::Middle => (bounds[3] - top).max(0.0) / 2.0,
-            VerticalAlign::Bottom => (bounds[3] - top).max(0.0),
+            // Of a text that is higher than all of its frame the beginning stays in sight.
+            VerticalAlign::Middle => ((bounds[3] - top) / 2.0).max(visible[1]),
+            VerticalAlign::Bottom => (bounds[3] - top).max(visible[1]),
         };
         self.writer.start_element("g");
         let text_id = self.identity();
         self.writer.write_attribute("id", &text_id);
-        self.writer.write_attribute(
-            "transform",
-            &format!("translate({} {})", bounds[0], bounds[1]),
-        );
-        self.clip(bounds[2], bounds[3]);
+        self.writer.write_attribute("transform", &match self.turned_back {
+            Some(width) => format!("matrix(-1 0 0 1 {} {})", width - bounds[0], bounds[1]),
+            None => format!("translate({} {})", bounds[0], bounds[1]),
+        });
+        // A text that fits is drawn in full, as PowerPoint does: with a font that is taller than its lines, the tail of a "g" in the last line
+        // reaches below the frame. Only what does not fit is cut.
+        if overflow { self.clip(visible); } else { self.writer.start_element("g"); }
         self.writer.start_element("title");
         self.writer.write_text(&escape_text(text));
         self.writer.end_element();
@@ -1254,7 +1194,7 @@ impl Scene<'_> {
                     - (glyph.y_offset * glyph.font_size) as f64
                     - shift,
             ];
-            if origin[0] >= 0.0 && origin[0] < bounds[2] && origin[1] >= 0.0 && origin[1] <= bounds[3] {
+            if origin[0] >= visible[0] && origin[0] < visible[0] + visible[2] && origin[1] >= visible[1] && origin[1] <= visible[1] + visible[3] {
                 semantic.push((logical, RenderedGlyph {
                     text: cluster,
                     origin,
@@ -1366,6 +1306,7 @@ impl Scene<'_> {
             svg_id: text_id,
             glyphs: semantic.into_iter().map(|(_, glyph)| glyph).collect(),
             frame: bounds,
+            visible,
             warped: warp.is_some(),
         });
         Ok(())
@@ -1446,7 +1387,7 @@ impl Scene<'_> {
 
 pub(crate) fn effect_bounds(element: &Element) -> [f64; 4] {
     let (_, _, _, width, height) = element.bounds();
-    let mut bounds = [0.0_f64, 0.0_f64, width, height];
+    let mut bounds = crate::preset_shapes::painted(element);
     if let Element::Group { view_width, view_height, children, .. } = element {
         for child in children {
             if child.visual().is_some_and(|style| style.hidden) { continue; }
@@ -1627,159 +1568,8 @@ fn vector_path(path: &crate::vector::VectorPath, width: f64, height: f64) -> Str
     result
 }
 
-fn shape_path(preset: &str, width: f64, height: f64, visual: &VisualStyle) -> Result<String> {
-    if preset == "roundRect" {
-        // ECMA-376 roundRect: circular corners whose radius is adj (default 16667, pinned to 0..=50000) per 100000 of the shorter side,
-        // with or without an adj, so a wide or tall frame (a shape or a picture mask) keeps round corners instead of stretched ones.
-        let adjustment = visual.adjustments.first().map_or(16667, |adjustment| adjustment.value).clamp(0, 50000);
-        let radius = f64::from(adjustment) / 100000.0 * width.min(height);
-        let right = width - radius; let bottom = height - radius;
-        return Ok(format!("M{radius} 0H{right}A{radius} {radius} 0 0 1 {width} {radius}V{bottom}A{radius} {radius} 0 0 1 {right} {height}H{radius}A{radius} {radius} 0 0 1 0 {bottom}V{radius}A{radius} {radius} 0 0 1 {radius} 0Z"));
-    }
-    let normalized=match preset {
-        "rect"|"flowChartProcess"|"flowChartPredefinedProcess"|"flowChartInternalStorage"=>"M0 0H100V100H0Z",
-        "ellipse"|"flowChartConnector"=>"M0 50A50 50 0 1 0 100 50A50 50 0 1 0 0 50Z",
-        "triangle"=>"M50 0L100 100H0Z","rtTriangle"=>"M0 0L100 100H0Z","diamond"|"flowChartDecision"=>"M50 0L100 50 50 100 0 50Z",
-        "can"=>"M0 15A50 15 0 0 1 100 15V85A50 15 0 0 1 0 85Z",
-        "cloud"=>"M20 78C1 78 0 48 18 42C9 20 36 11 46 25C54 5 86 12 84 35C101 31 108 63 92 72C99 92 72 102 61 86C45 101 17 97 20 78Z",
-        "parallelogram"=>"M25 0H100L75 100H0Z","trapezoid"=>"M25 0H75L100 100H0Z",
-        "plus"=>"M33 0H67V33H100V67H67V100H33V67H0V33H33Z",
-        "heart"=>"M50 100C40 85 0 60 0 28C0 -5 36 -10 50 18C64 -10 100 -5 100 28C100 60 60 85 50 100Z",
-        "chevron"=>"M0 0H65L100 50 65 100H0L35 50Z","rightArrow"=>"M0 25H60V0L100 50 60 100V75H0Z",
-        "leftArrow"=>"M100 25H40V0L0 50 40 100V75H100Z","upArrow"=>"M25 100V40H0L50 0 100 40H75V100Z",
-        "downArrow"=>"M25 0V60H0L50 100 100 60H75V0Z","leftRightArrow"=>"M0 50L25 0V25H75V0L100 50 75 100V75H25V100Z",
-        "upDownArrow"=>"M50 0L100 25H75V75H100L50 100 0 75H25V25H0Z","homePlate"=>"M0 0H65L100 50 65 100H0Z",
-        "flowChartTerminator"=>"M25 0H75A25 50 0 0 1 75 100H25A25 50 0 0 1 25 0Z",
-        "flowChartInputOutput"=>"M20 0H100L80 100H0Z","flowChartDocument"=>"M0 0H100V85C60 65 40 110 0 90Z",
-        "flowChartOfflineStorage"=>"M0 0H100L50 100Z","wedgeRectCallout"=>"M0 0H100V80H40L10 100 23 80H0Z",
-        "wedgeRoundRectCallout"=>"M15 0H85Q100 0 100 15V65Q100 80 85 80H40L10 100 23 80H15Q0 80 0 65V15Q0 0 15 0Z",
-        "wedgeEllipseCallout"=>"M20 76C-20 52 0 0 50 0C115 0 120 76 50 80L10 100Z",
-        _=>"",
-    };
-    let mut path = normalized.to_owned();
-    let sides = match preset {
-        "pentagon" => Some(5),
-        "hexagon" => Some(6),
-        "heptagon" => Some(7),
-        "octagon" => Some(8),
-        "decagon" => Some(10),
-        _ => preset
-            .strip_prefix("star")
-            .and_then(|count| count.parse::<usize>().ok()),
-    };
-    if let Some(sides) = sides {
-        let star = preset.starts_with("star");
-        let count = if star { sides * 2 } else { sides };
-        path.clear();
-        for index in 0..count {
-            let angle =
-                -std::f64::consts::FRAC_PI_2 + index as f64 * std::f64::consts::TAU / count as f64;
-            let radius = if star && index % 2 == 1 {
-                if sides == 5 {
-                    19.1
-                } else {
-                    25.0
-                }
-            } else {
-                50.0
-            };
-            let _ = write!(
-                path,
-                "{}{} {} ",
-                if index == 0 { "M" } else { "L" },
-                50.0 + radius * angle.cos(),
-                50.0 + radius * angle.sin()
-            );
-        }
-        path.push('Z');
-    }
-    if let Some(adjustment) = visual.adjustments.first() {
-        let value = adjustment.value as f64;
-        match preset {
-            "triangle" => path = format!("M{} 0L100 100H0Z", value / 1000.0),
-            "chevron" => {
-                let inset = (value / 100000.0 * width.min(height) / width * 100.0).min(100.0);
-                path = format!(
-                    "M0 0H{}L100 50 {} 100H0L{inset} 50Z",
-                    100.0 - inset,
-                    100.0 - inset
-                );
-            }
-            _ => return Err(Error::Unsupported("static shape adjustment".into())),
-        }
-    }
-    if path.is_empty() {
-        return Err(Error::Unsupported(format!("static shape preset {preset}")));
-    }
-    scale_shape_path(&path, width, height)
-}
-
-fn scale_shape_path(path: &str, width: f64, height: f64) -> Result<String> {
-    use resvg::tiny_skia::PathSegment;
-    let svg=format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><path d=\"{path}\"/></svg>");
-    let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default())
-        .map_err(|error| Error::Invalid(format!("static preset path: {error}")))?;
-    let Some(resvg::usvg::Node::Path(path)) = tree.root().children().first() else {
-        return Err(Error::Invalid("static preset has no path".into()));
-    };
-    let transformed = path
-        .data()
-        .clone()
-        .transform(resvg::tiny_skia::Transform::from_scale(
-            width as f32 / 100.0,
-            height as f32 / 100.0,
-        ))
-        .ok_or_else(|| Error::Limit("static preset transform".into()))?;
-    let mut result = String::new();
-    for segment in transformed.segments() {
-        match segment {
-            PathSegment::MoveTo(point) => {
-                let _ = write!(result, "M{} {} ", point.x, point.y);
-            }
-            PathSegment::LineTo(point) => {
-                let _ = write!(result, "L{} {} ", point.x, point.y);
-            }
-            PathSegment::QuadTo(control, point) => {
-                let _ = write!(
-                    result,
-                    "Q{} {} {} {} ",
-                    control.x, control.y, point.x, point.y
-                );
-            }
-            PathSegment::CubicTo(first, second, point) => {
-                let _ = write!(
-                    result,
-                    "C{} {} {} {} {} {} ",
-                    first.x, first.y, second.x, second.y, point.x, point.y
-                );
-            }
-            PathSegment::Close => result.push('Z'),
-        }
-    }
-    Ok(result)
-}
-
-fn shape_details(preset: &str, width: f64, height: f64) -> Vec<String> {
-    match preset {
-        "flowChartPredefinedProcess" => vec![format!(
-            "M{} 0V{height}M{} 0V{height}",
-            width * 0.13,
-            width * 0.87
-        )],
-        "flowChartInternalStorage" => vec![format!(
-            "M{} 0V{height}M0 {}H{width}",
-            width * 0.15,
-            height * 0.15
-        )],
-        "can" => vec![format!(
-            "M0 {}A{} {} 0 0 0 {width} {}",
-            height * 0.15,
-            width / 2.0,
-            height * 0.15,
-            height * 0.15
-        )],
-        _ => vec![],
-    }
+fn shape_outline(preset: &str, width: f64, height: f64, adjustments: &[crate::visual::ShapeAdjustment]) -> Result<Vec<crate::preset_shapes::Part>> {
+    crate::preset_shapes::outline(preset, width, height, adjustments).ok_or_else(|| Error::Unsupported(format!("static shape preset {preset}")))
 }
 
 fn warp_outline(source: &str, width: f64, height: f64, warp: crate::visual::TextWarp) -> Result<String> {
@@ -1831,6 +1621,9 @@ fn warp_outline(source: &str, width: f64, height: f64, warp: crate::visual::Text
 
 #[path = "render_chart.rs"]
 mod chart_projection;
+#[path = "render_chart_styled.rs"]
+mod chart_styled;
+pub(crate) use chart_styled::NOTICE as STYLED_CHART_NOTICE;
 
 fn chart_text_extent(fonts: &mut FontSystem, text: &str, size: f64, family: &str) -> f64 {
     let mut buffer = Buffer::new(fonts, Metrics::new(size as f32, size as f32 * 1.15));
@@ -2004,6 +1797,8 @@ fn chart_svg(
                 })
                 .collect();
             let mut pie = Pie::new(&center, &radius, values, &colors, &labels);
+            // The first slice begins at the top.
+            pie.start_angle(-90.0);
             pie.label_style(("sans-serif", 14).into_font());
             if kind == ChartKind::Doughnut {
                 pie.donut_hole(radius * 0.5);

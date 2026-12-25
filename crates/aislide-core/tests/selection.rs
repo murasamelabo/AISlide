@@ -49,6 +49,41 @@ fn translate_is_selection_wide_and_atomic() {
     assert_eq!(serde_json::to_value(&source).unwrap(), before);
 }
 
+/// The frame of a turned object stands upright and may reach over the edge of the page where the object itself does not. A selection with one is
+/// moved and resized like any other, as long as what is drawn stays on the page.
+#[test]
+fn a_turned_object_at_the_edge_is_moved_and_resized() {
+    // It covers 40 by 200 pixels from 10, 100 on.
+    let side = |rotation: f64| serde_json::from_value::<Element>(json!({"type":"shape","id":"side","x":-70,"y":180,"width":200,"height":40,"preset":"rect","fill":"@accent1",
+        "stroke":"@dk1","stroke_width":0,"rotation":rotation,"text":"","font_size":24,"color":"@dk1","bold":false})).unwrap();
+    // Nearly on its side it covers a little more, and lies on the page with its frame as before.
+    for turned in [90.0, 84.0] {
+        let source = deck(vec![side(turned), rect("a", 300.0, 100.0, 100.0, 30.0)]);
+        let moved = run(&source, json!({"op":"translate","ids":["side","a"],"dx":-5,"dy":10}));
+        assert_eq!(moved.deck.slides[0].elements.iter().map(geometry).collect::<Vec<_>>(), [[-75.0, 190.0, 200.0, 40.0], [295.0, 110.0, 100.0, 30.0]]);
+        let resized = run(&source, json!({"op":"resize","ids":["side"],"x":-35,"y":180,"width":100,"height":20}));
+        assert_eq!(geometry(&resized.deck.slides[0].elements[0]), [-35.0, 180.0, 100.0, 20.0]);
+        for beyond in [json!({"op":"translate","ids":["side"],"dx":-20,"dy":0}), json!({"op":"resize","ids":["side"],"x":-100,"y":180,"width":200,"height":40})] {
+            assert!(apply(&source, "slide", &operation(beyond), None).is_err());
+        }
+    }
+    // One that stands upright has no such frame.
+    assert!(apply(&deck(vec![rect("a", 10.0, 10.0, 100.0, 30.0)]), "slide", &operation(json!({"op":"translate","ids":["a"],"dx":-20,"dy":0})), None).is_err());
+}
+
+/// An object that stands on its side has its width along the height of its group. A group that gets twice as wide makes it twice as wide as it is drawn,
+/// which is twice its own height.
+#[test]
+fn an_object_on_its_side_follows_its_group() {
+    let bar = json!({"type":"shape","id":"bar","x":20,"y":80,"width":100,"height":20,"preset":"rect","fill":"@accent1","stroke":"@dk1","stroke_width":0,"rotation":90,"text":"","font_size":24,"color":"@dk1","bold":false});
+    let group = |width: f64| serde_json::from_value::<Element>(json!({"type":"group","id":"group","x":100,"y":100,"width":width,"height":200,"view_width":400,"view_height":200,"children":[bar, rect("a", 200.0, 80.0, 100.0, 20.0)]})).unwrap();
+    let children = |elements: &[Element]| match &elements[0] { Element::Group { children, view_width, view_height, .. } => ([*view_width, *view_height], children.iter().map(geometry).collect::<Vec<_>>()), _ => panic!("expected group") };
+    let resized = run(&deck(vec![group(400.0)]), json!({"op":"resize","ids":["group"],"x":100,"y":100,"width":800,"height":200}));
+    assert_eq!(children(&resized.deck.slides[0].elements), ([800.0, 200.0], vec![[90.0, 70.0, 100.0, 40.0], [400.0, 80.0, 200.0, 20.0]]));
+    let loose = run(&deck(vec![group(800.0)]), json!({"op":"ungroup","ids":["group"]}));
+    assert_eq!(loose.deck.slides[0].elements.iter().map(geometry).collect::<Vec<_>>(), [[190.0, 170.0, 100.0, 40.0], [500.0, 180.0, 200.0, 20.0]]);
+}
+
 #[test]
 fn selection_rejects_empty_duplicate_missing_and_nested_ids() {
     let group: Element = serde_json::from_value(json!({"type":"group","id":"group","x":0,"y":0,"width":200,"height":200,

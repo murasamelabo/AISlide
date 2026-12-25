@@ -30,6 +30,46 @@ test('invalid report does not discard the open deck', async ({ page }) => {
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
 });
 
+test('changed report data makes the slides anew, and one undo brings the others back', async ({ page }) => {
+  await openSample(page);
+  const slides = page.getByRole('button', { name: /^Slide \d+:/ });
+  await expect(slides).toHaveCount(12);
+  await page.getByRole('button', { name: 'Report data', exact: true }).click();
+  const field = page.getByLabel('Report JSON', { exact: true });
+  const report = JSON.parse(await field.inputValue());
+  report.sections[0].title = 'Changed in the report';
+  report.sections.pop();
+  await field.fill(JSON.stringify(report));
+  const compile = page.getByRole('button', { name: 'Compile report', exact: true });
+  await expect(compile).toHaveAccessibleDescription('Compiling the report makes all slides anew and replaces changes made on the slides. Undo brings them back unless they take more than 4 MiB, as several photos can.');
+  await compile.click();
+  await expect(slides).toHaveCount(11);
+  await expect(page.locator('.slide-stage').getByText('Changed in the report', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(slides).toHaveCount(12);
+  await expect(page.locator('.slide-stage').getByText('Changed in the report', { exact: true })).toHaveCount(0);
+});
+
+test('what the slides do not show of a report is said beside it', async ({ page }) => {
+  await openSample(page);
+  await page.getByRole('button', { name: 'Report data', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Report data', exact: true });
+  const [field, compile, notes] = [dialog.getByLabel('Report JSON', { exact: true }), dialog.getByRole('button', { name: 'Compile report', exact: true }), dialog.getByRole('status', { name: 'Report notes', exact: true })];
+  const report = JSON.parse(await field.inputValue());
+  report.sections[1].title = 'Changed in the report';
+  report.sections[1].metrics = [{ label: 'Orders', value: '120' }];
+  await field.fill(JSON.stringify(report));
+  await compile.click();
+  await expect(notes).toContainText('report.sections[1].metrics is not on the slide');
+  await expect(notes.getByRole('listitem')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /^Slide 2: Changed in the report/, includeHidden: true })).toHaveCount(1);
+  await dialog.screenshot({ path: '.artifacts/report-notes.png' });
+  delete report.sections[1].metrics;
+  await field.fill(JSON.stringify(report));
+  await compile.click();
+  await expect(dialog).toHaveCount(0);
+});
+
 test('small viewport remains usable and has no horizontal overflow', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openSample(page);

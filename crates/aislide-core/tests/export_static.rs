@@ -102,6 +102,43 @@ fn with_elements(elements: serde_json::Value) -> Deck {
     serde_json::from_value(value).unwrap()
 }
 
+#[test]
+fn a_text_that_fits_keeps_the_tails_of_its_last_line() {
+    let word = |height: f64, vertical: &str, text: &str| json!({"type":"text","id":"word","x":20,"y":40,"width":280,"height":height,"text":text,"font_size":60,"color":"000000","bold":false,"format":{"font_family":"Noto Sans JP","vertical":vertical}});
+    // A frame exactly as high as its line, and one with room to spare.
+    let ([_, top, _, bottom], [_, roomy_top, _, roomy_bottom]) = (text_ink_bounds(word(69.0, "bottom", "gypsy")), text_ink_bounds(word(200.0, "top", "gypsy")));
+    assert!((bottom - top - (roomy_bottom - roomy_top)).abs() <= 1.0, "{top}..{bottom} is cut, {roomy_top}..{roomy_bottom} is not");
+    let long = render_slide_svg(&with_elements(json!([word(69.0, "top", "gypsy gypsy gypsy gypsy")])), 0, false).unwrap();
+    assert!(long.svg.contains("clip-path") && long.warnings.iter().any(|warning| warning.code == "TEXT_OVERFLOW"), "what does not fit is still cut at the frame");
+}
+
+#[test]
+fn words_that_stay_inside_their_shape_are_drawn_whole_and_centred() {
+    let shape = |preset: &str, [width, height]: [f64; 2], size: f64, padding: serde_json::Value| json!({"type":"shape","id":"badge","x":40,"y":40,"width":width,"height":height,"preset":preset,
+        "fill":"none","stroke":"000000","stroke_width":0,"text":"8","font_size":size,"color":"000000","bold":false,"format":{"font_family":"Noto Sans JP","alignment":"center","vertical":"middle","padding":padding}});
+    // The square inside this circle is 22.6px high, the line of its number 25.3px.
+    let ([left, top, right, bottom], [_, tall_top, _, tall_bottom]) = (text_ink_bounds(shape("ellipse", [32.0, 32.0], 22.0, serde_json::Value::Null)), text_ink_bounds(shape("ellipse", [100.0, 100.0], 22.0, serde_json::Value::Null)));
+    assert!((bottom - top - (tall_bottom - tall_top)).abs() <= 1.0, "{top}..{bottom} is cut, {tall_top}..{tall_bottom} is not");
+    assert!(((left + right) / 2.0 - 56.0).abs() <= 1.5, "{left}..{right}");
+    assert!(((top + bottom) / 2.0 - 56.0 - ((tall_top + tall_bottom) / 2.0 - 90.0)).abs() <= 1.0, "{top}..{bottom} {tall_top}..{tall_bottom}");
+
+    let overflow = |element: serde_json::Value| {
+        let deck = with_elements(json!([element]));
+        let drawn = render_slide_svg(&deck, 0, false).unwrap().warnings.iter().any(|warning| warning.code == "TEXT_OVERFLOW");
+        let measured = aislide_core::layout::measure_layout(&deck).unwrap().measurements[0].overflow;
+        assert_eq!(drawn, measured, "the preview and the layout check disagree");
+        measured
+    };
+    assert!(!overflow(shape("ellipse", [32.0, 32.0], 22.0, serde_json::Value::Null)));
+    assert!(overflow(shape("ellipse", [32.0, 32.0], 32.0, serde_json::Value::Null)), "the line is higher than the circle");
+    assert!(overflow(shape("rightArrow", [60.0, 32.0], 22.0, serde_json::Value::Null)), "the number crosses the edges of the shaft");
+    // A padding says where the text ends, and what reaches into it is reported and still in sight.
+    let padded = shape("rect", [32.0, 32.0], 22.0, json!({"left":4,"right":4,"top":6,"bottom":6}));
+    assert!(overflow(padded.clone()));
+    let svg = render_slide_svg(&with_elements(json!([padded])), 0, false).unwrap().svg;
+    assert!(svg.contains("<rect x=\"-4\" y=\"-6\" width=\"32\" height=\"32\""), "{svg}");
+}
+
 fn text_ink_bounds(element: serde_json::Value) -> [f64; 4] {
     let mut source = with_elements(json!([element]));
     source.width = 512;
@@ -114,70 +151,91 @@ fn text_ink_bounds(element: serde_json::Value) -> [f64; 4] {
         .expect("text must paint visible ink").map(f64::from)
 }
 
+/// The columns with ink in each of the first `count` lines of a text element whose text begins 48 pixels below the top of the page.
+fn inked_columns(element: &serde_json::Value, count: usize) -> Vec<Vec<f64>> {
+    let mut source = with_elements(json!([element]));
+    source.width = 512;
+    let output = export_static(&source, &ExportOptions { transparent: true, ..Default::default() }).unwrap();
+    assert!(!output.warnings.iter().any(|warning| warning.code == "TEXT_OVERFLOW"), "{:?}", output.warnings);
+    let pixels = image::load_from_memory(&output.artifacts[0].bytes).unwrap().into_rgba8();
+    let mut lines = vec![std::collections::BTreeSet::new(); count];
+    for (x, y, _) in pixels.enumerate_pixels().filter(|(_, _, pixel)| pixel[3] > 32) { lines[((f64::from(y) - 48.0) / 27.6) as usize].insert(x); }
+    lines.into_iter().map(|line| line.into_iter().map(f64::from).collect()).collect()
+}
+
 #[test]
 fn review31_aligned_bullets_and_hanging_paragraphs_use_the_correct_ink_origin() {
+    // Two words fill a line, whatever the margin.
+    let text = ["HHHHHHHH"; 6].join(" ");
+    let element = |text: &str, alignment: &str, padding: u32| json!({"type":"text","id":"aligned","x":80,"y":40,"width":400,"height":220,"text":text,"font_size":24,"color":"000000","bold":false,
+        "format":{"alignment":alignment,"padding":{"left":padding,"right":padding,"top":8,"bottom":8}}});
+    // The ink of a text that starts at a place, from there: its first column and the one behind its last.
+    let ink = |text: &str| { let [left, _, right, _] = text_ink_bounds(element(text, "left", 0)); (left - 80.0, right - 80.0) };
+    let (bearing, end) = ink("HHHHHHHH HHHHHHHH");
+    let near = |actual: f64, expected: f64, context: &str| assert!((actual - expected).abs() <= 1.5, "{actual} instead of {expected}: {context}");
     for alignment in ["left", "right", "center", "justify"] {
         for mode in ["plain-bullet", "rich-bullet", "plain-numbered", "rich-numbered", "hanging-18", "hanging-36", "positive-indent", "unindented"] {
+            // Where the bullet or the first line starts, where the text of the first line starts, and where the other lines do.
+            let (marker, start, first, margin) = match mode {
+                "plain-bullet" | "rich-bullet" => ("\u{2022}", 7.2, 24.0, 24.0),
+                "plain-numbered" | "rich-numbered" => ("1.", 0.0, 36.0, 36.0),
+                "hanging-18" => ("", 0.0, 0.0, 18.0),
+                "hanging-36" => ("", 0.0, 0.0, 36.0),
+                "positive-indent" => ("", 24.0, 24.0, 18.0),
+                _ => ("", 0.0, 0.0, 0.0),
+            };
+            let list = if marker == "1." { "numbered" } else { "bullet" };
             for padding in [0, 12] {
-                for wrapped in [false, true] {
-                    let text = if wrapped { "Quarterly performance review for the regional team with a long title that wraps onto several lines" } else { "Regional team review" };
-                    let (wrap_inset, left_origin) = match mode {
-                        "plain-bullet" | "rich-bullet" | "plain-numbered" | "rich-numbered" => (24.0, 7.2),
-                        "hanging-18" => (18.0, 0.0),
-                        "hanging-36" => (36.0, 0.0),
-                        "positive-indent" => (24.0, 24.0),
-                        _ => (0.0, 0.0),
+                let mut element = element(&text, alignment, padding);
+                if mode.starts_with("plain-") {
+                    element["format"]["bullet"] = json!(list);
+                } else if mode != "unindented" {
+                    let mut paragraph = json!({"alignment":alignment,"runs":[{"text":text}]});
+                    if mode.starts_with("rich-") {
+                        paragraph["bullet"] = json!(list);
+                    } else {
+                        paragraph["margin_left"] = json!((margin * 9525.0) as i64);
+                        paragraph["indent"] = json!(((first - margin) * 9525.0) as i64);
+                    }
+                    element["format"]["alignment"] = json!("left");
+                    element["format"]["paragraphs"] = json!([paragraph]);
+                }
+                let lines = inked_columns(&element, 3);
+                let (left_edge, right_edge) = (80.0 + f64::from(padding), 480.0 - f64::from(padding));
+                for (index, columns) in lines.iter().enumerate() {
+                    let context = format!("{alignment}, {mode}, padding={padding}, line {index}: {:?}..{:?}", columns.first(), columns.last());
+                    // A bullet in front of centred or right-aligned text is a part of its line.
+                    let before = if index == 0 && !marker.is_empty() { first - start } else { 0.0 };
+                    let aligned = matches!(alignment, "right" | "center");
+                    let room = left_edge + if index > 0 || aligned && before > 0.0 { margin } else { first };
+                    let left = match alignment {
+                        "right" => right_edge - end,
+                        "center" => (room + before + right_edge - (end - bearing)) / 2.0,
+                        _ => room + bearing,
                     };
-                    let marker = if mode.ends_with("bullet") { "\u{2022} " } else if mode.ends_with("numbered") { "1. " } else { "" };
-                    let insets = json!({"left":padding,"right":padding,"top":8,"bottom":8});
-                    let mut element = json!({
-                        "type":"text","id":"aligned","x":80,"y":40,"width":400,"height":220,
-                        "text":text,"font_size":24,"color":"000000","bold":false,
-                        "format":{"alignment":alignment,"padding":insets}
-                    });
-                    if mode.starts_with("plain-") {
-                        element["format"]["bullet"] = json!(if mode.ends_with("bullet") { "bullet" } else { "numbered" });
-                    } else if mode != "unindented" {
-                        let mut paragraph = json!({"alignment":alignment,"runs":[{"text":text}]});
-                        if mode.starts_with("rich-") {
-                            paragraph["bullet"] = json!(if mode.ends_with("bullet") { "bullet" } else { "numbered" });
-                        } else {
-                            let margin = if mode == "hanging-36" { 342900 } else { 171450 };
-                            paragraph["margin_left"] = json!(margin);
-                            paragraph["indent"] = json!(if mode == "positive-indent" { 57150 } else { -margin });
-                        }
-                        element["format"]["alignment"] = json!("left");
-                        element["format"]["paragraphs"] = json!([paragraph]);
+                    let (sign, words): (Vec<f64>, Vec<f64>) = columns.iter().partition(|column| **column < left - 2.0);
+                    near(words[0], left, &context);
+                    near(words[words.len() - 1] + 1.0, if alignment == "justify" && index < 2 { right_edge - bearing } else { left + end - bearing }, &context);
+                    if before > 0.0 {
+                        let (sign_left, sign_right) = ink(marker);
+                        let place = if aligned { left - bearing - before } else { left_edge + start };
+                        near(sign[0], place + sign_left, &context);
+                        near(sign[sign.len() - 1] + 1.0, place + sign_right, &context);
+                    } else {
+                        assert!(sign.is_empty(), "{context}");
                     }
-                    let origin = if matches!(alignment, "right" | "center") { wrap_inset } else { left_origin };
-                    let reference = json!({
-                        "type":"text","id":"reference","x":80.0+origin,"y":40,"width":400.0-wrap_inset,"height":220,
-                        "text":format!("{marker}{text}"),"font_size":24,"color":"000000","bold":false,
-                        "format":{"alignment":alignment,"padding":insets}
-                    });
-                    let actual = text_ink_bounds(element.clone());
-                    let expected = text_ink_bounds(reference);
-                    let context = format!("{alignment}, {mode}, padding={padding}, wrapped={wrapped}: {actual:?} vs {expected:?}");
-                    for edge in 0..4 { assert!((actual[edge] - expected[edge]).abs() <= 1.0, "{context}"); }
-                    let right_edge = 480.0 - f64::from(padding);
-                    if alignment == "right" { assert!((right_edge - actual[2]).abs() <= 3.0, "{context}"); }
-                    if alignment == "center" {
-                        let center = (80.0 + f64::from(padding) + wrap_inset + right_edge) / 2.0;
-                        assert!(((actual[0] + actual[2]) / 2.0 - center).abs() <= 2.0, "{context}");
-                    }
-                    if !wrapped && padding == 12 && mode == "hanging-36" && matches!(alignment, "right" | "center") {
-                        let mut source = with_elements(json!([element]));
-                        source.width = 512;
-                        let bytes = aislide_core::pptx::export_pptx(&source).unwrap();
-                        let opened = aislide_core::execute_request(json!({"op":"open_presentation","id":"aligned-native","base64":STANDARD.encode(bytes)})).unwrap();
-                        let element = &opened["document"]["deck"]["slides"][0]["elements"][0];
-                        let paragraph = &element["format"]["paragraphs"][0];
-                        assert_eq!(paragraph["margin_left"], 342900);
-                        assert_eq!(paragraph["indent"], -342900);
-                        assert_eq!(paragraph["alignment"], alignment);
-                        let reopened = text_ink_bounds(element.clone());
-                        for edge in 0..4 { assert!((reopened[edge] - expected[edge]).abs() <= 1.0, "{context}; reopened={reopened:?}"); }
-                    }
+                }
+                if padding == 12 && mode == "hanging-36" && matches!(alignment, "right" | "center") {
+                    let mut source = with_elements(json!([element]));
+                    source.width = 512;
+                    let bytes = aislide_core::pptx::export_pptx(&source).unwrap();
+                    let opened = aislide_core::execute_request(json!({"op":"open_presentation","id":"aligned-native","base64":STANDARD.encode(bytes)})).unwrap();
+                    let element = &opened["document"]["deck"]["slides"][0]["elements"][0];
+                    let paragraph = &element["format"]["paragraphs"][0];
+                    assert_eq!(paragraph["margin_left"], 342900);
+                    assert_eq!(paragraph["indent"], -342900);
+                    assert_eq!(paragraph["alignment"], alignment);
+                    assert_eq!(inked_columns(element, 3), lines, "{alignment}");
                 }
             }
         }
@@ -198,9 +256,8 @@ fn noisy_preview_document() -> aislide_core::document::Document {
         "type":"picture", "id":"noise", "x":0, "y":0, "width":320, "height":320,
         "base64":STANDARD.encode(encoded.into_inner()), "mime_type":"image/png", "alt":"Synthetic noise"
     }, {
-        "type":"shape", "id":"approximation", "preset":"hexagon", "x":10, "y":10,
-        "width":40, "height":40, "fill":"FFFFFF", "stroke":"FFFFFF", "stroke_width":0,
-        "text":"", "font_size":12, "color":"000000", "bold":false
+        "type":"text", "id":"cut", "x":10, "y":10, "width":40, "height":20,
+        "text":"Too large", "font_size":24, "color":"000000", "bold":false
     }]));
     source.slides = (0..3).map(|index| {
         let mut slide = source.slides[0].clone();
@@ -239,7 +296,7 @@ fn preview_default_shrinks_only_output_budget_and_preserves_all_pages() {
     }
     let warning = preview.warnings.iter().find(|warning| warning.code == "PREVIEW_DOWNSCALED").unwrap();
     assert!(warning.message.contains("320") && warning.message.contains("240") && warning.message.contains("all"));
-    assert_eq!(preview.warnings.iter().filter(|warning| warning.code == "SHAPE_APPROXIMATION").count(), 3);
+    assert_eq!(preview.warnings.iter().filter(|warning| warning.code == "TEXT_OVERFLOW").count(), 3);
     assert_eq!(preview.hash, document.hash);
     assert_eq!(serde_json::to_vec(&document).unwrap(), before);
 }
@@ -1086,7 +1143,7 @@ fn rich_paragraph_whitespace_never_turns_into_replacement_boxes() {
 }
 
 #[test]
-fn every_preset_shape_renders_and_has_explicit_approximation_policy() {
+fn every_preset_shape_renders_without_a_notice() {
     for preset in aislide_core::objects::SHAPES
         .iter()
         .map(|(preset, _)| *preset)
@@ -1119,18 +1176,7 @@ fn every_preset_shape_renders_and_has_explicit_approximation_policy() {
             pixels.pixels().filter(|pixel| pixel.0 != [255; 3]).count() > 100,
             "{preset} was blank"
         );
-        if !matches!(
-            preset,
-            "rect" | "ellipse" | "flowChartProcess" | "flowChartConnector"
-        ) {
-            assert!(
-                output
-                    .warnings
-                    .iter()
-                    .any(|warning| warning.code == "SHAPE_APPROXIMATION"),
-                "{preset}"
-            );
-        }
+        assert!(output.warnings.is_empty(), "{preset}: {:?}", output.warnings);
     }
 }
 
@@ -1187,6 +1233,82 @@ fn all_24_chart_families_render_png_pdf_without_mutating_data() {
     }
 }
 
+/// What a page of a PDF is made of, with everything that it leads to.
+fn pdf_parts(document: &lopdf::Document, object: &lopdf::Object, found: &mut std::collections::BTreeSet<lopdf::ObjectId>) {
+    match object {
+        lopdf::Object::Reference(id) => if found.insert(*id) { pdf_parts(document, document.get_object(*id).expect("what a page names is in the file"), found); },
+        lopdf::Object::Array(values) => for value in values { pdf_parts(document, value, found); },
+        lopdf::Object::Dictionary(dictionary) => for (_, value) in dictionary.iter() { pdf_parts(document, value, found); },
+        lopdf::Object::Stream(stream) => for (_, value) in stream.dict.iter() { pdf_parts(document, value, found); },
+        _ => {}
+    }
+}
+
+/// The paper or the logo of a master is on every page, and in the file once, with its mask.
+#[test]
+fn a_picture_on_several_pages_is_in_a_pdf_once() {
+    let encoded = |left: [u8; 4], right: [u8; 4]| {
+        let picture = image::RgbaImage::from_fn(32, 16, |column, _| image::Rgba(if column < 16 { left } else { right }));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        STANDARD.encode(bytes.into_inner())
+    };
+    let picture = |id: &str, top: usize, base64: &str| json!({"type":"picture","id":id,"x":20,"y":top,"width":128,"height":64,"base64":base64,"mime_type":"image/png","alt":"test"});
+    let logo = encoded([255, 0, 0, 255], [0, 0, 255, 128]);
+    let mut source = deck();
+    source.slides = (0..3).map(|page: u8| {
+        let mut slide = with_elements(json!([picture("logo", 20, &logo), picture("again", 100, &logo), picture("own", 180, &encoded([0, 255, page, 255], [9, 9, page, 255]))])).slides.remove(0);
+        slide.id = format!("slide-{page}");
+        slide
+    }).collect();
+    let export = || export_static(&source, &ExportOptions { format: ExportFormat::Pdf, ..Default::default() }).unwrap().artifacts.remove(0).bytes;
+    let bytes = export();
+    let document = lopdf::Document::load_mem(&bytes).unwrap();
+    let picture = |id: &lopdf::ObjectId| document.get_object(*id).and_then(lopdf::Object::as_stream).and_then(|stream| stream.dict.get(b"Subtype")).and_then(lopdf::Object::as_name).is_ok_and(|name| name == b"Image");
+    let pages: Vec<std::collections::BTreeSet<_>> = document.get_pages().values().map(|page| {
+        let mut parts = std::collections::BTreeSet::new();
+        pdf_parts(&document, document.get_object(*page).and_then(lopdf::Object::as_dict).and_then(|page| page.get(b"Resources")).unwrap(), &mut parts);
+        parts.into_iter().filter(picture).collect()
+    }).collect();
+    let common: std::collections::BTreeSet<_> = pages[0].iter().filter(|id| pages[1..].iter().all(|page| page.contains(id))).copied().collect();
+    assert_eq!((pages.len(), common.len()), (3, 2), "the logo and its mask: {pages:?}");
+    for page in &pages { assert_eq!(page.len(), 3, "and a picture of its own: {pages:?}"); }
+    assert_eq!(document.objects.keys().filter(|id| picture(id)).count(), 5);
+    assert_eq!(export(), bytes);
+}
+
+/// Microsoft Edge shows pictures much too dark and transparent gradients too faint where only a part of the colors has a profile.
+#[test]
+fn a_pdf_has_its_colors_without_profiles_and_grays_in_a_palette() {
+    let encoded = |picture: image::DynamicImage, format: image::ImageFormat| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut bytes, format).unwrap();
+        STANDARD.encode(bytes.into_inner())
+    };
+    let gray = image::DynamicImage::ImageLuma8(image::GrayImage::from_fn(16, 16, |column, row| image::Luma([(column * 16 + row) as u8])));
+    let faded = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(16, 16, |column, _| image::Rgba([120, 160, 200, (column * 16) as u8])));
+    let picture = |id: &str, left: usize, base64: String, kind: &str| json!({"type":"picture","id":id,"x":left,"y":20,"width":64,"height":64,"base64":base64,"mime_type":format!("image/{kind}"),"alt":"test"});
+    let source = with_elements(json!([picture("gray", 20, encoded(gray.clone(), image::ImageFormat::Png), "png"), picture("scan", 100, encoded(gray, image::ImageFormat::Jpeg), "jpeg"), picture("faded", 180, encoded(faded, image::ImageFormat::Png), "png"),
+        {"type":"shape","id":"stairs","x":20,"y":120,"width":100,"height":100,"preset":"rect","fill":"0017C1","stroke":"0017C1","stroke_width":0,"text":"","font_size":16,"color":"000000","bold":false,
+            "visual":{"gradient":{"kind":"linear","angle":90,"stops":[{"offset":0,"color":"0017C1","opacity":0.2},{"offset":1,"color":"0017C1","opacity":0.9}]}}}]));
+    let pdf = export_static(&source, &ExportOptions { format: ExportFormat::Pdf, ..Default::default() }).unwrap().artifacts.remove(0).bytes;
+    let document = lopdf::Document::load_mem(&pdf).unwrap();
+    assert!(document.objects.values().all(|object| !format!("{object:?}").contains("ICCBased")));
+    let page = document.get_object(*document.get_pages().get(&1).unwrap()).and_then(lopdf::Object::as_dict).unwrap();
+    assert_eq!(page.get(b"Group").and_then(lopdf::Object::as_dict).and_then(|group| group.get(b"CS")).and_then(lopdf::Object::as_name).unwrap(), b"DeviceRGB");
+    let mut parts = std::collections::BTreeSet::new();
+    pdf_parts(&document, page.get(b"Resources").unwrap(), &mut parts);
+    let pictures: Vec<_> = parts.iter().filter_map(|id| document.get_object(*id).ok()?.as_stream().ok()).filter(|stream| stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name).is_ok_and(|name| name == b"Image")).collect();
+    let spaces: Vec<_> = pictures.iter().map(|picture| picture.dict.get(b"ColorSpace").unwrap()).collect();
+    let count = |name: &[u8]| spaces.iter().filter(|space| space.as_name().is_ok_and(|space| space == name)).count();
+    assert_eq!((spaces.len(), count(b"DeviceRGB"), count(b"DeviceGray")), (4, 1, 1), "the picture in color and its mask: {spaces:?}");
+    let grays = |filter: &[u8]| pictures.iter().find_map(|picture| (picture.dict.get(b"Filter").and_then(lopdf::Object::as_name).ok()? == filter).then(|| picture.dict.get(b"ColorSpace").and_then(lopdf::Object::as_array).ok())?).unwrap();
+    let palette = grays(b"FlateDecode");
+    assert_eq!((palette[0].as_name().unwrap(), palette[1].as_name().unwrap(), palette[2].as_i64().unwrap()), (&b"Indexed"[..], &b"DeviceRGB"[..], 255));
+    assert_eq!(palette[3].as_str().unwrap().chunks(3).map(|gray| gray.to_vec()).collect::<Vec<_>>(), (0..=255).map(|level| vec![level; 3]).collect::<Vec<Vec<u8>>>());
+    assert_eq!(grays(b"DCTDecode")[0].as_name().unwrap(), b"CalGray", "a palette over a compressed photograph is not for every viewer");
+}
+
 #[test]
 fn master_layout_theme_layers_and_hidden_master_graphics_are_resolved() {
     use aislide_core::design::{Design, Master, SlideLayout, Theme};
@@ -1217,6 +1339,7 @@ fn master_layout_theme_layers_and_hidden_master_graphics_are_resolved() {
             name: "layout".into(),
             master_id: "master".into(),
             background: Some("0000FF".into()),
+            hide_master_graphics: None,
             elements: vec![rect("layout-art", 40.0, "FFFF00")],
         }],
     });
@@ -1234,7 +1357,14 @@ fn master_layout_theme_layers_and_hidden_master_graphics_are_resolved() {
     assert_eq!(pixels.get_pixel(10, 10).0, [255, 0, 0, 255]);
     assert_eq!(pixels.get_pixel(50, 10).0, [255, 255, 0, 255]);
     assert_eq!(pixels.get_pixel(200, 200).0, [0, 0, 255, 255]);
+    // Without the background graphics, a slide shows neither the shapes of its master nor those of its layout.
     source.slides[0].hide_master_graphics = true;
+    let pixels = sample(&source);
+    assert_eq!(pixels.get_pixel(10, 10).0, [0, 0, 255, 255]);
+    assert_eq!(pixels.get_pixel(50, 10).0, [0, 0, 255, 255]);
+    // A layout that hides them has its own shapes.
+    source.slides[0].hide_master_graphics = false;
+    source.design.as_mut().unwrap().layouts[0].hide_master_graphics = Some(true);
     let pixels = sample(&source);
     assert_eq!(pixels.get_pixel(10, 10).0, [0, 0, 255, 255]);
     assert_eq!(pixels.get_pixel(50, 10).0, [255, 255, 0, 255]);
@@ -1786,4 +1916,101 @@ fn issue56_preview_reports_canvas_dimensions_scale_and_contact_sheet_tile_scale(
     assert!(shrunk.downscaled_from_canvas);
     assert_eq!(shrunk.actual_max_dimension, 240);
     assert_eq!(shrunk.canvas_scale, 0.75);
+}
+
+fn painted(elements: serde_json::Value) -> (image::RgbaImage, Vec<String>) {
+    let mut source = with_elements(elements);
+    source.width = 640;
+    let output = export_static(&source, &ExportOptions::default()).unwrap();
+    (image::load_from_memory(&output.artifacts[0].bytes).unwrap().into_rgba8(), output.warnings.iter().map(|warning| warning.code.clone()).collect())
+}
+
+/// Whether two pictures show the same: a place in the text is a single precision number, which moves an edge by a few levels of grey.
+fn same_picture(one: &image::RgbaImage, other: &image::RgbaImage) -> bool {
+    one.dimensions() == other.dimensions() && one.pixels().zip(other.pixels()).all(|(one, other)| one.0.iter().zip(other.0).all(|(one, other)| one.abs_diff(other) <= 8))
+}
+
+/// Issue #156: one tab stopped every preview, check and delivery of the deck. PowerPoint moves the text behind it to the next tab stop, one
+/// inch apart (96px) from the start of the text area, or where the paragraph sets one; so does the drawing.
+#[test]
+fn issue156_the_text_behind_a_tab_is_drawn_at_the_next_tab_stop() {
+    let text = |id: &str, x: f64, width: f64, value: &str| json!({"type":"text","id":id,"x":x,"y":40,"width":width,"height":60,"text":value,"font_size":20,"color":"000000","bold":false});
+    for (name, value, separate) in [
+        ("behind a short word", "A\tB", vec![("A", 0.0), ("B", 96.0)]),
+        ("behind a word longer than an inch", "Total amount due\tB", vec![("Total amount due", 0.0), ("B", 192.0)]),
+        ("two tabs", "A\t\tB", vec![("A", 0.0), ("B", 192.0)]),
+        ("three columns", "One\tTwo\tThree", vec![("One", 0.0), ("Two", 96.0), ("Three", 192.0)]),
+        ("at the start", "\tB", vec![("B", 96.0)]),
+    ] {
+        let (tabbed, codes) = painted(json!([text("tabbed", 40.0, 560.0, value)]));
+        assert!(!codes.iter().any(|code| ["TAB_APPROXIMATION", "TEXT_OVERFLOW"].contains(&code.as_str())), "{name}: {codes:?}");
+        let (expected, _) = painted(json!(separate.iter().enumerate().map(|(index, (value, offset))| text(&format!("part-{index}"), 40.0 + offset, 560.0 - offset, value)).collect::<Vec<_>>()));
+        assert!(same_picture(&tabbed, &expected), "{name}");
+    }
+    // A stop of the paragraph itself: 1905000 EMU are 200px.
+    let mut own = text("own", 40.0, 560.0, "A\tB");
+    own["format"] = json!({"paragraphs":[{"runs":[{"text":"A\tB"}],"tabs":[{"position":1905000,"alignment":"left"}]}]});
+    let (tabbed, codes) = painted(json!([own]));
+    assert!(!codes.contains(&"TAB_APPROXIMATION".to_owned()), "{codes:?}");
+    assert!(same_picture(&tabbed, &painted(json!([text("first", 40.0, 560.0, "A"), text("second", 240.0, 360.0, "B")])).0));
+    // The padding of a shape moves its text area, and the stops with it.
+    let shape = |id: &str, left: f64, value: &str| json!({"type":"shape","id":id,"x":40,"y":40,"width":400,"height":60,"preset":"rect","fill":"FFFFFF","stroke":"FFFFFF","stroke_width":0,"text":value,"font_size":20,"color":"000000","bold":false,
+        "format":{"alignment":"left","padding":{"left":left,"right":8,"top":8,"bottom":8}}});
+    let (tabbed, codes) = painted(json!([shape("tabbed", 24.0, "A\tB")]));
+    assert!(!codes.contains(&"TAB_APPROXIMATION".to_owned()), "{codes:?}");
+    let mut second = shape("second", 24.0 + 96.0, "B");
+    second["visual"] = json!({"opacity":0});
+    assert!(same_picture(&tabbed, &painted(json!([shape("first", 24.0, "A"), second])).0));
+}
+
+/// Issue #156, the same mistake for lists: a list with letters or Roman numerals, which an opened presentation often has, was refused as
+/// "non-Arabic numbering" and stopped the preview, the check and the delivery of the whole deck.
+#[test]
+fn issue156_lettered_and_roman_lists_are_drawn_with_their_numbers() {
+    for (numbering, start, expected) in [
+        ("arabicPeriod", 1, ["1.", "2.", "3."]), ("alphaLcPeriod", 1, ["a.", "b.", "c."]), ("alphaUcPeriod", 25, ["Y.", "Z.", "AA."]),
+        ("romanLcPeriod", 3, ["iii.", "iv.", "v."]), ("romanUcPeriod", 9, ["IX.", "X.", "XI."]), ("alphaLcParenR", 2, ["b)", "c)", "d)"]),
+    ] {
+        let paragraphs: Vec<_> = ["First", "Second", "Third"].iter().map(|text| json!({"bullet":"numbered","numbering":numbering,"number_start":start,"runs":[{"text":text}]})).collect();
+        let mut source = with_elements(json!([{"type":"text","id":"list","x":20,"y":20,"width":500,"height":200,"text":"First\nSecond\nThird","font_size":20,"color":"000000","bold":false,"format":{"paragraphs":paragraphs}}]));
+        source.width = 640;
+        let pdf = export_static(&source, &ExportOptions { format: ExportFormat::Pdf, ..Default::default() }).unwrap_or_else(|error| panic!("{numbering}: {error}"));
+        let shown: String = lopdf::Document::load_mem(&pdf.artifacts[0].bytes).unwrap().extract_text(&[1]).unwrap().split_whitespace().collect();
+        for (marker, word) in expected.iter().zip(["First", "Second", "Third"]) { assert!(shown.contains(&format!("{marker}{word}")), "{numbering}: {shown}"); }
+    }
+}
+
+/// Issue #158: a deck may hold groups eight levels deep, but from the seventh on the PDF converter refused the page ("The SVG's nesting
+/// depth is too high"). A group with an effect somewhere inside becomes one picture in the PDF and did not show it, so there is one of each.
+#[test]
+fn issue158_groups_eight_levels_deep_export_to_pdf() {
+    let leaves = json!([
+        {"type":"text","id":"text","x":0,"y":0,"width":160,"height":40,"text":"Deep text","font_size":20,"color":"000000","bold":false},
+        {"type":"shape","id":"shape","x":0,"y":50,"width":120,"height":40,"preset":"roundRect","fill":"FF0000","stroke":"000000","stroke_width":1,"text":"Shape","font_size":16,"color":"000000","bold":false,"visual":{"opacity":0.5}},
+        {"type":"table","id":"table","x":130,"y":50,"width":160,"height":70,"rows":[["One","Two"],["3","4"]],"font_size":12},
+        {"type":"chart","id":"chart","x":0,"y":130,"width":300,"height":170,"kind":"column","categories":["Low","High"],"series":[{"name":"Measured","values":[12,42],"color":"FF0000"}]},
+    ]);
+    let mut with_effect = leaves.clone();
+    with_effect.as_array_mut().unwrap().push(json!({"type":"rect","id":"effect","x":180,"y":4,"width":60,"height":30,"fill":"00FF00","visual":{"shadow":{"color":"000000","opacity":0.5,"blur":4,"distance":4,"angle":45}}}));
+    for (levels, leaves) in [(6, &leaves), (7, &leaves), (8, &leaves), (8, &with_effect)] {
+        for view in [320.0, 330.0] {
+            let mut children = leaves.clone();
+            for level in 0..levels {
+                children = json!([{"type":"group","id":format!("level-{level}"),"x":0,"y":0,"width":320,"height":320,"view_width":view,"view_height":view,"children":children}]);
+            }
+            let source = with_elements(children);
+            let pdf = export_static(&source, &ExportOptions { format: ExportFormat::Pdf, ..Default::default() }).unwrap_or_else(|error| panic!("{levels} levels, view {view}: {error}"));
+            let document = lopdf::Document::load_mem(&pdf.artifacts[0].bytes).unwrap();
+            let text = document.extract_text(&[1]).unwrap();
+            for word in ["Deep text", "Shape", "Measured"] { assert!(text.contains(word), "{levels} levels, view {view}: {word} in {text}"); }
+        }
+    }
+    // Groups without a scale of their own still place their content.
+    let mut nested = json!([{"type":"rect","id":"leaf","x":10,"y":10,"width":40,"height":20,"fill":"FF0000"}]);
+    for level in 0..8 {
+        let (width, height) = (100 + 10 * level, 60 + 4 * level);
+        nested = json!([{"type":"group","id":format!("level-{level}"),"x":5,"y":2,"width":width,"height":height,"view_width":width,"view_height":height,"children":nested}]);
+    }
+    let flat = json!([{"type":"rect","id":"leaf","x":50,"y":26,"width":40,"height":20,"fill":"FF0000"}]);
+    assert!(same_picture(&painted(nested).0, &painted(flat).0));
 }

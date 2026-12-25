@@ -78,17 +78,22 @@ pub(crate) fn system() -> cosmic_text::FontSystem {
     cosmic_text::FontSystem::new_with_locale_and_db(rendering_locale(locale), database.clone())
 }
 
+/// The weight to ask the text engine for, so that the text keeps its family. The engine takes a face only at its own weight or along its weight
+/// axis and goes to another family otherwise, so a family without a bold face (Yu Mincho has a demibold one) gives its nearest weight.
 pub(crate) fn weight(fonts: &cosmic_text::FontSystem, family: &str, bold: bool, italic: bool) -> cosmic_text::Weight {
     use cosmic_text::{fontdb::Query, Family, Style, Weight};
     let _phase = crate::timing::span(crate::timing::Phase::Weight);
     let requested = if bold { Weight::BOLD } else { Weight::NORMAL };
     let Some(id) = fonts.db().query(&Query { families: &[Family::Name(family)], weight: requested, style: if italic { Style::Italic } else { Style::Normal }, ..Default::default() }) else { return requested; };
-    let legacy = fonts.db().with_face_data(id, |bytes, index| {
+    let nearest = fonts.db().face(id).map_or(requested, |face| face.weight);
+    if nearest == requested { return requested; }
+    let fixed = fonts.db().with_face_data(id, |bytes, index| {
         let Ok(face) = ttf_parser::Face::parse(bytes, index) else { return false; };
         let matches = |id| face.names().into_iter().filter(|name| name.name_id == id).filter_map(|name| name.to_string()).any(|name| name.eq_ignore_ascii_case(family));
-        matches(1) && !matches(16) && face.names().into_iter().any(|name| name.name_id == 16)
+        let legacy = matches(1) && !matches(16) && face.names().into_iter().any(|name| name.name_id == 16);
+        legacy || !face.variation_axes().into_iter().any(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght") && (axis.min_value..=axis.max_value).contains(&f32::from(requested.0)))
     }).unwrap_or(false);
-    if legacy { fonts.db().face(id).map_or(requested, |face| face.weight) } else { requested }
+    if fixed { nearest } else { requested }
 }
 
 #[cfg(test)]
@@ -112,6 +117,24 @@ mod rendering_tests {
             assert_eq!(super::requested_family(text, Some("Explicit Family"), &theme), "Explicit Family");
         }
         assert_eq!(super::requested_family("Latin only", None, &theme), theme.fonts.minor);
+    }
+
+    #[test]
+    fn a_family_without_the_requested_weight_gives_its_nearest() {
+        let installed = super::system();
+        let fixed = installed.db().faces().find(|face| installed.db().with_face_data(face.id, |bytes, index| ttf_parser::Face::parse(bytes, index).is_ok_and(|face| !face.is_variable())).unwrap_or(false)).cloned();
+        let Some(face) = fixed else { eprintln!("Skipping the weight test: no font with a fixed weight is installed"); return; };
+        let language = face.families[0].1;
+        // One font file stands for three faces of two families, as only their names and weights are looked at.
+        let mut database = cosmic_text::fontdb::Database::new();
+        for (family, weight) in [("Synthetic Mincho", 400), ("Synthetic Mincho", 600), ("Synthetic Display", 400)] {
+            database.push_face_info(cosmic_text::fontdb::FaceInfo { families: vec![(family.into(), language)], weight: cosmic_text::Weight(weight), style: cosmic_text::Style::Normal, ..face.clone() });
+        }
+        let fonts = cosmic_text::FontSystem::new_with_locale_and_db("ja".into(), database);
+        assert_eq!(super::weight(&fonts, "Synthetic Mincho", true, false).0, 600, "a demibold face is the bold of a family that has no other");
+        assert_eq!(super::weight(&fonts, "Synthetic Mincho", false, false).0, 400);
+        assert_eq!(super::weight(&fonts, "Synthetic Display", true, false).0, 400, "a family with one face keeps its text");
+        assert_eq!(super::weight(&fonts, "Not Installed", true, false).0, 700);
     }
 
     #[test]

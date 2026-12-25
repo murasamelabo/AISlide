@@ -210,6 +210,60 @@ fn different_native_link_destinations_in_one_text_body_stay_guarded() {
     assert_eq!(document, snapshot);
 }
 
+/// The first text of `source` in two runs, of which `change` rewrites the XML.
+fn partly(change: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut deck = open(&source())["deck"].clone();
+    deck["slides"][0]["elements"][0]["format"]["paragraphs"] = json!([{"runs":[{"text":"one","style":{"bold":true}},{"text":"-old"}]}]);
+    let mut package = Package::open(STANDARD.decode(execute_request(json!({"op":"export","deck":deck})).unwrap()["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+    let changed = change(&xml);
+    assert_ne!(changed, xml);
+    package.replace_part("ppt/slides/slide1.xml", changed.into_bytes()).unwrap();
+    package.save().unwrap()
+}
+
+/// The runs of the first text in a saved file, each with the ID of its link.
+fn linked_runs(bytes: &[u8]) -> Vec<(String, bool)> {
+    let package = Package::open(bytes.to_vec()).unwrap();
+    let slide = roxmltree::Document::parse(package.text("ppt/slides/slide1.xml").unwrap()).unwrap();
+    let body = slide.descendants().find(|node| node.tag_name().name() == "txBody").unwrap();
+    body.descendants().filter(|node| node.tag_name().name() == "r").map(|run| (run.descendants().filter(|node| node.tag_name().name() == "t").filter_map(|node| node.text()).collect(), run.descendants().any(|node| node.tag_name().name() == "hlinkClick"))).collect()
+}
+
+/// A text of the model has one link or none. One that only some of the words have was taken for that of the whole text.
+#[test]
+fn a_link_of_some_words_is_not_that_of_the_text() {
+    // The second run without its link, and the first one without it.
+    let unlink = |xml: &str, index: usize| { let (start, link) = xml.match_indices("<a:hlinkClick ").nth(index).map(|(start, _)| (start, xml[start..].find("/>").unwrap() + 2)).unwrap(); format!("{}{}", &xml[..start], &xml[start + link..]) };
+    for (linked, index) in [([true, false], 1), ([false, true], 0)] {
+        let bytes = partly(|xml| unlink(xml, index));
+        assert_eq!(linked_runs(&bytes).iter().map(|(_, link)| *link).collect::<Vec<_>>(), linked);
+        let result = execute_request(json!({"op":"open_presentation","id":"native-links","base64":STANDARD.encode(&bytes)})).unwrap();
+        let document = &result["document"];
+        assert_eq!((&document["deck"]["slides"][0]["elements"][0]["format"]["hyperlink"], &document["deck"]["slides"][0]["elements"][1]["format"]["hyperlink"]), (&Value::Null, &json!("https://example.invalid/two")));
+        assert!(result["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().unwrap().contains("(links of single words, to slides or to files)")), "{}", result["warnings"]);
+        assert_eq!(save(document), bytes);
+    }
+    // An empty run shows nothing, so the link is that of the whole text. Two different links are none.
+    let bytes = partly(|xml| unlink(xml, 1).replacen("<a:t>-old</a:t>", "<a:t></a:t>", 1));
+    assert_eq!(open(&bytes)["deck"]["slides"][0]["elements"][0]["format"]["hyperlink"], "https://example.invalid/one-old");
+    let bytes = partly(|xml| xml.replacen("rIdLink2", "rIdLink3", 1));
+    let document = open(&bytes);
+    assert_eq!(document["deck"]["slides"][0]["elements"][0]["format"]["hyperlink"], Value::Null);
+    assert_eq!(save(&document), bytes);
+    // An address that the model does not take, such as that of a file, hides no text, whether the first words have it or others.
+    let relationships = "ppt/slides/_rels/slide1.xml.rels";
+    for linked in [vec![0], vec![1], vec![0, 1]] {
+        let mut package = Package::open(partly(|xml| linked.iter().rev().fold(xml.to_owned(), |xml, index| { let at = xml.match_indices("rIdLink2").nth(*index).unwrap().0; format!("{}rIdFile{}", &xml[..at], &xml[at + 8..]) }))).unwrap();
+        let xml = package.text(relationships).unwrap().replace("</Relationships>", &format!("<Relationship Id=\"rIdFile\" Type=\"{R}/hyperlink\" Target=\"file:///C:/notes.txt\" TargetMode=\"External\"/></Relationships>"));
+        package.replace_part(relationships, xml.into_bytes()).unwrap();
+        let bytes = package.save().unwrap();
+        let document = open(&bytes);
+        assert_eq!((&document["deck"]["slides"][0]["elements"][0]["text"], &document["deck"]["slides"][0]["elements"][0]["format"]["hyperlink"]), (&json!("one-old"), &Value::Null), "{linked:?}");
+        assert_eq!(save(&document), bytes);
+    }
+}
+
 #[test]
 fn review_equivalent_native_hyperlink_ids_remain_editable() {
     for rich in [false, true] {

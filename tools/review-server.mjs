@@ -270,13 +270,13 @@ function slideDesign(deck, slide) {
 	return { layout, master };
 }
 
-// The layers that the core paints on a slide, in order: the master unless the slide hides its graphics, the layout, then the slide
-// itself (slide_layers in crates/aislide-core/src/render.rs).
+// The layers that the core paints on a slide, in order: the master unless the slide or its layout hides its graphics, the layout unless the
+// slide hides the background graphics, then the slide itself (slide_layers in crates/aislide-core/src/render.rs).
 export function slideLayers(deck, slide) {
 	const { layout, master } = slideDesign(deck, slide);
 	return [
-		...(master && !slide.hide_master_graphics ? [{ layer: `master:${master.id}`, elements: master.elements }] : []),
-		...(layout ? [{ layer: `layout:${layout.id}`, elements: layout.elements }] : []),
+		...(master && !slide.hide_master_graphics && !layout.hide_master_graphics ? [{ layer: `master:${master.id}`, elements: master.elements }] : []),
+		...(layout && !slide.hide_master_graphics ? [{ layer: `layout:${layout.id}`, elements: layout.elements }] : []),
 		{ layer: 'slide', elements: slide.elements },
 	];
 }
@@ -309,7 +309,7 @@ function showsPageNumber(deck, slide) {
 
 // The fields of a slide that the core draws its image from (render_with_effect_policy and slide_layers in
 // crates/aislide-core/src/render.rs, rendered_background and slide_theme in crates/aislide-core/src/design.rs): its elements, its
-// background and whether it takes that of its layout or master instead, its layout, and whether it hides the graphics of its master. Its
+// background and whether it takes that of its layout or master instead, its layout, and whether it hides the graphics of both. Its
 // ID, title, notes, review data and native source are not drawn.
 export const DRAWN_SLIDE_FIELDS = Object.freeze(['elements', 'background', 'inherit_background', 'layout_id', 'hide_master_graphics']);
 
@@ -602,13 +602,14 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		}
 		return catalog;
 	}
-	// What the page lists of each preset, in the order of the catalog: no example, no schema.
+	// What the page lists of each preset, in the order of the catalog: no example, no schema. A deprecated preset is not offered anew, but its
+	// ID stays valid in a request.
 	async function partList() {
 		const known = await partCatalog();
 		return {
 			note: 'The sample pictures draw the synthetic examples of the catalog; they show the form of each part, not facts.',
 			max_per_request: REVIEW_LIMITS.parts,
-			presets: [...known.values()].map(({ id, name, category, category_name, family, use_when, avoid_when }) => ({ id, name, category, category_name, family, use_when, avoid_when })),
+			presets: [...known.values()].filter(({ deprecated }) => !deprecated).map(({ id, name, category, category_name, family, use_when, avoid_when }) => ({ id, name, category, category_name, family, use_when, avoid_when })),
 		};
 	}
 	// The presets that a request of the user carries: IDs of part_catalog, at most REVIEW_LIMITS.parts, each once. Undefined when the request

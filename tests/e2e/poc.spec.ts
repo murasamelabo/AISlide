@@ -1,5 +1,5 @@
 ﻿import { test, expect } from '@playwright/test';
-import { openSample } from './fixtures';
+import { chartPicture, openSample } from './fixtures';
 import sharp from 'sharp';
 import { readFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
@@ -10,22 +10,33 @@ test('native chart can be added, edited, validated and undone', async ({ page })
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
   await expect(page.getByRole('button', { name: 'Add chart', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Add chart', exact: true }).click();
-  await expect(page.locator('.slide-stage .recharts-wrapper')).toHaveCount(1);
+  await expect.poll(async () => (await chartPicture(page)).bars.length).toBe(3);
   await page.getByLabel('Chart type', { exact: true }).selectOption('line');
   await page.getByLabel('Chart data', { exact: true }).fill(JSON.stringify({ categories: ['Jan', 'Feb', 'Mar'], series: [{ name: 'Fixture values', values: [-5, 0, 12], color: '087F73' }] }));
   await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
-  await expect(page.locator('.slide-stage .recharts-line')).toHaveCount(1);
+  await expect.poll(async () => (await chartPicture(page)).lines).toBe(1);
   await page.getByLabel('Chart data', { exact: true }).fill(JSON.stringify({ categories: ['Jan'], series: [{ name: 'Invalid', values: [1, 2], color: '087F73' }] }));
   await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('chart series');
-  await expect(page.locator('.slide-stage .recharts-line')).toHaveCount(1);
+  expect((await chartPicture(page)).lines).toBe(1);
   await page.getByRole('button', { name: 'Dismiss error', exact: true }).click();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(page.locator('.slide-stage .recharts-bar')).toHaveCount(1);
-  await expect(page.locator('.slide-stage .recharts-bar-rectangle')).toHaveCount(3);
-  const barHeights = await page.locator('.slide-stage .recharts-bar-rectangle').evaluateAll((bars) => bars.map((bar) => (bar as SVGGraphicsElement).getBBox().height));
-  expect(barHeights.every((height) => height > 0)).toBe(true);
+  await expect.poll(async () => (await chartPicture(page)).bars.length).toBe(3);
+  expect((await chartPicture(page)).bars.every((bar) => bar.height > 0)).toBe(true);
   await page.screenshot({ path: '.artifacts/poc-chart-desktop.png' });
+});
+
+test('a waterfall that was just inserted becomes columns', async ({ page }) => {
+  await openSample(page);
+  await page.getByRole('button', { name: 'Insert objects', exact: true }).click();
+  await page.getByRole('button', { name: 'Insert Waterfall chart', exact: true }).click();
+  const kind = page.getByLabel('Chart type', { exact: true });
+  await expect(kind).toHaveValue('waterfall');
+  await kind.selectOption('column');
+  await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
+  await expect.poll(async () => (await chartPicture(page)).bars.length).toBe(4);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(kind).toHaveValue('column');
 });
 
 test('a raster picture is decoded, cropped and undoable', async ({ page }) => {
@@ -72,7 +83,7 @@ test('source mapping preserves provenance inside one PPTX after save and reopen'
   await page.getByRole('button', { name: 'Compile data report', exact: true }).click();
   await expect(page.locator('.document-name strong')).toHaveText('Source-bound report');
   await page.getByRole('button', { name: /^Slide 4:/ }).click();
-  await expect(page.locator('.slide-stage .recharts-wrapper')).toHaveCount(1);
+  expect((await chartPicture(page)).labels).toContain('Q3');
   const downloads: import('@playwright/test').Download[] = [];
   page.on('download', (download) => downloads.push(download));
   await page.getByRole('button', { name: 'Save PPTX', exact: true }).click();

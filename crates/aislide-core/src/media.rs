@@ -231,6 +231,33 @@ fn decode_raster(bytes: &[u8], format: ImageFormat, mime_type: &str, sha256: Str
     Ok(RasterInfo { width: image.width(), height: image.height(), mime_type: mime_type.into(), sha256, byte_length: bytes.len() })
 }
 
+/// A JPEG in CMYK, as printing programs save it, as one in RGB. What draws a page and what writes a PDF take its colors for others. `None` where the picture
+/// can stay as it is.
+pub(crate) fn for_screen(base64: &str, mime_type: &str) -> Option<String> {
+    if mime_type != "image/jpeg" { return None; }
+    let bytes = STANDARD.decode(base64).ok()?;
+    if components(&bytes) != Some(4) { return None; }
+    let mut output = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, 95);
+    decode_image(&bytes, ImageFormat::Jpeg).ok()?.to_rgb8().write_with_encoder(encoder).ok()?;
+    Some(STANDARD.encode(output))
+}
+
+/// The number of color components in the frame header of a JPEG.
+fn components(bytes: &[u8]) -> Option<u8> {
+    let mut at = 2;
+    loop {
+        if *bytes.get(at)? != 0xff { return None; }
+        match *bytes.get(at + 1)? {
+            // A marker may have more than one of these in front.
+            0xff => at += 1,
+            0x01 | 0xd0..=0xd9 => at += 2,
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => return bytes.get(at + 9).copied(),
+            _ => at += 2 + usize::from(u16::from_be_bytes([*bytes.get(at + 2)?, *bytes.get(at + 3)?])),
+        }
+    }
+}
+
 fn decode_image(bytes: &[u8], format: ImageFormat) -> Result<image::DynamicImage> {
     #[cfg(test)]
     RASTER_DECODE_ATTEMPTS.with(|count| count.set(count.get() + 1));
@@ -265,6 +292,21 @@ mod tests {
         let mut output = Cursor::new(Vec::new());
         image.write_to(&mut output, ImageFormat::Png).unwrap();
         STANDARD.encode(output.into_inner())
+    }
+
+    /// A tile of one red in CMYK, 8 × 8 pixels.
+    const PRINT: &str = "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwANCQoLCggNCwoLDg4NDxMgFRMSEhMnHB4XIC4pMTAuKS0sMzpKPjM2RjcsLUBXQUZMTlJTUjI+WmFaUGBKUVJP/8AAFAgACAAIBEMRAE0RAFkRAEsRAP/EABUAAQEAAAAAAAAAAAAAAAAAAAYH/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAA4EQwBNAFkASwAAPwCnAaYH7//Z";
+
+    /// What draws a page and what writes a PDF would take the four colors of printing for others. The picture gets three, and one that has three stays as it is.
+    #[test]
+    fn a_picture_for_printing_gets_the_colors_of_a_screen() {
+        assert_eq!(components(&STANDARD.decode(PRINT).unwrap()), Some(4));
+        let screen = STANDARD.decode(for_screen(PRINT, "image/jpeg").unwrap()).unwrap();
+        assert_eq!(components(&screen), Some(3));
+        let pixel = *image::load_from_memory(&screen).unwrap().to_rgb8().get_pixel(4, 4);
+        assert!(pixel[0] > 170 && pixel[1] < 90 && pixel[2] < 60, "{pixel:?}");
+        assert_eq!(for_screen(&STANDARD.encode(&screen), "image/jpeg"), None);
+        assert_eq!((for_screen(&cache_test_png(2, 7), "image/png"), for_screen("AAAA", "image/jpeg")), (None, None));
     }
 
     #[test]

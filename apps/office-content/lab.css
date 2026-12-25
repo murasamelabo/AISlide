@@ -75,7 +75,7 @@
 .js-lab-root .lab-cost { background: #607a90; }
 .js-lab-root .lab-balance { background: #087267; }
 .js-lab-root .lab-bar[data-negative="true"] { background: #bc4e34; background-image: repeating-linear-gradient(135deg, transparent 0 8px, #ffffff55 8px 11px); }
-.js-lab-root .lab-formula { white-space: pre-line; border-left: 4px solid #128577; padding: 10px 16px; background: #edf7f5; font-size: 17px; }
+.js-lab-root .lab-formula { white-space: pre-line; padding: 10px 16px; border-radius: 10px; background: #edf7f5; font-size: 17px; }
 .js-lab-root .lab-network { position: relative; flex: 1; min-height: 0; background: radial-gradient(ellipse at center, #ecf9f6, #fff); }
 .js-lab-root .lab-network svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .js-lab-root .lab-edge { stroke: #668996; stroke-width: .65; fill: none; }
@@ -100,7 +100,7 @@
 .js-lab-root .lab-mock-after { background: #e0f5ef; color: #102a43; }
 .js-lab-root .lab-mock-stats { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .js-lab-root .lab-mock-stats div { padding: 12px; border: 1px solid #a6bdc4; border-radius: 6px; }
-.js-lab-root .lab-mock-after .lab-mock-stats div { background: #fff; border-left: 5px solid #127a6d; border-radius: 12px; }
+.js-lab-root .lab-mock-after .lab-mock-stats div { background: #fff; border-radius: 12px; }
 .js-lab-root .lab-mock-stats span { display: block; font-size: 15px; }
 .js-lab-root .lab-mock-stats strong { display: block; font-size: 30px; }
 .js-lab-root .lab-mock-rows { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; align-items: start; }
@@ -112,7 +112,7 @@
 .js-lab-root .lab-quiz h3 { font-size: 26px; line-height: 1.4; margin: 12px 0 20px; }
 .js-lab-root .lab-quiz-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .js-lab-root .lab-quiz-choices .lab-button { min-height: 70px; font-size: 21px; }
-.js-lab-root .lab-quiz-end { padding: 22px; border-left: 5px solid #108070; background: #e5f5f0; font-size: 23px; }
+.js-lab-root .lab-quiz-end { padding: 22px; border-radius: 14px; background: #e5f5f0; font-size: 23px; }
 .js-lab-root .lab-table-wrap { min-height: 0; }
 .js-lab-root .lab-table { width: 100%; border-collapse: collapse; font-size: 18px; }
 .js-lab-root .lab-table caption { text-align: left; color: #405c70; font-size: 15px; margin-bottom: 6px; }
