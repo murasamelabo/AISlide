@@ -784,8 +784,8 @@ fn comments_stay_in_the_order_of_slides_that_are_alike() {
     }
 }
 
-/// A comment is about the subject of its slide. It goes along where that stands at another place, has another title or another form. Where the subject is gone,
-/// the comment is named as lost, and it does not go to a slide that only looks alike.
+/// A comment is about the subject of its slide. It goes along where that stands at another place, has another title or another form, or is told in other
+/// words. Where the subject is gone, the comment is named as lost, and it does not go to a slide that only looks alike.
 #[test]
 fn a_comment_goes_with_the_subject_of_its_slide() {
     let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
@@ -798,6 +798,9 @@ fn a_comment_goes_with_the_subject_of_its_slide() {
     let results = |quarter: u32| json!({"title": format!("Results of quarter {quarter}"), "layout": "metrics", "metrics": [{"label": "Sales in thousands of euros", "value": (quarter * 11).to_string()}, {"label": "Costs in thousands of euros", "value": (quarter * 7).to_string()}]});
     let other = json!({"title": "Our offices", "layout": "statement", "body": ["Two of them are new."]});
     let decided = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
+    let departments = |title: &str, name: &str, values: [u32; 5]| json!({"title": title, "layout": "chart", "chart": {"kind": "bar", "categories": ["Sales and marketing", "Research and development", "Customer support", "Finance and controlling", "Purchasing and logistics"], "series": [{"name": name, "values": values}]}});
+    let budget = departments("Budget of the departments", "Budget", [120, 80, 64, 27, 40]);
+    let effect = |title: &str, label: &str, value: &str| json!({"title": title, "layout": "metrics", "metrics": [{"label": label, "value": "87%"}, {"label": "Total", "value": value}]});
     for (case, before, after, slide, expected) in [
         ("another chart comes later", json!([cover, quarters("Revenue by quarter", "Revenue", 11), end]), json!([cover, end, quarters("Sick days by quarter", "Sick days", 30)]), 2, None),
         ("a table for a chart", json!([cover, quarters("Revenue by quarter", "Revenue", 11), end]), json!([cover, table("Revenue by quarter", json!([["Quarter", "Revenue"], ["First", "11"]])), quarters("Sick days by quarter", "Sick days", 30), end]), 2, Some(2)),
@@ -807,6 +810,20 @@ fn a_comment_goes_with_the_subject_of_its_slide() {
         ("the first of a row goes, another one comes", json!([cover, results(1), results(2), results(3)]), json!([cover, results(2), results(3), results(4)]), 2, None),
         ("the second of that row", json!([cover, results(1), results(2), results(3)]), json!([cover, results(2), results(3), results(4)]), 3, Some(2)),
         ("another language", json!([cover, decided("Decision", "We start in November."), decided("Next", "Each team names one person.")]), json!([{"title": "社内検索", "layout": "cover"}, decided("決定", "11 月に始めます。"), decided("次の一歩", "各チームが 1 人を決めます。")]), 3, Some(3)),
+        // At the same place and in the same layout, with other slides around it that have stayed.
+        ("other words", json!([cover, decided("Decision", "We start in November."), other]), json!([cover, decided("What we decided", "The start is in November."), other]), 2, Some(2)),
+        ("another statement", json!([cover, decided("Decision", "We start in November."), other]), json!([cover, decided("Costs", "Licenses are paid for each user."), other]), 2, None),
+        ("another statement with the same grammar", json!([cover, decided("体制", "担当者を増やしています。"), end]), json!([cover, decided("予算", "費用を減らしています。"), end]), 2, None),
+        ("another statement in a report of two", json!([cover, other]), json!([cover, decided("Costs", "Licenses are paid for each user.")]), 2, None),
+        ("another chart of the same quarters", json!([cover, quarters("Revenue by quarter", "Revenue", 11), end]), json!([cover, quarters("Sick days by quarter", "Sick days", 30), end]), 2, None),
+        ("another table with one number in common", json!([cover, prices("Prices"), end]), json!([cover, staff, end]), 2, None),
+        ("other metrics with one number in common", json!([cover, effect("Effect", "Found at all", "1,280"), end]), json!([cover, effect("Budget", "Licenses", "20"), end]), 2, None),
+        ("other words on the cover", json!([cover, end]), json!([{"title": "Finding documents faster", "layout": "cover"}, end]), 1, Some(1)),
+        // The names of the departments are most of what these charts say.
+        ("another chart of the same departments", json!([cover, budget, end]), json!([cover, departments("Sick days in the departments", "Sick days", [3, 9, 4, 2, 7]), end]), 2, None),
+        ("another chart of the same departments at another place", json!([cover, budget, end]), json!([cover, other, departments("Sick days in the departments", "Sick days", [3, 9, 4, 2, 7]), end]), 2, None),
+        ("another name for the same values", json!([cover, budget, end]), json!([cover, other, departments("What we may spend", "Euros", [120, 80, 64, 27, 40]), end]), 2, Some(3)),
+        ("the next year", json!([cover, budget, end]), json!([cover, other, departments("Next budget of the departments", "Budget", [130, 85, 60, 30, 45]), end]), 2, Some(3)),
     ] {
         let made = document(&compiled(before.clone(), "trust"), &report(before));
         let comment = json!({"id":"note","author":"Reviewer","initials":"R","timestamp":"2026-12-01T09:00:00Z","text":"Please check","x":10,"y":10});
@@ -860,8 +877,10 @@ fn only_headers_that_somebody_has_set_are_named_as_lost() {
 }
 
 /// A presentation that `data_report` makes from a file with four cities. Each number of its three charts and its table is linked to its cell.
-fn bound() -> Value {
-    let csv = "City,Sales,Cost\nTokyo,1200,700\nOsaka,800,520\nNagoya,640,410\nKobe,270,180\n";
+fn bound() -> Value { bound_to("City,Sales,Cost\nTokyo,1200,700\nOsaka,800,520\nNagoya,640,410\nKobe,270,180\n") }
+
+/// The same with the four rows of another file, which has the names of the rows in its first column.
+fn bound_to(csv: &str) -> Value {
     let source = execute_request(json!({"op":"ingest","input":{"name":"cities.csv","format":"csv","base64":STANDARD.encode(csv),"attribution":{"citation":"Synthetic cities","url":"https://example.com/cities","license":"CC0"}}})).unwrap();
     let mapping = json!({"title":"Cities","period":"2026","table_index":0,"category_column":0,"value_columns":[1, 2],"row_start":0,"row_count":4,"chart_kind":"column"});
     let made = execute_request(json!({"op":"data_report","source":source,"mapping":mapping})).unwrap();
@@ -882,7 +901,11 @@ fn links(document: &Value) -> Vec<(usize, [String; 2], [String; 2])> {
         let shown = match steps[..] {
             ["categories", row] => [text(&element["categories"][row.parse::<usize>().unwrap()]), "City".into()],
             ["series", column, "values", row] => [text(&element["categories"][row.parse::<usize>().unwrap()]), text(&element["series"][column.parse::<usize>().unwrap()]["name"])],
-            ["rows", row, column] => [text(&element["rows"][row.parse::<usize>().unwrap()][0]), text(&element["rows"][0][column.parse::<usize>().unwrap()])],
+            ["rows", row, column] => {
+                let header = element["rows"][0].as_array().unwrap();
+                let names = header.iter().position(|name| *name == table["columns"][0]).unwrap_or(0);
+                [text(&element["rows"][row.parse::<usize>().unwrap()][names]), text(&header[column.parse::<usize>().unwrap()])]
+            }
             _ => panic!("{field}"),
         };
         let cell = table["locators"].as_array().unwrap().iter().enumerate().find_map(|(row, locators)| Some((row, locators.as_array().unwrap().iter().position(|locator| *locator == binding["locator"])?))).unwrap();
@@ -935,7 +958,7 @@ fn the_values_of_a_changed_report_stay_linked_to_the_cells_that_they_come_from()
     });
     let left = links(&sorted["document"]);
     assert!(left.len() == 44 && left.iter().all(|(_, shown, cell)| shown == cell) && left.iter().filter(|(section, ..)| *section == 3).count() == 8, "{left:?}");
-    assert_eq!(unlinked(&sorted), "4 of the 48 values that come from cells of cities.csv are not linked to them any more, for the changed report has others in their place, names them otherwise or leaves them out: record:3/column:3 in report.sections[3], record:4/column:2 in report.sections[3], record:4/column:3 in report.sections[3] and 1 more. The file itself stays in the presentation");
+    assert_eq!(unlinked(&sorted), "4 of the 48 values that come from cells of cities.csv are not linked to them any more, for the changed report has others in their place or beside them, names them otherwise or leaves them out: record:3/column:3 in report.sections[3], record:4/column:2 in report.sections[3], record:4/column:3 in report.sections[3] and 1 more. The file itself stays in the presentation");
     // A name in another language is not in the file. The numbers beside it are.
     let translated = update(&made, Some("trust"), &|report| {
         report["sections"][4]["title"] = json!("都市ごとの値");
@@ -947,6 +970,64 @@ fn the_values_of_a_changed_report_stay_linked_to_the_cells_that_they_come_from()
     for section in [4, 6] { assert_eq!(names(section), ["東京=Tokyo", "大阪=Osaka", "名古屋=Nagoya", "神戸=Kobe"].map(String::from).into(), "{section}"); }
     let told = unlinked(&translated);
     assert!(left.len() == 40 && told.starts_with("8 of the 48 values") && told.contains(": record:2/column:1 in report.sections[4], record:3/column:1 in report.sections[4], record:4/column:1 in report.sections[4] and 5 more"), "{told}");
+}
+
+/// The columns and rows of a table may stand in any order. The column with the names of the rows is no exception, and it may have another name or be gone.
+#[test]
+fn the_links_of_a_table_go_with_its_rows_and_columns() {
+    let made = bound();
+    for (columns, header, left) in [
+        (vec![0, 2, 1], "City", 12), (vec![1, 0, 2], "City", 12), (vec![1, 2, 0], "City", 12), (vec![2, 1, 0], "City", 12), (vec![1, 0], "City", 8),
+        (vec![0, 1, 2], "Town", 12), (vec![1, 0, 2], "Town", 12), (vec![2, 1], "City", 8), (vec![1, 2], "City", 8), (vec![2], "City", 4),
+    ] {
+        // As it was, with the last row first, and with a number that is not from the file.
+        for (turned, changed) in [(false, false), (true, false), (true, true)] {
+            let mut report = made["report"].clone();
+            let mut rows: Vec<Vec<Value>> = report["sections"][6]["rows"].as_array().unwrap().iter().map(|row| columns.iter().map(|column| row[*column].clone()).collect()).collect();
+            for (cell, column) in rows[0].iter_mut().zip(&columns) { if *column == 0 { *cell = json!(header); } }
+            if turned { rows[1..].reverse(); }
+            // The number of the third city. Without the names nothing says any more whose others stand beside it.
+            let number = columns.iter().position(|column| *column != 0).unwrap();
+            if changed { rows[2][number] = json!("1"); }
+            report["sections"][6]["rows"] = json!(rows);
+            let output = execute_request(json!({"op":"update_report","document":made,"expected_revision":0,"report":report})).unwrap();
+            let document = &output["document"];
+            let mut found = std::collections::BTreeSet::new();
+            for binding in document["bindings"].as_array().unwrap().iter().filter(|binding| binding["slide_id"] == document["deck"]["slides"][6]["id"]) {
+                let cell: Vec<usize> = binding["locator"].as_str().unwrap().split(['/', ':']).filter_map(|step| step.parse().ok()).collect();
+                let (row, column) = (cell[0] - 1, columns.iter().position(|column| column + 1 == cell[1]).unwrap());
+                assert_eq!(binding["field"], format!("/rows/{}/{column}", if turned { 5 - row } else { row }), "{columns:?} {header} {turned} {changed}: {binding}");
+                found.insert((row, column));
+            }
+            let expected = if !changed { left } else if columns.contains(&0) { left - 1 } else { left - columns.len() };
+            assert_eq!((found.len(), document["bindings"].as_array().unwrap().len()), (expected, 36 + expected), "{columns:?} {header} {turned} {changed}: {found:?}");
+        }
+    }
+}
+
+/// The names of the rows are where the first change has put them. A second one finds the rows by these, and not by the numbers in front of them.
+#[test]
+fn the_names_of_the_rows_are_known_after_other_changes() {
+    let update = |document: &Value, rows: Value| {
+        let mut report = document["report"].clone();
+        report["sections"][6]["rows"] = rows;
+        execute_request(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report})).unwrap()["document"].clone()
+    };
+    let table = |document: &Value| links(document).into_iter().filter(|(section, ..)| *section == 6).map(|(_, shown, cell)| (shown, cell)).collect::<Vec<_>>();
+    let ranked = update(&bound(), json!([["Rank", "City", "Sales", "Cost"], ["1", "Tokyo", "1200", "700"], ["2", "Osaka", "800", "520"], ["3", "Nagoya", "640", "410"], ["4", "Kobe", "270", "180"]]));
+    assert_eq!(table(&ranked).len(), 12);
+    // Osaka and Kobe change places, each with the costs that the other one had. These are not from its row of the file.
+    let sorted = update(&ranked, json!([["Rank", "City", "Sales", "Cost"], ["1", "Tokyo", "1200", "700"], ["2", "Kobe", "900", "520"], ["3", "Nagoya", "640", "410"], ["4", "Osaka", "300", "180"]]));
+    assert!(table(&sorted).len() == 8 && table(&sorted).iter().all(|(shown, cell)| shown == cell), "{:?}", table(&sorted));
+    // Without a number of the file its names are only names.
+    let others = json!([["Rank", "City", "Visitors"], ["1", "Tokyo", "5"], ["2", "Kobe", "6"], ["3", "Nagoya", "7"], ["4", "Osaka", "8"]]);
+    assert_eq!([&ranked, &sorted].map(|document| table(&update(document, others.clone())).len()), [0, 0]);
+    // Ranks have the figures of weeks, and they are none. Under another name weeks are still weeks.
+    let weeks = bound_to("Week,Sales,Cost\n1,640,410\n2,1200,700\n3,270,180\n4,800,520\n");
+    let ranks = update(&weeks, json!([["Rank", "Sales", "Cost"], ["1", "1200", "700"], ["2", "800", "520"], ["3", "640", "410"], ["4", "270", "180"]]));
+    assert!(table(&ranks).iter().all(|(_, cell)| cell[1] != "Week"), "{:?}", table(&ranks));
+    let named = update(&weeks, json!([["Calendar week", "Sales", "Cost"], ["2", "1200", "700"], ["4", "800", "520"], ["1", "640", "410"], ["3", "270", "180"]]));
+    assert!(table(&named).len() == 12 && table(&named).iter().all(|(shown, cell)| shown[0] == cell[0]), "{:?}", table(&named));
 }
 
 /// Whoever takes a value out of the report, or puts others into it, gets no link that says where they come from.
@@ -966,6 +1047,18 @@ fn a_value_that_is_not_from_the_file_is_not_linked_to_it() {
     let replaced = update(&made, &|report| report["sections"][4] = other.clone());
     assert_eq!((links(&replaced["document"]).iter().filter(|(section, ..)| *section == 4).count(), links(&replaced["document"]).len()), (0, 36));
     assert!(!replaced["document"]["deck"]["slides"][4]["notes"].as_str().unwrap().contains("Source ID"));
+    // The same cities say nothing about where other numbers come from. One number of the file is enough to name it.
+    let cities = ["Tokyo", "Osaka", "Nagoya", "Kobe"];
+    for (first, left) in [(1, 0), (1200, 5)] {
+        let chart = json!({"title":"Visitors","layout":"chart","chart":{"kind":"line","categories":cities,"series":[{"name":"Sales","values":[first, 2, 3, 4]}]}});
+        let table = json!({"title":"Visitors","layout":"table","rows":[["City", "Sales"], [cities[0], first.to_string()], [cities[1], "2"], [cities[2], "3"], [cities[3], "4"]]});
+        for (section, other) in [(4, chart), (6, table)] {
+            let replaced = update(&made, &|report| report["sections"][section] = other.clone());
+            let kept = links(&replaced["document"]);
+            assert_eq!((kept.iter().filter(|(found, ..)| *found == section).count(), kept.len()), (left, 36 + left), "{section}: {first}");
+            assert_eq!(replaced["document"]["deck"]["slides"][section]["notes"].as_str().unwrap().contains("Source ID"), left > 0, "{section}: {first}");
+        }
+    }
     // All links are gone. The file stays, and so does one that nothing was linked to.
     let without = update(&made, &|report| report["sections"].as_array_mut().unwrap().retain(|section| section["layout"] == "statement"));
     assert_eq!((&without["document"]["bindings"], &without["document"]["sources"]), (&json!([]), &made["sources"]));

@@ -35,17 +35,19 @@ function reader(schema) {
 		const key = KEYS.find(name => members.every(member => target(member?.properties?.[name])?.const !== undefined));
 		return key && { word, key, variants: node[word].map((node, index) => ({ node, name: target(members[index].properties[key]).const })) };
 	};
-	/** The names below `start`: of the variants of unions, and of what is left out. `enter` tells whether to look into what is left out. */
-	const namesBelow = (start, enter = () => true) => {
+	/** The names below `start`: of the variants of unions, and of what is left out. `enter` tells whether to look into what is left out. The
+	 * union with the variants `around` is passed over: an object that holds others of its kind has their names, but does not show them. */
+	const namesBelow = (start, enter = () => true, around = undefined) => {
 		const names = new Set();
 		const seen = new Set();
 		const step = node => {
 			if (!node || typeof node !== 'object') return;
 			if (Array.isArray(node)) { node.forEach(step); return; }
 			const union = unionOf(node);
+			if (union && node[union.word] === around) return;
 			for (const { name } of union?.variants ?? []) names.add(name);
 			for (const name of node[MARK]?.names ?? []) names.add(name);
-			if (node[MARK] && !union && !enter(node)) return;
+			if (node[MARK] && !enter(node)) return;
 			if (typeof node.$ref === 'string' && !seen.has(node.$ref)) { seen.add(node.$ref); step(definitions[nameIn(node.$ref)]); }
 			for (const [name, value] of Object.entries(node)) if (name !== '$defs' && name !== MARK) step(value);
 		};
@@ -62,13 +64,14 @@ export const askableNames = schema => reader(schema).namesBelow(schema);
 
 /**
  * The schema as it is published for `tool`. `only` names variants of unions and what is left out until it is asked for; with `narrow` a union
- * shows just the variants that are named, or that lead to one that is. What a union does not show it lists by name, so that no valid call
- * contradicts the published schema. `complete` leaves nothing out.
+ * shows just the variants that are named, and those that lead to a name which these do not have. What a union does not show it lists by name, so
+ * that no valid call contradicts the published schema. `complete` leaves nothing out.
  */
 export function publishedSchema(schema, { tool, only = [], narrow = false, complete = false } = {}) {
 	const wanted = new Set(only);
 	const { definitions, unionOf, namesBelow, subjects } = reader(schema);
-	const shownAtOnce = namesBelow(schema, node => subjects.has(node));
+	// A marked union shows the names of its variants, but none of their fields, also where it is the subject.
+	const shownAtOnce = namesBelow(schema, node => subjects.has(node) && !unionOf(node));
 	// Names that stand only inside something that is left out open it.
 	const inside = only.filter(name => !shownAtOnce.has(name));
 	const opened = node => complete || subjects.has(node) || node[MARK].names?.some(name => wanted.has(name)) || (inside.length > 0 && [...namesBelow(node)].some(name => inside.includes(name)));
@@ -99,11 +102,13 @@ export function publishedSchema(schema, { tool, only = [], narrow = false, compl
 		const union = unionOf(rest);
 		if (union && !complete && (mark || narrow)) {
 			const { word, key, variants } = union;
-			let shown = variants.filter(({ name }) => wanted.has(name));
-			if (!shown.length && !mark) {
-				shown = variants.filter(({ node }) => [...namesBelow(node, opened)].some(name => wanted.has(name)));
-				if (!shown.length) shown = variants;
-			}
+			const named = variants.filter(({ name }) => wanted.has(name));
+			const below = new Map(variants.map(({ node }) => [node, namesBelow(node, opened, rest[word])]));
+			const found = new Set(named.flatMap(({ name, node }) => [name, ...below.get(node)]));
+			// A union that is left out opens for its own names, and for those that stand nowhere else.
+			const missing = (mark ? inside : only).filter(name => !found.has(name));
+			let shown = variants.filter(variant => named.includes(variant) || missing.some(name => below.get(variant.node).has(name)));
+			if (!shown.length && !mark) shown = variants;
 			if (shown.length < variants.length) {
 				const names = variants.filter(variant => !shown.includes(variant)).map(({ name }) => name);
 				const others = { type: 'object', properties: { [key]: mark?.brief && !shown.length ? { type: 'string' } : { enum: names } }, required: [key],

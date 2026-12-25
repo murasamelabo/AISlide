@@ -51,10 +51,13 @@ fn first(document: &Value) -> &Value { all_charts(&document["deck"]["slides"][0]
 fn style(chart: &Value) -> &Value { &chart["options"]["style"] }
 
 /// Gives the deck of a document a theme with two other accents, as a designer would.
-fn repaint(document: &Value, first: &str, second: &str) -> Value {
+fn repaint(document: &Value, first: &str, second: &str) -> Value { recolor(document, &[("accent1", first), ("accent2", second)]) }
+
+/// The same deck with other colors in these places of its theme.
+fn recolor(document: &Value, colors: &[(&str, &str)]) -> Value {
     let mut theme = document["deck"]["design"]["theme"].clone();
     if theme.is_null() { theme = serde_json::to_value(aislide_core::design::Theme::default()).unwrap(); }
-    theme["name"] = json!("Repainted"); theme["colors"]["accent1"] = json!(first); theme["colors"]["accent2"] = json!(second);
+    theme["name"] = json!("Repainted"); for (slot, color) in colors { theme["colors"][*slot] = json!(color); }
     let deck = execute_request(json!({"op":"apply_theme","deck":document["deck"],"theme":theme})).unwrap();
     execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}})).unwrap()["document"].clone()
 }
@@ -345,6 +348,23 @@ fn the_steps_of_a_waterfall_follow_their_values_their_totals_and_their_page() {
     let own = edit(&document, json!({"series":[{"name":"Orders","values":[5700, 2400, -2600, 5500],"color":"1F4E79"}]}));
     assert_eq!((steps(&own).len(), &style(first(&own))["fall_color"], bar_colors(&preview(first(&own), Value::Null))), (0, &Value::Null, vec!["#1F4E79".to_owned(); 4]));
     assert_eq!(style(first(&edit(&document, json!({"kind":"column"})))), &json!({"text_size":16.0}));
+}
+
+#[test]
+fn what_falls_in_a_theme_of_one_color_is_seen_on_light_and_on_dark_pages() {
+    let one = ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"].map(|slot| (slot, "5B9BD5"));
+    let deck = recolor(&new_deck(None), &[&one[..], &[("dk2", "1F3864")]].concat()); let fall = |document: &Value| step_colors(document)[2].clone();
+    let light = bridge(&deck); let dark = page(&light, "@dk2");
+    assert_eq!([fall(&light), fall(&dark), fall(&page(&dark, "FFFFFF"))], ["@dk2", "C0392B", "@dk2"], "the secondary text has the color of the dark page");
+    assert_eq!(fall(&bridge(&page(&deck, "@dk2"))), "C0392B", "a chart that was made on the dark page");
+    let answer = open(&export(&dark)); assert_eq!((&first(&answer["document"])["options"], told_of_colors(&answer)), (&first(&dark)["options"], 0));
+    assert_eq!(fall(&page(&answer["document"], "FFFFFF")), "@dk2", "the page of the file becomes light");
+    assert_eq!(fall(&page(&edit(&light, json!({"options":{"style":{"fall_color":"C00000"}}})), "@dk2")), "C00000", "a color of somebody's own");
+    // A copy takes the color for the page where it arrives.
+    let both = with_dark_slide(&light);
+    let copied = execute_request(json!({"op":"edit_selection","document":both,"expected_revision":both["revision"],"slide_id":"slide-1","operation":{"op":"copy","ids":["chart"],"format":"keep_source_formatting"}})).unwrap()["clipboard"].clone();
+    let pasted = execute_request(json!({"op":"edit_selection","document":both,"expected_revision":both["revision"],"slide_id":"dark","operation":{"op":"paste","id_prefix":"copy","dx":0,"dy":0},"clipboard":copied})).unwrap()["transaction"]["document"].clone();
+    let there = all_charts(&pasted["deck"]["slides"][1]); assert_eq!(there[0]["options"]["style"]["fall_color"], "C0392B");
 }
 
 #[test]

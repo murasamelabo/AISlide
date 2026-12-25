@@ -432,6 +432,44 @@ fn good_and_bad_values_have_colors_with_the_same_meaning_in_every_design() {
     }
 }
 
+/// A theme may have nothing but reds, also for the secondary text. A value that is good, one that is bad and one that is neither still differ.
+#[test]
+fn good_bad_and_neutral_values_differ_in_a_theme_of_reds() {
+    let presentation = |theme: Value| execute_request(json!({"op":"create_presentation","id":"reds","title":"Reds","setup":{"design_preset":"dynamic","theme":theme}})).unwrap();
+    let dynamic = execute_request(json!({"op":"create_presentation","id":"reds","title":"Reds","setup":{"design_preset":"dynamic"}})).unwrap()["deck"]["design"]["theme"].clone();
+    for (accent, secondary, good, neutral) in [
+        (BAD, BAD, "2B6CB0", "@dk1"), (BAD, "5A1A14", "2B6CB0", "@dk1"), (BAD, "1F3A5F", "@dk2", "@dk1"), (BAD, "4D4D4D", "@dk2", "@dk1"),
+        ("2E8B57", BAD, "@accent1", "@dk1"), ("2E8B57", "1F3A5F", "@accent1", "@dk2"), ("2E8B57", "2E8B57", "@accent1", "@dk1"),
+        // Two colors that are nearly the same say no more than one. The text here is a very dark gray.
+        (BAD, "333333", "@dk2", "595959"), (BAD, "222222", "@dk2", "595959"), ("2E8B57", "2F8A58", "@accent1", "@dk1"), ("8A8F8C", "7A7F7C", "@accent1", "@dk1"), ("4472C4", "44546A", "@accent1", "@dk2"),
+    ] {
+        let mut theme = dynamic.clone();
+        for (slot, color) in [("dk1", "1A1A1A"), ("dk2", secondary)] { theme["colors"][slot] = json!(color); }
+        for slot in 1..=6 { theme["colors"][format!("accent{slot}")] = json!(accent); }
+        let blank = presentation(theme.clone());
+        let drawn = |id: &str, field: &str, value: Value| {
+            let mut spec = example(id);
+            spec["data"][field] = value;
+            let output = execute_request(json!({"op":"insert_part","document":blank,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec})).unwrap();
+            output["document"]["deck"]["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["id"] == "part").unwrap().clone()
+        };
+        let fills = |element: &Value, preset: &str| -> Vec<String> {
+            children(element).iter().filter(|child| child["preset"] == preset).map(|child| child["fill"].as_str().unwrap().to_owned()).filter(|fill| [good, neutral, BAD].contains(&fill.as_str())).collect()
+        };
+        let context = format!("accents {accent}, secondary text {secondary}");
+        assert_eq!(fills(&drawn("flow/journey", "emotions", json!([2, 0, -2, 1, -1])), "ellipse"), [good, neutral, BAD, good, BAD], "{context}: a journey");
+        // The ground of the name of a figure says how it is doing in this design.
+        let card = |status: &str| json!({"label":"Findings","value":"4","delta":"+2","status":status});
+        let cards = drawn("list-horizontal/kpi-cards", "cards", json!([card("good"), card("bad"), card("neutral")]));
+        assert_eq!(fills(&cards, "rect")[..3], [good, BAD, neutral], "{context}: key figures");
+        let rows = json!([{"label":"More","plan":10,"actual":15}, {"label":"Less","plan":10,"actual":5}, {"label":"Same","plan":10,"actual":10}]);
+        let mut variance = drawn("water-fall/variance", "rows", rows);
+        // The lines of the table are rectangles too, but no bars.
+        variance["children"].as_array_mut().unwrap().retain(|child| ["width", "height"].iter().all(|side| child[*side].as_f64().unwrap() > 5.0));
+        assert_eq!(fills(&variance, "rect")[..2], [good, BAD], "{context}: a variance");
+    }
+}
+
 /// In a theme of yellows and oranges the good color is one of them, and so is the one for a value that needs attention.
 #[test]
 fn a_heatmap_shows_on_which_side_of_the_midpoint_a_value_is_in_every_theme() {

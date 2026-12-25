@@ -247,6 +247,8 @@ fn merge_chart_options(current: &mut crate::model::ChartOptions, patch: &crate::
     if next_kind != crate::model::ChartKind::BoxWhisker { current.box_whisker = None; }
     if patch.box_whisker.is_some() { current.box_whisker = patch.box_whisker.clone(); }
     if !matches!(next_kind, crate::model::ChartKind::Treemap | crate::model::ChartKind::Sunburst) { current.hierarchy = None; }
+    // A sunburst has the levels of a treemap, but no names above its parts.
+    if next_kind == crate::model::ChartKind::Sunburst { if let Some(hierarchy) = &mut current.hierarchy { hierarchy.parent_labels = None; } }
     if patch.hierarchy.is_some() { current.hierarchy = patch.hierarchy.clone(); }
     if let Some(style) = &patch.style { crate::chart_style::merge(&mut current.style, style); }
 }

@@ -104,6 +104,46 @@ test('what is asked for is published with its rules, and the rest by name', () =
   assert.ok(JSON.stringify(narrow).length < JSON.stringify(publishedSchema(batch, { tool: 'batch', complete: true })).length);
 });
 
+test('names that are asked for together are all shown, whichever of them holds the others', () => {
+  // Every name that a published form shows as a variant with its fields.
+  const shown = (schema, only) => {
+    const names = new Set();
+    const step = node => {
+      if (!node || typeof node !== 'object') return;
+      for (const key of ['op', 'type', 'kind', 'rule']) if (node.properties?.[key]?.const !== undefined) names.add(node.properties[key].const);
+      Object.values(node).forEach(step);
+    };
+    step(publishedSchema(schema, { tool: 'batch', only, narrow: true }));
+    return [...names].sort();
+  };
+  assert.deepEqual(shown(batch, ['remove', 'table']), ['add', 'remove', 'table']);
+  assert.deepEqual(shown(batch, ['table', 'remove']), ['add', 'remove', 'table'], 'in any order');
+  assert.deepEqual(shown(batch, ['add', 'steps']), ['add', 'add_part', 'rect', 'steps', 'table', 'text']);
+  assert.deepEqual(shown(batch, ['add', 'table']), ['add', 'table'], 'what an operation has itself opens no other');
+  // An object that holds others of its kind has all their names, but only through the list that it stands in.
+  const part = z.discriminatedUnion('type', [
+    z.object({ type: z.literal('text'), look: look.optional() }).strict(),
+    z.object({ type: z.literal('line'), length: z.number() }).strict(),
+    z.object({ type: z.literal('group'), parts: z.lazy(() => z.array(part)) }).strict(),
+  ]);
+  const parts = json(z.object({ parts: z.array(part) }).strict());
+  assert.deepEqual(shown(parts, ['group']), ['group']);
+  assert.deepEqual(shown(parts, ['group', 'line']), ['group', 'line']);
+  assert.deepEqual(shown(parts, ['group', 'glow']), ['group', 'text']);
+  // The same in a union that is left out until it is asked for, with a name that stands only inside one of its variants.
+  const bins = z.discriminatedUnion('rule', [z.object({ rule: z.literal('count'), count: z.number() }).strict(), z.object({ rule: z.literal('width'), width: z.number() }).strict()]);
+  const spec = z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('steps'), steps: z.array(z.string()).min(2) }).strict(),
+    z.object({ kind: z.literal('histogram'), bins }).strict(),
+    z.object({ kind: z.literal('bars'), values: z.array(z.number()) }).strict(),
+  ]).meta(onRequest('The other fields depend on kind.'));
+  const specs = json(z.object({ spec }).strict());
+  assert.deepEqual(shown(specs, []), []);
+  assert.deepEqual(shown(specs, ['steps']), ['steps']);
+  assert.deepEqual(shown(specs, ['count']), ['count', 'histogram']);
+  assert.deepEqual(shown(specs, ['steps', 'count']), ['count', 'histogram', 'steps']);
+});
+
 test('a definition stands where it is used unless a reference is shorter', () => {
   const small = z.boolean();
   const large = z.object({ first: z.string().max(4000).describe('A sentence that is long enough to be written once only'), second: z.number() }).strict();
@@ -166,6 +206,14 @@ test('the server lists short schemas, answers what is asked for and accepts what
     const table = await answer('get_tool_schema', { name: 'apply_operations', only: ['table'] });
     const rows = value => batchOf([{ op: 'add_elements', slide_id: 'slide-1', elements: [{ type: 'table', id: 'table', x: 0, y: 0, width: 200, height: 100, rows: value, font_size: 20 }] }]);
     assert.ok(accepts(basic, rows([['a']])) && accepts(basic, rows([])) && accepts(table.inputSchema, rows([['a']])) && !accepts(table.inputSchema, rows([])));
+    // Names that stand in different operations are answered together, in any order.
+    const chart = fields => batchOf([{ op: 'update_chart', slide_id: 'slide-1', id: 'chart', ...fields }]);
+    for (const only of [['update_chart', 'table'], ['table', 'update_chart']]) {
+      const both = await answer('get_tool_schema', { name: 'apply_operations', only });
+      assert.ok(accepts(both.inputSchema, rows([['a']])) && !accepts(both.inputSchema, rows([])), `${only}: the fields of a table`);
+      assert.ok(accepts(both.inputSchema, chart({ kind: 'bar' })) && !accepts(both.inputSchema, chart({ kind: 'unknown' })), `${only}: the fields of update_chart`);
+      assert.ok(accepts(both.inputSchema, part(swimlane.example)), 'what neither has is named');
+    }
 
     // Another tool joins the list in its short form, and with its complete one on request.
     const short = await answer('get_tool_schema', { name: 'add_part' });

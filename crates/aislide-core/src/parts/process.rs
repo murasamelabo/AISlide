@@ -348,7 +348,7 @@ fn journey(drawing: &mut Drawing, stages: &[String], rows: &[JourneyRow], emotio
         for pair in points.windows(2) { connector(drawing, pair[0], pair[1], "@dk2", 2.0, false); }
         let signals = Signals::of(theme);
         for (point, value) in points.iter().zip(emotions) {
-            let fill = match value.signum() { 1 => signals.good, -1 => signals.bad, _ => "@dk2" };
+            let fill = match value.signum() { 1 => signals.good, -1 => signals.bad, _ => signals.neutral };
             shape(drawing, Fill { preset: "ellipse", fill, stroke: "@lt1", stroke_width: 2.0, radius: None }, [point[0] - 8.0, point[1] - 8.0, 16.0, 16.0], None);
         }
         for (index, note) in notes.iter().enumerate() {

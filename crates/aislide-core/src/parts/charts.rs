@@ -514,7 +514,7 @@ fn waterfall(drawing: &mut Drawing, body: &Body, variant: usize, data: &PartData
     let written = |value: f64| shown(clean(value), code.as_deref()).0;
     let signed = |value: f64| if value > 0.0 { format!("+{}", written(value)) } else { written(value) };
 
-    let size = body.label(body.width, body.height); let fall = chart_style::counterpart(&body.theme);
+    let size = body.label(body.width, body.height); let fall = chart_style::counterpart(&body.theme, "@lt1");
     let shade = |index: usize| if steps[index].total { "@dk1" } else if steps[index].value >= 0.0 { "@accent1" } else { fall };
     let headline = (variant == 1).then(|| {
         let (first, last) = (segments[0].1, segments[segments.len() - 1].1); let change = last - first;

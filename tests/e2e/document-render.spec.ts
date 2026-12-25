@@ -435,12 +435,17 @@ test('a chart of another kind leaves behind what that kind does not have', async
       // The core takes back what the look has set for its bars, and gives a pie labels of its own. It does the same the other way round.
       turn('column', 'pie3d', own),
       turn('pie', 'column', { style, data_labels: { show_percent: true, show_value: false }, legend: 'bottom' }),
+      // Once the bars have become a line, it does not know any more who has hidden the axis.
+      turn('line', 'pie', own),
       // It also turns the order of the categories.
       turn('column', 'bar', { style, category_axis: { reverse: false } }),
       // Columns have no shares of a whole, and each kind has its own places for its labels.
       turn('pie', 'column', { style, data_labels: { show_percent: true, show_value: true, number_format: '0.0%', position: 'best_fit' } }),
       turn('pie', 'bar', { data_labels: { show_percent: true, show_value: true, number_format: '#,##0', position: 'outside_end' } }),
+      // A name beside the shares stays, without the format of the shares.
       turn('pie', 'line', { style, data_labels: { show_percent: true, show_category_name: true }, legend: 'right' }),
+      turn('pie', 'column', { data_labels: { show_percent: true, show_series_name: true, number_format: '0.0%', position: 'outside_end' } }),
+      turn('doughnut', 'area', { data_labels: { show_percent: true, number_format: '0.0%' }, legend: 'top' }),
       turn('pie', 'doughnut', { data_labels: { show_percent: true, position: 'outside_end' } }),
       turn('column', 'stacked_column', { data_labels: { show_value: true, position: 'outside_end' } }),
       turn('column', 'area', { data_labels: { show_value: true, position: 'center' } }),
@@ -458,6 +463,16 @@ test('a chart of another kind leaves behind what that kind does not have', async
       turn('percent_stacked_column', 'column', { primary_axis: { min: 0.2, max: 1, number_format: '0%' } }, { primary_axis: { min: 0.2, max: 500, number_format: '#,##0' } }),
       turn('stacked_bar', 'percent_stacked_bar', { category_axis: { reverse: true } }, { primary_axis: { max: 1, major_unit: 0.25, number_format: '0%' } }),
       turn('pie', 'column', { data_labels: { show_percent: true, number_format: '0.0%' } }, { data_labels: { show_percent: true, show_value: true, number_format: '0%' } }),
+      // The data of a family stay behind, and those that two kinds share go along.
+      turn('waterfall', 'column', { waterfall_totals: [0, 1], legend: 'top', style: { ...style, fall_color: '@accent6' } }),
+      turn('waterfall', 'funnel', { waterfall_totals: [] }),
+      turn('treemap', 'sunburst', { hierarchy: { paths: [['North', 'A'], ['South', 'B']], parent_labels: 'banner' } }),
+      turn('sunburst', 'treemap', { hierarchy: { paths: [['North', 'A'], ['South', 'B']] } }),
+      turn('treemap', 'pie', { hierarchy: { paths: [['North', 'A'], ['South', 'B']] }, legend: 'right' }),
+      turn('histogram', 'column', { histogram: { samples: [1, 2], binning: { rule: 'count', count: 2 }, interval_closed: 'left' } }),
+      turn('box_whisker', 'bar', { box_whisker: { samples: [[1, 2, 3, 4], [2, 3, 4, 5]], quartile_method: 'inclusive', mean_line: false, mean_marker: true, nonoutliers: false, outliers: true } }),
+      // What somebody sets together with the new kind is its data.
+      turn('column', 'waterfall', { legend: 'top' }, { waterfall_totals: [1] }),
     ];
   });
   const style = { text_size: 18 };
@@ -466,10 +481,13 @@ test('a chart of another kind leaves behind what that kind does not have', async
     { data_labels: { show_value: true } },
     { style, primary_axis: { label_position: 'hidden' }, data_labels: { show_value: true, show_percent: false } },
     { style, data_labels: { show_percent: true, show_value: false }, legend: 'bottom' },
+    { style, data_labels: { show_value: true, show_percent: false } },
     { style, category_axis: { reverse: false } },
     { style, data_labels: { show_value: true } },
     { data_labels: { show_value: true, number_format: '#,##0', position: 'outside_end' } },
-    { style, legend: 'right' },
+    { style, data_labels: { show_category_name: true }, legend: 'right' },
+    { data_labels: { show_series_name: true, position: 'outside_end' } },
+    { legend: 'top' },
     { data_labels: { show_percent: true } },
     { data_labels: { show_value: true } },
     { data_labels: { show_value: true, position: 'center' } },
@@ -482,10 +500,18 @@ test('a chart of another kind leaves behind what that kind does not have', async
     { primary_axis: { max: 500, number_format: '#,##0' } },
     { category_axis: { reverse: true }, primary_axis: { max: 1, major_unit: 0.25, number_format: '0%' } },
     { data_labels: { show_value: true, number_format: '0%' } },
+    { legend: 'top', style: { ...style, fall_color: '@accent6' } },
+    {},
+    { hierarchy: { paths: [['North', 'A'], ['South', 'B']] } },
+    { hierarchy: { paths: [['North', 'A'], ['South', 'B']] } },
+    { legend: 'right' },
+    {},
+    {},
+    { legend: 'top', waterfall_totals: [1] },
   ]);
 });
 
-test('the core takes a chart of points or a combination as one of another kind', async ({ page }) => {
+test('the core takes a chart of points, a combination or one with data of its own as one of another kind', async ({ page }) => {
   await render(page, [text]);
   const result = await page.evaluate(async () => {
     const load = (path: string) => import(path);
@@ -494,29 +520,74 @@ test('the core takes a chart of points or a combination as one of another kind',
     const measured = { name: 'Measured', color: '@accent1', values: [3, 5, 7], trendline: { kind: 'linear' } };
     const errors = (direction: string) => ({ error_bars: { kind: 'fixed_value', value: 1, direction } });
     const points = { category_axis: { min: 0, max: 10, major_unit: 2, minor_unit: 1, reverse: true } };
+    const plain = { name: 'Measured', color: '@accent1', values: [3, 5, 7] };
+    const levels = { paths: [['North', '1'], ['North', '4'], ['South', '9']] };
     const charts = [
       { ...chart, kind: 'scatter', series: [{ ...measured, ...errors('x') }], options: points },
       { ...chart, kind: 'bubble', series: [{ ...measured, ...errors('y'), bubble_sizes: [1, 2, 3] }], options: { ...points, style: { text_size: 14 } } },
       { ...chart, kind: 'combo', series: [{ ...measured, kind: 'column' }, { ...measured, name: 'Share', kind: 'line', axis: 'secondary' }], options: { secondary_axis: { min: 0, max: 10 } } },
+      { ...chart, kind: 'pie', series: [plain], options: { data_labels: { show_percent: true, show_series_name: true, show_category_name: true, number_format: '0.0%', position: 'best_fit' } } },
+      { ...chart, kind: 'waterfall', series: [plain], options: { waterfall_totals: [0, 2], style: { text_size: 14, fall_color: '@accent6' } } },
+      { ...chart, kind: 'treemap', series: [plain], options: { hierarchy: { ...levels, parent_labels: 'banner' } } },
+      { ...chart, kind: 'sunburst', series: [plain], options: { hierarchy: levels, style: { text_size: 14 } } },
     ];
     const refused: string[] = [];
     const turned: Record<string, object> = {};
-    for (const before of charts) for (const kind of ['column', 'bar', 'line', 'area', 'scatter', 'stacked_column', 'percent_stacked_bar', 'column3d', 'radar', ...(before.series.length === 1 ? ['pie', 'doughnut', 'funnel'] : [])]) {
+    const document = (element: object) => core({ op: 'new_document', id: 'turned', deck: { version: 1, title: 'Turned', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Chart', notes: '', background: 'FFFFFF', elements: [element] }] } });
+    for (const before of charts) for (const kind of ['column', 'bar', 'line', 'area', 'scatter', 'stacked_column', 'percent_stacked_bar', 'column3d', 'radar', ...(before.series.length === 1 ? ['pie', 'doughnut', 'funnel'] : []), ...('hierarchy' in before.options ? ['treemap', 'sunburst'] : [])]) {
       if (kind === before.kind) continue;
       const element = refitLook({ ...before, kind }, before);
       turned[`${before.kind} ${kind}`] = JSON.parse(JSON.stringify(element.series[0]));
-      try { await core({ op: 'new_document', id: 'turned', deck: { version: 1, title: 'Turned', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Chart', notes: '', background: 'FFFFFF', elements: [element] }] } }); }
+      try { await document(element); }
       catch (error) { refused.push(`${before.kind} to ${kind}: ${error instanceof Error ? error.message : error}`); }
     }
-    return { refused, turned };
+    // The look hides the value axis of the bars of a report behind their labels. An edit in Studio replaces the chart in the document, and the core takes
+    // back both for a pie, but not once the bars have become a line, a stack or bars with a trendline.
+    const shares: object[] = [];
+    for (const [kind, series] of [['bar', plain], ['line', plain], ['stacked_column', plain], ['column', measured]] as const) {
+      const before = { ...chart, kind, series: [series], options: { style: { text_size: 14 }, primary_axis: { label_position: 'hidden' }, data_labels: { show_value: true } } };
+      const made = await document(before);
+      const value = JSON.parse(JSON.stringify(refitLook({ ...before, kind: 'pie' }, before)));
+      const transaction = { expected_revision: made.revision, expected_hash: made.hash, operations: [{ op: 'replace', path: '/deck/slides/0/elements/0', value }] };
+      const labels = (await core({ op: 'transaction', document: made, transaction })).document.deck.slides[0].elements[0].options.data_labels;
+      shares.push([kind, labels.show_percent, labels.show_value]);
+    }
+    return { refused, turned, shares };
   });
   expect(result.refused).toEqual([]);
+  expect(result.shares).toEqual([['bar', true, false], ['line', false, true], ['stacked_column', false, true], ['column', false, true]]);
   const plain = { name: 'Measured', color: '@accent1', values: [3, 5, 7] };
   // What the new kind can have as well stays.
   expect(result.turned['scatter column']).toEqual({ ...plain, trendline: { kind: 'linear' } });
   expect(result.turned['bubble column']).toEqual({ ...plain, trendline: { kind: 'linear' }, error_bars: { kind: 'fixed_value', value: 1, direction: 'y' } });
   expect(result.turned['combo line']).toEqual({ ...plain, trendline: { kind: 'linear' } });
   expect(result.turned['scatter pie']).toEqual(plain);
+});
+
+test('the core takes a trendline and error bars after any change of their kind', async ({ page }) => {
+  await render(page, [text]);
+  const result = await page.evaluate(async () => {
+    const load = (path: string) => import(path);
+    const [{ fittedTrend, fittedErrors }, { core }] = await Promise.all([load('/src/chart-render.ts'), load('/src/api.ts')]);
+    const all = { order: 3, period: 2, intercept: 1, forward: 1, backward: 0.5, display_equation: true, display_r_squared: true };
+    // What each kind cannot be without. A person gives it after the change.
+    const trends = { linear: {}, exponential: {}, logarithmic: {}, polynomial: { order: 2 }, power: {}, moving_average: { period: 2 } };
+    const lists = { value: 2, plus: [1, 1, 1, 1], minus: [1, 1, 1, 1] };
+    const errors = { fixed_value: { value: 1 }, percentage: { value: 5 }, standard_deviation: { value: 1 }, standard_error: {}, custom: {} };
+    const refused: string[] = [];
+    const attempt = async (name: string, settings: object) => {
+      const chart = { id: 'chart', type: 'chart', x: 80, y: 80, width: 800, height: 480, kind: 'line', categories: ['1', '2', '3', '4'], series: [{ name: 'Measured', color: '@accent1', values: [3, 5, 7, 8], ...settings }] };
+      try { await core({ op: 'new_document', id: 'fitted', deck: { version: 1, title: 'Fitted', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Chart', notes: '', background: 'FFFFFF', elements: [chart] }] } }); }
+      catch (error) { refused.push(`${name}: ${error instanceof Error ? error.message : error}`); }
+    };
+    for (const [kind, needed] of Object.entries(trends)) await attempt(kind, { trendline: { ...fittedTrend({ ...all, kind }), ...needed } });
+    for (const [kind, needed] of Object.entries(errors)) for (const bar_type of ['both', 'plus', 'minus']) await attempt(`${kind} ${bar_type}`, { error_bars: { ...fittedErrors({ ...lists, kind, bar_type }), ...needed } });
+    return { refused, kept: [fittedTrend({ ...all, kind: 'linear' }), fittedErrors({ ...lists, kind: 'percentage' }), fittedErrors({ ...lists, kind: 'custom', bar_type: 'plus' })] };
+  });
+  expect(result.refused).toEqual([]);
+  expect(result.kept).toEqual([
+    { kind: 'linear', intercept: 1, forward: 1, backward: 0.5, display_equation: true, display_r_squared: true }, { kind: 'percentage', value: 2 }, { kind: 'custom', bar_type: 'plus', plus: [1, 1, 1, 1] },
+  ]);
 });
 
 test('all eighteen kinds remain bounded on desktop and mobile with fonts ready', async ({ page }, testInfo) => {

@@ -30,22 +30,38 @@ const said = (settings: object | null | undefined): string => JSON.stringify(Obj
 
 /**
  * A pie has no axes, and the core refuses one that still has the settings of an axis. The exception is the value axis that the look has hidden behind the
- * values on the bars: the core takes back both and gives the pie labels of its own.
+ * values on the bars: the core takes back both and gives the pie labels of its own. It does so only while the chart has the bars that the look did that for.
  */
-function withoutAxes(options: ChartOptions): ChartOptions {
-  const own = options.style && said(options.primary_axis) === said({ label_position: 'hidden' }) && said(options.data_labels) === said({ show_value: true })
+function withoutAxes(options: ChartOptions, { kind, series }: ChartData): ChartOptions {
+  const bars = (kind === 'column' || kind === 'bar') && series.length === 1 && !series[0].trendline && !series[0].error_bars
+  const own = bars && options.style && said(options.primary_axis) === said({ label_position: 'hidden' }) && said(options.data_labels) === said({ show_value: true })
   return { ...options, category_axis: undefined, secondary_axis: undefined, ...(own ? {} : { primary_axis: undefined }) }
 }
 
 /**
- * The labels of a chart that has become one of another kind. Only a slice has a share of the whole. Labels that told these and not the values go, because
- * the names alone stand at the axis. The format of the shares goes with them, and one that somebody has set together with the new kind stays.
+ * The labels of a chart that has become one of another kind. Only a slice has a share of the whole. Labels that also told the value or a name go on telling
+ * it, and those of the shares alone go. So does the format of the shares; one that somebody has set together with the new kind stays.
  */
 function labelsFor(kind: ChartKind, given: ChartDataLabels, had: ChartDataLabels | null | undefined): ChartDataLabels | undefined {
   const labels = given.position && given.position !== 'center' && !labelPlaces[kind]?.includes(given.position) ? { ...given, position: undefined } : given
   if (!labels.show_percent || polarKinds.includes(kind)) return labels
   const shares = labels.number_format?.includes('%') && labels.number_format === had?.number_format
-  return labels.show_value ? { ...labels, show_percent: undefined, number_format: shares ? undefined : labels.number_format } : undefined
+  const told = labels.show_value || labels.show_category_name || labels.show_series_name
+  return told ? { ...labels, show_percent: undefined, number_format: shares ? undefined : labels.number_format } : undefined
+}
+
+/**
+ * The settings of a chart without the data that only another kind takes: the totals of a waterfall, the samples of a histogram or of boxes, and the levels
+ * of a treemap. A sunburst has the same levels, but no names above its parts.
+ */
+function withoutOtherData(kind: ChartKind, options: ChartOptions): ChartOptions {
+  const next = { ...options }
+  if (kind !== 'waterfall') delete next.waterfall_totals
+  if (kind !== 'histogram') delete next.histogram
+  if (kind !== 'box_whisker') delete next.box_whisker
+  if (kind !== 'treemap' && kind !== 'sunburst') delete next.hierarchy
+  if (kind === 'sunburst' && next.hierarchy) next.hierarchy = { ...next.hierarchy, parent_labels: undefined }
+  return next
 }
 
 /** The settings that only an axis with numbers has. The way it runs, the format of its numbers and the place of its labels are for every axis. */
@@ -77,10 +93,31 @@ function seriesFor(kind: ChartKind, before: ChartKind, series: ChartSeries): Cha
   return next
 }
 
-/** The settings of a chart after a change of its kind, without those that the new kind cannot have. `had` are those before. */
-function turned(kind: ChartKind, before: ChartKind, options: ChartOptions, had: ChartOptions | null | undefined): ChartOptions {
+/** A trendline without the settings that only one of another kind has. The core refuses them. */
+export function fittedTrend(trend: NonNullable<ChartSeries['trendline']>): NonNullable<ChartSeries['trendline']> {
+  const next = { ...trend }, average = trend.kind === 'moving_average'
+  if (trend.kind !== 'polynomial') delete next.order
+  if (!average) delete next.period
+  if (average || trend.kind === 'logarithmic' || trend.kind === 'power') delete next.intercept
+  if (average) { delete next.forward; delete next.backward; delete next.display_equation; delete next.display_r_squared }
+  return next
+}
+
+/** Error bars without the settings that others have: only some kinds have one value for all points, and only custom ones a list for each side that they show. */
+export function fittedErrors(errors: NonNullable<ChartSeries['error_bars']>): NonNullable<ChartSeries['error_bars']> {
+  const next = { ...errors }, custom = errors.kind === 'custom'
+  if (custom || errors.kind === 'standard_error') delete next.value
+  if (!custom || errors.bar_type === 'minus') delete next.plus
+  if (!custom || errors.bar_type === 'plus') delete next.minus
+  return next
+}
+
+/** The settings of a chart after a change of its kind, without those that the new kind cannot have. */
+function turned(kind: ChartKind, previous: ChartData, given: ChartOptions): ChartOptions {
+  const { kind: before, options: had } = previous
+  const options = withoutOtherData(kind, given)
   if (extendedKinds.includes(kind)) return { ...options, primary_axis: undefined, secondary_axis: undefined, category_axis: undefined, data_labels: undefined }
-  const next = polarKinds.includes(kind) && !polarKinds.includes(before) ? withoutAxes(options) : { ...options }
+  const next = polarKinds.includes(kind) && !polarKinds.includes(before) ? withoutAxes(options, previous) : options
   if (leaves(['combo'], kind, before)) next.secondary_axis = undefined
   if (next.category_axis && leaves(pointKinds, kind, before)) next.category_axis = { ...next.category_axis, ...uncounted }
   const shares = (name: ChartKind) => name.startsWith('percent_')
@@ -96,7 +133,7 @@ function turned(kind: ChartKind, before: ChartKind, options: ChartOptions, had: 
  */
 export function refitLook<Chart extends ChartData>(edited: Chart, previous: ChartData): Chart {
   const next = edited.kind === previous.kind ? edited
-    : { ...edited, series: edited.series.map((entry) => seriesFor(edited.kind, previous.kind, entry)), ...(edited.options ? { options: turned(edited.kind, previous.kind, edited.options, previous.options) } : {}) }
+    : { ...edited, series: edited.series.map((entry) => seriesFor(edited.kind, previous.kind, entry)), ...(edited.options ? { options: turned(edited.kind, previous, edited.options) } : {}) }
   const { style, ...options } = next.options ?? {}
   if (!style) return next
   if (extendedKinds.includes(next.kind)) return { ...next, options: { ...options, style: { text_size: style.text_size, text_color: style.text_color, gridlines: style.gridlines, fall_color: style.fall_color } } }

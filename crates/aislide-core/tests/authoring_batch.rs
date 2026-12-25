@@ -1352,6 +1352,23 @@ fn issue157_frame_styles_and_rich_text_combine_on_a_reopened_text() {
 }
 
 #[test]
+fn a_treemap_and_a_sunburst_become_each_other_with_the_levels_that_both_have() {
+    let paths = json!([["North", "A"], ["North", "B"], ["South", "C"]]);
+    let treemap = execute_request(request(&populated(), json!([
+        {"op":"add_elements","slide_id":"slide-1","elements":[{"type":"chart","id":"levels","x":40,"y":280,"width":400,"height":200,"kind":"treemap","categories":["A","B","C"],"series":[{"name":"Score","color":"1F4E8C","values":[5,3,2]}],"options":{"hierarchy":{"paths":paths,"parent_labels":"banner"}}}]}
+    ]))).unwrap()["document"].clone();
+    let turned = |document: &Value, kind: &str| execute_request(request(document, json!([{"op":"update_chart","slide_id":"slide-1","id":"levels","kind":kind}]))).unwrap()["document"].clone();
+    // The names above the parts belong to a treemap only.
+    let sunburst = turned(&treemap, "sunburst");
+    assert_eq!(element(&sunburst, "levels")["options"]["hierarchy"], json!({"paths": paths}));
+    assert_eq!(element(&turned(&sunburst, "treemap"), "levels")["options"]["hierarchy"], json!({"paths": paths}));
+    assert_eq!(element(&turned(&treemap, "column"), "levels")["options"].get("hierarchy"), None);
+    reject_atomic(&treemap, json!({
+        "op":"update_chart","slide_id":"slide-1","id":"levels","kind":"sunburst","options":{"hierarchy":{"paths":paths,"parent_labels":"banner"}}
+    }), "parent_labels applies only to treemap");
+}
+
+#[test]
 fn issue58_update_chart_remove_elements_and_chartex_validation_guidance() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let before = execute_request(request(&populated(), json!([

@@ -813,6 +813,29 @@ test('replacement sessions with matching IDs and revision cannot inherit stale c
   expect((await documentOf(page)).deck.slides[0].elements[0]).toMatchObject({ series: [{ values: [80, 30] }, { values: [2, 3] }] });
 });
 
+test('a trendline and error bars take another kind without the settings of the former one', async ({ page }) => {
+  const series = { name: 'Measured', values: [3, 5, 7, 8], color: '087F73' };
+  const element: Element = { ...bounds, type: 'chart', kind: 'line', categories: ['1', '2', '3', '4'], series: [{ ...series, trendline: { kind: 'polynomial', order: 2, intercept: 1 }, error_bars: { kind: 'custom', plus: [1, 1, 1, 1], minus: [2, 2, 2, 2] } }] };
+  await mount(page, 'object', element, true);
+  const settings = page.locator('summary').filter({ hasText: /^Series$/ });
+  await settings.click();
+  await expect(page.getByLabel('Error minus 1', { exact: true })).toHaveValue('2');
+  await page.getByRole('combobox', { name: 'Error bar type', exact: true }).selectOption('plus');
+  await expect(page.getByLabel('Error minus 1', { exact: true })).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'Trendline', exact: true }).selectOption('power');
+  await page.getByRole('button', { name: 'Apply chart', exact: true }).click();
+  await waitRevision(page, 1);
+  const applied = async () => { const chart = (await documentOf(page)).deck.slides[0].elements[0]; return chart.type === 'chart' ? chart.series[0] : null; };
+  expect(await applied()).toMatchObject({ trendline: { kind: 'power' }, error_bars: { kind: 'custom', bar_type: 'plus', plus: [1, 1, 1, 1] } });
+  // The panel shows the changed chart anew, with its sections closed.
+  await settings.click();
+  await page.getByRole('combobox', { name: 'Error bars', exact: true }).selectOption('percentage');
+  await page.getByRole('spinbutton', { name: 'Error value', exact: true }).fill('5');
+  await page.getByRole('button', { name: 'Apply chart', exact: true }).click();
+  await waitRevision(page, 2);
+  expect(await applied()).toMatchObject({ error_bars: { kind: 'percentage', bar_type: 'plus', value: 5 } });
+});
+
 test('phase3 real statistical settings use core projection and preserve native values through Undo', async ({ page }, testInfo) => {
   const element: Element = { ...bounds, type: 'chart', kind: 'line', categories: ['1','2','3'], series: [{ name: 'Measured', values: [3,5,7], color: '087F73', trendline: { kind: 'linear', forward: 1 }, error_bars: { kind: 'fixed_value', value: 1 } }], options: { legend: 'hidden' } };
   const { errors, calls } = await mount(page, 'object', element, true, true);

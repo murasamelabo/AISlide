@@ -2,7 +2,7 @@
 //!
 //! A frame that held the cards of an earlier version holds these too: gaps and limits are the same, and the padding is no wider. A part that an
 //! earlier version drew keeps the drawing in `business` and `briefing`.
-use super::{boxes::{divide, gaps, ground, panel}, briefing::{icon, label, label_on, mix, shape, text, too_small, Drawn, Fill, IconCard, Rich, GAP, SMALL}, business::{darken, KpiCard, KpiStatus, KPI_BAD_ACCENT, KPI_HEIGHT}, fit::Fit, look::{PartLook, PartSurface}, marks::disc, signals::good, Drawing};
+use super::{boxes::{divide, gaps, ground, panel}, briefing::{icon, label, label_on, mix, shape, text, too_small, Drawn, Fill, IconCard, Rich, GAP, SMALL}, business::{darken, KpiCard, KpiStatus, KPI_BAD_ACCENT, KPI_HEIGHT}, fit::Fit, look::{PartLook, PartSurface}, marks::disc, signals::{good, neutral}, Drawing};
 use crate::{design::Theme, graphs::GraphIcon, model::{Element, TextAlign, VerticalAlign}, rich_text::RichParagraph, visual::VisualStyle, Result};
 
 /// The padding of a card, across and down, and that of a name on the accent color above and below its words.
@@ -82,7 +82,7 @@ fn status<'a>(card: &'a KpiCard, theme: &Theme) -> Option<&'a str> {
 /// A figure with its unit, its change and what it is compared with.
 fn figures(drawing: &Drawing, card: &KpiCard, value: f64, ground: &str, fit: &Fit) -> Vec<RichParagraph> {
     let unit = if card.unit.is_empty() { String::new() } else { format!(" {}", card.unit) };
-    let change = status(card, fit.theme()).map_or_else(|| "@dk2".to_owned(), |accent| darken(accent, fit.theme(), 0.2));
+    let change = status(card, fit.theme()).map_or_else(|| neutral(fit.theme()).to_owned(), |accent| darken(accent, fit.theme(), 0.2));
     let mut content = Rich::default();
     content.runs_on(drawing, ground, &[(card.value.as_str(), value, "@dk1", true), (unit.as_str(), UNIT, "@dk2", false)], 200)
         .add_on(drawing, ground, &card.delta, CHANGE, &change, true, 100)
@@ -131,7 +131,7 @@ pub(super) fn kpi(drawing: &mut Drawing, cards: &[KpiCard], columns: usize, fram
         let place = [format!("cards[{index}].label"), format!("/data/cards/{index}/label")];
         // The words stand in the middle of the card, and those of a row on the same lines.
         let top = if crowned {
-            let (fill, crown) = (accent.unwrap_or("@dk2"), tall + 2.0 * fit.padding(HEAD)[1]);
+            let (fill, crown) = (accent.unwrap_or_else(|| neutral(fit.theme())), tall + 2.0 * fit.padding(HEAD)[1]);
             head(drawing, fill, [x, y, width, crown]);
             let words = label_on(drawing, fill, &card.label, LABEL, if accent == Some("@accent1") { ink } else { "@lt1" }, true);
             write(drawing, fit, [x + side, y, inner, crown], words, VerticalAlign::Middle, place)?;

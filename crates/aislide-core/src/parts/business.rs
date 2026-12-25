@@ -396,7 +396,7 @@ fn variance(drawing: &mut Drawing, rows: &[VarianceRow], headings: [&str; 3], un
         text(drawing, [plan_x, y, number, pitch], label(&figure(plan), 15.0, "@dk2", emphasized), TextAlign::Right, VerticalAlign::Middle);
         text(drawing, [actual_x, y, number, pitch], label(&figure(actual), 15.0, "@dk1", emphasized), TextAlign::Right, VerticalAlign::Middle);
         let difference = actual - plan;
-        let color = if difference == 0.0 { "@dk2" } else if (difference > 0.0) != lower_is_better { signals.good } else { signals.bad };
+        let color = if difference == 0.0 { signals.neutral } else if (difference > 0.0) != lower_is_better { signals.good } else { signals.bad };
         let length = difference.abs() / largest * reach;
         let thickness = (pitch * 0.5).clamp(10.0, 20.0);
         if length >= 0.5 { shape(drawing, Fill::solid("rect", color), [if difference > 0.0 { center } else { center - length }, y + (pitch - thickness) / 2.0, length, thickness], None); }

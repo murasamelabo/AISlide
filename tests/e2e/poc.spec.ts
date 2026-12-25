@@ -26,6 +26,19 @@ test('native chart can be added, edited, validated and undone', async ({ page })
   await page.screenshot({ path: '.artifacts/poc-chart-desktop.png' });
 });
 
+test('a waterfall that was just inserted becomes columns', async ({ page }) => {
+  await openSample(page);
+  await page.getByRole('button', { name: 'Insert objects', exact: true }).click();
+  await page.getByRole('button', { name: 'Insert Waterfall chart', exact: true }).click();
+  const kind = page.getByLabel('Chart type', { exact: true });
+  await expect(kind).toHaveValue('waterfall');
+  await kind.selectOption('column');
+  await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
+  await expect.poll(async () => (await chartPicture(page)).bars.length).toBe(4);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(kind).toHaveValue('column');
+});
+
 test('a raster picture is decoded, cropped and undoable', async ({ page }) => {
   await openSample(page);
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);

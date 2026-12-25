@@ -118,7 +118,7 @@ pub struct ChartStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_colors: Option<Vec<String>>,
     /// Color of the steps that go down in a waterfall whose series has the color `@accent1`. When left out, the core takes the accent that stands apart
-    /// from that one most clearly. A chart without such steps has none.
+    /// from that one most clearly, or another color where the theme has no such accent. A chart without such steps has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fall_color: Option<String>,
 }

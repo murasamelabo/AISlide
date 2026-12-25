@@ -1,7 +1,7 @@
 ﻿//! The files that a report was made from, when its slides are made anew. A link says from which cell of a file a value on a slide comes, and it names the
 //! slide, the element and the place in it. All of these can be others afterwards, so a link goes with its value: to where the changed report says the same.
 //! Where it says something else there is no link any more, and the caller is told so.
-use crate::{canonical::equal, data_report::{source_note, SourceBinding}, document::Document, model::{element_list, valid_text, Element, Issue}, report::{CompiledReport, ReportInput, Section}, sources::SourceDocument, Result};
+use crate::{canonical::equal, data_report::{source_note, SourceBinding}, document::Document, model::{element_list, valid_text, Element, Issue}, parts::PartData, report::{CompiledReport, ReportChart, ReportInput, Section}, sources::SourceDocument, Result};
 use serde_json::{json, Value};
 use std::{cmp::Reverse, collections::{btree_map::Entry, BTreeMap, BTreeSet}, mem::discriminant};
 
@@ -40,30 +40,58 @@ pub(crate) fn in_common<'a>(left: &'a [String], right: &[String]) -> Vec<&'a str
     common
 }
 
-/// The words and the numbers that a section has beside its title, sorted. It is known again by them. What only names the form of a picture or a diagram, or
-/// the place of a box, is no part of them.
-pub(crate) fn said(section: &Section) -> Vec<String> {
-    fn collect(value: &Value, found: &mut Vec<String>) {
-        match value {
-            Value::Array(values) => values.iter().for_each(|value| collect(value, found)),
-            Value::Object(fields) => fields.iter().filter(|(name, _)| !["id", "kind", "mime_type", "version"].contains(&name.as_str())).for_each(|(_, value)| collect(value, found)),
-            Value::String(text) if !text.is_empty() => found.push(text.clone()),
-            Value::Number(number) => found.push(number.to_string()),
-            _ => {}
+/// The fields of a section or a part that nobody learns from what its slide is about: how something looks, which form it has, where it stands or what it belongs
+/// to, and the words of a legend.
+const SETTINGS: [&str; 34] = [
+    "accent", "appearance", "body_size", "color", "column", "fill", "group_id", "heading_color", "heading_fill", "highlight", "icon", "icon_fill", "id", "initial_state", "kind", "lane", "latitude", "legend",
+    "line", "longitude", "mime_type", "parent", "position", "scale", "shape", "spacing", "status", "style", "target_region", "template", "version", "words", "x", "y",
+];
+
+/// Takes the fields out of a value, and out of all that it holds, for which `leave` answers yes.
+pub(crate) fn without(value: &mut Value, leave: &mut dyn FnMut(&str, &Value) -> bool) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(|value| without(value, leave)),
+        Value::Object(fields) => {
+            fields.retain(|name, value| !leave(name, value));
+            fields.values_mut().for_each(|value| without(value, leave));
         }
+        _ => {}
     }
-    let chart = section.chart.as_ref().map(|chart| (&chart.categories, chart.series.iter().map(|series| (&series.name, &series.values)).collect::<Vec<_>>()));
-    let graph = section.graph.as_ref().map(|graph| json!([graph.nodes.iter().map(|node| (&node.label, &node.detail)).collect::<Vec<_>>(), graph.edges.iter().map(|edge| &edge.label).collect::<Vec<_>>(), graph.groups.iter().map(|group| &group.label).collect::<Vec<_>>()]));
-    let part = section.part.as_ref().map(|part| &part.data);
-    let mut found = Vec::new();
-    collect(&json!([section.body, section.rows, section.metrics, section.items, part, graph, section.image, section.notes, chart]), &mut found);
-    found.sort();
-    found
+}
+
+/// What people read on the slide of a section beside its title.
+pub(crate) fn content(section: &Section) -> Value {
+    let labels = |graph: Value| {
+        let lists = ["nodes", "edges", "groups"].map(|list| graph[list].as_array().into_iter().flatten().map(|entry| json!({"label": entry["label"], "detail": entry["detail"]})).collect::<Vec<_>>());
+        json!([graph["title"], graph["subtitle"], lists])
+    };
+    // An arrow goes from one step to another, but what changes goes from one text to another.
+    let (part, ends) = match section.part.as_ref().map(|part| &part.data) {
+        Some(PartData::Diagram { graph }) => (labels(json!(graph)), false),
+        Some(data) => (json!(data), matches!(data, PartData::ShiftRows { .. })),
+        None => (Value::Null, false),
+    };
+    let graph = section.graph.as_ref().map(|graph| labels(json!(graph)));
+    let chart = section.chart.as_ref().map(|chart| json!({"categories": chart.categories, "series": chart.series.iter().map(|series| json!({"name": series.name, "values": series.values})).collect::<Vec<_>>()}));
+    let mut content = json!({"body": section.body, "rows": section.rows, "metrics": section.metrics, "items": section.items, "part": part, "graph": graph, "image": section.image, "notes": section.notes, "chart": chart});
+    without(&mut content, &mut |name, value| SETTINGS.contains(&name) || name.ends_with("_label") || name.ends_with("_labels") || !ends && matches!(name, "from" | "to") || name == "columns" && value.is_number());
+    content
+}
+
+/// The texts and the numbers in a value.
+pub(crate) fn texts(value: &Value) -> Vec<String> {
+    match value {
+        Value::Array(values) => values.iter().flat_map(texts).collect(),
+        Value::Object(fields) => fields.values().flat_map(texts).collect(),
+        Value::String(text) if !text.is_empty() => vec![text.clone()],
+        Value::Number(number) => vec![number.to_string()],
+        _ => Vec::new(),
+    }
 }
 
 /// Which section of the changed report each old one has become: one of the same layout that says most of what it said, and of several the nearest.
 pub(crate) fn sections(old: &[Section], new: &[Section]) -> Vec<Option<usize>> {
-    let with_title = |section: &Section| { let mut said = said(section); if !section.title.is_empty() { said.push(section.title.clone()); said.sort(); } said };
+    let with_title = |section: &Section| { let mut said = texts(&content(section)); if !section.title.is_empty() { said.push(section.title.clone()); } said.sort(); said };
     let [was, now] = [old, new].map(|sections| sections.iter().map(with_title).collect::<Vec<_>>());
     let kind = |section: &Section| section.chart.as_ref().map(|chart| chart.kind);
     let mut pairs = Vec::new();
@@ -97,34 +125,90 @@ fn lines(old: &[Line], new: &[Line], renamed: bool) -> Vec<Option<usize>> {
     paired(old.len(), pairs)
 }
 
-/// What a section gives to its chart or its table: the value as the element has it, the rows and the columns, and all values without the names of these. A
-/// chart has a row for each category.
-struct Given { value: Value, rows: Vec<Line>, columns: Vec<Line>, body: Vec<Vec<String>> }
-
-impl Given {
-    fn of(section: &Section, element: &Element) -> Option<Self> {
-        match element {
-            Element::Chart { .. } => section.chart.as_ref().map(|chart| {
-                let body: Vec<Vec<String>> = chart.series.iter().map(|series| series.values.iter().map(f64::to_string).collect()).collect();
-                Self {
-                    value: json!({"categories": chart.categories, "series": chart.series}),
-                    rows: chart.categories.iter().enumerate().map(|(row, name)| line(name, body.iter().filter_map(|values| values.get(row).cloned()))).collect(),
-                    columns: chart.series.iter().zip(&body).map(|(series, values)| line(&series.name, values.iter().cloned())).collect(),
-                    body,
-                }
-            }),
-            Element::Table { .. } => section.rows.first().map(|header| {
-                let body: Vec<Vec<String>> = section.rows.iter().skip(1).map(|row| row.iter().skip(1).cloned().collect()).collect();
-                Self {
-                    value: json!({"rows": section.rows}),
-                    rows: section.rows.iter().map(|row| line(row.first().map_or("", String::as_str), row.iter().skip(1).cloned())).collect(),
-                    columns: header.iter().enumerate().map(|(column, name)| line(name, section.rows.iter().skip(1).filter_map(|row| row.get(column).cloned()))).collect(),
-                    body,
-                }
-            }),
-            _ => None,
-        }
+/// What a section gives to its chart or its table, as the element has it.
+fn given(section: &Section, element: &Element) -> Option<Value> {
+    match element {
+        Element::Chart { .. } => section.chart.as_ref().map(|chart| json!({"categories": chart.categories, "series": chart.series})),
+        Element::Table { .. } => Some(json!({"rows": section.rows})).filter(|_| !section.rows.is_empty()),
+        _ => None,
     }
+}
+
+/// Where the rows and the columns of a chart are now. It has a row for each category.
+fn in_chart(old: &ReportChart, new: &ReportChart) -> [Vec<Option<usize>>; 2] {
+    let [was, now] = [old, new].map(|chart| chart.series.iter().map(|series| series.values.iter().map(f64::to_string).collect::<Vec<_>>()).collect::<Vec<_>>());
+    let rows = |chart: &ReportChart, body: &[Vec<String>]| chart.categories.iter().enumerate().map(|(row, name)| line(name, body.iter().filter_map(|values| values.get(row).cloned()))).collect::<Vec<_>>();
+    let columns = |chart: &ReportChart, body: &[Vec<String>]| chart.series.iter().zip(body).map(|(series, values)| line(&series.name, values.iter().cloned())).collect::<Vec<_>>();
+    let renamed = was == now;
+    [lines(&rows(old, &was), &rows(new, &now), renamed), lines(&columns(old, &was), &columns(new, &now), renamed)]
+}
+
+/// Whether all entries have figures and the same letters beside them, as "1", "2026", "Q1" or "12 %" do. Many columns of a table have such entries.
+fn counts<'a>(entries: impl Iterator<Item = &'a str>) -> bool {
+    let entries: Vec<&str> = entries.filter(|entry| !entry.trim().is_empty()).collect();
+    let letters: BTreeSet<String> = entries.iter().map(|entry| entry.chars().filter(|character| character.is_alphabetic()).collect()).collect();
+    letters.len() < 2 && entries.iter().all(|entry| entry.contains(char::is_numeric))
+}
+
+/// The cells of the files that the names along the axes of the charts come from. In a table they name the rows.
+fn names(bindings: &[SourceBinding]) -> BTreeSet<(&str, &str)> {
+    bindings.iter().filter(|binding| binding.field.starts_with("/categories/")).map(|binding| (binding.source_id.as_str(), binding.locator.as_str())).collect()
+}
+
+/// The column of a table with the names of its rows. It is the first one until somebody puts another one in front of it, a rank for example. `links` are the
+/// columns with links, and whether the cell of the file is a name along the axis of a chart as well. Without such a chart it is the first column that has more
+/// than figures, among those with links and those in front of them.
+fn names_in(rows: &[Vec<String>], links: &[(usize, bool)]) -> usize {
+    let first = links.iter().map(|(column, _)| *column).min().unwrap_or(0);
+    let known = |column: usize| column < first || links.iter().any(|(other, _)| *other == column);
+    let figures = |column: usize| counts(rows[1..].iter().filter_map(|row| row.get(column)).map(String::as_str));
+    links.iter().find(|(_, name)| *name).map(|(column, _)| *column).or_else(|| (0..rows[0].len()).find(|column| known(*column) && !figures(*column))).unwrap_or(0)
+}
+
+/// Where the rows and the columns of a table are now. The first row has the names of the columns, and the column `names` those of the rows. That one is
+/// looked for first: it may stand at another place or have another name by now. Where it was taken out and no other column is new, a row is known by its
+/// place among rows that are all as before, or by what is left of it if no other row says the same.
+fn in_table(old: &[Vec<String>], new: &[Vec<String>], names: usize) -> [Vec<Option<usize>>; 2] {
+    let [was, now] = [old, new].map(|rows| rows[0].iter().enumerate().map(|(column, name)| line(name, rows[1..].iter().filter_map(|row| row.get(column).cloned()))).collect::<Vec<_>>());
+    let Some((header, own)) = was.get(names) else { return Default::default() };
+    let [before, after] = [old, new].map(|rows| rows[1..].iter().map(|row| row.iter().enumerate().filter(|(column, _)| *column != names).map(|(_, cell)| cell).collect::<Vec<_>>()).collect::<Vec<_>>());
+    let mut columns = lines(&was, &now, before == after);
+    let (before, after) = (&old[1..], &new[1..]);
+    let kept: Vec<(usize, usize)> = columns.iter().enumerate().filter(|(left, _)| *left != names).filter_map(|(left, right)| Some((left, (*right)?))).collect();
+    let same = |was: &[String], now: &[String]| kept.iter().all(|(left, right)| was.get(*left) == now.get(*right));
+    // Only names are new where all values stand in the same rows, in whatever order their columns are.
+    let renamed = !kept.is_empty() && kept.len() + 1 == was.len() && before.len() == after.len() && before.iter().zip(after).all(|(was, now)| same(was, now));
+    let mut twice = false;
+    if columns[names].is_none_or(|column| now[column].0 != *header) {
+        // Under another header it is the column with most of the names. A rank has the figures of the weeks before it, so where the names are figures each of
+        // them must have the same values beside it, and more than half of them must be there.
+        let figures = counts(own.iter().map(String::as_str));
+        let common = |column: usize| in_common(own, &now[column].1).len();
+        let beside = |column: usize| before.iter().all(|row| {
+            let mut found = after.iter().filter(|other| other.get(column) == row.get(names)).peekable();
+            found.peek().is_none() || found.any(|other| same(row, other))
+        });
+        let known = |column: usize| common(column) > 0 && (!figures || !kept.is_empty() && 2 * common(column) > before.len().min(after.len()) && beside(column));
+        let free = |column: usize| kept.iter().all(|(_, other)| *other != column);
+        let found: Vec<usize> = (0..now.len()).filter(|column| free(*column) && known(*column)).collect();
+        twice = figures && found.len() > 1;
+        columns[names] = found.into_iter().max_by_key(|column| (common(*column), Reverse(*column)));
+    }
+    let named = |rows: &[Vec<String>], names: usize| rows.iter().map(|row| line(row.get(names).map_or("", String::as_str), row.iter().enumerate().filter(|(column, _)| *column != names).map(|(_, cell)| cell.clone()))).collect::<Vec<_>>();
+    let rows = match columns[names] {
+        Some(place) => lines(&named(before, names), &named(after, place), renamed),
+        None => {
+            let old_rows: Vec<Vec<_>> = before.iter().map(|row| kept.iter().map(|(column, _)| row.get(*column)).collect()).collect();
+            let new_rows: Vec<Vec<_>> = after.iter().map(|row| kept.iter().map(|(_, column)| row.get(*column)).collect()).collect();
+            let nothing_new = kept.len() == now.len();
+            let once = |row: &Vec<_>| [&old_rows, &new_rows].iter().all(|rows| rows.iter().filter(|other| *other == row).count() == 1);
+            if renamed || nothing_new && old_rows == new_rows { (0..before.len()).map(Some).collect() }
+            else { old_rows.iter().map(|row| new_rows.iter().position(|other| other == row).filter(|_| nothing_new && once(row))).collect() }
+        }
+    };
+    // Of two columns with the same figures nobody can say which one has the names, but both say which row is which.
+    if twice { columns[names] = None; }
+    [std::iter::once(Some(0)).chain(rows.into_iter().map(|row| row.map(|row| row + 1))).collect(), columns]
 }
 
 /// What a field of a chart or a table is called where its rows and columns stand now.
@@ -142,25 +226,38 @@ fn moved(field: &str, [rows, columns]: &[Vec<Option<usize>>; 2]) -> Option<Strin
     Some(path.join("/"))
 }
 
-/// Where the values of an element of the old slides are now: the section, what the old one gave to the element, where its rows and columns are, and the
-/// elements that may say the same, with their IDs.
-struct Place { section: usize, was: Option<Value>, lines: [Vec<Option<usize>>; 2], now: Vec<(String, Value)> }
+/// Where the values of an element of the old slides are now: the section, what the old one gave to the element, the column with the names if that is a table,
+/// where its rows and columns are, and the elements that may say the same, with their IDs.
+struct Place { section: usize, was: Option<Value>, names: usize, lines: [Vec<Option<usize>>; 2], now: Vec<(String, Value)> }
 
 impl Place {
-    fn of(document: &Document, before: &ReportInput, report: &ReportInput, compiled: &CompiledReport, sections: &[Option<usize>], binding: &SourceBinding) -> Result<Option<Self>> {
+    fn of(document: &Document, before: &ReportInput, report: &ReportInput, compiled: &CompiledReport, sections: &[Option<usize>], known: &BTreeSet<(&str, &str)>, binding: &SourceBinding) -> Result<Option<Self>> {
         let slide = document.deck.slides.iter().enumerate().find(|(_, slide)| slide.id == binding.slide_id);
         let found = slide.and_then(|(index, slide)| Some((index, sections.get(index).copied().flatten()?, element_list(&slide.elements).into_iter().find(|element| element.bounds().0 == binding.element_id)?)));
         let Some((index, section, element)) = found else { return Ok(None) };
-        let (was, now) = (Given::of(&before.sections[index], element), Given::of(&report.sections[section], element));
-        let lines = match (&was, &now) {
-            (Some(was), Some(now)) => { let renamed = was.body == now.body; [lines(&was.rows, &now.rows, renamed), lines(&was.columns, &now.columns, renamed)] }
-            _ => Default::default(),
-        };
+        let (old, new) = (&before.sections[index], &report.sections[section]);
+        let was = given(old, element);
+        let width = old.rows.first().map_or(0, Vec::len);
+        let links: Vec<(usize, bool)> = document.bindings.iter().filter(|other| (&other.slide_id, &other.element_id) == (&binding.slide_id, &binding.element_id)).filter_map(|other| {
+            let column = other.field.strip_prefix("/rows/")?.split('/').nth(1)?.parse().ok().filter(|column| *column < width)?;
+            Some((column, known.contains(&(other.source_id.as_str(), other.locator.as_str()))))
+        }).collect();
+        let names = if width > 0 { names_in(&old.rows, &links) } else { 0 };
+        let lines = match element {
+            Element::Chart { .. } => old.chart.as_ref().zip(new.chart.as_ref()).map(|(old, new)| in_chart(old, new)),
+            Element::Table { .. } if !old.rows.is_empty() && !new.rows.is_empty() => Some(in_table(&old.rows, &new.rows, names)),
+            _ => None,
+        }.unwrap_or_default();
         // A design puts the number of the slide into the IDs. The chart of a section has another one in another design, but there is only one.
         let id = binding.element_id.strip_prefix(&format!("s{}-", index + 1)).map_or_else(|| binding.element_id.clone(), |rest| format!("s{}-{rest}", section + 1));
         let same = |other: &Element| if was.is_some() { discriminant(other) == discriminant(element) } else { other.bounds().0 == id };
         let elements = element_list(&compiled.deck.slides[section].elements).into_iter().filter(|other| same(other)).map(|other| Ok((other.bounds().0.to_owned(), serde_json::to_value(other)?))).collect::<Result<_>>()?;
-        Ok(Some(Self { section, was: was.map(|given| given.value), lines, now: elements }))
+        Ok(Some(Self { section, was, names, lines, now: elements }))
+    }
+
+    /// Whether a field is a value of a chart or a table that has a name beside it, and not such a name.
+    fn beside_a_name(&self, field: &str) -> bool {
+        match field.split('/').collect::<Vec<_>>()[..] { ["", "series", _, "values", _] => true, ["", "rows", row, column] => row != "0" && column.parse() != Ok(self.names), _ => false }
     }
 
     /// The element and the field that say now what the link is about.
@@ -185,21 +282,30 @@ fn selection<'a>(notes: &'a str, source: &SourceDocument) -> Option<&'a str> {
 pub(crate) fn carry(document: &Document, report: &ReportInput, compiled: &mut CompiledReport) -> Result<Vec<SourceBinding>> {
     let Some(before) = document.report.as_ref().filter(|_| !document.sources.is_empty()) else { return Ok(Vec::new()) };
     let sections = sections(&before.sections, &report.sections);
-    let (mut places, mut kept) = (BTreeMap::new(), Vec::new());
+    let (known, mut places, mut kept, mut followed) = (names(&document.bindings), BTreeMap::new(), Vec::new(), Vec::new());
+    // The charts and tables with values that come from a file, with whether one of these is left.
+    let mut valued: BTreeMap<(&str, &str), bool> = BTreeMap::new();
+    for binding in &document.bindings {
+        let element = (binding.slide_id.as_str(), binding.element_id.as_str());
+        let place = match places.entry(element) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Place::of(document, before, report, compiled, &sections, &known, binding)?),
+        };
+        let next = place.as_ref().and_then(|place| place.follow(binding));
+        if place.as_ref().is_some_and(|place| place.beside_a_name(&binding.field)) { *valued.entry(element).or_default() |= next.is_some(); }
+        followed.push((binding, element, place.as_ref().map(|place| place.section), next));
+    }
     // The slides that had links, with whether one is left, and the cells of each file that lose one.
     let mut linked: BTreeMap<&str, bool> = BTreeMap::new();
     let mut lost: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for binding in &document.bindings {
-        let place = match places.entry((&binding.slide_id, &binding.element_id)) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(Place::of(document, before, report, compiled, &sections, binding)?),
-        };
-        let next = place.as_ref().and_then(|place| Some((place.section, place.follow(binding)?)));
+    for (binding, element, section, next) in followed {
+        // The names of a chart whose values are all others say nothing about where these come from.
+        let next = next.filter(|_| valued.get(&element) != Some(&false));
         *linked.entry(&binding.slide_id).or_default() |= next.is_some();
-        if let Some((section, (element_id, field))) = next {
+        if let Some((section, (element_id, field))) = section.zip(next) {
             kept.push(SourceBinding { slide_id: compiled.deck.slides[section].id.clone(), element_id, field, stale: false, ..binding.clone() });
         } else {
-            let section = place.as_ref().map(|place| format!(" in report.sections[{}]", place.section));
+            let section = section.map(|section| format!(" in report.sections[{section}]"));
             lost.entry(&binding.source_id).or_default().push(format!("{}{}", binding.locator, section.unwrap_or_default()));
         }
     }
@@ -215,7 +321,7 @@ pub(crate) fn carry(document: &Document, report: &ReportInput, compiled: &mut Co
         let Some(cells) = lost.get(source.id.as_str()) else { continue };
         let all = document.bindings.iter().filter(|binding| binding.source_id == source.id).count();
         let (first, more) = (cells.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if cells.len() > 3 { format!(" and {} more", cells.len() - 3) } else { String::new() });
-        compiled.issues.push(Issue { severity: "warning".into(), code: "SOURCE_BINDINGS_REMOVED".into(), message: format!("{} of the {all} values that come from cells of {} are not linked to them any more, for the changed report has others in their place, names them otherwise or leaves them out: {first}{more}. The file itself stays in the presentation", cells.len(), source.name) });
+        compiled.issues.push(Issue { severity: "warning".into(), code: "SOURCE_BINDINGS_REMOVED".into(), message: format!("{} of the {all} values that come from cells of {} are not linked to them any more, for the changed report has others in their place or beside them, names them otherwise or leaves them out: {first}{more}. The file itself stays in the presentation", cells.len(), source.name) });
     }
     Ok(kept)
 }
@@ -239,6 +345,98 @@ mod tests {
         ] { assert_eq!(found(old, new, false), expected, "{old} -> {new}"); }
         // Where all values stand as before, a row that has another name now is the one at its place.
         for (old, new, expected) in [("a:1 b:2 c:3", "a:1 z:2 c:3", "0 1 2"), ("a:1 b:2", "b:1 a:2", "1 0"), ("a:1 b:2", "b:1 z:2", "- 0")] { assert_eq!(found(old, new, true), expected, "{old} -> {new}"); }
+    }
+
+    #[test]
+    fn a_table_is_known_again_in_another_order() {
+        let read = |rows: &str| rows.split(" / ").map(|row| row.split_whitespace().map(str::to_owned).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let told = |found: [Vec<Option<usize>>; 2]| found.map(|lines| lines.into_iter().map(|line| line.map_or("-".into(), |line| line.to_string())).collect::<Vec<_>>().join(" "));
+        let old = "City Sales Cost / Tokyo 12 7 / Osaka 8 5 / Kobe 2 5";
+        for (new, rows, columns) in [
+            (old, "0 1 2 3", "0 1 2"), ("City Cost Sales / Tokyo 7 12 / Osaka 5 8 / Kobe 5 2", "0 1 2 3", "0 2 1"),
+            // The names of the rows no longer stand in front, and the rows have another order as well.
+            ("Sales City Cost / 12 Tokyo 7 / 8 Osaka 5 / 2 Kobe 5", "0 1 2 3", "1 0 2"), ("Cost Sales City / 5 2 Kobe / 7 12 Tokyo / 5 8 Osaka", "0 2 3 1", "2 1 0"),
+            ("Rank City Sales Cost / 1 Tokyo 12 7 / 2 Osaka 8 5 / 3 Kobe 2 5", "0 1 2 3", "1 2 3"), ("Cost City / 5 Osaka / 7 Tokyo", "0 2 1 -", "1 - 0"),
+            // Their column has another name, at its place or at another one, and other values as well.
+            ("Town Sales Cost / Tokyo 12 7 / Osaka 9 5 / Kobe 2 5", "0 1 2 3", "0 1 2"), ("Sales Town Cost / 12 Tokyo 7 / 2 Kobe 5 / 9 Osaka 5", "0 1 3 2", "1 0 2"),
+            // The names are in another language, in a column with another name at another place: known only where all values stand in their rows.
+            ("売上 都市 / 12 東京 / 8 大阪 / 2 神戸", "0 - - -", "- - -"), ("Sales 都市 Cost / 12 東京 7 / 8 大阪 5 / 2 神戸 5", "0 1 2 3", "- 0 2"), ("Sales 都市 Cost / 12 東京 7 / 9 大阪 5 / 2 神戸 5", "0 - - -", "- 0 2"),
+            // Without the names a row is known by what is left of it, but not in a table that has others.
+            ("Sales Cost / 2 5 / 12 7 / 8 5", "0 2 3 1", "- 0 1"), ("Cost / 7 / 5 / 5", "0 1 2 3", "- - 0"),
+            // Two rows have this cost, and nobody can say whose it is.
+            ("Cost / 5 / 7", "0 2 - -", "- - 0"), ("Person Sales Cost / Abe 12 7 / Ito 8 5 / Ono 2 6", "0 - - -", "- 1 2"),
+            // Another subject with the same names.
+            ("City Visitors / Tokyo 30 / Osaka 20 / Kobe 10", "0 1 2 3", "0 - -"),
+        ] { assert_eq!(told(in_table(&read(old), &read(new), 0)), [rows, columns], "{new}"); }
+        // The names of the rows in another language: all values stand in their rows, and at their place or not.
+        for (new, columns) in [("City Sales Cost / 東京 12 7 / 大阪 8 5 / 神戸 2 5", "0 1 2"), ("City Cost Sales / 東京 7 12 / 大阪 5 8 / 神戸 5 2", "0 2 1"), ("都市 売上 費用 / 東京 12 7 / 大阪 8 5 / 神戸 2 5", "- 1 2")] {
+            assert_eq!(told(in_table(&read(old), &read(new), 0)), ["0 1 2 3", columns], "{new}");
+        }
+        // A rank stands in front of the names by now. Kobe is the second then, with the cost that Osaka had.
+        let ranked = "Rank City Sales Cost / 1 Tokyo 12 7 / 2 Osaka 8 5 / 3 Kobe 2 5";
+        for (new, rows, columns) in [
+            (ranked, "0 1 2 3", "0 1 2 3"), ("Rank City Sales Cost / 1 Tokyo 12 7 / 2 Kobe 9 5 / 3 Osaka 1 5", "0 1 3 2", "0 1 2 3"), ("City Sales Cost / Kobe 2 5 / Tokyo 12 7 / Osaka 8 5", "0 2 3 1", "- 0 1 2"),
+            ("Rank 都市 Sales Cost / 1 東京 12 7 / 2 大阪 8 5 / 3 神戸 2 5", "0 1 2 3", "0 - 2 3"), ("Rank Town Sales Cost / 1 Tokyo 12 7 / 2 Kobe 9 5 / 3 Osaka 1 5", "0 1 3 2", "0 1 2 3"),
+        ] { assert_eq!(told(in_table(&read(ranked), &read(new), 1)), [rows, columns], "{new}"); }
+        // Weeks are figures. Under another header they are the same ones only where each has its values beside it.
+        for (new, rows, columns) in [
+            ("Week Sales / 3 2 / 1 3 / 2 1", "0 2 3 1", "0 1"), ("Sales Week / 3 1 / 1 2 / 9 3", "0 1 2 3", "1 0"), ("Sales Period / 1 2 / 3 1 / 2 3 / 8 4", "0 2 1 3", "1 0"),
+            ("Rank Sales / 1 3 / 2 2 / 3 1", "0 - - -", "- 1"), ("Rank Sales / 1 3 / 3 1 / 2 2", "0 1 2 3", "- 1"), ("Period / 1 / 2 / 3", "0 - - -", "- -"),
+            // One week is gone. A level that is the number of the right week once is no week.
+            ("Period Sales / 3 2 / 2 1", "0 - 2 1", "0 1"), ("Level Sales / 2 1 / 5 3 / 5 2", "0 - - -", "- 1"),
+            // Rows are numbered from now on, and one of the two columns has the weeks. Both say that the third week is gone.
+            ("No Period Sales / 1 1 3 / 2 2 1", "0 1 2 -", "- 2"), ("No Period Sales / 1 3 2 / 2 1 3 / 3 2 1", "0 2 3 1", "1 2"),
+        ] { assert_eq!(told(in_table(&read("Week Sales / 1 3 / 2 1 / 3 2"), &read(new), 0)), [rows, columns], "{new}"); }
+    }
+
+    #[test]
+    fn the_names_of_the_rows_are_told_from_what_stands_beside_them() {
+        let read = |rows: &str| rows.split(" / ").map(|row| row.split_whitespace().map(str::to_owned).collect::<Vec<_>>()).collect::<Vec<_>>();
+        for (rows, links, expected) in [
+            // The cells that a chart has its names from, also where they are figures.
+            ("Rank City Sales / 1 Tokyo 12 / 2 Osaka 8", &[(1, true), (2, false)][..], 1), ("Sales Week / 12 1 / 8 2", &[(0, false), (1, true)], 1),
+            // There is no chart any more.
+            ("Rank City Sales / 1 Tokyo 12 / 2 Osaka 8", &[(1, false), (2, false)], 1), ("Sales City / 12 Tokyo / 8 Osaka", &[(0, false), (1, false)], 1), ("Year Units / 2025 12 / 2026 8", &[(0, false), (1, false)], 0),
+            // The names are not from the file: in another language, or left out by whoever made the links.
+            ("都市 売上 / 東京 12 / 大阪 8", &[(1, false)], 0), ("順位 都市 売上 / 1 東京 12 / 2 大阪 8", &[(2, false)], 1), ("Quarter Sales Owner / Q1 12 Abe / Q2 8 Ito", &[(1, false)], 0), ("City Sales / Tokyo 12", &[], 0),
+        ] { assert_eq!(names_in(&read(rows), links), expected, "{rows} {links:?}"); }
+        for (entries, expected) in [("1 2 3", true), ("Q1 Q2", true), ("2025年 2026年", true), ("1,280 12%", true), ("Tokyo Osaka", false), ("Tokyo", false), ("1st 2nd", false), ("一月 二月", false), ("12 none", false), ("", true)] {
+            assert_eq!(counts(entries.split(' ')), expected, "{entries}");
+        }
+    }
+
+    /// Two diagrams that only look alike must not be taken for one. Whoever gives a part a new setting adds its name to `SETTINGS`.
+    #[test]
+    fn the_settings_of_all_parts_are_no_content() {
+        /// Whether a field takes nothing but one of a few words of the program.
+        fn choice(field: &Value, all: &Value) -> bool {
+            if let Some(name) = field["$ref"].as_str() { return choice(&all["$defs"][name.rsplit('/').next().unwrap()], all); }
+            let any = |name: &str| field[name].as_array().is_some_and(|choices| choices.iter().filter(|choice| choice["type"] != "null").all(|one| one["const"].is_string() || choice(one, all)));
+            field["enum"].as_array().is_some_and(|words| words.iter().all(|word| word.is_string() || word.is_null())) || any("oneOf") || any("anyOf")
+        }
+        fn fields(value: &Value, found: &mut Vec<(String, Value)>) {
+            if let Some(properties) = value["properties"].as_object() { found.extend(properties.iter().map(|(name, field)| (name.clone(), field.clone()))); }
+            match value { Value::Array(values) => values.iter().for_each(|value| fields(value, found)), Value::Object(values) => values.values().for_each(|value| fields(value, found)), _ => {} }
+        }
+        let mut schema = serde_json::to_value(schemars::schema_for!(PartData)).unwrap();
+        // Of a graph only the labels are read.
+        schema["$defs"].as_object_mut().unwrap().retain(|name, _| !name.starts_with("Graph") || name == "GraphIcon");
+        let mut found = Vec::new();
+        fields(&schema, &mut found);
+        let settings: BTreeSet<&str> = found.iter().filter(|(_, field)| choice(field, &schema)).map(|(name, _)| name.as_str()).collect();
+        assert!(settings.contains("status") && settings.contains("shape") && settings.iter().all(|name| SETTINGS.contains(name)), "{settings:?}");
+        assert!(SETTINGS.windows(2).all(|pair| pair[0] < pair[1]) && SETTINGS.iter().all(|name| found.iter().any(|(field, _)| field == name)), "{found:?}");
+    }
+
+    #[test]
+    fn what_people_read_on_a_diagram_is_its_content() {
+        let read = |preset: &str, data: Value| { let mut said = texts(&content(&serde_json::from_value(json!({"title": "T", "layout": "diagram", "part": {"preset": preset, "data": data}})).unwrap())); said.sort(); said.join("|") };
+        for (preset, data, expected) in [
+            ("flow/swimlane", json!({"kind": "swimlane", "lanes": ["Sales", "Stock"], "steps": [{"id": "a", "label": "Order", "lane": 0, "shape": "event"}, {"id": "b", "label": "Send", "lane": 1}], "flows": [{"from": "a", "to": "b", "label": "Paid"}]}), "Order|Paid|Sales|Send|Stock"),
+            ("list/checklist", json!({"kind": "checklist", "items": [{"label": "Badge", "status": "done", "owner": "Abe"}, {"label": "Desk", "detail": "Third floor"}], "words": {"done": "Ready", "open": "Not yet", "blocked": "Waits", "na": "Not needed", "owner": "Who", "due": "When"}}), "Abe|Badge|Desk|Third floor"),
+            ("before-after/shift", json!({"kind": "shift_rows", "from_label": "Today", "to_label": "Then", "rows": [{"from": "Paper", "to": "App"}, {"from": "Phone", "to": "Chat"}]}), "App|Chat|Paper|Phone"),
+            ("diagram/architecture", json!({"kind": "diagram", "graph": {"version": 1, "title": "Overview", "nodes": [{"id": "a", "label": "Web", "detail": "Two servers", "x": 0, "y": 0, "width": 200, "height": 100}, {"id": "b", "label": "Data", "x": 400, "y": 0, "width": 200, "height": 100}], "edges": [{"id": "e", "source": "a", "target": "b", "label": "reads"}]}}), "Data|Overview|Two servers|Web|reads"),
+        ] { assert_eq!(read(preset, data), expected, "{preset}"); }
     }
 
     #[test]

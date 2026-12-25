@@ -651,22 +651,39 @@ pub(crate) fn complete_element(element: &mut Element, theme: &Theme) {
 }
 
 /// The accent for what falls beside `@accent1` for what rises: apart from it in hue and in lightness, so that readers who do not see the hue still
-/// tell the two apart, and warm where the theme has such an accent.
-pub(crate) fn counterpart(theme: &Theme) -> &'static str {
-    let light = |color: &str| 116.0 * (contrast(color, "000000", theme) * 0.05 - 0.05).max(0.0).cbrt() - 16.0;
+/// tell the two apart, and warm where the theme has such an accent. A theme with one hue has the secondary text or another shade for it, if that is no
+/// color of a rise or of a total. In a theme with one color what falls has a color that is not of the theme. No choice is as light or as dark as the
+/// ground that the chart lies on.
+pub(crate) fn counterpart(theme: &Theme, ground: &str) -> &'static str {
+    let light = |color: &str| lightness(color, theme);
     let hue = |color: &str| {
         let [red, green, blue] = channels(&crate::design::resolve_color(color, Some(theme)));
         let (high, spread) = (red.max(green).max(blue), red.max(green).max(blue) - red.min(green).min(blue));
         let sector = if high == red { (green - blue) / spread } else if high == green { 2.0 + (blue - red) / spread } else { 4.0 + (red - green) / spread };
         (spread >= 0.15).then(|| (sector * 60.0).rem_euclid(360.0))
     };
-    let Some(rise) = hue(ACCENTS[0]) else { return ACCENTS[1]; };
-    let apart = |accent: &str| hue(accent).is_some_and(|hue| { let turn = (hue - rise).abs(); turn.min(360.0 - turn) >= 50.0 });
+    let rise = hue(ACCENTS[0]);
+    let far = |one: f64, other: f64| { let turn = (one - other).abs(); turn.min(360.0 - turn) >= 50.0 };
+    let apart = |accent: &str| rise.zip(hue(accent)).is_some_and(|(rise, hue)| far(rise, hue));
     let other = |accent: &str| (light(accent) - light(ACCENTS[0])).abs() >= 8.0;
     let warm = |accent: &str| hue(accent).is_some_and(|hue| !(65.0..330.0).contains(&hue));
-    let first = |wanted: &dyn Fn(&str) -> bool| ACCENTS[1..].iter().copied().find(|accent| apart(accent) && wanted(accent));
-    first(&|accent| warm(accent) && other(accent)).or_else(|| first(&other)).or_else(|| first(&warm)).or_else(|| first(&|_| true)).unwrap_or("@dk2")
+    let steps = |one: &str, two: &str| (light(one) - light(two)).abs() >= 15.0;
+    let differ = |one: &str, two: &str| steps(one, two) || match (hue(one), hue(two)) { (Some(one), Some(two)) => far(one, two), (one, two) => one != two };
+    // One that is lighter or darker than the ground comes before one that only has another hue.
+    let pick = |seen: &dyn Fn(&str) -> bool| {
+        let first = |wanted: &dyn Fn(&str) -> bool| ACCENTS[1..].iter().copied().find(|accent| apart(accent) && seen(accent) && wanted(accent));
+        first(&|accent| warm(accent) && other(accent)).or_else(|| first(&other)).or_else(|| first(&warm)).or_else(|| first(&|_| true))
+    };
+    let total = ink_beside(quiet(theme, ground).unwrap_or(INKS[0]));
+    let told = |color: &&str| steps(color, ground) && [ACCENTS[0], total].iter().all(|beside| differ(color, beside));
+    let shades = if rise.is_some() { ["@dk2", ACCENTS[1]] } else { [ACCENTS[1], "@dk2"] };
+    let others = if rise.is_some_and(|rise| !far(rise, 6.0)) { ["2B6CB0", "9CC3EE"] } else { ["C0392B", "F0A79E"] };
+    pick(&|accent| steps(accent, ground)).or_else(|| pick(&|accent| differ(accent, ground)))
+        .or_else(|| shades.into_iter().chain(ACCENTS[2..].iter().copied()).chain(others).find(told)).unwrap_or(others[0])
 }
+
+/// How light a color looks: 100 for white, and below 0 for black.
+pub(crate) fn lightness(color: &str, theme: &Theme) -> f64 { 116.0 * (contrast(color, "000000", theme) * 0.05 - 0.05).max(0.0).cbrt() - 16.0 }
 
 fn contrast(color: &str, background: &str, theme: &Theme) -> f64 { crate::review::contrast_ratio(&crate::design::resolve_color(color, Some(theme)), background).unwrap_or(0.0) }
 
@@ -687,7 +704,7 @@ pub(crate) fn fill_label_colors(kind: ChartKind, categories: &[String], series: 
     let falls = Look::of(kind, categories, series, options).is_some_and(|look| look.falls());
     if let Some(style) = options.style.as_mut() {
         style.label_colors = colors;
-        style.fall_color = if falls { style.fall_color.take().or_else(|| Some(counterpart(theme).to_owned())) } else { None };
+        style.fall_color = if falls { style.fall_color.take().or_else(|| Some(counterpart(theme, &background).to_owned())) } else { None };
     }
 }
 
@@ -953,9 +970,9 @@ fn grounds<'a>(elements: &'a [Element], page: &'a str) -> Vec<(&'a Element, &'a 
 /// Leaves the color of the text and that of the falls open in the look of a chart that is copied from a slide, where the look had chosen them for that
 /// page. They are chosen again for the page on which the copy arrives.
 pub(crate) fn open_color(deck: &Deck, slide: &Slide, chart: &str, style: &mut ChartStyle) {
-    let page = Page::of(deck, slide);
-    if style.fall_color.as_deref() == Some(counterpart(&page.theme)) { style.fall_color = None; }
-    if style.text_color.as_deref() == quiet(&page.theme, page.ground(&slide.elements, chart)) { style.text_color = None; }
+    let page = Page::of(deck, slide); let ground = page.ground(&slide.elements, chart);
+    if style.fall_color.as_deref() == Some(counterpart(&page.theme, ground)) { style.fall_color = None; }
+    if style.text_color.as_deref() == quiet(&page.theme, ground) { style.text_color = None; }
 }
 
 /// `open_color` for every chart among elements that are copied from a slide.
@@ -1010,8 +1027,8 @@ pub(crate) fn settle_deck(document: &crate::document::Document, deck: &mut Deck)
                         // An edit that names another highlight answers for it; `validate` says what is wrong with it.
                         if style.highlight == was.highlight { trim(kind, categories.len(), series.len(), style); }
                         own = style.text_color == was.text_color && was.text_color.as_deref() == quiet(&old.theme, beneath);
-                        // The same holds for the falls of a waterfall and the accents of the earlier theme.
-                        if style.fall_color == was.fall_color && was.fall_color.as_deref().is_some_and(|fall| fall == counterpart(&old.theme)) { style.fall_color = None; }
+                        // The same holds for the falls of a waterfall, which go by the page and the accents of the earlier theme.
+                        if style.fall_color == was.fall_color && was.fall_color.as_deref().is_some_and(|fall| fall == counterpart(&old.theme, beneath)) { style.fall_color = None; }
                     }
                     let (chosen, asked) = (Chosen::of(*before, names, values, chosen, size), Asked::of(&slide.id, id));
                     // A call that names the chart has turned it already, and what the call says about the order comes over that.
@@ -1051,9 +1068,30 @@ mod tests {
 
     #[test]
     fn rise_and_fall_differ_in_hue_and_lightness() {
-        assert_eq!(counterpart(&Theme::default()), "@accent4", "beside the green, the gold is lighter; the red is as dark as the green");
-        assert_eq!(counterpart(&themed(["1976D2", "E07A1F", "2E7D32", "666666", "888888", "AAAAAA"])), "@accent2");
-        assert_eq!(counterpart(&themed(["1976D2", "5B9BE0", "9CC3EE", "CFE1F7", "1976D2", "222222"])), "@dk2", "a theme with one hue has no second one to offer");
+        let fall = |theme: &Theme| counterpart(theme, "@lt1");
+        assert_eq!(fall(&Theme::default()), "@accent4", "beside the green, the gold is lighter; the red is as dark as the green");
+        assert_eq!(fall(&themed(["1976D2", "E07A1F", "2E7D32", "666666", "888888", "AAAAAA"])), "@accent2");
+        let secondary = |accents: [&str; 6], color: &str| { let mut theme = themed(accents); theme.colors.insert("dk2".into(), color.into()); theme.colors.insert("dk1".into(), "1A1A1A".into()); theme };
+        let blues = ["1976D2", "5B9BE0", "9CC3EE", "CFE1F7", "1976D2", "222222"];
+        assert_eq!(fall(&themed(blues)), "@dk2", "a theme with one hue has no second one to offer");
+        assert_eq!(fall(&secondary(blues, "1A1A1A")), "@accent3", "the totals have the color of the text, and the second accent is too close to the first");
+        assert_eq!(fall(&secondary(["808080"; 6], "404040")), "@dk2");
+        assert_eq!(fall(&secondary(["808080", "1976D2", "E07A1F", "808080", "808080", "808080"], "404040")), "@accent2");
+        for (only, other) in [("C0392B", "2B6CB0"), ("1F4E79", "C0392B"), ("2E8B57", "C0392B"), ("808080", "C0392B")] {
+            for text in [only, "1A1A1A"] { assert_eq!(fall(&secondary([only; 6], text)), other, "nothing but {only}, and {text} for the secondary text"); }
+        }
+    }
+
+    #[test]
+    fn what_falls_is_seen_on_the_ground_of_the_chart() {
+        let theme = |accents: [&str; 6]| { let mut theme = themed(accents); theme.colors.insert("dk2".into(), "1F3864".into()); theme.colors.insert("dk1".into(), "1A1A1A".into()); theme };
+        let one = theme(["5B9BD5"; 6]);
+        assert_eq!(["@lt1", "FFFFFF", "@dk1", "@dk2", "1F3864"].map(|ground| counterpart(&one, ground)), ["@dk2", "@dk2", "C0392B", "C0392B", "C0392B"], "the secondary text of a light page is as dark as a dark one");
+        assert_eq!(["@lt1", "@dk2", "C0392B"].map(|ground| counterpart(&theme(["1F4E79"; 6]), ground)), ["C0392B", "C0392B", "F0A79E"], "on a red card a light red");
+        let two = theme(["1F4E79", "7B1E1E", "F2C879", "1F4E79", "1F4E79", "1F4E79"]);
+        assert_eq!(["@lt1", "@dk2"].map(|ground| counterpart(&two, ground)), ["@accent3", "@accent3"]);
+        let dark = theme(["9CC3EE", "7B1E1E", "F2C879", "9CC3EE", "9CC3EE", "9CC3EE"]);
+        assert_eq!(["@lt1", "@dk2"].map(|ground| counterpart(&dark, ground)), ["@accent2", "@accent3"], "the dark red is no color on a dark page");
     }
 
     #[test]
