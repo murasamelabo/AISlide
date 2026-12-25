@@ -164,6 +164,7 @@ button svg { flex: 0 0 auto; }
 .modal > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--border); }
 .modal h2 { font-size: 22px; line-height: 1.5; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
 .report-field { margin: 20px 22px; }
+.report-note { margin: 0 22px 20px; color: var(--muted); font-size: 14px; line-height: 1.5; }
 .code-input { font-family: 'Noto Sans Mono', monospace; font-size: 14px !important; }
 .modal-actions { border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px; font-size: 16px; }
 .upload-label { cursor: pointer; }

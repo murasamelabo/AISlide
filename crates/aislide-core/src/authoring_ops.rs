@@ -59,6 +59,7 @@ fn settled_review_transaction(verified: Verified<'_>, mut transaction: Transacti
         if let Some(slide) = value.as_object_mut() { preserve_review(slide.entry("review").or_insert(serde_json::Value::Null), &previous["review"]); }
     }
     let mut working = serde_json::to_value(document)?;
+    let limits = crate::report_pictures::limits(document)?;
     for operation in &mut transaction.operations.0 {
         let mut encoded = serde_json::to_value(&*operation)?;
         let path = encoded["path"].as_str().unwrap_or("").to_owned();
@@ -86,8 +87,8 @@ fn settled_review_transaction(verified: Verified<'_>, mut transaction: Transacti
         }
         *operation = serde_json::from_value(encoded)?;
         json_patch::patch(&mut working, &json_patch::Patch(vec![operation.clone()])).map_err(|_| Error::Conflict("transaction precondition or path failed; no changes applied".into()))?;
-        crate::preflight::value(&working, document.capacity_profile.limits(), None)?;
-        crate::preflight::serialized_bytes(&working, document.capacity_profile.limits().document_bytes, "review transaction document")?;
+        crate::preflight::value(&working, &limits, None)?;
+        crate::preflight::serialized_bytes(&working, limits.document_bytes, "review transaction document")?;
     }
     let next: Deck = serde_json::from_value(working["deck"].clone())?;
     crate::comments::modern::validate_transition(&document.deck, &next)?;

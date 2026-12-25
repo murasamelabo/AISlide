@@ -368,9 +368,12 @@ fn notes(report: &ReportInput, section: &Section) -> String {
     format!("{said}\n\nSource: {}", if section.source.trim().is_empty() { &report.source } else { &section.source })
 }
 
+/// The ID of the slide that a section becomes.
+pub(crate) fn slide_id(index: usize) -> String { format!("slide-{}", index + 1) }
+
 /// A slide of a report before anything is on it.
 pub(crate) fn slide(report: &ReportInput, section: &Section, index: usize) -> Slide {
-    Slide { id: format!("slide-{}", index + 1), title: section.title.clone(), background: "FFFFFF".into(), elements: Vec::new(), notes: notes(report, section), notes_paragraphs: Vec::new(), layout_id: None, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None }
+    Slide { id: slide_id(index), title: section.title.clone(), background: "FFFFFF".into(), elements: Vec::new(), notes: notes(report, section), notes_paragraphs: Vec::new(), layout_id: None, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None }
 }
 
 pub(crate) fn font_parity_issue() -> Issue {

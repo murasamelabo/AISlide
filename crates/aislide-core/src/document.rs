@@ -360,18 +360,23 @@ pub struct ReportUpdate {
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, design_preset: Option<&str>) -> Result<ReportUpdate> {
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
-    let Some(before) = document.report.as_ref().filter(|_| document.origin.is_none()) else {
-        return Err(Error::Invalid("this presentation was not made from a report, or its slides were added, moved or removed since, which ends the link to it; compile the report as a new presentation".into()));
+    // Each slide is taken for the one of its section, and all of them are replaced. A project of an earlier version still has its report where slides were added,
+    // moved or removed, a transaction may have changed the sections of the report alone, and a caller may have given a report to other slides.
+    let made = |report: &ReportInput| authored(document).cloned().eq((0..report.sections.len()).map(crate::report::slide_id));
+    let Some(before) = document.report.as_ref().filter(|report| document.origin.is_none() && made(report)) else {
+        return Err(Error::Invalid("this presentation was not made from a report, or its slides were added, moved or removed since, or the sections of its report alone, which ends the link between them; compile the report as a new presentation".into()));
     };
     // Its entries name slides by an ID that belongs to another section as soon as one is added in front of it.
     if document.references.is_some() {
         return Err(Error::Conflict("the references of this presentation name slides that are made anew; clear them with set_references and entries: [], update the report, and set them again".into()));
     }
-    crate::report_pictures::restore(&mut report, &document.deck, document.capacity_profile.limits().document_bytes)?;
+    crate::report_pictures::restore(&mut report, document)?;
     let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset)?;
     crate::report_pictures::name(&mut report, &compiled.deck)?;
-    crate::report_reviews::carry(&document.deck, &document.parts, &before.sections, &report.sections, &mut compiled);
-    let bindings = crate::report_sources::carry(document, &report, &mut compiled)?;
+    let made = crate::report_cards::made(document);
+    let [before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
+    crate::report_reviews::carry(document, made.as_ref(), &before.sections, &after.sections, &mut compiled);
+    let bindings = crate::report_sources::carry(document, made.as_ref(), &before, &after, &mut compiled)?;
     let change = |path: &str, value: Value| json!({"op":"add","path":path,"value":value});
     let operations = serde_json::from_value(json!([
         change("/deck", serde_json::to_value(&compiled.deck)?), change("/parts", serde_json::to_value(&compiled.parts)?), change("/report", serde_json::to_value(&report)?),
@@ -509,7 +514,7 @@ pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction,
                 if let Some(following) = &following { following.apply(&document.deck, deck, true)?; }
                 crate::autofit::refit(&document.deck, deck);
             }
-            Ok(())
+            crate::report_pictures::settle(document, next)
         });
         (result, resized.get(), set.get())
     };
@@ -542,14 +547,15 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
     let original = serde_json::to_value(content_ref(document))?;
     let mut working = original.clone();
     let mut reported = false;
+    let limits = crate::report_pictures::limits(document)?;
     for operation in &transaction.operations.0 {
         let encoded = serde_json::to_value(operation)?;
         reported |= encoded["path"].as_str().is_some_and(|path| path.is_empty() || path == "/report" || path.starts_with("/report/"));
         for field in ["path", "from"] { if encoded.get(field).and_then(Value::as_str).is_some_and(|path| path.len() > 2048) { return Err(Error::Limit("transaction path > 2048 bytes".into())); } }
         json_patch::patch(&mut working, &Patch(vec![operation.clone()])).map_err(|_| Error::Conflict("transaction precondition or path failed; no changes applied".into()))?;
-        crate::preflight::value(&working, document.capacity_profile.limits(), None)?;
+        crate::preflight::value(&working, &limits, None)?;
         if !working.as_object().is_some_and(|content| ["deck", "sources", "bindings"].iter().all(|key| content.contains_key(*key))) {
-            crate::preflight::serialized_bytes(&working, document.capacity_profile.limits().document_bytes, "transaction document")?;
+            crate::preflight::serialized_bytes(&working, limits.document_bytes, "transaction document")?;
         }
     }
     let next: Content = serde_json::from_value(working)?;
@@ -588,12 +594,14 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
         inverse = serde_json::from_value(json!(operations))?;
     }
     let changes = serde_json::to_value(&transaction.operations)?.as_array().into_iter().flatten().filter_map(|operation| operation["path"].as_str().map(String::from)).collect();
+    crate::receipt_media::name(&mut inverse, &updated_content);
     let receipt = UndoReceipt { document_id: updated.id.clone(), after_hash: updated.hash.clone(), inverse };
     Ok(TransactionResult { document: updated, receipt: Some(receipt), changes, diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None })
 }
 
-pub fn undo(document: &Document, expected_revision: u64, receipt: UndoReceipt) -> Result<TransactionResult> {
+pub fn undo(document: &Document, expected_revision: u64, mut receipt: UndoReceipt) -> Result<TransactionResult> {
     if document.id != receipt.document_id || document.hash != receipt.after_hash { return Err(Error::Conflict("undo receipt does not match current document content".into())); }
+    crate::receipt_media::complete(&mut receipt.inverse, document.capacity_profile.limits().document_bytes, || Ok(serde_json::to_value(content_ref(document))?))?;
     commit(verify(document)?, &Transaction { expected_revision, expected_hash: receipt.after_hash, operations: receipt.inverse }, |_, _| Ok(()))
 }
 

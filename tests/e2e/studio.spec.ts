@@ -40,7 +40,9 @@ test('changed report data makes the slides anew, and one undo brings the others 
   report.sections[0].title = 'Changed in the report';
   report.sections.pop();
   await field.fill(JSON.stringify(report));
-  await page.getByRole('button', { name: 'Compile report', exact: true }).click();
+  const compile = page.getByRole('button', { name: 'Compile report', exact: true });
+  await expect(compile).toHaveAccessibleDescription('Compiling the report makes all slides anew and replaces changes made on the slides. Undo brings them back unless they take more than 4 MiB, as several photos can.');
+  await compile.click();
   await expect(slides).toHaveCount(11);
   await expect(page.locator('.slide-stage').getByText('Changed in the report', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();

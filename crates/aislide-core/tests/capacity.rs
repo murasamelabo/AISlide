@@ -492,6 +492,61 @@ fn recovery_session_validates_both_receipt_chains_and_immutable_origin() {
     assert!(execute_request(json!({"op":"verify_session_recovery","envelope":large})).is_ok());
 }
 
+/// A history takes 4 MiB. A receipt of more than 512 KiB names the photos that the document still has, so that a change of all slides can be undone in a deck
+/// with many of them, and holds those that the edit has taken out. A shorter receipt is as it always was.
+#[test]
+fn what_undoes_a_change_of_all_slides_fits_in_a_history() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let mut state = 1u32;
+    let mut noise = || { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (state >> 24) as u8 };
+    let photos: Vec<String> = (0..4).map(|_| {
+        let (pixels, mut bytes) = (image::RgbImage::from_fn(240, 220, |_, _| image::Rgb([noise(), noise(), noise()])), std::io::Cursor::new(Vec::new()));
+        image::DynamicImage::ImageRgb8(pixels).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        STANDARD.encode(bytes.into_inner())
+    }).collect();
+    let mut deck = text_deck(12);
+    for (photo, slide) in photos.iter().zip([0, 3, 8, 11]) {
+        deck["slides"][slide]["elements"].as_array_mut().unwrap().push(json!({"type":"picture","id":"photo","x":100,"y":100,"width":240,"height":220,"base64":photo,"mime_type":"image/png","alt":"Noise"}));
+    }
+    // One of them has a vector source beside it.
+    let svg = STANDARD.encode(format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"220\">{}</svg>", "<rect width=\"240\" height=\"220\"/>".repeat(40)));
+    deck["slides"][8]["elements"].as_array_mut().unwrap().last_mut().unwrap()["svg"] = json!(svg);
+    let document = run(json!({"op":"new_document","id":"photos","deck":deck}));
+    let edit = |document: &Value, operation: Value| run(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[operation]}}));
+    let undo = |output: &Value| run(json!({"op":"undo_transaction","document":output["document"],"expected_revision":output["document"]["revision"],"receipt":output["receipt"]}));
+    // How many of these files a receipt holds, and whether it names any.
+    let holds = |output: &Value| { let text = output["receipt"].to_string(); (photos.iter().chain([&svg]).filter(|file| text.contains(file.as_str())).count(), text.contains("aislide-kept:sha256:")) };
+    let mut slides = document["deck"]["slides"].as_array().unwrap().clone();
+    slides.reverse();
+    // The slides in another order, a page of another size, a slide less, and only another title.
+    let edits = [
+        (edit(&document, json!({"op":"replace","path":"/deck/slides","value":slides})), (0, true)), (run(json!({"op":"resize_canvas","document":document,"expected_revision":0,"width":1600,"height":900,"mode":"scale"})), (0, true)),
+        (edit(&document, json!({"op":"remove","path":"/deck/slides/3"})), (1, true)), (edit(&document, json!({"op":"replace","path":"/deck/title","value":"Photos"})), (0, false)),
+    ];
+    for (index, (changed, expected)) in edits.iter().enumerate() {
+        assert_eq!(holds(changed), *expected, "{index}");
+        assert!(changed["receipt"].to_string().len() < 512 * 1024, "{index}");
+        let undone = undo(changed);
+        assert_eq!((&undone["document"]["hash"], &undone["document"]["deck"]), (&document["hash"], &document["deck"]), "{index}");
+        assert_eq!(undo(&undone)["document"]["hash"], changed["document"]["hash"], "{index}");
+        for (output, stack) in [(changed, "past"), (&undone, "future")] {
+            let mut envelope = json!({"format":"aislide.session","version":1,"capacity_profile":"large","document":output["document"],"past":[],"future":[],"history_boundary":null});
+            envelope[stack] = json!([output["receipt"]]);
+            assert_eq!(run(json!({"op":"verify_session_recovery","envelope":envelope})), envelope, "{index} {stack}");
+        }
+    }
+    // The name of a photo that is nowhere, and one named so often that no document could hold all of it.
+    let receipt = &edits[0].0["receipt"];
+    let own = receipt.to_string().split('"').find(|text| text.starts_with("aislide-kept:sha256:")).unwrap().to_owned();
+    for (name, count, reason) in [(format!("aislide-kept:sha256:{}", "0".repeat(64)), 1, "names a picture or a font that the document does not have"), (own, 200, "undo receipt exceeds 33554432 bytes")] {
+        let mut other = receipt.clone();
+        other["inverse"] = json!([{"op":"add","path":"/deck/other","value":vec![json!({"base64":name});count]}]);
+        let error = execute_request(json!({"op":"undo_transaction","document":edits[0].0["document"],"expected_revision":1,"receipt":other})).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}
+
 #[test]
 fn standard_profile_checks_intermediate_transactions_before_commit() {
     let document = execute_request(json!({"op":"new_document","capacity_profile":"standard","id":"local-profile","deck":text_deck(128)})).unwrap();

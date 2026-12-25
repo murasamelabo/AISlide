@@ -141,6 +141,33 @@ test('compile_report with a deck_id makes the slides of that deck anew, in its c
   });
 });
 
+test('a report that was read without the bytes of its pictures can be changed and given back', { timeout: 120000 }, async () => {
+  await realServer(async ({ call, picture }) => {
+    const { asset_id } = await call('register_asset', { path: 'screen.png' });
+    const form = { title: 'The new form', layout: 'image', image: { asset_id, alt: 'The first page of the form' }, body: ['It has four fields.'] };
+    const portal = { title: 'One portal', layout: 'columns', items: [item('One form', { detail: 'It asks for less.', ...icon('clipboard-list') }), item('One queue', { detail: 'Everybody sees it.', ...icon('list-checks') })] };
+    const { deck_id } = await call('compile_report', { report: { ...head, sections: [form, portal] }, design_preset: 'public' });
+    const shown = async () => (await call('get_deck', { deck_id })).slides.map(({ elements }) => picturesIn(elements).map(({ base64 }) => base64));
+    const drawn = await shown();
+    assert.deepEqual([drawn.map(({ length }) => length), drawn[0][0] === picture.toString('base64')], [[1, 2], true]);
+    // Reads the report, changes it and gives it back. Answers what was left out of it.
+    const change = async (subtitle) => {
+      const { revision, report, omitted } = await call('get_document', { deck_id, binary: 'omit' });
+      for (const { base64 } of [report.sections[0].image, ...report.sections[1].items.map((entry) => entry.icon)]) assert.match(base64, /^aislide-media:sha256:[0-9a-f]{64}$/);
+      await call('compile_report', { deck_id, expected_revision: revision, report: { ...report, subtitle } });
+      assert.deepEqual(await shown(), drawn);
+      return omitted.binary.filter(({ path }) => path.startsWith('/report/'));
+    };
+    assert.deepEqual(await change('A second plan'), []);
+    // No slide shows the pictures now, so that the report holds them itself.
+    const { revision, hash, deck } = await call('get_document', { deck_id });
+    await call('apply_operations', { deck_id, expected_revision: revision, expected_hash: hash, operations: deck.slides.map(({ id, elements }) => ({ op: 'remove_elements', slide_id: id, ids: picturesIn(elements).map((element) => element.id) })) });
+    assert.deepEqual(await shown(), [[], []]);
+    assert.deepEqual(await change('A third plan'), [['/report/sections/0/image/base64', drawn[0][0]], ['/report/sections/1/items/0/icon/base64', drawn[1][0]], ['/report/sections/1/items/1/icon/base64', drawn[1][1]]]
+      .map(([path, base64]) => ({ path, bytes: Buffer.from(base64, 'base64').length })));
+  });
+});
+
 test('the example of the guide works as it stands', { timeout: 120000 }, async () => {
   const page = await readFile(resolve('docs/authoring/report-sections.md'), 'utf8');
   const input = JSON.parse(page.match(/```json\r?\n([\s\S]*?)```/)[1]);

@@ -1,9 +1,13 @@
 ﻿//! The pictures of a report that a document keeps. The slides made from it hold them already, so the report names each by the SHA-256 of its
-//! bytes, as the metadata of a saved presentation does (see `provenance`).
-use crate::{model::{element_list, Deck, Element}, provenance::{unresolved_media, visit_images, MEDIA_REFERENCE}, report::{ReportInput, Section}, Error, Result};
+//! bytes, as the metadata of a saved presentation does (see `provenance`). A picture that no slide shows is in the report itself.
+use crate::{document::Document, limits::CapacityLimits, model::{element_list, Deck, Element}, preflight::serialized_bytes, provenance::{unresolved_media, visit_images, MEDIA_REFERENCE}, report::{ReportInput, Section}, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
+
+/// The room that a document keeps for what sealing and the next small edits add, before its report may hold a picture that no slide shows.
+const RESERVE: usize = 64 * 1024;
 
 fn pictures(deck: &Deck) -> BTreeSet<&str> {
     deck.slides.iter().flat_map(|slide| element_list(&slide.elements)).filter_map(|element| match element { Element::Picture { base64, .. } => Some(base64.as_str()), _ => None }).collect()
@@ -11,32 +15,108 @@ fn pictures(deck: &Deck) -> BTreeSet<&str> {
 
 fn sha256(base64: &str) -> Option<String> { STANDARD.decode(base64).ok().map(|bytes| format!("{:x}", Sha256::digest(bytes))) }
 
+/// The pictures that a serialized report holds, and the hashes of those that it only names.
+fn told(report: &mut Value) -> [BTreeSet<String>; 2] {
+    let [mut held, mut named] = [BTreeSet::new(), BTreeSet::new()];
+    visit_images(report, &mut |image| if let Some(base64) = image.get("base64").and_then(Value::as_str) {
+        match base64.strip_prefix(MEDIA_REFERENCE) { Some(hash) => named.insert(hash.to_owned()), None => held.insert(base64.to_owned()) };
+    });
+    [held, named]
+}
+
+/// The report with the name of each picture that it holds and for which `which` answers yes.
+fn naming<'a>(report: &'a ReportInput, which: impl Fn(&str) -> bool) -> Result<Cow<'a, ReportInput>> {
+    let (mut value, mut named) = (serde_json::to_value(report)?, false);
+    visit_images(&mut value, &mut |image| {
+        let base64 = image.get("base64").and_then(Value::as_str).filter(|base64| !base64.starts_with(MEDIA_REFERENCE) && which(base64));
+        if let Some(hash) = base64.and_then(sha256) { image.insert("base64".into(), format!("{MEDIA_REFERENCE}{hash}").into()); named = true; }
+    });
+    Ok(if named { Cow::Owned(serde_json::from_value(value)?) } else { Cow::Borrowed(report) })
+}
+
 /// Names the pictures of the report that a slide of `deck` shows. One that no slide shows stays as it is.
 pub(crate) fn name(report: &mut ReportInput, deck: &Deck) -> Result<()> {
-    let mut value = serde_json::to_value(&*report)?;
-    let (mut drawn, mut named) = (None, false);
-    visit_images(&mut value, &mut |image| {
-        let Some(base64) = image.get("base64").and_then(|value| value.as_str()).filter(|base64| drawn.get_or_insert_with(|| pictures(deck)).contains(base64)) else { return; };
-        if let Some(hash) = sha256(base64) { image.insert("base64".into(), format!("{MEDIA_REFERENCE}{hash}").into()); named = true; }
-    });
-    if named { *report = serde_json::from_value(value)?; }
+    let shown = pictures(deck);
+    let named = match naming(report, |base64| shown.contains(base64))? { Cow::Owned(named) => named, Cow::Borrowed(_) => return Ok(()) };
+    *report = named;
     Ok(())
 }
 
-/// Puts the pictures back that `name` has named, as far as a slide of `deck` still shows them. A name is short, and a small report can have a large
-/// picture in very many places. Each slide made from it holds the picture itself, so all of them together may take `limit` bytes, as a document may.
-pub(crate) fn restore(report: &mut ReportInput, deck: &Deck, limit: usize) -> Result<()> {
+/// The report with the names of all its pictures, for comparing it with another one: a picture is the same whether a report holds it or not.
+pub(crate) fn by_name(report: &ReportInput) -> Result<Cow<'_, ReportInput>> { naming(report, |_| true) }
+
+/// The limits for the steps of an edit on the way to its result. The pictures that no slide shows give way to the slides at the end (`settle`), so what they take
+/// in the report does not count before.
+pub(crate) fn limits(document: &Document) -> Result<CapacityLimits> {
+    let mut limits = *document.capacity_profile.limits();
+    let Some(report) = &document.report else { return Ok(limits); };
+    let [held, _] = told(&mut serde_json::to_value(report)?);
+    if held.is_empty() { return Ok(limits); }
+    let shown = pictures(&document.deck);
+    limits.document_bytes += held.iter().filter(|base64| !shown.contains(base64.as_str())).map(String::len).sum::<usize>();
+    Ok(limits)
+}
+
+/// Keeps the report of an edited document as it is to be: it names the pictures that a slide shows, and holds those that the edit has taken from the last one.
+/// With the name of a picture that is nowhere the whole report could not be changed any more. The first place that names it holds it then, and `restore` finds
+/// it there for the others. No edit fails for want of room for a picture that no slide shows: the report has only the names of the largest then.
+pub(crate) fn settle(before: &Document, next: &mut Document) -> Result<()> {
+    let Some(report) = &next.report else { return Ok(()); };
+    let mut value = serde_json::to_value(report)?;
+    let [held, named] = told(&mut value);
+    if held.is_empty() && named.is_empty() { return Ok(()); }
+    let old = before.report.as_ref().map(serde_json::to_value).transpose()?.map(|mut report| { let [held, _] = told(&mut report); held }).unwrap_or_default();
+    let shown = pictures(&next.deck);
+    let left = pictures(&before.deck).into_iter().chain(old.iter().map(String::as_str)).filter(|base64| !named.is_empty() && !shown.contains(base64) && !held.contains(*base64));
+    let gone: BTreeMap<String, &str> = left.filter_map(|base64| Some((sha256(base64)?, base64))).filter(|(hash, _)| named.contains(hash)).collect();
+    if held.is_empty() && gone.is_empty() { return Ok(()); }
+    let arranged = |without: &BTreeSet<&str>| -> Result<ReportInput> {
+        let (mut value, mut missing) = (value.clone(), gone.clone());
+        missing.retain(|_, base64| !without.contains(base64));
+        visit_images(&mut value, &mut |image| {
+            let hash = image.get("base64").and_then(Value::as_str).and_then(|base64| base64.strip_prefix(MEDIA_REFERENCE));
+            if let Some(base64) = hash.and_then(|hash| missing.remove(hash)) { image.insert("base64".into(), base64.into()); }
+        });
+        let report: ReportInput = serde_json::from_value(value)?;
+        Ok(naming(&report, |base64| shown.contains(base64) || without.contains(base64))?.into_owned())
+    };
+    let (mut spare, mut without): (Vec<&str>, _) = (gone.values().copied().chain(old.intersection(&held).map(String::as_str)).collect(), BTreeSet::new());
+    spare.sort_by_key(|base64| base64.len());
+    next.report = Some(arranged(&without)?);
+    let (most, mut size) = (next.capacity_profile.limits().document_bytes.saturating_sub(RESERVE), serialized_bytes(&*next, usize::MAX, "document")?);
+    if size <= most { return Ok(()); }
+    // The names take their places in the report, which may have one of them several times.
+    let mut places: BTreeMap<&str, usize> = spare.iter().map(|base64| (*base64, 0)).collect();
+    visit_images(&mut serde_json::to_value(&next.report)?, &mut |image| {
+        if let Some(count) = image.get("base64").and_then(Value::as_str).and_then(|base64| places.get_mut(base64)) { *count += 1; }
+    });
+    while size > most {
+        let Some(largest) = spare.pop() else { break; };
+        size = size.saturating_sub(places[largest] * largest.len().saturating_sub(MEDIA_REFERENCE.len() + 64));
+        without.insert(largest);
+    }
+    next.report = Some(arranged(&without)?);
+    Ok(())
+}
+
+/// Puts the pictures back that the report only names: those that a slide of the document shows, and those that its own report holds. A name is short, and a small
+/// report can have a large picture in very many places. Each slide made from it holds the picture itself, so all of them together may take what a document may.
+pub(crate) fn restore(report: &mut ReportInput, document: &Document) -> Result<()> {
     let mut value = serde_json::to_value(&*report)?;
-    let (mut drawn, mut restored): (Option<BTreeMap<String, &str>>, usize) = (None, 0);
+    let [_, named] = told(&mut value);
+    if named.is_empty() { return Ok(()); }
+    let held = document.report.as_ref().map(serde_json::to_value).transpose()?.map(|mut report| { let [held, _] = told(&mut report); held }).unwrap_or_default();
+    let known: BTreeMap<String, &str> = pictures(&document.deck).into_iter().chain(held.iter().map(String::as_str)).filter_map(|base64| Some((sha256(base64)?, base64))).collect();
+    let (limit, mut restored) = (document.capacity_profile.limits().document_bytes, 0_usize);
     visit_images(&mut value, &mut |image| {
-        let Some(hash) = image.get("base64").and_then(|value| value.as_str()).and_then(|base64| base64.strip_prefix(MEDIA_REFERENCE)) else { return; };
-        let drawn = drawn.get_or_insert_with(|| pictures(deck).into_iter().filter_map(|base64| Some((sha256(base64)?, base64))).collect());
-        let Some(base64) = drawn.get(hash) else { return; };
+        let hash = image.get("base64").and_then(Value::as_str).and_then(|base64| base64.strip_prefix(MEDIA_REFERENCE));
+        let Some(base64) = hash.and_then(|hash| known.get(hash)) else { return; };
         restored = restored.saturating_add(base64.len());
         if restored <= limit { image.insert("base64".into(), (*base64).into()); }
     });
     if restored > limit { return Err(Error::Limit(format!("the pictures that the report names would take {restored} bytes on its slides, and the whole presentation may take {limit}; show them in fewer sections, or give smaller ones"))); }
-    if restored > 0 { *report = serde_json::from_value(value)?; }
+    if let Some(path) = unresolved_media(&value) { return Err(Error::Invalid(format!("report{path} names a picture that neither the slides nor the report of this presentation have; give the picture itself, or take it out of the report"))); }
+    *report = serde_json::from_value(value)?;
     Ok(())
 }
 

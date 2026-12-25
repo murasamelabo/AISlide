@@ -1,8 +1,8 @@
 ﻿//! What people have set on the slides of a report beside the elements, when these slides are made anew: comments, descriptions, the headers of a table and
 //! the reading order. All of it goes to where the changed report has what it is about, and the caller is told what has no such place any more.
-use crate::{model::{element_list, Deck, Element, Issue, Slide}, parts::state::{declared_headers, PartInstance}, report::{CompiledReport, Layout, Section}, report_pictures::stated, report_sources::{content, in_common, paired, texts, without}, review::SlideReview};
+use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::declared_headers, report::{CompiledReport, Layout, Section}, report_pictures::stated, report_cards::{Matched, Side}, report_sources::{content, in_common, paired, renumbered, texts, without}, review::SlideReview};
 use serde_json::{json, Value};
-use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet}, mem::discriminant};
+use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet}, iter::successors};
 
 /// How much a text tells about a slide: a name or a sentence tells more than "Q1" or a number.
 fn weight(text: &str) -> usize { text.chars().take(40).count() }
@@ -164,40 +164,6 @@ fn slides(old: &[Section], new: &[Section]) -> Vec<Option<usize>> {
     found
 }
 
-/// Whether two elements have the same content, in whatever look.
-fn says_the_same(left: &Element, right: &Element) -> bool {
-    let speaks = |element: &&Element| match element {
-        Element::Text { text, .. } | Element::Shape { text, .. } => !text.trim().is_empty(),
-        Element::Table { .. } | Element::Chart { .. } | Element::Picture { .. } => true,
-        _ => false,
-    };
-    let [left, right] = [left, right].map(|element| element_list(std::slice::from_ref(element)).into_iter().filter(speaks).collect::<Vec<_>>());
-    left.len() == right.len() && left.into_iter().zip(right).all(|pair| match pair {
-        (Element::Text { text, .. } | Element::Shape { text, .. }, Element::Text { text: other, .. } | Element::Shape { text: other, .. }) => text == other,
-        (Element::Table { rows, .. }, Element::Table { rows: others, .. }) => rows == others,
-        (Element::Chart { kind, categories, series, .. }, Element::Chart { kind: other, categories: names, series: others, .. }) => {
-            kind == other && categories == names && series.len() == others.len() && series.iter().zip(others).all(|(series, other)| series.name == other.name && series.values == other.values)
-        }
-        (Element::Picture { base64, .. }, Element::Picture { base64: other, .. }) => base64 == other,
-        _ => false,
-    })
-}
-
-/// The ID that an element of the slide `old` has on the slide `new`: a design puts the number of the slide into it.
-fn renumbered(id: &str, old: usize, new: usize) -> String {
-    id.strip_prefix(&format!("s{}-", old + 1)).map_or_else(|| id.to_owned(), |rest| format!("s{}-{rest}", new + 1))
-}
-
-/// The element of a new slide that an old one is now. A setting that is about its content (`same`) needs one with the same content. A chart, a table or a
-/// picture has another ID in another design, and is known where the slide has only one that it can be.
-fn counterpart(id: &str, (old, before): (usize, &Slide), (new, after): (usize, &Slide), same: bool) -> Option<String> {
-    let element = element_list(&before.elements).into_iter().find(|element| element.bounds().0 == id)?;
-    let own = renumbered(id, old, new);
-    let alike: Vec<&Element> = element_list(&after.elements).into_iter().filter(|other| discriminant(*other) == discriminant(element) && (!same || says_the_same(element, other))).collect();
-    let only = match alike[..] { [other] if matches!(other, Element::Table { .. } | Element::Chart { .. } | Element::Picture { .. }) => Some(other), _ => None };
-    alike.iter().copied().find(|other| other.bounds().0 == own).or(only).map(|other| other.bounds().0.to_owned())
-}
-
 /// The pictures of a slide by their ID, each with its description and its bytes. A description stands in the element itself, and not among the settings.
 fn pictures(slide: &Slide) -> BTreeMap<&str, [&str; 2]> {
     element_list(&slide.elements).into_iter().filter_map(|element| match element { Element::Picture { id, alt, base64, .. } => Some((id.as_str(), [alt.as_str(), base64.as_str()])), _ => None }).collect()
@@ -213,9 +179,9 @@ fn describe(elements: &mut [Element], id: &str, words: &str) {
     }
 }
 
-/// Takes over what people have set on the slides of `deck`, which were made from the sections `before` and have the managed parts `parts`: it goes to the slides
+/// Takes over what people have set on the slides of a document, which were made from the sections `before` and looked like `made` then: it goes to the slides
 /// that were made from `report`, and a warning says what has no place there any more.
-pub(crate) fn carry(deck: &Deck, parts: &[PartInstance], before: &[Section], report: &[Section], compiled: &mut CompiledReport) {
+pub(crate) fn carry(Document { deck, parts, .. }: &Document, made: Option<&CompiledReport>, before: &[Section], report: &[Section], compiled: &mut CompiledReport) {
     let quiet = |slide: &Slide| slide.review.is_none() && pictures(slide).is_empty();
     if deck.slides.iter().all(quiet) { return; }
     let (slides, nothing) = (slides(before, report), SlideReview::default());
@@ -223,23 +189,26 @@ pub(crate) fn carry(deck: &Deck, parts: &[PartInstance], before: &[Section], rep
     for (old, slide) in deck.slides.iter().enumerate().filter(|(_, slide)| !quiet(slide)) {
         let review = slide.review.as_ref().unwrap_or(&nothing);
         let next = slides.get(old).copied().flatten().filter(|new| *new < compiled.deck.slides.len());
-        let now = |id: &str, same: bool| next.and_then(|new| counterpart(id, (old, slide), (new, &compiled.deck.slides[new]), same));
+        let matched = next.map(|new| Matched::of(Side::of(old, slide, &before[old], parts, made), Side::of(new, &compiled.deck.slides[new], &report[new], &compiled.parts, None)));
+        let now = |id: &str, same: bool| matched.as_ref()?.counterpart(id, same).map(|element| element.bounds().0.to_owned());
         let mut own = next.and_then(|new| compiled.deck.slides[new].review.clone()).unwrap_or_default();
         let place = format!("on slide {}", old + 1);
         let (mut descriptions, mut order, mut undescribed) = (Vec::new(), Vec::new(), BTreeSet::new());
-        let known = pictures(slide);
+        let (known, given) = (pictures(slide), next.map(|new| pictures(&compiled.deck.slides[new])).unwrap_or_default());
         let said = |base64: &str| before.get(old).map(|section| stated(section, base64)).unwrap_or_default();
         // What the report says about a picture by now is a later word than what was set on the slide, unless it said that before.
         let reworded = |new: usize, id: &str, base64: &str| {
-            let (was, given) = (said(base64), pictures(&compiled.deck.slides[new]).get(id).map(|[given, _]| *given).unwrap_or_default());
+            let (was, given) = (said(base64), given.get(id).map(|[given, _]| *given).unwrap_or_default());
             was != stated(&report[new], base64) && was.iter().all(|(alt, _)| alt != given)
         };
-        let own_words = |words: &str, said: &BTreeSet<(String, bool)>| !words.trim().is_empty() && said.iter().all(|(alt, _)| alt.trim() != words.trim());
+        // Words that the report had for a picture nobody has set on the slide: what the changed report has for it stands there already.
+        let set = |words: &str, said: &BTreeSet<(String, bool)>| said.iter().all(|(alt, _)| alt.trim() != words.trim());
+        let own_words = |words: &str, said: &BTreeSet<(String, bool)>| !words.trim().is_empty() && set(words, said);
         for (id, [words, base64]) in &known {
             match now(id, true).zip(next) {
                 Some((id, new)) => {
-                    let has = pictures(&compiled.deck.slides[new]).get(id.as_str()).is_some_and(|[given, _]| given == words);
-                    if !has && !reworded(new, &id, base64) { descriptions.push((id, (*words).to_owned())); }
+                    let has = given.get(id.as_str()).is_some_and(|[given, _]| given == words);
+                    if !has && set(words, &said(base64)) && !reworded(new, &id, base64) { descriptions.push((id, (*words).to_owned())); }
                 }
                 // A picture that is not from the report was put on the slide by hand, and goes with the other edits.
                 None => { let said = said(base64); if !said.is_empty() && own_words(words, &said) { undescribed.insert(*id); } }
@@ -257,20 +226,34 @@ pub(crate) fn carry(deck: &Deck, parts: &[PartInstance], before: &[Section], rep
             slide.elements.iter().find(|element| element.bounds().0 == part.element_id).is_some_and(|part| element_list(std::slice::from_ref(part)).iter().any(|element| element.bounds().0 == id))
         }).and_then(|part| declared_headers(&part.spec));
         for (id, headers) in review.table_headers.iter().filter(|(id, headers)| declared(id) != Some(**headers)) {
-            match now(id, false) { Some(id) => { own.table_headers.insert(id, *headers); } None => lost.push(format!("the headers of the table {id} {place}")) }
+            // A slide may have another table that somebody has put there.
+            match now(id, true).or_else(|| now(id, false)) { Some(id) => { own.table_headers.insert(id, *headers); } None => lost.push(format!("the headers of the table {id} {place}")) }
         }
-        for (id, metadata) in review.accessibility.iter().filter(|(_, metadata)| !metadata.generated) {
+        // Whether somebody has marked an element, or taken its mark away. The report has marked some of its pictures itself, and does so again.
+        let as_made = made.and_then(|made| made.deck.slides.get(old));
+        let marked_by_hand = |id: &str, decorative: bool| match as_made.filter(|slide| element_list(&slide.elements).iter().any(|element| element.bounds().0 == id)) {
+            Some(slide) => decorative != slide.review.as_ref().and_then(|review| review.accessibility.get(id)).is_some_and(|given| given.decorative == Some(true)),
+            None => decorative && known.get(id).is_none_or(|[_, base64]| { let said = said(base64); !said.is_empty() && said.iter().all(|(alt, decorative)| !decorative && !alt.trim().is_empty()) }),
+        };
+        // The words that somebody has given to an element come first, and then the marks of what is known by its card. Any other mark stays at its own place or, if
+        // the mark of another card is there by now, comes to the one that this has left.
+        let (described, marked): (Vec<_>, Vec<_>) = review.accessibility.iter().filter(|(_, metadata)| !metadata.generated).partition(|(_, metadata)| metadata.title.is_some() || metadata.description.is_some());
+        let (mut taken, mut left) = (BTreeMap::new(), Vec::new());
+        for (id, metadata) in described.into_iter().chain(marked) {
             let picture = known.get(id.as_str());
-            match now(id, true).zip(next) {
+            match now(id, true).filter(|id| !taken.contains_key(id)).zip(next) {
                 Some((id, new)) if picture.is_some_and(|[_, base64]| reworded(new, &id, base64)) => {}
-                Some((id, _)) => { own.accessibility.insert(id, metadata.clone()); }
+                Some((now, _)) => { taken.insert(now.clone(), id); own.accessibility.insert(now, metadata.clone()); }
                 None if picture.is_some_and(|[words, base64]| own_words(words, &said(base64))) || metadata.title.is_some() || metadata.description.is_some() => { undescribed.insert(id); }
-                // A picture that the report describes had its mark from somebody. Any other mark of a picture is written again with it.
-                None if metadata.decorative == Some(true) && picture.is_none_or(|[_, base64]| { let said = said(base64); !said.is_empty() && said.iter().all(|(alt, decorative)| !decorative && !alt.trim().is_empty()) }) => {
-                    lost.push(format!("the mark of {id} as a decoration {place}"));
-                }
-                None => {}
+                None => left.push((id, metadata)),
             }
+        }
+        for (id, metadata) in left {
+            let beside = |id: &str| Some(matched.as_ref()?.decoration(id)?.bounds().0.to_owned());
+            let last = successors(beside(id), |place| beside(taken.get(place)?)).take(taken.len() + 1).last();
+            let decorative = metadata.decorative == Some(true);
+            if let Some(place) = last.filter(|place| !taken.contains_key(place)) { taken.insert(place.clone(), id); own.accessibility.insert(place, metadata.clone()); }
+            else if marked_by_hand(id, decorative) { lost.push(format!("the mark of {id} as {} decoration {place}", if decorative { "a" } else { "no" })); }
         }
         lost.extend(undescribed.into_iter().map(|id| format!("the description of {id} {place}")));
         if !review.reading_order.is_empty() {

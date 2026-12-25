@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import sharp from 'sharp';
 import { AislideClient, DocumentSession, encodeCoreRequest, encodeSizedCoreRequest } from '../packages/client/index.mjs';
 import { requestCore } from './core-client.mjs';
 import { guidedExamples } from './guided-demo.mjs';
@@ -2200,6 +2201,26 @@ test('a deck from an outline keeps its report, and a changed report makes its sl
 
   const plain = await client.createDocument({ id: 'plain', deck: (await client.request({ op: 'compile', report: await client.request({ op: 'sample' }) })).deck });
   await assert.rejects(() => plain.updateReport(report), /was not made from a report/);
+});
+
+test('a report with many photos can be changed and undone', async () => {
+  const client = new AislideClient(requestCore);
+  // Four photos of 1.2 MiB each. A history has room for 4 MiB, and all slides change.
+  const photos = await Promise.all([90, 110, 130, 150].map(async (mean) => (await sharp({ create: { width: 600, height: 540, channels: 3, background: '#808080',
+    noise: { type: 'gaussian', mean, sigma: 60 } } }).png().toBuffer()).toString('base64')));
+  assert.ok(photos.join('').length > 4 * 1024 * 1024);
+  const report = { title: 'Synthetic photos', subtitle: '', period: 'January 2027', source: 'Synthetic example',
+    sections: photos.map((base64, index) => ({ title: `Photo ${index + 1}`, layout: 'image', image: { base64, mime_type: 'image/png', alt: 'Synthetic noise' }, body: ['A synthetic example.'] })) };
+  const { deck, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
+  const session = await client.createDocument({ id: 'photos', deck, report, parts });
+  const hashes = [session.document.hash];
+  const longer = { ...session.document.report, sections: [{ title: 'Four photos', layout: 'section' }, ...session.document.report.sections] };
+  for (const options of [{}, { designPreset: 'luxury' }]) hashes.push((await session.updateReport(longer, options)).document.hash);
+  assert.deepEqual([session.document.deck.slides.length, session.historyBoundary], [5, null]);
+  for (const hash of [hashes[1], hashes[0]]) { await session.undo(); assert.equal(session.document.hash, hash); }
+  assert.deepEqual([session.canUndo, session.document.deck.slides.length], [false, 4]);
+  for (const hash of [hashes[1], hashes[2]]) { await session.redo(); assert.equal(session.document.hash, hash); }
+  assert.deepEqual([session.canRedo, session.historyBoundary], [false, null]);
 });
 
 test('one PPTX opens, edits and saves without a checkpoint file', async () => {

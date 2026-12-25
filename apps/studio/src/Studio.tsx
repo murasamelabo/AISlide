@@ -1042,9 +1042,10 @@ export default function Studio() {
 
     {modal === 'report' && <Modal title="Report data" onClose={closeModal}>
       <label className="field report-field">Report JSON<textarea aria-label="Report JSON" className="code-input" value={reportJson} onChange={(event) => setReportJson(event.target.value)} rows={19} spellCheck={false} /></label>
+      <p id="report-replaces" className="report-note">Compiling the report makes all slides anew and replaces changes made on the slides. Undo brings them back unless they take more than 4 MiB, as several photos can.</p>
       {error && <p className="error modal-error" role="alert">{error}</p>}
       {notes.length > 0 && <section className="source-form" role="status" aria-label="Report notes"><p className="warning">The slides have been made, but they do not show everything as the report has it:</p><IssueList issues={notes} /></section>}
-      <div className="modal-actions"><label className="secondary upload-label"><FolderOpen size={16} />Open JSON<input type="file" accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void run(async () => { if (file.size > 2 * 1024 * 1024) throw new Error('JSON must be smaller than 2 MiB'); setReportJson((await file.text()).replace(/^\uFEFF/, '')) }) }} /></label><button className="primary" disabled={busy} onClick={() => void run(compileReport)}><Check size={16} />Compile report</button></div>
+      <div className="modal-actions"><label className="secondary upload-label"><FolderOpen size={16} />Open JSON<input type="file" accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void run(async () => { if (file.size > 2 * 1024 * 1024) throw new Error('JSON must be smaller than 2 MiB'); setReportJson((await file.text()).replace(/^\uFEFF/, '')) }) }} /></label><button className="primary" disabled={busy} aria-describedby="report-replaces" onClick={() => void run(compileReport)}><Check size={16} />Compile report</button></div>
     </Modal>}
 
     {modal === 'inspect' && <Modal title="PPTX text inspector" onClose={closeModal}>

@@ -1397,7 +1397,10 @@ function carriesBytes(node, path) {
 // A copy of a document or a deck in which every base64 value is the empty text: the base64 of the objects above, and the SVG source that a
 // vector picture keeps beside its raster fallback under the key svg. omitted.binary lists what was left out, by JSON Pointer from the root
 // of the copy and with the size of the bytes that the value encodes, so that a reader sees where a picture, an icon, a font or the opened
-// file is without receiving megabytes of it. The copy is for reading: its hash is the hash of the whole document.
+// file is without receiving megabytes of it. The copy is for reading: its hash is the hash of the whole document. Its report can be changed and
+// given to compile_report with the deck_id, though: it names the pictures that the slides show by their hash already, and one that only the
+// report holds is named in the same way here. The core puts the bytes back.
+const MEDIA_REFERENCE = 'aislide-media:sha256:';
 function withoutBinary(value) {
 	const binary = [];
 	const copy = (node, path) => {
@@ -1407,9 +1410,9 @@ function withoutBinary(value) {
 		// An id may also be "__proto__", which fromEntries makes a member like any other and an assignment would not.
 		return Object.fromEntries(Object.entries(node).map(([key, item]) => {
 			const pointer = `${path}/${key.replace(/~/g, '~0').replace(/\//g, '~1')}`;
-			if (!carries || typeof item !== 'string' || (key !== 'base64' && key !== 'svg')) return [key, copy(item, pointer)];
+			if (!carries || typeof item !== 'string' || (key !== 'base64' && key !== 'svg') || item.startsWith(MEDIA_REFERENCE)) return [key, copy(item, pointer)];
 			binary.push({ path: pointer, bytes: Math.floor(item.length * 3 / 4) - (item.endsWith('==') ? 2 : item.endsWith('=') ? 1 : 0) });
-			return [key, ''];
+			return [key, pointer.startsWith('/report/') ? `${MEDIA_REFERENCE}${createHash('sha256').update(Buffer.from(item, 'base64')).digest('hex')}` : ''];
 		}));
 	};
 	return { ...copy(value, ''), omitted: { binary } };
@@ -2487,7 +2490,7 @@ register('generate_report', 'Ask the operator-configured OpenAI-compatible model
 	storeHandle(decks, id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report, ...(result.compiled.parts ? { parts: result.compiled.parts } : {}) }, { signal }));
 	return { deck_id: id, slides: result.compiled.deck.slides.length, revision: 0, issues: result.compiled.issues, provenance: result.provenance, ...planReceipt(plan_id, plan) };
 });
-register('compile_report', 'Make a whole deck from an outline in one call: one section per slide, its message as the title, and the layout that its content has. Give a design_preset: public and trust are sober, minimal is quiet, stylish and luxury are elegant, pop and dynamic are lively. Each section becomes a slide of that design, set in the first way that keeps every text readable; text that does not fit is refused by its field. Vary the layouts with the content: a diagram for a relation, a chart or table with its highlight, dated events as a timeline, icons on items, dividers between chapters. Everything stays native and editable: look at it with preview_presentation, then refine slides with apply_operations. To change the outline of a deck that is made, call this again with its deck_id. Without design_preset there are only the fixed structured layouts cover, metrics, table, columns, statement, chart and process, without items, highlights and pictures. For exact recreation use create_presentation and complete add_elements at their final frames instead. Deterministic layout, not a model call.', { report: reportSchema, design_preset: designPresetId.optional().describe('Leave it out only for the plain fixed layouts, or to keep the design of deck_id'), deck_id: handle.optional().describe('A deck of this tool whose slides the whole changed report makes anew. Edits on them since are lost; undo takes it back'), expected_revision: mutationInput.expected_revision.optional().describe('Needed with deck_id'), plan_id: planArgument }, false, async ({ report, design_preset, deck_id, expected_revision, plan_id }, signal, options) => {
+register('compile_report', 'Make a whole deck from an outline in one call: one section per slide, its message as the title, and the layout that its content has. Give a design_preset: public and trust are sober, minimal is quiet, stylish and luxury are elegant, pop and dynamic are lively. Each section becomes a slide of that design, set in the first way that keeps every text readable; text that does not fit is refused by its field. Vary the layouts with the content: a diagram for a relation, a chart or table with its highlight, dated events as a timeline, icons on items, dividers between chapters. Everything stays native and editable: look at it with preview_presentation, then refine slides with apply_operations. To change the outline of a deck that is made, call this again with its deck_id. Without design_preset there are only the fixed structured layouts cover, metrics, table, columns, statement, chart and process, without items, highlights and pictures. For exact recreation use create_presentation and complete add_elements at their final frames instead. Deterministic layout, not a model call.', { report: reportSchema, design_preset: designPresetId.optional().describe('Leave it out only for the plain fixed layouts, or to keep the design of deck_id'), deck_id: handle.optional().describe('A deck of this tool whose slides the whole changed report makes anew. Edits on them since are lost; undo brings them back unless they take more than 4 MiB'), expected_revision: mutationInput.expected_revision.optional().describe('Needed with deck_id'), plan_id: planArgument }, false, async ({ report, design_preset, deck_id, expected_revision, plan_id }, signal, options) => {
 	if (deck_id !== undefined) {
 		if (expected_revision === undefined) throw new Error('compile_report needs expected_revision with deck_id: the revision that the last answer about this deck gave');
 		const plan = plan_id === undefined ? undefined : storedPlan(plan_id);
@@ -2512,7 +2515,7 @@ register('get_deck', 'Read the scene with stable slide and element IDs. Coordina
 	const { deck } = getDeck(deck_id).view;
 	return binary === 'omit' ? withoutBinary(deck) : deck;
 });
-register('get_document', 'Read the revisioned document, source hashes and field bindings. Hashes detect accidental changes, not source authenticity. The default returns the whole document, which verify_recovery and recover_presentation accept; with pictures or an opened file it can be too large for one answer, and the call then fails without closing the deck. binary:"omit" returns the same document with every base64 value (pictures and the SVG source of vector pictures, icons, embedded fonts, the opened file in origin) replaced by "" and listed in omitted.binary as {path, bytes}: for reading, not for recovery.', { deck_id: handle, binary: binaryOption }, true, async ({ deck_id, binary }) => {
+register('get_document', 'Read the revisioned document, source hashes and field bindings. Hashes detect accidental changes, not source authenticity. The default returns the whole document, which verify_recovery and recover_presentation accept; with pictures or an opened file it can be too large for one answer, and the call then fails without closing the deck. binary:"omit" returns the same document with every base64 value (pictures and the SVG source of vector pictures, icons, embedded fonts, the opened file in origin) replaced by "" and listed in omitted.binary as {path, bytes}: for reading, not for recovery. Its report names each picture by hash instead, as compile_report with deck_id takes it back.', { deck_id: handle, binary: binaryOption }, true, async ({ deck_id, binary }) => {
 	const document = getDeck(deck_id).view;
 	return binary === 'omit' ? withoutBinary(document) : document;
 });
