@@ -257,7 +257,8 @@ pub(crate) fn warnings(document: &Document, pages: &[usize]) -> Result<Vec<Rende
 }
 
 /// What a change of the page size does not reach: the objects that the deck does not have. The file keeps them where they are and as large as they are. One that
-/// stands in a group goes with the group. Names those of a layout or a master once, with the first slide on it.
+/// stands in a group goes with the group. Names those of a layout or a master once, with the first slide on it. One that no slide uses yet has its own content
+/// scaled as well, and somebody may take it later.
 pub(crate) fn unresized(document: &Document) -> Result<Vec<RenderWarning>> {
     let Some(index) = origin_index(document)? else { return Ok(Vec::new()); };
     let deck = &document.deck;
@@ -274,6 +275,11 @@ pub(crate) fn unresized(document: &Document) -> Result<Vec<RenderWarning>> {
         for (part, owner) in shared.into_iter().flatten() {
             if !parts.iter().any(|(_, known, _)| known.path == part.path) { parts.push((page, part, owner)); }
         }
+    }
+    let layouts = deck.design.iter().flat_map(|design| &design.layouts).filter_map(|layout| Some((index.layouts.get(&layout.id)?, Owner::shared("layout", &layout.id, &layout.name))));
+    let masters = deck.design.iter().flat_map(|design| &design.masters).filter_map(|master| Some((index.masters.get(&master.id)?, Owner::shared("master", &master.id, &master.name))));
+    for (part, Owner { scope, words }) in layouts.chain(masters) {
+        if !parts.iter().any(|(_, known, _)| known.path == part.path) { parts.push((0, part, Owner { scope, words: format!("{words}, which no slide uses,") })); }
     }
     Ok(parts.into_iter().filter(|(_, part, _)| !part.loose.is_empty()).take(256).map(|(page_index, part, owner)| {
         let (names, count) = (part.loose.iter().take(4).map(String::as_str).collect::<Vec<_>>().join(", "), part.loose.len());

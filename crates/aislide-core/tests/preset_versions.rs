@@ -373,6 +373,19 @@ fn a_layout_leaves_out_the_shapes_of_its_master_on_screen_and_in_the_file() {
         if layout["id"] == "preset-cover" { layout["hide_master_graphics"] = json!(false); }
     }
     assert_eq!(hiding(&reopened(&replaced(&opened, &deck))), ["preset-blank", "preset-section", "preset-statement"], "an opened file takes the change");
+    // Also where all layouts show these shapes by now, whether somebody says so or takes the setting away.
+    for shown in [Some(json!(false)), None] {
+        let mut deck = opened["deck"].clone();
+        for layout in deck["design"]["layouts"].as_array_mut().unwrap() {
+            let layout = layout.as_object_mut().unwrap();
+            match &shown { Some(shown) => { layout.insert("hide_master_graphics".into(), shown.clone()); } None => { layout.remove("hide_master_graphics"); } }
+        }
+        let edited = replaced(&opened, &deck);
+        assert_eq!((hiding(&edited), hiding(&reopened(&edited))), (Vec::new(), Vec::new()), "{shown:?}");
+        // An edit after that brings nothing back, and an undo brings back all of it.
+        let title = |document: &Value| { let mut deck = document["deck"].clone(); deck["slides"][0]["title"] = json!("Another one"); replaced(document, &deck) };
+        assert!(hiding(&reopened(&title(&edited))).is_empty(), "{shown:?}");
+    }
 }
 
 /// A cover whose title somebody edited in PowerPoint: as AISlide made it, as it opens, and as it opens after it got another preset.

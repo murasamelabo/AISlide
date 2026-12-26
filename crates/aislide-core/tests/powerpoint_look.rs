@@ -2382,7 +2382,7 @@ fn an_object_in_two_forms_stays_and_leaves_the_rest_of_its_slide_to_edits() {
         assert_eq!((forms(&other), &element(&opened(&other), 1, "Right")["text"]), (same.clone(), &json!("Right")), "{kind}: another design");
         for group in grouped(document, &["Left", "Right"], 1.5) { assert_eq!(forms(&saved(&group)), same, "{kind}: a group"); }
 
-        let left: Vec<Value> = resized("scale")["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "NATIVE_OBJECT_NOT_RESIZED").cloned().collect();
+        let left: Vec<Value> = resized("scale")["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "NATIVE_OBJECT_NOT_RESIZED" && warning["scope"] == "slide").cloned().collect();
         let [warning] = left.as_slice() else { panic!("{kind}: {left:?}") };
         let message = warning["message"].as_str().unwrap();
         assert!(warning["page_index"] == 0 && warning["scope"] == "slide" && message.contains(" on slide 1 ") && names.iter().all(|name| message.contains(name)), "{warning}");
@@ -2407,6 +2407,27 @@ fn what_keeps_its_size_on_a_layout_or_a_master_is_named_with_its_place() {
         [json!(0), json!("Mark"), json!(format!("layout:{layout}")), json!(format!("Mark {} {one}", named("Content", "layout", &layout)))],
         [json!(0), json!(""), json!(format!("master:{}", id(master))), json!(format!("Seal, Sign {} are not read by AISlide, so they keep the places and the sizes that they had; move and resize them in PowerPoint", named(master["name"].as_str().unwrap(), "master", &id(master))))],
         [json!(2), json!("Formula"), json!("slide"), json!(format!("Formula on slide 3 {one}"))],
+        // No slide uses the other layout, which has a place for a picture.
+        [json!(0), json!("Picture Placeholder"), json!("layout:layout-2"), json!(format!("Picture Placeholder {}, which no slide uses, {one}", named("Picture", "layout", "layout-2")))],
+    ]);
+}
+
+/// The page changes for a layout and a master that no slide uses as well, and somebody may take the layout later.
+#[test]
+fn what_keeps_its_size_on_an_unused_layout_or_master_is_named_as_well() {
+    let more = |path: &str, deck: Deck, objects: &str| deck.with(path, |xml| xml.replace("</p:spTree>", &format!("{objects}</p:spTree>")));
+    let deck = more(&layout_part(2), Deck::new().laid_out(1, 1), &equation(40, "Mark", [900, 20, 200, 60]));
+    let deck = more("ppt/slideMasters/slideMaster2.xml", deck, &equation(41, "Seal", [20, 20, 200, 60]));
+    let document = deck.open();
+    let (unused, master) = (layout(&document, 2), &document["deck"]["design"]["masters"][1]);
+    assert!(document["deck"]["slides"].as_array().unwrap().iter().all(|slide| slide["layout_id"] != unused["id"]));
+    let page = request(&document, json!({"op":"resize_canvas","width":960,"height":540,"mode":"scale"})).unwrap();
+    let said: Vec<_> = page["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "NATIVE_OBJECT_NOT_RESIZED").map(|warning| ["page_index", "element_id", "scope", "message"].map(|key| warning[key].clone())).collect();
+    let (one, more) = ("is not read by AISlide, so it keeps the place and the size that it had; move and resize it in PowerPoint", "are not read by AISlide, so they keep the places and the sizes that they had; move and resize them in PowerPoint");
+    let [layout_id, master_id] = [unused, master].map(|value| value["id"].as_str().unwrap());
+    assert_eq!(said, [
+        [json!(0), json!(""), json!(format!("layout:{layout_id}")), json!(format!("Mark, Picture Placeholder on layout '{}' ({layout_id}), which no slide uses, {more}", unused["name"].as_str().unwrap()))],
+        [json!(0), json!("Seal"), json!(format!("master:{master_id}")), json!(format!("Seal on master '{}' ({master_id}), which no slide uses, {one}", master["name"].as_str().unwrap()))],
     ]);
 }
 
@@ -2435,7 +2456,7 @@ fn a_group_with_an_object_in_two_forms_shows_the_rest() {
     let slide = document["deck"]["slides"][0]["id"].clone();
     let larger = selected(&document, json!({"op":"resize","ids":["Group"],"x":100,"y":100,"width":900,"height":300}));
     let page = execute_request(json!({"op":"resize_canvas","document":document,"expected_revision":document["revision"],"width":960,"height":540,"mode":"scale"})).unwrap();
-    assert!(page["render_warnings"].as_array().is_none_or(|warnings| warnings.iter().all(|warning| warning["code"] != "NATIVE_OBJECT_NOT_RESIZED")), "the group scales it: {}", page["render_warnings"]);
+    assert!(page["render_warnings"].as_array().is_none_or(|warnings| warnings.iter().all(|warning| warning["code"] != "NATIVE_OBJECT_NOT_RESIZED" || warning["scope"] != "slide")), "the group scales it: {}", page["render_warnings"]);
     for (step, edited) in [("words", edit(&document, json!([{"op":"set_text_style","slide_id":slide,"ids":["Box"],"style":{"bold":true}}]))), ("a larger group", larger), ("another page", page["document"].clone())] {
         assert_eq!(forms(&kept_scaled(&edited, step)), forms(&bytes), "{step}");
     }

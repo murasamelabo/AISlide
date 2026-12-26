@@ -1,7 +1,7 @@
 ﻿//! Which slide of a changed report each one is that the report had before. Sections have no IDs, so a slide is known by its title, where no other one has it, and
 //! by what it says: by the words, numbers and pictures that only this slide of its report has. One that has little of its own is looked for between the slides
 //! that stood beside it. Where nothing tells that two slides are about the same, neither is taken for the other.
-use crate::{report::{Layout, Section}, report_sources::{content, in_common, paired, row_name, tables, texts, values, without, RowNames}};
+use crate::{model::{element_list, Element, Slide}, report::{Layout, Section}, report_sources::{content, in_common, paired, row_name, tables, texts, values, without, RowNames}};
 use serde_json::{json, Value};
 use std::{borrow::Cow, cell::LazyCell, cmp::Reverse, collections::{BTreeMap, BTreeSet}, iter::successors};
 
@@ -15,12 +15,33 @@ const PERIODS: &[&str] = &[
     "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "euro", "euros", "dollar", "dollars", "pound", "pounds", "percent", "people",
 ];
 
+/// How many of these are names of months, weekdays and seasons.
+const DAYS: usize = 42;
+
 /// Japanese numbers in words, and what stands behind them where they count something. 「一覧」 is no number.
 const NUMERALS: &str = "一二三四五六七八九十百千";
 const COUNTERS: &str = "つ件個人社校店回本点段部月年日期章番号位割倍時分週台枚冊階";
 
 /// What a number is the name of that stands in front of it.
 const PLACES: [&str; 14] = ["号機", "号館", "号棟", "号室", "号", "番", "班", "課", "章", "組", "便", "線", "階", "丁目"];
+
+/// What stands behind a number with 「第」 that belongs to the calendar or counts what comes again: 「第 2 回」 is the next one of the same.
+const TURNS: &str = "期季学週回次位部年月日";
+
+/// What has a number or a letter as its name, also in front of it, as in "Second floor".
+const HOUSES: [&str; 26] = [
+    "floor", "hall", "room", "building", "house", "office", "team", "group", "class", "shift", "line", "plant", "site", "store", "shop", "branch", "ward", "district", "division", "platform",
+    "track", "lane", "factory", "warehouse", "school", "gate",
+];
+
+/// What has a long number as its name. Behind any other word such a number is an amount.
+const FILES: [&str; 26] = [
+    "incident", "ticket", "case", "issue", "order", "room", "contract", "project", "invoice", "request", "change", "problem", "number", "article", "product", "batch", "flight", "claim", "patient",
+    "customer", "account", "machine", "vehicle", "案件", "障害", "部屋",
+];
+
+/// What has a letter in front of it as its name, as in 「A 社」.
+const LETTERED: [&str; 13] = ["社", "案", "棟", "班", "組", "店", "型", "群", "区", "室", "チーム", "コース", "プラン"];
 
 /// What a number in thousands or in millions has in front of its unit, as in 「410 百万円」.
 const SCALES: &str = "十百千万億兆";
@@ -59,6 +80,13 @@ pub(crate) fn usual(character: char) -> char {
     match character { '\u{3000}' => ' ', '\u{ff01}'..='\u{ff5e}' => char::from_u32(character as u32 - 0xfee0).unwrap_or(character), _ => character }
 }
 
+/// A text with a number and a full stop for each number in a circle: 「施策①」 is 「施策1.」.
+fn uncircled(text: &str) -> Cow<'_, str> {
+    let number = |character: char| match character { '①'..='⑳' => Some(character as u32 - 0x245f), '❶'..='❿' => Some(character as u32 - 0x2775), _ => None };
+    if !text.contains(|character| number(character).is_some()) { return Cow::Borrowed(text); }
+    Cow::Owned(text.chars().map(|character| number(character).map_or_else(|| character.to_string(), |number| format!("{number}."))).collect())
+}
+
 fn hiragana(character: char) -> bool { ('\u{3040}'..='\u{309f}').contains(&character) }
 
 fn katakana(character: char) -> bool { matches!(character, '\u{30a1}'..='\u{30fa}' | '\u{30fc}'..='\u{30ff}' | '\u{ff66}'..='\u{ff9f}') }
@@ -68,21 +96,24 @@ fn katakana(character: char) -> bool { matches!(character, '\u{30a1}'..='\u{30fa
 enum Word { Telling(String), Other(String), Period(String) }
 
 /// The words of a text in their order. Those of more than three letters and abbreviations tell something. In Japanese a run of katakana is a word, and so is
-/// each other character, of which hiragana tell nothing, for most of the grammar is written in them. The unit of a number belongs to it, as in 「40 件」.
+/// each other character, of which hiragana tell nothing, for most of the grammar is written in them. The unit of a number belongs to it, as in 「40 件」, and so does
+/// 「第」 in front of it. What stands behind the number of a chapter, as in 「1. 概要」, is no unit.
 fn words(text: &str) -> Vec<Word> {
-    let all: Vec<char> = text.chars().map(usual).collect();
+    let all: Vec<char> = uncircled(text).chars().map(usual).collect();
     let get = |at: usize| all.get(at).copied().unwrap_or(' ');
     let run = |from: usize, is: &dyn Fn(char) -> bool| all.iter().skip(from).take_while(|character| is(**character)).count();
     let (mut at, mut found) = (0, Vec::new());
     while let Some(&first) = all.get(at) {
         let (next, numerals) = (get(at + 1), run(at, &|character| NUMERALS.contains(character)));
         let half = |at: usize| get(at) == '半' && get(at + 1) == '期';
+        let ordinal = at > 0 && (all[at - 1] == '第' || at > 1 && all[at - 1] == ' ' && all[at - 2] == '第');
         let counts = if first.is_ascii_digit() {
             let digits = run(at, &|character| character.is_ascii_digit() || matches!(character, '.' | ','));
             let unit = digits + usize::from(get(at + digits) == ' ');
             let scale = run(at + unit, &|character| SCALES.contains(character));
+            let is_unit = |letters: usize| !ordinal || TURNS.contains(get(at + unit)) || PLACES.contains(&all[at + unit..at + unit + letters].iter().collect::<String>().as_str());
             match run(at + unit, &|character| wide(character) && character.is_alphabetic() && !hiragana(character) && !katakana(character)) {
-                letters if letters > 0 && letters < scale + 3 => unit + letters,
+                letters if letters > 0 && letters < scale + 3 && !matches!(all[at + digits - 1], '.' | ',') && is_unit(letters) => unit + letters,
                 _ if get(at + unit) == '%' => unit + 1,
                 _ => digits,
             }
@@ -90,7 +121,7 @@ fn words(text: &str) -> Vec<Word> {
             numerals + 1
         } else if numerals > 0 && get(at + numerals - 1) == '四' && half(at + numerals) {
             numerals + 2
-        } else if numerals > 0 && at > 0 && all[at - 1] == '第' {
+        } else if numerals > 0 && ordinal {
             numerals
         } else if "上下前後".contains(first) && half(at + 1) {
             3
@@ -101,7 +132,7 @@ fn words(text: &str) -> Vec<Word> {
         };
         let mut length = counts.max(1);
         if counts > 0 {
-            found.push(Word::Period(all[at..at + counts].iter().collect()));
+            found.push(Word::Period(ordinal.then_some('第').into_iter().chain(all[at..at + counts].iter().copied()).collect()));
         } else if first.is_alphabetic() && !(first == '第' && (next.is_numeric() || NUMERALS.contains(next) || next == ' ' && get(at + 2).is_ascii_digit())) {
             length = if katakana(first) { run(at, &|character| katakana(character)) } else if wide(first) { 1 } else { run(at, &|character| character.is_alphabetic() && !wide(character)) };
             let word = &all[at..at + length];
@@ -192,25 +223,84 @@ fn owner(title: &str) -> Option<(BTreeSet<String>, String)> {
 
 /// The number that the name of a period or a count begins with, in digits or in Japanese, and what stands behind it.
 fn figure(text: &str) -> (&str, &str) {
+    let text = text.trim_start_matches('第');
     let end = |is: &dyn Fn(char) -> bool| text.find(|character: char| !is(character)).unwrap_or(text.len());
     let (figure, unit) = text.split_at(end(&|character| character.is_ascii_digit()).max(end(&|character| NUMERALS.contains(character))));
     (figure, unit.trim_matches([' ', '.', ',']))
 }
 
-/// The numbers in a title that are names: those behind a word, as in "Hall 2", and those of rooms, chapters and the like, as in 「3 号室」. An amount is none, as
-/// in "Response time 12 ms" and 「稼働率 85 パーセント」: no word is without a vowel, and one in katakana behind a number says what is counted.
+/// Which one of several a number in words tells.
+fn ordinal(text: &str) -> Option<usize> { ORDER.iter().position(|word| *word == text).map(|at| match at { 0..=11 => at + 1, 12 => 20, _ => at - 12 }) }
+
+/// Whether it is one of the words from "first" on. "Three shops" are not the third one.
+fn is_ordinal(text: &str) -> bool { ORDER[13..].contains(&text) }
+
+/// The letter that is the name of something in a part of a title, as in "Plan A" and 「A 社の提案」.
+fn letter(part: &str) -> Option<String> {
+    let all: Vec<char> = part.chars().map(usual).collect();
+    let (is_word, before) = (|character: &char| character.is_ascii_alphanumeric(), |at: usize| all[..at].iter().collect::<String>());
+    all.iter().enumerate().filter(|(_, character)| character.is_ascii_uppercase()).find(|(at, _)| {
+        let rest = all[at + 1..].iter().collect::<String>();
+        let ends = rest.trim_start().chars().next().is_none_or(|next| !next.is_alphanumeric());
+        let behind = || matches!(words(&before(*at)).last(), Some(Word::Telling(_)));
+        !all[..*at].last().is_some_and(is_word) && !rest.starts_with(|next| is_word(&next)) && (LETTERED.iter().any(|name| rest.trim_start().starts_with(name)) || ends && behind())
+    }).map(|(_, letter)| letter.to_string())
+}
+
+/// The numbers and letters in a title that are names: those behind a word, as in "Hall 2", and those of rooms, chapters and the like, as in 「3 号室」 and 「第 2 工場」. An amount
+/// is none, as in "Response time 12 ms" and 「稼働率 85 パーセント」: no word is without a vowel, and one in katakana behind a number says what is counted.
 fn numbered(title: &str) -> Vec<String> {
     let is_unit = |word: &str| word.starts_with(katakana) || word.is_ascii() && !word.contains(['a', 'e', 'i', 'o', 'u', 'y']);
     title.split(|character| SIGNS.contains(character)).flat_map(|part| {
         let all = words(part);
+        let text = |at: usize| match all.get(at) { Some(Word::Telling(text) | Word::Other(text)) => text.as_str(), _ => "" };
+        let is_file = |at: usize| FILES.contains(&text(at - 1)) || at > 1 && FILES.contains(&[text(at - 2), text(at - 1)].concat().as_str());
         all.iter().enumerate().filter_map(|(at, word)| {
-            let Word::Period(text) = word else { return None };
-            let (figure, unit) = figure(text);
+            let Word::Period(name) = word else { return None };
+            let (figure, unit) = figure(name);
             let alone = match all.get(at + 1) { Some(Word::Period(_)) => false, Some(Word::Telling(next) | Word::Other(next)) => !is_unit(next), None => true };
             let behind = at > 0 && matches!(all[at - 1], Word::Telling(_)) && alone;
-            (matches!(figure.chars().count(), 1..=3) && if unit.is_empty() { behind } else { PLACES.contains(&unit) }).then(|| figure.to_owned())
-        }).collect::<Vec<_>>()
+            if let Some(number) = ordinal(name) { return (is_ordinal(name) && HOUSES.contains(&text(at + 1)) || behind && at + 1 == all.len()).then(|| number.to_string()); }
+            let is_name = match figure.chars().count() {
+                0 => false,
+                _ if PLACES.contains(&unit) || unit.starts_with('号') => true,
+                _ if name.starts_with('第') => unit.is_empty() && alone && !text(at + 1).starts_with(|next| TURNS.contains(next)),
+                1..=3 => unit.is_empty() && behind,
+                4 if ("1900".."2100").contains(&figure) => false,
+                _ => unit.is_empty() && behind && is_file(at),
+            };
+            is_name.then(|| figure.to_owned())
+        }).chain(letter(part)).collect::<Vec<_>>()
     }).collect()
+}
+
+/// Whether a comment on a slide with one of these titles is on something else on one with the other: another name, or another number that is a name.
+pub(crate) fn other_name(title: &str, other: &str) -> bool { other_words(title, other) || title.trim() != other.trim() && numbered(title) != numbered(other) }
+
+/// What tells a title from those with the same words: its numbers, periods and single letters, where a small number, a number in words and a letter stand as the number that
+/// they count, and whether that is the name of a place. "Q1" is a period.
+fn marks(title: &str) -> (Vec<String>, bool) {
+    let (all, mut found, mut housed) = (words(title), Vec::<String>::new(), false);
+    for (at, word) in all.iter().enumerate() {
+        let is_house = |at: Option<usize>| at.and_then(|at| all.get(at)).is_some_and(|word| matches!(word, Word::Telling(word) if HOUSES.contains(&word.as_str())));
+        let is_letter = |word: &Word| matches!(word, Word::Telling(text) | Word::Other(text) if text.len() == 1);
+        match word {
+            Word::Period(text) => {
+                let (figure, unit) = figure(text);
+                // "2 日目" and "第二章" count as well.
+                let value = figure.parse().ok().filter(|_| figure.len() < 3).or_else(|| NUMERALS.chars().take(10).position(|numeral| figure.chars().eq([numeral])).map(|at| at + 1));
+                let number = ordinal(text).or(value.filter(|_| matches!(unit, "" | "章") || unit.ends_with('目') && unit != "丁目")).map(|number| number.to_string());
+                housed |= number.is_some() && (is_house(at.checked_sub(1)) || is_ordinal(text) && is_house(Some(at + 1)));
+                match number {
+                    Some(number) if at > 0 && is_letter(&all[at - 1]) => { found.pop(); found.push(format!("{:?}{number}", all[at - 1])); }
+                    number => found.push(number.unwrap_or_else(|| text.clone())),
+                }
+            }
+            Word::Telling(text) | Word::Other(text) if is_letter(word) => { housed |= is_house(at.checked_sub(1)); found.push((text.as_bytes()[0].wrapping_sub(b'a') as usize + 1).to_string()); }
+            _ => {}
+        }
+    }
+    (found, housed)
 }
 
 /// A title with "#" for each number that tells which one of several it is, and for each single letter: "Step 1" and "Step 2" are of one row, and may count
@@ -223,6 +313,16 @@ fn row(title: &str) -> String {
     words(title).into_iter().map(|word| match word {
         Word::Period(text) if counts(&text) => "#".to_owned(),
         Word::Telling(text) | Word::Other(text) if text.chars().count() == 1 && !text.contains(wide) => "#".to_owned(),
+        Word::Period(text) | Word::Telling(text) | Word::Other(text) => text,
+    }).collect::<Vec<_>>().join(" ")
+}
+
+/// What titles have in common that differ only in a number, a month, a day or a letter: their words, or else what they count, as "Week 24" and "Week 25" do.
+fn family(title: &str, series: &str) -> String {
+    if !series.is_empty() { return series.to_owned(); }
+    words(title).into_iter().map(|word| match word {
+        Word::Period(text) if ordinal(&text).is_some() || PERIODS[..DAYS].contains(&text.as_str()) => "#".to_owned(),
+        Word::Period(text) if !figure(&text).0.is_empty() => format!("#{}", figure(&text).1),
         Word::Period(text) | Word::Telling(text) | Word::Other(text) => text,
     }).collect::<Vec<_>>().join(" ")
 }
@@ -324,7 +424,7 @@ fn telling(value: &Value) -> BTreeSet<Thing> {
     for word in words(text) { match word { Word::Telling(word) => telling.push(word), Word::Period(name) => periods.push(name), Word::Other(_) => {} } }
     // A text without a word that tells something says it as a whole, as "Log in" does.
     if telling.is_empty() && periods.is_empty() { telling.extend(Some(named(text)).filter(|name| !name.is_empty())); }
-    periods.retain(|name| !telling.is_empty() && !name.starts_with(|character: char| character.is_ascii_digit()));
+    periods.retain(|name| !telling.is_empty() && !name.trim_start_matches('第').starts_with(|character: char| character.is_ascii_digit()));
     telling.into_iter().map(Thing::Word).chain(numbers(value).into_iter().chain(periods).map(Thing::Number)).collect()
 }
 
@@ -349,6 +449,10 @@ struct Known<'a> {
     row: String,
     lead: String,
     numbered: Vec<String>,
+    /// The words that it has in common with titles of the same row, with `marks`.
+    family: String,
+    marks: Vec<String>,
+    housed: bool,
     /// The words of the title without what stands in brackets, with "#" for each period, and whether each tells something.
     order: Vec<(String, bool)>,
     /// All words of the title that tell something, those of its topic, and whose something is in it, and what.
@@ -415,9 +519,9 @@ impl<'a> Known<'a> {
         let heads: Vec<&String> = section.chart.as_ref().map_or_else(|| table.rows.first().into_iter().flatten().collect(), |chart| chart.series.iter().map(|series| &series.name).collect());
         let usual_words = heads.into_iter().filter(|head| is_usual_measure(&unlettered(&named(head)))).flat_map(|head| telling(&json!(head))).collect();
         things.extend(about.iter().cloned().map(Thing::Word).map(|word| { let weight = 2 * word.weight(); (word, weight) }));
-        let name = named(&title);
+        let (name, (marks, housed)) = (named(&title), marks(&title));
         Self {
-            section, series: unlettered(&name), name, row: row(&title), lead: lead(&title), numbered: numbered(&title), topic: topic(bare.trim()), owner: owner(bare.trim()), title, order, about, whole: json!(section).to_string(), said, alike, little, sizes,
+            section, family: family(&title, &unlettered(&name)), series: unlettered(&name), name, marks, housed, row: row(&title), lead: lead(&title), numbered: numbered(&title), topic: topic(bare.trim()), owner: owner(bare.trim()), title, order, about, whole: json!(section).to_string(), said, alike, little, sizes,
             axis, shows, labels, measures, usual_words, facts: sorted(values.iter().map(|value| value.join("\n")).collect()), figures: sorted(figures), things, lines, own,
         }
     }
@@ -448,6 +552,20 @@ impl<'a> Known<'a> {
     fn is_another(&self, other: &Known<'_>) -> bool {
         let chapters = [self, other].iter().all(|slide| slide.section.layout == Layout::Section);
         self.title != other.title && !chapters && !self.numbered.is_empty() && !other.numbered.is_empty() && self.numbered != other.numbered
+    }
+
+    /// Whether more than half of what each of them says of its own is on both: beside its title, beside the names of its entries, and behind the name with a number in its title. Whatever
+    /// a slide says of one hall, its words for a hall and for what each of them has are on that of another one as well. Where all entries of a table are others, such as the people of
+    /// another team, so are the tasks that every team has.
+    fn says_the_same(&self, other: &Known<'_>) -> bool {
+        if self.said == other.said && !self.alike.is_empty() { return true; }
+        if self.axis.as_ref().zip(other.axis.as_ref()).is_some_and(|(own, others)| own.len().min(others.len()) > 1 && in_common(own, others).is_empty()) { return false; }
+        let own = |slide: &Known<'_>| {
+            let place: BTreeSet<String> = slide.title.split(|character| SIGNS.contains(character)).filter(|part| !numbered(part).is_empty()).flat_map(told).collect();
+            slide.things.keys().filter(|thing| slide.own.contains(thing) || thing.is_in(&slide.about) && !thing.is_in(&place)).cloned().collect::<BTreeSet<_>>()
+        };
+        let (one, other) = (own(self), own(other));
+        2 * weigh(one.intersection(&other)) > weigh(&one).max(weigh(&other))
     }
 
     /// Whether the slides have nothing in common but words of their titles, and other labels.
@@ -549,6 +667,25 @@ fn counted<'a, K: Ord, I: IntoIterator<Item = K>>(decks: &'a [Vec<Known<'a>>; 2]
         for key in decks[side].iter().zip(&roles[side]).filter(|(_, role)| !**role).flat_map(|(slide, _)| keys(slide)) { found.entry(key).or_insert([0, 0])[side] += 1; }
     }
     found
+}
+
+/// The words of titles whose numbers, periods or letters are names, and whether one of these titles is in both reports. They are none where they only count: from the first one on without a
+/// gap in both reports, as "Step 1" and "Step 2" do. Then the second one can be another one by now.
+fn series_of_names<'a>(decks: &'a [Vec<Known<'a>>; 2], roles: &[Vec<bool>; 2]) -> BTreeMap<&'a str, bool> {
+    let mut series: BTreeMap<&str, [Vec<&Known<'_>>; 2]> = BTreeMap::new();
+    for side in [0, 1] {
+        for (slide, _) in decks[side].iter().zip(&roles[side]).filter(|(_, role)| !**role) { series.entry(&slide.family).or_default()[side].push(slide); }
+    }
+    series.into_iter().filter_map(|(name, slides)| {
+        let most = slides.iter().flatten().map(|slide| slide.marks.len()).max()?;
+        // The first one of several can be without a number.
+        let values = |side: usize, at: usize| slides[side].iter().map(|slide| slide.marks.get(at).map_or("1", String::as_str)).collect::<BTreeSet<_>>();
+        let counts = |values: BTreeSet<&str>| (1..=values.len()).all(|number| values.contains(number.to_string().as_str()));
+        let several: Vec<usize> = (0..most).filter(|at| values(0, *at).union(&values(1, *at)).count() > 1).collect();
+        let housed = slides.iter().flatten().any(|slide| slide.housed);
+        if several.is_empty() || !housed && several.into_iter().all(|at| counts(values(0, at)) && counts(values(1, at))) { return None; }
+        Some((name, slides[0].iter().any(|slide| !slide.marks.is_empty() && slides[1].iter().any(|other| slide.title == other.title))))
+    }).collect()
 }
 
 /// Adds the best of some more pairs to those that are known.
@@ -656,8 +793,25 @@ fn pages(old: &[Section], new: &[Section], names: &RowNames<'_>) -> (BTreeMap<(u
     (pages, whose)
 }
 
-/// Which slide each old one is now, if any.
-pub(crate) fn slides(old: &[Section], new: &[Section]) -> Vec<Option<usize>> {
+/// A title without its line ends and blanks, which a design sets as it has room.
+fn bare(title: &str) -> String { title.chars().map(usual).filter(|character| !character.is_whitespace()).collect() }
+
+/// The title that stands on a slide by now.
+fn on_slide(slide: &Slide, index: usize) -> Option<String> {
+    let designed = format!("s{}-title", index + 1);
+    element_list(&slide.elements).into_iter().find_map(|element| match element { Element::Text { id, text, .. } if id == "title" || *id == designed => Some(bare(text)), _ => None })
+}
+
+/// The titles that somebody has given to slides by hand: another one than that of the section.
+pub(crate) fn retitled(slides: &[Slide], sections: &[Section]) -> Vec<Option<String>> {
+    slides.iter().zip(sections).enumerate().map(|(index, (slide, section))| on_slide(slide, index).filter(|title| *title != bare(&section.title))).collect()
+}
+
+/// Whether a slide has this title by now.
+pub(crate) fn has_title(slide: &Slide, index: usize, title: &str) -> bool { on_slide(slide, index).is_some_and(|own| own == bare(title)) }
+
+/// Which slide each old one is now, if any. If somebody has given a slide another title by hand (`shown`), and only one slide of the changed report has this one, it is that slide.
+pub(crate) fn slides(old: &[Section], new: &[Section], shown: &[Option<String>]) -> Vec<Option<usize>> {
     let names = RowNames::of([old, new]);
     let mut decks = [old, new].map(|sections| sections.iter().map(|section| Known::of(section, &names)).collect::<Vec<_>>());
     // A cover is known by its place if both reports begin with one, and an agenda, if there is one, by its layout: it says what the other slides say. If all that
@@ -725,7 +879,16 @@ pub(crate) fn slides(old: &[Section], new: &[Section]) -> Vec<Option<usize>> {
     let leading: Vec<bool> = was.iter().map(|slide| several && once(leads.get(&unlettered(&slide.lead))) && words(&slide.lead).iter().any(|word| matches!(word, Word::Telling(_)))).collect();
     let every = || (0..was.len()).flat_map(|left| (0..now.len()).map(move |right| (left, right)));
     let (pages, tables) = pages(old, new, &names);
-    let is_another = |left: usize, right: usize| was[left].is_another(&now[right]) && like(left, right).lines == 0 && !pages.contains_key(&(left, right));
+    // Where numbers and periods are names, one of them does not become another one as long as there is one of these slides still, unless it says the same. In another language only what stays as it
+    // is can tell that.
+    let of_names = series_of_names(&decks, &roles);
+    let is_another = |left: usize, right: usize| {
+        let (one, other) = (&was[left], &now[right]);
+        let chapters = [one, other].iter().all(|slide| slide.section.layout == Layout::Section);
+        let renamed = || !chapters && one.family == other.family && one.marks != other.marks && !one.marks.is_empty() && !other.marks.is_empty() && of_names.get(one.family.as_str()) == Some(&true);
+        let says_the_same = || if translated { like(left, right).lines > 0 } else { one.says_the_same(other) };
+        !pages.contains_key(&(left, right)) && (one.is_another(other) || renamed()) && !says_the_same()
+    };
     // The slides of a table that is known go by their rows alone, first those that have their title still and half of the rows that they had. None goes to a slide that
     // has less than half as many of its rows as another one.
     let paged = |left: usize, right: usize| tables[0][left].is_some_and(|table| tables[1][right] == Some(table)).then(|| {
@@ -734,7 +897,12 @@ pub(crate) fn slides(old: &[Section], new: &[Section]) -> Vec<Option<usize>> {
         let [one, other] = [&was[left], &now[right]].map(|slide| slide.section.rows.len() - 1);
         Some(if was[left].title == now[right].title && 2 * common >= one { (0, Reverse(0)) } else { (1, Reverse((2000 * common / one.max(other)) as u32)) })
     });
-    let mut found = vec![None; was.len()];
+    let mut found: Vec<Option<usize>> = (0..was.len()).map(|left| {
+        let title = shown.get(left)?.as_ref().filter(|title| !roles[0][left] && !title.is_empty())?;
+        let is_shown = |other: &usize| shown[*other].as_ref().map_or_else(|| bare(&was[*other].title) == *title, |other| other == title);
+        let mut here = (0..now.len()).filter(|right| !roles[1][*right] && bare(&now[*right].title) == *title);
+        here.next().filter(|_| here.next().is_none() && (0..was.len()).filter(is_shown).count() == 1)
+    }).collect();
     settle(&mut found, every().filter_map(|(left, right)| {
         let (one, other, like) = (&was[left], &now[right], like(left, right));
         let key = if roles[0][left] || roles[1][right] { (roles[0][left] && roles[1][right] && one.section.layout == other.section.layout).then_some((0, Reverse(0)))? }
@@ -751,43 +919,60 @@ pub(crate) fn slides(old: &[Section], new: &[Section]) -> Vec<Option<usize>> {
                 || one.facts == other.facts && once(facts.get(&one.facts)) && Known::values(one.facts.iter().map(String::as_str)).len() > 2
                 || !titled && one.figures == other.figures && once(values.get(&one.figures)) && one.has_telling_figures();
             let led = leading[left] && one.lead == other.lead && !one.has_other_labels(other);
-            let rank = if titled && (only || says) { 1 } else if only || says || led { 2 } else if titled { 3 } else { return None };
+            // A title with a number or a period that is a name is as good as one that no other slide has. The people in the plans of several weeks are the same, so none of them tells
+            // which week it is, and most of the plan does.
+            let named = one.title == other.title && !one.marks.is_empty() && of_names.contains_key(one.family.as_str()) && once(named_once.get(&one.title));
+            let titled = titled || named;
+            let rank = if titled && (only || says) || named && one.repeats(other).is_some() { 1 } else if only || says || led { 2 } else if titled { 3 } else { return None };
             (rank, if only { Reverse(2000) } else { like.rate() })
         };
         Some((key, left, right))
     }).collect());
-    // A title that several slides have belongs to the subject before it: to the last slide with a title of its own, as "Results" behind the second experiment.
-    let chapters = [0, 1].map(|side| {
+    // A title that several slides have belongs to the subject before it: to the page in front of its chapter, or else to the last slide with a title of its own, as "Results" behind the second
+    // experiment.
+    let behind = |starts: &dyn Fn(usize, usize) -> bool| [0, 1].map(|side| {
         let mut last = None;
-        (0..decks[side].len()).map(|at| { let before = last; if roles[side][at] || alone[side][at] { last = Some(at); } before }).collect::<Vec<_>>()
+        (0..decks[side].len()).map(|at| { let before = last; if starts(side, at) { last = Some(at); } before }).collect::<Vec<_>>()
     });
-    let mut members: [BTreeMap<(Option<usize>, &str), usize>; 2] = Default::default();
+    let parts = behind(&|side, at| !roles[side][at] && decks[side][at].section.layout == Layout::Section);
+    let subjects = behind(&|side, at| roles[side][at] || alone[side][at]);
     let (mut lists, mut rows): (BTreeMap<&str, [Vec<&str>; 2]>, BTreeMap<&str, [Vec<&str>; 2]>) = Default::default();
     for (side, slides) in decks.iter().enumerate() {
         for (at, slide) in slides.iter().enumerate() {
-            *members[side].entry((chapters[side][at], slide.series.as_str())).or_default() += 1;
             if !roles[side][at] { for (lists, name) in [(&mut lists, &slide.series), (&mut rows, &slide.row)] { lists.entry(name).or_default()[side].push(&slide.title); } }
         }
     }
     for titles in rows.values_mut().flatten() { titles.sort_unstable(); }
     let plain = |slide: &Known<'_>| lists[slide.series.as_str()].iter().flatten().all(|title| *title == slide.title);
-    let more = every().filter(|(left, right)| {
-        let (one, other) = (&was[*left], &now[*right]);
-        let chapter = chapters[0][*left].zip(chapters[1][*right]).is_some_and(|(before, after)| found[before] == Some(after));
-        let once = |side: usize, at: usize| members[side][&(chapters[side][at], decks[side][at].series.as_str())] == 1;
-        chapter && one.title == other.title && !roles[0][*left] && plain(one) && once(0, *left) && once(1, *right)
-    }).map(|(left, right)| ((0, Reverse(0)), left, right)).collect();
-    settle(&mut found, more);
+    // Another slide with this title can say much more of what one of the two says.
+    let is_nearer = |common: u32, left: usize, right: usize| common > 3 && common > like(left, right).common;
+    let rivals = |left: usize, right: usize| (0..was.len()).any(|other| other != left && was[other].title == was[left].title && is_nearer(like(other, right).common, left, right))
+        || (0..now.len()).any(|other| other != right && now[other].title == now[right].title && is_nearer(like(left, other).common, left, right));
+    for chapters in [&parts, &subjects] {
+        let mut members: [BTreeMap<(Option<usize>, &str), usize>; 2] = Default::default();
+        for side in [0, 1] { for (at, slide) in decks[side].iter().enumerate() { *members[side].entry((chapters[side][at], slide.series.as_str())).or_default() += 1; } }
+        let is_same = |before: Option<usize>, after: Option<usize>| before.zip(after).is_some_and(|(before, after)| found[before] == Some(after));
+        let more = every().filter(|(left, right)| {
+            let (one, other) = (&was[*left], &now[*right]);
+            let within = is_same(chapters[0][*left], chapters[1][*right]) && (parts[0][*left].or(parts[1][*right]).is_none() || is_same(parts[0][*left], parts[1][*right]));
+            let once = |side: usize, at: usize| members[side][&(chapters[side][at], decks[side][at].series.as_str())] == 1;
+            within && one.title == other.title && !roles[0][*left] && plain(one) && once(0, *left) && once(1, *right) && !rivals(*left, *right)
+        }).map(|(left, right)| ((0, Reverse(0)), left, right)).collect();
+        settle(&mut found, more);
+    }
     // What is left is told by the slides beside it, as far as these are still in their order.
     let (row, rest) = (in_order(&found), open(&found, &roles));
     let gaps = [0, 1].map(|side| (0..decks[side].len()).map(|at| row.iter().filter(|pair| pair[side] < at).count()).collect::<Vec<_>>());
     let shown = counted(&decks, &roles, |slide| [&slide.measures]);
     let measured = |one: &Known<'_>, other: &Known<'_>| !one.measures.is_empty() && one.measures == other.measures && one.axis.is_some() == other.axis.is_some() && single(shown.get(&one.measures))
         && !one.has_another_owner(other) && (one.axis.is_some() || one.section.layout == other.section.layout && !one.is_made_like(other));
-    // The words that only one title of each deck has.
+    // The words that only one title of each deck has. Two characters of Japanese that stand together in one title and apart in the other are no word.
     let heads = counted(&decks, &roles, |slide| &slide.about);
     let headed = |one: &Known<'_>, other: &Known<'_>| {
-        let words = one.about.intersection(&other.about).filter(|word| once(heads.get(word))).map(|word| Thing::Word(word.clone())).collect::<Vec<_>>();
+        let couples = |slide: &Known<'_>| { let all: Vec<char> = slide.title.chars().collect(); all.windows(2).map(|two| [two[0], two[1]]).collect::<BTreeSet<_>>() };
+        let both: BTreeSet<char> = couples(one).intersection(&couples(other)).filter(|two| two.iter().all(|character| wide(*character)) && !two.iter().all(|character| hiragana(*character))).flatten().copied().collect();
+        let is_word = |word: &str| word.chars().count() > 1 || word.chars().all(|character| both.contains(&character));
+        let words = one.about.intersection(&other.about).filter(|word| once(heads.get(word)) && is_word(word)).map(|word| Thing::Word(word.clone())).collect::<Vec<_>>();
         weigh(&words) > 1 && along(one, other) && (one.shows.is_empty() || other.shows.is_empty() || !in_common(&one.shows, &other.shows).is_empty())
     };
     // Slides that differ by nothing but numbers stay in their order, as long as there are as many of them.
@@ -854,8 +1039,8 @@ mod tests {
     /// Whether a slide is taken for the only one of the changed report, asked in both directions.
     fn same(one: &Value, other: &Value) -> bool {
         let [one, other]: [Section; 2] = [one, other].map(|section| serde_json::from_value(section.clone()).unwrap_or_else(|error| panic!("{error}: {section}")));
-        let found = slides(std::slice::from_ref(&one), std::slice::from_ref(&other)) == [Some(0)];
-        assert_eq!(found, slides(std::slice::from_ref(&other), std::slice::from_ref(&one)) == [Some(0)]);
+        let found = slides(std::slice::from_ref(&one), std::slice::from_ref(&other), &[]) == [Some(0)];
+        assert_eq!(found, slides(std::slice::from_ref(&other), std::slice::from_ref(&one), &[]) == [Some(0)]);
         found
     }
 
@@ -980,7 +1165,7 @@ mod tests {
             (vec![chart("Tokyo sells most", "column", sales), chart("Ordered values", "line", sales), chart("Side by side", "bar", sales), cells("Source rows")], [Some(0), Some(1), Some(2), Some(3)]),
             (vec![chart("Tokyo sells most", "column", [1200, 850, 640, 270]), chart("Ordered values", "line", sales), chart("Staff", "bar", [40, 800, 21, 9]), cells("Source rows")], [Some(0), Some(1), None, Some(3)]),
             (vec![cells("All numbers"), chart("Ordered values", "line", sales), chart("Values by city", "column", sales)], [Some(2), Some(1), None, Some(0)]),
-        ] { assert_eq!(slides(&old, &read(new.clone())), expected, "{new:?}"); }
+        ] { assert_eq!(slides(&old, &read(new.clone()), &[]), expected, "{new:?}"); }
     }
 
     #[test]
@@ -1084,7 +1269,7 @@ mod tests {
             all.push(json!({"title": "Contact", "layout": "closing", "body": ["Write to the front desk."]}));
             all.into_iter().map(|section| serde_json::from_value(section).unwrap()).collect::<Vec<Section>>()
         };
-        let mut found = slides(&deck(old), &deck(new));
+        let mut found = slides(&deck(old), &deck(new), &[]);
         assert_eq!(found.pop(), Some(Some(new.len() + 1)), "{new:?}");
         assert_eq!(found.remove(0), Some(0), "{new:?}");
         found.into_iter().map(|slide| slide.map(|slide| slide - 1)).collect()
@@ -1172,7 +1357,42 @@ mod tests {
         for (title, expected) in [
             ("Hall 2", &["2"][..]), ("Room 12: the plan", &["12"]), ("3 号室の使い方", &["3"]), ("三号館", &["三"]), ("Goals 2026", &[]), ("Sales rose by 12%", &[]), ("Top 5 shops", &[]), ("12 people in 3 teams", &[]), ("4 月の予定", &[]), ("第2四半期", &[]), ("June 3", &[]),
             ("Phase 2: what comes next", &["2"]), ("Hall #2", &["2"]), ("Open tickets (85)", &[]), ("Cost per visit $85", &[]), ("Response time 12 ms", &[]), ("Uptime 98 %", &[]), ("営業利益 120百万円", &[]), ("稼働率 85 パーセント", &[]), ("会議室 3", &["3"]),
+            ("第2会議室の設備", &["2"]), ("2号店の売上", &["2"]), ("第1工場の稼働率", &["1"]), ("第 2 回の会議", &[]), ("第四季度重点", &[]), ("施策①", &["1"]), ("①概要", &[]), ("1. 概要", &[]), ("First floor", &["1"]), ("First results", &[]), ("Phase two", &["2"]),
+            ("Three shops look for a manager", &[]), ("Incident 4711", &["4711"]), ("Room 1204: heating", &["1204"]), ("Visitors 4711", &[]), ("Incident 2026", &[]), ("Plan A: rent a floor", &["A"]), ("A社の提案", &["A"]), ("Building A Better Office", &[]), ("IT 部門の案", &[]),
         ] { assert_eq!(numbered(title), expected, "{title}"); }
+        // What the number of a chapter stands in front of is a word, and no unit.
+        assert_eq!((named("1. 概要"), named("①概要"), named("3 拠点の売上")), ("概 要".to_owned(), "概 要".to_owned(), "の 売 上".to_owned()));
+    }
+
+    /// One word in common, or the names of what every hall has, do not make one hall of two.
+    #[test]
+    fn a_slide_with_another_number_has_to_say_the_same() {
+        let metrics = |title: &str, values: [&str; 3]| json!({"title": title, "layout": "metrics", "metrics": [{"label": "Seats", "value": values[0]}, {"label": "Rent", "value": values[1]}, {"label": "Bookings", "value": values[2]}]});
+        let team = |title: &str, people: [&str; 6]| json!({"title": title, "layout": "table", "rows": [["Name", "Task", "Phone"], [people[0], "Doors", people[3]], [people[1], "Lights", people[4]], [people[2], "Sound", people[5]]]});
+        for (one, other, expected) in [
+            (say("Hall 2", "Seats for forty, with a projector."), say("Hall 3", "A quiet office with a projector."), None),
+            (say("Hall 2", "Seats for forty, with a projector."), say("Hall 3", "Seats for forty, and a projector."), Some(0)),
+            (metrics("Hall 2", ["40", "1,250", "36"]), metrics("Hall 3", ["65", "1,900", "22"]), None),
+            (team("Team 1", ["Marc", "Elena", "Jonas", "4417", "4420", "4438"]), team("Team 2", ["Aiko", "Pavel", "Rosa", "5102", "5115", "5120"]), None),
+            (say("第1工場の稼働率", "三交代で動いています。"), say("第2工場の稼働率", "新しい炉を入れました。"), None),
+            (say("Step 2: Choose a supplier", "We ask three companies for their prices."), say("Step 3: Choose a supplier", "We ask four companies for an offer."), Some(0)),
+        ] { assert_eq!(within(std::slice::from_ref(&one), std::slice::from_ref(&other)), [expected], "{one} {other}"); }
+    }
+
+    /// The weeks of a plan are names: one of them does not become another one that has more of its people, as long as it is there itself. Steps only count.
+    #[test]
+    fn a_number_that_is_still_there_stays_with_its_slide() {
+        let week = |number: u32, people: [&str; 4]| json!({"title": format!("Week {number}"), "layout": "table", "rows": [["Day", "Early", "Late"], ["Monday", people[0], people[1]], ["Thursday", people[2], people[3]]]});
+        let (first, second, third) = (["Anna", "Ben", "Carl", "Dora"], ["Ben", "Carl", "Dora", "Anna"], ["Carl", "Dora", "Anna", "Ben"]);
+        let old = [week(24, first), week(25, second), week(26, third)];
+        assert_eq!(within(&old, &[week(25, ["Ben", "Carl", "Dora", "Emil"]), week(26, third), week(27, second)])[1..], [Some(0), Some(1)]);
+        let months = |names: [&str; 2], texts: [&str; 2]| [0, 1].map(|at| say(&format!("Costs in {}", names[at]), texts[at]));
+        assert_eq!(within(&months(["May", "June"], ["The roof was repaired.", "New lamps for all floors."]), &months(["June", "July"], ["Lamps for the floors, and paint.", "The roof is leaking again."])), [None, Some(0)]);
+        // The content of a hall under the number of another one, as after a hall is gone from the row, tells more than the number.
+        let quiet = |title: &str| json!({"title": title, "layout": "statement", "body": ["A quiet office for two people at a time.", "Its window looks at the harbor."]});
+        let halls = [say("Hall 1", "The door is always open."), say("Hall 2", "Seats for forty, with a projector."), quiet("Hall 3")];
+        assert_eq!(within(&halls, &[halls[0].clone(), quiet("Hall 2")]), [Some(0), None, Some(1)]);
+        assert_eq!(within(&halls[1..2], &[say("Hall 2", "It is closed until May."), say("Hall 3", "It has forty seats.")]), [Some(0)]);
     }
 
     #[test]
@@ -1259,7 +1479,7 @@ mod tests {
     #[test]
     fn a_cover_is_known_by_its_place_if_both_reports_have_one() {
         let (cover, costs) = (|title: &str| json!({"title": title, "layout": "cover"}), say("Costs", "The rent has gone up."));
-        let found = |old: &[Value], new: &[Value]| { let [old, new] = [old, new].map(|slides| slides.iter().map(|section| serde_json::from_value(section.clone()).unwrap()).collect::<Vec<Section>>()); slides(&old, &new) };
+        let found = |old: &[Value], new: &[Value]| { let [old, new] = [old, new].map(|slides| slides.iter().map(|section| serde_json::from_value(section.clone()).unwrap()).collect::<Vec<Section>>()); slides(&old, &new, &[]) };
         let year = cover("The year in our shops");
         assert_eq!(found(&[year.clone(), costs.clone()], &[cover("Our plans for the spring"), costs.clone()]), [Some(0), Some(1)]);
         let (welcome, divider) = (say("Welcome", "Please take a seat."), json!({"title": "The year in our shops", "layout": "section"}));
@@ -1276,6 +1496,15 @@ mod tests {
         let old = [divider("Kawasaki"), say("Problems", "Eighty parts a month are badly painted."), divider("Hamamatsu"), say("Problems", "Suppliers are late.")];
         let new = [divider("Hamamatsu"), say("Problems", "Nobody answers the phone at night."), divider("Kawasaki"), say("Problems", "The new oven stays cold.")];
         assert_eq!(within(&old, &new), [Some(2), Some(3), Some(0), Some(1)]);
+        // A slide with a title of its own does not end a chapter, wherever it stands.
+        let oven = say("A new oven", "It is twice as fast.");
+        let old = [divider("Kawasaki"), say("Problems", "Eighty parts a month are badly painted."), divider("Hamamatsu"), oven.clone(), say("Problems", "Suppliers are late with the frames.")];
+        let new = [divider("Kawasaki"), oven, say("Problems", "Ninety parts a month are badly painted."), divider("Hamamatsu"), say("Problems", "Suppliers are still late with the frames.")];
+        assert_eq!(within(&old, &new), [Some(0), Some(2), Some(3), Some(1), Some(4)]);
+        // The first exercise stands behind the second lesson now, and the second one is gone.
+        let (asking, checking) = (say("Asking", "Say what you need."), say("Checking", "Read the answer twice."));
+        let old = [asking.clone(), say("Your turn", "Write a question to the travel desk."), checking.clone(), say("Your turn", "Find the mistake in the list.")];
+        assert_eq!(within(&old, &[asking, checking, say("Your turn", "Write a short question to the travel desk.")])[3], None);
         let sites = say("All sites within a year", "The first one starts in April.");
         assert_eq!(within(&[divider("How we go on"), sites.clone()], &[divider("Our next steps"), sites]), [Some(0), Some(1)]);
     }
@@ -1370,7 +1599,7 @@ mod tests {
         let found = |text: &str| words(text).into_iter().map(|word| match word { Word::Telling(word) => word, Word::Other(word) => format!("({word})"), Word::Period(name) => format!("[{name}]") }).collect::<Vec<_>>().join(" ");
         for (text, expected) in [
             ("The visitors of 2026", "(the) visitor (of) [2026]"), ("Visitor and VISITORS, AI", "visitor (and) visitor ai"), ("Three shops in May", "[three] shop (in) [may]"), ("ＡＩ の使い方", "ai (の) 使 (い) 方"),
-            ("40 件の申請", "[40 件] (の) 申 請"), ("売上 410 百万円", "売 上 [410 百万円]"), ("Up 98 %", "(up) [98 %]"), ("店舗は 12% 増", "店 舗 (は) [12%] 増"), ("二人で三回", "[二人] (で) [三回]"), ("一覧", "一 覧"), ("上半期と第2四半期", "[上半期] (と) [2] [四半期]"), ("第二四半期", "[二四半期]"), ("第 2 四半期", "[2] [四半期]"), ("第四季度", "[四] 季 度"), ("午前と午後", "[午前] (と) [午後]"), ("月曜の会議", "[月曜] (の) 会 議"), ("春の新人", "[春] (の) 新 人"),
+            ("40 件の申請", "[40 件] (の) 申 請"), ("売上 410 百万円", "売 上 [410 百万円]"), ("Up 98 %", "(up) [98 %]"), ("店舗は 12% 増", "店 舗 (は) [12%] 増"), ("二人で三回", "[二人] (で) [三回]"), ("一覧", "一 覧"), ("上半期と第2四半期", "[上半期] (と) [第2] [四半期]"), ("第二四半期", "[第二四半期]"), ("第 2 四半期", "[第2] [四半期]"), ("第四季度", "[第四] 季 度"), ("午前と午後", "[午前] (と) [午後]"), ("月曜の会議", "[月曜] (の) 会 議"), ("春の新人", "[春] (の) 新 人"),
         ] { assert_eq!(found(text), expected, "{text}"); }
         for (title, expected) in [
             ("Coast: a good summer", "coast"), ("Coast – a good summer", "coast"), ("Twenty-one shops", ""), ("駅前店 前年を上回る", "駅 前 店"), ("駅前店は前年を上回る", "駅 前 店"), ("私が見た店は遠い", ""), ("A good summer", ""), ("第 2 四半期の売上", ""), ("AI の使い方", ""), ("응용화학과 안내", ""),

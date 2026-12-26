@@ -354,8 +354,8 @@ pub(crate) fn enlarge(drawing: &mut Element, factor: f64) {
 }
 
 /// Brings a new object to a page of another size than the one it is made for. On a smaller page it has the same share of the sides; its text
-/// keeps its size, and the rows of a table their height as long as the page has room for them. On a larger page all of it is larger. A group is a
-/// drawing, and all of it goes along with the page.
+/// keeps its size, and the rows of a table their height as long as the page has room for them. Then the letters of the table become smaller, and one
+/// with too many rows or columns for the page is refused. On a larger page all of it is larger. A group is a drawing, and all of it goes along with the page.
 pub(crate) fn place_object(object: &mut Element, page: Option<Canvas>) -> Result<()> {
     let Some(Canvas { width, height }) = page else { return Ok(()); };
     validate_size(width, height)?;
@@ -370,6 +370,10 @@ pub(crate) fn place_object(object: &mut Element, page: Option<Canvas>) -> Result
     let high = if matches!(object, Element::Table { .. }) { high.min(656.0 * down - top) } else { (high * down).max(1.0) };
     set_sides(object, [x * across, top, wide * across, high]);
     if let Element::Table { width, height, format, .. } = object { format.follow_frame(*width, *height); }
+    if (across, down) != (1.0, 1.0) && !crate::composition_table::settle(object, [across, down], *FONT_SIZES.start(), &crate::design::Theme::default())? {
+        let (rows, columns) = if let Element::Table { rows, .. } = object { (rows.len(), rows[0].len()) } else { (0, 0) };
+        return Err(Error::Invalid(format!("a page of {width}x{height} has no room for a table of {rows}x{columns} cells, whose text would be smaller than {}px; ask for fewer rows or columns", number(*FONT_SIZES.start()))));
+    }
     Ok(())
 }
 

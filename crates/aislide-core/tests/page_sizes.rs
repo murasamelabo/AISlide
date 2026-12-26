@@ -205,12 +205,42 @@ fn a_new_object_takes_its_share_of_the_page() {
             // The rows of a table and the thickness of a line are no share of the page.
             let own = matches!(usual["type"].as_str().unwrap(), "table" | "connector");
             if larger > 1.0 || !own { assert!((height - high * share[1]).abs() < 0.01, "{name}: {height} of {high}"); }
-            if usual["font_size"].is_number() { assert!((number(&made, "font_size") - number(&usual, "font_size") * larger).abs() < 0.01, "{name}"); }
+            // So are the letters of a table with many columns.
+            if usual["type"] == "table" && larger <= 1.0 { assert!((8.0..=number(&usual, "font_size")).contains(&number(&made, "font_size")), "{name}"); }
+            else if usual["font_size"].is_number() { assert!((number(&made, "font_size") - number(&usual, "font_size") * larger).abs() < 0.01, "{name}"); }
             if usual["stroke_width"].is_number() { assert!((number(&made, "stroke_width") - number(&usual, "stroke_width") * larger).abs() < 0.01, "{name}"); }
             let document = resized(&created(json!({})), page);
             applied(&document, json!([{"op":"add_elements","slide_id":"slide-1","elements":[made]}])).unwrap_or_else(|error| panic!("{name}: {error}"));
         }
     }
+}
+
+/// A new table can be saved as it is on any page, or it is refused with a word about its rows and columns. Its letters become smaller before that.
+#[test]
+fn a_new_table_has_room_for_its_texts() {
+    for (page, most) in [([320, 320], 6), ([320, 480], 6), ([400, 400], 8), ([480, 320], 8), ([640, 360], 8), ([800, 600], 8), ([720, 1280], 8)] {
+        let document = resized(&created(json!({})), page);
+        for columns in 1..=8 {
+            let mut sizes = Vec::new();
+            for rows in [1, 2, 3, 6, 7, 12] {
+                let name = format!("{rows}x{columns} on {page:?}");
+                let made = execute_request(json!({"op":"create_object","id":"new","kind":"table","rows":rows,"columns":columns,"page":{"width":page[0],"height":page[1]}}));
+                if columns > most {
+                    let error = made.unwrap_err().to_string();
+                    assert!(error.contains(&format!("a table of {rows}x{columns} cells")) && error.contains("fewer rows or columns"), "{name}: {error}");
+                    continue;
+                }
+                let made = made.unwrap_or_else(|error| panic!("{name}: {error}"));
+                sizes.push(number(&made, "font_size"));
+                let edited = applied(&document, json!([{"op":"add_elements","slide_id":"slide-1","elements":[made]}])).unwrap();
+                execute_request(json!({"op":"export_presentation","document":edited})).unwrap_or_else(|error| panic!("{name}: {error}"));
+            }
+            assert!(sizes.windows(2).all(|sizes| sizes[0] >= sizes[1]) && sizes.iter().all(|size| *size >= 8.0), "{columns} columns on {page:?}: {sizes:?}");
+        }
+    }
+    // Where there is room, the letters have their usual size.
+    let size = |page: [u32; 2]| number(&request(json!({"op":"create_object","id":"new","kind":"table","rows":4,"columns":3,"page":{"width":page[0],"height":page[1]}})), "font_size");
+    assert_eq!([size([480, 320]), size([960, 540]), size([1280, 720])], [22.0; 3]);
 }
 
 /// A picture has the size that was asked for wherever the page has room for it.

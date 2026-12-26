@@ -3348,3 +3348,78 @@ fn a_slide_made_of_two_keeps_the_comments_of_the_first() {
     assert_eq!(named(&output, "SLIDE_REVIEW_MOVED"), ["1 comment from slide 1 \"Requests\" to slide 1 \"Requests and repairs\""]);
     assert_eq!(named(&output, "SLIDE_REVIEW_REMOVED"), ["1 comment on slide 2 \"Repairs\""]);
 }
+
+/// Somebody has written another title on a slide and has told the report about it. Its comments are on the slide with this title then, whatever the section said before.
+#[test]
+fn comments_go_with_the_title_that_a_slide_has_by_now() {
+    let say = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
+    let (results, team) = (say("Results", "The pilot saved 12 hours a week."), say("Team", "Five people work on it."));
+    let write = |document: &Value, id: &str, text: &str| execute_request(json!({"op":"replace_text_content","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":id,"text":text})).unwrap()["document"].clone();
+    let place = |output: &Value, slide: usize| output["document"]["deck"]["slides"].as_array().unwrap().iter().position(|next| next["review"]["comments"].as_array().into_iter().flatten().any(|comment| comment["id"] == format!("on-{slide}")));
+    let edited = write(&write(&commented(&json!([results, team])), "s1-title", "Risks"), "s1-statement", "The supplier may deliver late.");
+    let output = update(&edited, json!([say("Results", "The pilot saved 14 hours a week."), say("Risks", "The supplier may deliver late."), team]));
+    assert_eq!((place(&output, 1), place(&output, 2), codes(&output)), (Some(1), Some(2), Vec::new()));
+    // The report knows nothing about the new title, so the slide is the one of its section.
+    let output = update(&edited, json!([team, say("Results", "The pilot saved 14 hours a week.")]));
+    assert_eq!((place(&output, 1), place(&output, 2)), (Some(1), Some(0)));
+    // A transaction has changed the order of the sections alone: the slides still tell which is which.
+    let made = commented(&json!([say("Costs", "They fall by a third."), team]));
+    let turned = execute_request(json!({"op":"transaction","document":made,"transaction":{"expected_revision":made["revision"],"expected_hash":made["hash"],"operations":[{"op":"move","from":"/report/sections/1","path":"/report/sections/0"}]}})).unwrap()["document"].clone();
+    let output = update(&turned, json!([team, say("Costs", "They fall by a third.")]));
+    assert_eq!((place(&output, 1), place(&output, 2), codes(&output)), (Some(1), Some(0), Vec::new()));
+}
+
+/// Another number that is a name is another title. The date of the next report is none, unless both dates are there.
+#[test]
+fn comments_on_a_slide_with_another_number_are_named() {
+    let say = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
+    let (seats, fence) = ("Seats for forty, with a projector.", "Forty volunteers paint the fence behind the school.");
+    let week = |number: u32, people: [&str; 4]| json!({"title": format!("Week {number}"), "layout": "table", "rows": [["Day", "Early", "Late"], ["Monday", people[0], people[1]], ["Thursday", people[2], people[3]]]});
+    let (first, second) = (["Anna", "Ben", "Carl", "Dora"], ["Emil", "Fay", "Gus", "Hana"]);
+    for (old, new, moved) in [
+        (json!([say("Hall 2", seats)]), json!([say("Hall 3", seats)]), &["1 comment from slide 1 \"Hall 2\" to slide 1 \"Hall 3\""][..]),
+        (json!([say("第1工場", seats)]), json!([say("第2工場", seats)]), &["1 comment from slide 1 \"第1工場\" to slide 1 \"第2工場\""]),
+        (json!([say("Report of week 24", fence)]), json!([say("Report of week 25", fence)]), &[]),
+        (json!([week(24, first), week(25, second)]), json!([week(25, second), week(26, first)]), &["1 comment from slide 1 \"Week 24\" to slide 2 \"Week 26\""]),
+    ] {
+        let output = update(&commented(&old), new.clone());
+        assert_eq!((named(&output, "SLIDE_REVIEW_MOVED"), named(&output, "SLIDE_REVIEW_REMOVED")), (moved.iter().map(|text| (*text).to_owned()).collect(), Vec::new()), "{old} {new}");
+    }
+}
+
+/// Somebody has set the order in which the cards of a slide are read. When the report has them in another order, each card is still read where it was read before. Where the
+/// order was that of the report, it is that of the changed report.
+#[test]
+fn a_reading_order_goes_with_the_cards() {
+    let card = |name: &str| json!({"label": name, "detail": format!("{name} is paid every month")});
+    let section = |layout: &str, design: &str, names: &[&str]| {
+        let (field, cards): (&str, Vec<Value>) = if design.is_empty() { ("body", names.iter().map(|name| card(name)["detail"].clone()).collect()) } else { ("items", names.iter().map(|name| card(name)).collect()) };
+        json!([{"title": "Costs of the harbor", "layout": layout, field: cards}])
+    };
+    for (layout, design) in [("columns", "public"), ("columns", "trust"), ("columns", "stylish"), ("process", "trust"), ("process", "luxury"), ("columns", "")] {
+        let made = made(&section(layout, design, &["Rent", "Staff", "Power"])[0], design);
+        let texts = |document: &Value| -> Vec<String> {
+            let slide = &document["deck"]["slides"][0];
+            let words = |id: &Value| element(slide, id.as_str().unwrap()).to_string();
+            let mut found: Vec<String> = slide["review"]["reading_order"].as_array().unwrap().iter().filter_map(|id| ["Rent", "Staff", "Power"].into_iter().find(|name| words(id).contains(name))).map(str::to_owned).collect();
+            found.dedup();
+            found
+        };
+        let slide = &made["deck"]["slides"][0];
+        let order = |names: [&str; 3]| -> Vec<Value> {
+            let ids: Vec<&Value> = slide["elements"].as_array().unwrap().iter().collect();
+            let on = |element: &&&Value| names.iter().position(|name| element.to_string().contains(name));
+            let mut cards: Vec<&&Value> = ids.iter().filter(|element| on(element).is_some()).collect();
+            cards.sort_by_key(|element| on(element));
+            ids.iter().filter(|element| on(element).is_none()).chain(cards).map(|element| element["id"].clone()).collect()
+        };
+        for (read, changed, expected) in [
+            (["Power", "Staff", "Rent"], ["Staff", "Power", "Rent"], ["Power", "Staff", "Rent"]), (["Power", "Rent", "Staff"], ["Power", "Staff", "Rent"], ["Power", "Rent", "Staff"]),
+            (["Rent", "Staff", "Power"], ["Staff", "Power", "Rent"], ["Staff", "Power", "Rent"]), (["Power", "Staff", "Rent"], ["Rent", "Staff", "Power"], ["Power", "Staff", "Rent"]),
+        ] {
+            let set = execute_request(json!({"op":"set_reading_order","document":made,"expected_revision":made["revision"],"slide_id":"slide-1","order":order(read)})).unwrap()["document"].clone();
+            let output = update(&set, section(layout, design, &changed));
+            assert_eq!((texts(&output["document"]), codes(&output)), (expected.map(str::to_owned).to_vec(), Vec::new()), "{layout} of {design}: {read:?} and then {changed:?}");
+        }
+    }
+}

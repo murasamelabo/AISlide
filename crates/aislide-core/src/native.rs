@@ -1778,13 +1778,36 @@ fn out_of_reach(elements: &[Element]) -> bool { elements.iter().any(|element| el
 
 fn design_out_of_reach(design: &Design) -> bool { design.masters.iter().any(|master| out_of_reach(&master.elements)) || design.layouts.iter().any(|layout| out_of_reach(&layout.elements)) }
 
+/// Keeps the two decks apart that say nowhere whether a layout leaves out the shapes of its master (`compared`). In one that was opened before layouts had
+/// this setting, the file still has it. The first edit that sets it for some layout brings that of the others along. In any other deck somebody has taken it
+/// away, and then one layout says that it shows these shapes.
+pub(crate) fn settle_hidden(origin: &crate::document::ImportedOrigin, before: &Deck, deck: &mut Deck) -> Result<()> {
+    let (Some(was), Some(now)) = (&before.design, deck.design.as_mut()) else { return Ok(()); };
+    let says = |design: &Design| design.layouts.iter().any(|layout| layout.hide_master_graphics.is_some());
+    match (says(was), says(now)) {
+        (true, false) => {
+            let shown = now.layouts.iter().position(|layout| was.layouts.iter().any(|before| before.id == layout.id && before.hides_master())).unwrap_or(0);
+            if let Some(layout) = now.layouts.get_mut(shown) { layout.hide_master_graphics = Some(false); }
+        }
+        (false, true) => {
+            let decoded = crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("invalid imported origin".into()))?);
+            let (_, read) = decoded.native_for(Reading::of(origin))?;
+            for layout in now.layouts.iter_mut().filter(|layout| layout.hide_master_graphics.is_none()) {
+                layout.hide_master_graphics = read.deck.design.iter().flat_map(|design| &design.layouts).find(|before| before.id == layout.id).and_then(|before| before.hide_master_graphics);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// A deck as it compares with the one that its file reads as (`original`): what an earlier version did not know, and what the file does not
 /// hold, is no edit of it.
 fn compared(mut compatible: Deck, original: &Deck) -> Deck {
     if compatible.auxiliary_design.is_none() { compatible.auxiliary_design = original.auxiliary_design.clone(); }
     // A deck saved before font markers existed has none, and a marker on a slot the file specifies means nothing: compare what an edit changed.
     crate::theme_fonts::align_with_file(&mut compatible, original);
-    // A deck opened before layouts carried `hide_master_graphics` has it nowhere, which is no edit of the file either.
+    // A deck opened before layouts carried `hide_master_graphics` has it nowhere, which is no edit of the file either (`settle_hidden`).
     if let (Some(design), Some(read)) = (compatible.design.as_mut(), original.design.as_ref()) {
         if design.layouts.iter().all(|layout| layout.hide_master_graphics.is_none()) {
             for layout in &mut design.layouts { layout.hide_master_graphics = read.layouts.iter().find(|before| before.id == layout.id).and_then(|before| before.hide_master_graphics); }

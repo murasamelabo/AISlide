@@ -1,6 +1,6 @@
 ﻿//! What people have set on the slides of a report beside the elements, when these slides are made anew: comments, descriptions, the headers of a table and
 //! the reading order. All of it goes to where the changed report has what it is about, and the caller is told what has no such place any more.
-use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::declared_headers, report::{CompiledReport, Section}, report_pictures::stated, report_cards::{Matched, Side}, report_slides::other_words, report_sources::renumbered, review::SlideReview};
+use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::declared_headers, report::{CompiledReport, Section}, report_pictures::stated, report_cards::{Matched, Side}, report_slides::{has_title, other_name, other_words}, review::SlideReview};
 use std::{cell::OnceCell, collections::{BTreeMap, BTreeSet}, iter};
 
 /// The pictures of a slide by their ID, each with its description and its bytes. A description stands in the element itself, and not among the settings.
@@ -103,8 +103,10 @@ pub(crate) fn carry(Document { deck, parts, .. }: &Document, made: Option<&Compi
         let count = review.comments.len() + review.modern_threads.as_ref().map_or(0, Vec::len);
         if count > 0 {
             let (title, comments) = (before.get(old).map_or("", |section| section.title.as_str()), format!("{count} comment{}", if count == 1 { "" } else { "s" }));
+            // A title with the date of the next report is the same one. Where a slide with such a title stays, as that of one week among several, it is another one.
+            let both = |now: &str| title.trim() != now.trim() && before.iter().any(|one| !other_words(&one.title, title) && report.iter().any(|other| other.title.trim() == one.title.trim()));
             match next.map(|new| (new, report[new].title.as_str())) {
-                Some((new, now)) if other_words(title, now) => moved.push(format!("{comments} from {} to {}", entitled(old, title, moved.len()), entitled(new, now, moved.len()))),
+                Some((new, now)) if (other_name(title, now) || both(now)) && !has_title(slide, old, now) => moved.push(format!("{comments} from {} to {}", entitled(old, title, moved.len()), entitled(new, now, moved.len()))),
                 Some(_) => {}
                 None => gone.push(format!("{comments} on {}", entitled(old, title, gone.len()))),
             }
@@ -163,10 +165,8 @@ pub(crate) fn carry(Document { deck, parts, .. }: &Document, made: Option<&Compi
             }
         }
         if !review.reading_order.is_empty() {
-            let known = next.map(|new| review.reading_order.iter().map(|id| renumbered(id, old, new)).collect::<Vec<_>>());
-            let top = next.map(|new| compiled.deck.slides[new].elements.iter().map(|element| element.bounds().0).collect::<BTreeSet<_>>());
-            match known.zip(top).filter(|(known, top)| known.len() == top.len() && known.iter().map(String::as_str).collect::<BTreeSet<_>>() == *top) {
-                Some((known, _)) => order = known,
+            match next.zip(matched.as_ref()).and_then(|(new, matched)| matched.order(&review.reading_order, &compiled.deck.slides[new].elements)) {
+                Some(read) => order = read,
                 None => lost.push(format!("the reading order {place}")),
             }
         }

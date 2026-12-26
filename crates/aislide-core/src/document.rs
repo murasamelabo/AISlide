@@ -378,7 +378,7 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     crate::report_pictures::name(&mut report, &compiled.deck)?;
     let made = crate::report_cards::made(document, successors);
     let [before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
-    let slides = crate::report_slides::slides(&before.sections, &after.sections);
+    let slides = crate::report_slides::slides(&before.sections, &after.sections, &crate::report_slides::retitled(&document.deck.slides, &before.sections));
     let successors = successors.then(|| crate::report_reviews::successors(document, made.as_ref(), &before.sections, &after.sections, &compiled, &slides));
     crate::report_reviews::carry(document, made.as_ref(), &before.sections, &after.sections, &mut compiled, &slides);
     let bindings = crate::report_sources::carry(document, made.as_ref(), &before, &after, &mut compiled, &slides)?;
@@ -510,6 +510,7 @@ pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction,
             if lines { set.set(crate::composition_stage::follow_size(&document.deck, deck) | crate::line_ends::follow(&document.deck, deck)?); }
             crate::parts::themes::follow(document, deck, &mut next.parts)?;
             crate::table_format::follow_frames(&document.deck, deck);
+            if let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) { crate::native::settle_hidden(origin, &document.deck, deck)?; }
             if lines && crate::composition_table::follow(&document.deck, deck) { set.set(true); }
             crate::chart_style::settle_deck(document, deck)?;
             if let Some(origin) = second {
@@ -646,9 +647,14 @@ fn written(document: &Document, checkpoint: bool) -> Result<(Vec<u8>, Option<cra
     if let Some(issue) = layout.as_ref().and_then(|report| report.issues.iter().find(|issue| issue.severity == "error")) {
         return Err(Error::Invalid(format!("project export blocked by {}: {}", issue.code, issue.message)));
     }
+    Ok((saved(document, checkpoint)?, layout))
+}
+
+/// The PPTX of a document as it is, whatever room its texts have.
+fn saved(document: &Document, checkpoint: bool) -> Result<Vec<u8>> {
     let bytes = { let _phase = crate::timing::span(crate::timing::Phase::Save); with_provenance(presentation(document)?, document, checkpoint)? };
     if bytes.len() > document.capacity_profile.limits().archive_bytes { return Err(Error::Limit(format!("presentation exceeds {} byte binary budget", document.capacity_profile.limits().archive_bytes))); }
-    Ok((bytes, layout))
+    Ok(bytes)
 }
 
 fn export_internal(document: Verified<'_>, checkpoint: bool) -> Result<Value> {
@@ -684,10 +690,11 @@ pub(crate) fn export_presentation_verified(document: Verified<'_>) -> Result<Val
     export_internal(document, false)
 }
 
-/// `export_presentation` for a caller that writes the file itself.
-pub fn presentation_bytes(document: &Document) -> Result<Vec<u8>> {
+/// The PPTX of a document that nobody has measured, with the definitions of its parts. Like the low-level `export` of a deck it asks only whether the
+/// structure is right: a text that does not fit, or that has a character without a glyph, is in the file as it is.
+pub fn structural_bytes(document: &Document) -> Result<Vec<u8>> {
     let _keeping = crate::origin_cache::keeping();
-    Ok(written(verify(document)?.document(), false)?.0)
+    saved(verify(document)?.document(), false)
 }
 
 #[cfg(test)]
@@ -893,6 +900,27 @@ mod tests {
         edit(&mut document.deck);
         seal(&mut document).unwrap();
         document
+    }
+
+    /// A version that did not know whether a layout hides the shapes of its master opened a file without a word about it. The first setting of this kind leaves the others as the file has them.
+    #[test]
+    fn one_layout_that_hides_its_master_leaves_the_others_as_they_were() {
+        let made = parsed(&crate::execute_request(json!({"op":"create_presentation","id":"flag","title":"Flag","setup":{"design_preset":"trust"}})).unwrap());
+        let bytes = |document: &Document| STANDARD.decode(export_presentation(document).unwrap()["base64"].as_str().unwrap()).unwrap();
+        let hiding = |document: &Document| document.deck.design.as_ref().unwrap().layouts.iter().filter(|layout| layout.hides_master()).map(|layout| layout.id.clone()).collect::<Vec<_>>();
+        let reopened = |document: &Document| hiding(&parsed(&open_presentation("again".into(), bytes(document)).unwrap()["document"]));
+        let mut old = parsed(&open_presentation("old".into(), bytes(&made)).unwrap()["document"]);
+        for layout in &mut old.deck.design.as_mut().unwrap().layouts { layout.hide_master_graphics = None; }
+        seal(&mut old).unwrap();
+        let usual = ["preset-cover", "preset-section", "preset-statement"];
+        assert_eq!((hiding(&old).len(), reopened(&old)), (0, usual.map(str::to_owned).to_vec()));
+        let at = old.deck.design.as_ref().unwrap().layouts.iter().position(|layout| layout.id == "preset-blank").unwrap();
+        let hide = Transaction { expected_revision: old.revision, expected_hash: old.hash.clone(), operations: serde_json::from_value(json!([{"op":"add","path":format!("/deck/design/layouts/{at}/hide_master_graphics"),"value":true}])).unwrap() };
+        let edited = transact(&old, hide).unwrap();
+        let expected = ["preset-blank"].into_iter().chain(usual).map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!((hiding(&edited.document), reopened(&edited.document)), (expected.clone(), expected));
+        let undone = undo(&edited.document, edited.document.revision, edited.receipt.clone().unwrap()).unwrap().document;
+        assert_eq!((hiding(&undone).len(), reopened(&undone)), (0, usual.map(str::to_owned).to_vec()), "an undo leaves the document as it was");
     }
 
     fn texts(deck: &Deck) -> Vec<(f64, bool, crate::model::TextFormat)> {

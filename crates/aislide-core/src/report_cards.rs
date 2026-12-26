@@ -1060,6 +1060,29 @@ impl<'a> Matched<'a> {
         now.filter(|other| discriminant(*other) == discriminant(element) && silent(element) && silent(other))
     }
 
+    /// The order in which the changed slide is read if the old one was read as `read` says, and if it has an element in the place of each of these (`top`). Its cards are read
+    /// in the order of the changed report. Only where somebody had put cards in another order that stand elsewhere by now, all of them are read as before, wherever they are.
+    pub(crate) fn order(&self, read: &[String], top: &[Element]) -> Option<Vec<String>> {
+        let places: Vec<String> = read.iter().map(|id| renumbered(id, self.was.index, self.now.index)).collect();
+        let there: BTreeSet<&str> = top.iter().map(|element| element.bounds().0).collect();
+        if places.len() != there.len() || !places.iter().all(|id| there.contains(id.as_str())) { return None; }
+        let next = |id: &String| self.followed().0.get(id).map(String::as_str).filter(|next| there.contains(next));
+        let mut seen = BTreeSet::new();
+        // An arrow between two cards belongs to neither.
+        let moved = read.iter().zip(&places).filter(|(id, place)| self.speaks(id) && next(id).is_some_and(|next| next != place.as_str())).filter_map(|(id, _)| self.places.get(id.as_str()).copied());
+        if moved.filter(|card| seen.insert(*card)).collect::<Vec<_>>().is_sorted() { return Some(places); }
+        let taken: BTreeSet<&str> = read.iter().filter_map(next).collect();
+        let mut free: Vec<&Element> = top.iter().filter(|element| !taken.contains(element.bounds().0)).collect();
+        // What no old element has become is something new in its place, or another arrow or line without words.
+        let silent = |element: &Element| !matches!(element, Element::Picture { .. } | Element::Group { .. }) && words(element).is_empty();
+        let order = read.iter().zip(&places).map(|(id, place)| next(id).map(str::to_owned).or_else(|| {
+            let element = self.was.element(id)?;
+            let at = free.iter().position(|other| other.bounds().0 == place && kindred(element, other)).or_else(|| free.iter().position(|other| silent(element) && silent(other)))?;
+            Some(free.remove(at).bounds().0.to_owned())
+        })).collect::<Option<Vec<_>>>()?;
+        free.is_empty().then_some(order)
+    }
+
     /// Which element each old one is now, by their IDs, for what somebody keeps about it outside of the document, as a review does with its comments. The slide as its report
     /// makes it tells what each element was before somebody has changed it, and also that something was drawn by hand: the report never had that, so it is nothing now.
     pub(crate) fn successors(&self) -> BTreeMap<String, String> { self.followed().0.clone() }

@@ -79,6 +79,24 @@ fn a_generated_diagram_stays_one_when_the_file_is_opened_again() {
     assert_eq!(parts.iter().map(|part| (part["spec"]["preset"].as_str().unwrap(), part["stale"].as_bool().unwrap())).collect::<Vec<_>>(), [("flow/milestones", false)]);
 }
 
+/// `generate` asks for the structure alone. A diagram in the report does not change that: a character without a glyph is no reason to refuse the file, with one or without.
+#[test]
+fn a_diagram_brings_no_layout_check_into_generate() {
+    let directory = tempfile::tempdir().unwrap();
+    let [input, output] = ["input.json", "report.pptx"].map(|name| directory.path().join(name));
+    let dates = serde_json::json!({"title":"Three dates lead to the rollout","layout":"timeline","items":[{"label":"Choose the tool","date":"2027-04"},{"label":"Run the trial","date":"2027-09"},{"label":"Go live","date":"2028-01"}]});
+    let sign = serde_json::json!({"title":"One sign \u{F0000} has no glyph","layout":"statement","body":["One form, one queue, one owner."]});
+    for (sections, diagrams) in [(vec![sign.clone()], 0), (vec![dates, sign], 1)] {
+        let report = serde_json::json!({"title":"Synthetic rollout","subtitle":"","period":"","source":"Synthetic example","sections":sections});
+        std::fs::write(&input, serde_json::to_vec(&report).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&output);
+        let generated = Command::new(env!("CARGO_BIN_EXE_aislide")).arg("generate").arg(&input).arg(&output).args(["--design-preset", "trust"]).output().unwrap();
+        assert!(generated.status.success(), "{diagrams} diagrams: {}", String::from_utf8_lossy(&generated.stderr));
+        let opened = aislide_core::document::open_presentation("report".into(), std::fs::read(&output).unwrap()).unwrap();
+        assert_eq!(opened["document"]["parts"].as_array().map_or(0, |parts| parts.iter().filter(|part| part["stale"] == false).count()), diagrams);
+    }
+}
+
 #[test]
 fn generate_tells_what_the_deck_leaves_out() {
     let directory = tempfile::tempdir().unwrap();

@@ -27,6 +27,8 @@ const AROUND: CellPadding = CellPadding { left: SIDE, right: SIDE, top: 4.0, bot
 const SPARE: f64 = 8.0;
 /// The height up to which a row with one line of text grows where there is room. Taller rows fall apart into lines of their own.
 const ROW: f64 = 60.0;
+/// By how much a typeface may be wider than the one that is measured before the page is known.
+const WIDER: f64 = 1.15;
 /// By how much rows may be taller than that where the page has nothing else to fill it.
 const AIRY: f64 = 1.2;
 
@@ -246,6 +248,39 @@ pub(crate) fn dress(added: &mut [Element], theme: &Theme, vertical: f64) {
     for element in added {
         if let Some(dressed) = dressed(element, theme, vertical) { *element = dressed; }
     }
+}
+
+/// Gives a new table on a smaller page, which has these shares of the sides of the usual one, the margins and the letters with which it has room for its header and for
+/// a line in each of its rows. The letters are no smaller than they have to be: at first the header has one line, and then its words stay whole. Nobody knows the typeface of
+/// the page here, which may be wider, so some room is left. `false` if not even letters of the size `least` have room.
+pub(crate) fn settle(table: &mut Element, [across, down]: [f64; 2], least: f64, theme: &Theme) -> Result<bool> {
+    let Element::Table { width, height, rows, font_size, format, .. } = table else { return Ok(true); };
+    for padding in format.cells.iter_mut().filter_map(|cell| cell.style.padding.as_mut()) {
+        *padding = CellPadding { left: padding.left * across, right: padding.right * across, top: padding.top * down, bottom: padding.bottom * down };
+    }
+    let (columns, have) = (tracks(format.column_widths.as_ref(), rows[0].len(), *width)?, tracks(format.row_heights.as_ref(), rows.len(), *height)?);
+    let sizes: Vec<f64> = std::iter::successors(Some(*font_size), |size| Some(size - 1.0)).take_while(|size| *size >= least).collect();
+    for (one_line, size) in [true, false].into_iter().flat_map(|one_line| sizes.iter().map(move |size| (one_line, *size))) {
+        let (mut needs, mut fits) = (vec![0.0_f64; rows.len()], true);
+        for (row, cells) in rows.iter().enumerate() {
+            for (column, value) in cells.iter().enumerate() {
+                // An empty cell gets a word later.
+                let value = if value.is_empty() { "A" } else { value.as_str() };
+                let style = format.cell_style(row, column);
+                let (padding, bold) = (style.padding.clone().unwrap_or(AROUND), strong(row, column, columns.len(), None));
+                let wide = (columns[column] - padding.left - padding.right) / WIDER;
+                let whole = |words: &str| Ok::<_, crate::Error>(crate::layout::text_width(words, size, bold, &style.text(words), theme)? <= wide);
+                fits &= whole(value)? || !one_line && value.split_whitespace().map(whole).collect::<Result<Vec<_>>>()?.into_iter().all(|whole| whole);
+                if fits { needs[row] = needs[row].max(crate::layout::text_height(value, wide, size, bold, &style.text(value), theme)? + padding.top + padding.bottom); }
+            }
+        }
+        let air = (*height - needs.iter().sum::<f64>()) / needs.len() as f64;
+        if !fits || air < 0.0 { continue; }
+        *font_size = size;
+        if needs.iter().zip(&have).any(|(need, have)| need > have) { format.row_heights = Some(pixels(needs.iter().map(|need| need + air).collect())); }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Whether `dress` has something to do among these elements.
