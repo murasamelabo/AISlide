@@ -189,18 +189,45 @@ fn filled(template: &Element, name: String, paragraphs: Vec<RichParagraph>) -> R
     Ok(element)
 }
 
+/// Gives a source line that is too long for its row the smallest size of the design, and one that is still too long a second line, for which its frame reaches further `up`
+/// or down.
+pub(crate) fn fitted(mut line: Element, minimum: f64, up: bool, theme: &Theme) -> Result<Element> {
+    let fits = |line: &Element| crate::layout::first_overflow(std::slice::from_ref(line), theme).map(|found| found.is_none());
+    if fits(&line)? { return Ok(line); }
+    if let Element::Text { text, font_size, format, .. } = &mut line {
+        // What fills a placeholder keeps the size of its layout beside that of its words.
+        if minimum < *font_size && format.inherit_layout {
+            format.paragraphs = lines(text);
+            for run in format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs) { run.style.font_size = Some(minimum); }
+        } else { *font_size = font_size.min(minimum); }
+    }
+    if fits(&line)? { return Ok(line); }
+    if let Element::Text { y, width, height, format, .. } = &mut line {
+        let more = ((2.0 * minimum * f64::from(crate::design_tokens::LINE_SPACING) / 100.0).ceil() - format.padded(*width, *height)[3]).max(0.0);
+        if up { *y -= more; }
+        *height += more;
+        format.inherit_layout = false;
+    }
+    Ok(line)
+}
+
 /// The footer and the slide number. They fill the placeholders of the layout, those of the preset or some that were set up in the deck;
-/// without them, or for a component profile that has frames of its own, they stand on the footer line of the design tokens.
+/// without them, or for a component profile that has frames of its own, they stand on the footer line of the design tokens. A source line stands there
+/// too beside a footer that was set up in the deck, which says the same on all slides.
 fn furniture(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, layout: Option<&SlideLayout>) -> Result<Vec<Element>> {
     let offered = |kind| layout.and_then(|layout| crate::fields::furniture(&layout.elements, kind))
         .filter(|template| match tokens.setting { Setting::Second => tokens.source.starts_with("preset:") || !crate::fields::from_preset(template), Setting::Plain => true, _ => false });
     let caption = Look { size: tokens.type_scale.caption, color: tokens.colors.muted, bold: false, major: false, align: TextAlign::Left, vertical: VerticalAlign::Middle };
     let mut elements = Vec::new();
-    let [x, y, mut width, height] = frame_of(tokens.frames.footer);
+    let [x, y, whole, height] = frame_of(tokens.frames.footer);
+    let mut width = whole;
     // Whoever takes the number out of a layout of our designs wants none on its slides.
     let removed = tokens.setting == Setting::Second && tokens.source.starts_with("preset:") && layout.is_some() && offered(PlaceholderKind::SlideNumber).is_none();
     let number = match chrome.number.filter(|_| !removed) {
         Some((slide, number)) => Some(if let Some(template) = offered(PlaceholderKind::SlideNumber) {
+            // The source line ends before a number that stands behind it in its row.
+            let (_, left, top, _, tall) = template.bounds();
+            if left > x + whole / 2.0 && top < y + height && y < top + tall { width = whole.min(left - 16.0 - x); }
             let mut element = crate::fields::instantiate(template, &format!("slide:{slide}"), number);
             if let Element::Text { id: name, format, .. } = &mut element { *name = format!("{id}-page"); format.inherit_layout = true; }
             element
@@ -215,25 +242,16 @@ fn furniture(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>
         }),
         None => None,
     };
-    match offered(PlaceholderKind::Footer) {
+    match offered(PlaceholderKind::Footer).filter(|template| chrome.footer.is_empty() || crate::fields::from_preset(template)) {
         // Words that somebody put into the footer of the layout belong on a slide that brings none of its own.
         Some(template) => {
             let words = match template { Element::Text { text, .. } if chrome.footer.is_empty() => text.as_str(), _ => chrome.footer };
-            if !words.is_empty() {
-                let mut footer = filled(template, format!("{id}-footer"), lines(words))?;
-                // A long source line keeps to its one line in the smallest size of the design.
-                if crate::layout::first_overflow(std::slice::from_ref(&footer), theme)?.is_some() {
-                    if let Element::Text { font_size, format, .. } = &mut footer {
-                        if tokens.type_scale.minimum < *font_size {
-                            format.paragraphs = lines(words);
-                            for run in format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs) { run.style.font_size = Some(tokens.type_scale.minimum); }
-                        }
-                    }
-                }
-                elements.push(footer);
-            }
+            if !words.is_empty() { elements.push(fitted(filled(template, format!("{id}-footer"), lines(words))?, tokens.type_scale.minimum, true, theme)?); }
         }
-        None if !chrome.footer.is_empty() => elements.push(text(format!("{id}-footer"), [x, y, width, height], lines(chrome.footer), caption)?),
+        None if !chrome.footer.is_empty() => {
+            let footer = text(format!("{id}-footer"), [x, y, width, height], lines(chrome.footer), caption)?;
+            elements.push(fitted(footer, tokens.type_scale.minimum, true, theme)?);
+        }
         None => {}
     }
     elements.extend(number);
@@ -242,12 +260,38 @@ fn furniture(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>
 
 /// Builds the slide content for a pattern composition and verifies that every text frame fits.
 pub(crate) fn build(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, choice: &PatternChoice, slots: &BTreeMap<String, CompositionBlock>) -> Result<Built> {
+    build_with(tokens, theme, id, chrome, choice, slots, true)
+}
+
+/// The same, where a table that has no room as usual is set densely only if `dense` says so.
+pub(crate) fn build_with(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, choice: &PatternChoice, slots: &BTreeMap<String, CompositionBlock>, dense: bool) -> Result<Built> {
+    let once = |give: Give| build_once(tokens, theme, id, chrome, choice, slots, give);
+    let refused = match once(Give::default()) { Err(error) => error, built => return built };
+    let lanes = choice.id == "sequence/swimlane";
+    let narrow = lanes && crate::design_tokens::scale(tokens.canvas) > 1.0;
+    let tables = dense && slots.values().any(|block| matches!(block, CompositionBlock::Table { .. }));
+    let mut ways = vec![Give::default()];
+    for small_names in 0..=if lanes { crate::composition_blocks::NAMES } else { 0 } {
+        for (narrow_names, dense_tables) in [(false, false), (narrow, false), (false, tables), (narrow, tables)] {
+            let give = Give { narrow_names, dense_tables, small_names };
+            if !ways.contains(&give) { ways.push(give); }
+        }
+    }
+    ways.into_iter().skip(1).find_map(|give| once(give).ok()).ok_or(refused)
+}
+
+/// What a slide gives up that has no room otherwise: on a larger page the wider column with the names of its lanes, in a table the bold names and the
+/// columns that are as wide as their content asks, and after both the usual size of the names of its lanes, step by step.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Give { narrow_names: bool, dense_tables: bool, small_names: usize }
+
+fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, choice: &PatternChoice, slots: &BTreeMap<String, CompositionBlock>, give: Give) -> Result<Built> {
     required(chrome.title, 120, "a pattern composition title")?;
     valid_text(chrome.footer, 200)?;
     if slots.len() > 32 { return Err(Error::Limit("pattern composition accepts at most 32 slots".into())); }
     let traits = crate::layout_patterns::traits(&choice.id)?;
     let body = if traits.full_page { tokens.frames.full_page } else { tokens.frames.body };
-    let options = ResolveOptions { mirror: choice.mirror, message_band: choice.message_band, lead: choice.lead, count: infer_count(choice, &traits, slots, body, tokens), ..Default::default() };
+    let options = ResolveOptions { mirror: choice.mirror, message_band: choice.message_band, lead: choice.lead, count: infer_count(choice, &traits, slots, body, tokens), narrow_names: give.narrow_names, ..Default::default() };
     let placed = crate::layout_patterns::placement(&choice.id, tokens.canvas, Some(body), Some(tokens.gaps), &options)?;
     let mut blocks = slots.clone();
     if traits.full_page && placed.iter().any(|slot| slot.id == "title") && !blocks.contains_key("title") {
@@ -295,7 +339,7 @@ pub(crate) fn build(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chr
     let heights = match kind { None => Heights::Settled, Some(_) if tokens.setting == Setting::First => Heights::Given, Some(_) => Heights::Row };
     let (mut parts, mut decorative) = (Vec::new(), Vec::new());
     if !staged.rest.is_empty() {
-        let body = Body { tokens, theme, id, choice, options: &options, frame: frame_of(body), blocks: &blocks, slots: &staged.rest, heights, fallback: traits.fallback, paired, attributed: attribution_slot };
+        let body = Body { tokens, theme, id, choice, options: &options, frame: frame_of(body), blocks: &blocks, slots: &staged.rest, heights, fallback: traits.fallback, paired, attributed: attribution_slot, dense: give.dense_tables, small_names: give.small_names };
         let (composed, declared) = crate::graphs::with_decorative_pictures(|| body.compose());
         let (drawn, managed) = composed?;
         // Ways to set the slide that were given up have noted their icons as well, under the same IDs.
@@ -328,16 +372,16 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     if !spec.subtitle.is_empty() { return Err(Error::Invalid("pattern compositions have no subtitle; use a text slot or message_band".into())); }
     if spec.style != CompositionStyle::default() { return Err(Error::Invalid("pattern compositions take sizes and colors from design tokens; omit style".into())); }
     let index = deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("composition slide not found".into()))?;
-    let slide = &deck.slides[index];
-    if !slide.elements.is_empty() || slide.native_source_id.is_some() || parts.iter().any(|part| part.slide_id == slide_id) { return Err(Error::Conflict("compose_slide requires a new empty slide; existing or native content is never replaced".into())); }
+    let shown = crate::composition::cleared(deck, parts, index)?;
     let tokens = crate::design_tokens::resolve_profile(deck, spec.component_profile)?;
-    let layout_id = tokens.layout_id.clone().or_else(|| slide.layout_id.clone());
+    let layout_id = tokens.layout_id.clone().or_else(|| deck.slides[index].layout_id.clone());
     let theme = layout_theme(deck, layout_id.as_deref());
     let numbered = spec.page_number.unwrap_or(matches!(tokens.setting, Setting::Second | Setting::Plain));
     let chrome = Chrome { title: &spec.title, footer: &spec.footer, number: numbered.then_some((slide_id, index + 1)), layouts: deck.design.as_ref().map_or(&[], |design| &design.layouts) };
     let built = build(&tokens, &theme, id, &chrome, choice, &spec.slots)?;
     deck.slides[index].title = spec.title.clone();
-    place(deck, parts, index, id, built, layout_id, &tokens, &theme, native_guard)
+    place(deck, parts, index, id, built, layout_id, &tokens, &theme, native_guard)?;
+    crate::composition::complete(deck, index, &shown, spec)
 }
 
 /// Puts what `build` has made on the slide at `index`, which has nothing on it, registers the parts and measures the slide as it then is.

@@ -116,6 +116,10 @@ pub(crate) struct Page<'a> {
     pub paired: Option<f64>,
     /// How many of the smaller sizes a table has to give up to.
     pub smaller: usize,
+    /// Whether tables go without bold names and have columns of one width.
+    pub dense: bool,
+    /// By how many steps the names of lanes give way, up to `NAMES`.
+    pub small_names: usize,
     /// Cards without any explanation on the whole slide: their labels are its text and not larger than text.
     pub bare: bool,
     /// Nothing but a few words on each card of the slide, which makes them tiles.
@@ -134,6 +138,8 @@ pub(crate) struct Page<'a> {
     pub crowns: RefCell<Vec<Crown>>,
     /// The size of the names of the lanes, found once.
     pub lanes: Cell<Option<f64>>,
+    /// The space beside them, found once.
+    pub inset: Cell<Option<f64>>,
 }
 
 /// Charts, diagrams, pictures and tables: what a text beside them explains.
@@ -264,8 +270,8 @@ impl<'a> Page<'a> {
         let quieter = |ground: &str, least: f64| if tokens.setting != Setting::Foreign && ratio(ground) >= least { tokens.colors.muted } else { tokens.colors.ink };
         let strong = if contrast(tokens.colors.accent, tokens.colors.background, theme) >= NAME { tokens.colors.accent } else { tokens.colors.ink };
         Self {
-            secondary: quieter(tokens.card.fill, 6.0), quiet: quieter(tokens.colors.background, 4.5), on_accent: crate::preset_stages::ink(theme), strong, border: crate::parts::border(theme), crowns: RefCell::default(), lanes: Cell::default(),
-            usual: tokens.type_scale.body, tokens: set, theme, id, rhythm, content, paired: None, smaller: 0, bare: false, tiles: false,
+            secondary: quieter(tokens.card.fill, 6.0), quiet: quieter(tokens.colors.background, 4.5), on_accent: crate::preset_stages::ink(theme), strong, border: crate::parts::border(theme), crowns: RefCell::default(), lanes: Cell::default(), inset: Cell::default(),
+            usual: tokens.type_scale.body, tokens: set, theme, id, rhythm, content, paired: None, smaller: 0, dense: false, small_names: 0, bare: false, tiles: false,
         }
     }
 
@@ -374,7 +380,7 @@ impl<'a> Page<'a> {
                 let (paragraphs, look, sides) = self.message(paragraphs);
                 let inner = width - sides * 2.0;
                 let measured = measure(&paragraphs, inner, look, self.theme)?;
-                let height = (f64::from(measured.measured_height) + self.tokens.card.band_padding.max(12.0) * 1.5).max(MESSAGE_BAND * self.vertical());
+                let height = (f64::from(measured.measured_height) + self.tokens.card.band_padding.max(12.0) * 1.5).max(self.least(MESSAGE_BAND));
                 Ok(Asked { labels: measured.lines, poor: self.ends(&paragraphs, inner, look)?.poor, ..Asked::of(Need::fixed((height / 8.0).ceil() * 8.0)) })
             }
             Manner::Card => { let paragraphs = self.headed(paragraphs); self.card_asked(slot, &paragraphs, self.heading(&paragraphs), width) }
@@ -418,7 +424,7 @@ impl<'a> Page<'a> {
             _ if slot.kind == "tile" => self.boxed(height - 2.0, inset * 2.0),
             // The names of the lanes stand beside the diagram whose lanes they name, each at the middle of its share. Beside rows they get as
             // small as those ask, so they need no more than their smallest size takes.
-            "lane" if self.lane_rows().is_some() => Need::filling(self.lane_height(slot, value, width, self.tokens.type_scale.caption)?),
+            "lane" if self.small_names > 0 || self.lane_rows().is_some() => Need::filling(self.lane_height(slot, value, width, self.tokens.type_scale.caption)?),
             "lane" => Need::filling(height + inset),
             // An index takes the height of the card beside it.
             "entry" if !self.briefing() => self.spread(height, height),
@@ -434,7 +440,7 @@ impl<'a> Page<'a> {
 
     /// The size of the names of all lanes: the largest one, from that of the slide down to that of captions, at which none of them divides a word in
     /// its narrow column. A word that is longer than the column is divided in any case; then it is the one that divides the fewest.
-    fn lane_size(&self) -> Result<f64> {
+    pub(crate) fn lane_size(&self) -> Result<f64> {
         if let Some(size) = self.lanes.get() { return Ok(size); }
         self.name_lanes(None)?;
         Ok(self.lanes.get().unwrap_or(self.size()))
@@ -484,10 +490,11 @@ impl<'a> Page<'a> {
         Ok((names.iter().map(|(height, _)| *height).collect(), names.iter().map(|(_, poor)| poor).sum()))
     }
 
-    /// The height of the name of a lane beside a row: its lines and a little air.
-    fn lane_height(&self, slot: &PlacedSlot, name: &str, width: f64, size: f64) -> Result<f64> {
+    /// The height of the name of a lane beside a row: its lines and a little air. In the last step it is all that the check of a finished slide asks.
+    pub(crate) fn lane_height(&self, slot: &PlacedSlot, name: &str, width: f64, size: f64) -> Result<f64> {
         let ((paragraphs, look), inset) = (self.label_in(slot, name, size), self.label_inset(slot));
-        Ok(f64::from(measure(&paragraphs, width - inset * 2.0, look, self.theme)?.measured_height).ceil() + 2.0 + inset / 2.0)
+        let height = f64::from(measure(&paragraphs, width - inset * 2.0, look, self.theme)?.measured_height);
+        Ok(if self.plain_names() { height - 1.0 } else { height.ceil() + 2.0 + inset / 2.0 })
     }
 
     /// Top and height of the rows that the lanes name, as parts of the height of the diagram. `None` where it has another number of rows, or none
@@ -499,10 +506,28 @@ impl<'a> Page<'a> {
     }
 
     /// Whether a label is the head of a lane and may have a surface of its own.
-    fn lane(&self, slot: &PlacedSlot) -> bool { role(&slot.id) == "lane" && self.marked() }
+    fn lane(&self, slot: &PlacedSlot) -> bool { role(&slot.id) == "lane" && self.marked() && !self.plain_names() }
 
-    /// The room beside the name of a lane. Without a surface it starts at the edge like the rest of the slide.
-    fn lane_inset(&self) -> f64 { if self.open() { 0.0 } else { LANE } }
+    /// The room beside the name of a lane. Without a surface it starts at the edge like the rest of the slide. There is less of it where a long word would be divided
+    /// even in the smallest size.
+    fn lane_inset(&self) -> f64 {
+        if self.open() || self.plain_names() { return 0.0; }
+        if let Some(inset) = self.inset.get() { return inset; }
+        let mut words = Vec::new();
+        for (slot, name) in self.names() {
+            for word in name.split_whitespace().filter(|word| !crate::composition_rhythm::east_asian(word)) {
+                let (paragraphs, look) = self.label_in(slot, word, self.tokens.type_scale.caption);
+                if let Ok(measured) = measure(&paragraphs, 4096.0, look, self.theme) { words.push(slot.frame[2] - f64::from(measured.measured_width)); }
+            }
+        }
+        // The first one of those that divide the fewest words.
+        let inset = LANE[self.small_names.saturating_sub(1)..].iter().copied().min_by_key(|inset| words.iter().filter(|spare| **spare < inset * 2.0).count()).unwrap_or(0.0);
+        self.inset.set(Some(inset));
+        inset
+    }
+
+    /// Whether the names of lanes are nothing but captions on the page, the last step before they are refused.
+    fn plain_names(&self) -> bool { self.small_names == NAMES }
 
     /// A box with `text` px of text in it and `around` px of margins above and below.
     pub(crate) fn boxed(&self, text: f64, around: f64) -> Need {
@@ -524,6 +549,10 @@ impl<'a> Page<'a> {
         Ok(if asked.need.natural > (MESSAGE_BAND * self.vertical()).round() { paragraphs } else { loose })
     }
 
+    /// The least height of a message that has this one on a page of 720 px. Beside a table that needs all the room it has no more on a larger page than its
+    /// words take.
+    fn least(&self, least: f64) -> f64 { least * if self.dense { self.vertical().min(1.0) } else { self.vertical() } }
+
     /// An emphasized text with its rule or its surface, at least `least` px tall on a page of 720 px.
     fn message_asked(&self, paragraphs: &[RichParagraph], width: f64, spec: &EmphasisSpec, size: f64, placement: EmphasisPlacement, least: f64) -> Result<Asked> {
         // The decoration takes the same height from every frame.
@@ -532,7 +561,7 @@ impl<'a> Page<'a> {
         let look = Look { size: layout.text_size.unwrap_or(size), ..self.look() };
         let measured = measure(paragraphs, layout.text_frame.width, look, self.theme)?;
         let height = f64::from(measured.measured_height).ceil() + 2.0 + probe.height - layout.text_frame.height;
-        Ok(Asked { labels: measured.lines, ..Asked::of(Need::fixed(height.max((least * self.vertical()).round()))) })
+        Ok(Asked { labels: measured.lines, ..Asked::of(Need::fixed(height.max(self.least(least).round()))) })
     }
 
     // ---- Text ----
@@ -612,6 +641,7 @@ impl<'a> Page<'a> {
     fn label_in(&self, slot: &PlacedSlot, value: &str, size: f64) -> (Vec<RichParagraph>, Look) {
         let caption = Look { size: self.tokens.type_scale.caption, color: self.quiet, ..self.look() };
         if self.rhythm.plain && slot.kind != "tile" { return (lines(value), Look { color: self.tokens.colors.muted, vertical: VerticalAlign::Middle, ..caption }); }
+        if self.plain_names() && role(&slot.id) == "lane" { return (lines(value), Look { color: self.tokens.colors.ink, vertical: VerticalAlign::Middle, ..caption }); }
         let ink = if self.heads() { self.on_accent } else if self.open() { self.strong } else { self.tokens.colors.ink };
         let look = match (slot.kind, role(&slot.id)) {
             ("tile", _) => Look { color: ink, bold: true, align: TextAlign::Center, vertical: VerticalAlign::Middle, ..self.look() },
@@ -836,10 +866,11 @@ impl<'a> Page<'a> {
     }
 
     fn table(&self, slot: &PlacedSlot, rows: &[Vec<String>], highlight: Option<usize>) -> Result<Grid> {
-        let sizes = self.table_sizes();
+        let (sizes, id) = (self.table_sizes(), format!("{}-{}", self.id, slot.id));
+        if self.dense { return Grid::dense(&id, rows, highlight, slot.frame[2], sizes[sizes.len() - 1], self.vertical(), self.theme); }
         let mut from = self.smaller.min(sizes.len() - 1);
         loop {
-            let grid = Grid::measure(&format!("{}-{}", self.id, slot.id), rows, highlight, slot.frame[2], sizes[from], self.vertical(), self.rhythm.tight, self.theme)?;
+            let grid = Grid::measure(&id, rows, highlight, slot.frame[2], sizes[from], self.vertical(), self.rhythm.tight, self.theme)?;
             // A number in two halves is worse than a smaller one.
             if grid.broken == 0 || from + 1 >= sizes.len() { return Ok(grid); }
             from += 1;
@@ -891,8 +922,11 @@ const FRAME: f64 = 1.25;
 pub(crate) const QUOTATION: f64 = 64.0;
 /// Diameter of the number in front of a row.
 const MARKER: f64 = 48.0;
-/// Space beside the name of a lane.
-const LANE: f64 = 12.0;
+/// Space beside the name of a lane, and what is left of it for names that are too tall for their lanes or have a word that is too long for them.
+const LANE: [f64; 3] = [12.0, 8.0, 4.0];
+/// The steps in which the names of lanes give way where they are too tall for them: they may be as small as captions, they have less and less space
+/// beside them, and at last they are captions on the page, without an area and bold letters.
+pub(crate) const NAMES: usize = LANE.len() + 1;
 
 /// Lead sentence under the title: open text; only a bare or ruled style keeps it ahead of the body.
 fn lead_spec(spec: &EmphasisSpec) -> Result<EmphasisSpec> {

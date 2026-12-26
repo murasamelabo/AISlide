@@ -49,6 +49,9 @@ pub struct ResolveOptions {
     pub body_size: Option<f64>,
     pub part: Option<String>,
     pub part_title: bool,
+    /// Keeps a column of names as wide as on the usual page, for content beside it that needs the room.
+    #[serde(skip)]
+    pub narrow_names: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,7 +126,12 @@ impl Gap {
 }
 
 #[derive(Clone, Copy)]
-enum Size { Weight(f64), Fixed(f64) }
+enum Size {
+    Weight(f64),
+    Fixed(f64),
+    /// The width of a column of names on a page of 720 px. It grows with the text of the page.
+    Names(f64),
+}
 
 #[derive(Clone, Copy)]
 enum Count { Fixed(usize), Variable }
@@ -143,6 +151,7 @@ fn optional(id: &'static str, kind: Kind) -> Node { Node::Optional(id, kind) }
 fn space() -> Node { Node::Space }
 fn w(weight: f64, node: Node) -> (Size, Node) { (Size::Weight(weight), node) }
 fn fx(size: f64, node: Node) -> (Size, Node) { (Size::Fixed(size), node) }
+fn names(size: f64, node: Node) -> (Size, Node) { (Size::Names(size), node) }
 fn row(gap: Gap, children: Vec<(Size, Node)>) -> Node { Node::Split { vertical: false, gap, children } }
 fn col(gap: Gap, children: Vec<(Size, Node)>) -> Node { Node::Split { vertical: true, gap, children } }
 fn across(gap: Gap, count: Count, child: Node) -> Node { Node::Repeat { vertical: false, gap, count, marker: None, child: Box::new(child) } }
@@ -339,7 +348,7 @@ fn patterns() -> Vec<Pattern> {
         p("sequence/swimlane", "Swimlanes", "labels + lanes", &["actors", "process", "sequence"],
             "Handoffs between 2-5 actors; a graph in the canvas slot whose columns put the boxes of one actor in each row has the labels beside its rows.",
             "A single actor; use steps.",
-            row(Tight, vec![fx(160.0, down(Tight, VAR, slot("lane", Label))), w(1.0, slot("canvas", Visual))])).count(2, 5, 3).parts(&["add_graph"]),
+            row(Tight, vec![names(160.0, down(Tight, VAR, slot("lane", Label))), w(1.0, slot("canvas", Visual))])).count(2, 5, 3).parts(&["add_graph"]),
         p("sequence/cycle", "Cycle with explanation", "3:2", &["cycle", "process"],
             "A repeating loop with an explanation of its stages.",
             "Linear processes.",
@@ -440,7 +449,17 @@ fn patterns() -> Vec<Pattern> {
 
 struct Placed { id: String, kind: Kind, frame: [f64; 4], optional: bool }
 
-struct Context { gaps: GapScale, count: usize }
+/// `text` is how many times as large as on the usual page the text is, where it is larger.
+struct Context { gaps: GapScale, count: usize, text: f64 }
+
+impl Context {
+    fn new(canvas: Canvas, gaps: GapScale, count: usize) -> Self { Self { gaps, count, text: crate::design_tokens::scale(canvas).max(1.0) } }
+
+    /// What a child takes of a row or a stack of this length before the others share the rest. A column of names takes a quarter at most.
+    fn fixed(&self, size: Size, length: f64) -> f64 {
+        match size { Size::Weight(_) => 0.0, Size::Fixed(value) => value, Size::Names(value) => (value * self.text).min(length / 4.0).max(value) }
+    }
+}
 
 static CONNECTOR: Node = Node::Slot("connector", Kind::Marker);
 
@@ -470,15 +489,15 @@ fn place(node: &Node, frame: [f64; 4], context: &Context, suffix: &str, out: &mu
 
 fn divide(frame: [f64; 4], vertical: bool, gap: f64, items: &[(Size, &Node, String)], context: &Context, out: &mut Vec<Placed>) -> Result<()> {
     let (start, length) = if vertical { (frame[1], frame[3]) } else { (frame[0], frame[2]) };
-    let fixed = items.iter().map(|(size, ..)| match size { Size::Fixed(value) => *value, Size::Weight(_) => 0.0 }).sum::<f64>() + gap * items.len().saturating_sub(1) as f64;
-    let weights: f64 = items.iter().map(|(size, ..)| match size { Size::Weight(value) => *value, Size::Fixed(_) => 0.0 }).sum();
+    let fixed = items.iter().map(|(size, ..)| context.fixed(*size, length)).sum::<f64>() + gap * items.len().saturating_sub(1) as f64;
+    let weights: f64 = items.iter().map(|(size, ..)| match size { Size::Weight(value) => *value, _ => 0.0 }).sum();
     let free = length - fixed;
     if free < 0.0 || (weights > 0.0 && free < 1.0) {
         return Err(Error::Invalid("layout pattern does not fit the body frame; use a larger body or another pattern".into()));
     }
     let mut position = start;
     for (size, child, suffix) in items {
-        let extent = match size { Size::Fixed(value) => *value, Size::Weight(value) => free * value / weights };
+        let extent = if let Size::Weight(value) = size { free * value / weights } else { context.fixed(*size, length) };
         // Integer gaps keep rounded boundaries exactly one gap apart.
         let (from, to) = (position.round(), (position + extent).round());
         let bounds = if vertical { [frame[0], from, frame[2], to - from] } else { [from, frame[1], to - from, frame[3]] };
@@ -495,12 +514,12 @@ fn find(pattern_id: &str) -> Result<Pattern> {
 
 fn frame_json(frame: [f64; 4]) -> Value { json!({"x": frame[0], "y": frame[1], "width": frame[2], "height": frame[3]}) }
 
-fn default_body(canvas: Canvas, full_page: bool, reference_band: bool) -> [f64; 4] {
-    let (width, height) = (canvas.width as f64, canvas.height as f64);
-    let margin = if width / height >= WIDE_ASPECT { 48.0 } else { 40.0 };
-    if full_page { return [margin, margin, width - margin * 2.0, height - margin * 2.0]; }
-    let bottom = height - if reference_band { REFERENCE_BOTTOM_GAP } else { BODY_BOTTOM_GAP };
-    [margin, BODY_TOP, width - margin * 2.0, bottom - BODY_TOP]
+/// Body and gaps of the slides that are composed in this design.
+fn default_body(canvas: Canvas, design: Option<&crate::design::Design>, full_page: bool, reference_band: bool) -> Result<([f64; 4], GapScale)> {
+    let tokens = crate::design_tokens::resolve(&crate::composition_stage::shell(design.cloned().unwrap_or_default(), canvas))?;
+    let Frame { x, y, width, mut height } = if full_page { tokens.frames.full_page } else { tokens.frames.body };
+    if reference_band { height = height.min(f64::from(canvas.height) - REFERENCE_BOTTOM_GAP * crate::design_tokens::spread(canvas) - y); }
+    Ok(([x, y, width, height].map(f64::round), tokens.gaps))
 }
 
 fn summary(pattern: &Pattern) -> Value {
@@ -526,9 +545,9 @@ fn framed(pattern: &Pattern, message_band: bool, lead: bool) -> Node {
     if lead { col(Gap::Peer, vec![fx(LEAD_BAND, slot("lead-message", Kind::Band)), w(1.0, banded)]) } else { banded }
 }
 
-fn arrange(pattern: &Pattern, body: [f64; 4], gaps: GapScale, count: usize, message_band: bool, lead: bool) -> Result<Vec<Placed>> {
+fn arrange(pattern: &Pattern, body: [f64; 4], context: &Context, message_band: bool, lead: bool) -> Result<Vec<Placed>> {
     let mut placed = Vec::new();
-    place(&framed(pattern, message_band, lead), body, &Context { gaps, count }, "", &mut placed)?;
+    place(&framed(pattern, message_band, lead), body, context, "", &mut placed)?;
     Ok(placed)
 }
 
@@ -542,7 +561,8 @@ pub fn catalog() -> Result<Value> {
     let canvas = Canvas::default();
     let entries = patterns().iter().map(|pattern| {
         let count = pattern.count.map_or(0, |[_, _, default]| default);
-        let placed = arrange(pattern, default_body(canvas, pattern.full_page, false), GapScale::standard(true), count, false, false)?;
+        let (body, gaps) = default_body(canvas, None, pattern.full_page, false)?;
+        let placed = arrange(pattern, body, &Context::new(canvas, gaps, count), false, false)?;
         let mut entry = summary(pattern);
         entry["slots"] = placed.iter().map(|slot| marked(json!({"id": slot.id, "kind": slot.kind.name()}), slot)).collect();
         Ok(entry)
@@ -564,7 +584,7 @@ pub fn catalog() -> Result<Value> {
 
 struct Prepared { pattern: Pattern, wide: bool, body: [f64; 4], count: usize, gaps: GapScale, body_size: f64, placed: Vec<Placed> }
 
-fn prepare(pattern_id: &str, canvas: Canvas, body: Option<Frame>, gaps: Option<GapScale>, options: &ResolveOptions) -> Result<Prepared> {
+fn prepare(pattern_id: &str, canvas: Canvas, design: Option<&crate::design::Design>, body: Option<Frame>, gaps: Option<GapScale>, options: &ResolveOptions) -> Result<Prepared> {
     let pattern = find(pattern_id)?;
     crate::canvas::validate_size(canvas.width, canvas.height)?;
     let (width, height) = (canvas.width as f64, canvas.height as f64);
@@ -580,7 +600,7 @@ fn prepare(pattern_id: &str, canvas: Canvas, body: Option<Frame>, gaps: Option<G
     if options.lead && pattern.full_page {
         return Err(Error::Invalid(format!("{} is a full-page layout without a title; lead is not available", pattern.id)));
     }
-    let body = match body {
+    let (body, standard) = match body {
         Some(frame) => {
             let values = [frame.x, frame.y, frame.width, frame.height];
             if values.iter().any(|value| !value.is_finite()) { return Err(Error::Invalid("layout body must be finite".into())); }
@@ -588,9 +608,9 @@ fn prepare(pattern_id: &str, canvas: Canvas, body: Option<Frame>, gaps: Option<G
             if x < 0.0 || y < 0.0 || frame_width < 1.0 || frame_height < 1.0 || x + frame_width > width || y + frame_height > height {
                 return Err(Error::Invalid("layout body must be a positive frame inside the canvas".into()));
             }
-            [x, y, frame_width, frame_height]
+            ([x, y, frame_width, frame_height], GapScale::standard(wide))
         }
-        None => default_body(canvas, pattern.full_page, options.reference_band),
+        None => default_body(canvas, design, pattern.full_page, options.reference_band)?,
     };
     if body[2] < 1.0 || body[3] < 1.0 { return Err(Error::Invalid("canvas is too small for the default layout body".into())); }
     let count = match (pattern.count, options.count) {
@@ -602,8 +622,10 @@ fn prepare(pattern_id: &str, canvas: Canvas, body: Option<Frame>, gaps: Option<G
             value
         }
     };
-    let gaps = gaps.unwrap_or_else(|| GapScale::standard(wide));
-    let mut placed = arrange(&pattern, body, gaps, count, options.message_band, options.lead)?;
+    let gaps = gaps.unwrap_or(standard);
+    let mut context = Context::new(canvas, gaps, count);
+    if options.narrow_names { context.text = 1.0; }
+    let mut placed = arrange(&pattern, body, &context, options.message_band, options.lead)?;
     if options.mirror {
         for slot in &mut placed { slot.frame[0] = body[0] * 2.0 + body[2] - slot.frame[0] - slot.frame[2]; }
     }
@@ -616,11 +638,11 @@ fn staged_capacity(pattern_id: &str, canvas: Canvas, design: Option<&crate::desi
         .map(|(slot, room)| (slot, json!({"font_size": room.size, "padding": 0.0, "cjk_chars_per_line": room.characters, "lines": room.lines}))).collect())
 }
 
-/// `design` is the design of the deck that the slide belongs to, as far as the caller knows it.
+/// `design` is the design of the deck that the slide belongs to, as far as the caller knows it. Without `body` its design tokens give body and gaps.
 pub fn resolve(pattern_id: &str, canvas: Option<Canvas>, body: Option<Frame>, design: Option<&crate::design::Design>, options: &ResolveOptions) -> Result<Value> {
     let canvas = canvas.unwrap_or_default();
     let staged = staged_capacity(pattern_id, canvas, design)?;
-    let Prepared { pattern, wide, body, count, gaps, body_size, placed } = prepare(pattern_id, canvas, body, None, options)?;
+    let Prepared { pattern, wide, body, count, gaps, body_size, placed } = prepare(pattern_id, canvas, design, body, None, options)?;
     let profile = options.part.as_deref().map(|preset| crate::parts::aspect::profile_for_preset(preset, options.part_title)).transpose()?;
     let mut issues = Vec::new();
     let slots: Vec<Value> = placed.iter().map(|slot| {
@@ -660,7 +682,7 @@ pub(crate) struct PlacedSlot { pub id: String, pub kind: &'static str, pub accep
 
 /// Typed placement shared with composition; frames are identical to `resolve` for the same inputs.
 pub(crate) fn placement(pattern_id: &str, canvas: Canvas, body: Option<Frame>, gaps: Option<GapScale>, options: &ResolveOptions) -> Result<Vec<PlacedSlot>> {
-    let prepared = prepare(pattern_id, canvas, body, gaps, options)?;
+    let prepared = prepare(pattern_id, canvas, None, body, gaps, options)?;
     Ok(prepared.placed.into_iter().map(|slot| PlacedSlot { id: slot.id, kind: slot.kind.name(), accepts: slot.kind.accepts(), frame: slot.frame, min: slot.kind.min(), optional: slot.optional }).collect())
 }
 
@@ -668,12 +690,12 @@ pub(crate) fn placement(pattern_id: &str, canvas: Canvas, body: Option<Frame>, g
 pub fn rank(part: &str, canvas: Option<Canvas>, part_title: bool) -> Result<Value> {
     let canvas = canvas.unwrap_or_default();
     crate::canvas::validate_size(canvas.width, canvas.height)?;
-    let wide = canvas.width as f64 / canvas.height as f64 >= WIDE_ASPECT;
+    let (body, gaps) = default_body(canvas, None, false, false)?;
     let profile = crate::parts::aspect::profile_for_preset(part, part_title)?;
     let mut ranked = Vec::new();
     for pattern in patterns().iter().filter(|pattern| !pattern.full_page) {
         let count = pattern.count.map_or(0, |[_, _, default]| default);
-        let Ok(placed) = arrange(pattern, default_body(canvas, false, false), GapScale::standard(wide), count, false, false) else { continue };
+        let Ok(placed) = arrange(pattern, body, &Context::new(canvas, gaps, count), false, false) else { continue };
         let best = placed.iter().filter(|slot| slot.kind.accepts().contains(&"part") && slot.frame[2] >= slot.kind.min()[0] && slot.frame[3] >= slot.kind.min()[1])
             .map(|slot| (slot, crate::parts::aspect::fit_in(&profile, slot.frame[2], slot.frame[3])))
             .max_by(|(left_slot, left), (right_slot, right)| {
@@ -682,7 +704,7 @@ pub fn rank(part: &str, canvas: Option<Canvas>, part_title: bool) -> Result<Valu
             });
         if let Some((slot, fit)) = best {
             ranked.push(json!({"pattern_id": pattern.id, "name": pattern.name, "slot": slot.id, "frame": frame_json(slot.frame), "fit": fit["fit"], "distortion": fit["distortion"], "area_used": fit["area_used"],
-                "slot_share": ((fit["area_used"].as_f64().unwrap_or(0.0) * slot.frame[2] * slot.frame[3] / (default_body(canvas, false, false)[2] * default_body(canvas, false, false)[3])) * 100.0).round() / 100.0}));
+                "slot_share": ((fit["area_used"].as_f64().unwrap_or(0.0) * slot.frame[2] * slot.frame[3] / (body[2] * body[3])) * 100.0).round() / 100.0}));
         }
     }
     ranked.sort_by(|left, right| right["slot_share"].as_f64().partial_cmp(&left["slot_share"].as_f64()).unwrap_or(std::cmp::Ordering::Equal)

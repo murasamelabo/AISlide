@@ -3,6 +3,7 @@
 use aislide_core::{execute_request, package::Package};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn fixture() -> Value { serde_json::from_str(include_str!("fixtures/design-presets-v1.json")).unwrap() }
 
@@ -155,6 +156,118 @@ fn applying_a_preset_moves_a_version_1_deck_to_version_2_with_the_users_addition
 /// The deck of an open session replaced as the client does it, so that saving patches the file it came from.
 fn replaced(document: &Value, deck: &Value) -> Value {
     execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}})).unwrap()["document"].clone()
+}
+
+/// Most designs of version 1 have a thin line at the foot, and the first date, footer or number stands on it. The others stand beside it in any order, clear of the content
+/// above them.
+#[test]
+fn the_fields_of_a_version_1_deck_stand_in_one_row() {
+    let fixture = fixture();
+    for preset in fixture["presets"].as_array().unwrap() {
+        let start = compose(&document(preset), &fixture["specs"]["columns/3"])["deck"].clone();
+        for order in [["date", "footer", "slide_number"], ["footer", "date", "slide_number"], ["slide_number", "date", "footer"]] {
+            let deck = order.into_iter().fold(start.clone(), |deck, kind| execute_request(json!({"op":"set_design_field","deck":deck,"field":{"master_id":"preset-master","kind":kind,"text":"Own words","reference_date":"2026-12-26"}})).unwrap());
+            let master = deck["design"]["masters"].as_array().unwrap().iter().find(|master| master["id"] == "preset-master").unwrap();
+            for owner in [master, &deck["slides"][0]] {
+                let fields = owner["elements"].as_array().unwrap().iter().filter(|element| order.iter().any(|kind| element["format"]["placeholder"]["kind"] == *kind));
+                let rows: Vec<_> = fields.map(|element| (element["y"].as_f64().unwrap(), element["height"].as_f64().unwrap())).collect();
+                assert_eq!(rows, [(672.0, 32.0); 3], "{} {order:?} on {}", preset["id"], owner["id"]);
+            }
+        }
+    }
+}
+
+/// A footer that was composed for version 1 reaches up to where a date has its place in version 2, above the row of the footer. That row is free on such a slide.
+#[test]
+fn a_date_and_a_number_of_a_version_1_deck_are_clear_of_its_footers_in_the_next_design() {
+    let fixture = fixture();
+    let designs = fixture["presets"].as_array().unwrap();
+    let with = |document: &Value, kind: &str| replaced(document, &execute_request(json!({"op":"set_design_field","deck":document["deck"],"field":{"master_id":"preset-master","kind":kind,"text":"","reference_date":"2026-12-26"}})).unwrap());
+    let dressed = |document: &Value, preset: &Value| replaced(document, &execute_request(json!({"op":"apply_design_preset","deck":document["deck"],"preset_id":preset["id"]})).unwrap());
+    let frame = |element: &Value| ["x", "y", "width", "height"].map(|field| element[field].as_f64().unwrap());
+    // The row of one design begins 2 px above the end of these footers.
+    let meet = |one: &Value, other: &Value| { let ([x, y, width, height], [left, top, across, down]) = (frame(one), frame(other)); x + 0.5 < left + across && left + 0.5 < x + width && y + 2.5 < top + down && top + 2.5 < y + height };
+    let of_kind = |element: &Value, kind: &str| element["format"]["placeholder"]["kind"] == kind;
+    // Of the templates too: their owner, their place, and the size, the color and the alignment of their words, which a file states for each paragraph and run.
+    let fields = |document: &Value| {
+        let deck = &document["deck"];
+        let owners = [&deck["design"]["masters"], &deck["design"]["layouts"], &deck["slides"]].into_iter().flat_map(|owners| owners.as_array().unwrap());
+        owners.flat_map(|owner| owner["elements"].as_array().unwrap().iter().filter(|element| ["date", "slide_number", "footer"].iter().any(|kind| of_kind(element, kind))).map(|element| {
+            let paragraph = &element["format"]["paragraphs"][0];
+            let [size, color, alignment] = [(&paragraph["runs"][0]["style"]["font_size"], &element["font_size"]), (&paragraph["runs"][0]["style"]["color"], &element["color"]), (&paragraph["alignment"], &element["format"]["alignment"])]
+                .map(|(own, frame)| if own.is_null() { frame.clone() } else { own.clone() });
+            ([&owner["id"], &element["id"]].map(|id| id.as_str().unwrap().to_owned()), format!("{:?} {} {color} {alignment}", frame(element).map(f64::round), size.as_f64().unwrap().round()))
+        })).collect::<BTreeMap<_, _>>()
+    };
+    let differing = |one: &BTreeMap<[String; 2], String>, other: &BTreeMap<[String; 2], String>| one.keys().chain(other.keys()).filter(|key| one.get(*key) != other.get(*key)).map(|key| format!("{key:?}: {:?} {:?}", one.get(key), other.get(key))).collect::<BTreeSet<_>>();
+    for (at, from) in designs.iter().enumerate() {
+        let start = compose(&document(from), &fixture["specs"]["columns/3"]);
+        let both = |document: &Value| with(&with(document, "slide_number"), "date");
+        let added = both(&start);
+        let [next, last] = [1, 2].map(|step| &designs[(at + step) % designs.len()]);
+        for to in [from, next] {
+            for (when, document) in [("before", dressed(&added, to)), ("before, in a file", dressed(&reopened(&added), to)), ("after", both(&dressed(&start, to)))] {
+                let name = format!("{} -> {}, added {when}", from["id"], to["id"]);
+                let deck = &document["deck"];
+                for owner in deck["slides"].as_array().unwrap().iter().chain(deck["design"]["layouts"].as_array().unwrap()) {
+                    let texts: Vec<&Value> = owner["elements"].as_array().unwrap().iter().filter(|element| element["type"] == "text").collect();
+                    for kind in ["date", "slide_number"] {
+                        // Version 2 has a number, but not on its cover.
+                        let Some(own) = texts.iter().copied().rfind(|element| of_kind(element, kind)) else { assert!(kind == "slide_number" && when == "after", "{name} {}: no {kind}", owner["id"]); continue; };
+                        let under: Vec<&Value> = texts.iter().copied().filter(|other| !of_kind(other, kind) && meet(own, other)).map(|other| &other["id"]).collect();
+                        assert!(under.is_empty(), "{name} {}: {kind} {:?} on {under:?}", owner["id"], frame(own));
+                        assert_eq!(frame(own)[0] > 640.0, kind == "slide_number", "{name} {}: {kind} {:?}", owner["id"], frame(own));
+                    }
+                }
+                let other = differing(&fields(&reopened(&document)), &fields(&document));
+                assert!(other.is_empty(), "{name}: in the file {other:#?}");
+            }
+        }
+        // They go along with the deck, by way of another design and of files too. With a footer beside it the date has its place in the row.
+        for added in [&added, &with(&added, "footer")] {
+            let direct = fields(&dressed(added, last));
+            for by_file in [false, true] {
+                let kept = |document: &Value| if by_file { reopened(document) } else { document.clone() };
+                let other = differing(&fields(&dressed(&kept(&dressed(&kept(added), next)), last)), &direct);
+                assert!(other.is_empty(), "{} -> {} -> {}, by way of files {by_file}: {other:#?}", from["id"], next["id"], last["id"]);
+            }
+        }
+    }
+}
+
+/// PowerPoint says of each run that it was checked. AISlide does not write that, and cannot write such a field anew.
+#[test]
+fn the_fields_of_a_version_1_deck_that_powerpoint_has_saved_take_the_next_design() {
+    let fixture = fixture();
+    let designs = fixture["presets"].as_array().unwrap();
+    for (at, from) in designs.iter().enumerate() {
+        let to = &designs[(at + 1) % designs.len()]["id"];
+        let mut own = compose(&document(from), &fixture["specs"]["columns/3"]);
+        for kind in ["slide_number", "date"] {
+            own = replaced(&own, &execute_request(json!({"op":"set_design_field","deck":own["deck"],"field":{"master_id":"preset-master","kind":kind,"text":"","reference_date":"2026-12-26"}})).unwrap());
+        }
+        let mut package = Package::open(STANDARD.decode(execute_request(json!({"op":"export_presentation","document":own})).unwrap()["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let written: Vec<String> = package.parts().keys().filter(|name| name.starts_with("ppt/slide") && name.ends_with(".xml")).cloned().collect();
+        for name in written {
+            let xml = package.text(&name).unwrap().replace("<a:rPr ", "<a:rPr dirty=\"0\" ");
+            package.replace_part(&name, xml.into_bytes()).unwrap();
+        }
+        let opened = execute_request(json!({"op":"open_presentation","id":"saved","base64":STANDARD.encode(package.save().unwrap())})).unwrap()["document"].clone();
+        let answer = execute_request(json!({"op":"apply_design_preset","deck":opened["deck"],"preset_id":to,"include_warnings":true,"origin":opened["origin"]})).unwrap();
+        let next = replaced(&opened, &answer["deck"]);
+        let field = |document: &Value, kind: &str| document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["format"]["placeholder"]["kind"] == kind).unwrap().clone();
+        let frame = |element: &Value| ["x", "y", "width", "height"].map(|field| element[field].as_f64().unwrap().round());
+        let direct = execute_request(json!({"op":"apply_design_preset","deck":own["deck"],"preset_id":to})).unwrap();
+        let name = format!("{} -> {to}", from["id"]);
+        for document in [&next, &reopened(&next)] {
+            assert_eq!(frame(&field(document, "slide_number")), frame(&field(&json!({"deck":direct}), "slide_number")), "{name}");
+            // The date would leave the place that its layout has for it. It stays where it was.
+            assert_eq!(frame(&field(document, "date")), frame(&field(&own, "date")), "{name}");
+        }
+        assert_ne!(frame(&field(&next, "slide_number")), frame(&field(&own, "slide_number")), "{name}");
+        let kept: Vec<&Value> = answer["warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "PRESET_TEXT_KEPT").map(|warning| &warning["element_id"]).collect();
+        assert_eq!(kept, [&field(&next, "date")["id"]], "{name}");
+    }
 }
 
 /// The numbers of tiles have no placeholder. They have room in version 2 also on the slides of a deck that comes to it from version 1.

@@ -58,6 +58,20 @@ pub(crate) fn icon_raster(base64: String, mime_type: &str) -> Result<(String, St
     Ok((data, mime_type.into()))
 }
 
+/// Whether two small pictures are the same drawing, each of them in a color of its own, as the icons are that every design has in its colors.
+pub(crate) fn redrawn(one: &str, other: &str) -> bool {
+    // An icon takes a few kilobytes.
+    const MOST: usize = 64 * 1024;
+    let shape = |base64: &str| {
+        let pixels = crate::image_edit::decode_rgba(base64, "image/png").ok()?;
+        let [red, green, blue, _] = pixels.pixels().max_by_key(|pixel| pixel[3])?.0;
+        // The less a pixel is covered, the fewer steps its color has.
+        let plain = pixels.pixels().all(|pixel| [red, green, blue].iter().zip(pixel.0).all(|(color, own)| u32::from(color.abs_diff(own)) * u32::from(pixel[3]) <= 510));
+        (plain && pixels.pixels().any(|pixel| pixel[3] == 0)).then(|| (pixels.dimensions(), pixels.pixels().map(|pixel| pixel[3]).collect::<Vec<_>>()))
+    };
+    one.len().max(other.len()) <= MOST && shape(one).is_some_and(|one| shape(other).is_some_and(|other| one == other))
+}
+
 pub(crate) fn svg_png(encoded: &str, resolution: u32) -> Result<String> {
     if encoded.len() > 349528 { return Err(Error::Limit("SVG exceeds 256 KiB".into())); }
     let bytes = STANDARD.decode(encoded).map_err(|_| Error::Invalid("invalid SVG base64".into()))?;

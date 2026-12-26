@@ -346,18 +346,21 @@ pub fn create_with_parts(id: String, mut deck: Deck, parts: Vec<crate::parts::st
     seal(&mut document)?; Ok(document)
 }
 
-/// A document whose slides were made anew from its report, and what the compiler has to say about them.
+/// A document whose slides were made anew from its report, and what the compiler has to say about them. `successors` tells a caller that has asked for it which
+/// slide each of the former ones is by now, and which element each of its elements is: their IDs belong to others after that.
 #[derive(Serialize)]
 pub struct ReportUpdate {
     #[serde(flatten)]
     pub transaction: TransactionResult,
     pub issues: Vec<crate::model::Issue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub successors: Option<BTreeMap<String, Option<crate::report_reviews::Successor>>>,
 }
 
 /// Makes the slides of a document anew from a changed report, in the design that the document has by now or in that of another preset.
 /// Everything that was edited on the slides since is replaced, in one step that can be undone. The links to the cells of source files go with their values
 /// (`report_sources`), and comments and settings with what they are about (`report_reviews`).
-pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, design_preset: Option<&str>) -> Result<ReportUpdate> {
+pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, design_preset: Option<&str>, successors: bool) -> Result<ReportUpdate> {
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
     // Each slide is taken for the one of its section, and all of them are replaced. A project of an earlier version still has its report where slides were added,
@@ -373,17 +376,19 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     crate::report_pictures::restore(&mut report, document)?;
     let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset)?;
     crate::report_pictures::name(&mut report, &compiled.deck)?;
-    let made = crate::report_cards::made(document);
+    let made = crate::report_cards::made(document, successors);
     let [before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
-    crate::report_reviews::carry(document, made.as_ref(), &before.sections, &after.sections, &mut compiled);
-    let bindings = crate::report_sources::carry(document, made.as_ref(), &before, &after, &mut compiled)?;
+    let slides = crate::report_slides::slides(&before.sections, &after.sections);
+    let successors = successors.then(|| crate::report_reviews::successors(document, made.as_ref(), &before.sections, &after.sections, &compiled, &slides));
+    crate::report_reviews::carry(document, made.as_ref(), &before.sections, &after.sections, &mut compiled, &slides);
+    let bindings = crate::report_sources::carry(document, made.as_ref(), &before, &after, &mut compiled, &slides)?;
     let change = |path: &str, value: Value| json!({"op":"add","path":path,"value":value});
     let operations = serde_json::from_value(json!([
         change("/deck", serde_json::to_value(&compiled.deck)?), change("/parts", serde_json::to_value(&compiled.parts)?), change("/report", serde_json::to_value(&report)?),
         change("/bindings", serde_json::to_value(&bindings)?),
     ]))?;
     let transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations })?;
-    Ok(ReportUpdate { transaction, issues: compiled.issues })
+    Ok(ReportUpdate { transaction, issues: compiled.issues, successors })
 }
 
 /// A document as its seal left it. It cannot be changed while it is held this way, and verifying a document straight after its seal

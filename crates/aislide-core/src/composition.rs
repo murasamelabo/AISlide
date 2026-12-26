@@ -1,4 +1,4 @@
-﻿use crate::{graphs::GraphIcon, model::{Deck, Element, valid_color, valid_text}, parts::{PartData, PartItem, PartLayout, PartSpec}, Error, Result};
+﻿use crate::{graphs::GraphIcon, model::{Deck, Element, PlaceholderKind, valid_color, valid_text}, parts::{PartData, PartItem, PartLayout, PartSpec}, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -155,6 +155,27 @@ fn card(id: &str, item: &CardItem, frame: [f64; 4], style: &CompositionStyle) ->
     Ok(serde_json::from_value(json!({"type":"shape","id":id,"x":frame[0],"y":frame[1],"width":frame[2],"height":frame[3],"preset":"rect","fill":style.card_fill,"stroke":style.accent,"stroke_width":1,"text":crate::rich_text::plain_text(&paragraphs),"font_size":style.body_size,"bold":false,"color":"@dk1","format":{"font_family":"@minor","padding":{"left":padding,"right":padding,"top":padding,"bottom":padding},"paragraphs":paragraphs}}))?)
 }
 
+/// Takes the date, the footer and the number that it has from its layout off the new slide that is composed, and tells of which kinds they were. A slide with anything else
+/// is refused.
+pub(crate) fn cleared(deck: &mut Deck, parts: &[crate::parts::state::PartInstance], index: usize) -> Result<Vec<PlaceholderKind>> {
+    let Deck { slides, design, .. } = deck;
+    let slide = &mut slides[index];
+    let taken = slide.native_source_id.is_some() || parts.iter().any(|part| part.slide_id == slide.id);
+    let shown = if taken { None } else { crate::fields::emptied(slide, design.as_ref()) };
+    shown.ok_or_else(|| Error::Conflict("compose_slide requires a new empty slide; existing or native content is never replaced".into()))
+}
+
+/// Puts back on the slide what `cleared` has taken off, unless the composition has brought its own or leaves it no place. A pattern stands on a slide like the others of the
+/// deck, so that one has what is switched on for the deck in any case. Only the footer and the number of a cover or a section slide are up to the slide.
+pub(crate) fn complete(deck: &mut Deck, index: usize, shown: &[PlaceholderKind], spec: &CompositionSpec) -> Result<()> {
+    let whole = spec.pattern.as_ref().map(|choice| crate::layout_patterns::traits(&choice.id).is_ok_and(|traits| traits.full_page));
+    crate::fields::complete(deck, index..index + 1, |layout, template| crate::fields::special(template).is_some_and(|placeholder| {
+        let kind = placeholder.kind;
+        let given = !crate::fields::chosen(layout, template) && if kind == PlaceholderKind::Date { whole.is_some() } else { whole == Some(false) };
+        (given || shown.contains(&kind)) && (kind != PlaceholderKind::SlideNumber || spec.page_number != Some(false))
+    }), false)
+}
+
 pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, slide_id: &str, id: &str, spec: &CompositionSpec, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<()> {
     if id.is_empty() || id.len() > 24 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) { return Err(Error::Invalid("composition ID requires 1-24 ASCII letters, digits, underscores or hyphens".into())); }
     if let Some(pattern) = &spec.pattern { return crate::composition_pattern::compose(deck, parts, slide_id, id, spec, pattern, native_guard); }
@@ -169,8 +190,7 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     }
     valid_color(&style.card_fill)?; valid_color(&style.accent)?;
     let index = deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("composition slide not found".into()))?;
-    let slide = &deck.slides[index];
-    if !slide.elements.is_empty() || slide.native_source_id.is_some() || parts.iter().any(|part| part.slide_id == slide_id) { return Err(Error::Conflict("compose_slide requires a new empty slide; existing or native content is never replaced".into())); }
+    let shown = cleared(deck, parts, index)?;
     let width = deck.width as f64; let height = deck.height as f64;
     let margin = 48.0; let gutter = 24.0; let body_width = width - margin * 2.0;
     let title_height = style.title_size * 1.5;
@@ -244,5 +264,5 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     if let Some(measurement) = report.measurements.iter().find(|measurement| measurement.slide_id == slide_id && measurement.overflow) {
         return Err(Error::Invalid(format!("composition text overflows {}: reduce content or split the slide; font sizes are not reduced", measurement.element_id)));
     }
-    Ok(())
+    complete(deck, index, &shown, spec)
 }

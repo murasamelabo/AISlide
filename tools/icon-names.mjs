@@ -1,14 +1,15 @@
 ﻿// Icons by name. Where a part or a graph takes an icon, an AI client may write {"name":"shield-check"} instead of a picture or the handle
 // of a prepared one. The MCP server finds the icon in the installed Lucide library, draws it in a color of the deck as lucide_icon_assets
 // does, and puts the picture in its place before the request goes to the core: the core and the document hold pictures, never names.
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { lucideNameFinder, nearLucideNames } from './lucide-search.mjs';
 
 // Drawn icons that a process keeps, about 6 KB each as base64.
 const MAX_DRAWN_ICONS = 256;
 const STROKE_WIDTH = 1.8;
-// The contrast that WCAG 2 asks of graphics.
-const READABLE = 3;
+// The contrast that WCAG 2 asks of graphics is 3. The rest is for rounding: a pale disc can be drawn a step lighter or darker than it is mixed here.
+const READABLE = 3.05;
 
 // The default theme of the core (crates/aislide-core/src/design.rs), for a deck without a design and for a color that a theme lacks.
 export const defaultThemeColors = { dk1: '202525', lt1: 'FFFFFF', dk2: '586563', lt2: 'EDF3F0', accent1: '087F73', accent2: 'CF5847', accent3: '416CA5', accent4: 'C68B19', accent5: '677C54', accent6: '9A506B', hlink: '0066CC', folHlink: '734C8C' };
@@ -38,48 +39,81 @@ export function contrast(first, second) {
 const panelAccents = ['@dk2', '@accent1'];
 
 // The color of an icon that names none: one that its surroundings have already, if it stands out from what the core draws behind the icon.
-// In a graph that is the fill of the node or the group; the icons of rows, columns and steps sit on a disc in a pale tint of their accent, and
-// on icon cards, in panels and on the cards and metrics of compose_slide and compile_report 14 % of the accent cover the surface of the card.
-// The right one of two panels has 15 % of its accent itself.
-// The last candidate, an accent, is darkened by up to half when it is too pale, so that the icon keeps the hue of a pale brand color. If that
-// does not help either, as on a fill in the accent itself, the icon is as dark or as light as the text of the theme.
-function defaultColor(path, around, { colors, background }) {
+// In a graph that is the fill of the node or the group; the icons of rows, columns and steps sit on a disc in a pale tint of their accent, those
+// of layers on one in the color of the page, and on icon cards, in panels and on the cards and metrics of compose_slide and compile_report 14 %
+// of the accent cover the surface of the card: @lt2, or @lt1 in designs with framed or open cards, and for the right one of two panels also 15 %
+// of its accent on @lt1. A picture keeps its color when the deck gets another design, so the icon has to stand out on each of these surfaces. If
+// no color does, because one is light and another dark, the first one decides, which is that of a deck without a preset.
+// The last candidate, an accent, is darkened by up to half when it is too pale, or lightened on a theme with a dark page, so that the icon keeps
+// the hue of the brand color. If that does not help either, as on a fill in the accent itself, the icon is as dark or as light as the text of the
+// theme.
+function defaultColor(path, around, { colors, background, groups }) {
   const paint = (color) => color.startsWith('@') ? colors[color.slice(1)] : color;
+  // A tint is mixed with white, or with the page where that is darker than the words on it (mix in crates/aislide-core/src/parts/briefing.rs).
+  const night = luminance(colors.lt1) < luminance(colors.dk1);
+  const pale = (color, share) => mix(paint(color), night ? colors.lt1 : 'FFFFFF', share);
   const site = path.findLast((step) => typeof step === 'string' && step !== 'icon');
   const owner = around.at(-1);
   const holder = around.at(-2);
-  let ground;
+  let grounds;
   let candidates;
   if (site === 'nodes' || site === 'node') {
-    const behindNode = owner.group ? holder.groups?.find(({ id }) => id === owner.group)?.fill ?? '@lt2' : background;
-    ground = owner.presentation === 'icon' ? behindNode : owner.fill ?? '@lt1';
+    const behindNode = owner.group ? (groups ?? holder.groups)?.find(({ id }) => id === owner.group)?.fill ?? '@lt2' : background;
+    grounds = [owner.presentation === 'icon' ? behindNode : owner.fill ?? '@lt1'];
     candidates = [owner.color === '@dk1' ? undefined : owner.color, owner.stroke, '@accent1'];
   } else if (site === 'groups' || site === 'group') {
-    ground = owner.fill ?? '@lt2';
+    grounds = [owner.fill ?? '@lt2'];
     candidates = [owner.header_color === '@dk1' ? undefined : owner.header_color, owner.stroke === '@dk2' ? undefined : owner.stroke, '@accent1'];
   } else {
     const panel = path.at(-5) === 'panels' ? path.at(-4) : undefined;
     const accent = around.findLast((object) => object.accent)?.accent ?? panelAccents[panel] ?? '@accent1';
-    const veiled = panel !== undefined || owner.kind === 'metric' || ['cards', 'icon_cards'].includes(holder.kind) || typeof holder.layout === 'string';
-    const surface = panel === undefined ? colors.lt2 : holder.fill ? paint(holder.fill) : panel === 1 ? tint(paint(accent), 0.85) : colors.lt2;
-    ground = holder.icon_fill ?? (veiled ? mix(paint(accent), surface, 0.86) : tint(paint(accent), 0.88));
+    const veiled = panel !== undefined || owner.kind === 'metric' || ['cards', 'icon_cards'].includes(holder.kind) || typeof holder.layout === 'string'
+      || holder.kind === 'peer_concepts' && around[0].variant === 'icon-cards';
+    const surfaces = panel !== undefined && holder.fill ? [paint(holder.fill)] : [...(panel === 1 ? [mix(paint(accent), colors.lt1, 0.85)] : []), colors.lt2, colors.lt1];
+    grounds = holder.icon_fill ? [holder.icon_fill] : path.at(-3) === 'layers' ? ['@lt1'] : veiled ? surfaces.map((surface) => mix(paint(accent), surface, 0.86)) : [pale(accent, 0.88)];
     candidates = [accent];
   }
-  const behind = paint(ground);
   const inks = candidates.filter(Boolean).map(paint);
-  const shades = [0.9, 0.8, 0.7, 0.6, 0.5].map((part) => rgb(channels(inks.at(-1)).map((channel) => channel * part)));
-  return [...inks, ...shades].find((color) => contrast(color, behind) >= READABLE)
-    ?? (contrast(colors.dk1, behind) >= contrast(colors.lt1, behind) ? colors.dk1 : colors.lt1);
+  const shades = [0.1, 0.2, 0.3, 0.4, 0.5].map((share) => mix(inks.at(-1), night ? 'FFFFFF' : '000000', share));
+  const least = (color, behind) => Math.min(...behind.map((ground) => contrast(color, paint(ground))));
+  const choose = (behind) => [...inks, ...shades].find((color) => least(color, behind) >= READABLE) ?? (least(colors.dk1, behind) >= least(colors.lt1, behind) ? colors.dk1 : colors.lt1);
+  const color = choose(grounds);
+  return least(color, grounds) >= READABLE ? color : choose(grounds.slice(0, 1));
+}
+
+// Whether an icon stands on the page itself: that of a node without a card, outside of all groups.
+const onPage = ({ presentation, group }) => presentation === 'icon' && !group;
+
+// What a call does to its slides, in this order. A recipe composes its slide with a pattern, and a report all of its slides, which are new.
+const operationsOf = (tool, input) => input.operations ?? (tool === 'compose_slide' ? [{ op: tool, ...input }]
+  : tool === 'compile_report' || tool.endsWith('_recipe') ? [{ op: 'compose_slide', slide_id: input.slide_id, spec: { pattern: {} } }] : []);
+const composesPattern = ({ op, spec }) => op === 'compose_slide' && Boolean(spec.pattern);
+
+// Whether a deck has the design that every new one starts with, not a preset or somebody's template. is_plain in design_presets.rs looks at the
+// placeholders of the layouts as well.
+const isPlain = (design) => !design || design.masters.length === 1 && design.masters[0].id === 'master-1' && design.masters[0].background === '@lt1'
+  && ['blank', 'title-content', 'two-columns', 'section'].every((id) => design.layouts.some((layout) => layout.id === id));
+
+// A slide as the operations of a call leave it, as far as its colors go. compose_slide with blocks takes it off its layout. With a pattern it
+// goes to the layout that the design tokens name; there it shows the page of a preset, and otherwise keeps a page color of its own, unless that
+// is the one of a section slide in the plain design (place in composition_pattern.rs).
+function slideAfter(slide, operations, design, tokens) {
+  return operations.filter(({ slide_id }) => slide_id === slide.id).reduce((before, operation) => {
+    if (operation.op === 'set_slide_background') return { ...before, background: operation.color, inherit_background: false };
+    if (operation.op !== 'compose_slide') return before;
+    if (!composesPattern(operation)) return { ...before, layout_id: undefined };
+    return { ...before, layout_id: tokens?.layout_id ?? before.layout_id, inherit_background: before.inherit_background || tokens?.master_graphics,
+      background: before.background === '@accent1' && isPlain(design) ? '@lt1' : before.background };
+  }, slide);
 }
 
 // The theme colors of a slide and the background it shows, found as the core finds them (slide_theme and rendered_background in design.rs).
-function slideColors(deck, slide_id) {
-  const slide = deck.slides.find(({ id }) => id === slide_id);
-  const layout = deck.design?.layouts.find(({ id }) => id === slide?.layout_id) ?? deck.design?.layouts[0];
-  const master = deck.design?.masters.find(({ id }) => id === layout?.master_id);
+function slideColors(design, slide) {
+  const layout = design?.layouts.find(({ id }) => id === slide.layout_id) ?? design?.layouts[0];
+  const master = design?.masters.find(({ id }) => id === layout?.master_id);
   return {
-    colors: { ...defaultThemeColors, ...(master?.theme ?? deck.design?.theme)?.colors },
-    background: (slide?.inherit_background ? layout?.background ?? master?.background : undefined) ?? slide?.background ?? '@lt1',
+    colors: { ...defaultThemeColors, ...(master?.theme ?? design?.theme)?.colors },
+    background: (slide.inherit_background ? layout?.background ?? master?.background : undefined) ?? slide.background ?? '@lt1',
   };
 }
 
@@ -173,9 +207,10 @@ const graphTools = new Set(['layout_graph', 'transform_graph']);
 const ONE_PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
 
 // library: loads the installed Lucide library, as for lucide_icons. draw: create_graph_icon of the core. together and concurrency: how a call
-// sends requests side by side, and how many. deck: an open deck by its handle. guidedInput: the input that a guided tool was given or that
-// it names by input_id. presetColors: the theme colors of a design preset, or none for a deck that has this design and keeps its own colors.
-export function createIconNames({ library, draw, together, concurrency, deck, guidedInput, presetColors }) {
+// sends requests side by side, and how many. document: the document of an open deck by its handle. guidedInput: the input that a guided tool
+// was given or that it names by input_id. presetColors: the theme colors of a design preset, or none for a deck that has this design and keeps
+// its own colors. designTokens: the design tokens of a deck.
+export function createIconNames({ library, draw, together, concurrency, document, guidedInput, presetColors, designTokens }) {
   // The icons drawn last, by name, color and stroke width, so that a preview and the call that applies it draw an icon once.
   const drawn = new Map();
   let find;
@@ -220,13 +255,26 @@ export function createIconNames({ library, draw, together, concurrency, deck, gu
     return found;
   }
 
-  // The colors that an icon meets: those of the slide it goes to, which an earlier operation of the same batch may have given another
-  // background, of a guided deck, whose brand color the call may change, of the design of a report, or of the theme in the input.
-  function surroundings(tool, input, path, around, preset) {
-    if (input.deck_id && !preset) {
+  // The groups of a graph once apply_graph has changed it: those that the call puts, the last one with an ID first, and those it had before.
+  function groupsAfter({ deck_id, slide_id, id, operations }) {
+    const managed = document(deck_id).parts?.find((part) => part.slide_id === slide_id && part.element_id === id);
+    return [...operations.filter(({ op }) => op === 'put_group').map(({ group }) => group).reverse(), ...(managed?.spec.data.graph?.groups ?? [])];
+  }
+
+  // The tokens of a deck whose slides a call composes with a pattern, where the colors of its icons depend on them: with an icon on the page
+  // itself that names no color, or with masters that may have themes of their own. The core reads them from the design, so the slides stay here.
+  function tokensFor({ width, height, design }, operations, named, options) {
+    if (!operations.some(composesPattern) || !named.some(({ icon, around }) => !icon.color && onPage(around.at(-1))) && !(design?.masters.length > 1)) return undefined;
+    return designTokens({ version: 1, title: '', width, height, design, slides: [{ id: 'empty', title: '', background: '@lt1', notes: '', elements: [] }] }, options);
+  }
+
+  // The colors that an icon meets: those of the slide it goes to, as the call leaves it, of a guided deck, whose brand color the call may
+  // change, of the design of a report, or of the theme in the input.
+  function surroundings(tool, input, around, { deck, preset, operations, tokens }) {
+    if (deck && !preset) {
       const { slide_id } = around.findLast((object) => object.slide_id) ?? {};
-      const painted = path[0] === 'operations' && input.operations.slice(0, path[1]).findLast((operation) => operation.op === 'set_slide_background' && operation.slide_id === slide_id);
-      return { ...slideColors(deck(input.deck_id), slide_id), ...(painted ? { background: painted.color } : {}) };
+      const slide = deck.slides.find(({ id }) => id === slide_id) ?? { inherit_background: true };
+      return { ...slideColors(deck.design, slideAfter(slide, operations, deck.design, tokens)), ...(tool === 'apply_graph' ? { groups: groupsAfter(input) } : {}) };
     }
     const colors = tool.endsWith('guided_presentation') ? guidedThemeColors({ ...guidedInput(input.input, input.input_id), ...input.set }.brand_color) : { ...defaultThemeColors, ...preset, ...input.theme?.colors };
     return { colors, background: '@lt1' };
@@ -240,9 +288,12 @@ export function createIconNames({ library, draw, together, concurrency, deck, gu
       if (!named.length) return input;
       const names = await libraryNames(named);
       if (graphTools.has(tool)) return input;
-      const preset = input.design_preset && await presetColors(input.design_preset, { signal }, input.deck_id && deck(input.deck_id));
+      const deck = input.deck_id && document(input.deck_id).deck;
+      const preset = input.design_preset && await presetColors(input.design_preset, { signal }, deck);
+      const operations = operationsOf(tool, input);
+      const tokens = deck && !preset && await tokensFor(deck, operations, named, { signal });
       const wanted = named.map(({ icon, path, around }, index) => {
-        const context = surroundings(tool, input, path, around, preset);
+        const context = surroundings(tool, input, around, { deck, preset, operations, tokens });
         const color = (icon.color?.startsWith('@') ? context.colors[icon.color.slice(1)] : icon.color ?? defaultColor(path, around, context)).toUpperCase();
         const stroke_width = icon.stroke_width ?? STROKE_WIDTH;
         return { key: `${names[index]} ${color} ${stroke_width}`, name: names[index], color, stroke_width };
@@ -257,16 +308,18 @@ export function createIconNames({ library, draw, together, concurrency, deck, gu
     },
 
     // For layout_graph and transform_graph. The core gets a one-pixel picture for each icon by name, and its answer gets the names back: the
-    // answer stays small enough to be sent on, and add_graph draws the icons in the colors of the slide it puts them on.
+    // answer stays small enough to be sent on, and add_graph draws the icons in the colors of the slide it puts them on. What marks a name is new
+    // in each call, so that no prepared icon has it, whatever its picture and its description are.
     async keepNames(input, send) {
       const names = new Map();
+      const mark = randomUUID();
       const marked = mapIcons(input, (icon) => {
         if (icon.name === undefined) return icon;
-        const alt = `icon by name ${names.size + 1}`;
+        const alt = `icon by name ${mark} ${names.size + 1}`;
         names.set(alt, icon);
         return { base64: ONE_PIXEL, mime_type: 'image/png', alt };
       });
-      return mapIcons(await send(marked), (icon) => icon.base64 === ONE_PIXEL && names.get(icon.alt) || icon);
+      return mapIcons(await send(marked), (icon) => names.get(icon.alt) ?? icon);
     },
   };
 }

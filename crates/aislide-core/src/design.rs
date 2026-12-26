@@ -47,7 +47,7 @@ pub(crate) fn color_slot(value: &str) -> &str {
     })
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeFonts {
     pub major: String, pub minor: String, pub east_asian: String, pub complex_script: String,
@@ -59,7 +59,7 @@ pub struct ThemeFonts {
     // Boxed so that the many by-value copies of a Document in a debug build do not each carry the markers inline.
     #[serde(default, skip_serializing_if = "crate::theme_fonts::UnsetFontSlots::is_empty")] pub unset: Box<crate::theme_fonts::UnsetFontSlots>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Theme { pub name: String, pub colors: BTreeMap<String, String>, pub fonts: ThemeFonts }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -86,6 +86,13 @@ impl SlideLayout {
 }
 
 impl Design {
+    /// The design that every new deck starts with, as it is on a page of this size.
+    pub(crate) fn starter(page: (u32, u32)) -> Self {
+        let mut design = Self::default();
+        crate::canvas::fit_templates(&mut design, page);
+        design
+    }
+
     /// The layout for a slide that brings its own content: one with nothing on it, or else one of the file with nothing to fill in. A theme may
     /// decorate that one.
     pub(crate) fn open_layout(&self) -> Option<&SlideLayout> {
@@ -363,7 +370,7 @@ pub fn assign_layout_with_options(deck: Deck, slide_id: &str, layout_id: &str, p
 
 /// `assign_layout_with_options`, and with `complete` every placeholder of the layout with its prompt, as a picture of the layout shows them.
 pub(crate) fn put_on_layout(mut deck: Deck, slide_id: &str, layout_id: &str, preserve_freeform: bool, complete: bool) -> Result<Deck> {
-    let design = deck.design.get_or_insert_with(Design::default);
+    let design = deck.design.get_or_insert_with(|| Design::starter((deck.width, deck.height)));
     let layout = resolve_layout(design, layout_id)?.clone();
     let numbered = deck.slides.iter().any(crate::fields::shows_numbers);
     let position = deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("slide not found".into()))?;
@@ -421,7 +428,7 @@ pub fn apply_theme(mut deck: Deck, mut theme: Theme) -> Result<Deck> {
     let default_layout = deck.design.as_ref().and_then(|design| design.layouts.first()).map(|layout| layout.id.clone());
     // Before the colors below are bound to the theme: a color that somebody chose is still told from white there.
     let before = deck.design.clone().unwrap_or_default();
-    deck.design.get_or_insert_with(Design::default).theme = theme.clone();
+    deck.design.get_or_insert_with(|| Design::starter((deck.width, deck.height))).theme = theme.clone();
     crate::design_presets::settle_ink(&mut deck, &before)?;
     for slide in &mut deck.slides {
         if slide.layout_id.as_ref().or(default_layout.as_ref()).is_some_and(|id| explicit_layouts.contains(id)) { continue; }

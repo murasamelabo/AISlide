@@ -4577,6 +4577,17 @@ test('MCP layout patterns are opt-in and resolve frames for the deck canvas', as
       ['support', { x: 848, y: 120, width: 384, height: 444 }],
       ['message', { x: 48, y: 588, width: 1184, height: 72 }],
     ]);
+    // The titles of a design preset, and those of a very large page, reach further down than the plain ones. The slots begin below them.
+    for (const [design_preset, width, height] of [['public', 1280, 720], ['minimal', 1280, 720], [undefined, 3840, 2160]]) {
+      const created = await enabled.call('create_presentation', { title: 'Synthetic slots below a title', ...(design_preset ? { setup: { design_preset } } : {}) });
+      const own = { deck_id: created.deck_id };
+      if (width !== 1280) await enabled.call('resize_canvas', { ...own, expected_revision: 0, width, height, mode: 'scale' });
+      const { frames, gaps } = await enabled.call('design_tokens', own);
+      const { body, slots: [left, right] } = await enabled.call('layout_patterns', { ...own, pattern_id: 'split/1-1' });
+      assert.deepEqual(body, Object.fromEntries(Object.entries(frames.body).map(([side, value]) => [side, Math.round(value)])), `${design_preset} ${width}`);
+      assert.ok(Math.min(left.frame.y, right.frame.y) >= frames.title.y + frames.title.height, `${design_preset} ${width}`);
+      assert.equal(right.frame.x - left.frame.x - left.frame.width, Math.round(gaps.contrast), `${design_preset} ${width}`);
+    }
     const ranked = await enabled.call('layout_patterns', { part_preset: 'grow/balanced' });
     assert.equal(ranked.part.sensitivity, 'strict');
     assert.equal(ranked.patterns[0].fit, 'stretch');

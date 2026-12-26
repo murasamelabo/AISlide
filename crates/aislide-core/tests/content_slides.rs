@@ -475,6 +475,31 @@ fn numbers_in_a_table_stand_at_the_right_and_its_rows_stay_rows() {
     }
 }
 
+/// Rows with a long text in each cell have room without bold names in the first column, and tables were taken that way before there were any.
+#[test]
+fn a_table_that_is_too_dense_for_bold_names_goes_without_them() {
+    let said = "Review the request with the team and the customer before the start of the work";
+    let lanes = |rows: usize, columns: usize, length: usize| json!({"title":"Who does what","pattern":{"id":"sequence/swimlane","count":2},"slots":{"lane-1":{"kind":"label","text":"Operations"},"lane-2":{"kind":"label","text":"Purchasing"},
+        "canvas":{"kind":"table","rows":vec![vec![said[..length].trim(); columns]; rows]}}});
+    let document = document(Some("trust"));
+    let bold = |result: &Value| -> Vec<bool> {
+        let table = element(slide(result), "c-canvas");
+        table["format"]["cells"].as_array().unwrap().iter().filter(|cell| cell["column"] == 0 && cell["row"] != 0).map(|cell| cell["style"]["text_style"]["bold"].as_bool().unwrap()).collect()
+    };
+    // The more rows there are, the less room is left: first the names are bold, then nothing but the header is, and in the end the table is refused. How long a text is
+    // that takes one line more in bold letters depends on the typeface.
+    let without: usize = [52, 56, 60, 64, 68, 72].into_iter().map(|length| {
+        let looks: Vec<Option<Vec<bool>>> = (1..=12).map(|rows| compose(&document, &lanes(rows, 3, length)).ok().map(|result| bold(&result))).collect();
+        let named = looks.iter().take_while(|look| look.as_ref().is_some_and(|bold| bold.iter().all(|bold| *bold))).count();
+        let taken = looks.iter().take_while(|look| look.is_some()).count();
+        assert!((2..12).contains(&taken) && named >= 1 && looks[named..taken].iter().flatten().all(|bold| bold.iter().all(|bold| !*bold)), "{length}: {looks:?}");
+        assert!(looks[taken..].iter().all(Option::is_none), "{length}: {looks:?}");
+        taken - named
+    }).sum();
+    assert!(without > 0, "every table that is taken has bold names");
+    assert!(compose(&document, &lanes(12, 3, 60)).unwrap_err().contains("table c-canvas does not fit at"));
+}
+
 /// The room around the text and the tracks of a table belong to the frames, so nothing gets tighter on another page.
 #[test]
 fn cards_and_tables_take_another_page_size() {
@@ -643,6 +668,25 @@ fn a_metric_keeps_its_value_large_and_its_icon_beside_it() {
         let around = if label["type"] == "shape" { 32.0 } else { 0.0 };
         assert!(frame(label)[3] < size(label) * 1.6 + around, "{preset:?}: {label}");
     }
+}
+
+/// The numbers of one design are larger than those of the others, but none among several is larger than one alone. All of them grow with the page.
+#[test]
+fn numbers_beside_each_other_are_not_larger_than_one_alone() {
+    let metric = |value: &str| json!({"kind":"metric","value":value,"label":"Requests"});
+    let several = json!({"title":"Three numbers","pattern":{"id":"columns/3"},"slots":{"column-1":metric("7"),"column-2":metric("8"),"column-3":metric("9")}});
+    let alone = json!({"title":"One number","pattern":{"id":"focus/kpi-hero"},"slots":{"metric":metric("7"),"context":text(&["All requests of the year."]),"evidence":text(&["The others needed a second person."])}});
+    let start = document(Some("dynamic"));
+    let [usual, large] = [[1280, 720], [1920, 1080]].map(|[width, height]| {
+        let there = execute_request(json!({"op":"resize_canvas","document":start,"expected_revision":start["revision"],"width":width,"height":height,"mode":"scale"})).unwrap()["document"].clone();
+        [(&several, "c-column-1-value"), (&alone, "c-metric-value")].map(|(spec, id)| {
+            let result = compose(&there, spec).unwrap();
+            let value = element(slide(&result), id);
+            // A frame says at most 120 px, so larger letters say their size themselves.
+            value["format"]["paragraphs"][0]["runs"][0]["style"]["font_size"].as_f64().unwrap_or(size(value))
+        })
+    });
+    assert!(usual == [120.0; 2] && large[0] > usual[0] && large[0] <= large[1], "{usual:?} and {large:?}");
 }
 
 #[test]
@@ -966,6 +1010,111 @@ fn the_names_of_lanes_are_whole_and_stand_beside_their_rows() {
     }
 }
 
+/// On a larger page the column with the names of the lanes is wider, so that they stay on one line with the text of that page, and the number of a tile is larger.
+#[test]
+fn names_and_numbers_are_as_large_as_their_page() {
+    let label = |text: &str| json!({"kind":"label","text":text});
+    let lanes = json!({"title":"Who does what","pattern":{"id":"sequence/swimlane","count":3},"slots":{"lane-1":label("Operations"),"lane-2":label("Infrastructure"),"lane-3":label("Procurement"),"canvas":{"kind":"table","rows":[["Q1","Q2"],["Order","Check"],["Pay","Close"],["Plan","Send"]]}}});
+    let hero = json!({"title":"One number","pattern":{"id":"focus/kpi-hero"},"slots":{"metric":{"kind":"metric","value":"94%","label":"Answered in time"},"context":text(&["All requests of the year."]),"evidence":text(&["The others needed a second person."])}});
+    let largest = |element: &Value| element["format"]["paragraphs"].as_array().into_iter().flatten().flat_map(|paragraph| paragraph["runs"].as_array().unwrap()).filter_map(|run| run["style"]["font_size"].as_f64()).fold(size(element), f64::max);
+    for preset in [None, Some("trust"), Some("luxury")] {
+        let start = document(preset);
+        let composed = |page: [u32; 2], spec: &Value| {
+            let there = execute_request(json!({"op":"resize_canvas","document":start,"expected_revision":start["revision"],"width":page[0],"height":page[1],"mode":"scale"})).unwrap()["document"].clone();
+            compose(&there, spec).unwrap_or_else(|error| panic!("{preset:?} {page:?}: {error}"))
+        };
+        let usual = [composed([1280, 720], &lanes), composed([1280, 720], &hero)];
+        for (page, factor) in [([1920, 1080], 1.5), ([2560, 1440], 2.0), ([3840, 2160], 3.0)] {
+            let name = format!("{preset:?} {page:?}");
+            let [names, number] = [composed(page, &lanes), composed(page, &hero)];
+            let measured = execute_request(json!({"op":"measure_layout","deck":names["document"]["deck"]})).unwrap();
+            for lane in ["c-lane-1", "c-lane-2", "c-lane-3"] {
+                let text = measured["measurements"].as_array().unwrap().iter().find(|text| text["element_id"] == lane).unwrap();
+                assert_eq!((&text["lines"], &text["overflow"]), (&json!(1), &json!(false)), "{name}: {text}");
+                let [there, here] = [&names, &usual[0]].map(|result| element(slide(result), lane));
+                assert!((frame(there)[2] - frame(here)[2] * factor).abs() < 1.1 && largest(there) > largest(here) * factor - 2.1, "{name}: {there}");
+            }
+            let [there, here] = [&number, &usual[1]].map(|result| largest(element(slide(result), "c-metric-value")));
+            assert!((there - here * factor).abs() < 2.1, "{name}: {there} for {here}");
+        }
+    }
+}
+
+/// The column with the names of the lanes is wider on a larger page as long as the table beside it has room. The longest cells that fit get all that they had before.
+#[test]
+fn the_names_of_lanes_leave_a_dense_table_its_room() {
+    let start = document(None);
+    let page = execute_request(json!({"op":"resize_canvas","document":start,"expected_revision":start["revision"],"width":1920,"height":1080,"mode":"scale"})).unwrap()["document"].clone();
+    // With words of one letter every line of a cell gains some of them in a wider table, whatever the font.
+    let words = "a o e n s ".repeat(20);
+    let column = |length: usize| {
+        let rows = vec![[words[..length].trim_end(); 2]; 12];
+        let label = |text: &str| json!({"kind":"label","text":text});
+        let made = compose(&page, &json!({"title":"Who does what","pattern":{"id":"sequence/swimlane","count":2},"slots":{"lane-1":label("Operations"),"lane-2":label("Finance"),"canvas":{"kind":"table","rows":rows}}}));
+        made.ok().map(|result| frame(element(slide(&result), "c-lane-1"))[2])
+    };
+    let (mut fits, mut full) = (10, words.len());
+    assert_eq!((column(fits), column(full)), (Some(240.0), None));
+    while full - fits > 1 {
+        let middle = (fits + full) / 2;
+        if column(middle).is_some() { fits = middle; } else { full = middle; }
+    }
+    assert_eq!(column(fits), Some(160.0), "{fits} letters");
+}
+
+/// Names that are too tall for their lanes beside a table or a chart get smaller. Then the space beside them does, and at last they are captions without
+/// an area. They stay whole all the time.
+#[test]
+fn names_that_are_too_tall_for_their_lanes_give_way_before_the_slide_is_refused() {
+    let table = json!({"kind":"table","rows":[["Step","State"],["Request","open"],["Check","done"]]});
+    let chart = json!({"kind":"chart","chart":{"kind":"column","categories":["Q1","Q2"],"series":[{"name":"Requests","values":[3,5],"color":"@accent1"}]}});
+    let composed = |document: &Value, names: &[String], canvas: &Value| {
+        let mut slots: serde_json::Map<String, Value> = names.iter().enumerate().map(|(lane, name)| (format!("lane-{}", lane + 1), json!({"kind":"label","text":name}))).collect();
+        slots.insert("canvas".into(), canvas.clone());
+        let result = compose(document, &json!({"title":"Who does what","pattern":{"id":"sequence/swimlane","count":names.len()},"slots":slots}))?;
+        let lanes: Vec<Value> = (1..=names.len()).map(|lane| element(slide(&result), &format!("c-lane-{lane}")).clone()).collect();
+        assert!(lanes.iter().all(|lane| fill(&result, lane["id"].as_str().unwrap()) <= 1.0), "{lanes:?}");
+        assert!(lanes.windows(2).all(|pair| size(&pair[0]) == size(&pair[1]) && bottom(&pair[0]) + 15.0 <= frame(&pair[1])[1]), "{lanes:?}");
+        Ok::<_, String>(lanes)
+    };
+    // So many lines are as high in one font as in another.
+    let stack = |count: usize| vec!["Q"; count].join("\n");
+    for preset in DESIGNS {
+        let document = document(preset);
+        let caption = tokens(&document)["type_scale"]["caption"].as_f64().unwrap();
+        for canvas in [&table, &chart] {
+            let [low, tall] = [1, if preset.is_none() { 6 } else { 4 }].map(|count| composed(&document, &vec![stack(count); 4], canvas).unwrap_or_else(|error| panic!("{preset:?} {count}: {error}")));
+            assert!((caption..size(&low[0])).contains(&size(&tall[0])), "{preset:?}: {} and {}", low[0], tall[0]);
+        }
+    }
+    let trust = document(Some("trust"));
+    // Every character is as wide as the text is high, so three lines have no room for the usual space beside them.
+    let close = composed(&trust, &vec!["会議".repeat(12); 5], &table).unwrap();
+    let space = close[0]["format"]["padding"]["left"].as_f64().unwrap();
+    assert!(close[0]["type"] == "shape" && space > 0.0 && space < 12.0, "{}", close[0]);
+    // As bold letters these lines would fill an area from edge to edge.
+    let plain = composed(&trust, &vec![stack(10); 2], &table).unwrap();
+    assert!(plain[0]["type"] == "text" && plain[0]["bold"] == false && size(&plain[0]) == 18.0, "{}", plain[0]);
+    assert!(composed(&trust, &vec![stack(11); 2], &table).unwrap_err().contains("overflows c-lane-"));
+}
+
+/// A message is as tall as its page asks for, and where the table above it needs the room as tall as its words.
+#[test]
+fn a_message_leaves_a_dense_table_its_room() {
+    let start = document(None);
+    let page = execute_request(json!({"op":"resize_canvas","document":start,"expected_revision":start["revision"],"width":1920,"height":1080,"mode":"scale"})).unwrap()["document"].clone();
+    // One row after the other gets one more line.
+    let height = |lines: usize| {
+        let rows: Vec<_> = (0..12).map(|row| [vec!["a"; 1 + (lines + 11 - row) / 12].join("\n"), "b".to_owned()]).collect();
+        let made = compose(&page, &json!({"title":"What is open","pattern":{"id":"compare/table-full"},"slots":{"table":{"kind":"table","rows":rows},"decision":{"kind":"callout","text":"Decide by Friday"}}}));
+        made.ok().map(|result| frame(element(slide(&result), "c-decision"))[3])
+    };
+    let heights: Vec<Option<f64>> = (0..36).map(height).collect();
+    let taken = heights.iter().take_while(|height| height.is_some()).count();
+    assert!((2..36).contains(&taken) && heights[taken..].iter().all(Option::is_none), "{heights:?}");
+    assert!(heights[0] >= Some(108.0) && heights[taken - 1] < heights[0], "{heights:?}");
+}
+
 /// Names beside an explanation keep the size of the design and end their lines where a reader pauses.
 #[test]
 fn the_names_beside_an_explanation_keep_their_words() {
@@ -1018,6 +1167,138 @@ fn sentences_beside_a_chart_or_a_card_take_the_lines_that_keep_their_words() {
                     assert!(ends[0] <= ends[1] + 0.5 && frame(words)[1] >= top(slide(&made), "c-content") + 8.0, "{preset:?}: the text ends at {} px, the card at {} px", ends[0], ends[1]);
                 }
             }
+        }
+    }
+}
+
+/// A long word in the name of a lane gets the space beside it before it is divided.
+#[test]
+fn a_long_word_in_the_name_of_a_lane_takes_the_space_beside_it() {
+    for preset in [None, Some("trust"), Some("stylish")] {
+        let whole: Vec<f64> = (8..=24).filter_map(|letters| {
+            let name = json!({"kind":"label","text":"n".repeat(letters)});
+            let table = json!({"kind":"table","rows":[["Step","State"],["Request","open"],["Check","done"]]});
+            let result = compose(&document(preset), &json!({"title":"Who does what","pattern":{"id":"sequence/swimlane","count":2},"slots":{"lane-1":name,"lane-2":{"kind":"label","text":"Team"},"canvas":table}})).unwrap_or_else(|error| panic!("{preset:?} {letters}: {error}"));
+            assert_eq!(element(slide(&result), "c-lane-1")["width"], 160.0);
+            let measured = execute_request(json!({"op":"measure_layout","deck":result["document"]["deck"]})).unwrap();
+            let name = measured["measurements"].as_array().unwrap().iter().find(|text| text["element_id"] == "c-lane-1").unwrap().clone();
+            assert_eq!(name["overflow"], false, "{preset:?} {letters}");
+            (name["lines"] == 1).then(|| name["measured_width"].as_f64().unwrap())
+        }).collect();
+        // There are 12 px beside a name, and 4 px at least.
+        assert!(whole.iter().any(|width| *width > 160.0 - 24.0) && whole.iter().all(|width| *width <= 160.0 - 8.0), "{preset:?}: {whole:?}");
+    }
+}
+
+/// The deck with one of its fields switched on for all slides.
+fn switched(document: &Value, kind: &str, text: &str) -> Value {
+    let field = json!({"master_id":document["deck"]["design"]["masters"][0]["id"],"kind":kind,"reference_date":"2026-12-26","text":text});
+    let deck = execute_request(json!({"op":"set_design_field","deck":document["deck"],"field":field})).unwrap();
+    execute_request(json!({"op":"new_document","id":"fields","deck":deck})).unwrap()
+}
+
+/// The same with a date, a footer and a number, in this order.
+fn with_fields(document: &Value, order: [&str; 3]) -> Value {
+    order.into_iter().fold(document.clone(), |document, kind| switched(&document, kind, if kind == "footer" { "Harbor office" } else { "" }))
+}
+
+/// The date, the footer and the number of a slide: the words and the place of each.
+fn fields(slide: &Value) -> Vec<(&str, &str, [f64; 4])> {
+    let kinds = ["date", "footer", "slide_number"].into_iter();
+    kinds.flat_map(|kind| elements(slide).iter().filter(move |element| element["format"]["placeholder"]["kind"] == kind).map(move |element| (kind, element["text"].as_str().unwrap(), frame(element)))).collect()
+}
+
+fn halves(footer: &str) -> Value { json!({"title":"What is open","footer":footer,"pattern":{"id":"split/1-1"},"slots":{"left":text(&["One"]),"right":text(&["Two"])}}) }
+
+/// A slide has the date, the footer and the number as soon as they are switched on for its deck, and is an empty one all the same. It looks alike whether they are switched
+/// on before it is composed or afterwards, and whichever comes first.
+#[test]
+fn a_slide_with_nothing_but_the_fields_of_its_deck_is_an_empty_one() {
+    let blocks = json!({"title":"What is open","footer":"Source: synthetic","blocks":[card("One", "First")]});
+    let pattern = json!({"title":"What is open","pattern":{"id":"split/1-1"},"slots":{"left":text(&["One"]),"right":text(&["Two"])}});
+    let orders = [["date", "footer", "slide_number"], ["footer", "slide_number", "date"], ["slide_number", "date", "footer"]];
+    for design in DESIGNS {
+        for spec in [&blocks, &pattern] {
+            let slides: Vec<Value> = orders.into_iter().flat_map(|order| {
+                let before = compose(&with_fields(&document(design), order), spec).unwrap_or_else(|error| panic!("{design:?} {order:?}: {error}"));
+                let after = with_fields(&compose(&document(design), spec).unwrap()["document"], order);
+                [slide(&before).clone(), after["deck"]["slides"][0].clone()]
+            }).collect();
+            let shown: Vec<_> = fields(&slides[0]).into_iter().map(|(kind, words, _)| (kind, words)).collect();
+            assert_eq!(shown, [("date", "12/26/2026"), ("footer", "Harbor office"), ("slide_number", "1")], "{design:?} {spec}");
+            for slide in &slides { assert_eq!(fields(slide), fields(&slides[0]), "{design:?} {spec}"); }
+        }
+        // A slide that is filled with a pattern has them like the others of its deck, whenever it was inserted. One that opens a chapter has only the date.
+        let dated = with_fields(&document(design), orders[0]);
+        let inserted = json!([{"op":"insert","id":"next","after":"slide-1","title":"Next"},{"op":"insert","id":"chapter","after":"next","title":"Chapter"}]);
+        let longer = execute_request(json!({"op":"edit_slides","document":dated,"expected_revision":dated["revision"],"operations":inserted})).unwrap()["document"].clone();
+        let chapter = json!({"title":"Chapter","pattern":{"id":"structure/section"},"slots":{}});
+        let filled = [("next", &pattern), ("chapter", &chapter)].map(|(slide, spec)| json!({"op":"compose_slide","slide_id":slide,"id":format!("c-{slide}"),"spec":spec}));
+        let filled = execute_request(json!({"op":"apply_operations","document":longer,"expected_revision":longer["revision"],"expected_hash":longer["hash"],"operations":filled})).unwrap();
+        let shown = |at: usize| fields(&filled["document"]["deck"]["slides"][at]).into_iter().map(|(kind, words, _)| (kind.to_owned(), words.to_owned())).collect::<Vec<_>>();
+        assert_eq!(shown(1), [("date", "12/26/2026"), ("footer", "Harbor office"), ("slide_number", "2")].map(|(kind, words)| (kind.to_owned(), words.to_owned())), "{design:?}");
+        assert_eq!(shown(2), [("date".to_owned(), "12/26/2026".to_owned())], "{design:?}");
+    }
+    // What somebody has moved, written or added is content, and it is never replaced.
+    let dated = with_fields(&document(Some("public")), orders[0]);
+    let first = &dated["deck"]["slides"][0];
+    let at = |kind: &str| elements(first).iter().position(|element| element["format"]["placeholder"]["kind"] == kind).unwrap();
+    let own = |change: &dyn Fn(&mut Value)| { let mut deck = dated["deck"].clone(); change(&mut deck["slides"][0]["elements"]); execute_request(json!({"op":"new_document","id":"own","deck":deck})).unwrap() };
+    let moved = own(&|elements| { elements[at("date")]["x"] = json!(300.0); elements[at("date")]["format"]["inherit_layout"] = json!(false); });
+    let written = own(&|elements| { elements[at("footer")]["text"] = json!("Valley office"); elements[at("footer")]["format"]["paragraphs"] = json!([]); });
+    let added = own(&|elements| { let mut text = elements[at("footer")].clone(); (text["id"], text["format"]) = (json!("own"), json!({})); elements.as_array_mut().unwrap().push(text); });
+    for (case, document) in [("moved", moved), ("written", written), ("added", added)] {
+        let error = compose(&document, &pattern).unwrap_err();
+        assert!(error.contains("requires a new empty slide"), "{case}: {error}");
+    }
+}
+
+/// The source line of a slide says what it says, whatever footer the deck gets. It takes the place of the footer of a design, and stands beside the one of another deck.
+#[test]
+fn a_source_line_keeps_its_words_when_the_deck_gets_a_footer() {
+    for design in DESIGNS {
+        let start = document(design);
+        let composed = compose(&start, &halves("Source: synthetic")).unwrap()["document"].clone();
+        let later = switched(&composed, "footer", "Harbor office");
+        let before = compose(&switched(&start, "footer", "Harbor office"), &halves("Source: synthetic")).unwrap()["document"].clone();
+        for (words, document) in [("Harbor office", &later), ("Valley office", &switched(&later, "footer", "Valley office")), ("Harbor office", &before), ("Valley office", &switched(&before, "footer", "Valley office"))] {
+            let slide = &document["deck"]["slides"][0];
+            assert_eq!(element(slide, "c-footer")["text"], "Source: synthetic", "{design:?}");
+            let shown: Vec<_> = fields(slide).into_iter().filter(|(kind, ..)| *kind == "footer").map(|(_, words, _)| words).collect();
+            assert_eq!(shown, [if design.is_some() { "Source: synthetic" } else { words }], "{design:?}");
+        }
+    }
+}
+
+/// A source line keeps all its words. A long one gets the smallest size of its design and then a second line; it never runs under the number behind it nor over what is above.
+#[test]
+fn a_long_source_line_gets_a_second_line_and_ends_before_the_number() {
+    let sentence = "Source: a survey of the visitors of the harbor, with all the answers that came by post and those that people gave at the counter, without the ones of the staff and of the crews that stayed there";
+    let cover = |footer: &str| json!({"title":"What is open","footer":footer,"pattern":{"id":"structure/cover"},"slots":{"subtitle":text(&["In the harbor"])}});
+    let lengths = [40, 80, 100, 120, 140, 160, 180, sentence.len()];
+    let mut starts: Vec<(String, Value)> = DESIGNS.into_iter().map(|design| (format!("{design:?}"), document(design))).collect();
+    starts.push(("a deck with numbers of its own".into(), switched(&document(None), "slide_number", "")));
+    for (name, start) in &starts {
+        for (what, spec) in [("a slide", &halves as &dyn Fn(&str) -> Value), ("a cover", &cover)] {
+            let mut counts = Vec::new();
+            for length in lengths {
+                let (case, line) = (format!("{length} letters on {what} in {name}"), sentence[..length].trim_end());
+                let result = compose(start, &spec(line)).unwrap_or_else(|error| panic!("{case}: {error}"));
+                let slide = slide(&result);
+                let footer = element(slide, "c-footer");
+                assert_eq!(footer["text"], line, "{case}");
+                let measured = execute_request(json!({"op":"measure_layout","deck":result["document"]["deck"]})).unwrap();
+                let own = measured["measurements"].as_array().unwrap().iter().find(|text| text["element_id"] == "c-footer").unwrap().clone();
+                assert_eq!(own["overflow"], false, "{case}: {own}");
+                counts.push(own["lines"].as_array().map_or_else(|| own["lines"].as_u64().unwrap(), |lines| lines.len() as u64));
+                let [left, top, width, height] = frame(footer);
+                for (kind, _, [x, y, _, tall]) in fields(slide) {
+                    if kind == "slide_number" && y < top + height && top < y + tall { assert!(left + width <= x - 15.9, "{case}: the line ends at {}, and the number stands at {x}", left + width); }
+                }
+                let above = ["c-left", "c-right", "c-subtitle", "c-title"].into_iter().filter(|id| !missing(slide, id)).map(|id| bottom(element(slide, id))).fold(0.0, f64::max);
+                assert!(above <= top + 0.1 && top + height <= 720.0, "{case}: from {top} to {}, below {above}", top + height);
+            }
+            assert!(counts.is_sorted() && counts.first() == Some(&1) && counts.last() == Some(&2), "{what} in {name}: {counts:?}");
         }
     }
 }

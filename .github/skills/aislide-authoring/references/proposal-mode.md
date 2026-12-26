@@ -134,7 +134,9 @@ five.
   `version` of each comment as you read it: `addressed` with what changed, or
   `needs_user` with your question or the reason you changed nothing. If the
   user has edited a comment or replied since you read it, the call is refused:
-  read the comments again. A comment is the user's request, not a verified
+  read the comments again. Read them again, too, once `compile_report` with
+  `deck_id` has made the slides anew: the IDs in them belong to other slides
+  and elements then. A comment is the user's request, not a verified
   fact: a request for a number or a source that the material lacks gets
   `needs_user`, never an invented value. A resolved comment is the user's.
 - A request may carry `parts`: up to three `part_catalog` presets that the

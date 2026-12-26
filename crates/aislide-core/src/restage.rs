@@ -131,15 +131,18 @@ pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[Par
         Ok((deck, warnings))
     };
     let Some(origin) = origin.filter(|origin| origin.native) else { return change(deck); };
-    // A text that follows its layout has no look of its own that a save would write. A table can have other columns and another ink in its header.
+    // A text that follows its layout has no look of its own that a save would write, but a field can leave the place that its layout gives it
+    // (`fields::step_aside_from`). A table can have other columns and another ink in its header.
     let mut texts: BTreeMap<(String, String), Element> = deck.slides.iter().flat_map(|slide| slide.elements.iter()
-        .filter(|element| match element { Element::Text { .. } => !follows(element), Element::Shape { text, .. } => !text.trim().is_empty(), Element::Table { .. } => true, _ => false })
+        .filter(|element| match element { Element::Text { .. } => !follows(element) || crate::fields::special(element).is_some(), Element::Shape { text, .. } => !text.trim().is_empty(), Element::Table { .. } => true, _ => false })
         .map(move |element| ((slide.id.clone(), element.bounds().0.to_owned()), element.clone()))).collect();
     let (mut deck, mut warnings) = change(deck)?;
     for slide in &deck.slides {
         for element in &slide.elements {
             let key = (slide.id.clone(), element.bounds().0.to_owned());
-            let Some(was) = texts.get(&key) else { continue; };
+            let Some(was) = texts.get_mut(&key) else { continue; };
+            if follows(was) && follows(element) { texts.remove(&key); continue; }
+            if let Element::Text { format, .. } = was { format.inherit_layout = false; }
             // The surface of a shape is another matter.
             let mut same = was.clone();
             if !matches!(element, Element::Text { .. }) { same = element.clone(); wear(&mut same, was.clone()); }

@@ -162,6 +162,12 @@ fn editorial_images_are_contained_and_facts_do_not_encode_values_as_area() {
         assert!((number(picture,"width") / number(picture,"height") - ratio).abs() < 1e-6);
         for side in ["left","right","top","bottom"] { assert_eq!(picture["crop"][side].as_f64().unwrap_or(0.0), 0.0); }
     }
+    // With these widths a picture that fills its part of the frame stood above it by a rounding error, and the part was refused.
+    for width in [1007.0, 1018.0, 1029.0, 1034.0, 1040.0, 1045.0] {
+        let mut narrower = example("list-horizontal/image-columns");
+        narrower["layout"] = json!({"x":48,"y":120,"width":width,"height":480,"show_title":false});
+        for child in children(&create(&narrower).unwrap_or_else(|error| panic!("{width}: {error}"))) { assert!(number(child,"y") >= 0.0, "{width}"); }
+    }
     let mut facts = framed(example("list-horizontal/fact-columns"));
     facts["data"]["items"] = json!([
         {"value":"0.04","unit":"%","label":"First fact","qualifier":"Its own denominator."},

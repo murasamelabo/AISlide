@@ -1,4 +1,4 @@
-﻿use super::{PartLook, PartSpec};
+﻿use super::{PartLayout, PartLook, PartSpec};
 use crate::{document::{Document, ImportedOrigin, Transaction, TransactionResult}, model::{Deck, Element}, native::{NativeDeck, properties, is_shape}, package::Package, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Serialize, Deserialize};
@@ -360,7 +360,7 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
                 }
             }
         }
-        if let Some(number) = value.get("stroke_width").and_then(serde_json::Value::as_f64).filter(|number| *number > 0.0) { value["stroke_width"] = json!((number * factor).max(0.5)); }
+        if let Some(number) = value.get("stroke_width").and_then(serde_json::Value::as_f64).filter(|number| *number > 0.0) { value["stroke_width"] = json!((number * factor).clamp(0.5, 20.0)); }
         if value["type"] == "table" {
             let mut table: Element = serde_json::from_value(value.take())?;
             if let Element::Table { width, height, format, .. } = &mut table { format.follow_frame(*width, *height); format.scale_cells(horizontal, vertical, factor); }
@@ -385,6 +385,13 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
         follow(element, &mut kept);
     }
     Ok(kept)
+}
+
+/// The frame of a drawing of this size in the middle of its place, as large as it fits there.
+fn contained(place:&PartLayout,width:f64,height:f64)->[f64;4] {
+    let scale=(place.width/width).min(place.height/height);
+    let (width,height)=(width*scale,height*scale);
+    [place.x+(place.width-width)/2.0,place.y+(place.height-height)/2.0,width,height]
 }
 
 pub fn change(document:&Document,expected_revision:u64,slide_id:&str,id:&str,spec:&PartSpec,update:bool)->Result<TransactionResult> {
@@ -635,23 +642,71 @@ pub(crate) fn beside(spec:&PartSpec,body:impl FnOnce()->Option<f64>)->Option<f64
     body().map(|size|size.clamp(8.0,120.0))
 }
 
+/// The review notes that an edit of a part loses and its warnings, or why it failed: `PartFailure::Overflow` where the drawing for the usual page has texts
+/// without room once it has the size of the part.
+type Changed=std::result::Result<(Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>),super::PartFailure>;
+
+/// The place that a slide has for a part without a layout: the region of its own layout, or the share of a page that is smaller than the usual one. A part
+/// that is updated has it as long as it stands there, and on such a smaller page the place that its definition names. The second value tells whether the
+/// part was drawn for it.
+fn place(deck:&Deck,parts:&[PartInstance],slide_id:&str,id:&str,spec:&PartSpec,update:bool)->Option<(PartLayout,bool)> {
+    let titled=|spec:&PartSpec|!spec.title.trim().is_empty();
+    let place=PartLayout {show_title:titled(spec),..crate::canvas::region_of_part(deck,slide_id).or_else(||crate::canvas::place_of_part(deck,slide_id))?};
+    if !update {return Some((place,false));}
+    let part=parts.iter().find(|part|part.slide_id==slide_id && part.element_id==id && part.text_finish.is_none())?;
+    if let Some(layout)=&part.spec.layout {
+        // The band of the title comes and goes with it. Without a title before and now it stays as it is, also as an empty strip.
+        let show_title=if titled(spec)==titled(&part.spec) {layout.show_title} else {titled(spec)};
+        let kept=crate::canvas::lacks_room(deck) || [layout.width,layout.height]==[place.width,place.height];
+        return kept.then(||(PartLayout {show_title,..layout.clone()},true));
+    }
+    let (_,x,y,width,height)=deck.slides.iter().find(|slide|slide.id==slide_id)?.elements.iter().find(|element|element.bounds().0==id)?.bounds();
+    contained(&place,width,height).iter().zip([x,y,width,height]).all(|(middle,own)|(middle-own).abs()<0.01).then_some((place,false))
+}
+
 /// `change_in_deck` for a new part whose text may become as large as `text_up_to`: that of the slide it is composed on.
+///
+/// A part without a layout is drawn for the usual page and brought to its size. Where a text is clipped in that, it is drawn for the place that its slide has
+/// for it, and where it does not fit there either, with boxes that are planned for texts of the least size.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn change_with_text(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str,spec:&PartSpec,update:bool,text_up_to:Option<f64>,native_guard:&mut NativeRegenerationGuard<'_>)->Result<(Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>)> {
+    if spec.layout.is_some() {return change_once(deck,parts,slide_id,id,spec,update,text_up_to,false,native_guard).map_err(super::PartFailure::into_error);}
+    let mut placed=place(deck,parts,slide_id,id,spec,update).map(|(layout,known)|(PartSpec {layout:Some(layout),..spec.clone()},known));
+    // A part that got its place when it was new keeps it, whatever its text is now.
+    if let Some((placed,_))=placed.take_if(|(_,known)|*known) {
+        if let Ok(changed)=change_once(deck,parts,slide_id,id,&placed,true,None,false,native_guard) {return Ok(changed);}
+    }
+    let clipped=match change_once(deck,parts,slide_id,id,spec,update,text_up_to,false,native_guard) {
+        Err(super::PartFailure::Overflow(texts))=>super::PartFailure::Overflow(texts).into_error(),
+        changed=>return changed.map_err(super::PartFailure::into_error),
+    };
+    if let Some((placed,_))=placed {
+        let text_up_to=beside(&placed,||crate::design_tokens::resolve(deck).ok().map(|tokens|tokens.type_scale.body));
+        if let Ok(changed)=change_once(deck,parts,slide_id,id,&placed,update,text_up_to,false,native_guard) {return Ok(changed);}
+    }
+    change_once(deck,parts,slide_id,id,spec,update,text_up_to,true,native_guard).map_err(|_|clipped)
+}
+
+/// `change_with_text` with one drawing. `planned` plans the boxes of a part without a layout for the size that its texts have in the end.
+#[allow(clippy::too_many_arguments)]
+fn change_once(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str,spec:&PartSpec,update:bool,text_up_to:Option<f64>,planned:bool,native_guard:&mut NativeRegenerationGuard<'_>)->Changed {
     let recorded=parts.iter().find(|part|update && part.slide_id==slide_id && part.element_id==id);
-    // A new part without a place of its own is drawn for the usual page, and its corners grow with the rest of it.
-    let factor=if update || spec.layout.is_some() {1.0} else {crate::canvas::share((f64::from(deck.width),f64::from(deck.height))).0.max(1.0)};
+    // A part without a place of its own is drawn for the usual page, and its corners grow with the rest of it.
+    let factor=if spec.layout.is_some() {1.0} else {crate::canvas::share((f64::from(deck.width),f64::from(deck.height))).0.max(1.0)};
     let cards=PartLook::on(deck,factor);
     let look=recorded.map_or(cards,|part|PartLook::kept(&part.spec,part.look,cards));
     let labels=recorded.map(|part|super::charts::broken(&part.spec)).unwrap_or_default();
-    super::with_look(look,||super::charts::keeping(labels,||change_with_look(deck,parts,slide_id,id,spec,update,text_up_to,look,native_guard)))
+    super::with_look(look,||super::charts::keeping(labels,||change_with_look(deck,parts,slide_id,id,spec,update,text_up_to,look,planned,native_guard)))
 }
 
-/// `change_with_text` inside `with_look`: `look` is the look that all of its drawings have.
+/// `change_once` inside `with_look`: `look` is the look that all of its drawings have.
 #[allow(clippy::too_many_arguments)]
-fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str,spec:&PartSpec,update:bool,text_up_to:Option<f64>,look:PartLook,native_guard:&mut NativeRegenerationGuard<'_>)->Result<(Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>)> {
-    if !update && parts.len()>=128 {return Err(Error::Limit("more than 128 metadata parts".into()));}
+fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str,spec:&PartSpec,update:bool,text_up_to:Option<f64>,look:PartLook,planned:bool,native_guard:&mut NativeRegenerationGuard<'_>)->Changed {
+    if !update && parts.len()>=128 {return Err(Error::Limit("more than 128 metadata parts".into()).into());}
     let page_index=deck.slides.iter().position(|slide|slide.id==slide_id).ok_or_else(||Error::Invalid("unknown part slide".into()))?;
+    let (page,_)=crate::canvas::share((f64::from(deck.width),f64::from(deck.height)));
+    let region=crate::canvas::region_of_part(deck,slide_id).filter(|_|!update);
+    let found=crate::canvas::is_found(deck,slide_id,spec);
     let slide=&mut deck.slides[page_index];
     let fallback=crate::design::Theme::default();
     let existing=parts.iter().position(|part|part.slide_id==slide_id && part.element_id==id);
@@ -661,10 +716,10 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
     let mut finish=None;
     if update {
         let index=existing.ok_or_else(||Error::Invalid("part metadata missing".into()))?;
-        if parts[index].stale {return Err(stale(&parts[index],(deck.width,deck.height)));}
+        if parts[index].stale {return Err(stale(&parts[index],(deck.width,deck.height)).into());}
         let current=slide.elements.iter().find(|element|element.bounds().0==id).ok_or_else(||Error::Conflict("part element missing".into()))?;
-        if !render_matches(current,&parts[index].render_sha256) {return Err(Error::Conflict(format!("part metadata is stale after an earlier edit in this batch: {id} on slide {slide_id}. Update the part before that edit, or leave the edit out")));}
-        if crate::model::element_list(std::slice::from_ref(current)).iter().any(|element|element.visual().is_some_and(|visual|visual.locked || visual.hidden)) {return Err(Error::Unsupported("unlock and show the managed part before updating".into()));}
+        if !render_matches(current,&parts[index].render_sha256) {return Err(Error::Conflict(format!("part metadata is stale after an earlier edit in this batch: {id} on slide {slide_id}. Update the part before that edit, or leave the edit out")).into());}
+        if crate::model::element_list(std::slice::from_ref(current)).iter().any(|element|element.visual().is_some_and(|visual|visual.locked || visual.hidden)) {return Err(Error::Unsupported("unlock and show the managed part before updating".into()).into());}
         let same_layout=spec.layout.as_ref().is_none_or(|layout|parts[index].spec.layout.as_ref().is_some_and(|previous| [previous.x,previous.y,previous.width,previous.height]==[layout.x,layout.y,layout.width,layout.height]));
         if let (Some(rules),Element::Group {view_width,view_height,..})=(&parts[index].text_finish,current) {
             // Guided creation drew the part at its layout and then fitted it to the body of its slide: an update does the same.
@@ -691,45 +746,51 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
         native_guard.check(slide,id)?;
     }
     // An update may keep a band that is already empty, but must not introduce one.
-    if !(update && existing.is_some_and(|index| super::title_band_empty(&parts[index].spec))) { super::validate_title_band(spec)?; }
+    if !(found || update && existing.is_some_and(|index| super::title_band_empty(&parts[index].spec))) { super::validate_title_band(spec)?; }
     let slide_theme = crate::design::slide_theme(slide,deck.design.as_ref()).unwrap_or(&fallback).clone();
-    let hint=finish.as_ref().and_then(|(rules,(width,height),_)|crate::guided::finish_hint(rules,&effective_spec,*width,*height));
+    // The size that a part without a layout is brought to.
+    let size=if let Some(region)=&region {let [..,width,height]=contained(region,1152.0,512.0);Some([width,height])}
+        else {slide.elements.iter().find(|element|update && element.bounds().0==id).and_then(|element|match element {Element::Group {view_width,view_height,..}=>Some([*view_width,*view_height]),_=>None})};
+    let hint=match (&finish,size) {
+        (Some((rules,(width,height),_)),_)=>crate::guided::finish_hint(rules,&effective_spec,*width,*height),
+        (None,Some([width,height])) if planned=>Some(super::TextHint {floor:8.0,line_spacing:1.15,paragraph_spacing:0.0,horizontal:width/1152.0,vertical:height/512.0}),
+        _=>None,
+    };
     let text_up_to=text_up_to.or_else(||existing.and_then(|index|parts[index].text_up_to));
     let (created,mut declared)=crate::graphs::with_decorative_pictures(||super::with_text_hint(hint,||super::enlarge::create(id,&effective_spec,&slide_theme,text_up_to)));
     let (mut element,locations)=created.map_err(super::PartFailure::into_error)?;
     // Drawings that were given up for this one have noted their icons as well.
     declared.retain(|picture|crate::model::element_list(std::slice::from_ref(&element)).iter().any(|drawn|drawn.bounds().0==picture.as_str()));
     let is_diagram = matches!(effective_spec.data, super::PartData::Diagram { .. } | super::PartData::Swimlane { .. } | super::PartData::Architecture { .. });
-    if !update && effective_spec.layout.is_none() {
-        let region = deck.design.as_ref().and_then(|design| design.layouts.iter().find(|layout| Some(&layout.id) == slide.layout_id.as_ref() && layout.id == "preset-visual-content"))
-            .and_then(|layout| layout.elements.iter().find(|element| element.bounds().0 == "preset-visual-region"));
-        if let (Some(region), Element::Group { x, y, width, height, .. }) = (region, &mut element) {
-            let (_, left, top, region_width, region_height) = region.bounds();
-            let scale = (region_width / *width).min(region_height / *height);
-            *width *= scale; *height *= scale;
-            *x = left + (region_width - *width) / 2.0; *y = top + (region_height - *height) / 2.0;
-            let target = (*width, *height);
+    // On a page that is larger than the usual one all of a part without a layout is larger, its text included. In the region of a layout it grows as far as it
+    // has room, and an update finds the size that the part got when it was new.
+    let mut larger = false;
+    if let (true, Element::Group { view_width, view_height, .. }) = (page > 1.0 && effective_spec.layout.is_none() && finish.is_none(), &element) {
+        let (across, down) = match (&region, size) {
+            (Some(region), _) => { let [.., width, _] = contained(region, *view_width, *view_height); (width / view_width, width / view_width) }
+            (None, Some([width, height])) => (width / view_width, height / view_height),
+            (None, None) => (page, page),
+        };
+        larger = across > 1.0 && (across - down).abs() < 1e-6;
+        if larger { crate::canvas::enlarge(&mut element, across); }
+    }
+    if let (None, Some(region), Element::Group { x, y, width, height, .. }) = (&effective_spec.layout, &region, &mut element) {
+        [*x, *y, *width, *height] = contained(region, *width, *height);
+        let target = (*width, *height);
+        if !larger {
             // Scaling the part into the region scaled the padding of its cards with it: every kind of part gets the 8px floor back where
             // its text still fits (issues 98 and 144), as guided creation does after fitting a part into the body frame.
             resize_canvas(&mut element, target.0, target.1)?;
             crate::graphs::restore_part_padding(&mut element, is_diagram, &slide_theme)?;
-            let overflows = super::layout_overflows(&element, &slide_theme)?;
-            if !overflows.is_empty() { return Err(super::PartFailure::Overflow(super::part_overflow_details(&effective_spec.preset, overflows, &locations)).into_error()); }
-        } else if let Element::Group { x, y, width, height, .. } = &mut element {
-            // On a page that is larger than the usual one all of the part is larger, its text included.
-            let (factor, _) = crate::canvas::share((f64::from(deck.width), f64::from(deck.height)));
-            if factor > 1.0 {
-                (*x, *y, *width, *height) = (*x * factor, *y * factor, *width * factor, *height * factor);
-                let target = (*width, *height);
-                resize_canvas(&mut element, target.0, target.1)?;
-            }
         }
+        let overflows = super::layout_overflows(&element, &slide_theme)?;
+        if !overflows.is_empty() { return Err(super::PartFailure::Overflow(super::part_overflow_details(&effective_spec.preset, overflows, &locations))); }
     }
     if finish.is_none() {
         super::end_lines(&mut element,&effective_spec,&slide_theme)?;
         // The label and the detail of a node are one text by now, in the frame of its shape. A diagram that an export would refuse for that is refused here.
         if is_diagram && native_guard.measured {
-            if let Some(overflow)=super::layout_overflow(&element,&slide_theme)? {return Err(Error::Invalid(super::frame_clipping_message(&overflow,&locations)));}
+            if let Some(overflow)=super::layout_overflow(&element,&slide_theme)? {return Err(Error::Invalid(super::frame_clipping_message(&overflow,&locations)).into());}
         }
     }
     let native_sha256=existing.and_then(|index|parts[index].native_sha256.clone());
@@ -738,7 +799,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
     let mut warnings = Vec::new();
     if update {
         let index=existing.ok_or_else(||Error::Invalid("part metadata missing".into()))?;
-        if parts[index].stale {return Err(stale(&parts[index],(deck.width,deck.height)));}
+        if parts[index].stale {return Err(stale(&parts[index],(deck.width,deck.height)).into());}
         let target_frame = slide.elements.iter().find(|element| element.bounds().0 == id)
             .ok_or_else(|| Error::Conflict("part element missing".into()))?
             .clone();
@@ -747,17 +808,17 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
             // Only after the fit, which must not scale the padding that a shape has by default.
             if native_sha256.is_some() { explicit_native_padding(&mut element); }
             if let (true,Element::Group{x,y,width,height,..})=(*same_layout,&mut element) {let bounds=target_frame.bounds();*x=bounds.1;*y=bounds.2;*width=bounds.3;*height=bounds.4;}
-            if let Some(message)=crate::guided::finished_overflow(slide_id,&element,&effective_spec,rules,&locations,&slide_theme)? {return Err(Error::Invalid(message));}
+            if let Some(message)=crate::guided::finished_overflow(slide_id,&element,&effective_spec,rules,&locations,&slide_theme)? {return Err(Error::Invalid(message).into());}
         } else if effective_spec.layout.is_none() {
-            if let Element::Group { view_width, view_height, .. } = &target_frame {
-                let kept=resize_canvas(&mut element, *view_width, *view_height)?;
+            if let (Some([width, height]), false) = (size, larger) {
+                let kept=resize_canvas(&mut element, width, height)?;
                 super::settle_fitted(id,&effective_spec,&mut element,&kept,&slide_theme)?;
             }
             if let Element::Group{x,y,width,height,..}=&mut element {let bounds=target_frame.bounds();*x=bounds.1;*y=bounds.2;*width=bounds.3;*height=bounds.4;}
             // The part is drawn again at its canvas size and scaled into the frame it has, so the padding floor is restored again too.
-            crate::graphs::restore_part_padding(&mut element, is_diagram, &slide_theme)?;
+            if !larger { crate::graphs::restore_part_padding(&mut element, is_diagram, &slide_theme)?; }
             let overflows = super::layout_overflows(&element, &slide_theme)?;
-            if !overflows.is_empty() { return Err(super::PartFailure::Overflow(super::part_overflow_details(&effective_spec.preset, overflows, &locations)).into_error()); }
+            if !overflows.is_empty() { return Err(super::PartFailure::Overflow(super::part_overflow_details(&effective_spec.preset, overflows, &locations))); }
         }
         let current=slide.elements.iter_mut().find(|element|element.bounds().0==id).ok_or_else(||Error::Conflict("part element missing".into()))?;
         // The children are drawn again under new IDs: settings made for them follow, or go with the children that are gone.
@@ -768,7 +829,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
         declare_table_headers(&mut slide.review,&effective_spec,&element);
         *current=element.clone();
     } else {
-        if existing.is_some() || slide.elements.iter().any(|element|element.bounds().0==id) {return Err(Error::Conflict("part identity already exists".into()));}
+        if existing.is_some() || slide.elements.iter().any(|element|element.bounds().0==id) {return Err(Error::Conflict("part identity already exists".into()).into());}
         slide.elements.push(element.clone());
         declare_decoration(&mut slide.review,&declared);
         declare_table_headers(&mut slide.review,&effective_spec,&element);

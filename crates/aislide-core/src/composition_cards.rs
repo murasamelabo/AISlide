@@ -29,7 +29,7 @@ const HEAD_NUMBER: f64 = 1.4;
 const BESIDE: f64 = 14.0;
 /// The same for cards that are too low for an icon above the text.
 const NARROW: f64 = 8.0;
-/// Size of the one metric that a slide is about, on a page of 720 px, where its tile has room for it.
+/// Size of the one metric that a slide is about, on a page of 720 px, where its tile has room for it. No other metric is larger.
 const HERO: f64 = 120.0;
 /// Characters of full width that a card may have to be a tile whatever its width.
 const KEYWORD: f64 = 14.0;
@@ -767,8 +767,8 @@ impl Page<'_> {
 
     /// Largest size at which a value stays on one line of `width` and within `height`.
     fn value_size(&self, slot: &PlacedSlot, value: &str, width: f64, height: f64, largest: f64) -> Result<f64> {
-        // No text of a slide may be larger than that.
-        let (smallest, largest) = (self.size(), largest.min(120.0));
+        // No words of a slide may be larger than 400 px.
+        let (smallest, largest) = (self.size(), largest.min(HERO * self.vertical().max(1.0)).min(400.0));
         // One line, whatever the digits: a value on two lines is read as two values.
         let mut size = if height >= smallest * 1.15 && width > smallest { largest } else { 0.0 };
         while size >= smallest - 1e-9 {

@@ -117,7 +117,7 @@ pub fn emphasis_layout_at(tokens: &DesignTokens, outer: Frame, spec: &EmphasisSp
 
 pub const VERSION: u32 = 1;
 /// Line spacing used by composed text; East Asian text keeps the same value for Office parity.
-const LINE_SPACING: u32 = 115;
+pub(crate) const LINE_SPACING: u32 = 115;
 /// Matches the default visual preflight floor.
 pub(crate) const MINIMUM_SIZE: f64 = 16.0;
 /// The size of the text of a slide on the usual page without one of our designs.
@@ -234,7 +234,7 @@ pub(crate) fn scale(canvas: Canvas) -> f64 { (f64::from(canvas.height) / 720.0).
 
 /// How many times as large as on the usual page the frames are without one of our designs. They keep their pixels, as those of the layout patterns do,
 /// up to the page on which no title would fit its frame any more.
-fn spread(canvas: Canvas) -> f64 {
+pub(crate) fn spread(canvas: Canvas) -> f64 {
     let scale = scale(canvas);
     if line(even(PLAIN_HEADING * scale)) > PLAIN_TITLE { scale } else { 1.0 }
 }

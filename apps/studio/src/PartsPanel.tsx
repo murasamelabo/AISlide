@@ -11,12 +11,25 @@ let previewQueue: Promise<void> = Promise.resolve()
 /** What the boxes of a part look like that an earlier version drew, and which colors its good and bad values have. */
 const earlier: PartLook = { surface: 'edge_line' }
 
+/** A text of a part, which has 240 characters at most in a field. Code, and any other text of several lines, stands in an area: a field of one line would join the lines
+ * with the first letter that somebody changes. */
+function TextField({ value, label, onChange }: { value: string | null; label: string; onChange: (value: string | null) => void }) {
+  const code = label === 'code'
+  const [area, setArea] = useState(code)
+  if (!area && value?.includes('\n')) setArea(true)
+  const text = value ?? ''
+  const change = (next: string) => onChange(next || (value === null ? null : ''))
+  return <label className="field">{label}{area
+    ? <textarea aria-label={label} className={code ? 'code-input' : undefined} rows={Math.min(text.split('\n').length + 1, 12)} value={text} onChange={(event) => change(event.target.value)} />
+    : <input aria-label={label} type="text" value={text} maxLength={240} onChange={(event) => change(event.target.value)} />}</label>
+}
+
 function Fields({ value, label, onChange }: { value: FieldValue; label: string; onChange: (value: FieldValue) => void }) {
   if (Array.isArray(value)) return <div className="part-array"><div className="part-array-heading"><h4>{label}</h4><button type="button" className="tool" aria-label={`Add ${label}`} title={`Add ${label}`} disabled={!value.length || value.length >= 12} onClick={() => onChange([...value, structuredClone(value[0])])}><Plus size={16} /></button></div><div className={value.every((item) => typeof item !== 'object') ? 'part-values' : 'part-records'}>{value.map((item, index) => <div className="part-record" key={index}><Fields value={item} label={`${label} ${index + 1}`} onChange={(next) => onChange(value.map((old, position) => position === index ? next : old))} /><button type="button" className="tool" aria-label={`Remove ${label} ${index + 1}`} title={`Remove ${label} ${index + 1}`} disabled={value.length <= 1} onClick={() => onChange(value.filter((_, position) => position !== index))}><Trash2 size={14} /></button></div>)}</div></div>
   if (value !== null && typeof value === 'object') return <div className="part-fields">{Object.entries(value).filter(([key]) => key !== 'kind').map(([key, item]) => <Fields key={key} value={item} label={label === 'Data' ? key.replaceAll('_', ' ') : `${label} ${key.replaceAll('_', ' ')}`} onChange={(next) => onChange({ ...value, [key]: next })} />)}</div>
   if (typeof value === 'boolean') return <label className="checkbox"><input type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} />{label}</label>
-  const numeric = typeof value === 'number' || value === null && / value$/.test(label)
-  return <label className="field">{label}<input aria-label={label} type={numeric ? 'number' : 'text'} step={numeric ? 'any' : undefined} value={value ?? ''} maxLength={numeric ? undefined : 120} onChange={(event) => onChange(numeric ? event.target.value === '' ? null : event.currentTarget.valueAsNumber : event.target.value || (value === null ? null : ''))} /></label>
+  if (typeof value === 'string' || value === null && !/ value$/.test(label)) return <TextField value={value} label={label} onChange={onChange} />
+  return <label className="field">{label}<input aria-label={label} type="number" step="any" value={value ?? ''} onChange={(event) => onChange(event.target.value === '' ? null : event.currentTarget.valueAsNumber)} /></label>
 }
 
 function Preview({ element, theme }: { element: Element | null; theme?: Theme }) {

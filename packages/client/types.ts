@@ -253,7 +253,7 @@ export type SlideOperation =
   | { op: 'remove'; slide_id: string }
   | { op: 'move'; slide_id: string; index: number }
   | { op: 'rename'; slide_id: string; title: string }
-export type AssetInput = { id: string; base64: string; mime_type: 'image/svg+xml' | 'image/png' | 'image/jpeg' | 'image/emf' | 'image/wmf'; alt: string; size: number; /** The size of the page that the picture is for, 1280 x 720 px by default; a session states that of its presentation. */ page?: { width: number; height: number } }
+export type AssetInput = { id: string; base64: string; mime_type: 'image/svg+xml' | 'image/png' | 'image/jpeg' | 'image/emf' | 'image/wmf'; alt: string; size: number; /** The size of the page that the picture is for, 1280 x 720 px by default. A session makes its pictures for its own page. */ page?: { width: number; height: number } }
 export type ElementOperation = { op: 'duplicate'; id: string; new_id: string } | { op: 'remove'; id: string } | { op: 'order'; id: string; index: number }
 export type FontStyle = 'regular' | 'bold' | 'italic' | 'bold_italic'
 export type FontPermission = 'installable' | 'editable' | 'preview_print' | 'restricted' | 'bitmap_only' | 'unknown'

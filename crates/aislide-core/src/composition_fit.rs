@@ -5,7 +5,7 @@
 //! little on it to the size of the design with the least air. Text is never set smaller than that.
 use crate::{
     composition::{CompositionBlock, PatternChoice},
-    composition_blocks::{check, disc, hairline, managed, role, visual, Asked, Blocks, Content, Page, Place, Shared},
+    composition_blocks::{check, disc, hairline, managed, role, visual, Asked, Blocks, Content, Page, Place, Shared, NAMES},
     composition_cards::{named, Marks},
     composition_pattern::{advice, overflow},
     composition_rhythm::{east_asian, rhythms, Rhythm},
@@ -98,6 +98,10 @@ pub(crate) struct Body<'a> {
     pub paired: Option<f64>,
     /// Whether the source of a quotation has got a slot of its own.
     pub attributed: bool,
+    /// Tables take the least room, after everything else had too little of it.
+    pub dense: bool,
+    /// By how many steps the names of lanes give way, after that did not help either.
+    pub small_names: usize,
 }
 
 /// Elements and managed parts of a body.
@@ -146,10 +150,10 @@ impl Body<'_> {
         let tiles = self.heights != Heights::Given && !briefing && filled(self.slots, self.blocks).any(|(slot, block)| names(slot, block))
             && filled(self.slots, self.blocks).all(|(slot, block)| slot.kind == "band" || names(slot, block) || slot.kind == "tile" && matches!(block, CompositionBlock::Label { .. }));
         let marks = Marks::of(&self.choice.id, self.slots, self.blocks, self.tokens.setting != Setting::Foreign && !briefing);
-        let page = |rhythm: Rhythm, smaller: usize| Page { paired: self.paired, smaller, bare, tiles, ..Page::new(self.tokens, self.theme, self.id, rhythm, Content { slots: self.slots, blocks: self.blocks, pictures: &pictures, marks: &marks }) };
+        let page = |rhythm: Rhythm, smaller: usize| Page { paired: self.paired, smaller, dense: self.dense, small_names: self.small_names, bare, tiles, ..Page::new(self.tokens, self.theme, self.id, rhythm, Content { slots: self.slots, blocks: self.blocks, pictures: &pictures, marks: &marks }) };
         // An index that comes back on the next slides keeps its size, and so do references, which nobody reads from their seat. Text beside a
         // diagram has the size that the diagram takes at most, and text beside a chart, a picture or a table explains it and is not its rival.
-        let enlarge = self.heights != Heights::Given && self.paired.is_none() && !briefing && !self.blocks.values().any(managed)
+        let enlarge = self.heights != Heights::Given && self.paired.is_none() && self.small_names == 0 && !briefing && !self.blocks.values().any(managed)
             && !matches!(self.choice.id.as_str(), "compound/master-detail" | "structure/appendix-refs");
         let mut ways = rhythms(self.tokens, enlarge, east_asian);
         if self.blocks.values().any(visual) { ways.retain(|rhythm| !rhythm.enlarged || rhythm.size <= self.tokens.type_scale.steps[0]); }
@@ -160,10 +164,11 @@ impl Body<'_> {
         let tables = if self.blocks.values().any(|block| matches!(block, CompositionBlock::Table { .. })) { page(usual, 0).table_sizes().len() } else { 1 };
         // Low cards get their icons beside the words. That is tried after everything else, but before the slide is given up.
         let lowered = marks.lowered(self.blocks).filter(|_| self.heights == Heights::Settled && !briefing);
-        let mut last = None;
-        for (smaller, rhythm) in (0..tables).flat_map(|smaller| ways.iter().filter(move |rhythm| smaller == 0 || !rhythm.enlarged).map(move |rhythm| (smaller, *rhythm))) {
+        // The last way is drawn even without the air that it asks for, but names of lanes that can still give way do that first.
+        let (mut last, close) = (None, self.small_names == 0 || self.small_names == NAMES);
+        for (smaller, rhythm) in (if self.dense { tables - 1 } else { 0 }..tables).flat_map(|smaller| ways.iter().filter(move |rhythm| smaller == 0 || !rhythm.enlarged).map(move |rhythm| (smaller, *rhythm))) {
             if rhythm.enlarged && base.is_none() { continue; }
-            let final_try = smaller + 1 == tables && rhythm == ways[ways.len() - 1] && lowered.is_none();
+            let final_try = close && smaller + 1 == tables && rhythm == ways[ways.len() - 1] && lowered.is_none();
             match self.attempt(&page(rhythm, smaller), base.as_ref(), LINE[usize::from(!east_asian)], final_try) {
                 Ok(Some(drawn)) => return Ok(drawn),
                 Ok(None) => {}
@@ -172,8 +177,8 @@ impl Body<'_> {
         }
         if let Some(marks) = &lowered {
             for rhythm in ways.iter().filter(|rhythm| !rhythm.enlarged) {
-                let page = Page { paired: self.paired, smaller: tables - 1, bare, tiles, ..Page::new(self.tokens, self.theme, self.id, *rhythm, Content { slots: self.slots, blocks: self.blocks, pictures: &pictures, marks }) };
-                match self.attempt(&page, None, 0.0, *rhythm == ways[ways.len() - 1]) {
+                let page = Page { paired: self.paired, smaller: tables - 1, dense: self.dense, small_names: self.small_names, bare, tiles, ..Page::new(self.tokens, self.theme, self.id, *rhythm, Content { slots: self.slots, blocks: self.blocks, pictures: &pictures, marks }) };
+                match self.attempt(&page, None, 0.0, close && *rhythm == ways[ways.len() - 1]) {
                     Ok(Some(drawn)) => return Ok(drawn),
                     Ok(None) => {}
                     Err(error) => last = Some(error),
@@ -456,8 +461,8 @@ impl Body<'_> {
     /// they keep their words whole. A diagram without a row for each lane has none that they could follow.
     fn level_lanes(&self, page: &Page<'_>, slots: &mut [PlacedSlot], asked: &BTreeMap<String, Asked>) -> Result<()> {
         if self.choice.id != "sequence/swimlane" || self.heights != Heights::Settled || page.rhythm.plain { return Ok(()); }
-        let (Some(rows), Some(canvas)) = (page.lane_rows(), slots.iter().find(|slot| slot.id == "canvas").map(|slot| slot.frame)) else { return Ok(()) };
         let lanes: Vec<usize> = (0..slots.len()).filter(|index| role(&slots[*index].id) == "lane").collect();
+        let (Some(rows), Some(canvas)) = (page.lane_rows(), slots.iter().find(|slot| slot.id == "canvas").map(|slot| slot.frame)) else { return self.share_lanes(page, slots, &lanes, asked) };
         let (gap, [first, height]) = (page.tokens.gaps.tight, rows[0]);
         let row = height * canvas[3] - gap;
         let room = row * lanes.len() as f64;
@@ -473,10 +478,32 @@ impl Body<'_> {
                 heights = leveled(&least, room);
             }
         }
-        let Some(heights) = heights else { return Ok(()) };
+        let Some(heights) = heights else { return self.share_lanes(page, slots, &lanes, asked) };
         let mut top = canvas[1] + first * canvas[3] + gap / 2.0;
         for (index, height) in lanes.into_iter().zip(heights) { slots[index].frame[1] = top.round(); slots[index].frame[3] = height.round(); top += height + gap; }
         Ok(())
+    }
+
+    /// Names that are too tall for their lanes in the usual size take the largest one in which they stand below each other in the column that they
+    /// have, the long ones with more of its height than the others.
+    fn share_lanes(&self, page: &Page<'_>, slots: &mut [PlacedSlot], lanes: &[usize], asked: &BTreeMap<String, Asked>) -> Result<()> {
+        let (Some(first), Some(last), true) = (lanes.first(), lanes.last(), page.small_names > 0) else { return Ok(()) };
+        let (gap, caption, mut top) = (page.tokens.gaps.tight, page.tokens.type_scale.caption, slots[*first].frame[1]);
+        let room = slots[*last].frame[1] + slots[*last].frame[3] - top - gap * (lanes.len() - 1) as f64;
+        let mut size = page.lane_size()?;
+        loop {
+            page.lanes.set(Some(size));
+            let least = lanes.iter().map(|index| match self.blocks.get(&slots[*index].id) {
+                Some(CompositionBlock::Label { text }) => page.lane_height(&slots[*index], text, slots[*index].frame[2], size),
+                _ => Ok(asked.get(&slots[*index].id).map_or(0.0, |asked| asked.need.least)),
+            }).collect::<Result<Vec<_>>>()?;
+            if let Some(heights) = leveled(&least, room) {
+                for (index, height) in lanes.iter().zip(heights) { slots[*index].frame[1] = top.round(); slots[*index].frame[3] = height.ceil(); top += height + gap; }
+                return Ok(());
+            }
+            if size <= caption { return Ok(()); }
+            size = (size - 2.0 * page.vertical()).max(caption);
+        }
     }
 
     /// Metrics of one row have one size, and so have those of equal tiles in several rows. The words of cards in one row start on one line.

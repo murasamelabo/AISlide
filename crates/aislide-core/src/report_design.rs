@@ -3,7 +3,7 @@
 //! pattern `structure/cover`. Without a preset, `report::compile_report` is unchanged.
 use crate::{
     composition::{CardItem, CompositionBlock, ImageFit, PatternChoice},
-    composition_pattern::{build, lines, overflow, place, run, Built, Chrome},
+    composition_pattern::{build_with, lines, overflow, place, run, Built, Chrome},
     design::{SlideLayout, Theme},
     design_tokens::DesignTokens,
     graphs::GraphLayoutInput,
@@ -317,7 +317,14 @@ impl Setting<'_> {
             Layout::Image => match &section.image { Some(image) => pictured(section, image, &cards)?, None => Vec::new() },
             Layout::Diagram => {
                 let block = match (&section.part, &section.graph) {
-                    (Some(chosen), _) => part(&chosen.preset, chosen.data.clone()),
+                    (Some(chosen), _) => match part(&chosen.preset, chosen.data.clone()) {
+                        // A diagram with something to click has to have a name, for its readers and for its export: that of the slide, which shows it already.
+                        CompositionBlock::Part { spec, .. } if matches!(spec.data, PartData::Interactive { .. }) => {
+                            let title = section.title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+                            CompositionBlock::Part { spec: PartSpec { title, ..spec }, show_title: Some(false) }
+                        }
+                        block => block,
+                    },
                     (None, Some(graph)) => CompositionBlock::Graph { input: connected(graph) },
                     (None, None) => return Ok(Vec::new()),
                 };
@@ -384,10 +391,13 @@ impl Setting<'_> {
         let mut failure = None;
         // The first way whose text is large enough, or else the one that has the largest.
         let mut best: Option<Placed> = None;
-        for candidate in self.candidates(section, index)? {
+        let candidates = self.candidates(section, index)?;
+        // A table is set densely only where none of them has room for it as usual.
+        let densely = candidates.iter().filter(|_| section.layout == Layout::Table).map(|candidate| (candidate, true));
+        for (candidate, dense) in candidates.iter().map(|candidate| (candidate, false)).chain(densely) {
             deck.slides[index] = blank.clone();
             parts.truncate(kept);
-            let placed = build(self.tokens, self.theme, &id, &chrome, &candidate.choice, &candidate.slots)
+            let placed = build_with(self.tokens, self.theme, &id, &chrome, &candidate.choice, &candidate.slots, dense)
                 .and_then(|built| place(deck, parts, index, &id, built, self.tokens.layout_id.clone(), self.tokens, self.theme, &mut NativeRegenerationGuard::unbound()));
             match placed {
                 Ok(()) => {
@@ -395,7 +405,7 @@ impl Setting<'_> {
                     if best.as_ref().is_none_or(|best| size > best.size) { best = Some(Placed { slide: deck.slides[index].clone(), parts: parts[kept..].to_vec(), plain: candidate.plain, size }); }
                     if size >= READABLE { break; }
                 }
-                Err(error) => failure = Some((candidate.choice.id, error)),
+                Err(error) => failure = Some((candidate.choice.id.clone(), error)),
             }
         }
         parts.truncate(kept);
@@ -421,7 +431,9 @@ impl Setting<'_> {
             // The slides that carry one message set their title at the size of its length, so no number of characters can be named there.
             let room = if matches!(section.layout, Layout::Section | Layout::Statement | Layout::Quote | Layout::Closing) { String::new() } else {
                 let script = if crate::composition_rhythm::east_asian(&section.title) { &self.tokens.scripts.east_asian } else { &self.tokens.scripts.latin };
-                format!(": it has {} characters, and about {} fit", section.title.trim().chars().count(), script.title_line * script.title_lines)
+                let lines = section.title.trim().lines().count();
+                if lines > 1 { format!(": it has {lines} lines, and there is room for {} of about {} characters", script.title_lines, script.title_line) }
+                else { format!(": it has {} characters, and about {} fit", section.title.trim().chars().count(), script.title_line * script.title_lines) }
             };
             return Error::Invalid(format!("{path}.title is too long for the {} design{room}; shorten it", self.preset));
         }

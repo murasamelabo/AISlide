@@ -42,7 +42,7 @@ export type SessionSummary = {
 export type AssignLayoutOptions = TransactionOptions & { preserveFreeform?: boolean }
 export type ReplaceOptions = TransactionOptions & { sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null }
 export type CoreTransport = <T>(request: unknown, options?: RequestOptions) => Promise<T>
-/** `page` is the size of the page that the object is for, 1280 x 720 px by default; a session states that of its presentation. */
+/** `page` is the size of the page that the object is for, 1280 x 720 px by default. A session makes its objects for its own page. */
 export type ObjectInput = { id: string; kind: ObjectKind; preset?: string; rows?: number; columns?: number; page?: { width: number; height: number } }
 export class AislideClient {
   constructor(transport: CoreTransport, options?: SessionOptions)
@@ -177,16 +177,16 @@ export class DocumentSession {
   /** Imports selected authored source slides with matching canvas in one Undo. Native source documents fail closed. */
   importSlides(source: AislideDocument, input: SlideImportInput, options?: AuthoringOptions): Promise<AislideDocument>
   replaceDeck(deck: Deck, options?: ReplaceOptions): Promise<AislideDocument>
-  /** Makes all slides anew from a changed report, in the design that the deck has by now or in that of `designPreset`. What was edited on them since is replaced; one Undo. Values from cells of a source keep their bindings where the report still has them. */
-  updateReport(report: Report, options?: TransactionOptions & { designPreset?: string }): Promise<{ document: AislideDocument; issues: import('./types').Issue[] }>
+  /** Makes all slides anew from a changed report, in the design that the deck has by now or in that of `designPreset`. What was edited on them since is replaced; one Undo. Values from cells of a source keep their bindings where the report still has them. With `successors` the answer also tells by the ID of each former slide which slide is about the same now and which IDs its elements have there, without those that are gone, or null where none is. */
+  updateReport(report: Report, options?: TransactionOptions & { designPreset?: string; successors?: boolean }): Promise<{ document: AislideDocument; issues: import('./types').Issue[]; successors?: Record<string, { slide_id: string; elements: Partial<Record<string, string>> } | null> }>
   updateDesign(design: Design, options?: TransactionOptions): Promise<AislideDocument>
   setMasterTheme(masterId: string, theme: Theme | null, options?: TransactionOptions): Promise<AislideDocument>
   setDesignField(field: import('./types').DesignField, options?: TransactionOptions): Promise<AislideDocument>
   applyDesignPreset(presetId: string, options?: TransactionOptions): Promise<AislideDocument>
   applyTheme(theme: Theme, options?: TransactionOptions): Promise<AislideDocument>
   assignLayout(slideId: string, layoutId: string, options?: AssignLayoutOptions): Promise<AislideDocument>
-  addObject(slideId: string, input: ObjectInput, options?: TransactionOptions): Promise<AislideDocument>
-  addAsset(slideId: string, input: AssetInput, options?: TransactionOptions): Promise<AislideDocument>
+  addObject(slideId: string, input: Omit<ObjectInput, 'page'>, options?: TransactionOptions): Promise<AislideDocument>
+  addAsset(slideId: string, input: Omit<AssetInput, 'page'>, options?: TransactionOptions): Promise<AislideDocument>
   editSlides(operations: SlideOperation[], options?: TransactionOptions): Promise<AislideDocument>
   editElements(slideId: string, operations: ElementOperation[], options?: TransactionOptions): Promise<AislideDocument>
   updateNotes(slideId: string, notes: string, options?: TransactionOptions): Promise<AislideDocument>

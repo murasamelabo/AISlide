@@ -114,6 +114,22 @@ fn every_preset_compiles_a_japanese_report_with_every_layout() {
     }
 }
 
+/// Beside its message a table has more height than above it, but less width. It keeps its bold names and the columns that its content asks for where one
+/// of the two has room for them.
+#[test]
+fn a_table_is_set_densely_only_where_it_has_no_room_as_usual() {
+    let look = |rows: usize| {
+        // The long name in the first row takes width from the column beside it, whose texts would stand on one line in columns of one width.
+        let cells: Vec<[String; 2]> = (0..rows).map(|row| [if row == 0 { "会議".repeat(25) } else { "部門".into() }, "会議".repeat(13)]).collect();
+        let section = json!({"title":"What is open","layout":"table","body":["Decide by Friday"],"rows":std::iter::once(["Case".to_owned(), "State".to_owned()]).chain(cells).collect::<Vec<_>>()});
+        let output = compiled(&serde_json::from_value(json!({"title":"Open cases","subtitle":"Synthetic","period":"2026","source":"Synthetic","sections":[section]})).unwrap(), "trust");
+        let table = elements(&output["deck"]).find(|(_, element)| element["type"] == "table").unwrap().1;
+        let named = table["format"]["cells"].as_array().unwrap().iter().filter(|cell| cell["column"] == 0).all(|cell| cell["style"]["text_style"]["bold"] == true);
+        (table["id"].as_str().unwrap().to_owned(), named)
+    };
+    assert_eq!([6, 7, 9].map(look), [("s1-table", true), ("s1-primary", true), ("s1-table", false)].map(|(id, named)| (id.to_owned(), named)));
+}
+
 #[test]
 fn legacy_compilation_is_unchanged_without_a_preset_and_preset_errors_are_actionable() {
     let report = sample_report();

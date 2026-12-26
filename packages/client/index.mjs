@@ -205,7 +205,8 @@ export class DocumentSession {
     this.#profile = capacityProfile(options.capacityProfile);
     this.#queueTimeoutMs = Number.isInteger(options.queueTimeoutMs) && options.queueTimeoutMs > 0 ? options.queueTimeoutMs : 0;
     this.#maxQueueSize = Number.isInteger(options.maxQueueSize) && options.maxQueueSize > 0 ? options.maxQueueSize : 32;
-    this.#request = (request, requestOptions) => transport(withProfile(request, request.capacity_profile ?? this.#profile), requestOptions);
+    // The session decides which capacity profile holds, whatever the input of a method names.
+    this.#request = (request, requestOptions, profile = this.#profile) => transport(withProfile(request, profile), requestOptions);
     this.#document = structuredClone(document);
   }
   static async recover(transport, envelope, { copyResults, ...options } = {}) {
@@ -230,7 +231,7 @@ export class DocumentSession {
     capacityProfile(profile);
     return this.#run(async () => {
       const envelope = { ...this.#envelope(), capacity_profile: profile };
-      await this.#request({ op: 'verify_session_recovery', capacity_profile: profile, envelope }, { signal: options.signal });
+      await this.#request({ op: 'verify_session_recovery', capacity_profile: profile, envelope }, { signal: options.signal }, profile);
       if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
       this.#profile = profile;
       return this.#result();
@@ -455,11 +456,11 @@ export class DocumentSession {
   embedFont(input, options) { return this.#author('embed_font', input, options); }
   setFontUsage(sha256, licenseAcknowledged, options) { return this.#author('set_font_usage', { sha256, license_acknowledged: licenseAcknowledged }, options); }
   resizeCanvas(input, options) { return this.#author('resize_canvas', input, options); }
-  updateReport(report, { designPreset, ...options } = {}) {
+  updateReport(report, { designPreset, successors = false, ...options } = {}) {
     return this.#run(async () => {
       this.#expectRevision(options);
-      const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(designPreset === undefined ? {} : { design_preset: designPreset }) }, { signal: options.signal });
-      return { document: this.#accept(result, options), issues: result.issues };
+      const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(designPreset === undefined ? {} : { design_preset: designPreset }), ...(successors ? { successors } : {}) }, { signal: options.signal });
+      return { document: this.#accept(result, options), issues: result.issues, ...(successors ? { successors: result.successors } : {}) };
     }, options);
   }
   refreshFields(referenceDate, options = {}) {
@@ -585,9 +586,9 @@ export class DocumentSession {
       this.#expectRevision(options);
       const index = this.#document.deck.slides.findIndex((slide) => slide.id === slideId);
       if (index < 0) throw new Error('Unknown slide ID');
-      // The core makes a new object for a page of 1280 x 720 px and brings it to the page of this presentation.
+      // The core makes a new object for a page of 1280 x 720 px and brings it to the page of this presentation, whatever page the input names.
       const { width, height } = this.#document.deck;
-      const element = await this.#request({ page: { width, height }, ...input, op }, { signal: options.signal });
+      const element = await this.#request({ ...input, op, page: { width, height } }, { signal: options.signal });
       if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
       return this.#commit([{ op: 'add', path: `/deck/slides/${index}/elements/-`, value: element }], options);
     }, options);
@@ -619,7 +620,7 @@ export class DocumentSession {
   exportProject(options = {}) { return this.#run(() => this.#request({ op: 'export_project', document: this.#document }, options), options); }
   exportPresentation(options = {}) { return this.#run(() => this.#request({ op: 'export_presentation', document: this.#document }, options), options); }
   exportPowerpointInteractive(input, options = {}) { return this.#run(() => this.#request({ op: 'export_powerpoint_interactive', document: this.#document, options: input }, options), options); }
-  exportCopilotInteractive(input, options = {}) { return this.#run(() => this.#request({ op: 'export_copilot_interactive', document: this.#document, ...input }, options), options); }
+  exportCopilotInteractive(input, options = {}) { return this.#run(() => this.#request({ ...input, op: 'export_copilot_interactive', document: this.#document }, options), options); }
 }
 
 export const FONT_LIMITS = Object.freeze({ face_bytes: 12 * 1048576, total_bytes: 24 * 1048576, faces: 8 });

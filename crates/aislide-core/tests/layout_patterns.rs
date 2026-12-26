@@ -135,6 +135,47 @@ fn ratios_and_gutters_follow_the_canvas_tokens() {
     assert_eq!(edges.last().unwrap()[1], 1232.0);
 }
 
+/// The slots begin where the slides of a deck have their content. On the usual page and on one of 2160 px height that is below the title, in every design.
+#[test]
+fn slots_without_a_body_of_their_own_stand_in_that_of_the_deck() {
+    let designs = ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"];
+    for design in std::iter::once(None).chain(designs.map(Some)) {
+        let created = execute_request(json!({"op":"create_presentation","id":"body","title":"Body","setup":design.map_or(json!({}), |design| json!({"design_preset":design}))})).unwrap();
+        for (width, height) in [(1280, 720), (1920, 1080), (3840, 2160)] {
+            let name = format!("{design:?} on {width}x{height}");
+            let deck = execute_request(json!({"op":"resize_canvas","document":created,"expected_revision":0,"width":width,"height":height,"mode":"scale"})).unwrap()["document"]["deck"].clone();
+            let tokens = execute_request(json!({"op":"design_tokens","deck":deck})).unwrap();
+            let of = |frame: &str| ["x", "y", "width", "height"].map(|key| tokens["frames"][frame][key].as_f64().unwrap());
+            let within = |resolved: &Value| ["x", "y", "width", "height"].map(|key| resolved["body"][key].as_f64().unwrap());
+            let ask = |pattern: &str, options: Value| resolve(json!({"pattern_id":pattern,"canvas":{"width":width,"height":height},"design":deck["design"],"options":options}));
+            let halves = ask("split/1-1", json!({}));
+            assert_geometry(&halves);
+            assert_eq!(within(&halves), of("body").map(f64::round), "{name}");
+            let [_, top, _, tall] = of("title");
+            assert!(frames(&halves).iter().all(|(_, frame)| frame[1] >= top + tall), "{name}: {:?} under {:?}", frames(&halves), of("title"));
+            assert_eq!(frame_of(&halves, "right")[0] - frame_of(&halves, "left")[0] - frame_of(&halves, "left")[2], tokens["gaps"]["contrast"].as_f64().unwrap().round(), "{name}");
+            assert_eq!(within(&ask("structure/cover", json!({}))), of("full_page").map(f64::round), "{name}");
+            let [_, y, _, high] = within(&ask("split/1-1", json!({"reference_band":true})));
+            assert!(y == of("body")[1].round() && y + high <= f64::from(height) - 112.0 + 0.5, "{name}: {y} and {high}");
+        }
+    }
+}
+
+/// A name of one line needs a column that is as many times wider as its text is larger.
+#[test]
+fn a_column_of_names_grows_with_the_text_of_its_page() {
+    for ((width, height), expected) in [((1280, 720), 160.0), ((960, 540), 160.0), ((960, 720), 160.0), ((1920, 1080), 240.0), ((2560, 1440), 320.0), ((3840, 2160), 480.0)] {
+        let resolved = resolve(json!({"pattern_id":"sequence/swimlane","canvas":{"width":width,"height":height}}));
+        assert_geometry(&resolved);
+        for lane in ["lane-1", "lane-2", "lane-3"] { assert_eq!(frame_of(&resolved, lane)[2], expected, "{width}x{height}"); }
+    }
+    // In a small body on that page most of the row stays for the lanes.
+    for (width, expected) in [(480, 160.0), (640, 160.0), (1000, 250.0)] {
+        let resolved = resolve(json!({"pattern_id":"sequence/swimlane","canvas":{"width":3840,"height":2160},"body":{"x":100,"y":300,"width":width,"height":900}}));
+        assert_eq!(frame_of(&resolved, "lane-1")[2], expected, "{width}");
+    }
+}
+
 #[test]
 fn options_mirror_band_reference_body_and_count() {
     let mirrored = resolve(json!({"pattern_id":"split/2-1","options":{"mirror":true}}));

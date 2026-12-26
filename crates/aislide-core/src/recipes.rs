@@ -156,7 +156,9 @@ impl PreparedRecipe {
             return Err(Error::Invalid("recipe operation ID requires 1-24 ASCII letters, digits, underscores or hyphens".into()));
         }
         let slide = deck.slides.iter().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("recipe slide not found".into()))?;
-        if !slide.elements.is_empty() || !slide.notes.is_empty() || !slide.notes_paragraphs.is_empty() || slide.native_source_id.is_some() { return Err(Error::Conflict("recipes require a new empty slide; existing content is never replaced".into())); }
+        // What it has from its layout alone is none of its content (`fields::emptied`).
+        let filled = !slide.elements.is_empty() && crate::fields::emptied(&mut slide.clone(), deck.design.as_ref()).is_none();
+        if filled || !slide.notes.is_empty() || !slide.notes_paragraphs.is_empty() || slide.native_source_id.is_some() { return Err(Error::Conflict("recipes require a new empty slide; existing content is never replaced".into())); }
         let mut operations = vec![crate::authoring_batch::Operation::ComposeSlide { slide_id: slide_id.into(), id: id.into(), spec: self.composition.clone() }];
         for (slot, block) in &self.composition.slots {
             if matches!(block, CompositionBlock::Table { .. }) {

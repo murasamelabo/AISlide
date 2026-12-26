@@ -882,3 +882,20 @@ fn every_relation_has_a_recipe_and_the_reader_goal_names_the_first_variant() {
         assert!(error.contains(&format!("requires {limit} items")), "{relationship}: {error}");
     }
 }
+
+/// A date that is switched on for the deck is none of the content of a slide. The recipe takes the slide, and the date stays.
+#[test]
+fn a_recipe_fills_a_slide_that_has_nothing_but_the_date_of_its_deck() {
+    let document = serde_json::to_value(create_with_setup("dated".into(), "Synthetic recipes".into(), &PresentationSetup::default()).unwrap()).unwrap();
+    let field = json!({"master_id": document["deck"]["design"]["masters"][0]["id"], "kind": "date", "reference_date": "2026-12-26"});
+    let deck = execute_request(json!({"op": "set_design_field", "deck": document["deck"], "field": field})).unwrap();
+    let dated = execute_request(json!({"op": "new_document", "id": "dated", "deck": deck})).unwrap();
+    let dates = |document: &Value| document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().filter(|element| element["format"]["placeholder"]["kind"] == "date").count();
+    assert_eq!((dates(&dated), dated["deck"]["slides"][0]["elements"].as_array().unwrap().len()), (1, 1));
+    let recipe = json!({"slide_id": "slide-1", "id": "recipe", "input": layer_input(), "variant": "diagram-table"});
+    let with = |more: Value| { let mut request = recipe.clone(); request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); execute_request(request).unwrap_or_else(|error| panic!("{error}")) };
+    let preview = with(json!({"op": "preview_recipe", "document": dated, "max_dimension": 640}));
+    let applied = with(json!({"op": "apply_recipe", "document": dated, "expected_revision": dated["revision"], "expected_hash": dated["hash"], "candidate_hash": preview["candidate_hash"]}));
+    assert_eq!(dates(&applied["document"]), 1);
+    assert!(applied["document"]["deck"]["slides"][0]["elements"].as_array().unwrap().len() > 3);
+}

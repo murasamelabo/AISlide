@@ -25,10 +25,15 @@ pub fn resize(mut deck: Deck, width: u32, height: u32, mode: ResizeMode) -> Resu
     // their own but take the one of their layout.
     let templates = scale || deck.design.as_ref().is_some_and(|design| design.masters.iter().map(|master| &master.elements)
         .chain(design.layouts.iter().map(|layout| &layout.elements)).flatten().any(|element| !fits(element, canvas)));
+    // The date, the footer and the number of a slide go along with their layout, and make room for its content on the new page again.
+    let (added, own) = if templates { (crate::fields::added(&deck), crate::fields::placed(&deck)) } else { Default::default() };
+    let mut fields = if templates { crate::fields::step_back(&mut deck)? } else { Default::default() };
+    fields.templates.extend(own);
     if let Some(design) = deck.design.as_mut().filter(|_| templates) {
-        let own = design.clone();
+        let before = design.clone();
         scale_templates(design, factors, factors.0.min(factors.1));
-        crate::design_presets::settle_resized(design, &own, (deck.width, deck.height), (width, height))?;
+        crate::design_presets::settle_resized(design, &before, (deck.width, deck.height), (width, height))?;
+        fields.templates.extend(crate::fields::settle_added(design, &mut deck.slides, &added, canvas, false));
     }
     for slide in &mut deck.slides {
         for element in &mut slide.elements {
@@ -48,7 +53,10 @@ pub fn resize(mut deck: Deck, width: u32, height: u32, mode: ResizeMode) -> Resu
         }
     }
     deck.width = width; deck.height = height;
-    if templates { crate::design::follow_layouts(&mut deck); }
+    if templates {
+        crate::design::follow_layouts(&mut deck);
+        crate::fields::step_aside_from(&mut deck, &fields);
+    }
     validate_deck(&deck).map_err(|error| match error { Error::Invalid(message) => Error::Invalid(format!("resize_canvas to {width}x{height}: {message}")), other => other })?;
     Ok(deck)
 }
@@ -123,6 +131,10 @@ pub(crate) fn to_usual(deck: &Deck) -> Deck {
     (usual.width, usual.height) = USUAL;
     for slide in &mut usual.slides { scale_elements_with_styles(&mut slide.elements, factors, uniform); hold_font_sizes(&mut slide.elements); }
     if let Some(design) = &mut usual.design { scale_templates(design, factors, uniform); }
+    // Sizes are compared with those of the templates there, and 56 px must not come back as 56.00000000000001.
+    let elements = usual.slides.iter_mut().map(|slide| &mut slide.elements);
+    let templates = usual.design.iter_mut().flat_map(|design| design.masters.iter_mut().map(|master| &mut master.elements).chain(design.layouts.iter_mut().map(|layout| &mut layout.elements)));
+    for elements in elements.chain(templates) { set_font_sizes(elements, &|size, _| (size * 1e6).round() / 1e6); }
     usual
 }
 
@@ -202,19 +214,19 @@ pub(crate) fn say_in_words(elements: &mut [Element]) {
 fn hold_font_sizes(elements: &mut [Element]) { say_in_words(elements); limit_font_sizes(elements); }
 
 /// Holds text at sizes that a frame can say: in masters and layouts, whose scaled text is only a pattern for new slides, and what is left on slides.
-fn limit_font_sizes(elements: &mut [Element]) {
-    let limit = |size: &mut f64| *size = size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+fn limit_font_sizes(elements: &mut [Element]) { set_font_sizes(elements, &|size, range| size.clamp(*range.start(), *range.end())); }
+
+/// Gives each frame and each run the size that `change` makes of its own one and the range of sizes that it can have.
+fn set_font_sizes(elements: &mut [Element], change: &dyn Fn(f64, std::ops::RangeInclusive<f64>) -> f64) {
+    let (frame, run) = (|size: &mut f64| *size = change(*size, FONT_SIZES), |size: &mut f64| *size = change(*size, RUN_SIZES));
     for element in elements {
         match element {
             Element::Text { font_size, format, .. } | Element::Shape { font_size, format, .. } => {
-                limit(font_size);
-                format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs).filter_map(|run| run.style.font_size.as_mut()).for_each(|size| *size = size.clamp(*RUN_SIZES.start(), *RUN_SIZES.end()));
+                frame(font_size);
+                format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs).filter_map(|run| run.style.font_size.as_mut()).for_each(run);
             }
-            Element::Table { font_size, format, .. } => {
-                limit(font_size);
-                format.run_sizes().for_each(|size| *size = size.clamp(*RUN_SIZES.start(), *RUN_SIZES.end()));
-            }
-            Element::Group { children, .. } => limit_font_sizes(children),
+            Element::Table { font_size, format, .. } => { frame(font_size); format.run_sizes().for_each(run); }
+            Element::Group { children, .. } => set_font_sizes(children, change),
             _ => {}
         }
     }
@@ -335,6 +347,12 @@ pub(crate) fn share((width, height): (f64, f64)) -> (f64, f64) {
     if even > 1.0 { (even, even) } else { (across.min(1.0), down.min(1.0)) }
 }
 
+/// Makes all of a drawing larger, its texts, lines and indents included, as they are on a slide that is enlarged with its page.
+pub(crate) fn enlarge(drawing: &mut Element, factor: f64) {
+    scale_elements(std::slice::from_mut(drawing), (factor, factor));
+    hold_font_sizes(std::slice::from_mut(drawing));
+}
+
 /// Brings a new object to a page of another size than the one it is made for. On a smaller page it has the same share of the sides; its text
 /// keeps its size, and the rows of a table their height as long as the page has room for them. On a larger page all of it is larger. A group is a
 /// drawing, and all of it goes along with the page.
@@ -380,15 +398,27 @@ pub(crate) fn place_asset(picture: &mut Element, page: Option<Canvas>) -> Result
     Ok(())
 }
 
-/// The place of a new part that has none of its own. Parts are drawn for a page of 1280 x 720 px, and a page that does not hold them there gives
-/// them the same share of it. `None` leaves them where they are: on that page, in the region that a layout of a preset has for them, or on a
-/// larger page, where all of the part grows once it is drawn.
+/// Whether a page does not hold parts where they stand on the one of 1280 x 720 px, for which they are drawn.
+pub(crate) fn lacks_room(deck: &Deck) -> bool { deck.width < 1216 || deck.height < 656 }
+
+/// The place of a new part that has none of its own. A page that lacks the room for it gives it the same share as the usual one. `None` leaves a part where it
+/// is: on that page, in the region that a layout of a preset has for it, or on a larger page, where all of the part grows once it is drawn.
 pub(crate) fn place_of_part(deck: &Deck, slide_id: &str) -> Option<crate::parts::PartLayout> {
-    let (width, height) = (f64::from(deck.width), f64::from(deck.height));
     let region = deck.slides.iter().any(|slide| slide.id == slide_id && slide.layout_id.as_deref() == Some("preset-visual-content"));
-    if region || width >= 1216.0 && height >= 656.0 { return None; }
-    let (across, down) = share((width, height));
+    if region || !lacks_room(deck) { return None; }
+    let (across, down) = share((f64::from(deck.width), f64::from(deck.height)));
     Some(crate::parts::PartLayout { x: 64.0 * across, y: 144.0 * down, width: 1152.0 * across, height: 512.0 * down, show_title: true, fit: Default::default() })
+}
+
+/// Whether the place of a part is the one that `place_of_part` has found for it. Nobody has asked for the band of a title there.
+pub(crate) fn is_found(deck: &Deck, slide_id: &str, spec: &crate::parts::PartSpec) -> bool { spec.layout.is_some() && spec.layout == place_of_part(deck, slide_id) }
+
+/// The region that a layout of a preset has for the part of its slide.
+pub(crate) fn region_of_part(deck: &Deck, slide_id: &str) -> Option<crate::parts::PartLayout> {
+    let slide = deck.slides.iter().find(|slide| slide.id == slide_id)?;
+    let layout = deck.design.as_ref()?.layouts.iter().find(|layout| Some(&layout.id) == slide.layout_id.as_ref() && layout.id == "preset-visual-content")?;
+    let (_, x, y, width, height) = layout.elements.iter().find(|element| element.bounds().0 == "preset-visual-region")?.bounds();
+    Some(crate::parts::PartLayout { x, y, width, height, show_title: true, fit: Default::default() })
 }
 
 /// `spec` with a place on the page, for a new part.

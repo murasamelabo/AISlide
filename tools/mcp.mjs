@@ -1101,7 +1101,7 @@ async function presetColors(preset_id, options, deck) {
 	const { name, colors } = presetThemes.get(preset_id) ?? {};
 	return deck?.design?.masters.some(master => master.id === 'preset-master' && master.name === name) ? undefined : colors;
 }
-const iconNames = createIconNames({ library: lucide, draw: (svg, options) => client.createGraphIcon({ ...svg, alt: '' }, options), together: sendTogether, concurrency: coreConcurrencyLimit, deck: deck_id => getDeck(deck_id).view.deck, guidedInput: guidedInputArgument, presetColors });
+const iconNames = createIconNames({ library: lucide, draw: (svg, options) => client.createGraphIcon({ ...svg, alt: '' }, options), together: sendTogether, concurrency: coreConcurrencyLimit, document: deck_id => getDeck(deck_id).view, guidedInput: guidedInputArgument, presetColors, designTokens: (deck, options) => client.designTokens(deck, options) });
 
 function withAssetReference(schema) {
 	const hasMime = Boolean(schema.shape.mime_type);
@@ -2226,6 +2226,9 @@ if (review) {
 		? ' A request with parts names part_catalog presets: read each with part_catalog preset_id, then use it as the request says.' : '')
 		+ (result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.attachments))
 			? ' A request with attachments carries images that the user attached: follow one as a reference, or put it in the deck with register_review_attachments and the tool that its place_with names, as the request says; see an image again with get_review_attachments.' : '');
+	// A report that is changed for one comment gives the IDs in the others to other slides and elements.
+	const reviewAnew = result => (result.comments?.filter(comment => comment.status === 'open').length > 1
+		? ' When you change the report for one of them (compile_report with deck_id), read the others again before you edit for them: the IDs in them belong to other slides and elements then.' : '');
 	const attachmentId = z.string().regex(ATTACHMENT_ID);
 	// The images of review requests go with the comments as image content, as many as the response has room for: a tool response that holds
 	// images stays within 4 MiB, the text of the comments included. images names the attachment of each image in the order of the content;
@@ -2273,7 +2276,7 @@ if (review) {
 	}, true, async ({ deck_id, status = 'open', slide_id, after }) => {
 		const result = review.list(deck_id, { status, slide_id, after });
 		return reviewImages({ ...result, next_action: (result.comments.some(comment => comment.status === 'open')
-			? 'Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments with the version of each comment: addressed with what you changed, or needs_user with your question or the reason it was not done.' + reviewParts(result)
+			? 'Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments with the version of each comment: addressed with what you changed, or needs_user with your question or the reason it was not done.' + reviewParts(result) + reviewAnew(result)
 			: result.finished ? reviewFinished(result.finished)
 				: 'No open comments here. Ask the user to comment on the review page, or wait for Send to AI with wait_for_review.') + reviewRest(result, true) }, deck_id, result[REVIEW_ATTACHMENTS]);
 	});
@@ -2296,7 +2299,7 @@ if (review) {
 	}, true, async ({ deck_id, timeout_seconds = 300 }, signal) => {
 		const result = await review.wait(deck_id, { timeoutMs: timeout_seconds * 1000, signal });
 		return reviewImages({ ...result, next_action: result.submitted
-			? `Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments for each, with the version you read.${reviewParts(result)}${reviewRest(result, false)}`
+			? `Apply the open comments to the deck, look at the slides with preview_presentation, then call update_review_comments for each, with the version you read.${reviewParts(result)}${reviewAnew(result)}${reviewRest(result, false)}`
 			: result.finished ? reviewFinished(result.finished)
 				: 'Nothing was sent from the review page. Ask the user whether they are still commenting, or call wait_for_review again. Once they want no more changes, they press Finish review on the page.' }, deck_id, result[REVIEW_ATTACHMENTS]);
 	});
@@ -2490,12 +2493,15 @@ register('generate_report', 'Ask the operator-configured OpenAI-compatible model
 	storeHandle(decks, id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report, ...(result.compiled.parts ? { parts: result.compiled.parts } : {}) }, { signal }));
 	return { deck_id: id, slides: result.compiled.deck.slides.length, revision: 0, issues: result.compiled.issues, provenance: result.provenance, ...planReceipt(plan_id, plan) };
 });
-register('compile_report', 'Make a whole deck from an outline in one call: one section per slide, its message as the title, and the layout that its content has. Give a design_preset: public and trust are sober, minimal is quiet, stylish and luxury are elegant, pop and dynamic are lively. Each section becomes a slide of that design, set in the first way that keeps every text readable; text that does not fit is refused by its field. Vary the layouts with the content: a diagram for a relation, a chart or table with its highlight, dated events as a timeline, icons on items, dividers between chapters. Everything stays native and editable: look at it with preview_presentation, then refine slides with apply_operations. To change the outline of a deck that is made, call this again with its deck_id. Without design_preset there are only the fixed structured layouts cover, metrics, table, columns, statement, chart and process, without items, highlights and pictures. For exact recreation use create_presentation and complete add_elements at their final frames instead. Deterministic layout, not a model call.', { report: reportSchema, design_preset: designPresetId.optional().describe('Leave it out only for the plain fixed layouts, or to keep the design of deck_id'), deck_id: handle.optional().describe('A deck of this tool whose slides the whole changed report makes anew. Edits on them since are lost; undo brings them back unless they take more than 4 MiB'), expected_revision: mutationInput.expected_revision.optional().describe('Needed with deck_id'), plan_id: planArgument }, false, async ({ report, design_preset, deck_id, expected_revision, plan_id }, signal, options) => {
+register('compile_report', 'Make a whole deck from an outline in one call: one section per slide, its message as the title, and the layout that its content has. Give a design_preset: public and trust are sober, minimal is quiet, stylish and luxury are elegant, pop and dynamic are lively. Each section becomes a slide of that design, set in the first way that keeps every text readable; text that does not fit is refused by its field. Vary the layouts with the content: a diagram for a relation, a chart or table with its highlight, dated events as a timeline, icons on items, dividers between chapters. Everything stays native and editable: look at it with preview_presentation, then refine slides with apply_operations. To change the outline of a deck that is made, call this again with its deck_id. Without design_preset there are only the fixed structured layouts cover, metrics, table, columns, statement, chart and process, without items, highlights and pictures. For exact recreation use create_presentation and complete add_elements at their final frames instead. Deterministic layout, not a model call.', { report: reportSchema, design_preset: designPresetId.optional().describe('Leave it out only for the plain fixed layouts, or to keep the design of deck_id'), deck_id: handle.optional().describe('A deck of this tool whose slides the whole changed report makes anew. Edits on them since are lost; undo brings them back unless they take more than 4 MiB. IDs belong to other slides and elements then: read them, and open review comments, again'), expected_revision: mutationInput.expected_revision.optional().describe('Needed with deck_id'), plan_id: planArgument }, false, async ({ report, design_preset, deck_id, expected_revision, plan_id }, signal, options) => {
 	if (deck_id !== undefined) {
 		if (expected_revision === undefined) throw new Error('compile_report needs expected_revision with deck_id: the revision that the last answer about this deck gave');
 		const plan = plan_id === undefined ? undefined : storedPlan(plan_id);
 		const state = getDeck(deck_id);
-		const { issues } = await state.updateReport(report, { designPreset: design_preset, expectedRevision: expected_revision, signal });
+		const before = state.hash;
+		const { issues, successors } = await state.updateReport(report, { designPreset: design_preset, expectedRevision: expected_revision, successors: Boolean(review), signal });
+		// The IDs of the slides and elements belong to others now, and the comments of the review page go with what they are about.
+		review?.rebuilt(deck_id, before, state.hash, successors);
 		const { slides } = state.view.deck;
 		return { deck_id, slides: slides.length, slide_ids: slides.map(slide => slide.id), revision: state.revision, issues, ...planReceipt(plan_id, plan) };
 	}
@@ -2543,12 +2549,16 @@ register('update_text', 'Set a text element without re-layout. The geometry stay
 });
 // What undo and redo leave: the state that the next edit starts from, and whether there is another step to take.
 const historyState = deck_id => { const { revision, hash, can_undo, can_redo } = getDeck(deck_id).getSummary({ limit: 0 }); return { deck_id, revision, hash, can_undo, can_redo }; };
-register('undo', 'Undo the previous complete transaction using core-verified inverse operations. Returns the revision and hash that the next edit starts from, and whether another undo or redo is possible.', { deck_id: handle }, false, async ({ deck_id }, signal) => {
+// step: undo or redo. The comments of the review page go back to where they were, also over slides that were made anew.
+async function restore(deck_id, step, signal) {
 	const state = getDeck(deck_id);
-	await state.undo({ signal });
+	const before = state.view;
+	await state[step]({ signal });
+	review?.restored(deck_id, before, state.view);
 	return historyState(deck_id);
-});
-register('redo', 'Reapply the last undone transaction; later edits invalidate redo history.', { deck_id: handle }, false, async ({ deck_id }, signal) => { const state = getDeck(deck_id); await state.redo({ signal }); return historyState(deck_id); });
+}
+register('undo', 'Undo the previous complete transaction using core-verified inverse operations. Returns the revision and hash that the next edit starts from, and whether another undo or redo is possible.', { deck_id: handle }, false, async ({ deck_id }, signal) => restore(deck_id, 'undo', signal));
+register('redo', 'Reapply the last undone transaction; later edits invalidate redo history.', { deck_id: handle }, false, async ({ deck_id }, signal) => restore(deck_id, 'redo', signal));
 register('validate_deck', 'Validate IDs, object types, text safety and page geometry; returns structurally_valid, the slide count and warnings. This does not prove Office visual parity or text fit. The validated deck is the one already held in the session, so it is omitted to keep the response small; detail=full also returns it.', { deck_id: handle, detail: detailSchema }, true, async ({ deck_id, detail }, signal) => {
         const result = await requestCore({ op: 'validate', capacity_profile: getDeck(deck_id).capacityProfile, deck: getDeck(deck_id).view.deck }, { signal });
         if (detail === 'full') return result;

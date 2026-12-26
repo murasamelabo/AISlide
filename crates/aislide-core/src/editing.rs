@@ -173,8 +173,8 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
     for (index, slide) in deck.slides.iter_mut().enumerate() {
         if !document.deck.slides.iter().any(|before| before.id == slide.id) { crate::fields::number_slide(&mut slide.elements, index + 1); }
     }
-    crate::document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
-        {"op":"replace","path":"/deck","value":deck}, {"op":"add","path":"/parts","value":parts},
-        {"op":"replace","path":"/bindings","value":bindings}, {"op":"add","path":"/report","value":null}
-    ]))? })
+    let mut changes = vec![json!({"op":"replace","path":"/deck","value":deck}), json!({"op":"add","path":"/parts","value":parts}), json!({"op":"replace","path":"/bindings","value":bindings})];
+    // All but another name can leave slides that the report has not made, also under the ID of one that it has.
+    if !operations.iter().all(|operation| matches!(operation, SlideOperation::Rename { .. })) { changes.push(json!({"op":"add","path":"/report","value":null})); }
+    crate::document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(serde_json::Value::Array(changes))? })
 }

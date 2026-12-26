@@ -253,8 +253,9 @@ fn contained_image(drawing: &mut Drawing, image: &GraphIcon, bounds: [f64; 4]) -
     if let Element::Picture { x, y, width, height, .. } = &mut picture {
         let scale = (bounds[2] / *width).min(bounds[3] / *height);
         *width *= scale; *height *= scale;
-        *x = bounds[0] + (bounds[2] - *width) / 2.0;
-        *y = bounds[1] + (bounds[3] - *height) / 2.0;
+        // The side that fills the bounds can come out larger than they are by a rounding error.
+        *x = bounds[0] + ((bounds[2] - *width) / 2.0).max(0.0);
+        *y = bounds[1] + ((bounds[3] - *height) / 2.0).max(0.0);
     }
     drawing.elements.push(picture);
     Ok(())

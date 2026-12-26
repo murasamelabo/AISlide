@@ -77,6 +77,28 @@ test('editorial fact values stay text and incompatible presets get their matchin
   await expect(dialog.getByRole('alert')).toHaveCount(0);
 });
 
+test('code keeps its lines when it is changed in the fields of a part', async ({ page }) => {
+  await openSample(page);
+  await page.getByRole('button', { name: 'Parts library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Parts library', exact: true });
+  await dialog.getByLabel('Part category', { exact: true }).selectOption('list');
+  await dialog.getByRole('button', { name: 'Code or terminal text', exact: true }).click();
+  const code = dialog.getByLabel('code', { exact: true });
+  const example = await code.inputValue();
+  expect(example.length).toBeGreaterThan(120);
+  expect(example.split('\n').length).toBeGreaterThan(5);
+  // The longest detail of a part fits in the fields of one line.
+  await expect(dialog.getByLabel('caption', { exact: true })).toHaveAttribute('maxlength', '240');
+  // As somebody types it: a letter at the end of the last line, and one more line.
+  await code.press('Control+End');
+  await code.pressSequentially('!\nend');
+  await expect(code).toHaveValue(`${example}!\nend`);
+  await dialog.getByRole('button', { name: 'Insert part', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: 'Edit part data', exact: true }).click();
+  await expect(code).toHaveValue(`${example}!\nend`);
+});
+
 test('parts library inserts, updates and reopens editable metadata from one PPTX', async ({ page }) => {
   await openSample(page);
   await page.getByRole('button', { name: 'Parts library', exact: true }).click();

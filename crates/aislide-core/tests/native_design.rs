@@ -840,8 +840,11 @@ fn layout_assignment_preserves_freeform_objects_with_template_ids() {
     assert_eq!(assigned.slides[0].elements.len(), 3);
     let repeated = aislide_core::design::assign_layout_with_options(assigned.clone(), &slide_id, "title-content", true).unwrap();
     assert_eq!(serde_json::to_value(repeated).unwrap(), serde_json::to_value(assigned).unwrap());
+    // A deck without a design gets one of its page size with its first layout, however narrow the page is.
     deck.design = None; deck.width = 320; deck.height = 720;
-    assert!(aislide_core::design::assign_layout(deck, &slide_id, "title-content").is_err());
+    let narrow = aislide_core::design::assign_layout(deck, &slide_id, "title-content").unwrap();
+    let layouts = &narrow.design.as_ref().unwrap().layouts;
+    assert!(layouts.iter().flat_map(|layout| &layout.elements).all(|element| { let (_, x, _, width, _) = element.bounds(); x >= 0.0 && x + width <= 320.0 }));
 }
 
 #[test]

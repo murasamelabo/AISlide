@@ -560,7 +560,7 @@ fn numbered_sequence_findings(report: &mut PreflightReport, document: &Document,
 }
 
 fn part_title_band_findings(report: &mut PreflightReport, document: &Document, page: usize, slide: &str, objects: &[Object<'_>]) -> Result<()> {
-	for part in document.parts.iter().filter(|part| part.slide_id == slide && crate::parts::title_band_empty(&part.spec)) {
+	for part in document.parts.iter().filter(|part| part.slide_id == slide && crate::parts::title_band_empty(&part.spec) && !crate::canvas::is_found(&document.deck, slide, &part.spec)) {
 		let evidence: Vec<&Object<'_>> = objects.iter().filter(|object| object.id == part.element_id).collect();
 		push_finding(report, page, slide, &evidence, "PART_TITLE_BAND_EMPTY", "warning", "geometry",
 			&format!("Part {} reserves an empty title band: layout.show_title is true and the part title is blank, so the band only pushes the body down", part.element_id),

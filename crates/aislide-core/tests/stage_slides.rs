@@ -544,6 +544,48 @@ fn a_footer_for_the_whole_deck_appears_where_the_layouts_have_a_place_for_it() {
     assert_eq!(footers(&cleared), [None, Some("出典：社内調査"), None, None], "without words nothing is left on the slides");
 }
 
+/// Whether two elements lie on each other by more than a rounding.
+fn meets(one: &Value, other: &Value) -> bool {
+    let ([x, y, width, height], [left, top, wide, high]) = (frame(one), frame(other));
+    (x + width).min(left + wide) - x.max(left) > 0.5 && (y + height).min(top + high) - y.max(top) > 0.5
+}
+
+/// Every slide and every layout has a date that is as large as the footer and lies on nothing but the ground.
+fn dates_are_clear(document: &Value, name: &str) {
+    let design = &document["deck"]["design"];
+    let footer = element(&design["masters"][0], "preset-footer");
+    let of = |owner: &Value| owner["elements"].as_array().unwrap().clone();
+    let art = |layout: &Value| -> Vec<Value> { [Some(layout), (layout["hide_master_graphics"] != true).then(|| &design["masters"][0])].into_iter().flatten().flat_map(of).filter(|element| element["type"] != "text").collect() };
+    let layouts = design["layouts"].as_array().unwrap();
+    let slides = document["deck"]["slides"].as_array().unwrap().iter().map(|slide| (slide, layouts.iter().find(|layout| layout["id"] == slide["layout_id"]).unwrap()));
+    for (owner, layout) in slides.chain(layouts.iter().map(|layout| (layout, layout))) {
+        let (dates, others): (Vec<Value>, Vec<Value>) = of(owner).into_iter().chain(art(layout)).partition(|element| element["format"]["placeholder"]["kind"] == "date");
+        assert_eq!(dates.len(), 1, "{name} {}", owner["id"]);
+        assert_eq!((dates[0]["font_size"].as_f64(), frame(&dates[0])[3]), (footer["font_size"].as_f64(), frame(footer)[3]), "{name} {}", owner["id"]);
+        let under: Vec<&Value> = others.iter().filter(|other| meets(other, &dates[0]) && !covers(other, frame(&dates[0]))).map(|other| &other["id"]).collect();
+        assert!(under.is_empty(), "{name} {}: {:?} on {under:?}", owner["id"], frame(&dates[0]));
+    }
+}
+
+/// The footer of a preset goes from margin to margin. A date that somebody adds stands beside or above it, and goes along when the deck gets another design.
+#[test]
+fn a_date_has_a_place_of_its_own_in_every_design() {
+    let dressed = |document: &Value, preset: &str| { let deck = request(json!({"op":"apply_design_preset","deck":document["deck"],"preset_id":preset})); request(json!({"op":"new_document","id":"next","deck":deck})) };
+    for (at, preset) in PRESETS.into_iter().enumerate() {
+        let mut slides = family();
+        for (_, spec) in slides.iter_mut().filter(|(name, _)| matches!(*name, "statement" | "columns" | "closing")) { spec["footer"] = json!("出典：社内調査"); }
+        let made = set_field(&deck(Some(preset), &slides), "preset-master", "date", "");
+        let opened = request(json!({"op":"open_presentation","id":"opened","base64":request(json!({"op":"export_presentation","document":made}))["base64"]}))["document"].clone();
+        let next = PRESETS[(at + 1) % PRESETS.len()];
+        for (name, document) in [(preset.to_owned(), made.clone()), (format!("{preset} to {next}"), dressed(&made, next)), (format!("{preset} to {next} from a file"), dressed(&opened, next))] {
+            dates_are_clear(&document, &name);
+            // The check names every date whose text a viewer may refresh.
+            let others: Vec<String> = findings(&document).into_iter().filter(|finding| !finding.contains("FIELD_CACHED_TEXT")).collect();
+            assert_eq!(others, Vec::<String>::new(), "{name}");
+        }
+    }
+}
+
 #[test]
 fn numbers_and_footer_switched_on_in_the_design_reach_every_slide() {
     // The Studio asks for a field, keeps the design that comes back and saves it. The slides are made by hand, so none of them has a number.

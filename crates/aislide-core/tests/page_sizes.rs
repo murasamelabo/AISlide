@@ -1,5 +1,5 @@
 ﻿//! Decks whose page is not the usual one of 1280 x 720 px: designs, objects, pictures and parts come to it with the share that they have of the usual one.
-use aislide_core::execute_request;
+use aislide_core::{execute_request, package::Package};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
@@ -605,6 +605,426 @@ fn a_file_with_rounded_sizes_takes_all_its_levels_to_another_page() {
             for (target, factor) in [([1280, 720], 1.0), ([1920, 1080], 1.5)] {
                 for (now, usual) in levels(&resized(&there, target)).into_iter().zip(&usual) { assert!((now - usual * factor).abs() < 90.0, "{page:?} {target:?}: {now} for {}", usual * factor); }
             }
+        }
+    }
+}
+
+/// What is drawn in a part, without the words of its title and without the IDs, which follow from all of its definition. A file says more about its texts than a
+/// new drawing does, so of a `saved` one only the frames and the sizes count.
+fn drawn(document: &Value, saved: bool) -> Vec<Value> {
+    fn all(element: &Value, title: &Value, saved: bool, found: &mut Vec<Value>) {
+        for child in element["children"].as_array().into_iter().flatten() {
+            if &child["text"] == title { continue; }
+            let paragraphs = child["format"]["paragraphs"].as_array().into_iter().flatten().filter(|_| !saved);
+            let paragraphs: Vec<Value> = paragraphs.map(|paragraph| json!([paragraph["indent"], paragraph["margin_left"], paragraph["runs"].as_array().unwrap().iter().map(|run| run["style"]["font_size"].clone()).collect::<Vec<_>>()])).collect();
+            found.push(json!([child["type"], frame(child), child["font_size"], child["stroke_width"], if saved { &Value::Null } else { &child["format"]["padding"] }, paragraphs]));
+            all(child, title, saved, found);
+        }
+    }
+    let mut found = Vec::new();
+    all(drawing(document, 0), &document["parts"][0]["spec"]["title"], saved, &mut found);
+    found
+}
+
+/// All of a part without a layout is larger on a larger page: the indent of a bullet, the room in a box and a number that is larger than a frame can say. An
+/// edit of its title leaves the rest as it is.
+#[test]
+fn all_of_a_part_is_larger_on_a_larger_page_and_stays_so_when_it_is_edited() {
+    let start = created(json!({}));
+    for id in ["matrix/swot", "flow/roadmap", "matrix/heatmap", "list-horizontal/icon-cards", "list-horizontal/fact-columns", "vertical-bar-graph/focus"] {
+        let usual = inserted(&start, &example(id));
+        for page in [[1920, 1080], [3840, 2160]] {
+            let made = inserted(&resized(&start, page), &example(id));
+            assert_eq!(differences(element(&made, 0, "part"), element(&resized(&usual, page), 0, "part"), ""), Vec::<String>::new(), "{id} on {page:?}");
+            for (saved, document) in [(false, &made), (true, &reopened(&made))] {
+                assert_eq!(differences(&json!(drawn(&renamed(document, 0).unwrap(), saved)), &json!(drawn(document, saved)), ""), Vec::<String>::new(), "{id} on {page:?}, saved {saved}");
+            }
+        }
+    }
+}
+
+/// A smaller page gives a part a place, which its definition says from then on. An update with the definition that somebody has kept from before, without that place, draws
+/// the part for it all the same.
+#[test]
+fn a_part_on_a_smaller_page_keeps_its_place_and_its_text_with_a_definition_without_a_layout() {
+    for id in ["flow/balanced", "matrix/labeled", "vertical-bar-graph/balanced", "list-horizontal/icon-cards"] {
+        for page in [[960, 540], [1024, 768]] {
+            let made = inserted(&resized(&created(json!({})), page), &example(id));
+            let mut spec = example(id);
+            spec["title"] = json!("Another title");
+            assert!(spec.get("layout").is_none_or(Value::is_null), "{id}");
+            let changed = request(json!({"op":"update_part","document":made,"expected_revision":made["revision"],"slide_id":"slide-1","id":"part","spec":spec}))["document"].clone();
+            assert_eq!(frame(drawing(&changed, 0)), frame(drawing(&made, 0)), "{id} on {page:?}");
+            assert_eq!(differences(&json!(drawn(&changed, false)), &json!(drawn(&made, false)), ""), Vec::<String>::new(), "{id} on {page:?}");
+            assert_eq!(changed["parts"][0]["spec"]["layout"], made["parts"][0]["spec"]["layout"], "{id} on {page:?}");
+        }
+    }
+}
+
+/// Somebody can give a part on such a page another size by hand. Every update without a layout draws it for the frame that it has then.
+#[test]
+fn a_part_on_a_smaller_page_is_drawn_for_the_size_that_it_got_by_hand() {
+    for id in ["flow/cards", "matrix/labeled", "vertical-bar-graph/balanced"] {
+        for page in [[960, 540], [1024, 768]] {
+            let made = inserted(&resized(&created(json!({})), page), &example(id));
+            let [x, y, width, height] = frame(drawing(&made, 0));
+            let at = made["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["id"] == "part").unwrap();
+            let sides = [("width", width * 0.8), ("height", height * 0.8)].map(|(side, value)| json!({"op":"replace","path":format!("/deck/slides/0/elements/{at}/{side}"),"value":value}));
+            let smaller = request(json!({"op":"transaction","document":made,"transaction":{"expected_revision":made["revision"],"expected_hash":made["hash"],"operations":sides}}))["document"].clone();
+            let updated = |document: &Value| request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":"part","spec":example(id)}))["document"].clone();
+            let once = updated(&smaller);
+            assert_eq!(frame(drawing(&once, 0)), [x, y, width * 0.8, height * 0.8], "{id} on {page:?}");
+            assert_eq!(updated(&once)["deck"], once["deck"], "{id} on {page:?}");
+        }
+    }
+}
+
+/// An arrow can be 12 px wide on the usual page and 20 px on any.
+#[test]
+fn a_diagram_with_a_wide_arrow_is_made_on_a_page_of_any_size() {
+    let graph = |width: f64| json!({"version":1,"title":"Path","show_title":false,"nodes":[{"id":"a","label":"Alpha","x":40,"y":120,"width":320,"height":160},{"id":"b","label":"Beta","x":730,"y":120,"width":320,"height":160}],"edges":[{"id":"e","source":"a","target":"b","stroke_width":width}]});
+    let width = |document: &Value| drawing(document, 0)["children"].as_array().unwrap().iter().filter(|child| child["type"] == "connector").map(|child| number(child, "stroke_width")).collect::<Vec<_>>();
+    let start = created(json!({}));
+    for (page, expected) in [([1280, 720], [2.0, 12.0]), ([1920, 1080], [3.0, 18.0]), ([2560, 1440], [4.0, 20.0]), ([3840, 2160], [6.0, 20.0])] {
+        let large = resized(&start, page);
+        for (own, expected) in [2.0, 12.0].into_iter().zip(expected) {
+            let made = applied(&large, json!([{"op":"add_graph","slide_id":"slide-1","id":"part","spec":graph(own)}])).unwrap_or_else(|error| panic!("{page:?} {own}: {error}"));
+            assert_eq!(width(&made), [expected], "{page:?} {own}");
+            let changed = request(json!({"op":"update_graph","document":made,"expected_revision":made["revision"],"slide_id":"slide-1","id":"part","spec":graph(12.0)}))["document"].clone();
+            assert_eq!(width(&reopened(&changed)), [(12.0 * f64::from(page[0]) / 1280.0).min(20.0)], "{page:?} {own}");
+        }
+    }
+}
+
+/// The deck with a slide that has a region for a visual, and that region.
+fn with_region(document: &Value) -> (Value, [f64; 4]) {
+    let deck = request(json!({"op":"assign_layout","deck":document["deck"],"slide_id":"slide-1","layout_id":"preset-visual-content"}));
+    let layout = deck["design"]["layouts"].as_array().unwrap().iter().find(|layout| layout["id"] == "preset-visual-content").unwrap();
+    let region = frame(layout["elements"].as_array().unwrap().iter().find(|element| element["id"] == "preset-visual-region").unwrap());
+    (request(json!({"op":"new_document","id":"region","deck":deck})), region)
+}
+
+/// A part goes into the region of a layout as it is drawn for the usual page. Where a text would be clipped in that size it is drawn for the region, which its
+/// definition says from then on.
+#[test]
+fn a_part_is_drawn_for_the_region_of_its_layout_where_a_text_needs_it() {
+    let ids = ["vertical-bar-graph/balanced", "horizontal-bar-graph/focus", "line-graph/labeled", "list-horizontal/kpi-cards", "list-horizontal/balanced", "list/checklist"];
+    for design in ["trust", "luxury"] {
+        let start = created(json!({"design_preset":design}));
+        let mut redrawn = Vec::new();
+        for page in [[1280, 720], [960, 540], [1024, 768]] {
+            let (document, [left, top, wide, high]) = with_region(&resized(&start, page));
+            for id in ids {
+                let name = format!("{id} in {design} on {page:?}");
+                let made = inserted(&document, &example(id));
+                let [x, y, width, height] = frame(drawing(&made, 0));
+                assert!(x > left - 0.01 && y > top - 0.01 && x + width < left + wide + 0.01 && y + height < top + high + 0.01, "{name}");
+                let layout = &made["parts"][0]["spec"]["layout"];
+                if !layout.is_null() {
+                    assert_eq!(frame(layout), [left, top, wide, high], "{name}");
+                    redrawn.push((page[0], id));
+                }
+                for (saved, document) in std::iter::once((false, made.clone())).chain((page[0] == 960).then(|| (true, reopened(&made)))) {
+                    let changed = renamed(&document, 0).unwrap_or_else(|error| panic!("{name}, saved {saved}: {error}"));
+                    assert_eq!(state(&changed, 0), (false, None), "{name}, saved {saved}");
+                    assert_eq!(differences(&json!(frame(drawing(&changed, 0))), &json!([x, y, width, height]), ""), Vec::<String>::new(), "{name}, saved {saved}");
+                    assert_eq!(differences(&json!(drawn(&changed, saved)), &json!(drawn(&document, saved)), ""), Vec::<String>::new(), "{name}, saved {saved}");
+                }
+                // So does the definition that somebody has kept from before, which has no place.
+                let mut kept = example(id);
+                kept["title"] = json!("Another title");
+                let changed = request(json!({"op":"update_part","document":made,"expected_revision":made["revision"],"slide_id":"slide-1","id":"part","spec":kept}))["document"].clone();
+                assert_eq!(&changed["parts"][0]["spec"]["layout"], layout, "{name}");
+                assert_eq!(differences(&json!(drawn(&changed, false)), &json!(drawn(&made, false)), ""), Vec::<String>::new(), "{name}, without its place");
+            }
+        }
+        // The labels of a chart are lower than the least size of a text there, in whatever font, and most parts have room enough on the usual page.
+        assert!(redrawn.contains(&(960, "vertical-bar-graph/balanced")), "{design}: {redrawn:?}");
+        assert!(!redrawn.iter().any(|(page, id)| *page == 1280 && !["list-horizontal/kpi-cards", "list/checklist"].contains(id)), "{design}: {redrawn:?}");
+    }
+}
+
+/// The slides, the layouts and the masters of a deck with what they show of this kind: its frame and the size of its text.
+fn shown(deck: &Value, kind: &str) -> Vec<Value> {
+    [&deck["slides"], &deck["design"]["layouts"], &deck["design"]["masters"]].into_iter().flat_map(|owners| owners.as_array().unwrap())
+        .map(|owner| json!([owner["id"], owner["elements"].as_array().unwrap().iter().filter(|element| element["format"]["placeholder"]["kind"] == kind).map(|element| json!([frame(element), element["font_size"]])).collect::<Vec<_>>()])).collect()
+}
+
+/// A date is as large on its page as on the usual one. Without a footer or a number to stand beside, it has the size of a new text.
+#[test]
+fn a_field_of_the_design_is_as_large_as_its_page() {
+    let set = |document: &Value, kind: &str| {
+        let master = &document["deck"]["design"]["masters"][0]["id"];
+        request(json!({"op":"set_design_field","deck":document["deck"],"field":{"master_id":master,"kind":kind,"reference_date":"2026-12-22","text":"Own words"}}))
+    };
+    let plain = created(json!({}));
+    for (page, factor) in [([1280, 720], 1.0), ([960, 540], 1.0), ([1920, 1080], 1.5), ([3840, 2160], 3.0)] {
+        let [width, height] = page.map(f64::from);
+        for (kind, left, share) in [("date", 0.05, 0.25), ("footer", 0.32, 0.5), ("slide_number", 0.85, 0.1)] {
+            let expected = json!([[width * left, height - 48.0 * factor, width * share, 32.0 * factor], 16.0 * factor]);
+            for owner in shown(&set(&resized(&plain, page), kind), kind) { assert_eq!(differences(&owner[1], &json!([expected]), ""), Vec::<String>::new(), "{kind} on {page:?}: {}", owner[0]); }
+        }
+    }
+    for design in ["trust", "minimal"] {
+        let start = composed(design);
+        let usual = request(json!({"op":"new_document","id":"dated","deck":set(&start, "date")}));
+        for page in PAGES.into_iter().chain([[3840, 2160]]) {
+            let decks = [set(&resized(&start, page), "date"), resized(&usual, page)["deck"].clone()];
+            // Somebody has written at the foot of the second slide. The date stands where there is room beside that, and on a page of other proportions this can be another place.
+            let alike = (f64::from(page[0]) / f64::from(page[1]) - 16.0 / 9.0).abs() < 0.01;
+            let [there, brought] = decks.each_ref().map(|deck| json!(shown(deck, "date").into_iter().filter(|owner| alike || owner[0] != "slide-2").collect::<Vec<_>>()));
+            assert_eq!(differences(&there, &brought, ""), Vec::<String>::new(), "{design} on {page:?}");
+            for deck in decks { assert_eq!(foot(&json!({"deck":deck}), 1, &format!("{design} on {page:?}")).iter().filter(|(kind, ..)| kind == "date").count(), 1); }
+        }
+    }
+}
+
+/// Only a line of text at the foot of the page shares its row with a new date. Beside a footer at the top, a number halfway up, a large one or a bar at the edge the
+/// date stands at the foot, as it does alone.
+#[test]
+fn a_date_stands_at_the_foot_of_the_page_wherever_the_other_fields_are() {
+    let start = created(json!({}));
+    for page in [[1280, 720], [960, 540], [1920, 1080]] {
+        let deck = resized(&start, page)["deck"].clone();
+        let [across, down] = [f64::from(page[0]) / 1280.0, f64::from(page[1]) / 720.0];
+        let dated = |deck: &Value| shown(&request(json!({"op":"set_design_field","deck":deck,"field":{"master_id":deck["design"]["masters"][0]["id"],"kind":"date","reference_date":"2026-12-22"}})), "date");
+        let beside = |kind: &str, [x, y, width, height]: [f64; 4]| {
+            let mut design = deck["design"].clone();
+            design["masters"][0]["elements"].as_array_mut().unwrap().push(json!({"type":"text","id":"own","x":x * across,"y":y * down,"width":width * across,"height":height * down,"text":"7","font_size":14,"color":"@dk2","bold":false,"format":{"placeholder":{"kind":kind,"index":11}}}));
+            dated(&request(json!({"op":"update_design","deck":deck,"design":design})))
+        };
+        let alone = dated(&deck);
+        for (kind, other) in [("footer", [64.0, 8.0, 1152.0, 28.0]), ("slide_number", [1230.0, 330.0, 40.0, 40.0]), ("slide_number", [1160.0, 600.0, 90.0, 90.0]), ("slide_number", [1240.0, 0.0, 40.0, 720.0]), ("footer", [1236.0, 100.0, 32.0, 400.0])] {
+            assert_eq!(beside(kind, other), alone, "{kind} at {other:?} on {page:?}");
+        }
+        for owner in beside("footer", [760.0, 676.0, 480.0, 28.0]) { assert_eq!(owner[1], json!([[[64.0 * across, 676.0 * down, 320.0 * across, 28.0 * down], 14.0]]), "{page:?}: {}", owner[0]); }
+    }
+}
+
+/// Composing chooses the size of a long title. On a page whose sides are no short fractions of the usual ones it is still known as chosen, and another design
+/// chooses its own.
+#[test]
+fn a_long_title_has_the_size_of_the_next_design_on_every_page() {
+    let long = "A synthetic rollout plan for all regional service desks and the teams they work for";
+    for (first, next) in [("trust", "dynamic"), ("stylish", "public")] {
+        let start = applied(&created(json!({"design_preset":first})), json!([{"op":"compose_slide","slide_id":"slide-1","id":"a","spec":{"title":long,"pattern":{"id":"structure/cover"},"slots":{"subtitle":paragraph("Costs")}}}])).unwrap();
+        let usual = designed(&start, next).0;
+        for page in [[1024, 768], [1024, 576], [1366, 768], [1344, 1008], [1920, 1080]] {
+            let (changed, warnings) = designed(&resized(&start, page), next);
+            assert_eq!(warnings, json!([]), "{first} to {next} on {page:?}");
+            assert_eq!(differences(&changed["deck"]["slides"], &resized(&usual, page)["deck"]["slides"], ""), Vec::<String>::new(), "{first} to {next} on {page:?}");
+        }
+    }
+}
+
+/// On a larger page a chart or a diagram can reach as far down as the date. One that is switched on then stands below that, also in the next design and on the next page.
+#[test]
+fn a_date_never_lies_on_a_chart_or_a_diagram_that_fills_the_page() {
+    let chart = json!({"kind":"chart","chart":{"kind":"column","categories":["A","B"],"series":[{"name":"Requests","values":[3,5],"color":"@accent1"}]}});
+    let steps = [("Start", 100, true), ("Growth", 30, false), ("Finish", 130, true)].map(|(label, value, total)| json!({"label":label,"value":value,"total":total}));
+    let part = json!({"kind":"part","show_title":false,"spec":{"version":1,"preset":"water-fall/balanced","title":"What is open","data":{"kind":"waterfall","steps":steps}}});
+    let nodes: Vec<Value> = (1..=6).map(|number| json!({"id":format!("n{number}"),"label":format!("Office {number}")})).collect();
+    let graph = json!({"kind":"graph","input":{"version":1,"title":"","show_title":false,"columns":2,"nodes":nodes,"edges":[{"id":"e","source":"n1","target":"n2"}]}});
+    let below = |document: &Value, name: &str| {
+        let shown = foot(document, 0, name);
+        assert_eq!(shown.iter().filter(|(kind, ..)| kind == "date").count(), 1, "{name}");
+    };
+    for design in [None, Some("pop"), Some("minimal")] {
+        let start = created(design.map_or(json!({}), |design| json!({"design_preset":design})));
+        for (page, content) in [([1920, 1080], &chart), ([1440, 1080], &chart), ([2560, 1440], &chart), ([1920, 1080], &part), ([1920, 1080], &graph)] {
+            let name = format!("a {} in {design:?} on {page:?}", content["kind"]);
+            let filled = applied(&resized(&start, page), json!([{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":{"title":"What is open","pattern":{"id":"focus/full"},"slots":{"primary":content}}}])).unwrap_or_else(|error| panic!("{name}: {error}"));
+            let field = json!({"master_id":filled["deck"]["design"]["masters"][0]["id"],"kind":"date","reference_date":"2026-12-26"});
+            let dated = request(json!({"op":"new_document","id":"dated","deck":request(json!({"op":"set_design_field","deck":filled["deck"],"field":field}))}));
+            below(&dated, &name);
+            below(&resized(&dated, [1280, 720]), &format!("{name}, then on the usual page"));
+            for next in ["public", "pop", "minimal"].into_iter().filter(|next| design.is_some_and(|design| design != *next)) { below(&designed(&dated, next).0, &format!("{name}, then in {next}")); }
+        }
+    }
+}
+
+/// Where the letters of a text stand, from what `measure_layout` says of its slide. A line has some room above and below them.
+fn letters(measured: &[Value], element: &Value) -> [f64; 4] {
+    let own = measured.iter().find(|text| text["element_id"] == element["id"]).unwrap_or_else(|| panic!("{} is not measured", element["id"]));
+    let ([x, y, width, height], [across, line]) = (frame(element), ["measured_width", "measured_height"].map(|field| number(own, field)));
+    let padding = |side: &str| element["format"]["padding"][side].as_f64().unwrap_or(0.0);
+    let left = match element["format"]["alignment"].as_str() { Some("right") => x + width - padding("right") - across, Some("center") => x + (width - across) / 2.0, _ => x + padding("left") };
+    let top = match element["format"]["vertical"].as_str() { Some("middle") => y + (height - line) / 2.0, Some("bottom") => y + height - padding("bottom") - line, _ => y + padding("top") };
+    [left, top + line * 0.15, across, line * 0.75]
+}
+
+/// The date, the footer and the number of a slide: kind, words and place of each. None of their words lies on something else there.
+fn foot(document: &Value, slide: usize, name: &str) -> Vec<(String, String, [f64; 4])> {
+    let measured: Vec<Value> = request(json!({"op":"measure_layout","deck":document["deck"]}))["measurements"].as_array().unwrap().iter().filter(|text| text["slide_id"] == document["deck"]["slides"][slide]["id"]).cloned().collect();
+    let elements = document["deck"]["slides"][slide]["elements"].as_array().unwrap();
+    let meets = |[a, b, c, d]: [f64; 4], [x, y, width, height]: [f64; 4]| (a + c).min(x + width) - a.max(x) > 0.5 && (b + d).min(y + height) - b.max(y) > 0.5;
+    ["date", "footer", "slide_number"].into_iter().flat_map(|kind| elements.iter().filter(move |element| element["format"]["placeholder"]["kind"] == kind).map(move |element| (kind, element))).map(|(kind, field)| {
+        let (own, [x, y, width, height]) = (letters(&measured, field), frame(field));
+        assert!(x >= 0.0 && x + width <= number(&document["deck"], "width") + 0.1 && y + height <= number(&document["deck"], "height") + 0.1, "{name}: the {kind} leaves the page: {:?}", frame(field));
+        for other in elements.iter().filter(|other| other["id"] != field["id"]) {
+            let there = if other["type"] == "text" { letters(&measured, other) } else { frame(other) };
+            assert!(!meets(own, there), "{name}: the {kind} at {own:?} lies on {} at {there:?}", other["id"]);
+        }
+        (kind.to_owned(), field["text"].as_str().unwrap().to_owned(), frame(field).map(|value| (value * 10.0).round() / 10.0))
+    }).collect()
+}
+
+/// The deck with a date, a footer or a number on its slides, one after the other.
+fn switched(document: &Value, order: &[&str]) -> Value {
+    order.iter().fold(document.clone(), |document, kind| {
+        let field = json!({"master_id":document["deck"]["design"]["masters"][0]["id"],"kind":kind,"reference_date":"2026-12-26","text":if *kind == "footer" { "Harbor office" } else { "" }});
+        request(json!({"op":"new_document","id":"dated","deck":request(json!({"op":"set_design_field","deck":document["deck"],"field":field}))}))
+    })
+}
+
+/// The date, the footer and the number of a deck have their places at the foot of the page. On a page of another size the content of a composed slide can reach there, such as a
+/// chart that fills the page or a source line. They make room for it together, in the same way whatever comes first, and in the next design again.
+#[test]
+fn the_row_at_the_foot_of_a_page_makes_room_for_what_a_slide_has() {
+    let orders = [["date", "footer", "slide_number"], ["footer", "slide_number", "date"], ["slide_number", "date", "footer"]];
+    let chart = json!({"kind":"chart","chart":{"kind":"column","categories":["A","B"],"series":[{"name":"Requests","values":[3,5],"color":"@accent1"}]}});
+    let cards = json!([{"kind":"cards","items":[{"label":"One","detail":"First"}]}]);
+    let sentence = json!({"title":"What is open","footer":"Source: synthetic","pattern":{"id":"focus/statement"},"slots":{"statement":{"kind":"statement","text":"Nobody has to wait"}}});
+    // Behind the words of this source line a footer begins below the chart, and not beside it.
+    let notes = json!({"title":"What is open","footer":"Source: synthetic numbers of the harbor office","pattern":{"id":"compound/center-corners"},"slots":{"center":chart,"note-left-1":cards[0],"note-left-2":cards[0],"note-right-1":cards[0],"note-right-2":cards[0]}});
+    let specs = [("a chart", json!({"title":"What is open","pattern":{"id":"focus/full"},"slots":{"primary":chart}})), ("cards", json!({"title":"What is open","blocks":cards})),
+        ("cards and their source", json!({"title":"What is open","footer":"Source: synthetic","blocks":cards})), ("a sentence and its source", sentence), ("a chart between notes and its source", notes)];
+    for design in [None, Some("public"), Some("minimal"), Some("pop")] {
+        for page in [[1280, 720], [1920, 1080], [1440, 1080]].into_iter().chain(design.is_none().then_some([960, 540])) {
+            let empty = resized(&created(design.map_or(json!({}), |design| json!({"design_preset":design}))), page);
+            // The slots at the corners are too narrow for their notes on the smallest page.
+            for (what, spec) in specs.iter().filter(|(_, spec)| page[0] >= 1280 || spec["pattern"]["id"] != "compound/center-corners") {
+                let case = format!("{what} in {design:?} on {page:?}");
+                let filled = |document: &Value| applied(document, json!([{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":spec}])).unwrap_or_else(|error| panic!("{case}: {error}"));
+                let first = switched(&filled(&empty), &orders[0]);
+                let places = foot(&first, 0, &case);
+                // In a preset the source line of a pattern is the footer of its slide, on a page of the size that the preset is made for.
+                let footer = spec["footer"].as_str().filter(|_| design.is_some() && page == [1280, 720] && spec["pattern"].is_object()).unwrap_or("Harbor office");
+                assert_eq!(places.iter().map(|(kind, words, _)| (kind.as_str(), words.as_str())).collect::<Vec<_>>(), [("date", "12/26/2026"), ("footer", footer), ("slide_number", "1")], "{case}");
+                for order in orders {
+                    let name = format!("{case}, {order:?}");
+                    assert_eq!(foot(&switched(&filled(&empty), &order), 0, &name), places, "{name}");
+                    assert_eq!(foot(&filled(&switched(&empty, &order)), 0, &name), places, "{name} before the slide is composed");
+                }
+                for next in ["public", "minimal", "pop"].into_iter().filter(|next| design.is_some_and(|design| design != *next)) {
+                    let other = designed(&first, next).0;
+                    foot(&other, 0, &format!("{case}, then in {next}"));
+                    assert_eq!(foot(&designed(&other, design.unwrap()).0, 0, &case), places, "{case}: back from {next}");
+                }
+            }
+        }
+    }
+}
+
+/// A page that gets another size has other places for the date, the footer and the number, and those of a preset another size, too. What has made room for a slide's content does
+/// so there again, also in a file, and in one that PowerPoint has saved: it says of each run that it was checked.
+#[test]
+fn what_makes_room_at_the_foot_of_a_page_does_so_on_a_page_of_another_size() {
+    let chart = json!({"kind":"chart","chart":{"kind":"column","categories":["A","B"],"series":[{"name":"Requests","values":[3,5],"color":"@accent1"}]}});
+    let spec = json!({"title":"What is open","footer":"Source: synthetic numbers of the harbor office","pattern":{"id":"focus/full"},"slots":{"primary":chart}});
+    let checked = |document: &Value| {
+        let saved = request(json!({"op":"export_presentation","document":document}));
+        let mut package = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let xml = package.text("ppt/slides/slide1.xml").unwrap().replace("<a:rPr ", "<a:rPr dirty=\"0\" ");
+        package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+        request(json!({"op":"open_presentation","id":"checked","base64":STANDARD.encode(package.save().unwrap())}))["document"].clone()
+    };
+    let sizes = |document: &Value| ["date", "footer", "slide_number"].map(|kind| {
+        let elements = document["deck"]["slides"][0]["elements"].as_array().unwrap();
+        number(elements.iter().find(|element| element["format"]["placeholder"]["kind"] == kind).unwrap(), "font_size")
+    });
+    let near = |one: &[(String, String, [f64; 4])], other: &[(String, String, [f64; 4])]| one.len() == other.len() && one.iter().zip(other).all(|(one, other)| (&one.0, &one.1) == (&other.0, &other.1) && one.2.iter().zip(other.2).all(|(one, other)| (one - other).abs() < 0.3));
+    for design in [None, Some("public"), Some("minimal"), Some("pop")] {
+        for from in [[1280, 720], [1440, 1080], [1080, 1080]] {
+            let empty = resized(&created(design.map_or(json!({}), |design| json!({"design_preset":design}))), from);
+            let filled = applied(&empty, json!([{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":spec}])).unwrap_or_else(|error| panic!("{design:?} on {from:?}: {error}"));
+            let dated = ["date", "footer", "slide_number"].into_iter().fold(filled, |document, kind| {
+                let field = json!({"master_id":document["deck"]["design"]["masters"][0]["id"],"kind":kind,"reference_date":"2026-12-26","text":if kind == "footer" { "Harbor office" } else { "" }});
+                request(json!({"op":"new_document","id":"dated","deck":request(json!({"op":"set_design_field","deck":document["deck"],"field":field}))}))
+            });
+            for to in [[1280, 720], [1440, 1080], [1920, 1080], [1080, 1080]].into_iter().filter(|to| *to != from) {
+                let name = format!("{design:?} from {from:?} to {to:?}");
+                let there = resized(&dated, to);
+                let places = foot(&there, 0, &name);
+                assert_eq!(places.iter().map(|(kind, ..)| kind.as_str()).collect::<Vec<_>>(), ["date", "footer", "slide_number"], "{name}");
+                let [date, footer, number] = sizes(&there);
+                assert!((date - footer).abs() < 0.01 && (date - number).abs() < 0.01, "{name}: {date} {footer} {number}");
+                let file = resized(&reopened(&dated), to);
+                for file in [&file, &reopened(&file)] { assert!(near(&foot(file, 0, &name), &places), "{name} in a file: {places:?}"); }
+                // The words of a field that PowerPoint has saved can keep what cannot be written anew. They leave the content alone all the same.
+                let file = resized(&checked(&dated), to);
+                for file in [&file, &reopened(&file)] { foot(file, 0, &format!("{name} after PowerPoint")); }
+            }
+        }
+    }
+}
+
+/// The date, the footer and the number are switched on one after the other, and the deck is saved and opened in between. What has made room before looks for its place again then.
+#[test]
+fn what_has_made_room_in_a_file_does_so_when_the_next_one_is_switched_on() {
+    let sentence = json!({"title":"What is open","footer":"Source: synthetic numbers of the harbor office","pattern":{"id":"focus/statement"},"slots":{"statement":{"kind":"statement","text":"Nobody has to wait"}}});
+    let chart = json!({"title":"What is open","pattern":{"id":"focus/full"},"slots":{"primary":{"kind":"chart","chart":{"kind":"column","categories":["A","B"],"series":[{"name":"Requests","values":[3,5],"color":"@accent1"}]}}}});
+    for design in [None, Some("public"), Some("pop")] {
+        for (page, spec) in [[1280, 720], [1440, 1080]].into_iter().flat_map(|page| [(page, &sentence), (page, &chart)]) {
+            let empty = resized(&created(design.map_or(json!({}), |design| json!({"design_preset":design}))), page);
+            let filled = applied(&empty, json!([{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":spec}])).unwrap_or_else(|error| panic!("{design:?} on {page:?}: {error}"));
+            for order in [["date", "footer", "slide_number"], ["footer", "date", "slide_number"], ["date", "slide_number", "footer"]] {
+                let mut document = filled.clone();
+                for (at, kind) in order.into_iter().enumerate() {
+                    let name = format!("{} in {design:?} on {page:?}, {order:?}: {kind}", spec["pattern"]["id"]);
+                    let field = json!({"master_id":if design.is_some() { "preset-master" } else { "master-1" },"kind":kind,"reference_date":"2026-12-26","text":if kind == "footer" { "Harbor office" } else { "" }});
+                    let deck = request(json!({"op":"set_design_field","deck":document["deck"],"field":field}));
+                    let answer = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}}));
+                    document = reopened(&answer.unwrap_or_else(|error| panic!("{name}: {error}"))["document"]);
+                    let shown = foot(&document, 0, &name);
+                    assert!(order[..=at].iter().all(|kind| shown.iter().filter(|(own, ..)| own == kind).count() == 1), "{name}: {shown:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A deck without a design, such as a report from before the presets, gets one as soon as it needs it. Its layouts have the size of the page then, whatever that is.
+#[test]
+fn a_deck_without_a_design_gets_one_that_fits_its_page() {
+    let report = json!({"title":"The harbor","subtitle":"Summer","period":"2026","source":"Synthetic","sections":[{"title":"The way","layout":"process","body":["One","Two","Three"]}]});
+    let usual = request(json!({"op":"new_document","id":"plain","deck":request(json!({"op":"compile","report":report,"options":{}}))["deck"]}));
+    assert!(usual["deck"].get("design").is_none_or(Value::is_null));
+    let theme = request(json!({"op":"design_defaults"}))["theme"].clone();
+    let title = |deck: &Value| frame(deck["design"]["layouts"].as_array().unwrap().iter().find(|layout| layout["id"] == "title-content").unwrap()["elements"].as_array().unwrap().iter().find(|element| element["id"] == "title").unwrap());
+    let expected = title(&request(json!({"op":"apply_theme","deck":usual["deck"],"theme":theme})));
+    for page in PAGES.into_iter().chain([[1024, 768], [1080, 1080]]) {
+        let deck = resized(&usual, page)["deck"].clone();
+        let (across, down) = (f64::from(page[0]) / 1280.0, f64::from(page[1]) / 720.0);
+        let number = json!({"master_id":"master-1","kind":"slide_number","reference_date":"2026-12-26"});
+        let made = [("a number", json!({"op":"set_design_field","deck":deck,"field":number})), ("a theme", json!({"op":"apply_theme","deck":deck,"theme":theme})), ("a layout", json!({"op":"assign_layout","deck":deck,"slide_id":"slide-1","layout_id":"blank"}))];
+        for (what, change) in made {
+            let deck = execute_request(change).unwrap_or_else(|error| panic!("{what} on {page:?}: {error}"));
+            let found = title(&deck);
+            assert!(found.iter().zip([expected[0] * across, expected[1] * down, expected[2] * across, expected[3] * down]).all(|(found, expected)| (found - expected).abs() < 0.01), "{what} on {page:?}: {found:?}");
+        }
+    }
+}
+
+/// A date can be the only one of them on a slide, and then it finds the end of the source line by itself. On a page that is much higher than wide the frames of all three are
+/// higher than what a chart leaves below it, but their words are not.
+#[test]
+fn a_date_alone_and_a_row_on_a_high_page_find_the_room_that_is_left() {
+    let chart = json!({"kind":"chart","chart":{"kind":"column","categories":["A","B"],"series":[{"name":"Requests","values":[3,5],"color":"@accent1"}]}});
+    let filling = json!({"title":"What is open","pattern":{"id":"focus/full"},"slots":{"primary":chart}});
+    let mut sourced = filling.clone();
+    sourced["footer"] = json!("Source: synthetic numbers of the harbor office");
+    let all = ["date", "footer", "slide_number"];
+    for (design, page, spec, kinds) in [
+        ("public", [1920, 1080], &sourced, &all[..1]), ("trust", [1440, 1080], &sourced, &all[..1]), ("luxury", [1920, 1080], &sourced, &all[..1]), ("pop", [1024, 768], &sourced, &all[..1]),
+        ("public", [1080, 1920], &filling, &all[..]), ("pop", [1080, 1920], &filling, &all[..]), ("public", [1080, 1920], &filling, &all[..1]),
+    ] {
+        let case = format!("{kinds:?} in {design} on {page:?}");
+        let empty = resized(&created(json!({"design_preset":design})), page);
+        let filled = |document: &Value| applied(document, json!([{"op":"compose_slide","slide_id":"slide-1","id":"c","spec":spec}])).unwrap_or_else(|error| panic!("{case}: {error}"));
+        for (when, document) in [("behind the slide", switched(&filled(&empty), kinds)), ("in front of it", filled(&switched(&empty, kinds)))] {
+            let found = foot(&document, 0, &format!("{case}, {when}"));
+            assert_eq!(found.iter().map(|(kind, ..)| kind.as_str()).collect::<Vec<_>>(), kinds, "{case}, {when}");
         }
     }
 }

@@ -1965,6 +1965,28 @@ test('editor SDK creates blank files, edits native slides and inserts SVG assets
   assert.equal((await reopened.exportPresentation()).base64, saved.base64);
 });
 
+test('a session makes a new object for its own page and acts on its own document, whatever the input names', async () => {
+  const sent = [];
+  const client = new AislideClient(async (request, options) => { sent.push(request); return requestCore(request, options); });
+  const slides = [{ id: 'one', title: 'One', background: '@lt1', notes: '', elements: [] }];
+  const session = await client.createDocument({ id: 'large-page', deck: { version: 1, title: 'Large', width: 1920, height: 1080, slides } });
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="#0017c1"/></svg>').toString('base64');
+  const other = { page: { width: 960, height: 540 }, op: 'create_part', capacity_profile: 'legacy' };
+  const asset = { base64: svg, mime_type: 'image/svg+xml', alt: 'Icon', size: 96 };
+  for (const more of [{}, other]) {
+    const name = more.page ? 'given' : 'own';
+    await session.addObject('one', { id: `${name}-arrow`, kind: 'arrow', preset: 'right', ...more });
+    await session.addAsset('one', { id: `${name}-asset`, ...asset, ...more });
+  }
+  const frames = session.document.deck.slides[0].elements.map(({ x, y, width, height }) => ({ x, y, width, height }));
+  assert.deepEqual(frames.slice(2), frames.slice(0, 2));
+  assert.deepEqual(sent.filter(({ op }) => op.startsWith('create_')).map(({ page }) => page), Array(4).fill({ width: 1920, height: 1080 }));
+  await session.addPart('one', { id: 'part', spec: (await client.partCatalog()).presets[0].example, capacity_profile: 'legacy' });
+  assert.ok(sent.every(({ capacity_profile = 'large' }) => capacity_profile === 'large'), 'a session keeps its capacity profile');
+  await assert.rejects(session.exportCopilotInteractive({ acknowledged_experimental: false, document: null, op: 'compile' }), /acknowledged_experimental=true/);
+  assert.equal(sent.at(-1).document.id, 'large-page');
+});
+
 test('graph SDK creates, edits and reopens native graph metadata with undo', async () => {
   const client = new AislideClient(requestCore);
   const catalog = await client.graphCatalog();
@@ -2201,6 +2223,33 @@ test('a deck from an outline keeps its report, and a changed report makes its sl
 
   const plain = await client.createDocument({ id: 'plain', deck: (await client.request({ op: 'compile', report: await client.request({ op: 'sample' }) })).deck });
   await assert.rejects(() => plain.updateReport(report), /was not made from a report/);
+});
+
+test('a changed report tells a caller who asks for it which slide and which element each of the former ones is by now', async () => {
+  const sent = [];
+  const client = new AislideClient(async (request, options) => { sent.push(request); return requestCore(request, options); });
+  const statement = (title, text) => ({ title, layout: 'statement', body: [text] });
+  const [costs, training, background] = [statement('Costs', 'Licenses are paid for each user.'), statement('Training', 'Two short lessons show the new form.'), statement('Background', 'The old tool ends in June.')];
+  const report = { title: 'Synthetic plan', subtitle: '', period: 'January 2027', source: 'Synthetic example', sections: [costs, training] };
+  const { deck, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
+  const session = await client.createDocument({ id: 'successors', deck, report, parts });
+  const before = session.document.deck.slides;
+  const changed = { ...report, sections: [background, costs] };
+  // Neither the request nor the answer has them unasked.
+  for (const options of [undefined, { designPreset: 'trust' }, { successors: false }]) {
+    const updated = await session.updateReport(changed, options);
+    assert.deepEqual([Object.keys(updated).sort(), 'successors' in sent.at(-1)], [['document', 'issues'], false]);
+    await session.undo();
+  }
+  const updated = await session.updateReport(changed, { successors: true });
+  assert.deepEqual([sent.at(-1).successors, updated.document.hash, updated.issues.map(({ code }) => code)], [true, session.document.hash, ['FONT_PARITY_UNVERIFIED']]);
+  // The costs are on slide-2 now, where the training was, and the training is on no slide any more.
+  const { successors } = updated;
+  assert.deepEqual([Object.keys(successors), successors['slide-1'].slide_id, successors['slide-2']], [['slide-1', 'slide-2'], 'slide-2', null]);
+  const texts = ({ elements }) => elements.filter(({ type, id }) => type === 'text' && !id.endsWith('-page')).map(({ id, text }) => [id, text]);
+  const now = new Map(texts(updated.document.deck.slides[1]));
+  assert.ok(texts(before[0]).some(([, text]) => text === 'Licenses are paid for each user.'));
+  assert.deepEqual(texts(before[0]).map(([id]) => now.get(successors['slide-1'].elements[id])), texts(before[0]).map(([, text]) => text));
 });
 
 test('a report with many photos can be changed and undone', async () => {

@@ -148,7 +148,7 @@ impl Walk<'_> {
         let needs = tiers.map_or_else(|| self.needs(node, vertical, &items), |tiers| tiers.needs);
         let present: Vec<Need> = needs.iter().flatten().copied().collect();
         if vertical {
-            let weights: Vec<f64> = items.iter().zip(&needs).filter(|(_, need)| need.is_some()).map(|((size, ..), _)| match size { Size::Weight(weight) => *weight, Size::Fixed(_) => 1.0 }).collect();
+            let weights: Vec<f64> = items.iter().zip(&needs).filter(|(_, need)| need.is_some()).map(|((size, ..), _)| match size { Size::Weight(weight) => *weight, _ => 1.0 }).collect();
             let (heights, fits) = share(&present, &weights, height - gap * present.len().saturating_sub(1) as f64);
             self.fits &= fits;
             let mut position = top;
@@ -191,7 +191,7 @@ pub(crate) fn settle(pattern_id: &str, [top, height]: [f64; 2], gaps: GapScale, 
     let pattern = find(pattern_id)?;
     let count = options.count.or(pattern.count.map(|[_, _, default]| default)).unwrap_or(0);
     let root = framed(&pattern, options.message_band, options.lead);
-    let mut walk = Walk { context: Context { gaps, count }, need, rows: BTreeMap::new(), fits: true };
+    let mut walk = Walk { context: Context { gaps, count, text: 1.0 }, need, rows: BTreeMap::new(), fits: true };
     let Some(asked) = walk.asked(&root, "") else { return Ok(Settled { rows: BTreeMap::new(), fits: true, natural: 0.0 }) };
     let (top, room) = (top.round(), height.round());
     walk.set(&root, "", top, if asked.grows() { room } else { stretched(&asked, room, stretch) }, None);

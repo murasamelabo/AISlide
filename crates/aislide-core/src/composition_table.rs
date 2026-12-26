@@ -38,6 +38,8 @@ pub(crate) struct Grid {
     rows: Vec<[f64; 2]>,
     numbers: Vec<bool>,
     highlight: Option<usize>,
+    /// Whether the names of the rows in the first column are bold.
+    named: bool,
     /// Numbers and short words that take a second line.
     pub broken: usize,
 }
@@ -46,17 +48,22 @@ impl Grid {
     /// `vertical` is the height of the canvas as a multiple of 720 px; a `tight` table keeps only the least space above and below its text.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn measure(id: &str, rows: &[Vec<String>], highlight: Option<usize>, width: f64, size: f64, vertical: f64, tight: bool, theme: &Theme) -> Result<Self> {
-        validate_rows(rows)?;
-        let count = rows[0].len();
-        if width / count as f64 <= SIDE * 2.0 { return Err(Error::Invalid(format!("table {id} is too narrow for its cell padding"))); }
+        checked(id, rows, width)?;
         let format = TextFormat { font_family: Some("@minor".into()), ..Default::default() };
         let rulers = [false, true].map(|bold| crate::layout::Ruler::new(size, bold, &format, theme));
         let columns = columns(rows, highlight, width, [size, SIDE], |value, bold| Ok(rulers[usize::from(bold)].width(value)? + 1.0))?;
-        Self::on(rows, highlight, columns, size, vertical, tight, theme)
+        Self::on(rows, highlight, columns, size, vertical, tight, true, theme)
+    }
+
+    /// The same table in the least room: columns of one width, and only the header bold.
+    pub(crate) fn dense(id: &str, rows: &[Vec<String>], highlight: Option<usize>, width: f64, size: f64, vertical: f64, theme: &Theme) -> Result<Self> {
+        let count = checked(id, rows, width)?;
+        Self::on(rows, highlight, vec![width / count as f64; count], size, vertical, true, false, theme)
     }
 
     /// A table with columns of these widths.
-    fn on(rows: &[Vec<String>], highlight: Option<usize>, columns: Vec<f64>, size: f64, vertical: f64, tight: bool, theme: &Theme) -> Result<Self> {
+    #[allow(clippy::too_many_arguments)]
+    fn on(rows: &[Vec<String>], highlight: Option<usize>, columns: Vec<f64>, size: f64, vertical: f64, tight: bool, named: bool, theme: &Theme) -> Result<Self> {
         let (count, numbers) = (columns.len(), numbers(rows));
         let format = TextFormat { font_family: Some("@minor".into()), ..Default::default() };
         let margins = if tight { 10.0 } else { 16.0 } * vertical;
@@ -65,14 +72,14 @@ impl Grid {
         for (row, cells) in rows.iter().enumerate() {
             let mut text = 0.0_f64;
             for (column, value) in cells.iter().enumerate() {
-                let height = crate::layout::text_height(value, columns[column] - SIDE * 2.0, size, strong(row, column, count, highlight), &format, theme)?;
+                let height = crate::layout::text_height(value, columns[column] - SIDE * 2.0, size, bold(row, column, count, highlight, named), &format, theme)?;
                 if !value.contains('\n') && height > size * 1.6 && (numbers[column] && row > 0 || short(value)) { broken += 1; }
                 text = text.max(height);
             }
             let least = (text + margins + 2.0).ceil();
             heights.push([least, (text + 30.0 * vertical).min((ROW * vertical).max(text + 22.0 * vertical)).round().max(least)]);
         }
-        Ok(Self { size, columns, rows: heights, numbers, highlight, broken })
+        Ok(Self { size, columns, rows: heights, numbers, highlight, named, broken })
     }
 
     pub(crate) fn least(&self) -> f64 { self.rows.iter().map(|row| row[0]).sum() }
@@ -89,13 +96,17 @@ impl Grid {
         let airy = (frame[3] / need.ample.max(1.0)).clamp(1.0, AIRY);
         let heights: Vec<f64> = self.rows.iter().map(|[least, ample]| ((least + part * (ample - least)) * airy).floor()).collect();
         let margins = self.margins(rows, &heights, theme)?;
-        let format = TableFormat { column_widths: Some(pixels(self.columns.clone())), row_heights: Some(pixels(heights.clone())), cells: cells(rows, &self.numbers, self.highlight, head(theme, self.size, true), &AROUND, &margins), ..Default::default() };
+        let mut cells = cells(rows, &self.numbers, self.highlight, head(theme, self.size, true), &AROUND, &margins);
+        for cell in &mut cells { if let Some(style) = &mut cell.style.text_style { style.bold = Some(self.bold(cell.row, cell.column)); } }
+        let format = TableFormat { column_widths: Some(pixels(self.columns.clone())), row_heights: Some(pixels(heights.clone())), cells, ..Default::default() };
         Ok(Element::Table { id, x: frame[0], y: frame[1], width: frame[2], height: heights.iter().sum(), rows: rows.to_vec(), font_size: self.size, format })
     }
 
+    fn bold(&self, row: usize, column: usize) -> bool { bold(row, column, self.columns.len(), self.highlight, self.named) }
+
     fn margins(&self, rows: &[Vec<String>], heights: &[f64], theme: &Theme) -> Result<Vec<f64>> {
         let room = |row: usize, column: usize| [self.columns[column] - SIDE * 2.0, heights[row] - AROUND.top - AROUND.bottom - SPARE];
-        margins(rows, |row, column| (!self.numbers[column]).then(|| (self.size, strong(row, column, self.columns.len(), self.highlight), room(row, column))), theme)
+        margins(rows, |row, column| (!self.numbers[column]).then(|| (self.size, self.bold(row, column), room(row, column))), theme)
     }
 
     /// Rows that fill `height` together: as high as each other, as far as their texts allow it. `None` where all of them are.
@@ -255,7 +266,7 @@ fn dressed(element: &Element, theme: &Theme, vertical: f64) -> Option<Element> {
         }.ok()?;
         // A column that has no room for a character beside its padding is somebody's own arrangement.
         if columns.iter().any(|column| *column < SIDE * 2.0 + *font_size) { return None; }
-        let grid = Grid::on(rows, None, columns, *font_size, vertical, true, theme).ok()?;
+        let grid = Grid::on(rows, None, columns, *font_size, vertical, true, true, theme).ok()?;
         // Columns that are as wide as each other are what a table has without tracks.
         if format.column_widths.is_none() && grid.columns.iter().any(|column| (column - grid.columns[0]).abs() > 0.5) { format.column_widths = Some(pixels(grid.columns.clone())); }
         if format.row_heights.is_none() { format.row_heights = grid.filling(*height).map(pixels); }
@@ -551,6 +562,17 @@ fn date(value: &str) -> bool {
     value.chars().count() <= 12 && value.starts_with(digit) && value.chars().any(|character| !digit(character)) && value.chars().all(|character| digit(character) || "/-.:\u{ff0f}\u{ff0e}\u{ff1a}\u{5e74}\u{6708}\u{65e5}\u{6642}\u{5206}".contains(character))
 }
 
+/// `strong` in a table whose rows may do without bold names.
+fn bold(row: usize, column: usize, columns: usize, highlight: Option<usize>, named: bool) -> bool { strong(row, column, if named { columns } else { 1 }, highlight) }
+
+/// The number of columns of a table that has room for more than the space around its texts.
+fn checked(id: &str, rows: &[Vec<String>], width: f64) -> Result<usize> {
+    validate_rows(rows)?;
+    let count = rows[0].len();
+    if width / count as f64 <= SIDE * 2.0 { return Err(Error::Invalid(format!("table {id} is too narrow for its cell padding"))); }
+    Ok(count)
+}
+
 /// Down to this width a column still reads well: numbers and short words stay in one piece, a longer text has a few words on each line.
 fn narrowest(value: &str, natural: f64, [size, side]: [f64; 2], number: bool) -> f64 {
     if number || short(value) { return natural; }
@@ -696,6 +718,24 @@ mod tests {
         assert_eq!(raised(&[40.0, 60.0], &[60.0, 40.0]), Some(vec![40.0, 60.0]), "nothing is left over");
         assert_eq!(raised(&[40.0, 40.0], &[58.0, 40.0]), None, "all have room");
         assert_eq!(raised(&[40.0, 70.0], &[50.0, 50.0]), None, "the table is too low for its texts");
+    }
+
+    #[test]
+    fn a_dense_table_has_columns_of_one_width_and_no_bold_names() {
+        let long = "Review the request with the team and the customer before the start of";
+        let source: Vec<Vec<String>> = (0..7).map(|_| vec![long.to_owned(); 3]).collect();
+        let theme = Theme::default();
+        let named = Grid::measure("t", &source, None, 700.0, 18.0, 1.0, true, &theme).unwrap();
+        let dense = Grid::dense("t", &source, None, 700.0, 18.0, 1.0, &theme).unwrap();
+        assert!(dense.least() <= named.least() && dense.columns.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 1e-9), "{} {}", dense.least(), named.least());
+        let table = dense.element("t".into(), [0.0, 0.0, 700.0, dense.least()], &source, &theme).unwrap();
+        assert!(crate::layout::first_overflow(std::slice::from_ref(&table), &theme).unwrap().is_none());
+        let Element::Table { format, .. } = &table else { panic!() };
+        let bold = |row, column| format.cell_style(row, column).text_style.unwrap().bold;
+        assert_eq!([bold(0, 0), bold(0, 2), bold(1, 0), bold(6, 0), bold(1, 1)], [Some(true), Some(true), Some(false), Some(false), Some(false)]);
+        let marked = Grid::dense("t", &source, Some(1), 700.0, 18.0, 1.0, &theme).unwrap();
+        assert!(marked.bold(3, 1) && !marked.bold(3, 0), "the column that the table is about stays bold");
+        assert!(Grid::dense("t", &source, None, 60.0, 18.0, 1.0, &theme).is_err(), "it is too narrow");
     }
 
     #[test]

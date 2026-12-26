@@ -358,9 +358,10 @@ pub(crate) fn is_second(layout: &SlideLayout) -> bool {
 }
 
 /// Whether a file that is saved takes `new` whole in the place of `old`: the template of one preset after that of another, as an object of
-/// another kind or a field with another look. Everything else is patched, and neither of these two can be.
+/// another kind or a field with another look, which can also be one that was added to the preset. Everything else is patched, and neither of
+/// these two can be.
 pub(crate) fn exchanged(part: &str, old: &Element, new: &Element) -> bool {
-    if !part.starts_with("preset-") || !old.bounds().0.starts_with("preset-") { return false; }
+    if !part.starts_with("preset-") || !old.bounds().0.starts_with("preset-") && crate::fields::special(old).is_none() { return false; }
     match (old, new) {
         (Element::Text { font_size, color, bold, format, .. }, Element::Text { font_size: next_size, color: next_color, bold: next_bold, format: next, .. }) =>
             crate::fields::has_fields(old) && !(font_size == next_size && color == next_color && bold == next_bold && crate::fields::same_inherited_format(format, next)),
@@ -471,8 +472,7 @@ const STARTER: &str = "master-1";
 /// Whether the master and layouts that every new deck starts with are still as AISlide made them. A preset brings its own; with both in the
 /// file, PowerPoint's layout menu shows "Blank" and "Two columns" twice.
 fn is_starter(design: &Design, page: (u32, u32)) -> Result<bool> {
-    let mut made = Design::default();
-    crate::canvas::fit_templates(&mut made, page);
+    let made = Design::starter(page);
     let same = |actual: &[Element], template: &[Element]| -> Result<bool> { Ok(same_value(&serde_json::to_value(actual)?, &serde_json::to_value(template)?, tolerance(page))) };
     let Some(master) = design.masters.iter().find(|master| master.id == STARTER) else { return Ok(false); };
     if master.theme.is_some() || master.name != made.masters[0].name || master.background != made.masters[0].background || !same(&master.elements, &made.masters[0].elements)? { return Ok(false); }
@@ -501,9 +501,10 @@ fn retain_additions(target: &mut Vec<Element>, existing: &[Element], previous: &
         target.push(element.clone());
     }
     for name in [PRESET_FOOTER, PRESET_NUMBER] {
-        let shown = existing.iter().find_map(|element| match element { Element::Text { id, text, format, .. } if id == name => Some((text, &format.paragraphs)), _ => None });
-        if let (Some((shown, paragraphs)), Some(Element::Text { text, format, .. })) = (shown, target.iter_mut().find(|element| element.bounds().0 == name)) {
-            text.clone_from(shown); format.paragraphs.clone_from(paragraphs);
+        let Some(mut shown) = existing.iter().find(|element| element.bounds().0 == name).cloned() else { continue; };
+        crate::fields::drop_repeated(&mut shown);
+        if let (Element::Text { text: words, format: had, .. }, Some(Element::Text { text, format, .. })) = (shown, target.iter_mut().find(|element| element.bounds().0 == name)) {
+            *text = words; format.paragraphs = had.paragraphs;
         }
     }
     Ok(())
@@ -527,14 +528,26 @@ fn make_room(design: &mut Design, mut taken: BTreeSet<u32>) {
 pub fn apply(deck: Deck, preset_id: &str) -> Result<Deck> { Ok(apply_with_warnings(deck, preset_id)?.0) }
 
 /// Applies a preset and tells which texts it has too little room for: those that got smaller, and those that do not fit.
-pub fn apply_with_warnings(deck: Deck, preset_id: &str) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)> {
+pub fn apply_with_warnings(mut deck: Deck, preset_id: &str) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)> {
     crate::model::validate_deck(&deck)?;
-    let page = (deck.width, deck.height);
+    let (page, fields) = ((deck.width, deck.height), crate::fields::added(&deck));
+    // The date, the footer and the number of a slide make room for its content on the page that the deck has, before and after.
+    let mut moved = crate::fields::step_back(&mut deck)?;
     // `resize_canvas` with `keep` can leave the templates of a preset as they were on a larger page. The slides fit them, and those of another
     // preset take their place there.
-    if page == USUAL || deck.design.as_ref().is_some_and(|design| matches!(identify(design), Ok(Some(_)))) { return dress(deck, preset_id, 1.0); }
-    // A preset is made for the usual page. The deck comes to that page and back, and what the preset leaves alone stays as it is.
-    let mut usual = crate::canvas::to_usual(&deck);
+    let (mut deck, warnings) = if page == USUAL || deck.design.as_ref().is_some_and(|design| matches!(identify(design), Ok(Some(_)))) {
+        dress(deck, preset_id, 1.0, &fields, &mut moved.templates)?
+    } else { dress_there(&deck, preset_id, &fields, &mut moved.templates)? };
+    crate::fields::step_aside_from(&mut deck, &moved);
+    crate::model::validate_deck(&deck)?;
+    Ok((deck, warnings))
+}
+
+/// Applies a preset to a deck on a page of another size. A preset is made for the usual page: the deck comes to that page and back, and what the preset leaves alone
+/// stays as it is.
+fn dress_there(deck: &Deck, preset_id: &str, fields: &BTreeSet<(Option<String>, String)>, moved: &mut BTreeSet<(String, u32)>) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)> {
+    let page = (deck.width, deck.height);
+    let mut usual = crate::canvas::to_usual(deck);
     if let (Some(design), Some(own)) = (&mut usual.design, &deck.design) {
         // `resize_canvas` with `keep` leaves the templates of a new deck as they were on a larger page too.
         if is_starter(own, USUAL)? { settle_starter(design, USUAL); }
@@ -542,16 +555,14 @@ pub fn apply_with_warnings(deck: Deck, preset_id: &str) -> Result<(Deck, Vec<cra
     }
     crate::design::follow_layouts(&mut usual);
     let (across, down) = crate::canvas::from_usual(page);
-    let (mut dressed, warnings) = dress(usual.clone(), preset_id, across.min(down))?;
-    crate::canvas::return_to(&mut dressed, &usual, &deck)?;
-    crate::model::validate_deck(&dressed)?;
+    let (mut dressed, warnings) = dress(usual.clone(), preset_id, across.min(down), fields, moved)?;
+    crate::canvas::return_to(&mut dressed, &usual, deck)?;
     Ok((dressed, warnings))
 }
 
 /// Gives the master and the layouts of a new deck what they are made of on this page.
 fn settle_starter(design: &mut Design, page: (u32, u32)) {
-    let mut made = Design::default();
-    crate::canvas::fit_templates(&mut made, page);
+    let made = Design::starter(page);
     design.masters.iter_mut().filter(|master| master.id == STARTER).for_each(|master| master.elements.clone_from(&made.masters[0].elements));
     for layout in design.layouts.iter_mut().filter(|layout| layout.master_id == STARTER) {
         if let Some(template) = made.layouts.iter().find(|template| template.id == layout.id) { layout.elements.clone_from(&template.elements); }
@@ -588,8 +599,9 @@ fn settle_templates(design: &mut Design, own: &Design, from: (u32, u32), to: (u3
 }
 
 /// Applies a preset to a deck on the usual page, or to one whose templates have its size. The text of the deck is `by` times as large for its reader, whom
-/// the warnings tell its sizes.
-fn dress(deck: Deck, preset_id: &str, by: f64) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)> {
+/// the warnings tell its sizes. `fields` stand on its master and its layouts where they were put (`fields::added`), and get their places in the preset. `moved` gets the
+/// templates that have other places then, for `fields::step_aside_from`.
+fn dress(deck: Deck, preset_id: &str, by: f64, fields: &BTreeSet<(Option<String>, String)>, moved: &mut BTreeSet<(String, u32)>) -> Result<(Deck, Vec<crate::export_static::RenderWarning>)> {
     let style = STYLES.iter().find(|style| style.id == preset_id).ok_or_else(|| Error::Invalid("design preset not found".into()))?;
     let mut preset = build(style, Version::Second)?;
     let previous_design = deck.design.clone().unwrap_or_default();
@@ -628,6 +640,8 @@ fn dress(deck: Deck, preset_id: &str, by: f64) -> Result<(Deck, Vec<crate::expor
     design.theme = preset.design.theme;
     design.masters.extend(preset.design.masters);
     design.layouts.splice(before..before, preset.design.layouts);
+    let page = (f64::from(deck.width), f64::from(deck.height));
+    moved.extend(crate::fields::settle_added(&mut design, &mut deck.slides, fields, page, true));
     for slide in &mut deck.slides {
         let previous = slide.layout_id.as_deref().unwrap_or("blank");
         let role = previous.strip_prefix("preset-").unwrap_or(previous);
@@ -639,9 +653,11 @@ fn dress(deck: Deck, preset_id: &str, by: f64) -> Result<(Deck, Vec<crate::expor
             if !own_page { slide.inherit_background = true; }
         }
     }
+    // The footer and the number of a design can have their places where the content of a slide reaches on a page of another size.
+    let rows = design.layouts.iter().filter(|layout| layout.master_id == "preset-master").flat_map(|layout| layout.elements.iter().filter(|element| crate::fields::from_preset(element)).map(move |element| (layout, element)));
+    moved.extend(rows.filter_map(|(layout, element)| Some((layout.id.clone(), crate::fields::special(element)?.index))));
     let mut deck = crate::design::update_design(deck, design)?;
-    if pages.is_empty() { return Ok((deck, Vec::new())); }
-    let warnings = crate::restage::restage(&pages, &previous_design, &mut deck, by)?;
-    crate::model::validate_deck(&deck)?;
+    if pages.is_empty() && !deck.slides.iter().flat_map(|slide| &slide.elements).any(|element| crate::fields::special(element).is_some()) { return Ok((deck, Vec::new())); }
+    let warnings = if pages.is_empty() { Vec::new() } else { crate::restage::restage(&pages, &previous_design, &mut deck, by)? };
     Ok((deck, warnings))
 }

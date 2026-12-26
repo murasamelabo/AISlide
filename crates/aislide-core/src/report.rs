@@ -338,13 +338,17 @@ pub(crate) fn validate(report: &ReportInput) -> Result<()> {
 
 /// Refuses what only a design has a place for.
 fn require_fixed(index: usize, section: &Section) -> Result<()> {
+    beyond_fixed(index, section).map_or(Ok(()), |what| Err(Error::Invalid(format!("{what} needs a design; set design_preset, for example public, minimal or trust"))))
+}
+
+/// What a section has that the fixed places of a report without a design have no room for.
+fn beyond_fixed(index: usize, section: &Section) -> Option<String> {
     let path = format!("report.sections[{index}]");
-    let what = if !section.layout.fixed() { format!("{path}.layout: {} section", section.layout.named()) }
+    Some(if !section.layout.fixed() { format!("{path}.layout: {} section", section.layout.named()) }
         else if !section.items.is_empty() { format!("{path}.items: a list of items") }
         else if section.highlight.is_some() { format!("{path}.highlight: a highlight") }
         else if let Some(metric) = section.metrics.iter().position(|metric| !metric.detail.is_empty() || metric.icon.is_some()) { format!("{path}.metrics[{metric}]: a metric with a detail or an icon") }
-        else { return Ok(()); };
-    Err(Error::Invalid(format!("{what} needs a design; set design_preset, for example public, minimal or trust")))
+        else { return None; })
 }
 
 /// Names the content of a section that its slide does not show.
@@ -362,10 +366,15 @@ pub(crate) fn unused(index: usize, section: &Section, designed: bool) -> Vec<Iss
     issues
 }
 
-/// The speaker notes of a section: what the author wants to be said, or else the body, and the source.
+/// The speaker notes of a section: what the author wants to be said, or else the body, and the source, unless the author has given the notes of the slide back
+/// with it.
 fn notes(report: &ReportInput, section: &Section) -> String {
     let said = if section.notes.trim().is_empty() { section.body.join("\n") } else { section.notes.trim_end().to_owned() };
-    format!("{said}\n\nSource: {}", if section.source.trim().is_empty() { &report.source } else { &section.source })
+    let source = format!("Source: {}", if section.source.trim().is_empty() { &report.source } else { &section.source });
+    // The source of a report can have several lines.
+    let lines = |text: &str| text.trim_end().lines().map(|line| line.trim_end().to_owned()).collect::<Vec<_>>();
+    let (own, given) = (lines(&source), lines(&said));
+    if given.windows(own.len()).any(|lines| lines == own) { said } else { format!("{said}\n\n{source}") }
 }
 
 /// The ID of the slide that a section becomes.
@@ -406,24 +415,54 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&st
             shell.slides.clear();
         }
     }
-    if shell.design.is_none() {
+    // With a date, a number or a theme a deck without a design gets the starter design, and its slides stay where they are, on no layout. So do the new ones, unless the
+    // report has got something that has no place there.
+    let starter = shell.design.as_ref().is_some_and(crate::design_presets::is_plain) && deck.slides.iter().any(|slide| slide.layout_id.is_none());
+    let beyond = report.sections.iter().enumerate().filter(|_| starter).find_map(|(index, section)| beyond_fixed(index, section));
+    if shell.design.is_none() || starter && beyond.is_none() {
         let mut compiled = compile_report(report)?;
         crate::canvas::fit_slides(&mut compiled.deck, page);
+        if let Some(design) = shell.design {
+            if design.theme != Default::default() { compiled.deck = crate::design::apply_theme(compiled.deck, design.theme.clone())?; }
+            compiled.deck.design = Some(design);
+            // The words on the accent color, as in the header of a table, are those of the usual theme so far. Another accent can need dark ones.
+            let (usual, Deck { slides, design, .. }) = (crate::design::Theme::default(), &mut compiled.deck);
+            for slide in slides {
+                let theme = crate::design::slide_theme(slide, design.as_ref()).unwrap_or(&usual);
+                for table in slide.elements.iter_mut().filter(|element| matches!(element, Element::Table { .. })) { crate::composition_table::settle_ink(table, [&usual, theme]); }
+            }
+            complete(&mut compiled.deck, deck)?;
+        }
         (compiled.deck.embedded_fonts, compiled.deck.auxiliary_design) = (shell.embedded_fonts, shell.auxiliary_design);
         return Ok(compiled);
     }
-    let Some((usual, scaled)) = crate::design_presets::composing_page(&shell)? else { return crate::report_design::compile_in(report, shell); };
-    let mut compiled = crate::report_design::compile_in(report, usual)?;
-    if scaled {
-        crate::canvas::fit_slides(&mut compiled.deck, page);
-        crate::parts::state::resized(&mut compiled.parts, &compiled.deck, crate::canvas::from_usual(page))?;
-    } else { (compiled.deck.width, compiled.deck.height) = page; }
-    compiled.deck.design = shell.design;
-    crate::design::follow_layouts(&mut compiled.deck);
-    if scaled && !compiled.parts.is_empty() {
-        compiled.issues.push(Issue { severity: "info".into(), code: "PARTS_SCALED".into(), message: format!("the diagrams were drawn for a page of {} x {} pixels and came to this one with their slides, so update_part refuses them; change them in the report", crate::canvas::USUAL.0, crate::canvas::USUAL.1) });
+    let mut compiled = match crate::design_presets::composing_page(&shell)? {
+        None => crate::report_design::compile_in(report, shell)?,
+        Some((usual, scaled)) => {
+            let mut compiled = crate::report_design::compile_in(report, usual)?;
+            if scaled {
+                crate::canvas::fit_slides(&mut compiled.deck, page);
+                crate::parts::state::resized(&mut compiled.parts, &compiled.deck, crate::canvas::from_usual(page))?;
+            } else { (compiled.deck.width, compiled.deck.height) = page; }
+            compiled.deck.design = shell.design;
+            crate::design::follow_layouts(&mut compiled.deck);
+            if scaled && !compiled.parts.is_empty() {
+                compiled.issues.push(Issue { severity: "info".into(), code: "PARTS_SCALED".into(), message: format!("the diagrams were drawn for a page of {} x {} pixels and came to this one with their slides, so update_part refuses them; change them in the report", crate::canvas::USUAL.0, crate::canvas::USUAL.1) });
+            }
+            compiled
+        }
+    };
+    if let Some(what) = beyond {
+        compiled.issues.push(Issue { severity: "warning".into(), code: "DESIGN_ARRANGEMENT_PLAIN".into(), message: format!("{what} has no place in a report without a design, so all slides have the plain arrangement now; set design_preset, for example public, minimal or trust, to have that of a preset") });
     }
+    complete(&mut compiled.deck, deck)?;
     Ok(compiled)
+}
+
+/// Puts a date, a footer or a number on the slides that was switched on for the deck: it is not in the report, but on the slides `before`.
+fn complete(deck: &mut Deck, before: &Deck) -> Result<()> {
+    let slides = 0..deck.slides.len();
+    crate::fields::complete(deck, slides, |layout, template| !crate::fields::chosen(layout, template) || crate::fields::shows(before, template), true)
 }
 
 pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {

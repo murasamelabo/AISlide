@@ -31,14 +31,18 @@ const deck = {
     layouts: [{ id: 'on-blue', master_id: 'blue', background: null }, { id: 'on-red', master_id: 'red', background: null }, { id: 'on-dark', master_id: 'plain', background: null }],
   },
 };
+// A diagram that stands on a slide already, with a group in the accent.
+const parts = [{ slide_id: 'blue', element_id: 'zoned', spec: { data: { kind: 'diagram', graph: { groups: [{ id: 'zone', fill: '@accent1' }, { id: 'pale', fill: '@lt2' }] } } } }];
 const guided = { brand_color: '7A1FA2', slides: [] };
 
 function fixture(more = {}) {
   const drawn = [];
   const names = createIconNames({
-    library, concurrency: 2, deck: () => deck,
+    library, concurrency: 2, document: () => ({ deck, parts }),
     together: (abort, send) => Promise.all(send(abort)),
     guidedInput: (input, input_id) => input ?? (input_id === 'gi-stored' ? guided : assert.fail('Unknown input_id')),
+    // What the core answers for the design of this deck.
+    designTokens: async () => ({ layout_id: 'on-blue', master_graphics: false }),
     draw: async ({ base64, mime_type }) => { assert.equal(mime_type, 'image/svg+xml'); drawn.push(describeSvg(base64)); return { base64: Buffer.from(drawn.at(-1)).toString('base64'), mime_type: 'image/png', alt: 'of the core' }; },
     ...more,
   });
@@ -66,8 +70,9 @@ test('every tool that takes a part or a graph gets a picture for an icon by name
     ['update_graph', { deck_id, slide_id: 'red', id: 'g', spec: graph({ stroke: '@accent2' }) }, 'shield-check 664400 1.8'],
     ['apply_graph', { deck_id, slide_id: 'red', id: 'g', operations: [{ op: 'put_node', node: graph().nodes[0] }, { op: 'put_group', group: { id: 'g', label: 'G', icon } }] }, 'shield-check AA0011 1.8', 'shield-check AA0011 1.8'],
     ['apply_operations', { deck_id, operations: [{ op: 'add_part', slide_id: 'blue', id: 'p', spec: cards() }, { op: 'add_graph', slide_id: 'red', id: 'g', spec: graph() }, { op: 'compose_slide', slide_id: 'none', id: 'c', spec: { title: 'T', blocks: [{ kind: 'part', spec: cards() }] } }] }, 'shield-check 0033AA 1.8', 'shield-check AA0011 1.8', 'shield-check 0033AA 1.8'],
-    ['compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', blocks: [{ kind: 'part', spec: cards() }, { kind: 'graph', input: graph() }] } }, 'shield-check AA0011 1.8', 'shield-check AA0011 1.8'],
-    ['compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'part', spec: cards({ accent: '@accent2' }) } } } }, 'shield-check 664400 1.8'],
+    ['compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', blocks: [{ kind: 'part', spec: cards() }, { kind: 'graph', input: graph() }] } }, 'shield-check 0033AA 1.8', 'shield-check 0033AA 1.8'],
+    ['compose_slide', { deck_id, slide_id: 'red', id: 'c', spec: { title: 'T', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'part', spec: cards({ accent: '@accent2' }) } } } }, 'shield-check 005544 1.8'],
+    ['preview_recipe', { deck_id, slide_id: 'red', id: 'r', variant: 'icon-rows', input: { data: { kind: 'peer_concepts', peers: [{ label: 'A', icon }] } } }, 'shield-check 0033AA 1.8'],
     ['validate_guided_presentation', { input: { brand_color: 'AA0011', slides: [{ id: 'one', part: cards() }] } }, 'shield-check AA0011 1.8'],
     ['validate_guided_presentation', { input_id: 'gi-stored', replace_slides: [{ id: 'one', part: cards() }] }, 'shield-check 7A1FA2 1.8'],
     ['validate_guided_presentation', { input_id: 'gi-stored', add_slides: [{ id: 'new', part: cards() }], set: { brand_color: '00695C' } }, 'shield-check 00695C 1.8'],
@@ -132,21 +137,127 @@ test('an icon without a color takes one from its surroundings that is readable w
     ['the accent on a group', {}, '0033AA'], ['the outline of a group', { stroke: '@accent2' }, '005544'], ['the heading of a group', { fill: '@dk1', header_color: '@lt1' }, lt1],
   ]) assert.equal(await colorOf('blue', { nodes: [{ id: 'a', label: 'A' }], groups: [{ id: 'g', label: 'G', icon, ...group }] }), expected, what);
 
-  // A batch that paints the slide first: the icon stands on the new background, on its own slide only and not on a background set later.
-  const only = (slide_id) => ({ op: 'add_graph', slide_id, id: 'g', spec: graph({ presentation: 'icon' }) });
-  const paint = (slide_id, color) => ({ op: 'set_slide_background', slide_id, color });
-  assert.deepEqual(await shown('apply_operations', { deck_id: 'open', operations: [paint('blue', '@dk1'), only('blue'), only('red'), paint('red', '@dk1')] }),
-    [`shield-check ${lt1} 1.8`, 'shield-check AA0011 1.8']);
+  // apply_graph gives a node without its graph: the group behind it is the one that the call puts last, or else the one that the graph has.
+  const node = (group) => ({ op: 'put_node', node: { id: 'n', label: 'N', icon, presentation: 'icon', ...(group ? { group } : {}) } });
+  const group = (fill) => ({ op: 'put_group', group: { id: 'zone', label: 'Zone', ...(fill ? { fill } : {}) } });
+  for (const [what, expected, ...operations] of [
+    ['a group that the graph has', lt1, node('zone')], ['a pale one', '0033AA', node('pale')], ['no group', '0033AA', node()],
+    ['a group that the call puts first', '0033AA', group('@lt1'), node('zone')], ['one that it puts later', '0033AA', node('zone'), group()],
+    ['one that it puts twice', lt1, group('@lt1'), node('zone'), group('@dk1')],
+  ]) assert.deepEqual(await shown('apply_graph', { deck_id: 'open', slide_id: 'blue', id: 'zoned', operations }), [`shield-check ${expected} 1.8`], what);
+  assert.deepEqual(await shown('apply_graph', { deck_id: 'open', slide_id: 'red', id: 'zoned', operations: [group('@accent1'), node('zone')] }), [`shield-check ${lt1} 1.8`], 'a diagram that the deck does not list');
 
   // A pale brand color is darkened until it stands out from its own tint and keeps its hue; a brand color that is dark enough stays.
   const [, onPale] = (await shown('create_guided_presentation', { input: { brand_color: 'FFD54F', slides: [{ part: cards() }] } }))[0].split(' ');
   assert.equal(onPale, '99802F');
   assert.ok(contrast(onPale, 'FFFAEA') >= 3);
+  // On a theme with a dark page the core mixes its tints with the page, and a brand color that is too dark for them is lightened.
+  const night = theme('1D5093', '4FD1B5', { dk1: 'F2F4F8', lt1: '12161D', dk2: 'B4BCC8', lt2: '1E2530' });
+  for (const [what, data, expected, ground] of [
+    ['rows', { kind: 'icon_rows', rows: [{ label: 'A', icon }] }, '4A73A9', '131D2B'], ['steps', { kind: 'step_cards', steps: [{ label: 'A', icon }] }, '4A73A9', '131D2B'],
+    ['cards', { kind: 'icon_cards', cards: [{ label: 'A', icon }] }, '6185B3', '1E2B3E'],
+    ['the right one of two panels', { kind: 'comparison_panels', panels: [{ items: [{ text: 'A' }] }, { items: [{ text: 'B', icon }] }] }, '6185B3', '1E2B3E'],
+    ['layers, whose discs have the color of the page', { kind: 'stack', layers: [{ label: 'A', icon }] }, '4A73A9', '12161D'],
+  ]) {
+    const [, color] = (await shown('create_part', { spec: part(data), theme: night }))[0].split(' ');
+    assert.equal(color, expected, what);
+    assert.ok(contrast(color, ground) >= 3, what);
+  }
+  // The icons of a recipe stand on rows or on cards, which are a little darker.
+  const orange = fixture({ document: () => ({ deck: { slides: [{ id: 'one' }], design: { theme: theme('E8710A', 'E8710A'), masters: [], layouts: [] } } }) });
+  for (const [variant, expected] of [['icon-rows', 'D16609'], ['icon-cards', 'BA5A08']]) {
+    assert.deepEqual(await orange.shown('apply_recipe', { deck_id: 'open', slide_id: 'one', id: 'r', variant, input: { data: { kind: 'peer_concepts', peers: [{ label: 'A', icon }] } } }), [`shield-check ${expected} 1.8`], variant);
+  }
   // Panels: their own accent, on the disc that they name.
   const panel = async (more) => (await shown('create_part', { spec: part({ kind: 'comparison_panels', panels: [{ items: [{ text: 'A', icon }], ...more }, { items: [{ text: 'B' }] }] }) }))[0].split(' ')[1];
   assert.equal(await panel({ accent: '@accent3' }), defaultThemeColors.accent3);
   assert.equal(await panel({ accent: '@accent3', icon_fill: '@accent3' }), lt1);
   assert.deepEqual(guidedThemeColors('ffd54f'), guidedThemeColors('FFD54F'));
+});
+
+test('an icon on the page itself takes a color for the page that its slide shows after the call', async () => {
+  const node = graph({ presentation: 'icon' });
+  const add = (slide_id) => ({ op: 'add_graph', slide_id, id: 'g', spec: node });
+  const paint = (slide_id, color) => ({ op: 'set_slide_background', slide_id, color });
+  const pattern = (slide_id) => ({ op: 'compose_slide', slide_id, id: 'c', spec: { title: 'T', pattern: { id: 'focus/full' }, slots: { primary: { kind: 'graph', input: node } } } });
+  const blocks = (slide_id) => ({ op: 'compose_slide', slide_id, id: 'c', spec: { title: 'T', blocks: [{ kind: 'graph', input: node }] } });
+  const [onLight, onDark] = ['0033AA', defaultThemeColors.lt1];
+  const template = { layout_id: 'on-blue', master_graphics: false };
+  const preset = { layout_id: 'on-blue', master_graphics: true };
+  for (const [what, tokens, expected, ...operations] of [
+    ['painted before', template, [onDark], paint('blue', '@dk1'), add('blue')], ['painted later', template, [onDark], add('blue'), paint('blue', '@dk1')],
+    ['painted twice', template, [onLight], paint('blue', '@dk1'), add('blue'), paint('blue', '@lt2')], ['another slide painted', template, [onLight, onDark], add('blue'), add('dark'), paint('red', '@dk1')],
+    // A pattern puts the slide on the layout that the design tokens name. With a preset it shows the page of that layout, whatever it had before.
+    ['a pattern on a painted slide of a preset', preset, [onLight], paint('blue', '@dk1'), pattern('blue')], ['a pattern, painted later', preset, [onDark], pattern('blue'), paint('blue', '@dk1')],
+    ['a pattern on a painted slide of a template', template, [onDark], paint('blue', '@dk1'), pattern('blue')], ['a pattern on a slide with a dark layout', template, [onLight], pattern('dark')],
+    // Only a slide without a page color of its own shows that of the layout, and the colors are those of its theme, here that of the design.
+    ['patterns in a template whose layout is dark', { ...template, layout_id: 'on-dark' }, ['111111', onDark], pattern('blue'), pattern('dark')],
+    ['a pattern in a template without a layout for it', { ...template, layout_id: null }, [onDark], pattern('dark')],
+    // Blocks take the slide off its layout, and the first one stands for it.
+    ['blocks on a slide with a dark layout', template, [onLight], blocks('dark')], ['blocks on a painted slide', preset, [onDark], paint('dark', '@dk1'), blocks('dark')],
+  ]) {
+    const { shown } = fixture({ designTokens: async () => tokens });
+    assert.deepEqual((await shown('apply_operations', { deck_id: 'open', operations })).map((picture) => picture.split(' ')[1]), expected, what);
+    if (operations.length === 1 && operations[0].op === 'compose_slide') {
+      const { op: tool, ...input } = operations[0];
+      assert.deepEqual((await shown(tool, { deck_id: 'open', ...input })).map((picture) => picture.split(' ')[1]), expected, `${what}, by itself`);
+    }
+  }
+  // The slides of a report are new and show the page of their layout.
+  const report = { deck_id: 'open', report: { sections: [{ title: 'T', layout: 'diagram', graph: { nodes: node.nodes } }] } };
+  for (const [layout_id, expected] of [['on-blue', onLight], ['on-dark', onDark]]) assert.deepEqual(await fixture({ designTokens: async () => ({ ...template, layout_id }) }).shown('compile_report', report), [`shield-check ${expected} 1.8`], layout_id);
+
+  // In the design that new decks start with, content on a slide in the color of a section slide gets the paper back.
+  const accent = [{ id: 'section', background: '@accent1' }];
+  const layouts = ['blank', 'title-content', 'two-columns', 'section'].map((id) => ({ id, master_id: 'master-1', background: null }));
+  const starter = { theme: { colors: defaultThemeColors }, masters: [{ id: 'master-1', background: '@lt1' }], layouts };
+  for (const [what, design, expected] of [['no design', undefined, defaultThemeColors.accent1], ['the starter design', starter, defaultThemeColors.accent1],
+    ['another page', { ...starter, masters: [{ id: 'master-1', background: '@lt2' }] }, onDark], ['a layout less', { ...starter, layouts: layouts.slice(1) }, onDark]]) {
+    const { shown } = fixture({ document: () => ({ deck: { slides: accent, design } }), designTokens: async () => ({ layout_id: 'blank', master_graphics: false }) });
+    assert.deepEqual(await shown('apply_operations', { deck_id: 'open', operations: [pattern('section')] }), [`shield-check ${expected} 1.8`], what);
+    assert.deepEqual(await shown('apply_operations', { deck_id: 'open', operations: [blocks('section')] }), [`shield-check ${onDark} 1.8`], `${what}, blocks`);
+  }
+});
+
+test('the core is asked for the design tokens only where the colors of an icon depend on them, and without the slides', async () => {
+  const asked = [];
+  const designTokens = async (sent) => { asked.push(sent); return { layout_id: 'on-blue', master_graphics: false }; };
+  const spec = (primary) => ({ title: 'T', pattern: { id: 'focus/full' }, slots: { primary } });
+  const composed = { deck_id: 'open', slide_id: 'blue', id: 'c' };
+  const single = { ...deck, width: 1280, height: 720, design: { ...deck.design, masters: deck.design.masters.slice(0, 1), layouts: deck.design.layouts.slice(0, 1) } };
+  const { resolve } = fixture({ document: () => ({ deck: single, parts }), designTokens });
+  const only = graph({ presentation: 'icon' });
+  for (const [tool, input] of [
+    ['compose_slide', { ...composed, spec: spec({ kind: 'part', spec: cards() }) }], ['compose_slide', { ...composed, spec: spec({ kind: 'graph', input: graph() }) }],
+    ['compose_slide', { ...composed, spec: spec({ kind: 'graph', input: graph({ presentation: 'icon', group: 'g' }, {}) }) }], ['compose_slide', { ...composed, spec: { title: 'T', blocks: [{ kind: 'graph', input: only }] } }],
+    ['compose_slide', { ...composed, spec: spec({ kind: 'graph', input: graph({ presentation: 'icon', icon: { ...icon, color: '@accent2' } }) }) }], ['add_graph', { ...composed, spec: only }], ['create_graph', { id: 'g', spec: only }],
+  ]) await resolve(tool, input, signal);
+  assert.deepEqual(asked, []);
+  await resolve('compose_slide', { ...composed, spec: spec({ kind: 'graph', input: only }) }, signal);
+  assert.deepEqual(asked.map(({ width, height, design, slides }) => ({ width, height, design, slides: slides.map(({ elements }) => elements) })), [{ width: 1280, height: 720, design: single.design, slides: [[]] }]);
+  // Masters may have themes of their own, which change every color.
+  await fixture({ designTokens }).resolve('compose_slide', { ...composed, spec: spec({ kind: 'part', spec: cards() }) }, signal);
+  assert.equal(asked.length, 2);
+});
+
+test('an icon on a card stands out from the surfaces that cards have in the designs, whatever the theme makes of them', async () => {
+  const { shown } = fixture();
+  const over = (color, below, share, round) => [0, 2, 4].map((at) => round(parseInt(color.slice(at, at + 2), 16) * share + parseInt(below.slice(at, at + 2), 16) * (1 - share)).toString(16).padStart(2, '0')).join('');
+  const panels = (at) => part({ kind: 'comparison_panels', panels: [0, 1].map((index) => ({ items: [{ text: 'A', ...(index === at ? { icon } : {}) }] })) });
+  const colorOf = async (spec, colors) => (await shown('create_part', { spec, theme: { colors } }))[0].split(' ')[1];
+  for (const [what, colors] of [
+    ['white cards on a gray page', { dk1: '1D2935', lt1: 'E5E7EB', dk2: '465567', lt2: 'FFFFFF', accent1: '0EA5E9' }], ['dark cards on a dark page', { dk1: 'F9FAFB', lt1: '1F2937', dk2: 'D1D5DB', lt2: '0B1220', accent1: '2563EB' }],
+    ['lighter cards on a dark page', { dk1: 'F2F4F8', lt1: '12161D', dk2: 'B4BCC8', lt2: '1E2530', accent1: '1D5093' }], ['a pale accent', { ...defaultThemeColors, accent1: 'CCFFCC' }],
+  ]) {
+    const { lt1, lt2, dk2, accent1 } = colors;
+    for (const [place, spec, accent, surfaces] of [['a card', cards(), accent1, [lt2, lt1]], ['the left panel', panels(0), dk2, [lt2, lt1]], ['the right panel', panels(1), accent1, [over(accent1, lt1, 0.15, Math.round), lt2, lt1]]]) {
+      const color = await colorOf(spec, colors);
+      // Whichever way a program rounds the color that shows through.
+      for (const surface of surfaces) for (const round of [Math.floor, Math.ceil]) { const ground = over(accent, surface, 0.14, round); assert.ok(contrast(color, ground) >= 3, `${place}, ${what}: ${color} on ${ground}`); }
+    }
+  }
+  // No color stands out from a light and from a dark surface. That of the cards in a deck without a preset decides.
+  assert.equal(await colorOf(cards(), { dk1: '111827', lt1: 'FFFFFF', lt2: '1F2937', accent1: '2563EB' }), 'FFFFFF');
 });
 
 test('unknown names come in one error with their places and near names, and nothing is drawn', async () => {
@@ -236,6 +347,9 @@ test('layout_graph and transform_graph send a small picture to the core and answ
   }
   assert.deepEqual(answer.nodes, spec.nodes.toReversed().map((node) => ({ ...node, x: 0 })));
   assert.deepEqual(drawn, []);
+  // A prepared icon stays what it is, also one that is just the picture that stood for a name in an earlier call.
+  const again = { ...spec, nodes: [spec.nodes[0], { id: 'b', label: 'B', icon: sent.nodes[0].icon }, { id: 'd', label: 'D', icon: sent.nodes[2].icon }] };
+  assert.deepEqual(await keepNames(again, async (value) => value), again);
 });
 
 test('a guided deck with icons by name gets readable notes, unless its input chooses them', () => {

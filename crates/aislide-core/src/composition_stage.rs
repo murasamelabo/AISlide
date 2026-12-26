@@ -403,7 +403,8 @@ impl Stage<'_> {
         let [x, y, width, height] = self.frame(index)?;
         let Element::Text { color, format, .. } = self.template(index)? else { return Err(Error::Invalid("not a text template".into())); };
         let frame = [x, y + height + (4.0 * self.vertical()).round(), width, (28.0 * self.vertical()).round()];
-        elements.push(caption_text(format!("{}-footer", self.id), frame, value, self.tokens.type_scale.caption, color, false, format.alignment)?);
+        let line = caption_text(format!("{}-footer", self.id), frame, value, self.tokens.type_scale.caption, color, false, format.alignment)?;
+        elements.push(crate::composition_pattern::fitted(line, self.tokens.type_scale.minimum, false, self.theme)?);
         Ok(())
     }
 

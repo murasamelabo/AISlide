@@ -63,6 +63,17 @@ function grounds(elements, background, paint = (color) => color) {
   return found;
 }
 
+// Every icon of a slide stands out from what lies under it, be that the page which the document gives the slide.
+async function standOut({ slides, design }, slide_id, count, what) {
+  const slide = slides.find(({ id }) => id === slide_id);
+  const layout = design.layouts.find(({ id }) => id === slide.layout_id) ?? design.layouts[0];
+  const master = design.masters.find(({ id }) => id === layout.master_id);
+  const { colors } = master.theme ?? design.theme;
+  const found = grounds(slide.elements, slide.inherit_background ? layout.background ?? master.background : slide.background, (color) => color.startsWith('@') ? colors[color.slice(1)] : color);
+  assert.equal(found.length, count, what);
+  for (const { picture, fill } of found) { const color = await ink(picture); assert.ok(contrast(color, fill) >= 3, `${what}: ${color} on ${fill}`); }
+}
+
 const cards = (...icons) => ({ version: 1, preset: 'list-horizontal/icon-cards', title: 'Synthetic cards', data: { kind: 'icon_cards', cards: icons.map((icon, index) => ({ label: `Card ${index + 1}`, detail: 'A synthetic detail.', icon })) } });
 const rows = (...icons) => ({ version: 1, preset: 'list/icon-rows', title: 'Synthetic rows', data: { kind: 'icon_rows', rows: icons.map((icon, index) => ({ label: `Row ${index + 1}`, detail: 'A synthetic detail.', ...(icon ? { icon } : {}) })) } });
 const allNames = /shield-check|users-round|database-backup|"coins"|"cloud"|"radar"/;
@@ -282,6 +293,50 @@ test('an icon without a color stands out from what the core draws behind it, als
     const { dk2, accent1 } = defaultThemeColors;
     assert.deepEqual(plain.children.filter(({ preset }) => preset === 'ellipse').map(({ fill }) => fill), ['@dk2', '@dk2', '@accent1', '@accent1']);
     assert.deepEqual(await inks([plain]), [dk2, dk2, accent1, accent1]);
+  });
+});
+
+test('an icon on the page itself stands out from the page that its slide shows after the call', async () => {
+  await realServer(async ({ call }) => {
+    const graph = (...at) => ({ version: 1, title: 'Synthetic graph', nodes: ['users-round', 'cloud'].map((name, index) => ({ id: name, label: name, presentation: 'icon', icon: { name }, ...at[index] })), edges: [{ id: 'e', source: 'users-round', target: 'cloud' }] });
+    const content = { kind: 'graph', input: graph() };
+    const pattern = { op: 'compose_slide', id: 'c', spec: { title: 'Synthetic', pattern: { id: 'focus/full' }, slots: { primary: content } } };
+    const blocks = { op: 'compose_slide', id: 'c', spec: { title: 'Synthetic', blocks: [content] } };
+    const paint = (color) => ({ op: 'set_slide_background', color });
+    for (const [design_preset, section] of [['public', 'preset-section'], [undefined, 'section']]) {
+      const slides = [['a pattern on a painted page', undefined, paint('@dk1'), pattern], ['a pattern on the page of a section', undefined, paint('@accent1'), pattern], ['blocks on a painted page', undefined, paint('@dk1'), blocks],
+        ['a pattern, then the page', undefined, pattern, paint('@dk1')], ['a graph, then the page', undefined, { op: 'add_graph', id: 'g', spec: graph({ x: 200, y: 260 }, { x: 700, y: 260 }) }, paint('@dk1')],
+        ['a pattern on an emptied section slide', section, pattern], ['blocks on an emptied section slide', section, blocks]].map(([what, layout_id, ...operations], index) => ({ what, id: `s${index}`, layout_id, operations }));
+      const { deck_id } = await call('create_presentation', { title: 'Synthetic icons', setup: { design_preset } });
+      await call('edit_slides', { deck_id, expected_revision: 0, operations: slides.map(({ id, layout_id }) => ({ op: 'insert', id, after: 'slide-1', title: 'Synthetic', layout_id })) });
+      const { revision: expected_revision, hash: expected_hash, deck: inserted } = await call('get_document', { deck_id });
+      const placeholders = (id) => inserted.slides.find((slide) => slide.id === id).elements.map((element) => element.id);
+      await call('apply_operations', { deck_id, expected_revision, expected_hash, operations: slides.flatMap(({ id, operations }) =>
+        [...(placeholders(id).length ? [{ op: 'remove_elements', ids: placeholders(id) }] : []), ...operations].map((operation) => ({ ...operation, slide_id: id }))) });
+      const { deck } = await call('get_document', { deck_id });
+      for (const { what, id } of slides) await standOut(deck, id, 2, `${what} (${design_preset ?? 'no preset'})`);
+    }
+  });
+});
+
+test('icons on cards and in panels stand out in themes whose cards are lighter than a light page or that have a dark page', async () => {
+  await realServer(async ({ call }) => {
+    const icon = { name: 'shield-check' };
+    const panels = { version: 1, preset: 'contrast/panels', title: 'Synthetic panels', data: { kind: 'comparison_panels', panels: ['Now', 'Then'].map((label) => ({ label, items: [{ text: 'A synthetic item', icon }, { text: 'Another one', icon }] })) } };
+    const white = { lt1: 'E5E7EB', lt2: 'FFFFFF', accent1: '0EA5E9' };
+    const night = { dk1: 'FFFFFF', lt1: '000000', dk2: 'C8C8C8', lt2: '2B2B2B', accent1: '0F6CBD' };
+    // Cards and panels have a tint in the first design, a frame in the second one and a filled head in the last one.
+    for (const [design_preset, colors] of [['trust', white], ['stylish', white], ['dynamic', night]]) {
+      const { deck_id } = await call('create_presentation', { title: 'Synthetic icons', setup: { design_preset } });
+      await call('edit_slides', { deck_id, expected_revision: 0, operations: [{ op: 'insert', id: 'panels', after: 'slide-1', title: 'Panels' }] });
+      const { theme } = (await call('get_document', { deck_id })).deck.design;
+      await call('apply_theme', { deck_id, expected_revision: 1, theme: { ...theme, colors: { ...theme.colors, ...colors } } });
+      await call('add_part', { deck_id, expected_revision: 2, slide_id: 'slide-1', id: 'cards', spec: cards(icon, icon, icon) });
+      await call('add_part', { deck_id, expected_revision: 3, slide_id: 'panels', id: 'panels', spec: panels });
+      const { deck } = await call('get_document', { deck_id });
+      await standOut(deck, 'slide-1', 3, `cards of ${design_preset}`);
+      await standOut(deck, 'panels', 4, `panels of ${design_preset}`);
+    }
   });
 });
 
