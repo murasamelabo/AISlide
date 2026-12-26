@@ -555,10 +555,15 @@ test('a rebuild that nobody told leaves nothing in its place, and the number of 
     assert.deepEqual([Math.sign(makings.number - number), makings.place('c1')], [Number(moved), expected]);
   };
   makings.put({ id: 'c1', element_layer: 'slide', ...titled });
-  step(() => makings.at('edited', () => false), false, titled);
-  step(() => makings.at('remade', () => true), true, gone);
+  step(() => makings.at('edited', () => null), false, titled);
+  step(() => makings.at('remade', () => ({})), true, gone);
   assert.deepEqual([makings.names('edited'), makings.names('remade')], [{}, null]);
-  step(() => makings.at('edited', () => true), true, titled);
+  step(() => makings.at('edited', () => ({})), true, titled);
+  // What is told to be there again under its name stays, and nothing else.
+  const same = { 'slide-2': { slide_id: 'slide-2', elements: { 's2-title': 's2-title' } } };
+  step(() => makings.at('partly', () => same), true, titled);
+  assert.deepEqual(makings.names('edited'), same);
+  step(() => makings.at('edited'), false, titled);
   // The report of the first content again, after one without the slide: the comment is where the user put it. An edit by hand then gives a
   // content that the deck had before, with another place for a comment, although no name changes.
   step(() => makings.rebuilt('edited', 'without', { 'slide-2': null }), true, gone);
@@ -1356,6 +1361,37 @@ test('an undo over a rebuild from before a session was recovered leaves its comm
     assert.deepEqual(await deck.places(), [[null, null], [null, null]]);
     await deck.redo();
     assert.deepEqual(await deck.places(), before);
+  } finally { await deck.close(); }
+});
+
+test('the undo and the redo of an edit of the report alone leave the comments where they are, and one that changes a slide with it those on the others', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([costs, background, training]);
+  const { deck_id } = deck;
+  try {
+    const patch = async (...operations) => { const { revision } = await deck.call('get_deck_summary', { deck_id }); await deck.call('apply_transaction', { deck_id, expected_revision: revision, operations }); };
+    const { report, deck: { slides: shown } } = await deck.call('get_document', { deck_id });
+    const section = `/report/sections/${report.sections.findIndex(({ title }) => title === 'Background')}`;
+    const slide = shown.findIndex(({ title }) => title === 'Costs');
+    await patch({ op: 'replace', path: section, value: { title: 'Offices', layout: 'statement', body: ['Synthetic example'] } });
+    const [, paid, added] = (await deck.read('/layout')).slides;
+    const [licenses, tool] = [labelled(paid, 'Licenses'), labelled(added, 'The old tool')];
+    await deck.comment({ slide_id: added.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: added.id, element_id: tool.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: paid.id, element_id: licenses.id, text: 'Synthetic request' });
+    const places = await deck.places();
+    assert.deepEqual(places.map(([title]) => title), ['Background', 'Background', 'Costs']);
+    for (const step of ['undo', 'redo']) {
+      await deck[step]();
+      assert.deepEqual(await deck.places(), places, step);
+    }
+    // One step with a new section and another text on the slide about the costs. A comment that is made after it is on the slide of that content.
+    await patch({ op: 'replace', path: section, value: { title: 'Rooms', layout: 'statement', body: ['Synthetic example'] } }, { op: 'remove', path: `/deck/slides/${slide}/elements/0` });
+    await deck.comment({ slide_id: added.id, element_id: tool.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: paid.id, text: 'Synthetic request' });
+    await deck.undo();
+    assert.deepEqual(await deck.places(), [...places, places[1], [null, null]]);
+    await deck.redo();
+    assert.deepEqual(await deck.places(), [...places, places[1], ['Costs', null]]);
   } finally { await deck.close(); }
 });
 
@@ -2605,6 +2641,7 @@ test('an undo or a redo over a rebuild that nobody told leaves the comments on n
     assert.equal((await api('/comments', { method: 'POST', body: JSON.stringify({ slide_id, slide_fingerprint, text: 'Synthetic request' }) })).status, 201);
     const place = () => service.list(deck_id).comments[0].slide_id;
     const report = (title, base64, subtitle) => ({ report: { title: 'Synthetic plan', subtitle, sections: [{ title: 'Costs' }, { title, image: { base64, alt: 'Synthetic picture' } }] } });
+    const shown = (...texts) => ({ deck: { slides: texts.map((text, at) => ({ id: `page-${at + 1}`, elements: [{ id: 'title', type: 'text', text }] })) } });
     // The slides of a deck come from the sections of its report. A deck may have no report, or lose it with an edit by hand, and a report
     // names the pictures that its slides show instead of holding them.
     for (const [what, before, after, kept] of [
@@ -2612,7 +2649,11 @@ test('an undo or a redo over a rebuild that nobody told leaves the comments on n
       ['a report that an edit took away', report('Offices'), {}, true],
       ['a report that comes back', {}, report('Offices'), true],
       ['the same sections', report('Offices', 'iVBORw0K'), report('Offices', 'sha256:00', 'Synthetic example'), true],
-      ['another section', report('Offices'), report('Training'), false],
+      ['another section', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs', 'Training') }, false],
+      // An edit can change the report alone, or another slide with it.
+      ['another section that no slide shows', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs', 'Offices') }, true],
+      ['another section and an edit of another slide', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs of 2026', 'Offices') }, true],
+      ['another section without the slide', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs') }, false],
     ]) {
       const first = summary.hash;
       change();

@@ -1570,10 +1570,8 @@ fn read_part_with_map(package: &Package, path: &str, id: String, scale: (f64, f6
     Ok((common.attribute("name").unwrap_or(&id).chars().take(100).collect(), background, elements, NativePart { path: path.into(), id, nodes: ids.into_iter().map(|(numeric, id)| (id, numeric)).collect() }))
 }
 
-pub(crate) fn read_theme(package: &Package, path: &str) -> Result<Theme> { read_theme_as(package, path, false) }
-
 /// `second` reads the colors of a theme in every way in which a file can name them. The first reading refuses the file for some of them.
-pub(crate) fn read_theme_as(package: &Package, path: &str, second: bool) -> Result<Theme> {
+pub(crate) fn read_theme(package: &Package, path: &str, second: bool) -> Result<Theme> {
     let document = parse(package.text(path)?)?;
     let root = document.root_element();
     let elements = child(root, A, "themeElements").ok_or_else(|| Error::Unsupported("theme elements missing".into()))?;
@@ -1661,7 +1659,7 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
         let master_id = identity(path, format!("master-{}", masters.len() + 1));
         let theme_targets = relationship_targets(package, path, "theme")?;
         let theme_path = theme_targets.values().next().ok_or_else(|| Error::Unsupported("master theme missing".into()))?;
-        let (current_theme, other) = reading::touching(|| read_theme_as(package, theme_path, styles.is_some()));
+        let (current_theme, other) = reading::touching(|| read_theme(package, theme_path, styles.is_some()));
         let current_theme = current_theme?;
         if let Some(styles) = styles.filter(|_| other) { styles.looks.differ(); }
         let (name, background, elements, binding) = read_part(package, path, master_id.clone(), scale, &[], &mut warnings, metadata.as_ref(), canvas, &current_theme, styles)?;
@@ -1726,7 +1724,7 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
         .unwrap_or_else(|| slides.first().map(|slide| slide.title.clone()).unwrap_or_else(|| "Presentation".into()));
     let (embedded_fonts, font_inventory) = crate::fonts::read_native(package, main)?;
     if !font_inventory.is_empty() { warnings.push("Embedded fonts are retained. Only supported full fonts can be loaded, after license acknowledgement; other font encodings remain opaque.".into()); }
-    let auxiliary_design = crate::native_design::read_auxiliary(package, main, &mut warnings)?;
+    let auxiliary_design = crate::native_design::read_auxiliary(package, main, &mut warnings, styles)?;
     let deck = Deck { version: 1, title: title.chars().take(120).collect(), width: canvas.0, height: canvas.1, slides, design: Some(design), embedded_fonts, auxiliary_design };
     warnings.extend(crate::fields::evaluation_warnings(&deck, None, "en-US"));
     validate_deck(&deck)?;

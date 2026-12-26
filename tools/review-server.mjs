@@ -284,6 +284,15 @@ export function slideLayers(deck, slide) {
 	];
 }
 
+// The slides of `before` that show the same in `after` under the same ID, in the form in which update_report names successors: with all their
+// elements, also those in groups. null when these are all of them.
+function sameSlides(before, after) {
+	const now = new Map(after.map(slide => [slide.id, slide.elements]));
+	const same = before.filter(({ id, elements }) => isDeepStrictEqual(elements, now.get(id)));
+	const ids = elements => elements.flatMap(({ id, children }) => [[id, id], ...ids(children ?? [])]);
+	return same.length === before.length ? null : Object.fromEntries(same.map(({ id, elements }) => [id, { slide_id: id, elements: Object.fromEntries(ids(elements)) }]));
+}
+
 // Every element that a slide shows, in drawing order. The limit takes the slide's own elements first, then those of the layout and the
 // master. `number` is the position of the slide in the deck, as in slideElements.
 export function slideGeometry(deck, slide, limit = REVIEW_LIMITS.elements, number = undefined) {
@@ -1549,11 +1558,13 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			settle(deck_id);
 		},
 		// Called at once after an undo or a redo, with the documents before and after it. A session that recover_session made has the undo history
-		// of another one, whose rebuilds nobody told here: reports with other sections tell that the slides were made anew between them. Whether a
-		// report holds a picture or names it goes by what the slides show (report_pictures.rs), so the data of pictures does not count.
+		// of another one, whose rebuilds nobody told here: reports with other sections tell that slides may have been made anew between them. Whether
+		// a report holds a picture or names it goes by what the slides show (report_pictures.rs), so the data of pictures does not count. An edit
+		// can change the report alone, or some slides with it: a slide that shows the same under its name as before is the same one.
 		restored(deck_id, before, after) {
 			const sections = ({ report }) => JSON.parse(JSON.stringify(report.sections, (key, value) => (key === 'base64' ? undefined : value)));
-			settle(deck_id, () => Boolean(before.report && after.report) && !isDeepStrictEqual(sections(before), sections(after)));
+			const reported = () => before.report && after.report && !isDeepStrictEqual(sections(before), sections(after));
+			settle(deck_id, () => (reported() ? sameSlides(before.deck.slides, after.deck.slides) : null));
 		},
 		// Called after each call that may have changed the deck: the comments go where an undo or a redo has brought what they are about, and the
 		// renders of a revision that the deck no longer shows are cancelled now, not when the page asks for the new revision.

@@ -253,7 +253,7 @@ fn patch_owner_theme(package: &mut Package, path: &str, after: &crate::design::T
         let targets = relationship_targets(package, path, "theme")?;
         if targets.len() != 1 { return Err(Error::Unsupported("master requires exactly one native theme".into())); }
         let (id, source) = targets.iter().next().ok_or_else(|| Error::Invalid("master theme missing".into()))?;
-        let before = crate::native::read_theme_as(package, source, true)?;
+        let before = crate::native::read_theme(package, source, true)?;
         if crate::canonical::bytes(&before)? == crate::canonical::bytes(after)? { return Ok(()); }
         let owner = relations_path(path);
         let mut shared = false;
@@ -282,7 +282,19 @@ fn patch_owner_theme(package: &mut Package, path: &str, after: &crate::design::T
     Ok(())
 }
 
-pub(crate) fn read_auxiliary(package: &Package, main: &str, warnings: &mut Vec<String>) -> Result<Option<crate::model::AuxiliaryDesign>> {
+/// The masters of the notes and of the handouts. `styles` is that of the slides, and gets to know whether the first reading has others here. These take
+/// nothing from their themes and placeholders in either reading, but a color, a list, a link or an outline may be another one.
+pub(crate) fn read_auxiliary(package: &Package, main: &str, warnings: &mut Vec<String>, styles: Option<&crate::text_styles::TextStyles>) -> Result<Option<crate::model::AuxiliaryDesign>> {
+    let design = auxiliary(package, main, warnings, styles.is_some())?;
+    if let Some(styles) = styles.filter(|styles| design.is_some() && !styles.looks.differs()) {
+        let _first = crate::rich_text::Earlier::begin();
+        let same = match auxiliary(package, main, &mut Vec::new(), false) { Ok(first) => crate::canonical::bytes(&first)? == crate::canonical::bytes(&design)?, Err(_) => false };
+        if !same { styles.looks.differ(); }
+    }
+    Ok(design)
+}
+
+fn auxiliary(package: &Package, main: &str, warnings: &mut Vec<String>, second: bool) -> Result<Option<crate::model::AuxiliaryDesign>> {
     let parsed = parse(package.text(main)?)?;
     let Some(size) = child(parsed.root_element(), P, "notesSz") else { return Ok(None); };
     let dimension = |name| size.attribute(name).and_then(|value| value.parse::<f64>().ok()).map(|value| (value / 9525.0).round() as u32).ok_or_else(|| Error::Invalid("notes page dimensions missing".into()));
@@ -296,7 +308,7 @@ pub(crate) fn read_auxiliary(package: &Package, main: &str, warnings: &mut Vec<S
         if let Some(path) = targets.values().next() {
             let themes = relationship_targets(package, path, "theme")?;
             if themes.len() != 1 { warnings.push(format!("{kind} theme unavailable; part retained")); continue; }
-            let theme = crate::native::read_theme(package, themes.values().next().unwrap())?;
+            let theme = crate::native::read_theme(package, themes.values().next().unwrap(), second)?;
             let (name, background, elements, _) = crate::native::read_part(package, path, kind.into(), scale, &[], warnings, None, (width, height), &theme, None)?;
             *target = Some(crate::model::AuxiliaryMaster { name, background: background.unwrap_or_else(|| "@lt1".into()), elements, theme });
         }

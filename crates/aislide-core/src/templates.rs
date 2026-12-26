@@ -140,7 +140,7 @@ pub fn load_thmx(bytes: Vec<u8>) -> Result<Theme> {
         _ => return Err(Error::Unsupported("not an explicitly declared non-macro THMX theme".into())),
     };
     if content_type(&package, &path)? != THEME || !parse(package.text(&path)?)?.root_element().has_tag_name((A, "theme")) { return Err(Error::Unsupported("THMX theme part type".into())); }
-    crate::native::read_theme(&package, &path)
+    crate::native::read_theme(&package, &path, true)
 }
 
 pub fn export_thmx(theme: &Theme) -> Result<Vec<u8>> {

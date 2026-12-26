@@ -1061,3 +1061,78 @@ fn auxiliary_native_edits_retain_notes_styles_extensions_and_shared_themes() {
     let restored = document::undo(&changed.document, changed.document.revision, changed.receipt.unwrap()).unwrap();
     assert_eq!(save(&restored.document), bytes);
 }
+/// Gives a theme an accent color as a file can name it.
+fn accented(package: &mut Package, path: &str, color: &str) {
+    let xml = package.text(path).unwrap().to_owned();
+    let (before, rest) = xml.split_once("<a:accent1>").unwrap();
+    package.replace_part(path, format!("{before}<a:accent1>{color}{}", &rest[rest.find("</a:accent1>").unwrap()..]).into_bytes()).unwrap();
+}
+
+/// A file can name a color as shares of light, by its hue or by its name, in the theme of the notes and of the handouts as in that of the slides.
+#[test]
+fn the_masters_of_notes_and_handouts_have_the_colors_of_their_themes_however_the_file_names_them() {
+    let first = open(save(&source()));
+    let mut value = serde_json::to_value(&first.deck).unwrap();
+    let master = json!({"name":"Auxiliary page","background":"@lt1","theme":value["design"]["theme"],"elements":[{"type":"text","id":"aux-title","x":50,"y":60,"width":500,"height":50,"text":"Notes","font_size":24,"color":"@accent1","bold":false}]});
+    value["auxiliary_design"] = json!({"width":720,"height":960,"notes_master":master,"handout_master":master});
+    let plain = Package::open(save(&change(&first, serde_json::from_value(value).unwrap()).document)).unwrap();
+    let rels = |kind: &str| plain.parts().keys().find(|path| path.starts_with(&format!("ppt/{kind}Masters/_rels/"))).unwrap().to_owned();
+    let theme = |kind: &str| { let xml = plain.text(&rels(kind)).unwrap(); let name = xml.split("theme/").last().unwrap(); format!("ppt/theme/{}", &name[..name.find('"').unwrap()]) };
+    let reading = |document: &Document| serde_json::to_value(document).unwrap()["origin"].get("reading").cloned();
+    // What earlier versions can read stays theirs.
+    assert_eq!(reading(&open(plain.save().unwrap())), None);
+    for (color, shown) in [("<a:scrgbClr r=\"100000\" g=\"0\" b=\"21586\"/>", "FF0080"), ("<a:hslClr hue=\"14400000\" sat=\"100000\" lum=\"50000\"/>", "0000FF"), ("<a:prstClr val=\"red\"/>", "FF0000")] {
+        for kind in ["notes", "handout"] {
+            for shared in [false, true] {
+                let mut package = Package::open(plain.save().unwrap()).unwrap();
+                let slides = "ppt/theme/theme1.xml";
+                if shared {
+                    let path = rels(kind); let own = theme(kind);
+                    let changed = package.text(&path).unwrap().replace(own.rsplit('/').next().unwrap(), "theme1.xml");
+                    package.replace_part(&path, changed.into_bytes()).unwrap();
+                    accented(&mut package, slides, color);
+                } else { accented(&mut package, &theme(kind), color); }
+                let (what, bytes) = (format!("{color} {kind} {shared}"), package.save().unwrap());
+                let document = open(bytes.clone());
+                let mut value = serde_json::to_value(&document.deck).unwrap();
+                let place = format!("/auxiliary_design/{kind}_master/theme/colors/accent1");
+                assert_eq!((value.pointer(&place).unwrap(), value["design"]["theme"]["colors"]["accent1"] == shown), (&json!(shown), shared), "{what}");
+                assert_eq!(reading(&document), Some(json!(2)), "{what}");
+                assert_eq!(save(&document), bytes, "{what}: unchanged");
+                // Another color for this master only.
+                *value.pointer_mut(&place).unwrap() = json!("ABCDEF");
+                let changed = change(&document, serde_json::from_value(value).unwrap());
+                let reopened = serde_json::to_value(&open(save(&changed.document)).deck).unwrap();
+                assert_eq!((reopened.pointer(&place).unwrap(), &reopened["design"]["theme"]), (&json!("ABCDEF"), &serde_json::to_value(&document.deck).unwrap()["design"]["theme"]), "{what}");
+                let restored = document::undo(&changed.document, changed.document.revision, changed.receipt.unwrap()).unwrap();
+                assert_eq!(save(&restored.document), bytes, "{what}: undone");
+            }
+        }
+    }
+}
+
+/// A document says which reading of its file it holds, also where only the page of the notes is another one. Otherwise the next edit of a project that an earlier
+/// version saved writes that page anew.
+#[test]
+fn a_document_names_the_reading_of_its_notes_master() {
+    let path = "ppt/notesMasters/notesMaster1.xml";
+    let shape = |look: &str, text: &str| format!("<p:sp><p:nvSpPr><p:cNvPr id=\"90\" name=\"Added\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"600000\" y=\"600000\"/><a:ext cx=\"3000000\" cy=\"900000\"/></a:xfrm>{look}<a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:noAutofit/></a:bodyPr><a:lstStyle/>{text}</p:txBody></p:sp>");
+    let (rect, run) = ("<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>", "<a:r><a:rPr lang=\"en-US\" sz=\"1200\"><a:solidFill><a:srgbClr val=\"202525\"/></a:solidFill></a:rPr><a:t>One</a:t></a:r>");
+    for (what, added, other) in [
+        ("plain", shape(rect, &format!("<a:p>{run}</a:p>")), false),
+        ("a bullet with a color", shape(rect, &format!("<a:p><a:pPr marL=\"152400\" indent=\"-106680\"><a:buClr><a:srgbClr val=\"FF0000\"/></a:buClr><a:buChar char=\"•\"/></a:pPr>{run}</a:p>")), true),
+        ("a hexagon", shape("<a:prstGeom prst=\"hexagon\"><a:avLst><a:gd name=\"adj\" fmla=\"val 40000\"/><a:gd name=\"vf\" fmla=\"val 115470\"/></a:avLst></a:prstGeom>", &format!("<a:p>{run}</a:p>")), true),
+    ] {
+        let mut package = Package::open(save(&source())).unwrap();
+        let xml = package.text(path).unwrap().replace("</p:spTree>", &format!("{added}</p:spTree>"));
+        package.replace_part(path, xml.clone().into_bytes()).unwrap();
+        let bytes = package.save().unwrap();
+        let document = open(bytes.clone());
+        assert_eq!(serde_json::to_value(&document).unwrap()["origin"].get("reading"), other.then_some(&json!(2)), "{what}");
+        assert_eq!(save(&document), bytes, "{what}: unchanged");
+        let mut value = serde_json::to_value(&document.deck).unwrap();
+        value["slides"][0]["title"] = json!("Another title");
+        let changed = Package::open(save(&change(&document, serde_json::from_value(value).unwrap()).document)).unwrap();
+        assert_eq!(changed.text(path).unwrap(), xml, "{what}: after an edit of a slide");
+    }
+}

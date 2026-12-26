@@ -715,3 +715,16 @@ fn issue20_undeclared_label_part_is_accepted_and_kept_like_in_native_edits() {
     let original = Package::open(source).unwrap();
     assert_eq!(exported_package(&imported).part(LABEL_PATH).unwrap(), original.part(LABEL_PATH).unwrap());
 }
+
+/// Office takes any form of a color in a theme file.
+#[test]
+fn a_thmx_can_name_its_colors_in_any_form() {
+    let mut package = Package::open(templates::export_thmx(&Theme::default()).unwrap()).unwrap();
+    let path = "theme/theme/theme1.xml";
+    for (color, shown) in [("<a:scrgbClr r=\"100000\" g=\"0\" b=\"21586\"/>", "FF0080"), ("<a:hslClr hue=\"14400000\" sat=\"100000\" lum=\"50000\"/>", "0000FF"), ("<a:sysClr val=\"window\"/>", "FFFFFF")] {
+        let xml = package.text(path).unwrap().to_owned();
+        let (before, rest) = xml.split_once("<a:accent1>").unwrap();
+        package.replace_part(path, format!("{before}<a:accent1>{color}{}", &rest[rest.find("</a:accent1>").unwrap()..]).into_bytes()).unwrap();
+        assert_eq!(templates::load_thmx(package.save().unwrap()).unwrap().colors["accent1"], shown, "{color}");
+    }
+}

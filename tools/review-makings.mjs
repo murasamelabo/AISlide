@@ -84,10 +84,14 @@ export function createMakings(hash) {
 		for (const [key, back] of [[`${from} ${to}`, false], [`${to} ${from}`, true]]) if (rebuilds.has(key)) return { told: keep(rebuilds, key, rebuilds.get(key)), back };
 		return null;
 	}
-	// The deck has this content now, after an edit by hand, an undo or a redo. remade tells whether the slides were made anew between the two
-	// contents. It is asked when no names are known for them, and nothing is found again then.
+	// The deck has this content now, after an edit by hand, an undo or a redo. remade is asked when no names are known for the two contents. If
+	// slides may have been made anew between them, it tells what is there again under its name, in the form of the successors of rebuilt, and
+	// nothing else is found then. Otherwise it gives null, and every name stays.
 	function at(hash, remade) {
-		if (hash !== present.hash) go(hash, between(present.hash, hash) ?? (remade?.() ? { told: pack({}), back: false } : null), false);
+		if (hash === present.hash) return;
+		const known = between(present.hash, hash);
+		const kept = known ? null : remade?.() ?? null;
+		go(hash, known ?? (kept && { told: pack(kept), back: false }), false);
 	}
 
 	return {
