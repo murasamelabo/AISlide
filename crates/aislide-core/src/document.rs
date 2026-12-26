@@ -378,7 +378,9 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     crate::report_pictures::name(&mut report, &compiled.deck)?;
     let mut made = crate::report_cards::made(document, successors);
     let [mut before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
-    for (index, section) in crate::report_slides::astray(&document.deck.slides, &before.sections) {
+    let asked = std::cell::OnceCell::new();
+    let drawn = || made.as_ref().or_else(|| asked.get_or_init(|| crate::report_cards::made(document, true)).as_ref()).map(|made| made.deck.slides.as_slice());
+    for (index, section) in crate::report_slides::astray(&document.deck.slides, &before.sections, &after.sections, drawn) {
         before.to_mut().sections[index] = section;
         if let Some(slide) = made.as_mut().and_then(|made| made.deck.slides.get_mut(index)) { (slide.elements, slide.review) = (Vec::new(), None); }
     }

@@ -15,6 +15,9 @@ fn pictures(deck: &Deck) -> BTreeSet<&str> {
 
 fn sha256(base64: &str) -> Option<String> { STANDARD.decode(base64).ok().map(|bytes| format!("{:x}", Sha256::digest(bytes))) }
 
+/// The name of a picture, as `by_name` puts it into a report.
+pub(crate) fn name_of(base64: &str) -> Option<String> { sha256(base64).map(|hash| format!("{MEDIA_REFERENCE}{hash}")) }
+
 /// The pictures that a serialized report holds, and the hashes of those that it only names.
 fn told(report: &mut Value) -> [BTreeSet<String>; 2] {
     let [mut held, mut named] = [BTreeSet::new(), BTreeSet::new()];
@@ -29,7 +32,7 @@ fn naming<'a>(report: &'a ReportInput, which: impl Fn(&str) -> bool) -> Result<C
     let (mut value, mut named) = (serde_json::to_value(report)?, false);
     visit_images(&mut value, &mut |image| {
         let base64 = image.get("base64").and_then(Value::as_str).filter(|base64| !base64.starts_with(MEDIA_REFERENCE) && which(base64));
-        if let Some(hash) = base64.and_then(sha256) { image.insert("base64".into(), format!("{MEDIA_REFERENCE}{hash}").into()); named = true; }
+        if let Some(name) = base64.and_then(name_of) { image.insert("base64".into(), name.into()); named = true; }
     });
     Ok(if named { Cow::Owned(serde_json::from_value(value)?) } else { Cow::Borrowed(report) })
 }
@@ -124,7 +127,7 @@ pub(crate) fn restore(report: &mut ReportInput, document: &Document) -> Result<(
 pub(crate) fn stated(section: &Section, base64: &str) -> BTreeSet<(String, bool)> {
     let mut found = BTreeSet::new();
     let Ok(mut value) = serde_json::to_value(section) else { return found; };
-    let named = sha256(base64).map(|hash| format!("{MEDIA_REFERENCE}{hash}"));
+    let named = name_of(base64);
     visit_images(&mut value, &mut |image| {
         let known = image.get("base64").and_then(|value| value.as_str());
         if known.is_some_and(|known| known == base64 || Some(known) == named.as_deref()) {

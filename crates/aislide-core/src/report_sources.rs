@@ -31,11 +31,11 @@ pub(crate) fn paired<K: Ord>(old: usize, pairs: Vec<(K, usize, usize)>) -> Vec<O
 }
 
 /// The entries that two sorted lists have in common.
-pub(crate) fn in_common<'a>(left: &'a [String], right: &[String]) -> Vec<&'a str> {
+pub(crate) fn in_common<'a, T: Ord>(left: &'a [T], right: &[T]) -> Vec<&'a T> {
     let (mut at, mut common) = (0, Vec::new());
     for entry in left {
         while right.get(at).is_some_and(|other| other < entry) { at += 1; }
-        if right.get(at) == Some(entry) { common.push(entry.as_str()); at += 1; }
+        if right.get(at) == Some(entry) { common.push(entry); at += 1; }
     }
     common
 }

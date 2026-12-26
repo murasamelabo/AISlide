@@ -1,7 +1,7 @@
 ﻿//! Which slide of a changed report each one is that the report had before. Sections have no IDs, so a slide is known by its title, where no other one has it, and
 //! by what it says: by the words, numbers and pictures that only this slide of its report has. One that has little of its own is looked for between the slides
 //! that stood beside it. Where nothing tells that two slides are about the same, neither is taken for the other.
-use crate::{model::{element_list, Element, Slide}, report::{Layout, Metric, ReportChart, Section}, report_cards, report_sources::{content, in_common, paired, row_name, tables, texts, values, without, RowNames}};
+use crate::{model::{element_list, Element, Slide}, report::{Layout, Metric, ReportChart, ReportImage, Section}, report_cards, report_pictures, report_sources::{content, in_common, paired, row_name, tables, texts, values, without, RowNames}};
 use serde_json::{json, Value};
 use std::{borrow::Cow, cell::LazyCell, cmp::Reverse, collections::{BTreeMap, BTreeSet}, iter::successors};
 
@@ -600,7 +600,7 @@ impl<'a> Known<'a> {
         let (common, count, others) = (in_common(&self.facts, &other.facts), self.facts.len(), other.facts.len());
         let names = |slide: &Known<'_>| slide.facts.iter().filter_map(|fact| fact.rsplit_once('\n')).map(|(names, _)| names.to_owned()).collect::<Vec<_>>();
         let enough = 2 * common.len() > count.max(others) || 2 * common.len() >= count.min(others) && 2 * common.len() > in_common(&names(self), &names(other)).len();
-        (enough && Self::values(common.iter().copied()).len() > 2).then(|| Reverse((2000 * common.len() / count.max(others)) as u32))
+        (enough && Self::values(common.iter().map(|fact| fact.as_str())).len() > 2).then(|| Reverse((2000 * common.len() / count.max(others)) as u32))
     }
 
     /// How much of the values and sentences of two slides is alike whose titles are made alike. With other numbers, or where the words that the titles do not have
@@ -802,6 +802,12 @@ fn on_slide(slide: &Slide, index: usize) -> Option<String> {
     element_list(&slide.elements).into_iter().find_map(|element| match element { Element::Text { id, text, .. } if id == "title" || *id == designed => Some(bare(text)), _ => None })
 }
 
+/// Pictures below this width or height in pixels are icons.
+const PHOTO: f64 = 100.0;
+
+/// The share of what a section says that tells which slide shows it.
+const HALF: f64 = 0.5;
+
 /// What a slide says, as a section of a report.
 fn shown(slide: &Slide, index: usize) -> Section {
     let (elements, title) = (element_list(&slide.elements), bare(&slide.title));
@@ -811,8 +817,10 @@ fn shown(slide: &Slide, index: usize) -> Section {
     let figure = |id| report_cards::figure(index, id);
     let valued: BTreeSet<report_cards::Place> = elements.iter().filter_map(|element| figure(element.bounds().0)).filter(|(_, what)| *what == "value").map(|(place, _)| place).collect();
     let mut metrics: BTreeMap<report_cards::Place, Metric> = BTreeMap::new();
+    let mut photo: Option<(f64, &str, &str)> = None;
     for element in elements {
         match element {
+            Element::Picture { width, height, base64, alt, .. } if width.min(*height) >= PHOTO && photo.is_none_or(|(area, ..)| area < width * height) => photo = Some((width * height, base64, alt)),
             Element::Text { id, text, .. } | Element::Shape { id, text, .. } if !report_cards::is_frame(index, id) && bare(text) != title => {
                 let Some((place, what)) = figure(id).filter(|(place, _)| valued.contains(place)) else {
                     section.body.extend(text.lines().filter(|line| !line.trim().is_empty()).map(str::to_owned));
@@ -831,46 +839,107 @@ fn shown(slide: &Slide, index: usize) -> Section {
     }
     if !metrics.is_empty() && section.layout == Layout::Statement { section.layout = Layout::Metrics; }
     section.metrics = metrics.into_values().collect();
+    section.image = photo.and_then(|(_, base64, alt)| Some(ReportImage { base64: report_pictures::name_of(base64)?, mime_type: String::new(), alt: alt.to_owned(), caption: String::new() }));
+    if section.image.is_some() && section.layout == Layout::Statement { section.layout = Layout::Image; }
+    // A chapter can have nothing but its title.
+    if section.layout == Layout::Statement && slide.layout_id.as_deref() == Some("preset-section") { section.layout = Layout::Section; }
     section
 }
 
+/// What the elements beside the frame of a slide are called, without their numbers: this tells the layout that made them.
+fn form(slide: &Slide, index: usize) -> (Option<&str>, BTreeSet<&str>) {
+    let designed = format!("s{}-", index + 1);
+    let ids = slide.elements.iter().map(|element| element.bounds().0).filter(|id| !report_cards::is_frame(index, id));
+    (slide.layout_id.as_deref(), ids.map(|id| id.strip_prefix(&designed).unwrap_or(id).split(|character: char| character.is_ascii_digit()).next().unwrap_or_default()).collect())
+}
+
+/// What a section says: its values, each behind the name of its row, or else its texts, each with its runs of three characters, and the name of its picture.
+struct Said { values: Vec<String>, texts: Vec<(String, Vec<[char; 3]>)>, whole: String, picture: Option<String> }
+
+impl Said {
+    fn of(section: &Section) -> Self {
+        let mut content = content(section);
+        without(&mut content, &mut |name, _| matches!(name, "alt" | "base64" | "notes"));
+        let mut values: Vec<String> = values(section, &[0]).iter().map(|[row, _, value]| format!("{}\n{}", bare(row), bare(value))).collect();
+        values.sort();
+        let texts: Vec<String> = texts(&content).iter().map(|text| bare(text)).filter(|text| !text.is_empty()).collect();
+        let runs = |text: &String| { let mut runs: Vec<[char; 3]> = text.chars().collect::<Vec<_>>().windows(3).map(|run| [run[0], run[1], run[2]]).collect(); runs.sort_unstable(); runs };
+        Self { values, whole: texts.join("\n"), texts: texts.into_iter().map(|text| { let runs = runs(&text); (text, runs) }).collect(), picture: section.image.as_ref().map(|image| image.base64.clone()) }
+    }
+
+    fn is_empty(&self) -> bool { self.texts.is_empty() && self.picture.is_none() }
+
+    /// How much of this another one says as well, whatever a design and some edits have made of it: of the values, or else of the texts by their length, and nothing without the
+    /// picture. Charts about other things have the same names along their axis. A text in which somebody has corrected a word is still the same one.
+    fn share(&self, other: &Said) -> f64 {
+        if self.is_empty() { return f64::from(u8::from(other.is_empty())); }
+        if self.picture.is_some() && self.picture != other.picture { return 0.0; }
+        if !self.values.is_empty() { return in_common(&self.values, &other.values).len() as f64 / self.values.len() as f64; }
+        let is_there = |text: &str, runs: &[[char; 3]]| other.whole.contains(text) || !runs.is_empty() && other.texts.iter().any(|(_, others)| 2 * in_common(runs, others).len() >= runs.len());
+        let (mut found, mut all) = (0, 0);
+        for (text, runs) in &self.texts {
+            let length = text.chars().count();
+            all += length;
+            if is_there(text, runs) { found += length; }
+        }
+        if all > 0 { found as f64 / all as f64 } else { 1.0 }
+    }
+}
+
 /// The slides that do not show their sections, each with the one that it was made from, as far as this can be told: with another section of the report, or else with what it
-/// says. A transaction can change the report alone, and what people have set on a slide is about what it shows. A slide keeps the name that its section gave it, whatever
-/// somebody writes on it by hand, so such a one still has its section.
-pub(crate) fn astray(slides: &[Slide], sections: &[Section]) -> BTreeMap<usize, Section> {
+/// says. A transaction can change the report alone, also below a title that stays, and what people have set on a slide is about what it shows. `made` gives the slides as the
+/// report makes them now, and is only asked where a section does not tell by itself that its slide shows it. `next` are the sections of the changed report.
+pub(crate) fn astray<'m>(slides: &[Slide], sections: &[Section], next: &[Section], made: impl FnOnce() -> Option<&'m [Slide]>) -> BTreeMap<usize, Section> {
     let titles: Vec<String> = sections.iter().map(|section| bare(&section.title)).collect();
     let names: Vec<[Option<String>; 2]> = slides.iter().enumerate().map(|(index, slide)| [Some(bare(&slide.title)), on_slide(slide, index)]).collect();
     let is_named = |slide: usize, section: usize| names[slide].iter().flatten().any(|name| *name == titles[section]);
     let mut count: BTreeMap<&str, usize> = BTreeMap::new();
     for title in &titles { *count.entry(title).or_default() += 1; }
-    // Nearly always each slide has the title of its section, and no other section has it.
-    let open: Vec<usize> = (0..slides.len().min(sections.len())).filter(|at| !is_named(*at, *at) || count[titles[*at].as_str()] > 1).collect();
+    let shows: Vec<(Section, Said)> = slides.iter().enumerate().map(|(index, slide)| {
+        let section = shown(slide, index);
+        let mut said = Said::of(&section);
+        // Somebody can have written a text of the slide where its title was.
+        if let Some(title) = names[index][1].as_ref().filter(|title| names[index][0].as_ref() != Some(title)) { said.whole.extend(["\n", title]); }
+        (section, said)
+    }).collect();
+    let says: Vec<Said> = sections.iter().map(Said::of).collect();
+    let is_alone = |at: usize| count[titles[at].as_str()] < 2;
+    // Of several slides with one title another one can show more of what a section says, unless this one shows it all.
+    let enough = |at: usize| if is_alone(at) { HALF } else { 1.0 };
+    // A cover also says what stands above the sections, and an agenda what they are called. A slide from which somebody has taken everything tells about nothing else.
+    let stays = |at: usize| match sections[at].layout {
+        Layout::Cover => shows[at].0.layout == Layout::Cover,
+        Layout::Agenda if says[at].is_empty() => (0..sections.len()).any(|other| other != at && !titles[other].is_empty() && shows[at].1.whole.contains(&titles[other])),
+        _ => shows[at].1.is_empty() && shows[at].0.layout == Layout::Statement || says[at].share(&shows[at].1) >= enough(at),
+    };
+    // Nearly always each slide has the title of its section and shows what that says.
+    let mut open: Vec<usize> = (0..slides.len().min(sections.len())).filter(|at| !is_named(*at, *at) || !stays(*at)).collect();
     if open.is_empty() { return BTreeMap::new(); }
-    // The values beside their names, and the texts.
-    let told = |section: &Section| {
-        let mut content = content(section);
-        without(&mut content, &mut |name, _| name == "base64" || name == "notes");
-        let mut values: Vec<String> = values(section, &[0]).iter().map(|value| value.each_ref().map(|text| bare(text)).join("\n")).collect();
-        values.sort();
-        (values, texts(&content).iter().map(|text| bare(text)).collect::<Vec<_>>())
-    };
-    let shows: BTreeMap<usize, (Section, Vec<String>, String)> = open.iter().map(|at| { let section = shown(&slides[*at], *at); let (values, texts) = told(&section); (*at, (section, values, texts.join("\n"))) }).collect();
-    let says: BTreeMap<usize, (Vec<String>, Vec<String>)> = open.iter().map(|at| (*at, told(&sections[*at]))).collect();
-    // Half of what a section says is on its slide, whatever the design and some edits have made of it: half of its values, or else of its texts by their length. Charts about other
-    // things have the same names along their axis.
-    let is_said = |slide: usize, section: usize| {
-        let ((_, values, shown), (own, texts)) = (&shows[&slide], &says[&section]);
-        if !own.is_empty() { return 2 * in_common(own, values).len() >= own.len(); }
-        let length = |texts: &mut dyn Iterator<Item = &String>| texts.map(|text| text.chars().count()).sum::<usize>();
-        let all = length(&mut texts.iter());
-        all > 0 && 2 * length(&mut texts.iter().filter(|text| shown.contains(text.as_str()))) >= all
-    };
+    // A diagram writes some of its numbers in another form, and a design leaves some things out.
+    let made = made();
+    let drawn: Option<Vec<Said>> = made.map(|slides| slides.iter().enumerate().map(|(index, slide)| Said::of(&shown(slide, index))).collect());
+    let share = |slide: usize, section: usize| [Some(&says[section]), drawn.as_ref().and_then(|drawn| drawn.get(section))].into_iter().flatten().filter(|said| !said.is_empty() || is_named(slide, section)).map(|said| said.share(&shows[slide].1)).fold(0.0, f64::max);
+    // Somebody can have written over much of a slide that still has the only title of its section. A fourth of what that says tells that it is the same one, unless the changed
+    // report has a section that says more of what the slide shows than of what its section says.
+    let mut later: Option<Vec<Said>> = None;
+    open.retain(|at| {
+        let own = if is_named(*at, *at) { share(*at, *at) } else { 0.0 };
+        if own >= enough(*at) { return false; }
+        !is_alone(*at) || own < HALF / 2.0 || later.get_or_insert_with(|| next.iter().map(Said::of).collect()).iter().any(|now| { let shown = shows[*at].1.share(now); shown >= HALF && shown > says[*at].share(now) })
+    });
     let pairs = open.iter().flat_map(|slide| open.iter().map(move |section| (*slide, *section))).filter_map(|(slide, section)| {
-        let signs = usize::from(is_named(slide, section)) + usize::from(is_said(slide, section));
-        (signs > 0).then_some(((Reverse(signs), slide != section), slide, section))
+        let share = share(slide, section);
+        (share >= HALF).then(|| ((!is_named(slide, section), Reverse((1000.0 * share) as u32), slide != section), slide, section))
     }).collect();
     let found = paired(slides.len(), pairs);
-    open.into_iter().filter(|at| found[*at] != Some(*at)).map(|at| (at, found[at].map_or_else(|| shows[&at].0.clone(), |section| sections[section].clone()))).collect()
+    // The words of cards, steps and quotes are nothing but texts on a slide. Where it has the same elements as the one that its section makes now, it has the same layout.
+    let as_shown = |at: usize| {
+        let mut section = shows[at].0.clone();
+        let is_open = matches!(section.layout, Layout::Statement | Layout::Image) && !matches!(sections[at].layout, Layout::Cover | Layout::Section | Layout::Table | Layout::Chart | Layout::Metrics | Layout::Image);
+        if is_open && made.and_then(|slides| slides.get(at)).is_some_and(|other| form(other, at) == form(&slides[at], at)) { section.layout = sections[at].layout; }
+        section
+    };
+    open.into_iter().filter(|at| found[*at] != Some(*at)).map(|at| (at, found[at].map_or_else(|| as_shown(at), |section| sections[section].clone()))).collect()
 }
 
 /// The titles that somebody has given to slides by hand: another one than that of the section.

@@ -3483,4 +3483,143 @@ fn comments_are_about_what_a_slide_shows_when_the_report_has_changed_alone() {
     let turned = json!([suppliers, team, pilot]);
     let output = update(&alone(&commented(&json!([pilot, team, suppliers])), &turned), turned.clone());
     assert_eq!((places(&output, 3), codes(&output)), (vec![Some(2), Some(1), Some(0)], Vec::new()));
+    // That holds as well if both say much of the same.
+    let shift = |first: &str, second: &str| json!({"title": "Shift", "layout": "table", "rows": [["Day", "Who"], ["Monday", "Anna"], ["Tuesday", "Ben"], ["Thursday", first], ["Friday", second]]});
+    let (early, late) = (shift("Carl", "Dora"), shift("Emil", "Fay"));
+    let turned = json!([late, team, early]);
+    let output = update(&alone(&commented(&json!([early, team, late])), &turned), turned.clone());
+    assert_eq!((places(&output, 3), codes(&output)), (vec![Some(2), Some(1), Some(0)], Vec::new()));
+}
+
+/// A document whose report has other sections by now, and whose slides are the ones that it had.
+fn told_alone(document: &Value, sections: &Value) -> Value { edited(document, vec![json!({"op":"replace","path":"/report/sections","value":sections})]) }
+
+/// On which slide each comment is by now.
+fn commented_places(output: &Value, count: usize) -> Vec<Option<usize>> {
+    let slides = output["document"]["deck"]["slides"].as_array().unwrap();
+    let is_on = |slide: &Value, id: &str| slide["review"]["comments"].as_array().into_iter().flatten().any(|comment| comment["id"] == id);
+    (1..=count).map(|comment| slides.iter().position(|slide| is_on(slide, &format!("on-{comment}")))).collect()
+}
+
+/// A transaction can put another subject below a title that stays. The slide still shows the first one, so what people have set there goes where it goes without that
+/// transaction, whatever the slide has: a table, a chart, cards, a diagram or a picture.
+#[test]
+fn comments_are_about_what_a_slide_shows_when_the_title_has_stayed() {
+    let below = |title: &str, content: &Value| with(content.clone(), json!({"title": title}));
+    let bars = |name: &str, categories: [&str; 3], values: [u32; 3]| json!({"layout": "chart", "chart": {"kind": "bar", "categories": categories, "series": [{"name": name, "values": values}]}});
+    let events = |events: [[&str; 3]; 2]| json!({"layout": "timeline", "items": events.map(|[date, label, detail]| with(item(label, detail), json!({"date": date})))});
+    let nodes = |names: [&str; 3]| json!({"layout": "diagram", "graph": {"nodes": names.iter().enumerate().map(|(at, name)| json!({"id": format!("n{at}"), "label": name})).collect::<Vec<_>>(), "edges": [{"id": "a", "source": "n0", "target": "n1"}, {"id": "b", "source": "n1", "target": "n2"}]}});
+    let photo = |width: u32, caption: &str| json!({"layout": "image", "image": with(picture(width, 180), json!({"alt": "A photo", "caption": caption})), "body": ["Taken last week"]});
+    let (cover, team) = (json!({"title": "The year of the shop", "layout": "cover", "body": ["For the board"]}), json!({"title": "Team", "layout": "statement", "body": ["Five people work on it."]}));
+    let chapter = json!({"layout": "section"});
+    let rent = json!({"layout": "table", "rows": [["Item", "2026"], ["Rent", "4,310"], ["Power", "1,270"], ["Water", "386"]]});
+    let cards = json!({"layout": "columns", "items": [item("Norway", "Guests stay for a week"), item("Chile", "Groups come in January")]});
+    for (old, new) in [
+        (rent.clone(), json!({"layout": "table", "rows": [["Country", "Visitors"], ["Norway", "812"], ["Chile", "95"], ["Japan", "2,204"]]})),
+        // The names of the rows are the same, and what stands beside them is not.
+        (rent, json!({"layout": "table", "rows": [["Item", "Name"], ["Rent", "Anna"], ["Power", "Ben"], ["Water", "Carl"]]})),
+        (bars("2026", ["Rent", "Power", "Water"], [4310, 1270, 386]), bars("Complaints", ["Rent", "Power", "Water"], [3, 5, 4])),
+        (json!({"layout": "metrics", "metrics": [{"label": "Rent", "value": "4,310"}, {"label": "Power", "value": "1,270"}]}), json!({"layout": "metrics", "metrics": [{"label": "Norway", "value": "812"}, {"label": "Chile", "value": "95"}]})),
+        (json!({"layout": "statement", "body": ["The rent has gone up by 9%.", "The contract ends in June."]}), json!({"layout": "statement", "body": ["Visitors from Norway stay longest.", "Guides speak four languages."]})),
+        (json!({"layout": "columns", "items": [item("家賃", "9% 上がりました"), item("電気", "6 月まで据え置きです")]}), json!({"layout": "columns", "items": [item("団体客", "1 月に多く訪れます"), item("案内係", "4 か国語を話します")]})),
+        (events([["2027-04-01", "Opening", "The doors open"], ["2027-05-15", "Survey", "We ask the visitors"]]), events([["2028-02-01", "Tender", "Builders send offers"], ["2028-09-15", "Roof", "Workers replace the tiles"]])),
+        (nodes(["Front desk", "Warehouse", "Driver"]), nodes(["Visitor", "Ticket gate", "Museum guide"])),
+        (photo(320, "The shop at the quay"), photo(300, "The old museum tower")),
+        (photo(320, "Photo"), photo(300, "Photo")),
+        (chapter.clone(), cards.clone()),
+        (cards, chapter),
+    ] {
+        let (first, second) = (below("What we know", &old), below("What we know", &new));
+        let made = commented(&json!([cover, first, team]));
+        let alone = told_alone(&made, &json!([cover, second, team]));
+        // With the same title and the same words, another chart or picture is a new state of the first one, also where the report has that as well. A chapter has no more
+        // than its title.
+        let behind = if second["chart"].is_null() && second["image"].is_null() && first["layout"] != "section" { 3 } else { 1 };
+        for (sections, expected) in [
+            (json!([cover, second, team, below("Last year", &old)]), Some([0, behind, 2].map(Some).to_vec())),
+            (json!([cover, below("Last year", &old), team, second]), None),
+            (json!([cover, below("Last year", &old), team]), Some([0, 1, 2].map(Some).to_vec())),
+            (json!([cover, first, team]), Some([0, 1, 2].map(Some).to_vec())),
+            (json!([cover, team]), Some(vec![Some(0), None, Some(1)])),
+            (json!([cover, second, team]), None), (json!([cover, below("Last year", &new), team]), None),
+        ] {
+            let [plain, output] = [&made, &alone].map(|document| update(document, sections.clone()));
+            assert_eq!(commented_places(&output, 3), commented_places(&plain, 3), "{old} and then {new}: {sections}");
+            assert_eq!(codes(&output), codes(&plain), "{old} and then {new}: {sections}");
+            if let Some(expected) = expected { assert_eq!(commented_places(&output, 3), expected, "{old} and then {new}: {sections}"); }
+        }
+    }
+    // Two of five rows are the same. The changed report tells whether somebody has written on the slide or another table has come: it has the first one as well.
+    let rows = |others: [[&str; 2]; 3]| {
+        let rows = [&[["Item", "2026"], ["Rent", "4,310"], ["Power", "1,270"]][..], &others[..]].concat();
+        json!({"layout": "table", "rows": rows})
+    };
+    let [old, new] = [rows([["Water", "386"], ["Phone", "77"], ["Paper", "41"]]), rows([["Guides", "905"], ["Tickets", "612"], ["Coffee", "58"]])];
+    let made = commented(&json!([cover, below("What we know", &old), team]));
+    let alone = told_alone(&made, &json!([cover, below("What we know", &new), team]));
+    for (sections, expected) in [
+        (json!([cover, below("What we know", &new), team, below("Last year", &old)]), 3), (json!([cover, below("Last year", &old), team, below("What we know", &new)]), 1),
+        (json!([cover, below("Last year", &old), team]), 1), (json!([cover, below("What we know", &new), team]), 1),
+    ] {
+        for document in [&made, &alone] { assert_eq!(commented_places(&update(document, sections.clone()), 3), [0, expected, 2].map(Some), "{sections}"); }
+    }
+    // Without a design no slide can be made from a chapter. The slide with the chart still shows no chapter.
+    let costs = below("What we know", &bars("2026", ["Rent", "Power", "Water"], [4310, 1270, 386]));
+    let mut plain = execute_request(json!({"op":"compile","report":report(json!([costs, team]))})).unwrap();
+    plain["deck"]["slides"][0]["review"]["comments"] = json!([{"id":"on-1","author":"Reviewer","initials":"R","timestamp":"2026-12-01T09:00:00Z","text":"Please check","x":10,"y":10}]);
+    let alone = told_alone(&document(&plain, &report(json!([costs, team]))), &json!([{"title": "What we know", "layout": "section"}, team]));
+    assert_eq!(commented_places(&update(&alone, json!([below("Last year", &costs), team])), 1), [Some(0)]);
+}
+
+/// The values of such a slide keep their links to the file that they come from, where the changed report has them.
+#[test]
+fn links_go_with_what_a_slide_shows_when_the_title_has_stayed() {
+    let (cities, others) = (["Tokyo|120", "Osaka|91", "Kobe|45"], ["Nara|37", "Sendai|25", "Otaru|18"]);
+    let before = from_one_file("City|Sales", &[("Sales", &cities), ("The north", &others)], &[0, 1]);
+    let staff = json!({"title": "Sales", "layout": "table", "rows": [["Team", "People"], ["Front desk", "5"], ["Drivers", "11"]]});
+    let sections = |first: &Value| { let mut sections = before["report"]["sections"].clone(); sections[0] = first.clone(); sections };
+    let alone = told_alone(&before, &sections(&staff));
+    let moved = with(before["report"]["sections"][0].clone(), json!({"title": "Last year"}));
+    let mut next = sections(&staff);
+    next.as_array_mut().unwrap().push(moved);
+    for (sections, expected) in [(next, [("slide-2", 6), ("slide-3", 6)]), (before["report"]["sections"].clone(), [("slide-1", 6), ("slide-2", 6)])] {
+        let output = update(&alone, sections);
+        let mut found = std::collections::BTreeMap::new();
+        for link in output["document"]["bindings"].as_array().unwrap() { assert_ne!(link["stale"], true); *found.entry(link["slide_id"].as_str().unwrap()).or_insert(0) += 1; }
+        assert_eq!((found.into_iter().collect::<Vec<_>>(), codes(&output)), (expected.to_vec(), Vec::new()));
+    }
+}
+
+/// Somebody has corrected a word or a number on a slide by hand. It is still the slide of its section, also when the changed report gives that one another title.
+#[test]
+fn comments_stay_on_a_slide_that_somebody_has_corrected() {
+    let say = |title: &str, texts: &[&str]| json!({"title": title, "layout": "statement", "body": texts});
+    let team = say("Team", &["Five people work on it."]);
+    let (rent, end) = ("The rent has gone up by 9%.", "The contract ends in June.");
+    for (was, now) in [([rent, end], [rent, "The contract ends in July."]), ([rent, end], ["The rent has fallen by 9%.", end]), ([rent, end], ["The rent has gone up by 10%.", "The contract ends in July."]), (["家賃は 9% 上がりました。", "契約は 6 月に終わります。"], ["家賃は 8% 上がりました。", "契約は 7 月に終わります。"])] {
+        let made = commented(&json!([say("What we know", &was), team]));
+        let mut edited = made.clone();
+        for (was, now) in was.iter().zip(now).filter(|(was, now)| *was != now) {
+            let id = elements(&edited["deck"]["slides"][0]).into_iter().find(|element| element["text"].as_str().is_some_and(|text| text.contains(was))).unwrap_or_else(|| panic!("{was}"));
+            let text = id["text"].as_str().unwrap().replace(was, now);
+            edited = execute_request(json!({"op":"replace_text_content","document":edited,"expected_revision":edited["revision"],"slide_id":"slide-1","id":id["id"],"text":text})).unwrap()["document"].clone();
+        }
+        for sections in [json!([say("Last year", &was), team]), json!([team, say("Last year", &was)]), json!([say("What we know", &["Two more people start in May."]), team])] {
+            let output = update(&edited, sections.clone());
+            let place = sections.as_array().unwrap().iter().position(|section| section["title"] != "Team");
+            assert_eq!(commented_places(&output, 2), [place, place.map(|at| 1 - at)], "{now:?}: {sections}");
+        }
+    }
+    // Nothing is left on the slide but its title and its frame, or its title is a text by now and a text the title.
+    let made = commented(&json!([say("What we know", &[rent, end]), team]));
+    let slide = &made["deck"]["slides"][0];
+    let left: Vec<&Value> = slide["elements"].as_array().unwrap().iter().filter(|element| ["s1-title", "s1-footer", "s1-page"].contains(&element["id"].as_str().unwrap())).collect();
+    let emptied = edited(&made, vec![json!({"op":"replace","path":"/deck/slides/0/elements","value":left})]);
+    let write = |document: &Value, id: &str, text: &str| execute_request(json!({"op":"replace_text_content","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":id,"text":text})).unwrap()["document"].clone();
+    let one = commented(&json!([say("What we know", &[rent]), team]));
+    let exchanged = write(&write(&one, "s1-title", rent), "s1-statement", "What we know");
+    for (document, texts) in [(emptied, vec![rent, end]), (exchanged, vec![rent])] {
+        let sections = json!([say("Last year", &texts), team]);
+        assert_eq!(commented_places(&update(&document, sections.clone()), 2), [Some(0), Some(1)], "{sections}");
+    }
 }
