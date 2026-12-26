@@ -1064,25 +1064,45 @@ impl<'a> Matched<'a> {
     }
 
     /// The order in which the changed slide is read if the old one was read as `read` says, and if it has an element in the place of each of these (`top`). Its cards are read
-    /// in the order of the changed report. Only where somebody had put cards in another order that stand elsewhere by now, all of them are read as before, wherever they are.
+    /// in the order of the changed report. Only where somebody had put any of them in another order, and some stand elsewhere by now, all are read as before, wherever they are.
     pub(crate) fn order(&self, read: &[String], top: &[Element]) -> Option<Vec<String>> {
         let places: Vec<String> = read.iter().map(|id| renumbered(id, self.was.index, self.now.index)).collect();
         let there: BTreeSet<&str> = top.iter().map(|element| element.bounds().0).collect();
         if places.len() != there.len() || !places.iter().all(|id| there.contains(id.as_str())) { return None; }
         let next = |id: &String| self.followed().0.get(id).map(String::as_str).filter(|next| there.contains(next));
+        // Each card that is read, and whether it stands elsewhere by now. An arrow between two cards belongs to neither.
+        let cards: Vec<(usize, bool)> = read.iter().zip(&places).filter(|(id, _)| self.speaks(id)).filter_map(|(id, place)| Some((*self.places.get(id.as_str())?, next(id).is_some_and(|next| next != place.as_str())))).collect();
+        let kind = |card: usize| match self.was.cards[card].place { Place::Card(kind, _) => Some(kind), _ => None };
+        // Somebody can have put a card before others that has kept its place, or that the report does not have any more.
+        let kinds: BTreeSet<&str> = cards.iter().filter(|(_, moved)| *moved).filter_map(|(card, _)| kind(*card)).collect();
         let mut seen = BTreeSet::new();
-        // An arrow between two cards belongs to neither.
-        let moved = read.iter().zip(&places).filter(|(id, place)| self.speaks(id) && next(id).is_some_and(|next| next != place.as_str())).filter_map(|(id, _)| self.places.get(id.as_str()).copied());
-        if moved.filter(|card| seen.insert(*card)).collect::<Vec<_>>().is_sorted() { return Some(places); }
-        let taken: BTreeSet<&str> = read.iter().filter_map(next).collect();
+        let among = cards.iter().filter(|(card, moved)| *moved || kind(*card).is_some_and(|kind| kinds.contains(kind))).map(|(card, _)| *card);
+        if among.filter(|card| seen.insert(*card)).collect::<Vec<_>>().is_sorted() { return Some(places); }
+        // The number of a step stands in the frame of the slide, but it is read with its card.
+        let number = |index: usize, id: &str| matches!(place(index, id).0, Place::Frame("number", _)).then(|| id.split('-').filter_map(|step| step.parse().ok()).collect::<Vec<usize>>());
+        let (steps, own): (Vec<_>, Vec<_>) = read.iter().zip(&places).enumerate().partition(|(_, (id, _))| number(self.was.index, id).is_some());
+        let taken: BTreeSet<&str> = own.iter().filter_map(|(_, (id, _))| next(id)).collect();
         let mut free: Vec<&Element> = top.iter().filter(|element| !taken.contains(element.bounds().0)).collect();
-        // What no old element has become is something new in its place, or another arrow or line without words.
+        // What no old element has become is something new in its place, or the same part of a new card that takes the turn of one that is gone, or another line without words.
         let silent = |element: &Element| !matches!(element, Element::Picture { .. } | Element::Group { .. }) && words(element).is_empty();
-        let order = read.iter().zip(&places).map(|(id, place)| next(id).map(str::to_owned).or_else(|| {
+        let same_part = |own: &str, other: &str| matches!((place(self.was.index, own), place(self.now.index, other)), ((Place::Card(own, _), part), (Place::Card(other, _), another)) if own == other && part == another);
+        let (mut order, mut turns) = (vec![String::new(); read.len()], BTreeMap::new());
+        for (turn, (id, place)) in own {
             let element = self.was.element(id)?;
-            let at = free.iter().position(|other| other.bounds().0 == place && kindred(element, other)).or_else(|| free.iter().position(|other| silent(element) && silent(other)))?;
-            Some(free.remove(at).bounds().0.to_owned())
-        })).collect::<Option<Vec<_>>>()?;
+            if let Some(next) = next(id) { order[turn] = next.to_owned(); }
+            else {
+                let at = free.iter().position(|other| other.bounds().0 == place && kindred(element, other));
+                let at = at.or_else(|| free.iter().position(|other| kindred(element, other) && same_part(id, other.bounds().0))).or_else(|| free.iter().position(|other| silent(element) && silent(other)))?;
+                order[turn] = free.remove(at).bounds().0.to_owned();
+            }
+            if let (true, (Place::Card(_, own), _), (Place::Card(_, now), _)) = (self.speaks(id), self::place(self.was.index, id), self::place(self.now.index, &order[turn])) { turns.insert(own, now); }
+        }
+        for (turn, (id, place)) in steps {
+            let own = number(self.was.index, id)?;
+            let now = turns.get(&own).unwrap_or(&own);
+            let at = free.iter().position(|other| number(self.now.index, other.bounds().0).as_ref() == Some(now)).or_else(|| free.iter().position(|other| other.bounds().0 == place))?;
+            order[turn] = free.remove(at).bounds().0.to_owned();
+        }
         free.is_empty().then_some(order)
     }
 

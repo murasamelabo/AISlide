@@ -3401,7 +3401,7 @@ fn a_reading_order_goes_with_the_cards() {
         let texts = |document: &Value| -> Vec<String> {
             let slide = &document["deck"]["slides"][0];
             let words = |id: &Value| element(slide, id.as_str().unwrap()).to_string();
-            let mut found: Vec<String> = slide["review"]["reading_order"].as_array().unwrap().iter().filter_map(|id| ["Rent", "Staff", "Power"].into_iter().find(|name| words(id).contains(name))).map(str::to_owned).collect();
+            let mut found: Vec<String> = slide["review"]["reading_order"].as_array().unwrap().iter().filter_map(|id| ["Rent", "Staff", "Power", "Visitors"].into_iter().find(|name| words(id).contains(name))).map(str::to_owned).collect();
             found.dedup();
             found
         };
@@ -3416,10 +3416,44 @@ fn a_reading_order_goes_with_the_cards() {
         for (read, changed, expected) in [
             (["Power", "Staff", "Rent"], ["Staff", "Power", "Rent"], ["Power", "Staff", "Rent"]), (["Power", "Rent", "Staff"], ["Power", "Staff", "Rent"], ["Power", "Rent", "Staff"]),
             (["Rent", "Staff", "Power"], ["Staff", "Power", "Rent"], ["Staff", "Power", "Rent"]), (["Power", "Staff", "Rent"], ["Rent", "Staff", "Power"], ["Power", "Staff", "Rent"]),
+            // Only one card was put elsewhere, and the report has changed the order of the two others or of all three.
+            (["Power", "Rent", "Staff"], ["Staff", "Rent", "Power"], ["Power", "Rent", "Staff"]), (["Staff", "Rent", "Power"], ["Power", "Staff", "Rent"], ["Staff", "Rent", "Power"]),
+            (["Rent", "Power", "Staff"], ["Staff", "Rent", "Power"], ["Rent", "Power", "Staff"]),
+            // A new card takes the turn of the one that is gone, wherever it stands.
+            (["Power", "Rent", "Staff"], ["Visitors", "Staff", "Power"], ["Power", "Visitors", "Staff"]), (["Rent", "Power", "Staff"], ["Staff", "Visitors", "Rent"], ["Rent", "Visitors", "Staff"]),
+            (["Rent", "Staff", "Power"], ["Visitors", "Rent", "Staff"], ["Visitors", "Rent", "Staff"]),
         ] {
             let set = execute_request(json!({"op":"set_reading_order","document":made,"expected_revision":made["revision"],"slide_id":"slide-1","order":order(read)})).unwrap()["document"].clone();
             let output = update(&set, section(layout, design, &changed));
             assert_eq!((texts(&output["document"]), codes(&output)), (expected.map(str::to_owned).to_vec(), Vec::new()), "{layout} of {design}: {read:?} and then {changed:?}");
+        }
+    }
+}
+
+/// The number of a step stands where it stood, whatever the step says by now. So where a card is read in another turn than its place tells, it is read with the number that
+/// it has now, and not with the one that it had.
+#[test]
+fn a_reading_order_keeps_the_numbers_with_their_cards() {
+    let says = [("Rent", "The hall is paid every month"), ("Staff", "Five people work in two shifts"), ("Power", "The cranes need most of it"), ("Visitors", "Most guests come from Norway")];
+    let sentence = |name: &str| says.iter().find(|(other, _)| *other == name).unwrap().1;
+    for design in ["", "trust", "luxury", "dynamic"] {
+        let section = |names: &[&str]| if design.is_empty() { json!({"title": "Costs of the harbor", "layout": "columns", "body": names.iter().map(|name| sentence(name)).collect::<Vec<_>>()}) }
+            else { json!({"title": "Costs of the harbor", "layout": "process", "items": names.iter().map(|name| json!({"label": name, "detail": sentence(name)})).collect::<Vec<_>>()}) };
+        let made = made(&section(&["Rent", "Staff", "Power"]), design);
+        // Which step an element belongs to, by its ID: `body-0` and `number-0`, or `s1-step-1`, `s1-step-1-head` and `s1-step-1-number`.
+        let step = |id: &str| -> Option<usize> {
+            let own = if design.is_empty() { id.strip_prefix("body-").or_else(|| id.strip_prefix("number-"))? } else { id.strip_prefix("s1-step-")? };
+            own.split('-').next()?.parse::<usize>().ok().map(|number| number - usize::from(!design.is_empty()))
+        };
+        let ids: Vec<&str> = made["deck"]["slides"][0]["elements"].as_array().unwrap().iter().map(|element| element["id"].as_str().unwrap()).collect();
+        for (read, changed, expected) in [([2, 0, 1], ["Power", "Staff", "Rent"], ["Power", "Rent", "Staff"]), ([0, 2, 1], ["Staff", "Rent", "Power"], ["Rent", "Power", "Staff"]), ([1, 0, 2], ["Staff", "Visitors", "Rent"], ["Staff", "Rent", "Visitors"])] {
+            let mut order = ids.clone();
+            order.sort_by_key(|id| step(id).map(|own| read.iter().position(|other| *other == own)));
+            let set = execute_request(json!({"op":"set_reading_order","document":made,"expected_revision":made["revision"],"slide_id":"slide-1","order":order})).unwrap()["document"].clone();
+            let output = update(&set, json!([section(&changed)]));
+            let mut turns: Vec<&str> = output["document"]["deck"]["slides"][0]["review"]["reading_order"].as_array().unwrap().iter().filter_map(|id| step(id.as_str().unwrap())).map(|step| changed[step]).collect();
+            turns.dedup();
+            assert_eq!((turns, codes(&output)), (expected.to_vec(), Vec::new()), "{design}: {read:?} and then {changed:?}");
         }
     }
 }
