@@ -46,7 +46,7 @@ impl<'a> Board<'a, '_, '_> {
                 Marks { spans: values.iter().map(|count| [0.0, *count]).collect(), paints: vec![solid; values.len()], gap: 0.0, form: Form::Bins }
             }
             ChartKind::Funnel => {
-                kind = ChartKind::Bar; options.category_axis.reverse = true; options.data_labels = label(Some(LabelPosition::Center));
+                kind = ChartKind::Bar; options.category_axis.reverse = true.into(); options.data_labels = label(Some(LabelPosition::Center));
                 // The widest bar fills the frame.
                 let half = values.iter().copied().fold(0.0, f64::max) / 2.0;
                 options.primary_axis = AxisOptions { min: Some(-half), max: Some(half), label_position: Some(AxisLabelPosition::Hidden), ..Default::default() };

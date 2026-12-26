@@ -118,7 +118,7 @@ pub struct ReportImage {
 #[serde(deny_unknown_fields)]
 pub struct ReportChart {
     pub kind: ChartKind, pub categories: Vec<String>, pub series: Vec<ChartSeries>,
-    #[serde(default, skip_serializing_if = "ChartOptions::is_default")]
+    #[serde(default, skip_serializing_if = "ChartOptions::says_nothing", serialize_with = "ChartOptions::as_said")]
     pub options: ChartOptions,
 }
 

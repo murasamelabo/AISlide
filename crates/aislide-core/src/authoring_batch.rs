@@ -197,7 +197,7 @@ fn merge_axis(current: &mut crate::model::chart_format::AxisOptions, patch: &cra
     if patch.major_unit.is_some() { current.major_unit = patch.major_unit; }
     if patch.minor_unit.is_some() { current.minor_unit = patch.minor_unit; }
     if patch.log_base.is_some() { current.log_base = patch.log_base; }
-    if patch.reverse { current.reverse = true; }
+    if patch.reverse.told().is_some() { current.reverse = patch.reverse; }
     if patch.number_format.is_some() { current.number_format = patch.number_format.clone(); }
     if patch.label_position.is_some() { current.label_position = patch.label_position; }
 }
@@ -443,7 +443,7 @@ fn apply(
                     crate::chart_style::follow(&chosen, *current_kind, current_categories, current_series, current_options, room);
                     if *replace_options {
                         *current_options = options.clone().unwrap_or_default();
-                        if look.is_some() && current_kind.is_horizontal() { current_options.category_axis.reverse = true; }
+                        if look.is_some() { crate::chart_style::from_the_top(*current_kind, current_options); }
                         // The look stays unless the call brings its own; its size and text color stay in any case.
                         if let Some(look) = look {
                             let style = current_options.style.get_or_insert_with(|| look.clone());

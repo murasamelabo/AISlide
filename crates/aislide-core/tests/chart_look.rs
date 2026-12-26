@@ -633,6 +633,31 @@ fn horizontal_bars_read_from_the_top() {
     assert_eq!(parsed.descendants().find(|node| node.has_tag_name((C, "catAx"))).unwrap().descendants().find(|node| node.has_tag_name((C, "orientation"))).unwrap().attribute("val"), Some("maxMin"));
 }
 
+/// Bars are read from the top unless their author says that they are not, in a new chart as in an edit.
+#[test]
+fn whoever_wants_the_first_bar_at_the_bottom_gets_it() {
+    let up = json!({"category_axis":{"reverse":false}});
+    let order = |document: &Value| {
+        let xml = chart_xml(document); let parsed = roxmltree::Document::parse(&xml).unwrap();
+        parsed.descendants().find(|node| node.has_tag_name((C, "catAx"))).unwrap().descendants().find(|node| node.has_tag_name((C, "orientation"))).unwrap().attribute("val").unwrap().to_owned()
+    };
+    for kind in ["bar", "stacked_bar", "percent_stacked_bar"] {
+        let (bars, turned) = (add(&new_deck(None), json!([chart(kind)])), add(&new_deck(None), json!([with(chart(kind), "options", up.clone())])));
+        assert_eq!((order(&bars).as_str(), order(&turned).as_str()), ("maxMin", "minMax"), "{kind}");
+        // The deck says it as before, by saying nothing.
+        assert!(first(&turned)["options"]["category_axis"].is_null(), "{kind}: {}", first(&turned)["options"]);
+        assert_eq!(order(&edit(&turned, json!({"options":{"legend":"top"}}))), "minMax", "{kind}: another edit");
+        let columns = add(&new_deck(None), json!([chart("column")]));
+        for (document, fields, expected) in [
+            (&bars, json!({"options":up}), "minMax"), (&bars, json!({"options":up,"replace_options":true}), "minMax"), (&bars, json!({"options":{"legend":"top"},"replace_options":true}), "maxMin"),
+            (&turned, json!({"options":{"category_axis":{"reverse":true}}}), "maxMin"), (&columns, json!({"kind":kind,"options":up}), "minMax"), (&columns, json!({"kind":kind,"options":up,"replace_options":true}), "minMax"),
+            (&columns, json!({"kind":kind}), "maxMin"),
+        ] {
+            assert_eq!(order(&edit(document, fields.clone())), expected, "{kind}: {fields}");
+        }
+    }
+}
+
 #[test]
 fn the_text_follows_the_deck_and_shrinks_only_in_small_frames() {
     for (preset, width, height, expected) in [(None, 1152, 480, 16.0), (None, 1152, 160, 11.0), (None, 400, 300, 14.0), (None, 379, 258, 13.0), (None, 300, 200, 11.0), (Some("luxury"), 1152, 480, f64::NAN)] {

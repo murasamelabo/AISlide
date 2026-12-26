@@ -1155,10 +1155,12 @@ Every operation has `op` and `slide_id`, plus the following fields:
 | `remove_elements` | `ids` | Remove 1-128 distinct top-level elements on one slide, cleaning up managed part metadata, source bindings and review metadata. The children of a removed group and the connectors attached to a removed element go with it and are reported, not silent |
 
 `update_chart` replaces `categories` and `series` as whole lists and merges
-`options` field by field, so a flag that was set (for example
-`primary_axis.reverse`) is cleared only with `replace_options: true` plus the
+`options` field by field, so a value that was set (for example
+`primary_axis.min`) is cleared only with `replace_options: true` plus the
 options to keep. That call still keeps the text size and text color of the
-chart's look. A series without `color` keeps the color of the series that stood
+chart's look. `reverse: false` turns an axis back without it, and where a
+call with `replace_options: true` says nothing about `reverse`, horizontal bars
+begin at the top. A series without `color` keeps the color of the series that stood
 at its place. Labels and axis settings that the look had chosen by itself follow
 a new kind or new data; settings of the author stay. The answer lists the colors
 and the style of that chart in `charts`. Any data or style change marks source bindings on the chart

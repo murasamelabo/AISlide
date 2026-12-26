@@ -722,10 +722,16 @@ pub(crate) fn dress(kind: ChartKind, categories: &[String], series: &mut [ChartS
     if categories.is_empty() && !kind.is_extended() || series.is_empty() { return; }
     complete(options.style.get_or_insert_with(Default::default), size, setting);
     if kind.is_extended() { return fill_label_colors(kind, categories, series, options, setting.theme, setting.background); }
-    // A list of bars is read from the top, but Office starts at the bottom.
-    if kind.is_horizontal() { options.category_axis.reverse = true; }
+    // A list of bars is read from the top, but Office starts at the bottom. Who wants that says so.
+    from_the_top(kind, options);
     choose(kind, categories, series, options, size, setting.direct, false);
     fill_label_colors(kind, categories, series, options, setting.theme, setting.background);
+}
+
+/// Turns the axis of horizontal bars, so that the first one stands at the top, unless the author has said which way it runs.
+pub(crate) fn from_the_top(kind: ChartKind, options: &mut ChartOptions) {
+    let turned = &mut options.category_axis.reverse;
+    if kind.is_horizontal() && turned.told().is_none() { *turned = true.into(); }
 }
 
 /// The labels that can take the place of the value axis: values on the bars of one series, shares on the parts of a whole.
@@ -810,7 +816,7 @@ impl Chosen {
         let direct = labels.is_some() && options.data_labels == labels && (kind.is_polar() || options.primary_axis == hidden);
         let told = options.style.is_some() && options.primary_axis.label_position == Some(AxisLabelPosition::Hidden) && shows_values(options);
         let (below, beside) = (kind.is_polar() && options.legend == Some(LegendPosition::Bottom), kind.is_polar() && options.legend.is_none());
-        Self { kind, labels, direct, ordered: options.category_axis.reverse == kind.is_horizontal(), below, told, size, beside, usual: usual(kind, categories, series, options, size, beside) }
+        Self { kind, labels, direct, ordered: options.category_axis.reverse.is_on() == kind.is_horizontal(), below, told, size, beside, usual: usual(kind, categories, series, options, size, beside) }
     }
 }
 
@@ -858,7 +864,7 @@ pub(crate) fn follow(before: &Chosen, kind: ChartKind, categories: &[String], se
 
 /// Bars are read from the top, so the look reverses their axis. Columns that kept this after a change of kind would show their categories backwards.
 fn turn(before: &Chosen, kind: ChartKind, options: &mut ChartOptions) {
-    if before.ordered && options.category_axis.reverse == before.kind.is_horizontal() { options.category_axis.reverse = kind.is_horizontal(); }
+    if before.ordered && options.category_axis.reverse.is_on() == before.kind.is_horizontal() { options.category_axis.reverse = kind.is_horizontal().into(); }
 }
 
 /// A raw edit of the document keeps what it says. The look chooses again only where its own settings would make the chart invalid or its labels false.

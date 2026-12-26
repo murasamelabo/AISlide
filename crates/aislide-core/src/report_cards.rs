@@ -98,6 +98,9 @@ fn place(index: usize, id: &str) -> (Place<'_>, usize) {
     found.unwrap_or((Place::Named(id), 0))
 }
 
+/// Whether an element belongs to the frame of its slide, as its title and its number do.
+pub(crate) fn is_frame(index: usize, id: &str) -> bool { matches!(place(index, id).0, Place::Frame(..)) }
+
 /// Whether an element leads from one step of a process to the next one: an arrow between two cards, or the line between two numbers of a list. `own` is its ID without the
 /// name of the slide.
 fn leads(layout: Layout, own: &str) -> bool { own.starts_with("connector-") || layout == Layout::Process && own.starts_with("line-") }
@@ -331,9 +334,9 @@ pub(crate) struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    /// `parts` are the managed parts of the deck, and `made` is that deck as its report makes it.
+    /// `parts` are the managed parts of the deck, and `made` is that deck as its report makes it. A slide has nothing there if the report has changed without it.
     pub(crate) fn of(index: usize, slide: &'a Slide, section: &Section, parts: &'a [PartInstance], made: Option<&'a CompiledReport>) -> Self {
-        let made: Option<Drawing<'a>> = made.and_then(|made| Some((made.deck.slides.get(index)?, &made.parts[..])));
+        let made: Option<Drawing<'a>> = made.and_then(|made| Some((made.deck.slides.get(index).filter(|slide| !slide.elements.is_empty())?, &made.parts[..])));
         let mut earlier = made.map(|(slide, parts)| views(index, slide, section, parts)).unwrap_or_default();
         let elements = element_list(&slide.elements);
         let ids: BTreeMap<&str, &Element> = elements.iter().map(|element| (element.bounds().0, *element)).collect();

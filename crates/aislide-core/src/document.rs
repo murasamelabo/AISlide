@@ -376,8 +376,12 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     crate::report_pictures::restore(&mut report, document)?;
     let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset)?;
     crate::report_pictures::name(&mut report, &compiled.deck)?;
-    let made = crate::report_cards::made(document, successors);
-    let [before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
+    let mut made = crate::report_cards::made(document, successors);
+    let [mut before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
+    for (index, section) in crate::report_slides::astray(&document.deck.slides, &before.sections) {
+        before.to_mut().sections[index] = section;
+        if let Some(slide) = made.as_mut().and_then(|made| made.deck.slides.get_mut(index)) { (slide.elements, slide.review) = (Vec::new(), None); }
+    }
     let slides = crate::report_slides::slides(&before.sections, &after.sections, &crate::report_slides::retitled(&document.deck.slides, &before.sections));
     let successors = successors.then(|| crate::report_reviews::successors(document, made.as_ref(), &before.sections, &after.sections, &compiled, &slides));
     crate::report_reviews::carry(document, made.as_ref(), &before.sections, &after.sections, &mut compiled, &slides);

@@ -182,7 +182,7 @@ fn axis(options: &AxisOptions, values: &[f64], zero: bool, percent: bool, warnin
         else if options.max.is_none() { high = options.log_base.map_or(low + delta, |base| low * base); }
     }
     if !low.is_finite() || !high.is_finite() || low >= high || options.log_base.is_some() && low <= 0.0 { return Err(invalid("presentation axis domain must increase")); }
-    let mut output = PresentationAxis { domain: [low, high], log_base: options.log_base, reverse: options.reverse, ticks: vec![], minor_ticks: vec![] };
+    let mut output = PresentationAxis { domain: [low, high], log_base: options.log_base, reverse: options.reverse.is_on(), ticks: vec![], minor_ticks: vec![] };
     let default_format = if percent { "0%" } else { "General" };
     let format = options.number_format.as_deref().unwrap_or(default_format);
     if !format_chart_number(1.0, Some(format)).1 { warnings.push(format!("Unsupported number format {format:?}; General used for preview only")); }

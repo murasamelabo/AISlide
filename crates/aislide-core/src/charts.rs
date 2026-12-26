@@ -361,7 +361,7 @@ fn chart_with_label_positions(kind: ChartKind, categories: &[String], series: &[
             writer.start_element(tag); empty(writer, "c:axId", &[("val", id)]);
             writer.start_element("c:scaling");
             if let Some(base) = custom.log_base { empty(writer, "c:logBase", &[("val", &base.to_string())]); }
-            empty(writer, "c:orientation", &[("val", if custom.reverse { "maxMin" } else { "minMax" })]);
+            empty(writer, "c:orientation", &[("val", if custom.reverse.is_on() { "maxMin" } else { "minMax" })]);
             if let Some(max) = custom.max.or(defaults.max) { empty(writer, "c:max", &[("val", &max.to_string())]); }
             if let Some(min) = custom.min.or(defaults.min) { empty(writer, "c:min", &[("val", &min.to_string())]); }
             writer.end_element();
@@ -380,7 +380,7 @@ fn chart_with_label_positions(kind: ChartKind, categories: &[String], series: &[
             empty(writer, "c:crossAx", &[("val", cross)]);
             // A secondary value axis must cross its category axis at the far end or Office draws it beside the primary axis.
             // In a styled chart with its categories in reverse order the same holds for the primary axis: it stays at the left or at the bottom.
-            let far_end = if look.is_some() && options.category_axis.reverse { !secondary } else { secondary };
+            let far_end = if look.is_some() && options.category_axis.reverse.is_on() { !secondary } else { secondary };
             empty(writer, "c:crosses", &[("val", if far_end && value_axis { "max" } else { "autoZero" })]);
             if tag == "c:catAx" { empty(writer, "c:auto", &[("val", "1")]); empty(writer, "c:lblAlgn", &[("val", "ctr")]); empty(writer, "c:lblOffset", &[("val", &look.map_or(100, |look| look.name_distance()).to_string())]); }
             else { empty(writer, "c:crossBetween", &[("val", if look.is_some_and(|look| look.edge_to_edge()) { "midCat" } else { "between" })]); if let Some(unit) = custom.major_unit { empty(writer, "c:majorUnit", &[("val", &unit.to_string())]); } if let Some(unit) = custom.minor_unit { empty(writer, "c:minorUnit", &[("val", &unit.to_string())]); } }

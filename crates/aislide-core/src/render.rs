@@ -1686,7 +1686,7 @@ fn chart_svg(
             || entry.error_bars.is_some()
     }) || [&options.primary_axis, &options.secondary_axis].iter().any(|axis| {
         axis.major_unit.is_some() || axis.minor_unit.is_some() || axis.log_base.is_some()
-            || axis.reverse || axis.number_format.is_some()
+            || axis.reverse.is_on() || axis.number_format.is_some()
     })
         || options.category_axis != Default::default()
         || options.data_labels.as_ref().is_some_and(|labels| {
@@ -2229,7 +2229,7 @@ fn projected_chart_svg(
     use plotters::{coord::Shift, prelude::*};
     let unsupported = || Error::Unsupported(format!("static chart {kind:?}: unsupported projection options"));
     if width < 160.0 || height < 120.0 || series.iter().any(|entry| entry.trendline.is_some() || entry.error_bars.is_some())
-        || [&options.primary_axis, &options.secondary_axis, &options.category_axis].iter().any(|axis| axis.major_unit.is_some() || axis.minor_unit.is_some() || axis.log_base.is_some() || axis.reverse || axis.number_format.is_some())
+        || [&options.primary_axis, &options.secondary_axis, &options.category_axis].iter().any(|axis| axis.major_unit.is_some() || axis.minor_unit.is_some() || axis.log_base.is_some() || axis.reverse.is_on() || axis.number_format.is_some())
         || options.data_labels.as_ref().is_some_and(|labels| labels.number_format.is_some()) {
         return Err(unsupported());
     }

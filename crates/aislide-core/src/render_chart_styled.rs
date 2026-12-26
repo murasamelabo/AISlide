@@ -48,7 +48,7 @@ impl Scale {
             low = options.min.unwrap_or_else(|| base.powf((power(low) + 1e-9).floor())); high = options.max.unwrap_or_else(|| base.powf((power(high) - 1e-9).ceil()));
             if high <= low { high = low * base; }
             let first = (power(low) - 1e-9).ceil(); let count = ((power(high) + 1e-9).floor() - first + 1.0).clamp(0.0, 40.0) as usize;
-            return Self { low, high, ticks: (0..count).map(|index| base.powf(first + index as f64)).collect(), base: Some(base), reverse: options.reverse };
+            return Self { low, high, ticks: (0..count).map(|index| base.powf(first + index as f64)).collect(), base: Some(base), reverse: options.reverse.is_on() };
         }
         if percent { low = 0.0; high = 1.0; } else {
             if zero { low = low.min(0.0); high = high.max(0.0); }
@@ -71,7 +71,7 @@ impl Scale {
         let count = (((high - low) / step + 1e-6).floor().max(0.0) as usize).min(100);
         // Steps are counted from the start of the axis; a round start keeps its steps free of rounding noise.
         let origin = low / step; let origin = if (origin - origin.round()).abs() < 1e-6 { origin.round() } else { origin };
-        Self { low, high, ticks: (0..=count).map(|index| (origin + index as f64) * step).collect(), base: None, reverse: options.reverse }
+        Self { low, high, ticks: (0..=count).map(|index| (origin + index as f64) * step).collect(), base: None, reverse: options.reverse.is_on() }
     }
 
     fn at(&self, value: f64) -> f64 {
@@ -383,8 +383,8 @@ impl<'a> Board<'a, '_, '_> {
         // Bubbles at the rim need room for their radius.
         if kind == ChartKind::Bubble { for list in [&mut across, &mut widened] { let (low, high) = (list.iter().copied().fold(f64::INFINITY, f64::min), list.iter().copied().fold(f64::NEG_INFINITY, f64::max)); let room = (high - low) * 0.1; list.extend([low - room, high + room]); } }
         let gap = size * 0.5; let apart = if marks.is_some() { gap } else { gap * f64::from(look.name_distance()) / 100.0 };
-        let categories_after = matches!(options.category_axis.label_position, Some(AxisLabelPosition::High)) != options.primary_axis.reverse;
-        let values_after = match options.primary_axis.label_position { Some(AxisLabelPosition::High) => !options.category_axis.reverse, Some(AxisLabelPosition::Low) => options.category_axis.reverse && !xy, _ => false };
+        let categories_after = matches!(options.category_axis.label_position, Some(AxisLabelPosition::High)) != options.primary_axis.reverse.is_on();
+        let values_after = match options.primary_axis.label_position { Some(AxisLabelPosition::High) => !options.category_axis.reverse.is_on(), Some(AxisLabelPosition::Low) => options.category_axis.reverse.is_on() && !xy, _ => false };
 
         // The plot, its axis steps and the lines of its names depend on each other; the third round changes nothing any more.
         let mut plot = area;
@@ -434,7 +434,7 @@ impl<'a> Board<'a, '_, '_> {
 
         let along = |point: usize, x: f64| {
             let at = flat.as_ref().map_or_else(|| if look.edge_to_edge() { point as f64 / (count as f64 - 1.0) } else { (point as f64 + 0.5) / count as f64 }, |flat| flat.at(x));
-            if options.category_axis.reverse && !xy { 1.0 - at } else { at }
+            if options.category_axis.reverse.is_on() && !xy { 1.0 - at } else { at }
         };
         let place = |along: f64, across: f64| if horizontal { (plot.left + across * plot.width(), plot.bottom - along * plot.height()) } else { (plot.left + along * plot.width(), plot.bottom - across * plot.height()) };
         let foot = scale.foot();
@@ -459,7 +459,7 @@ impl<'a> Board<'a, '_, '_> {
         };
         let bar_area = |index: usize, point: usize| {
             let (start, width) = bar(index); let axis = axis_of(index); let span = spans[index][point];
-            let middle = (point as f64 + 0.5) / count as f64; let turn = |at: f64| if options.category_axis.reverse { 1.0 - at } else { at };
+            let middle = (point as f64 + 0.5) / count as f64; let turn = |at: f64| if options.category_axis.reverse.is_on() { 1.0 - at } else { at };
             let begin = if stack || axis.base.is_none() { axis.within(span[0]) } else { axis.foot() };
             let (first, last) = (place(turn(middle + start), begin), place(turn(middle + start + width), axis.within(span[1])));
             Area { left: first.0.min(last.0), top: first.1.min(last.1), right: first.0.max(last.0), bottom: first.1.max(last.1) }
@@ -501,7 +501,7 @@ impl<'a> Board<'a, '_, '_> {
                 for end in [from, to] { let level = (from.1 - to.1).abs() < (from.0 - to.0).abs(); if level { self.rule((end.0, end.1 - 4.0), (end.0, end.1 + 4.0), 0.6); } else { self.rule((end.0 - 4.0, end.1), (end.0 + 4.0, end.1), 0.6); } }
             }
             if let Some(trend) = &entry.trend {
-                let position = |x: f64| flat.as_ref().map_or_else(|| { let at = (x - 0.5) / count as f64; if options.category_axis.reverse { 1.0 - at } else { at } }, |flat| flat.at(x));
+                let position = |x: f64| flat.as_ref().map_or_else(|| { let at = (x - 0.5) / count as f64; if options.category_axis.reverse.is_on() { 1.0 - at } else { at } }, |flat| flat.at(x));
                 let mut path = String::new(); for (at, point) in trend.points.iter().enumerate() { let (x, y) = place(position(point.x), axis.at(point.y)); let _ = write!(path, "{}{x:.2} {y:.2}", if at == 0 { 'M' } else { 'L' }); }
                 self.path(&path, None, Some((Paint::solid(&series[index].color), 2.0)), Some("6 4"));
             }

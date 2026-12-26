@@ -3423,3 +3423,64 @@ fn a_reading_order_goes_with_the_cards() {
         }
     }
 }
+
+/// The report of a document keeps what its author has said about the order of bars, for its slides are made anew from it.
+#[test]
+fn the_bars_of_a_report_run_as_it_says() {
+    let bars = |options: Value| json!({"title": "Visitors", "layout": "chart", "chart": {"kind": "bar", "categories": ["North", "South"], "series": [{"name": "2026", "values": [3, 4]}], "options": options}});
+    let turned = |document: &Value| elements(&document["deck"]["slides"][0]).into_iter().find(|element| element["type"] == "chart").unwrap()["options"]["category_axis"]["reverse"] == true;
+    for design in ["", "trust"] {
+        for (options, expected) in [(json!({}), true), (json!({"category_axis": {"reverse": true}}), true), (json!({"category_axis": {"reverse": false}}), false), (json!({"category_axis": {"reverse": false, "label_position": "low"}}), false)] {
+            let document = made(&bars(options.clone()), design);
+            assert_eq!(document["report"]["sections"][0]["chart"].get("options").cloned().unwrap_or(json!({})), options, "{design}");
+            let saved = execute_request(json!({"op":"export_project","document":document})).unwrap();
+            let opened = execute_request(json!({"op":"open_project","base64":saved["base64"],"checkpoint":saved["checkpoint"]})).unwrap();
+            let again = execute_request(json!({"op":"update_report","document":opened,"expected_revision":opened["revision"],"report":opened["report"]})).unwrap()["document"].clone();
+            assert_eq!([&document, &opened, &again].map(turned), [expected; 3], "{design}: {options}");
+        }
+    }
+}
+
+/// A transaction can change the report alone. What people have set on a slide is about what it shows then, and not about the section that stands in its place.
+#[test]
+fn comments_are_about_what_a_slide_shows_when_the_report_has_changed_alone() {
+    let say = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
+    let alone = |document: &Value, sections: &Value| execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/report/sections","value":sections}]}})).unwrap()["document"].clone();
+    let places = |output: &Value, count: usize| (1..=count).map(|slide| output["document"]["deck"]["slides"].as_array().unwrap().iter().position(|next| next["review"]["comments"].as_array().into_iter().flatten().any(|comment| comment["id"] == format!("on-{slide}")))).collect::<Vec<_>>();
+    let (team, hiring) = (say("Team", "Five people work on it."), say("Hiring", "Two more people start in May."));
+    for subject in [
+        say("Costs", "The rent has gone up by 9%."),
+        json!({"title": "Costs", "layout": "columns", "items": [item("Rent", "It has gone up by 9%"), item("Power", "The price is fixed until June")]}),
+        json!({"title": "Costs", "layout": "metrics", "metrics": [{"label": "Rent", "value": "4,310"}, {"label": "Power", "value": "1,270"}]}),
+        json!({"title": "Costs", "layout": "table", "rows": [["Item", "2026"], ["Rent", "4,310"], ["Power", "1,270"], ["Water", "386"]]}),
+        json!({"title": "Costs", "layout": "chart", "chart": {"kind": "bar", "categories": ["Rent", "Power", "Water"], "series": [{"name": "2026", "values": [4310, 1270, 386]}]}}),
+    ] {
+        let made = commented(&json!([subject, team]));
+        // Another subject stands in its place, and the changed report has the first one nowhere, or on a slide of its own.
+        let replaced = alone(&made, &json!([hiring, team]));
+        let output = update(&replaced, json!([hiring, team]));
+        assert_eq!((places(&output, 2), named(&output, "SLIDE_REVIEW_REMOVED")), (vec![None, Some(1)], vec!["1 comment on slide 1 \"Costs\"".to_owned()]), "{subject}");
+        let output = update(&replaced, json!([hiring, team, subject]));
+        assert_eq!((places(&output, 2), codes(&output)), (vec![Some(2), Some(1)], Vec::new()), "{subject}");
+        // The same subject under another title is still the one of its slide.
+        let renamed = with(subject.clone(), json!({"title": "What the house takes"}));
+        let output = update(&alone(&made, &json!([renamed, team])), json!([renamed, team]));
+        assert_eq!((places(&output, 2), codes(&output)), (vec![Some(0), Some(1)], Vec::new()), "{subject}");
+    }
+    // The same names beside other values make no subject the same. Metrics with the same labels at the same place are still taken for each other, and that is named.
+    let figures = |title: &str, name: &str, values: [&str; 3]| json!({"title": title, "layout": "table", "rows": [["Town", name], ["Tokyo", values[0]], ["Osaka", values[1]], ["Kobe", values[2]]]});
+    let cards = |title: &str, values: [&str; 3]| json!({"title": title, "layout": "metrics", "metrics": [{"label": "Tokyo", "value": values[0]}, {"label": "Osaka", "value": values[1]}, {"label": "Kobe", "value": values[2]}]});
+    for (sales, visitors) in [(figures("Sales", "Sales", ["1,200", "800", "270"]), figures("Visitors", "Visitors", ["51", "62", "73"])), (cards("Sales", ["1,200", "800", "270"]), cards("Visitors", ["51", "62", "73"]))] {
+        let replaced = alone(&commented(&json!([sales, team])), &json!([visitors, team]));
+        let output = update(&replaced, json!([visitors, team]));
+        let named = [named(&output, "SLIDE_REVIEW_REMOVED"), named(&output, "SLIDE_REVIEW_MOVED")].concat();
+        assert_eq!((places(&output, 2)[1], named.len()), (Some(1), 1), "{sales}: {named:?}");
+        assert_eq!(places(&output, 2)[0], Some(0).filter(|_| sales["layout"] == "metrics"), "{sales}: {named:?}");
+        assert_eq!(places(&update(&replaced, json!([visitors, team, sales])), 2), [Some(2), Some(1)], "{sales}");
+    }
+    // Two slides with the same title are told apart by what they show.
+    let (pilot, suppliers) = (say("Results", "The pilot saved 12 hours a week."), say("Results", "The suppliers deliver two days earlier."));
+    let turned = json!([suppliers, team, pilot]);
+    let output = update(&alone(&commented(&json!([pilot, team, suppliers])), &turned), turned.clone());
+    assert_eq!((places(&output, 3), codes(&output)), (vec![Some(2), Some(1), Some(0)], Vec::new()));
+}

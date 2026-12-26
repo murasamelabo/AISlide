@@ -9,6 +9,23 @@ pub use presentation::*;
 #[serde(rename_all = "snake_case")]
 pub enum ChartAxis { #[default] Primary, Secondary }
 
+/// Whether an axis runs the other way. An author who says `false` is told from one who says nothing, for whom the look of a chart chooses. A finished chart is the same
+/// with both.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+pub struct Turned(Option<bool>);
+
+impl Turned {
+    pub fn is_on(&self) -> bool { self.0 == Some(true) }
+    fn is_off(&self) -> bool { !self.is_on() }
+    /// What the author says about it, if anything.
+    pub(crate) fn told(self) -> Option<bool> { self.0 }
+}
+
+impl From<bool> for Turned { fn from(on: bool) -> Self { Self(Some(on)) } }
+impl From<Turned> for bool { fn from(turned: Turned) -> Self { turned.is_on() } }
+impl PartialEq for Turned { fn eq(&self, other: &Self) -> bool { self.is_on() == other.is_on() } }
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AxisOptions {
@@ -22,8 +39,10 @@ pub struct AxisOptions {
     pub minor_unit: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_base: Option<f64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub reverse: bool,
+    /// Leave this out for the usual order, in which horizontal bars begin at the top. With `false` they begin at the bottom.
+    #[serde(default, skip_serializing_if = "Turned::is_off")]
+    #[schemars(with = "bool")]
+    pub reverse: Turned,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number_format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,7 +188,25 @@ pub struct HierarchyOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub parent_labels: Option<ParentLabelLayout>,
 }
 
-impl ChartOptions { pub fn is_default(&self) -> bool { *self == Self::default() } }
+impl ChartOptions {
+    pub fn is_default(&self) -> bool { *self == Self::default() }
+
+    /// The axes that an author does not want to be turned, by their names.
+    fn unturned(&self) -> impl Iterator<Item = &'static str> + '_ {
+        [("primary_axis", &self.primary_axis), ("secondary_axis", &self.secondary_axis), ("category_axis", &self.category_axis)].into_iter().filter(|(_, axis)| axis.reverse.told() == Some(false)).map(|(name, _)| name)
+    }
+
+    pub(crate) fn says_nothing(&self) -> bool { self.is_default() && self.unturned().next().is_none() }
+
+    /// The options as their author gave them. A finished chart does not say that an axis is not turned. A report does, for its charts are made anew from it, and the look
+    /// would choose then.
+    pub(crate) fn as_said<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        if self.unturned().next().is_none() { return self.serialize(serializer); }
+        let mut options = serde_json::to_value(self).map_err(serde::ser::Error::custom)?;
+        for axis in self.unturned() { options[axis]["reverse"] = false.into(); }
+        options.serialize(serializer)
+    }
+}
 
 /// The texts that a chart shows as labels, each with its place in the definition of the chart.
 pub(crate) fn labels<'a>(categories: &'a [String], series: &'a [ChartSeries], options: &'a ChartOptions) -> Vec<(String, &'a str)> {
@@ -317,7 +354,7 @@ pub(crate) fn read_axis(node: Node<'_, '_>, defaults: &AxisOptions, default_form
     let mut options = AxisOptions {
         min: number(scaling, "min")?, max: number(scaling, "max")?, log_base: number(scaling, "logBase")?,
         major_unit: number(node, "majorUnit")?, minor_unit: number(node, "minorUnit")?,
-        reverse: match attribute(scaling, "orientation") { None | Some("minMax") => false, Some("maxMin") => true, _ => return Err(Error::Unsupported("chart orientation".into())) },
+        reverse: match attribute(scaling, "orientation") { None | Some("minMax") => Turned::default(), Some("maxMin") => true.into(), _ => return Err(Error::Unsupported("chart orientation".into())) },
         number_format: child(node, C, "numFmt").and_then(|format| {
             let code = format.attribute("formatCode")?;
             if default_format == Some((code, format.attribute("sourceLinked").unwrap_or("1"))) { None } else { Some(code.to_owned()) }

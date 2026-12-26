@@ -24,6 +24,11 @@ export function fontScale(format?: TextFormat | null): number {
   return (format?.autofit?.font_scale ?? 100000) / 100000
 }
 
+/** The step of a field for a number. One from a presentation of PowerPoint, or that the form of a shape gives, is seldom on it, and the browser would not take the form then. */
+export function fieldStep(value: number | null | undefined, step: number): number | 'any' {
+  return value == null || Math.abs(value / step - Math.round(value / step)) < 1e-6 ? step : 'any'
+}
+
 /** The room that the form of a shape leaves around its words. A text, and a shape with connection sites of its own, has none. */
 export function formInsets(element: Extract<Element, { type: 'text' | 'shape' }>): Insets {
   if (element.type === 'text' || element.visual?.connection_sites?.length) return { left: 0, right: 0, top: 0, bottom: 0 }

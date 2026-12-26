@@ -95,23 +95,46 @@ async function mountEditor(page: Page, mode: 'inline' | 'panel' | 'inspector' | 
   await expect(page.getByRole('textbox', { name: mode === 'panel' ? 'Find text' : mode === 'inspector' || mode === 'padding' ? 'Text content' : 'Slide text editor', exact: true })).toBeVisible();
 }
 
-test('the first padding of a shape leaves the other sides of its words where its form has them', async ({ page }) => {
-  await mountEditor(page, 'padding', { type: 'shape', preset: 'ellipse', width: 600, height: 220, rotation: 0, fill: 'E3EFEB', stroke: '087F73', stroke_width: 2, format: {} });
+for (const [width, height] of [[600, 220], [240, 80]] as const) test(`the first padding of a shape leaves the other sides of its words where its form has them, ${width} by ${height}`, async ({ page }) => {
+  await mountEditor(page, 'padding', { type: 'shape', preset: 'ellipse', width, height, rotation: 0, fill: 'E3EFEB', stroke: '087F73', stroke_width: 2, format: {} });
   const inspected = () => page.getByTestId('inspected').textContent().then(value => JSON.parse(value ?? '{}'));
   const field = (side: string) => page.getByRole('spinbutton', { name: `Text padding ${side}`, exact: true });
   const expectFields = async (value: (side: 'left' | 'right' | 'top' | 'bottom') => string) => { for (const side of ['left', 'right', 'top', 'bottom'] as const) await expect(field(side), side).toHaveValue(value(side)); };
   // The words of an ellipse stand in the largest rectangle of its proportions, which leaves (1 - √½) / 2 of each side.
-  const padding = { left: 120, right: 88, top: 32, bottom: 32 };
+  const [side, end] = [width, height].map((size) => size * (1 - Math.SQRT1_2) / 2);
+  const padding = { left: side, right: side, top: 6, bottom: end };
   await expectFields(() => '');
-  await field('left').fill('120');
-  await expect.poll(async () => (await inspected()).format.padding).toEqual(padding);
-  await expectFields((side) => String(padding[side]));
+  await field('top').fill('6');
+  await expect.poll(async () => (await inspected()).format.padding?.top).toBe(6);
+  // They are no whole pixels, and only the fields round them.
+  const saved = (await inspected()).format.padding;
+  for (const name of ['left', 'right', 'top', 'bottom'] as const) expect(saved[name], name).toBeCloseTo(padding[name], 6);
+  await expectFields((name) => String(Math.round(padding[name] * 100) / 100));
+  for (const name of ['left', 'right', 'top', 'bottom']) expect(await field(name).evaluate((input: HTMLInputElement) => input.checkValidity()), name).toBe(true);
   const words = page.locator('[data-element-id="body"] .slide-text');
-  await expect(words).toHaveCSS('padding-left', '120px');
-  await expect(words).toHaveCSS('padding-top', '32px');
+  await expect(words).toHaveCSS('padding-top', '6px');
+  expect(parseFloat(await words.evaluate((node) => getComputedStyle(node).paddingLeft))).toBeCloseTo(side, 1);
   await page.getByRole('button', { name: 'Use default text padding', exact: true }).click();
   await expect.poll(async () => (await inspected()).format.padding).toBeNull();
   await expectFields(() => '');
+});
+
+test('a text of a presentation from PowerPoint takes changes although its sizes are no whole pixels', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Save PPTX', exact: true })).toBeEnabled();
+  // 14 points, and the padding that PowerPoint gives every text.
+  const format = { padding: { left: 9.6, right: 9.6, top: 4.8, bottom: 4.8 } };
+  const element = { type: 'shape', id: 'note', preset: 'rect', x: 80, y: 120, width: 480, height: 160, rotation: 12.5, fill: 'E3EFEB', stroke: '087F73', stroke_width: 4 / 3, text: 'Synthetic note', font_size: 56 / 3, color: '112233', bold: false, format };
+  const deck = { version: 1, title: 'Synthetic sizes in points', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Note', background: 'FFFFFF', notes: '', elements: [element] }] };
+  const response = await page.request.post('/api/core', { headers: { Origin: new URL(page.url()).origin }, data: { op: 'export', deck } });
+  expect(response.ok()).toBe(true);
+  await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'points.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from((await response.json()).base64, 'base64') });
+  const shape = page.locator('.slide-stage [data-element-id]').filter({ hasText: 'Synthetic note' });
+  await shape.getByRole('button', { name: /^Edit / }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Text padding left', exact: true })).toHaveValue('9.6');
+  await page.getByRole('textbox', { name: 'Text content', exact: true }).fill('Changed note');
+  await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
+  await expect(page.locator('.slide-stage')).toContainText('Changed note');
 });
 
 test('text padding controls agree with slide display and inline editing at desktop and mobile widths', async ({ page }) => {

@@ -41,7 +41,7 @@ import { placeOnPage } from './place-on-page'
 import { visualOf } from './visual-render'
 import type { ElementBundle, SelectionOperation, SelectionEditResult, CombineShapesInput } from './types'
 import type { FormatSnapshot, Issue, TableOperation } from './types'
-import { chartNames } from './design'
+import { chartNames, fieldStep } from './design'
 import { refitLook } from './chart-render'
 import { PreviewsLater } from './preview-queue'
 import { IssueList } from './IssueList'
@@ -178,7 +178,7 @@ function Properties({ element, theme, busy, width, height, onApply, onReplaceIma
     <div className="geometry-inputs">{(['x', 'y', 'width', 'height'] as const).map((field) => <label key={field}><span>{field.toUpperCase()}</span><input aria-label={`Element ${field}`} type="number" required step="any" min={field === 'width' || field === 'height' ? 1 : turned ? undefined : 0} max={field === 'y' || field === 'height' ? height : width} value={draft[field]} onChange={(event) => setDraft({ ...draft, [field]: event.currentTarget.valueAsNumber })} /></label>)}</div>
     {(draft.type === 'text' || draft.type === 'shape') && <TextControls element={draft} theme={theme} onChange={setDraft} onPendingTextChange={setPendingText} onBusy={onTextBusy} disabled={busy} prepareRef={textPreparation} />}
     {(draft.type === 'rect' || draft.type === 'shape') && <ColorField label="Fill" value={draft.fill} theme={theme} onChange={(fill) => setDraft({ ...draft, fill })} />}
-    {draft.type === 'shape' && <><ColorField label="Outline" value={draft.stroke} theme={theme} onChange={(stroke) => setDraft({ ...draft, stroke })} /><label className="field">Outline width<input aria-label="Outline width" type="number" min={0} max={20} step={0.5} value={draft.stroke_width} onChange={(event) => setDraft({ ...draft, stroke_width: event.currentTarget.valueAsNumber })} /></label><label className="field">Rotation<input aria-label="Rotation" type="number" min={-360} max={360} value={draft.rotation} onChange={(event) => setDraft({ ...draft, rotation: event.currentTarget.valueAsNumber })} /></label></>}
+    {draft.type === 'shape' && <><ColorField label="Outline" value={draft.stroke} theme={theme} onChange={(stroke) => setDraft({ ...draft, stroke })} /><label className="field">Outline width<input aria-label="Outline width" type="number" min={0} max={20} step={fieldStep(draft.stroke_width, 0.5)} value={draft.stroke_width} onChange={(event) => setDraft({ ...draft, stroke_width: event.currentTarget.valueAsNumber })} /></label><label className="field">Rotation<input aria-label="Rotation" type="number" min={-360} max={360} step={fieldStep(draft.rotation, 1)} value={draft.rotation} onChange={(event) => setDraft({ ...draft, rotation: event.currentTarget.valueAsNumber })} /></label></>}
     {draft.type === 'picture' && <>
       <label className="field">Alt text<textarea aria-label="Alt text" maxLength={500} value={draft.alt} onChange={(event) => setDraft({ ...draft, alt: event.target.value })} /></label>
       <div className="geometry-inputs">{(['left', 'top', 'right', 'bottom'] as const).map((edge) => <label key={edge}>Crop {edge} (%)<input aria-label={`Crop ${edge} (%)`} type="number" min={0} max={99} step={1} value={Math.round((draft.crop?.[edge] ?? 0) * 100)} onChange={(event) => setDraft({ ...draft, crop: { ...(draft.crop ?? { left: 0, right: 0, top: 0, bottom: 0 }), [edge]: event.currentTarget.valueAsNumber / 100 } })} /></label>)}</div>
@@ -187,7 +187,7 @@ function Properties({ element, theme, busy, width, height, onApply, onReplaceIma
     {draft.type === 'group' && draft.children.filter((child) => child.type === 'text').map((child, index) => child.type === 'text' && <label className="field" key={child.id}>Step {index + 1}<textarea aria-label={`Step ${index + 1}`} maxLength={80} rows={3} value={child.text} onChange={(event) => setDraft({ ...draft, children: draft.children.map((entry) => entry.id === child.id ? { ...child, text: event.target.value } : entry) })} /></label>)}
     {draft.type === 'connector' && <>
       <ColorField label="Stroke" value={draft.color} theme={theme} onChange={(color) => setDraft({ ...draft, color })} />
-      <label className="field">Line width<input type="number" min={0.5} max={20} step={0.5} value={draft.stroke_width} onChange={(event) => setDraft({ ...draft, stroke_width: event.currentTarget.valueAsNumber })} /></label>
+      <label className="field">Line width<input type="number" min={0.5} max={20} step={fieldStep(draft.stroke_width, 0.5)} value={draft.stroke_width} onChange={(event) => setDraft({ ...draft, stroke_width: event.currentTarget.valueAsNumber })} /></label>
       <label className="checkbox"><input type="checkbox" checked={draft.arrow} onChange={(event) => setDraft({ ...draft, arrow: event.target.checked })} />Arrow</label>
     </>}
     {draft.type === 'table' && <label className="field">Table rows<textarea aria-label="Table rows" className="code-input" rows={9} value={rows} onChange={(event) => setRows(event.target.value)} /></label>}
