@@ -86,9 +86,7 @@ pub struct SessionRecovery {
 }
 
 pub fn verify_session_recovery(mut envelope: SessionRecovery) -> Result<SessionRecovery> {
-    if envelope.format != "aislide.session" || envelope.version != 1 {
-        return Err(Error::Unsupported("session recovery version".into()));
-    }
+    check_session_version(&json!({"format":envelope.format,"version":envelope.version}))?;
     if envelope.history_boundary.as_deref().is_some_and(|boundary| boundary != "history_limit") {
         return Err(Error::Invalid("session history boundary".into()));
     }
@@ -698,16 +696,39 @@ const PROJECT_FORMAT: &str = "aislide.project";
 /// something else. That the writer makes other bytes of a document is no reason: a project is bound to its file by the hash of it.
 const PROJECT_VERSION: u32 = 2;
 
-/// Refuses a checkpoint that is not of this version. It takes the JSON as it came, since the document of another version may have fields that
-/// this one does not know, and an answer about such a field would help nobody.
+const SESSION_FORMAT: &str = "aislide.session";
+/// The version of the copies of unsaved work. It goes up for the same reasons as the one of the project files. The list of the copies has a version of
+/// its own (`recovery::State`), which stays: a copy of another version is still in the list and can be discarded there.
+const SESSION_VERSION: u32 = 2;
+
+/// Refuses what is not of version `current` of `format`. `none` begins the answer to something else; `earlier` and `later` say what another version is, and
+/// what to do with it. It takes the JSON as it came, since the document of another version may have fields that this one does not know, and an
+/// answer about such a field would help nobody.
+fn check_version(saved: &Value, format: &str, current: u32, none: &str, [earlier, later]: [[&str; 2]; 2]) -> Result<()> {
+    let version = saved["version"].as_u64().filter(|version| saved["format"] == format && *version > 0)
+        .ok_or_else(|| Error::Invalid(format!("{none} has the format {format} and a version")))?;
+    let [what, instead] = match version.cmp(&u64::from(current)) {
+        std::cmp::Ordering::Equal => return Ok(()),
+        std::cmp::Ordering::Less => earlier,
+        std::cmp::Ordering::Greater => later,
+    };
+    Err(Error::Unsupported(format!("{what} (version {version}), and this one opens version {current} only. {instead}")))
+}
+
+/// Refuses a checkpoint that is not of this version.
 pub(crate) fn check_project_version(checkpoint: &Value) -> Result<()> {
-    let version = checkpoint["version"].as_u64().filter(|version| checkpoint["format"] == PROJECT_FORMAT && *version > 0)
-        .ok_or_else(|| Error::Invalid(format!("not an AISlide project: a checkpoint has the format {PROJECT_FORMAT} and a version")))?;
-    match version.cmp(&u64::from(PROJECT_VERSION)) {
-        std::cmp::Ordering::Equal => Ok(()),
-        std::cmp::Ordering::Less => Err(Error::Unsupported(format!("PROJECT_FROM_EARLIER_VERSION: an earlier version of AISlide saved this project (version {version}), and this one opens version {PROJECT_VERSION} only. Instead, open the .pptx that was saved with it: it opens like any other presentation"))),
-        std::cmp::Ordering::Greater => Err(Error::Unsupported(format!("PROJECT_FROM_LATER_VERSION: a later version of AISlide saved this project (version {version}), and this one opens version {PROJECT_VERSION} only. Open it with that version, or open the .pptx that was saved with it"))),
-    }
+    check_version(checkpoint, PROJECT_FORMAT, PROJECT_VERSION, "not an AISlide project: a checkpoint", [
+        ["PROJECT_FROM_EARLIER_VERSION: an earlier version of AISlide saved this project", "Instead, open the .pptx that was saved with it: it opens like any other presentation"],
+        ["PROJECT_FROM_LATER_VERSION: a later version of AISlide saved this project", "Open it with that version, or open the .pptx that was saved with it"],
+    ])
+}
+
+/// Refuses a copy of unsaved work that is not of this version.
+pub(crate) fn check_session_version(envelope: &Value) -> Result<()> {
+    check_version(envelope, SESSION_FORMAT, SESSION_VERSION, "not a copy of unsaved AISlide work: an envelope", [
+        ["SESSION_FROM_EARLIER_VERSION: an earlier version of AISlide saved this copy of unsaved work", "Open the .pptx that was saved last, if there is one, or open the copy with the version that saved it. The copy is not changed"],
+        ["SESSION_FROM_LATER_VERSION: a later version of AISlide saved this copy of unsaved work", "Open it with that version. The copy is not changed"],
+    ])
 }
 
 pub fn open(base64: &str, checkpoint: Checkpoint) -> Result<Document> {

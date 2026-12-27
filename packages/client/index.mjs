@@ -231,7 +231,7 @@ export class DocumentSession {
   get historyBoundary() { return this.#historyBoundary; }
   // The envelope over the session's own document and receipts, for a request, which only encodes it.
   #envelope() {
-    return { format: 'aislide.session', version: 1, capacity_profile: this.#profile, document: this.#document,
+    return { format: 'aislide.session', version: 2, capacity_profile: this.#profile, document: this.#document,
       past: this.#past, future: this.#future, history_boundary: this.#historyBoundary };
   }
   get recoveryEnvelope() { return structuredClone(this.#envelope()); }
