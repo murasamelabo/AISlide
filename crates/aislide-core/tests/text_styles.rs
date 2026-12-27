@@ -1178,6 +1178,161 @@ fn an_edited_text_gets_the_scale_that_fits_it() {
     assert_eq!(undone["document"]["hash"], document["hash"]);
 }
 
+/// The content of the open slide with this text body, as many lines and one of the scales that PowerPoint gives.
+fn shrinking(properties: &str, fit: &str, count: usize) -> Deck {
+    let lines = (0..count).map(|line| paragraph(0, &format!("Line {line}"))).collect::<String>();
+    Deck { slide: shape(3, "Content", Some(r#"idx="1""#), None, "", &lines).replace("<a:bodyPr/>", &format!("<a:bodyPr{properties}>{fit}</a:bodyPr>")), ..Default::default() }
+}
+
+fn rich_lines(count: usize) -> Value { (0..count).map(|line| json!({"runs":[{"text":format!("Changed {line}")}]})).collect() }
+
+fn content_height(deck: &Value) -> [f64; 2] {
+    let measured = execute_request(json!({"op":"measure_layout","deck":deck})).unwrap();
+    let entry = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["slide_id"] == "slide-3" && entry["element_id"] == "Content").unwrap();
+    ["measured_height", "height"].map(|key| entry[key].as_f64().unwrap())
+}
+
+/// An edit that somebody takes back by another one leaves such a text as large as it was: its scale depends on what it says and on its frame, and not on
+/// how often it was edited.
+#[test]
+fn a_shrunk_text_gets_its_scale_back_with_its_words_and_its_frame() {
+    let fit = |document: &Value| text(document, "Content")["format"]["autofit"].clone();
+    let mut checked = 0;
+    for count in [11, 12, 13, 14, 16] {
+        // The scale that PowerPoint would have given it, if it set its lines as AISlide does.
+        let open = shrinking("", "<a:normAutofit/>", count).open();
+        let at = format!("/slides/{}/elements/{}/format/autofit", index(&open), position(slide(&open), "Content"));
+        let fits = |scale: u32| { let mut deck = open["deck"].clone(); *deck.pointer_mut(&at).unwrap() = json!({"font_scale":scale,"line_reduction":20_000}); let [needs, has] = content_height(&deck); needs <= has };
+        let Some(scale) = (0..9).map(|step| 92_500 - step * 7_500).find(|scale| fits(*scale)) else { continue };
+        let document = shrinking("", &format!(r#"<a:normAutofit fontScale="{scale}" lnSpcReduction="20000"/>"#), count).open();
+        let first = text(&document, "Content")["format"]["paragraphs"].as_array().unwrap().clone(); assert_eq!(first.len(), count);
+        let lines = |document: &Value, count: usize| edit(document, json!([{"op":"set_rich_text","slide_id":"slide-3","id":"Content","paragraphs":first.iter().cycle().take(count).collect::<Vec<_>>()}]));
+        let frame = |document: &Value, height: f64| { let element = text(document, "Content").clone(); edit(document, json!([{"op":"set_frame","slide_id":"slide-3","id":"Content","frame":{"x":element["x"],"y":element["y"],"width":element["width"],"height":height}}])) };
+        let height = text(&document, "Content")["height"].as_f64().unwrap();
+        let mut edited = document.clone();
+        for more in [1, 2, 1, 4, 3] {
+            edited = lines(&edited, count + more);
+            assert!(fit(&edited)["font_scale"].as_u64() <= Some(scale.into()), "{count} + {more}: {}", fit(&edited));
+            edited = lines(&edited, count);
+            assert_eq!(fit(&edited), fit(&document), "{count} + {more}");
+            edited = frame(&edited, height - 30.0 * more as f64);
+            let [needs, has] = content_height(&edited["deck"]); assert!(needs <= has + 0.5, "{count}, {more}: {needs} in {has}");
+            edited = frame(&edited, height);
+            assert_eq!(fit(&edited), fit(&document), "{count}, a lower frame and the old one, {more}");
+        }
+        checked += 1;
+    }
+    assert!(checked > 2, "{checked}");
+}
+
+/// AISlide measures a text in one column of lines that wrap. The scale of a text that the file sets otherwise is left to PowerPoint.
+#[test]
+fn a_text_in_columns_keeps_the_scale_that_powerpoint_gave_it() {
+    let scale = |document: &Value| text(document, "Content")["format"]["autofit"]["font_scale"].as_u64();
+    let words = |document: &Value| edit(document, json!([{"op":"set_rich_text","slide_id":"slide-3","id":"Content","paragraphs":rich_lines(24)}]));
+    let whole = "<a:normAutofit/>";
+    assert!(scale(&words(&shrinking("", whole, 24).open())).is_some_and(|scale| scale < 100_000));
+    for properties in [r#" numCol="2" spcCol="360000""#, r#" wrap="none""#, r#" vert="eaVert""#, r#" rot="5400000""#] {
+        let edited = words(&shrinking(properties, whole, 24).open());
+        assert_eq!(scale(&edited), Some(100_000), "{properties}");
+        assert!(body(&saved(&edited), SLIDE, "Content").starts_with(&format!("<p:txBody><a:bodyPr{properties}>{whole}</a:bodyPr>")), "{properties}");
+    }
+    // The layout can say it too.
+    let mut inherited = shrinking("", whole, 24);
+    inherited.layout = inherited.layout.replace("<a:bodyPr/>", r#"<a:bodyPr numCol="2"/>"#);
+    assert_eq!(scale(&words(&inherited.open())), Some(100_000));
+}
+
+/// PowerPoint takes from the space between the lines before it takes from the size.
+#[test]
+fn a_text_that_lost_only_the_space_between_its_lines_keeps_its_size() {
+    let fit = r#"<a:normAutofit lnSpcReduction="10000"/>"#;
+    for count in [5, 9, 10] {
+        let document = shrinking("", fit, count).open();
+        let edited = edit(&document, json!([{"op":"set_rich_text","slide_id":"slide-3","id":"Content","paragraphs":rich_lines(count)}]));
+        let kept = &text(&edited, "Content")["format"]["autofit"];
+        assert_eq!(kept["font_scale"], 100_000, "{count} lines: {kept}");
+        if count > 5 { assert_eq!(kept, &text(&document, "Content")["format"]["autofit"], "{count} lines"); assert_eq!(body(&saved(&edited), SLIDE, "Content").matches(fit).count(), 1); }
+    }
+}
+
+/// The check whether new words fit goes by the scale that they get, and not by the one that the old words had.
+#[test]
+fn a_replacement_in_a_text_that_shrinks_is_checked_with_its_new_scale() {
+    let document = shrinking("", "<a:normAutofit/>", 9).open();
+    let words = "with a much longer explanation that needs a second line in this frame, as it does not fit in only one of them any more";
+    let replace = |document: &Value, policy: &str| execute_request(json!({"op":"replace_text","document":document,"expected_revision":document["revision"],"options":{"search":{"query":"Line","case_sensitive":true},"replacement":words,"replace_all":true,"on_overflow":policy}}));
+    for policy in ["error", "warn"] {
+        let result = replace(&document, policy).unwrap_or_else(|error| panic!("{policy}: {error}"));
+        assert!(!result["render_warnings"].to_string().contains("TEXT_OVERFLOW"), "{policy}: {}", result["render_warnings"]);
+        let [needs, has] = content_height(&result["document"]["deck"]); assert!(needs <= has, "{policy}: {needs} in {has}");
+        assert!(text(&result["document"], "Content")["format"]["autofit"]["font_scale"].as_u64() < Some(100_000));
+    }
+    // A text that does not shrink is refused as before.
+    let fixed = shrinking("", "<a:noAutofit/>", 9).open();
+    let refused = replace(&fixed, "error").unwrap_err().to_string();
+    assert!(refused.contains("TEXT_OVERFLOW"), "{refused}");
+    assert!(replace(&fixed, "warn").unwrap()["render_warnings"].to_string().contains("TEXT_OVERFLOW"));
+}
+
+/// A text that shrinks can come into a deck that AISlide made, by a copy or by an edit that says so. It goes on shrinking there.
+#[test]
+fn a_shrinking_text_goes_on_shrinking_in_a_deck_of_aislide() {
+    // A text box with sizes of its own can be copied alone.
+    let words = (0..22).map(|line| paragraph(0, &format!("Line {line}"))).collect::<String>().replace(r#"dirty="0""#, r#"dirty="0" sz="2800""#);
+    let slide = shape(3, "Content", None, BODY, "", &words).replace("<a:bodyPr/>", r#"<a:bodyPr wrap="square"><a:normAutofit fontScale="40000" lnSpcReduction="20000"/></a:bodyPr>"#);
+    let source = Deck { slide, ..Default::default() }.open();
+    let own = execute_request(json!({"op":"create_presentation","id":"own","title":"Own deck"})).unwrap();
+    let own = if own["document"].is_null() { own } else { own["document"].clone() };
+    let slide = own["deck"]["slides"][0]["id"].clone();
+    let copied = execute_request(json!({"op":"edit_selection","document":source,"expected_revision":source["revision"],"slide_id":"slide-3","operation":{"op":"copy","ids":["Content"],"format":"keep_source_formatting"}})).unwrap();
+    let clipboard = if copied["clipboard"].is_null() { &copied["bundle"] } else { &copied["clipboard"] };
+    let pasted = execute_request(json!({"op":"edit_selection","document":own,"expected_revision":own["revision"],"slide_id":slide,"operation":{"op":"paste","id_prefix":"p","dx":0,"dy":0},"clipboard":clipboard})).unwrap();
+    let pasted = if pasted["transaction"].is_null() { pasted } else { pasted["transaction"].clone() };
+    let last = |document: &Value| document["deck"]["slides"][0]["elements"].as_array().unwrap().last().unwrap().clone();
+    let element = last(&pasted["document"]);
+    assert_eq!(element["format"]["autofit"], json!({"font_scale":40_000,"line_reduction":20_000}));
+    for (count, whole) in [(3, true), (40, false)] {
+        let edited = edit(&pasted["document"], json!([{"op":"set_rich_text","slide_id":slide,"id":element["id"],"paragraphs":rich_lines(count)}]));
+        let scale = last(&edited)["format"]["autofit"]["font_scale"].as_u64().unwrap();
+        assert_eq!((scale == 100_000, scale < 40_000), (whole, !whole), "{count} lines: {scale}");
+        // A text that comes out of its frame would stop the export.
+        saved(&edited);
+    }
+}
+
+/// Another font of the theme changes how much room a text needs as well as a font of its own does.
+#[test]
+fn a_shrunk_text_gets_another_scale_with_another_font_of_the_theme() {
+    let words = |line: usize| format!("Line {line} has quite some words so that a wide font needs a second line in the frame that this text has here");
+    let text_of = (0..12).map(|line| paragraph(0, &words(line))).collect::<String>();
+    let mut deck = shrinking("", r#"<a:normAutofit fontScale="62500" lnSpcReduction="20000"/>"#, 1);
+    deck.slide = between(&deck.slide, "<a:lstStyle/>", "</p:txBody>", &text_of);
+    let document = deck.open();
+    let fit = |document: &Value| text(document, "Content")["format"]["autofit"].clone();
+    for font in ["Courier New", "Arial Narrow", "Consolas"] {
+        let themed = redesign(&document, |design| { let mut theme = design["theme"].clone(); theme["fonts"]["minor"] = json!(font); for master in design["masters"].as_array_mut().unwrap() { if !master["theme"].is_null() { master["theme"]["fonts"]["minor"] = json!(font); } } design["theme"] = theme; });
+        let styled = edit(&document, json!([{"op":"set_text_style","slide_id":"slide-3","ids":["Content"],"style":{"font_family":font}}]));
+        let [needs, has] = content_height(&themed["deck"]);
+        assert!(needs <= has + 0.5 || fit(&themed)["font_scale"] == 25_000, "{font}: {needs} in {has} with {}", fit(&themed));
+        assert!((needs - content_height(&styled["deck"])[0]).abs() < 0.5 || fit(&styled) != fit(&themed), "{font}");
+    }
+    // Another color of the theme changes no scale.
+    let colored = redesign(&document, |design| design["theme"]["colors"]["accent2"] = json!("123456"));
+    assert_eq!(fit(&colored), fit(&document));
+}
+
+/// The preview of a single element, with which the editor shows a warped text, draws it as the slide does.
+#[test]
+fn the_preview_of_one_element_goes_by_its_scale() {
+    let element = |size: f64, format: Value| json!({"type":"text","id":"t","x":10,"y":10,"width":600,"height":120,"text":"Shrunk words","font_size":size,"color":"112233","bold":false,"format":format});
+    let picture = |element: &Value| execute_request(json!({"op":"render_element_preview","element":element})).unwrap()["svg"].clone();
+    let paragraphs = |size: f64| json!([{"runs":[{"text":"Shrunk words","style":{"font_size":size}}],"margin_left":0,"indent":0}]);
+    let shrunk = element(40.0, json!({"paragraphs":paragraphs(40.0),"autofit":{"font_scale":50_000}}));
+    assert_eq!(picture(&shrunk), picture(&element(20.0, json!({"paragraphs":paragraphs(20.0)}))));
+    assert_ne!(picture(&shrunk), picture(&element(40.0, json!({"paragraphs":paragraphs(40.0)}))));
+}
+
 /// A deck that AISlide exported states the style of its texts and is read without this. The document says which of the two it is.
 #[test]
 fn only_a_deck_from_elsewhere_is_read_with_its_text_styles() {

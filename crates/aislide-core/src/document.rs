@@ -524,8 +524,9 @@ pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction,
                 if let Some(following) = &following { following.apply(&document.deck, deck, false)?; }
                 crate::text_styles::complete_edits(origin, &document.parts, &document.deck, deck)?;
                 if let Some(following) = &following { following.apply(&document.deck, deck, true)?; }
-                crate::autofit::refit(&document.deck, deck);
             }
+            // A text that shrinks may have come from another deck, and only an opened deck of Office is read with such texts.
+            crate::autofit::refit(document.origin.as_ref(), &document.deck, deck)?;
             crate::report_pictures::settle(document, next)
         });
         (result, resized.get(), set.get())

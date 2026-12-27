@@ -145,7 +145,7 @@ pub fn render_element_preview(element: &Element, theme: Option<&Theme>) -> Resul
     let mut scene = Scene { writer: XmlWriter::new(Options { indent: xmlwriter::Indent::None, ..Default::default() }), theme, fonts: &mut fonts, page_index: 0, warnings: vec![], omit_effects: false, sequence: 0, path_bytes: 0, scope: "slide".into(), text: vec![], objects: vec![], mirrored: false, turned_back: None };
     scene.writer.start_element("svg"); scene.writer.write_attribute("xmlns", "http://www.w3.org/2000/svg"); scene.writer.write_attribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
     scene.writer.write_attribute("width", &width); scene.writer.write_attribute("height", &height); scene.writer.write_attribute("viewBox", &format!("0 0 {width} {height}"));
-    scene.element(&deck.slides[0].elements[0])?;
+    scene.element(&crate::autofit::drawn(&deck.slides[0].elements[0]))?;
     scene.writer.end_element();
     let svg = scene.writer.end_document();
     if svg.len() > MAX_SVG_BYTES { return Err(Error::Limit("preview SVG > 8 MiB".into())); }

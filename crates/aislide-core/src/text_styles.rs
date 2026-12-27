@@ -18,7 +18,7 @@ use roxmltree::Node;
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 mod edits;
-pub(crate) use edits::complete_edits;
+pub(crate) use edits::{complete_edits, set_otherwise};
 
 /// The insets of a text that nobody states, in EMU: left, right, top and bottom (ECMA-376 part 1, 21.1.2.1.1). In the first reading there are none.
 pub(crate) const INSETS: [i64; 4] = [91_440, 91_440, 45_720, 45_720];

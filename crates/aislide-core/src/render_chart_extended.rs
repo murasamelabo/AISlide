@@ -1,7 +1,7 @@
 ﻿//! The preview of the styled `chartEx` kinds. A waterfall, a histogram, a funnel and a box plot stand on the axes of the other charts with marks of
 //! their own; a treemap and a sunburst fill their whole area.
 use super::{plain, Anchor, Area, Board, Sector};
-use crate::{chart_style::{shown, Look, Paint, BOX_FILL, FUNNEL_GAP}, model::{chart_format::{format_chart_number, AxisLabelPosition, AxisOptions, BoxWhiskerOptions, ChartAxis, DataLabels, LabelPosition, ParentLabelLayout}, ChartKind, ChartOptions, ChartSeries}, render::{hierarchy_tree, histogram_bins, sample_quantile, HierarchyNode}, Result};
+use crate::{chart_style::{decimals, places, shown, Look, Paint, BOX_FILL, FUNNEL_GAP}, model::{chart_format::{format_chart_number, AxisLabelPosition, AxisOptions, BoxWhiskerOptions, ChartAxis, DataLabels, LabelPosition, ParentLabelLayout}, ChartKind, ChartOptions, ChartSeries}, render::{hierarchy_tree, histogram_bins, sample_quantile, HierarchyNode}, Result};
 use std::f64::consts::TAU;
 
 /// Marks that do not simply start at zero: where each one begins and ends, how it is painted, and the gap between two of them in percent of their width.
@@ -42,7 +42,8 @@ impl<'a> Board<'a, '_, '_> {
                 Marks { spans, paints: (0..values.len()).map(|point| look.step(point)).collect(), gap: look.step_gap(), form: Form::Steps }
             }
             ChartKind::Histogram => {
-                (categories, values) = look.options.histogram.as_ref().map(histogram_bins).unwrap_or_default().into_iter().map(|(name, count)| (bin_name(&name), count)).unzip();
+                (categories, values) = look.options.histogram.as_ref().map(histogram_bins).unwrap_or_default().into_iter().unzip();
+                categories = bin_names(&categories);
                 Marks { spans: values.iter().map(|count| [0.0, *count]).collect(), paints: vec![solid; values.len()], gap: 0.0, form: Form::Bins }
             }
             ChartKind::Funnel => {
@@ -149,18 +150,26 @@ impl<'a> Board<'a, '_, '_> {
     }
 }
 
-/// The name of a bin with no more decimals than it takes to tell its ends apart: a third of something would fill the axis with digits.
-fn bin_name(name: &str) -> String {
+/// The names of the bins of a histogram. An end is that of the next bin too, so all of them are rounded alike: to what tells the ends of the
+/// narrowest bin apart, for a third of something would fill the axis with digits. Ends that have hardly more decimals keep them all.
+fn bin_names(names: &[String]) -> Vec<String> {
     let digit = |character: char| character.is_ascii_digit() || matches!(character, '.' | '-');
-    let ends: Vec<f64> = name.split(|character| !digit(character)).filter_map(|part| part.parse().ok()).collect();
-    let digits = match ends[..] { [from, to] if to > from => (1.0 - (to - from).log10()).ceil().clamp(2.0, 9.0) as usize, _ => 2 };
-    let (mut text, mut number) = (String::new(), String::new());
-    for character in name.chars().map(Some).chain([None]) {
-        if let Some(character) = character.filter(|character| digit(*character)) { number.push(character); continue; }
-        match number.parse::<f64>() { Ok(value) => text.push_str(&format_chart_number((value * 10.0_f64.powi(digits as i32)).round() / 10.0_f64.powi(digits as i32), None).0), Err(_) => text.push_str(&number) }
-        number.clear(); text.extend(character);
-    }
-    text
+    let mut ends: Vec<f64> = names.iter().flat_map(|name| name.split(|character| !digit(character))).filter_map(|part| part.parse().ok()).collect();
+    ends.sort_by(f64::total_cmp);
+    let far = ends.iter().fold(0.0_f64, |far, end| far.max(end.abs()));
+    let narrowest = ends.windows(2).map(|pair| pair[1] - pair[0]).filter(|width| *width > far * 1e-12).fold(f64::INFINITY, f64::min);
+    let least = if narrowest.is_finite() { (1.0 - narrowest.log10()).ceil().clamp(2.0, 9.0) as usize } else { places(far) + 2 };
+    let all = ends.iter().map(|end| decimals(*end)).max().unwrap_or(0);
+    let digits = if all <= least + 2 { all } else { least };
+    names.iter().map(|name| {
+        let (mut text, mut number) = (String::new(), String::new());
+        for character in name.chars().map(Some).chain([None]) {
+            if let Some(character) = character.filter(|character| digit(*character)) { number.push(character); continue; }
+            match number.parse::<f64>() { Ok(value) => text.push_str(&format_chart_number((value * 10.0_f64.powi(digits as i32)).round() / 10.0_f64.powi(digits as i32), None).0), Err(_) => text.push_str(&number) }
+            number.clear(); text.extend(character);
+        }
+        text
+    }).collect()
 }
 
 /// The order in which Office lays out the parts of a hierarchy: the largest first.
@@ -217,9 +226,16 @@ mod tests {
 
     #[test]
     fn the_ends_of_a_bin_have_only_the_decimals_that_tell_them_apart() {
-        assert_eq!(bin_name("[1, 3.3333333333333335]"), "[1, 3.33]");
-        assert_eq!(bin_name("(-0.0123, -0.0042000000000000001)"), "(-0.0123, -0.0042)");
-        assert_eq!((bin_name(">8.5"), bin_name("<=1200")), (">8.5".into(), "<=1200".into()));
+        for (names, shown) in [
+            (&["[1, 3.3333333333333335]", "(3.3333333333333335, 5.666666666666667]"][..], &["[1, 3.33]", "(3.33, 5.67]"][..]),
+            (&["(-0.0123, -0.0042000000000000001)"], &["(-0.0123, -0.0042)"]),
+            (&["<=1200", "(1200, 1300]", ">8500.5"], &["<=1200", "(1200, 1300]", ">8500.5"]),
+            // The first and the last bin have one end only. It is that of their neighbor.
+            (&["<=0.002", "(0.002, 0.004]", "(0.004, 0.006]", "(0.006, 0.008]", ">0.008"], &["<=0.002", "(0.002, 0.004]", "(0.004, 0.006]", "(0.006, 0.008]", ">0.008"]),
+            (&["<=1.125", "(1.125, 2.25]", "(2.25, 3.375]", ">3.375"], &["<=1.125", "(1.125, 2.25]", "(2.25, 3.375]", ">3.375"]),
+            (&["<=0.33333333333333331", "(0.33333333333333331, 0.66666666666666663]"], &["<=0.33", "(0.33, 0.67]"]),
+            (&["<=0.0004", ">0.0004"], &["<=0.0004", ">0.0004"]),
+        ] { assert_eq!(bin_names(&names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>()), shown); }
     }
 
     #[test]

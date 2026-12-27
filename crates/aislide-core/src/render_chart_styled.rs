@@ -3,7 +3,7 @@
 //! axis, the wrapping of names and the size of the plot. Text is measured with the installed fonts. A label without room is left out with a
 //! warning and is never drawn over another one.
 use super::Scene;
-use crate::{chart_style::{close_together, nice_step, places, shown, stacked, Label, Look, Paint, Spot, SLICE_INSET}, model::{chart_format::{compute_chart_presentation, AxisLabelPosition, AxisOptions, ChartAxis, LegendPosition, PresentationPoint, PresentationSeries, TrendlineKind}, ChartKind, TextFormat}, Result};
+use crate::{chart_style::{close_together, nice_step, places, shown, stacked, Label, Look, Paint, Spot, SLICE_INSET}, model::{chart_format::{compute_chart_presentation, AxisLabelPosition, AxisOptions, ChartAxis, LegendPosition, PresentationPoint, PresentationSeries, PresentationTrend, TrendlineKind}, ChartKind, TextFormat}, Result};
 use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping};
 use std::{collections::{BTreeMap, HashMap}, f64::consts::TAU, fmt::Write as _, rc::Rc};
 
@@ -83,6 +83,16 @@ impl Scale {
     fn within(&self, value: f64) -> f64 { self.at(value).clamp(0.0, 1.0) }
     /// Where bars start and the category axis lies: at zero, or at the end of the axis nearest to it.
     fn foot(&self) -> f64 { if self.base.is_some() { self.at(self.low) } else { self.within(0.0) } }
+}
+
+/// Every how many-th number along a level axis is written, so that none touches the next one. `middles` is where they stand and `widths` how wide
+/// they are.
+fn spread(middles: &[f64], widths: &[f64], free: f64) -> usize {
+    let apart = |every: &usize| {
+        let written: Vec<_> = middles.iter().zip(widths).step_by(*every).collect();
+        written.windows(2).all(|pair| (pair[1].0 - pair[0].0).abs() >= (pair[0].1 + pair[1].1) / 2.0 + free)
+    };
+    (1..=middles.len()).find(apart).unwrap_or(1)
 }
 
 /// Whether a line may end before the character at byte `at`: after a space, a slash or a hyphen, and between East Asian characters except where
@@ -351,7 +361,8 @@ impl<'a> Board<'a, '_, '_> {
             None => { let model = compute_chart_presentation(kind, look.categories, series, options)?; (model.series, model.warnings) }
         };
         let funnel = marks.as_ref().is_some_and(|marks| matches!(marks.form, Form::Funnel));
-        for warning in warnings.iter().skip(1).filter(|warning| !warning.starts_with("Unsupported number format")) { self.scene.warning(self.id, "CHART_PRESENTATION", warning.clone()); }
+        // What the plain preview does not know about a format is no news here: `shown` knows more of them.
+        for warning in warnings.iter().skip(1).filter(|warning| !["Unsupported number format", "Unsupported data-label format"].iter().any(|start| warning.starts_with(start))) { self.scene.warning(self.id, "CHART_PRESENTATION", warning.clone()); }
         for format in [options.primary_axis.number_format.as_ref(), options.secondary_axis.number_format.as_ref(), options.category_axis.number_format.as_ref(), options.data_labels.as_ref().and_then(|labels| labels.number_format.as_ref())].into_iter().flatten() {
             if !shown(1.0, Some(format)).1 { self.scene.warning(self.id, "CHART_PRESENTATION", format!("The preview does not know the number format {format:?} and shows plain numbers; Office applies it")); }
         }
@@ -380,15 +391,28 @@ impl<'a> Board<'a, '_, '_> {
         let labelled = |index: usize, point: usize| look.label(actual(index), index, point);
         let mut across: Vec<f64> = entries.iter().flat_map(|entry| entry.points.iter().chain(entry.errors.iter().flat_map(|error| [&error.lower, &error.upper])).chain(entry.trend.iter().flat_map(|trend| &trend.points)).map(|point| point.x)).collect();
         let mut widened = values.clone();
-        // Bubbles at the rim need room for their radius.
-        if kind == ChartKind::Bubble { for list in [&mut across, &mut widened] { let (low, high) = (list.iter().copied().fold(f64::INFINITY, f64::min), list.iter().copied().fold(f64::NEG_INFINITY, f64::max)); let room = (high - low) * 0.1; list.extend([low - room, high + room]); } }
+        // Bubbles at the rim need room for their radius. A logarithmic axis ends at a power of its base anyway, and has no place for zero.
+        if kind == ChartKind::Bubble { for (list, _) in [(&mut across, &options.category_axis), (&mut widened, &options.primary_axis)].into_iter().filter(|(_, axis)| axis.log_base.is_none()) { let (low, high) = (list.iter().copied().fold(f64::INFINITY, f64::min), list.iter().copied().fold(f64::NEG_INFINITY, f64::max)); let room = (high - low) * 0.1; list.extend([low - room, high + room]); } }
+        // A trend line that goes on beyond the categories gets whole ones to do so, without a name, as in Office. A category is a slot of the axis with
+        // its mark in the middle; an area begins and ends at the middle of one.
+        let half = if look.edge_to_edge() { 0.0 } else { 0.5 };
+        let ends = entries.iter().filter(|_| !xy).flat_map(|entry| &entry.trend).flat_map(|trend| &trend.points).fold([1.0, count as f64], |[first, last], point| [point.x.min(first), point.x.max(last)]);
+        let (before, after) = ((1.0 - half - ends[0] - 1e-9).ceil().max(0.0), (ends[1] - count as f64 - half - 1e-9).ceil().max(0.0));
+        let slots = before + count as f64 + after - 1.0 + half * 2.0;
+        // Where the category at this number stands on the axis, counted from 1.
+        let category = |number: f64| (before + number - 1.0 + half) / slots;
         let gap = size * 0.5; let apart = if marks.is_some() { gap } else { gap * f64::from(look.name_distance()) / 100.0 };
         let categories_after = matches!(options.category_axis.label_position, Some(AxisLabelPosition::High)) != options.primary_axis.reverse.is_on();
         let values_after = match options.primary_axis.label_position { Some(AxisLabelPosition::High) => !options.category_axis.reverse.is_on(), Some(AxisLabelPosition::Low) => options.category_axis.reverse.is_on() && !xy, _ => false };
 
+        // The radius of a bubble as a share of the shorter side of the plot.
+        let largest = series.iter().filter_map(|entry| entry.bubble_sizes.as_ref()).flatten().copied().fold(0.0, f64::max);
+        let bubble = |index: usize, point: usize| { let size = series[index].bubble_sizes.as_ref().and_then(|sizes| sizes.get(point)).copied().unwrap_or(0.0); if largest > 0.0 && size > 0.0 { 0.125 * (size / largest).sqrt() } else { 0.0 } };
+
         // The plot, its axis steps and the lines of its names depend on each other; the third round changes nothing any more.
         let mut plot = area;
         let mut wide = 0.0; for value in values.iter().copied() { wide = self.extent(&tick_text(value, code(ChartAxis::Primary)), false).max(wide); }
+        let mut wide_across = 0.0; for value in across.iter().copied().filter(|_| xy) { wide_across = self.extent(&tick_text(value, &code_across), false).max(wide_across); }
         let mut state = None;
         for _ in 0..3 {
             let spacing = if horizontal { (wide + size).max(size * 2.0) } else { size * 1.7 };
@@ -399,11 +423,13 @@ impl<'a> Board<'a, '_, '_> {
             let mut column = 0.0; if !hidden(&options.primary_axis) { for text in &ticks { column = self.extent(text, false).max(column); } }
             wide = column;
             let mut far = 0.0; if let Some(other) = other.as_ref().filter(|_| !hidden(&options.secondary_axis)) { for value in &other.ticks { far = self.extent(&tick_text(*value, code(ChartAxis::Secondary)), false).max(far); } }
-            let flat = xy.then(|| Scale::new(&across, false, false, &options.category_axis, plot.width(), size * 4.0));
+            let flat = xy.then(|| Scale::new(&across, false, false, &options.category_axis, plot.width(), (wide_across + size).max(size * 4.0)));
+            let level: Vec<f64> = flat.iter().filter(|_| !hidden(&options.category_axis)).flat_map(|flat| &flat.ticks).map(|value| self.extent(&tick_text(*value, &code_across), false)).collect();
+            wide_across = level.iter().copied().fold(0.0, f64::max);
             let mut next = area;
             let (below, beside) = if xy || hidden(&options.category_axis) { (Names { lines: vec![Vec::new(); count], every: 1 }, 0.0) }
-                else if horizontal { self.names_beside(&names, plot.height() / count as f64, area.width()) }
-                else { (self.names_below(&names, plot.width() / if look.edge_to_edge() { count as f64 - 1.0 } else { count as f64 }), 0.0) };
+                else if horizontal { self.names_beside(&names, plot.height() / slots, area.width()) }
+                else { (self.names_below(&names, plot.width() / slots), 0.0) };
             if horizontal {
                 if beside > 0.0 { if categories_after { next.right -= beside + apart; } else { next.left += beside + apart; } }
                 if column > 0.0 { if values_after { next.top += line + gap * 0.7; } else { next.bottom -= line + gap * 0.7; } next.right -= column / 2.0 * f64::from(u8::from(!categories_after)); }
@@ -413,6 +439,8 @@ impl<'a> Board<'a, '_, '_> {
                 if far > 0.0 { next.right -= far + gap; }
                 let height = if xy && !hidden(&options.category_axis) { line } else { below.most() as f64 * line };
                 if height > 0.0 { if categories_after { next.top += height + apart * 0.7; } else { next.bottom -= height + apart * 0.7; } }
+                // So does half of the first and of the last number of a level axis.
+                if let (Some(first), Some(last)) = (level.first(), level.last()) { let most = area.width() * 0.2; next.left = next.left.max(area.left + (first / 2.0).min(most)); next.right = next.right.min(area.right - (last / 2.0).min(most)); }
                 // Half of the first and of the last name of an area chart lies beside the plot.
                 if look.edge_to_edge() && !names.is_empty() { let half = self.extent(&names[0], false) / 2.0; next.left = next.left.max(area.left + half.min(area.width() * 0.1)); let half = self.extent(&names[count - 1], false) / 2.0; next.right = next.right.min(area.right - half.min(area.width() * 0.1)); }
             }
@@ -426,6 +454,17 @@ impl<'a> Board<'a, '_, '_> {
                 let end = scale.within(spans[index][point][1]);
                 if falls(index, point) && label.spot == Spot::OutsideEnd { before = before.max(need - end * length); } else { beyond = beyond.max(need - (1.0 - end) * length); }
             } }
+            // So does a bubble at the end of an axis: one that would leave the area of the chart moves in with the plot.
+            if let Some(flat) = flat.as_ref().filter(|_| kind == ChartKind::Bubble) {
+                let (width, height) = (next.width(), next.height()); let mut over = [0.0_f64; 4];
+                for (index, entry) in entries.iter().enumerate() { let axis = if side(index) == ChartAxis::Secondary { other.as_ref().unwrap_or(&scale) } else { &scale }; for (point, at) in entry.points.iter().enumerate() {
+                    let (x, y, radius) = (flat.at(at.x), axis.at(at.y), bubble(index, point) * width.min(height));
+                    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) || radius == 0.0 { continue; }
+                    let out = [(area.left - next.left - x * width + radius, 1.0 - x), (next.left + x * width + radius - area.right, x), (area.top - next.bottom + y * height + radius, y), (next.bottom - y * height + radius - area.bottom, 1.0 - y)];
+                    for (over, (out, share)) in over.iter_mut().zip(out) { if out > 0.0 { *over = over.max(out / share.max(0.5)); } }
+                } }
+                next.left += over[0].min(width * 0.2); next.right -= over[1].min(width * 0.2); next.top += over[2].min(height * 0.2); next.bottom -= over[3].min(height * 0.2);
+            }
             if horizontal { next.right -= beyond.min(next.width() * 0.4); next.left += before.min(next.width() * 0.4); } else { next.top += beyond.min(next.height() * 0.4); next.bottom -= before.min(next.height() * 0.4); }
             plot = next; state = Some((scale, other, ticks, below, flat));
         }
@@ -433,7 +472,7 @@ impl<'a> Board<'a, '_, '_> {
         if below.every > 1 && kind.is_bar() { self.scene.warning(self.id, "CHART_LABEL_LAYOUT", format!("the names of the categories do not all fit at {size}px; the preview shows one in {}. Make the chart larger, shorten the names or use horizontal bars", below.every)); }
 
         let along = |point: usize, x: f64| {
-            let at = flat.as_ref().map_or_else(|| if look.edge_to_edge() { point as f64 / (count as f64 - 1.0) } else { (point as f64 + 0.5) / count as f64 }, |flat| flat.at(x));
+            let at = flat.as_ref().map_or_else(|| category(point as f64 + 1.0), |flat| flat.at(x));
             if options.category_axis.reverse.is_on() && !xy { 1.0 - at } else { at }
         };
         let place = |along: f64, across: f64| if horizontal { (plot.left + across * plot.width(), plot.bottom - along * plot.height()) } else { (plot.left + along * plot.width(), plot.bottom - across * plot.height()) };
@@ -452,14 +491,14 @@ impl<'a> Board<'a, '_, '_> {
         let bar = |index: usize| {
             let group = groups.iter().find(|group| group.2.contains(&index)).map_or(&[][..], |group| group.2.as_slice());
             let bars = if stack { 1 } else { group.len().max(1) }; let overlap = Look::overlap(actual(index), bars) / 100.0;
-            let width = 1.0 / count as f64 / (bars as f64 - (bars as f64 - 1.0) * overlap + marks.as_ref().map_or_else(|| look.gap(bars), |marks| marks.gap) / 100.0);
+            let width = 1.0 / slots / (bars as f64 - (bars as f64 - 1.0) * overlap + marks.as_ref().map_or_else(|| look.gap(bars), |marks| marks.gap) / 100.0);
             let position = if stack { 0 } else { group.iter().position(|other| *other == index).unwrap_or(0) };
             let start = -(bars as f64 * width - (bars as f64 - 1.0) * overlap * width) / 2.0 + position as f64 * width * (1.0 - overlap);
             (start, width)
         };
         let bar_area = |index: usize, point: usize| {
             let (start, width) = bar(index); let axis = axis_of(index); let span = spans[index][point];
-            let middle = (point as f64 + 0.5) / count as f64; let turn = |at: f64| if options.category_axis.reverse.is_on() { 1.0 - at } else { at };
+            let middle = category(point as f64 + 1.0); let turn = |at: f64| if options.category_axis.reverse.is_on() { 1.0 - at } else { at };
             let begin = if stack || axis.base.is_none() { axis.within(span[0]) } else { axis.foot() };
             let (first, last) = (place(turn(middle + start), begin), place(turn(middle + start + width), axis.within(span[1])));
             Area { left: first.0.min(last.0), top: first.1.min(last.1), right: first.0.max(last.0), bottom: first.1.max(last.1) }
@@ -485,9 +524,7 @@ impl<'a> Board<'a, '_, '_> {
                 if let (Some(last), Some(first)) = (points.last(), points.first()) { let _ = write!(path, "L{:.2} {:.2}L{:.2} {:.2}Z", base(*last).0, base(*last).1, base(*first).0, base(*first).1); }
                 self.path(&path, Some(look.fill(kind, index, 0)), Some((Paint::solid(&series[index].color), 2.0)), None);
             } else if kind == ChartKind::Bubble {
-                let sizes = series[index].bubble_sizes.clone().unwrap_or_default();
-                let largest = series.iter().filter_map(|entry| entry.bubble_sizes.as_ref()).flatten().copied().fold(0.0, f64::max);
-                for (point, at) in points.iter().enumerate() { let share = if largest > 0.0 { sizes.get(point).copied().unwrap_or(0.0) / largest } else { 0.0 }; if share > 0.0 { self.dot(*at, plot.width().min(plot.height()) * 0.125 * share.sqrt(), look.fill(kind, index, point), true); } }
+                for (point, at) in points.iter().enumerate() { let radius = bubble(index, point); if radius > 0.0 { self.dot(*at, plot.width().min(plot.height()) * radius, look.fill(kind, index, point), true); } }
             } else {
                 if kind != ChartKind::Scatter && count > 1 {
                     let mut path = String::new(); for (at, point) in points.iter().enumerate() { let _ = write!(path, "{}{:.2} {:.2}", if at == 0 { 'M' } else { 'L' }, point.0, point.1); }
@@ -501,7 +538,7 @@ impl<'a> Board<'a, '_, '_> {
                 for end in [from, to] { let level = (from.1 - to.1).abs() < (from.0 - to.0).abs(); if level { self.rule((end.0, end.1 - 4.0), (end.0, end.1 + 4.0), 0.6); } else { self.rule((end.0 - 4.0, end.1), (end.0 + 4.0, end.1), 0.6); } }
             }
             if let Some(trend) = &entry.trend {
-                let position = |x: f64| flat.as_ref().map_or_else(|| { let at = (x - 0.5) / count as f64; if options.category_axis.reverse.is_on() { 1.0 - at } else { at } }, |flat| flat.at(x));
+                let position = |x: f64| flat.as_ref().map_or_else(|| { let at = category(x); if options.category_axis.reverse.is_on() { 1.0 - at } else { at } }, |flat| flat.at(x));
                 let mut path = String::new(); for (at, point) in trend.points.iter().enumerate() { let (x, y) = place(position(point.x), axis.at(point.y)); let _ = write!(path, "{}{x:.2} {y:.2}", if at == 0 { 'M' } else { 'L' }); }
                 self.path(&path, None, Some((Paint::solid(&series[index].color), 2.0)), Some("6 4"));
             }
@@ -509,8 +546,11 @@ impl<'a> Board<'a, '_, '_> {
         if clip { self.close_clip(); }
         if !funnel { self.rule(place(0.0, foot), place(1.0, foot), 0.25); }
 
-        // The texts of the axes come first: they have their place, and a data label keeps clear of them.
-        for (value, text) in scale.ticks.iter().zip(&ticks) {
+        // The texts of the axes come first: they have their place, and a data label keeps clear of them. The author can choose steps, or the base of
+        // a logarithmic axis, whose numbers have no room beside each other.
+        let widths: Vec<f64> = ticks.iter().map(|text| self.extent(text, false)).collect();
+        let every = if horizontal { spread(&scale.ticks.iter().map(|value| place(0.0, scale.at(*value)).0).collect::<Vec<_>>(), &widths, size * 0.3) } else { 1 };
+        for (value, text) in scale.ticks.iter().zip(&ticks).step_by(every) {
             if hidden(&options.primary_axis) { break; }
             let at = scale.at(*value);
             if horizontal { let (x, _) = place(0.0, at); self.write(text, x, if values_after { plot.top - gap * 0.7 - line / 2.0 } else { plot.bottom + gap * 0.7 + line / 2.0 }, Anchor::Middle, look.text_color(), false)?; }
@@ -521,9 +561,12 @@ impl<'a> Board<'a, '_, '_> {
         } }
         // Names next to the axis follow it when it runs through the middle of the plot; at the edge they stay clear of the bars.
         let level = if options.category_axis.label_position == Some(AxisLabelPosition::NextTo) { foot } else if categories_after { 1.0 } else { 0.0 };
-        if let Some(flat) = flat.as_ref().filter(|_| !hidden(&options.category_axis)) { for value in &flat.ticks {
-            let text = tick_text(*value, &code_across); let (x, y) = place(flat.at(*value), level); self.write(&text, x, y + gap * 0.7 + line / 2.0, Anchor::Middle, look.text_color(), false)?;
-        } }
+        if let Some(flat) = flat.as_ref().filter(|_| !hidden(&options.category_axis)) {
+            let numbers: Vec<_> = flat.ticks.iter().map(|value| (tick_text(*value, &code_across), place(flat.at(*value), level))).collect();
+            let widths: Vec<f64> = numbers.iter().map(|(text, _)| self.extent(text, false)).collect();
+            let every = spread(&numbers.iter().map(|(_, at)| at.0).collect::<Vec<_>>(), &widths, size * 0.3);
+            for (text, (x, y)) in numbers.iter().step_by(every) { self.write(text, *x, y + gap * 0.7 + line / 2.0, Anchor::Middle, look.text_color(), false)?; }
+        }
         for (point, lines) in below.lines.iter().enumerate().step_by(below.every) {
             if lines.is_empty() { continue; }
             let (x, y) = place(along(point, 0.0), level);
@@ -551,6 +594,8 @@ impl<'a> Board<'a, '_, '_> {
                 if !funnel && matches!(label.spot, Spot::Center | Spot::InsideEnd) && (width > area.width() + size * 0.3 || size * 0.95 > area.height()) { self.left_out += 1; continue; }
                 self.put_label(&text, label, center, width)?;
             } else {
+                // A point beyond the limits that the author gave the level axis does not show, and neither does its label.
+                if flat.as_ref().is_some_and(|flat| outside(flat, &[entries[index].points[point].x])) { continue; }
                 let at = place(along(point, entries[index].points[point].x), axis.within(value));
                 let marker = look.marker(kind, index, point).map_or(1.5, |size| size * POINT / 2.0);
                 // The labels at the two ends of an area move into the plot.
@@ -567,12 +612,7 @@ impl<'a> Board<'a, '_, '_> {
         let mut row = 0.0;
         for (entry, source) in entries.iter().zip(self.look.series) {
             let (Some(trend), Some(config)) = (&entry.trend, &source.trendline) else { continue; };
-            let equation = config.display_equation.then(|| if config.kind == TrendlineKind::Linear && trend.coefficients.len() == 2 {
-                let slope = trend.coefficients[1] / trend.scale; let start = trend.coefficients[0] - slope * trend.center;
-                // What is far smaller than the values themselves is the rounding error of the calculation.
-                let least = source.values.iter().fold(0.0_f64, |most, value| most.max(value.abs())) * 1e-12;
-                format!("y = {}x {} {}", coefficient(if trend.coefficients[1].abs() > least { slope } else { 0.0 }), if start < 0.0 { "-" } else { "+" }, coefficient(if start.abs() > least { start.abs() } else { 0.0 }))
-            } else { trend.equation.clone().unwrap_or_default() });
+            let equation = config.display_equation.then(|| equation(config.kind, trend, &source.values));
             let fit = config.display_r_squared.then(|| trend.r_squared.map_or("R² undefined".into(), |value| format!("R² = {value:.0$}", if places(value) > 9 { 4 } else { places(value).max(4) })));
             for text in [equation, fit].into_iter().flatten() {
                 let text = self.shorten(&text, plot.width()); let color = self.look.text_color();
@@ -692,6 +732,35 @@ impl Sector {
     }
 }
 
+/// The equation of a trend line in X, as Office writes it. The line was fitted to `(x - center) / scale`, or to the logarithm of X in its place, and
+/// to the logarithm of Y where that is a straight line.
+fn equation(kind: TrendlineKind, trend: &PresentationTrend, values: &[f64]) -> String {
+    let (of_x, of_y) = (matches!(kind, TrendlineKind::Logarithmic | TrendlineKind::Power), matches!(kind, TrendlineKind::Exponential | TrendlineKind::Power));
+    // What is far smaller than the values themselves is the rounding error of the calculation.
+    let least = values.iter().map(|value| if of_y { value.ln().abs() } else { value.abs() }).fold(0.0, f64::max) * 1e-12;
+    let factors: Vec<f64> = (0..trend.coefficients.len()).map(|power| {
+        // (u - center)^n has u^power as often as there are ways to choose it.
+        let mut ways = 1.0; let mut sum = 0.0;
+        for (above, coefficient) in trend.coefficients[power..].iter().enumerate() {
+            sum += coefficient * ways * (-trend.center / trend.scale).powi(above as i32);
+            ways *= (power + above + 1) as f64 / (above + 1) as f64;
+        }
+        if sum.abs() > least { sum / trend.scale.powi(power as i32) } else { 0.0 }
+    }).collect();
+    if of_y {
+        let ([start, rate], true) = (&factors[..], factors.first().is_some_and(|start| start.exp().is_finite())) else { return String::new() };
+        let rate = coefficient(*rate); let rate = if of_x && rate.starts_with('-') { format!("({rate})") } else { rate };
+        return if of_x { format!("y = {}x^{rate}", coefficient(start.exp())) } else { format!("y = {}e^({rate}x)", coefficient(start.exp())) };
+    }
+    let mut text = String::new();
+    for (power, factor) in factors.iter().enumerate().rev() {
+        let sign = match (text.is_empty(), *factor < 0.0) { (true, true) => "-", (true, false) => "", (false, true) => " - ", (false, false) => " + " };
+        let of = match power { 0 => "", 1 if of_x => "ln(x)", 1 => "x", 2 => "x²", 3 => "x³", 4 => "x⁴", 5 => "x⁵", _ => "x⁶" };
+        let _ = write!(text, "{sign}{}{of}", coefficient(factor.abs()));
+    }
+    if text.is_empty() { text } else { format!("y = {text}") }
+}
+
 /// A number of the equation of a trend line: four decimals or as many more as its first digits need, without zeros at the end.
 fn coefficient(value: f64) -> String {
     if places(value) > 9 { return shown(value, Some("0.000E+00")).0; }
@@ -742,6 +811,37 @@ mod tests {
     #[test]
     fn the_equation_of_a_trend_line_keeps_the_digits_of_small_numbers() {
         for (value, text) in [(0.0, "0"), (12.5, "12.5"), (1200.0, "1200"), (0.12345, "0.1235"), (-0.00001234, "-0.00001234"), (3.2e-11, "3.200E-11")] { assert_eq!(coefficient(value), text); }
+    }
+
+    #[test]
+    fn the_equation_of_every_trend_line_is_one_in_x() {
+        let shown = |kind: TrendlineKind, order: Option<u8>, xs: &[f64], values: &[f64]| {
+            let series = [crate::model::ChartSeries { name: "Fitted".into(), values: values.to_vec(), color: "1976D2".into(), trendline: Some(serde_json::from_value(serde_json::json!({"kind":kind,"order":order})).unwrap()), ..Default::default() }];
+            let categories: Vec<_> = xs.iter().map(f64::to_string).collect();
+            let model = compute_chart_presentation(ChartKind::Scatter, &categories, &series, &Default::default()).unwrap();
+            equation(kind, model.series[0].trend.as_ref().unwrap(), values)
+        };
+        let of = |formula: fn(f64) -> f64| { let xs = [1.0, 2.0, 3.0, 5.0, 8.0]; (xs, xs.map(formula)) };
+        for (kind, order, formula, text) in [
+            (TrendlineKind::Linear, None, (|x| 3.0 * x - 4.0) as fn(f64) -> f64, "y = 3x - 4"),
+            (TrendlineKind::Linear, None, |_| 5.0, "y = 0x + 5"),
+            (TrendlineKind::Polynomial, Some(2), |x| 2.0 * x * x - 3.0 * x + 1.5, "y = 2x² - 3x + 1.5"),
+            (TrendlineKind::Polynomial, Some(3), |x| -0.5 * x * x * x + x, "y = -0.5x³ + 0x² + 1x + 0"),
+            (TrendlineKind::Logarithmic, None, |x| 2.5 * x.ln() + 7.0, "y = 2.5ln(x) + 7"),
+            (TrendlineKind::Exponential, None, |x| 3.0 * (0.25 * x).exp(), "y = 3e^(0.25x)"),
+            (TrendlineKind::Exponential, None, |x| 3.0 * (-0.25 * x).exp(), "y = 3e^(-0.25x)"),
+            (TrendlineKind::Power, None, |x| 4.0 * x.powf(1.5), "y = 4x^1.5"),
+            (TrendlineKind::Power, None, |x| 4.0 / x.sqrt(), "y = 4x^(-0.5)"),
+        ] { let (xs, values) = of(formula); assert_eq!(shown(kind, order, &xs, &values), text); }
+    }
+
+    #[test]
+    fn numbers_beside_each_other_never_touch() {
+        assert_eq!(spread(&[0.0, 50.0, 100.0, 150.0], &[20.0; 4], 5.0), 1);
+        assert_eq!(spread(&[0.0, 50.0, 100.0, 150.0], &[60.0; 4], 5.0), 2);
+        assert_eq!(spread(&[150.0, 100.0, 50.0, 0.0], &[120.0; 4], 5.0), 3, "from right to left as well");
+        assert_eq!(spread(&[0.0, 1.0], &[90.0; 2], 5.0), 2, "one number is always left");
+        assert_eq!(spread(&[], &[], 5.0), 1);
     }
 
     #[test]

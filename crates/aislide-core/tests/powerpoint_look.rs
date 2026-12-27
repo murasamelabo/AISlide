@@ -423,6 +423,44 @@ fn changed_theme_colors_show_and_follow_the_theme() {
     kept(&later["document"], "another accent after a move");
 }
 
+/// In many themes one accent is a tint of another. Digits that somebody chose become the theme color with the same digits when the deck gets
+/// another theme, but a tint goes on naming the color that it is a tint of.
+#[test]
+fn a_changed_theme_color_does_not_become_another_color_with_the_same_digits() {
+    let digits = shape(9, "Digits", &[boxed([40, 400, 300, 120]), solid("D2E2F3")].concat(), "", "");
+    let deck = colored().replace(&slide_part(1), "</p:spTree>", &format!("{digits}</p:spTree>"));
+    // The theme gets the digits of three of these colors, for the second accent, the third one and the links.
+    let mut theme = deck.open()["deck"]["design"]["theme"].clone();
+    let names = [("accent3", "D2E2F3"), ("accent4", "235288"), ("hlink", "204E84")];
+    let deck = names.iter().fold(deck, |deck, (name, value)| { let old = theme["colors"][*name].as_str().unwrap(); let tag = |value: &str| format!("<a:{name}>{}</a:{name}>", color(value)); deck.replace(THEME, &tag(old), &tag(value)) });
+    let document = deck.open();
+    assert_eq!(paints(&document), PLACES.map(|(_, before, _)| before));
+    for (name, value) in names { assert_eq!(document["deck"]["design"]["theme"]["colors"][name], value); }
+
+    theme["colors"]["accent1"] = json!("C2410C");
+    let themed = with_deck(&document, json!({"op":"apply_theme","origin":document["origin"],"theme":theme}))["document"].clone();
+    assert_eq!(paints(&themed), PLACES.map(|(.., after)| after));
+    assert_eq!(element(&themed, 1, "Digits")["fill"], "@accent3");
+    let bytes = kept(&themed, "another theme");
+    let box_xml = xml_of(&bytes, &slide_part(1), "Box");
+    assert!(box_xml.contains(&written(&solid(LIGHT))) && box_xml.contains(&written(&solid("accent1 shade=50000"))), "{box_xml}");
+    assert!(xml_of(&bytes, &slide_part(1), "Digits").contains(&written(&solid("accent3"))));
+    // The next theme finds them as they were.
+    let again = opened(&bytes);
+    theme["colors"]["accent1"] = json!("2F6DB5");
+    let back = with_deck(&again, json!({"op":"apply_theme","origin":again["origin"],"theme":theme}))["document"].clone();
+    assert_eq!(paints(&back), PLACES.map(|(_, before, _)| before));
+
+    // One with a color that somebody gave the shape before.
+    let filled = edit(&document, json!([{"op":"set_surface","slide_id":document["deck"]["slides"][0]["id"],"ids":["Box"],"surface":{"fill":"204E84"}}]));
+    let themed = with_deck(&filled, json!({"op":"apply_theme","origin":filled["origin"],"theme":theme}))["document"].clone();
+    assert_eq!(look(element(&themed, 1, "Box")), json!(["shape", "@hlink", "204E84", 2.0]));
+    // A preset is another theme too.
+    let styled = with_deck(&document, json!({"op":"apply_design_preset","origin":document["origin"],"preset_id":"trust"}))["document"].clone();
+    for (path, before, _) in PLACES { let now = styled["deck"].pointer(path).and_then(Value::as_str).unwrap_or("nothing"); assert!(before.starts_with('@') || !now.starts_with('@'), "{path}: {before} became {now}"); }
+    assert!(xml_of(&saved(&styled), &slide_part(1), "Box").contains(&written(&solid(LIGHT))));
+}
+
 /// An edit of a table writes the cell that it changes. The other colors go on naming the theme.
 #[test]
 fn a_table_keeps_the_changed_colors_that_an_edit_leaves_alone() {

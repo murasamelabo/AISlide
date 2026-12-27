@@ -740,6 +740,92 @@ fn the_preview_fits_its_labels_or_says_which_it_left_out() {
     assert!(codes(&shown).contains(&"CHART_LABEL_LAYOUT"), "{:?}", codes(&shown));
 }
 
+/// The points of the paths of a preview for which `which` holds.
+fn lines(preview: &Value, which: impl Fn(roxmltree::Node<'_, '_>) -> bool) -> Vec<Vec<[f64; 2]>> {
+    let document = roxmltree::Document::parse(preview["svg"].as_str().unwrap()).unwrap();
+    document.descendants().filter(|node| node.tag_name().name() == "path" && which(*node)).map(|node| {
+        let numbers: Vec<f64> = node.attribute("d").unwrap().split(|character: char| character.is_ascii_alphabetic() || character == ' ').filter_map(|part| part.parse().ok()).collect();
+        numbers.chunks_exact(2).map(|pair| [pair[0], pair[1]]).collect()
+    }).collect()
+}
+
+#[test]
+fn a_trend_line_stays_in_the_plot_and_meets_its_marks() {
+    let names = ["Q1", "Q2", "Q3", "Q4", "Q5"];
+    let make = |kind: &str, trend: Value| {
+        let mut element = with(single(kind), "categories", json!(names));
+        element["series"][0]["values"] = json!([10, 20, 30, 40, 50]); element["series"][0]["trendline"] = json!({"kind":"linear"});
+        element["series"][0]["trendline"].as_object_mut().unwrap().extend(trend.as_object().unwrap().clone());
+        element["width"] = json!(604); element["height"] = json!(330); element
+    };
+    for kind in ["column", "bar", "line", "area"] { for reverse in [false, true] { for trend in [json!({}), json!({"forward":2,"backward":1}), json!({"forward":0.5}), json!({"forward":40})] {
+        let element = with(make(kind, trend.clone()), "options", json!({"category_axis":{"reverse":reverse}}));
+        let shown = preview(first(&add(&new_deck(None), json!([element]))), Value::Null); let place = format!("{kind} {trend} reverse {reverse}");
+        let dashed = lines(&shown, |node| node.attribute("stroke-dasharray").is_some()); assert_eq!(dashed.len(), 1, "{place}");
+        assert!(dashed[0].iter().all(|[x, y]| (0.0..=604.0).contains(x) && (0.0..=330.0).contains(y)), "{place}: {:?} to {:?}", dashed[0].first(), dashed[0].last());
+        let written = texts(&shown);
+        if trend["forward"] != 40 { assert!(names.iter().all(|name| written.iter().any(|text| text == name)), "{place}: {written:?}"); }
+        // The line goes through the values, which lie on it.
+        if kind == "area" || kind == "line" {
+            let marks = lines(&shown, |node| node.attribute("stroke-dasharray").is_none() && node.attribute("stroke-width") == Some(if kind == "area" { "2" } else { "3" }));
+            for [x, y] in &marks[0][..5] { assert!(dashed[0].windows(2).any(|pair| { let share = (x - pair[0][0]) / (pair[1][0] - pair[0][0]); (-1e-6..=1.0 + 1e-6).contains(&share) && (pair[0][1] + share * (pair[1][1] - pair[0][1]) - y).abs() < 0.6 }), "{place}: {x} {y}"); }
+        }
+    } } }
+    // Whole categories without a name make the room for it: two and a half of seven and a half lie behind the last bar here.
+    let bars = |trend: Value| lines(&preview(first(&add(&new_deck(None), json!([make("column", trend)]))), Value::Null), |node| node.attribute("fill").is_some_and(|fill| fill != "none") && node.attribute("stroke").is_none() && node.attribute("d").is_some_and(|path| path.contains('H') && path.contains('V')));
+    let distance = |bars: &[Vec<[f64; 2]>]| bars[1][0][0] - bars[0][0][0];
+    let share = distance(&bars(json!({"forward":2}))) / distance(&bars(json!({})));
+    assert!((share - 5.0 / 7.0).abs() < 0.01, "{share}");
+}
+
+#[test]
+fn a_bubble_chart_on_a_logarithmic_axis_shows_the_powers_around_its_values() {
+    let make = |options: Value| { let mut element = with(with(single("bubble"), "categories", json!(["1", "10", "100", "1000"])), "options", options); element["series"][0]["values"] = json!([1, 10, 100, 1000]); element };
+    for options in [json!({"primary_axis":{"log_base":10}}), json!({"category_axis":{"log_base":10}}), json!({"primary_axis":{"log_base":10},"category_axis":{"log_base":10}})] {
+        let shown = texts(&preview(first(&add(&new_deck(None), json!([make(options.clone())]))), Value::Null));
+        assert!(shown.len() < 20 && ["1", "10", "100"].iter().all(|power| shown.iter().any(|text| text == power)), "{options}: {shown:?}");
+        assert!(!shown.iter().any(|text| text.contains("e-") || text.contains("E-")), "{options}: {shown:?}");
+    }
+    // The axis ends at the largest value, and half of its bubble lies beyond it, but never beside the chart.
+    for options in [json!({}), json!({"primary_axis":{"log_base":10}}), json!({"category_axis":{"log_base":10}}), json!({"primary_axis":{"log_base":10},"category_axis":{"log_base":10}}), json!({"primary_axis":{"min":0,"max":1000},"category_axis":{"min":1,"max":1000}})] {
+        for (width, height) in [(604.0, 330.0), (330.0, 604.0), (1152.0, 300.0)] {
+            let mut element = make(options.clone()); for (key, value) in [("x", 20.0), ("y", 20.0), ("width", width), ("height", height)] { element[key] = json!(value); } element["series"][0]["bubble_sizes"] = json!([4, 1, 2, 4]);
+            let shown = preview(first(&add(&new_deck(None), json!([element]))), Value::Null);
+            // A bubble is a path of two arcs: its leftmost point and its radius.
+            let bubbles: Vec<[f64; 3]> = lines(&shown, |node| node.attribute("d").is_some_and(|path| path.contains('a'))).iter().map(|path| [path[0][0] + path[1][0], path[0][1], path[1][0]]).collect();
+            assert!(bubbles.len() >= 2, "{options} {width} x {height}: {bubbles:?}");
+            for [x, y, radius] in bubbles { assert!(x - radius >= -0.5 && x + radius <= width + 0.5 && y - radius >= -0.5 && y + radius <= height + 0.5, "{options} {width} x {height}: {x} {y} {radius}"); }
+        }
+    }
+}
+
+#[test]
+fn a_format_that_the_preview_does_not_know_leaves_the_numbers_as_they_are() {
+    let make = |code: &str| { let mut element = with(with(single("column"), "categories", json!(["2024", "2025"])), "options", json!({"data_labels":{"show_value":true,"number_format":code},"primary_axis":{"number_format":code}})); element["series"][0]["values"] = json!([12_300_000, 24_500_000]); element };
+    for (code, known, label) in [("$#,##0.0,,\"M\"", false, "24500000"), ("[$¥-411]#,##0,", false, "24500000"), ("#,##0.0,,\"M\"", true, "24.5M")] {
+        let shown = preview(first(&add(&new_deck(None), json!([make(code)]))), Value::Null); let written = texts(&shown);
+        assert!(written.iter().any(|text| text == label), "{code}: {written:?}");
+        let told: Vec<_> = shown["warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "CHART_PRESENTATION").map(|warning| warning["message"].as_str().unwrap()).collect();
+        assert_eq!(told.is_empty(), known, "{code}: {told:?}");
+        assert!(told.iter().all(|message| message.contains("does not know")), "{code}: {told:?}");
+    }
+}
+
+#[test]
+fn the_numbers_of_a_level_axis_have_room_and_a_point_beyond_its_limits_has_no_label() {
+    let make = |categories: Value, options: Value| { let mut element = with(with(single("scatter"), "categories", categories), "options", options); element["series"][0]["values"] = json!([10, 20, 30, 25]); element["width"] = json!(604); element["height"] = json!(330); element };
+    let shown = |element: Value| texts(&preview(first(&add(&new_deck(None), json!([element]))), Value::Null));
+    let large = shown(make(json!(["150000000", "220000000", "310000000", "420000000"]), json!({})));
+    let numbers = large.iter().filter(|text| text.contains("00000")).count();
+    assert!((2..=6).contains(&numbers), "{large:?}");
+    // The author can choose steps that are too close for their numbers. Then some of these stay away.
+    let close = shown(make(json!(["150000000", "220000000", "310000000", "420000000"]), json!({"category_axis":{"min":0,"max":500_000_000,"major_unit":10_000_000}})));
+    let numbers = close.iter().filter(|text| text.contains("000000")).count();
+    assert!((2..=8).contains(&numbers), "{close:?}");
+    let limited = shown(make(json!(["1", "2", "3", "12"]), json!({"category_axis":{"min":0,"max":8},"primary_axis":{"min":0,"max":100,"major_unit":50},"data_labels":{"show_value":true}})));
+    assert!(["10", "20", "30"].iter().all(|label| limited.iter().any(|text| text == label)) && !limited.iter().any(|text| text == "25"), "{limited:?}");
+}
+
 #[test]
 fn every_kind_draws_through_the_one_renderer() {
     for kind in KINDS {

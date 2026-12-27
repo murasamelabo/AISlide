@@ -5,9 +5,10 @@
 //! the file shows something else when a color of its theme changes or a slide moves to another master, and the deck has to show the same.
 //!
 //! `Following` gives these values to a deck that was edited, except where the same edit gave an element others. `Shown::expect` is its
-//! counterpart for the writer: what a deck shows only because of its theme is no edit, and stays in the file as the theme color it is.
+//! counterpart for the writer: what a deck shows only because of its theme is no edit, and stays in the file as the theme color it is. `Tied`
+//! keeps such digits from an edit that gives every color with the digits of a theme color the name of that color.
 
-use crate::{design::{Design, SlideLayout, master_theme}, document::ImportedOrigin, model::{Deck, Element, Slide, element_list}, native::NativeDeck, origin_cache::Origin, package::Package, text_styles::{TextStyles, source, visit}, Error, Result};
+use crate::{design::{Design, SlideLayout, colors, master_theme}, document::ImportedOrigin, model::{Deck, Element, Slide, element_list}, native::NativeDeck, origin_cache::Origin, package::Package, reading::Reading, text_styles::{TextStyles, source, visit}, Error, Result};
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
@@ -226,6 +227,87 @@ impl Following {
             if let (Some(was), Some(now)) = (was, now) { if own(slide).as_ref() == Some(&was) && own(old).as_ref() == Some(&was) { slide.background = now; } }
         }
         Ok(())
+    }
+}
+
+/// The colors of a deck that are a changed color of its theme in the file, and have the digits of another color of the theme: in many themes one
+/// accent is a tint of another. A new theme gives each of them its own new color.
+pub(crate) struct Tied {
+    /// The colors of the theme of the deck.
+    theme: BTreeMap<String, String>,
+    /// For a slide (0), a layout (1) or a master (2) and an element of it, or none for the background, the digits of each such color, in the order of `colors`.
+    places: BTreeMap<Place, Vec<Option<String>>>,
+}
+
+type Place = (usize, String, String);
+
+/// Every color of the slides, layouts and masters of a deck, element by element.
+fn each(deck: &mut Deck, run: &mut impl FnMut(Place, &mut dyn FnMut(&mut dyn FnMut(&mut String)))) -> Result<()> {
+    let mut part = |kind: usize, id: &str, background: Option<&mut String>, elements: &mut [Element]| {
+        if let Some(background) = background { run((kind, id.to_owned(), String::new()), &mut |change| change(background)); }
+        visit(elements, &mut |element| { run((kind, id.to_owned(), element.bounds().0.to_owned()), &mut |change| colors(element, &mut |color| change(color))); Ok(()) })
+    };
+    for slide in &mut deck.slides { part(0, &slide.id, Some(&mut slide.background), &mut slide.elements)?; }
+    let Some(design) = &mut deck.design else { return Ok(()) };
+    for layout in &mut design.layouts { part(1, &layout.id, layout.background.as_mut(), &mut layout.elements)?; }
+    for master in &mut design.masters { part(2, &master.id, Some(&mut master.background), &mut master.elements)?; }
+    Ok(())
+}
+
+impl Tied {
+    pub(crate) fn of(origin: &ImportedOrigin, deck: &mut Deck) -> Result<Option<Self>> {
+        if !origin.native || Reading::of(origin) != Reading::Second { return Ok(None); }
+        let Some(theme) = deck.design.as_ref().map(|design| design.theme.colors.clone()) else { return Ok(None) };
+        let mut found: BTreeMap<Place, Vec<String>> = BTreeMap::new();
+        each(deck, &mut |place, visit| {
+            let mut list = Vec::new(); visit(&mut |color| list.push(color.clone()));
+            if list.iter().any(|color| theme.values().any(|value| value.eq_ignore_ascii_case(color))) { found.insert(place, list); }
+        })?;
+        if found.is_empty() { return Ok(None); }
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let origin = Origin::new(STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?);
+        let (_, native) = origin.native()?;
+        // What the file shows with other digits in every theme names one of its colors.
+        let mut other = bare(deck); other.design.clone_from(&deck.design);
+        let Some(design) = &mut other.design else { return Ok(None) };
+        for theme in std::iter::once(&mut design.theme).chain(design.masters.iter_mut().filter_map(|master| master.theme.as_mut())) {
+            for color in theme.colors.values_mut() { if let Ok(value) = u32::from_str_radix(color, 16) { *color = format!("{:06X}", (value ^ 0x0055_5555) & 0x00FF_FFFF); } }
+        }
+        let (was, now) = (shown(&origin, &native, deck)?, shown(&origin, &native, &other)?);
+        let mut places = BTreeMap::new();
+        for (place, list) in found {
+            let (kind, id, element) = (place.0, &place.1, &place.2);
+            let read = match kind {
+                0 => deck.slides.iter().find(|slide| &slide.id == id).and_then(|slide| source(&native.deck, slide)).map(|slide| (Some(&slide.background), slide.elements.as_slice())),
+                1 => native.deck.design.as_ref().and_then(|design| design.layouts.iter().find(|layout| &layout.id == id)).map(|layout| (layout.background.as_ref(), layout.elements.as_slice())),
+                _ => native.deck.design.as_ref().and_then(|design| design.masters.iter().find(|master| &master.id == id)).map(|master| (Some(&master.background), master.elements.as_slice())),
+            };
+            let Some(read) = read else { continue };
+            let [was, now] = [&was, &now].map(|shown| {
+                let part = shown.as_ref().and_then(|shown| [&shown.slides, &shown.layouts, &shown.masters][kind].get(id));
+                let (background, elements) = part.map_or(read, |part| (part.background.as_ref(), part.elements.as_slice()));
+                if element.is_empty() { return background.into_iter().cloned().collect::<Vec<_>>(); }
+                let mut list = Vec::new();
+                if let Some(same) = element_list(elements).into_iter().find(|other| other.bounds().0 == element) { colors(&mut same.clone(), &mut |color| list.push(color.clone())); }
+                list
+            });
+            if was.len() != list.len() || now.len() != list.len() { continue; }
+            let tied: Vec<_> = list.into_iter().zip(was.iter().zip(&now)).map(|(color, (was, now))| (!color.starts_with('@') && color == *was && was != now).then_some(color)).collect();
+            if tied.iter().any(Option::is_some) { places.insert(place, tied); }
+        }
+        Ok((!places.is_empty()).then_some(Self { theme, places }))
+    }
+
+    /// Gives the colors that got the name of another one their digits back, for `Following` to give them their new ones.
+    pub(crate) fn keep(&self, deck: &mut Deck) -> Result<()> {
+        each(deck, &mut |place, visit| {
+            let Some(tied) = self.places.get(&place) else { return };
+            let mut digits = tied.iter();
+            visit(&mut |color| {
+                let Some(Some(digits)) = digits.next() else { return };
+                if color.strip_prefix('@').and_then(|key| self.theme.get(key)).is_some_and(|old| old.eq_ignore_ascii_case(digits)) { color.clone_from(digits); }
+            });
+        })
     }
 }
 

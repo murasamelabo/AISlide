@@ -11,7 +11,7 @@ mod extended;
 #[path = "chart_style_numbers.rs"]
 mod numbers;
 pub(crate) use extended::{check_fills, read_extended, read_fills, settle_extended, takes_accents, BOX_FILL, FUNNEL_GAP};
-pub(crate) use numbers::{close_together, nice_step, percent_format, places, shown};
+pub(crate) use numbers::{close_together, decimals, nice_step, percent_format, places, shown};
 
 /// Marks the chart part of a styled chart, so that the reopened file gives the same options back. An application that does not know the
 /// extension ignores it: everything the look needs is ordinary chart formatting beside it.

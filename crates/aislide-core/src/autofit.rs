@@ -3,7 +3,7 @@
 //! `drawn`. An edit that changes how much room a text needs gives it the next scale (`refit`), as PowerPoint would. A text that shows in its
 //! own sizes has the scale `Autofit::FULL` as long as it is one that PowerPoint shrinks.
 
-use crate::{model::{Deck, Element, PlaceholderKind, Slide, TextFormat, element_list}, native::{A, child}, rich_text::{RichParagraph, RichRun, RunStyle}, Error, Result};
+use crate::{design::{Theme, slide_theme}, document::ImportedOrigin, model::{Deck, Element, PlaceholderKind, Slide, TextFormat, element_list}, native::{A, child}, rich_text::{RichParagraph, RichRun, RunStyle}, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -103,52 +103,78 @@ pub(crate) fn resized(old: &Element, new: &Element) -> bool {
     room(old) != room(new)
 }
 
-/// Gives a text that PowerPoint shrinks, and that an edit changed, the scale that fits it now. `before` is the deck before the edit. A scale
-/// that the edit itself gave stays, and so does that of a text with fields, whose words change without an edit.
-pub(crate) fn refit(before: &Deck, after: &mut Deck) {
-    let mut scales = Vec::new();
-    for (index, slide) in after.slides.iter().enumerate() {
+/// A text on its slide.
+#[derive(Clone, Copy)]
+struct Placed<'a> { deck: &'a Deck, slide: &'a Slide, element: &'a Element }
+
+impl Placed<'_> {
+    fn theme(&self) -> Option<&Theme> { slide_theme(self.slide, self.deck.design.as_ref()) }
+    /// The height that its frame has for it.
+    fn room(&self) -> f64 { self.element.content_frame()[3] }
+    /// How high it is with each of these scales. Without fonts nothing can be measured.
+    fn heights(&self, fits: &[Autofit]) -> Vec<Option<f64>> {
+        let elements: Vec<_> = fits.iter().map(|fit| { let mut element = self.element.clone(); set(&mut element, *fit); element }).collect();
+        crate::layout::text_extents(self.deck, self.slide, &elements.iter().collect::<Vec<_>>()).into_iter().map(|extent| extent.map(|(_, height)| height)).collect()
+    }
+}
+
+/// Gives a text that PowerPoint shrinks, and that an edit changed or gave another font by way of the theme, the scale that fits it now. `before`
+/// is the deck before the edit, and `origin` the file it was opened from. A scale that the edit itself gave stays, and so does that of a text
+/// with fields, whose words change without an edit, and that of a text that the file sets in another way than it is measured here.
+pub(crate) fn refit(origin: Option<&ImportedOrigin>, before: &Deck, after: &mut Deck) -> Result<()> {
+    let shrinks = |slide: &Slide| element_list(&slide.elements).into_iter().any(|element| format(element).is_some_and(|format| format.autofit.is_some()));
+    let mut changed = Vec::new();
+    for (index, slide) in after.slides.iter().enumerate().filter(|(_, slide)| shrinks(slide)) {
         let Some(source) = crate::text_styles::source(before, slide) else { continue };
         let old: BTreeMap<_, _> = element_list(&source.elements).into_iter().map(|element| (element.bounds().0, element)).collect();
         for element in element_list(&slide.elements) {
             let Some(old) = old.get(element.bounds().0) else { continue };
             let Some(fit) = format(element).and_then(|format| format.autofit) else { continue };
-            if format(old).and_then(|format| format.autofit) != Some(fit) || crate::fields::has_fields(element) || !resized(old, element) { continue; }
-            scales.push((index, element.bounds().0.to_owned(), next(after, slide, old, element, fit)));
+            if format(old).and_then(|format| format.autofit) != Some(fit) || crate::fields::has_fields(element) { continue; }
+            let (was, now) = (Placed { deck: before, slide: source, element: old }, Placed { deck: &*after, slide, element });
+            let same_fonts = match (was.theme(), now.theme()) { (Some(was), Some(now)) => crate::line_ends::same_fonts([was, now]), (None, None) => true, _ => false };
+            if resized(old, element) || !same_fonts && was.heights(&[fit]) != now.heights(&[fit]) { changed.push((index, was, now, fit)); }
         }
     }
+    if changed.is_empty() { return Ok(()); }
+    let texts: Vec<_> = changed.iter().map(|(_, _, now, _)| (now.slide, now.element.bounds().0)).collect();
+    let otherwise = match origin.filter(|origin| origin.native) { Some(origin) => crate::text_styles::set_otherwise(origin, &texts)?, None => vec![false; texts.len()] };
+    let scales: Vec<_> = changed.into_iter().zip(otherwise).filter(|(_, otherwise)| !otherwise).map(|((index, was, now, fit), _)| (index, now.element.bounds().0.to_owned(), next(was, now, fit))).collect();
     for (index, id, fit) in scales {
-        let _ = crate::text_styles::visit(&mut after.slides[index].elements, &mut |element| {
+        crate::text_styles::visit(&mut after.slides[index].elements, &mut |element| {
             if element.bounds().0 == id { set(element, fit); }
             Ok(())
-        });
+        })?;
     }
+    Ok(())
 }
 
 fn set(element: &mut Element, fit: Autofit) { if let Element::Text { format, .. } | Element::Shape { format, .. } = element { format.autofit = Some(fit); } }
 
-/// The largest step with which the new text takes no more of its frame than the old one did. PowerPoint found that this much fits, and it
-/// does not set its lines exactly as AISlide does, so the old text is a better measure than the frame alone. A text that takes much less
-/// than its frame was not shrunk for its frame, and one that has the smallest step or none may not have fitted it: there the frame counts,
-/// with what the lines of PowerPoint may take more than these. Where no step fits, as with an exact line spacing, which has no scale, a text
-/// is not made smaller for nothing.
-fn next(deck: &Deck, slide: &Slide, old: &Element, new: &Element, fit: Autofit) -> Autofit {
-    let room = |element: &Element| element.content_frame()[3];
-    let scaled = |fit: Autofit| { let mut element = new.clone(); set(&mut element, fit); element };
-    let measure = |elements: &[&Element]| -> Vec<Option<f64>> { crate::layout::text_extents(deck, slide, elements).into_iter().map(|extent| extent.map(|(_, height)| height)).collect() };
-    // Without fonts nothing can be measured, and the scale stays.
-    let [Some(before), Some(full)] = measure(&[old, &scaled(Autofit::FULL)])[..] else { return fit };
-    let fitted = (SMALLEST + 1..WHOLE).contains(&fit.font_scale) || before <= room(old) + 0.5;
-    let limit = if fitted { before * room(new) / room(old).max(1.0) } else { 0.0 }.max(room(new) / LINES);
-    if full <= limit + 0.5 { return Autofit::FULL; }
-    // With the size PowerPoint takes from the space between the lines, but for a title.
-    let title = format(new).and_then(|format| format.placeholder.as_ref()).is_some_and(|placeholder| placeholder.kind == PlaceholderKind::Title);
+/// The largest step with which the new text fits. PowerPoint took the largest one with which the old text did, and it does not set its lines
+/// exactly as AISlide does. Where the old text is too high for its frame here as well with the next larger step, both agree, and the frame is
+/// the measure. So a text gets its scale back when an edit is taken back. Otherwise the lines of PowerPoint take more than these, and the old
+/// text shows how much fits. A text that takes much less than its frame was not shrunk for its frame, and one that has the smallest step or none
+/// may not have fitted it: there the frame counts, with what the lines of PowerPoint may take more than these. Where no step fits, as with an
+/// exact line spacing, which has no scale, a text is not made smaller for nothing.
+fn next(old: Placed<'_>, new: Placed<'_>, fit: Autofit) -> Autofit {
+    // With the size PowerPoint takes from the space between the lines, but for a title. It may take nothing but that space.
+    let title = format(new.element).and_then(|format| format.placeholder.as_ref()).is_some_and(|placeholder| placeholder.kind == PlaceholderKind::Title);
     let line_reduction = |scale: u32| if fit != Autofit::FULL { fit.line_reduction } else if title { 0 } else if scale > 85_000 { 10_000 } else { 20_000 };
-    let mut steps: Vec<u32> = (SMALLEST..WHOLE).step_by(STEP as usize).chain([fit.font_scale].into_iter().filter(|scale| *scale < WHOLE)).collect();
-    steps.sort_unstable(); steps.dedup(); steps.reverse();
-    let steps: Vec<_> = steps.into_iter().map(|font_scale| Autofit { font_scale, line_reduction: line_reduction(font_scale) }).collect();
-    let elements: Vec<_> = steps.iter().map(|fit| scaled(*fit)).collect();
-    let heights = measure(&elements.iter().collect::<Vec<_>>());
-    let lowest = heights.iter().flatten().copied().fold(full, f64::min);
-    std::iter::once((Autofit::FULL, Some(full))).chain(steps.into_iter().zip(heights)).find(|(_, height)| height.is_some_and(|height| height <= limit.max(lowest) + 0.5)).map_or(fit, |(fit, _)| fit)
+    let mut scales: Vec<u32> = (SMALLEST..WHOLE).step_by(STEP as usize).chain([fit.font_scale].into_iter().filter(|scale| *scale < WHOLE)).collect();
+    scales.sort_unstable(); scales.dedup();
+    let mut steps = vec![Autofit::FULL];
+    if fit != Autofit::FULL && fit.font_scale == WHOLE { steps.push(fit); }
+    steps.extend(scales.into_iter().rev().map(|font_scale| Autofit { font_scale, line_reduction: line_reduction(font_scale) }));
+    let larger = steps.iter().position(|step| *step == fit).and_then(|at| at.checked_sub(1)).map(|at| steps[at]);
+    let measured = old.heights(&std::iter::once(fit).chain(larger).collect::<Vec<_>>());
+    let ([Some(before), ..], [Some(full)]) = (&measured[..], &new.heights(&steps[..1])[..]) else { return fit };
+    let (was, now) = (old.room(), new.room());
+    let fits = *before <= was + 0.5;
+    let agreed = fits && measured.get(1).copied().flatten().is_some_and(|larger| larger > was + 0.5);
+    let limit = if agreed { now } else if fits || larger.is_some() && fit.font_scale > SMALLEST { before * now / was.max(1.0) } else { 0.0 }.max(now / LINES);
+    if *full <= limit + 0.5 { return Autofit::FULL; }
+    let heights = new.heights(&steps);
+    let lowest = heights.iter().flatten().copied().fold(*full, f64::min);
+    steps.into_iter().zip(heights).find(|(_, height)| height.is_some_and(|height| height <= limit.max(lowest) + 0.5)).map_or(fit, |(fit, _)| fit)
 }

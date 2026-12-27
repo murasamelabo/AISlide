@@ -169,12 +169,13 @@ pub fn replace_text(document: &Document, expected_revision: u64, options: &text_
     let verified = check(document, expected_revision)?;
     let (mut next_deck, mut report, edited_targets) = text_ops::replace_with_report(document.deck.clone(), &document.parts, options)?;
     crate::line_ends::follow(&document.deck, &mut next_deck)?;
-    let overflow = overflow_warnings_for_targets(&next_deck, &edited_targets)?;
+    let mut result = replace_deck(verified, expected_revision, next_deck)?;
+    // A text that shrinks to fit its frame has its new scale only now.
+    let overflow = overflow_warnings_for_targets(&result.document.deck, &edited_targets)?;
     if options.on_overflow == text_ops::OverflowPolicy::Error && !overflow.is_empty() {
         let details = overflow.iter().map(|w| format!("{} ({})", w.element_id, w.message)).collect::<Vec<_>>().join("; ");
         return Err(Error::Invalid(format!("replace_text rejected by on_overflow=error due to TEXT_OVERFLOW: {details}")));
     }
-    let mut result = replace_deck(verified, expected_revision, next_deck)?;
     let stale = newly_stale_parts(document, &result.document);
     append_stale_part_warnings(&result.document.deck, &stale, &mut result.render_warnings);
     result.render_warnings.extend(overflow);

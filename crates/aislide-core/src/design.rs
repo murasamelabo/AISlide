@@ -405,21 +405,29 @@ pub(crate) fn put_on_layout(mut deck: Deck, slide_id: &str, layout_id: &str, pre
     validate_deck(&deck)?; Ok(deck)
 }
 
+/// The colors of an element that a theme can give: slots of the theme, or six digits. Those of the elements in a group are not among them.
+pub(crate) fn colors(element: &mut Element, run: &mut impl FnMut(&mut String)) {
+    // The first stop of a gradient is the fill of its shape.
+    if let Some(Some(visual)) = element.visual_mut() { visual.colors_mut().for_each(&mut *run); }
+    match element {
+        Element::Text { color, .. } | Element::Connector { color, .. } => run(color),
+        Element::Rect { fill, .. } => run(fill),
+        Element::Polygon { fill, stroke, .. } => { run(fill); run(stroke); }
+        Element::Shape { fill, stroke, color, .. } => { run(fill); run(stroke); run(color); }
+        Element::Chart { series, options, .. } => { for entry in series { run(&mut entry.color); } if let Some(color) = options.style.as_mut().and_then(|style| style.text_color.as_mut()) { run(color); } }
+        _ => {}
+    }
+}
+
 pub fn apply_theme(mut deck: Deck, mut theme: Theme) -> Result<Deck> {
     validate_theme(&theme)?;
     let previous = deck.design.as_ref().map(|design| design.theme.clone()).unwrap_or_default();
     theme.fonts.after_edit(&previous.fonts);
     let bind = |color: &mut String| { if let Some((key, _)) = previous.colors.iter().find(|(_, value)| value.eq_ignore_ascii_case(color)) { *color = format!("@{key}"); } };
     fn visit(elements: &mut [Element], bind: &impl Fn(&mut String)) {
-        // The first stop of a gradient is the fill of its shape.
-        for element in elements { if let Some(Some(visual)) = element.visual_mut() { visual.colors_mut().for_each(bind); } match element {
-            Element::Text { color, format, bold, .. } => { bind(color); if format.font_family.is_none() { format.font_family = Some(if *bold { "@major" } else { "@minor" }.into()); } }
-            Element::Rect { fill, .. } => bind(fill),
-            Element::Polygon { fill, stroke, .. } => { bind(fill); bind(stroke); }
+        for element in elements { colors(element, &mut |color| bind(color)); match element {
             // A shape without a font of its own has the one of the theme already.
-            Element::Shape { fill, stroke, color, .. } => { bind(fill); bind(stroke); bind(color); }
-            Element::Chart { series, options, .. } => { for entry in series { bind(&mut entry.color); } if let Some(color) = options.style.as_mut().and_then(|style| style.text_color.as_mut()) { bind(color); } }
-            Element::Connector { color, .. } => bind(color),
+            Element::Text { format, bold, .. } => if format.font_family.is_none() { format.font_family = Some(if *bold { "@major" } else { "@minor" }.into()); },
             Element::Group { children, .. } => visit(children, bind),
             _ => {}
         } }

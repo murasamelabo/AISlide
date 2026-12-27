@@ -169,7 +169,7 @@ fn tail(value: f64) -> (i32, i32) {
 }
 
 /// The decimals that a number has.
-fn decimals(value: f64) -> usize { let (tail, power) = tail(value); (tail - power).max(0) as usize }
+pub(crate) fn decimals(value: f64) -> usize { let (tail, power) = tail(value); (tail - power).max(0) as usize }
 
 /// The decimals that it takes to see the first digit of a number, none from 1 on.
 pub(crate) fn places(value: f64) -> usize { if value.is_finite() { (-digits(value).1).max(0) as usize } else { 0 } }
@@ -212,10 +212,10 @@ pub(crate) fn shown(value: f64, format: Option<&str>) -> (String, bool) {
         }
     }
     let groups = code[last..].bytes().take_while(|byte| *byte == b',').count();
-    let value = value / 1000.0_f64.powi(groups as i32);
+    let part = value / 1000.0_f64.powi(groups as i32);
     let short = format!("{}{}", &code[..last], &code[last + groups..]);
-    let text = format_chart_number(rounded(value, if power { decimals - digits(value).1 } else { decimals }), Some(&short));
-    if text.1 { text } else { format_chart_number(value, Some(&short)) }
+    let text = format_chart_number(rounded(part, if power { decimals - digits(part).1 } else { decimals }), Some(&short));
+    if text.1 { text } else { format_chart_number(value, Some(code)) }
 }
 
 #[cfg(test)]
@@ -278,6 +278,7 @@ mod tests {
             assert_eq!(shown(value, Some(code)), (text.into(), true), "{value} {code}");
         }
         assert_eq!(shown(1.23456, Some("[Red]0.0")), ("1.23456".into(), false), "a format that the preview does not know leaves the number as it is");
+        for code in ["$#,##0.0,,\"M\"", "[$¥-411]#,##0,"] { assert_eq!(shown(24_500_000.0, Some(code)), ("24500000".into(), false), "{code}: also where the format would drop groups of digits"); }
     }
 
     /// The numbers along an axis from `low` to `high`, as Office may divide it: any step of 1, 2 or 5 of a decimal place that gives 3 to 14 steps.

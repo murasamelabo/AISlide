@@ -290,6 +290,28 @@ impl Moved<'_> {
     }
 }
 
+/// Whether the file sets each of these texts, given by its slide and its identity, in another way than AISlide measures a text: in columns, without
+/// wrapping its lines, or turned. The model does not know that, and a scale worked out from such a measurement would be wrong.
+pub(crate) fn set_otherwise(origin: &ImportedOrigin, texts: &[(&Slide, &str)]) -> Result<Vec<bool>> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let opened = Origin::new(STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?);
+    let (package, native) = opened.native()?;
+    let styles = TextStyles::default();
+    let mut documents = BTreeMap::new();
+    Ok(texts.iter().map(|(slide, id)| {
+        let mut read = || -> Option<bool> {
+            let binding = native.slides.iter().find(|part| &part.id == slide.native_source_id.as_ref().unwrap_or(&slide.id)).filter(|part| part.nodes.contains_key(*id))?;
+            let document = documents.entry(&binding.path).or_insert_with(|| native::doc(&package, &binding.path)).as_ref()?;
+            let shape = shape(document, Some(binding), id)?;
+            let body = Body::read(child(shape, P, "txBody")?);
+            let _map = native::enter_part_color_map(&package, &binding.path);
+            let body = styles.chain_of(&package, &binding.path, shape).map_or(body, |chain| body.or(&chain.body));
+            Some([Loss::Vertical, Loss::Turned, Loss::Columns, Loss::Unwrapped].iter().any(|loss| body.lost[*loss as usize] == Some(true)))
+        };
+        read().unwrap_or(false)
+    }).collect())
+}
+
 /// Completes the texts that an edit changed or added, and those whose parents it changed. A text that was read from the file or was completed
 /// before stays as it is, so this may run after every edit. `before` is the deck before the edit, and `parts` are its managed parts.
 pub(crate) fn complete_edits(origin: &ImportedOrigin, parts: &[PartInstance], before: &Deck, after: &mut Deck) -> Result<()> {
