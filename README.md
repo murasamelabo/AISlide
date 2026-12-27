@@ -217,7 +217,7 @@ npm run encoding:check
 ./tools/verify-demo.ps1
 ```
 
-Failed Edge editor tests upload available screenshots, error contexts and Playwright traces as an `edge-e2e-failure-<run_attempt>` artifact on the failed Verify run, retained for seven days. Artifact collection does not retry or suppress the failing editor gate.
+Failed Edge editor tests upload available screenshots, error contexts and Playwright traces as an `edge-e2e-failure-<part>-<run_attempt>` artifact on the failed Verify run, retained for seven days. Artifact collection does not retry or suppress the failing editor gate.
 
 After `npm run tauri:build`, `npm run test:native:e2e` runs direct editing, IME, object insertion, master/theme/layout editing, Undo and the generation workflow in a separately owned Windows desktop WebView using a disposable profile and loopback fixture. It closes the test application and removes its debugging profile afterward. This interactive desktop check is separate from hosted CI.
 

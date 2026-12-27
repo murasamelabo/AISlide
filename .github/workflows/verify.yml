@@ -13,6 +13,15 @@ concurrency:
   group: verify-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  AISLIDE_AI_API_KEY: ''
+  AISLIDE_AI_ALLOW_REMOTE: '0'
+  CARGO_TERM_COLOR: always
+  # Workspace crates are rebuilt on every run, so incremental state is never reused, and tests need line tables rather than full debug information.
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 jobs:
   copilot-workflows:
     runs-on: ubuntu-latest
@@ -26,44 +35,38 @@ jobs:
           node-version: '24'
       - name: Test Copilot workflow behavior without credentials
         run: node --test tools/copilot-workflows.test.mjs
-  windows:
+  # The Windows checks run side by side. Each job builds what it needs, so none waits for another; the longest one, the Rust tests,
+  # sets the duration. The limits leave room for a run without a cache on a slow machine.
+  windows-rust:
     runs-on: windows-2025
-    # The job runs 40-60 minutes and grows with the test suite; a 60-minute limit has already cancelled one run. A run without a
-    # cache for the dependencies (after they or the build profiles change) builds them twice, for the tests (dev) and optimized
-    # for the served CLI (dev-opt). That run is estimated at 75-90 minutes; it has not been measured.
-    timeout-minutes: 120
-    env:
-      AISLIDE_AI_API_KEY: ''
-      AISLIDE_AI_ALLOW_REMOTE: '0'
-      CARGO_TERM_COLOR: always
-      # Workspace crates are rebuilt on every run, so incremental state is never reused, and tests need line tables rather than full debug information.
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: ./.github/actions/windows-setup
         with:
-          node-version: '24'
-          cache: npm
-      - name: Install dependencies
-        run: npm ci
-      - name: Configure Rust
-        run: rustup default stable
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          cache: tests
+          npm: 'false'
+      - name: Test shared document core
+        run: node tools/cargo.mjs test --workspace --locked
+  windows-node:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/windows-setup
         with:
+          cache: node
           workspaces: |
             . -> target
             apps/studio/src-tauri -> target
       - name: Check source encoding
         run: npm run encoding:check
+      - name: Test the rules of this workflow
+        run: node --test tools/verify-workflow.test.mjs
       - name: Test Windows setup configuration
         run: npm run test:setup
       - name: Test bundled icon metadata
         run: npm run test:icons
-      - name: Test shared document core
-        run: node tools/cargo.mjs test --workspace --locked
       - name: Build headless CLI
         run: npm run core:build -- --locked
       - name: Test strict and Office histogram validation
@@ -96,21 +99,51 @@ jobs:
           node tools/javascript-lab-demo.mjs --out .artifacts\javascript-expression-lab
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/verify-javascript-lab.mjs --directory .artifacts\javascript-expression-lab
-      - name: Test editor in Edge
-        id: editor_e2e
-        run: npm run test:e2e
-      - name: Upload Edge failure diagnostics
-        if: ${{ failure() && steps.editor_e2e.outcome == 'failure' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: edge-e2e-failure-${{ github.run_attempt }}
-          path: .artifacts\playwright
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 7
       - name: Test generation in Edge with a local fixture
         run: npm run test:generation:e2e
       - name: Test native request management
         run: npm run test:native -- --locked
       - name: Build embedded desktop application
         run: npm run tauri:build -- --locked
+  windows-browser:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/windows-setup
+        with:
+          cache: browser
+      - name: Build headless CLI
+        run: npm run core:build -- --locked
+      - name: Test editor in Edge
+        id: editor_e2e
+        run: npm run test:e2e -- --shard=${{ matrix.part }}/2
+      - name: Upload Edge failure diagnostics
+        if: ${{ failure() && steps.editor_e2e.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: edge-e2e-failure-${{ matrix.part }}-${{ github.run_attempt }}
+          path: .artifacts\playwright
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
+  # The rule of the main branch requires a check with this name. It has to run in every case: GitHub counts a check that was
+  # skipped as passed, and this one would be skipped as soon as one of the jobs above failed.
+  windows:
+    if: always()
+    needs: [windows-rust, windows-node, windows-browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every Windows job to have passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
