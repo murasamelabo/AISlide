@@ -1308,14 +1308,17 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 				holdAttachments(review, url.searchParams.get('holding'));
 				return sendJson(response, 200, pageState(review, openDeck(deck_id)));
 			}
-			// The slides and the comments each say of which making they are (settle). A page that shows an earlier content of the deck gives the
-			// hash of it (from), and gets the names that its slides and elements have now, or null when they are the same. It gives the hash of
-			// each content that it knows names of: the one that it shows, and the one on which the user chose the target of a new comment.
+			// The slides and the comments each say of which making they are (settle), and the slides at which step of its history the deck is. A
+			// page that shows an earlier step gives its ID (from), and gets the names that its slides and elements have now, or null when they are
+			// the same. It gives the ID of each step that it knows names of: the one that it shows, and the one at which the user chose the target
+			// of a new comment.
 			if (route === '/layout') {
 				const open = openDeck(deck_id);
 				const { layout } = snapshotOf(review, open, open.summary());
 				const known = url.searchParams.getAll('from');
-				return sendJson(response, 200, { ...layout, making: review.making, ...(known.length ? { names: Object.fromEntries(known.map(hash => [hash, histories.get(deck_id).names(hash)])) } : {}) });
+				const makings = histories.get(deck_id);
+				const slides = layout.slides.map(({ id, elements }) => [id, elements.filter(({ layer }) => layer === 'slide').map(element => element.id)]);
+				return sendJson(response, 200, { ...layout, making: review.making, step: makings.step, ...(known.length ? { names: Object.fromEntries(known.map(step => [step, makings.names(step, slides)])) } : {}) });
 			}
 			if (route === '/comments') return sendJson(response, 200, { version: review.version, making: review.making, comments: review.comments });
 			const page = /^\/pages\/(\d{1,5})$/.exec(route);

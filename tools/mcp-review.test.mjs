@@ -395,7 +395,7 @@ const randomly = seed => () => {
 };
 
 test('a comment is followed to the same slide and element over any rebuilds, edits, undos and redos of its deck, also when a content comes again', () => {
-  const seen = { crossed: 0, again: 0, back: 0, told: 0 };
+  const seen = { crossed: 0, again: 0, back: 0, told: 0, same: 0 };
   for (let seed = 1; seed <= 6; seed += 1) {
     const random = randomly(seed);
     const shuffled = list => list.map(value => [random(), value]).sort(([one], [other]) => one - other).map(([, value]) => value);
@@ -424,6 +424,8 @@ test('a comment is followed to the same slide and element over any rebuilds, edi
     // The contents in the order in which the deck had them, and the pairs of which the second was made anew from the first.
     const log = [now];
     const pairs = new Set();
+    // The steps of its history in the order in which the deck was at them, each with its content.
+    const visits = [{ step: makings.step, content: now }];
     const where = () => new Map(comments.map(({ id }) => [id, makings.place(id)]));
     for (let step = 0; step < 170; step += 1) {
       const [before, number, places] = [now, makings.number, where()];
@@ -462,7 +464,10 @@ test('a comment is followed to the same slide and element over any rebuilds, edi
           now = to;
         }
       }
-      if (now !== before) log.push(now);
+      if (now !== before) {
+        log.push(now);
+        visits.push({ step: makings.step, content: now });
+      }
       const crossed = [`${before.hash} ${now.hash}`, `${now.hash} ${before.hash}`].some(pair => pairs.has(pair));
       seen.crossed += Number(crossed && act >= 0.55);
 
@@ -490,13 +495,37 @@ test('a comment is followed to the same slide and element over any rebuilds, edi
       const moved = [...places].some(([id, { slide_id, element_id }]) => slide_id !== makings.place(id).slide_id || element_id !== makings.place(id).element_id);
       assert.deepEqual([makings.number > number, makings.number < number], [crossed || moved, false], at);
 
-      // A page that shows an earlier content is told where its things went from there, over the contents since the deck left it last.
-      for (const shown of shuffled([...new Set(log)]).slice(0, 4)) {
+      // A page that shows an earlier step is told where its things went from there, over the steps since the deck left it last, and each of them
+      // goes the way of a comment on it.
+      const present = [...now.slides.values()].map(({ id, elements }) => [id, [...elements.values()]]);
+      for (const { step: from, content: shown } of shuffled([...new Map(visits.map(visit => [visit.step, visit])).values()]).slice(0, 4)) {
         const way = [];
-        for (let from = shown; from.hash !== now.hash; from = way.at(-1)) way.push(log[log.lastIndexOf(from) + 1]);
-        const remade = way.some((next, index) => { const from = way[index - 1] ?? shown; return pairs.has(`${from.hash} ${next.hash}`) || pairs.has(`${next.hash} ${from.hash}`); });
-        assert.deepEqual(makings.names(shown.hash), remade ? names(shown, now, way) : null, `${at}: ${shown.hash}`);
+        for (let step = from; step !== makings.step; step = way.at(-1).step) way.push(visits[visits.findLastIndex(visit => visit.step === step) + 1]);
+        const contents = way.map(({ content }) => content);
+        const remade = contents.some((next, index) => { const last = contents[index - 1] ?? shown; return pairs.has(`${last.hash} ${next.hash}`) || pairs.has(`${next.hash} ${last.hash}`); });
+        const stays = (slide, element) => {
+          const known = new Map([[shown.hash, 2]]);
+          let found = 2;
+          for (const { hash, slides } of contents) {
+            const there = !slides.has(slide) ? 0 : element === undefined || slides.get(slide).elements.has(element) ? 2 : 1;
+            found = Math.max(Math.min(found, there), known.get(hash) ?? 0);
+            known.set(hash, found);
+          }
+          return found === 2;
+        };
+        const expected = [...shown.slides].filter(([slide]) => stays(slide)).map(([slide, { id, elements }]) => {
+          const own = now.slides.get(slide);
+          return [id, { slide_id: own.id, elements: Object.fromEntries([...elements].filter(([element]) => stays(slide, element)).map(([element, name]) => [name, own.elements.get(element)])) }];
+        });
+        // What is told about slides and elements that this step does not have, but another one on the way, is nothing that a page asks for.
+        const asked = names => Object.fromEntries([...shown.slides.values()].filter(({ id }) => names[id]).map(({ id, elements }) => {
+          const { slide_id, elements: told } = names[id];
+          return [id, { slide_id, elements: Object.fromEntries([...elements.values()].filter(name => name in told).map(name => [name, told[name]])) }];
+        }));
+        const told = makings.names(from, present);
+        assert.deepEqual(told && asked(told), remade ? Object.fromEntries(expected) : null, `${at}: from ${shown.hash}`);
         seen.told += Number(remade);
+        seen.same += Number(remade && shown.hash === now.hash);
       }
 
       // The user comments on a slide, on one of its elements, on something that its layout draws and on something drawn by hand.
@@ -513,7 +542,7 @@ test('a comment is followed to the same slide and element over any rebuilds, edi
       }
     }
   }
-  assert.ok(seen.crossed > 100 && seen.again > 40 && seen.back > 100 && seen.told > 1000, JSON.stringify(seen));
+  assert.ok(seen.crossed > 100 && seen.again > 40 && seen.back > 100 && seen.told > 1000 && seen.same > 10, JSON.stringify(seen));
 });
 
 test('whatever contents come again, an edit by hand moves no comment, and an undo and a redo take each one to where it was at that step', () => {
@@ -584,8 +613,67 @@ test('whatever contents come again, an edit by hand moves no comment, and an und
   assert.ok(seen.met > 2000 && seen.edited > 5000 && seen.stepped > 5000 && seen.told > 5000 && seen.kept > 500, JSON.stringify(seen));
 });
 
-test('the last contents of a deck are known, more than its undo history leads to, and nothing is said about what came before them', () => {
+test('what a page is about to comment on goes the way of a comment that was put there at that step, whatever contents come again', () => {
+  const seen = { stayed: 0, moved: 0, gone: 0, apart: 0 };
+  for (let seed = 1; seed <= 12; seed += 1) {
+    const random = randomly(seed);
+    const pick = list => list[Math.floor(random() * list.length)];
+    const shuffled = list => list.map(value => [random(), value]).sort(([one], [other]) => one - other).map(([, value]) => value);
+    const [slides, elements] = [['slide-1', 'slide-2', 'slide-3'], ['part-1', 'part-2', 'part-3']];
+    const report = () => { const turned = shuffled(slides); return Object.fromEntries(slides.map((slide, at) => [slide, random() < 0.2 ? null : { slide_id: turned[at], elements: Object.fromEntries(shuffled(elements).flatMap((element, at) => (random() < 0.1 ? [] : [[elements[at], element]]))) }])); };
+    const present = slides.map(slide => [slide, elements]);
+    let hash = 'one';
+    const makings = createMakings(hash);
+    const steps = [];
+    for (let count = 0; count < 40; count += 1) {
+      // A comment on each slide and on each element.
+      const comments = present.flatMap(([slide_id, elements]) => [null, ...elements].map(element_id => ({ id: `${count} ${slide_id} ${element_id}`, slide_id, element_id })));
+      for (const { id, slide_id, element_id } of comments) makings.put({ id, slide_id, element_id, element_layer: element_id && 'slide', element_path: element_id ? [element_id] : [] });
+      steps.push({ step: makings.step, comments });
+      const next = pick(['one', 'two', 'three', 'four'].filter(other => other !== hash));
+      if (random() < 0.5) makings.rebuilt(hash, next, report()); else makings.edited(next);
+      hash = next;
+      for (const { step, comments } of steps) {
+        const names = makings.names(step, present);
+        for (const { id, slide_id, element_id } of comments) {
+          const [place, what] = [makings.place(id), `seed ${seed}, step ${count}, comment ${id}`];
+          const slide = names ? names[slide_id] : { slide_id, elements: { [element_id]: element_id } };
+          const element = slide?.elements[element_id];
+          if (element_id === null) assert.equal(place.slide_id, slide?.slide_id ?? '', what);
+          else if (element) assert.deepEqual([place.slide_id, place.element_id], [slide.slide_id, element], what);
+          // A page takes an element only on the slide on which it takes the point. A comment on the element alone may be found on another one.
+          else assert.ok(!place.element_id || place.slide_id !== slide?.slide_id, what);
+          seen[element_id && !element ? (place.element_id ? 'apart' : 'gone') : !slide ? 'gone' : slide.slide_id === slide_id && (!element_id || element === element_id) ? 'stayed' : 'moved'] += 1;
+        }
+      }
+    }
+  }
+  assert.ok(seen.stayed > 5000 && seen.moved > 5000 && seen.gone > 5000, JSON.stringify(seen));
+});
+
+test('two steps with the same content have names of their own: a page that shows the first one is told where its card is at the other', () => {
+  const makings = createMakings('content');
+  const first = makings.step;
+  const all = [['slide-1', ['north', 'south']]];
+  // The report has the two cards in the other order. Then somebody writes the words of each into the other one, which gives the first content.
+  const turned = { 'slide-1': { slide_id: 'slide-1', elements: { north: 'south', south: 'north' } } };
+  makings.put({ id: 'c1', slide_id: 'slide-1', element_id: 'north', element_layer: 'slide', element_path: ['north'] });
+  makings.rebuilt('content', 'turned', turned);
+  makings.edited('content');
+  assert.deepEqual([makings.names(first, all), makings.place('c1').element_id], [turned, 'south']);
+  makings.restored('turned', true, null);
+  makings.restored('content', true, undone(turned));
+  assert.deepEqual([makings.step, makings.names(first, all), makings.place('c1').element_id], [first, null, 'north'], 'at the first step again');
+  // What a report leaves out is there again with the content of before. The names of the report say nothing of it.
+  makings.rebuilt('content', 'without', { 'slide-1': null });
+  assert.deepEqual([makings.names(first), makings.place('c1').slide_id], [{}, '']);
+  makings.edited('content');
+  assert.deepEqual([makings.names(first, all), makings.place('c1').element_id], [{ 'slide-1': { slide_id: 'slide-1', elements: { north: 'north', south: 'south' } } }, 'north']);
+});
+
+test('the last steps of a deck are known, more than its undo history leads to, and nothing is said about what came before them', () => {
   const makings = createMakings('content-0');
+  const steps = [makings.step];
   // Each report has the last of three slides in front.
   const turned = slide => ({ slide_id: `slide-${slide % 3 + 1}`, elements: { [`s${slide}-title`]: `s${slide % 3 + 1}-title` } });
   const successors = { 'slide-1': turned(1), 'slide-2': turned(2), 'slide-3': turned(3) };
@@ -596,14 +684,15 @@ test('the last contents of a deck are known, more than its undo history leads to
   for (let count = 1; count <= 200; count += 1) {
     makings.rebuilt(`content-${count - 1}`, `content-${count}`, successors);
     assert.deepEqual(makings.place('c1'), title(count), `after ${count} rebuilds`);
+    steps.push(makings.step);
   }
-  // A page that shows an earlier content is told the names of now, or that it knows nothing any more, but never other names.
+  // A page that shows an earlier step is told the names of now, or that nothing is known any more, but never other names.
   for (let back = 1; back <= 200; back += 1) {
-    const [names, turns] = [makings.names(`content-${200 - back}`), back % 3];
+    const [names, turns] = [makings.names(steps[200 - back]), back % 3];
     const known = Object.fromEntries([1, 2, 3].map(slide => [`slide-${slide}`, { slide_id: title(slide - 1 + turns).slide_id, elements: { [`s${slide}-title`]: title(slide - 1 + turns).element_id } }]));
     assert.deepEqual(names, back <= 60 || Object.keys(names).length ? known : {}, `${back} rebuilds behind`);
   }
-  assert.deepEqual([makings.names('content-0'), makings.names('no-content')], [{}, {}]);
+  assert.deepEqual([steps[0], 'no-step', '', 0].map(step => makings.names(step)), [{}, {}, {}, {}]);
 
   // A full undo history leads 30 steps back, and on again.
   for (let back = 1; back <= 30; back += 1) {
@@ -633,16 +722,18 @@ test('an undo of a rebuild that nobody told leaves nothing in its place, and the
     assert.deepEqual([Math.sign(makings.number - number), makings.place('c1')], [Number(moved), expected]);
   };
   makings.put({ id: 'c1', element_layer: 'slide', ...titled });
+  const first = makings.step;
   step(() => makings.edited('edited'), false, titled);
+  const edited = makings.step;
   step(() => makings.restored('first', true, null), false, titled);
   step(() => makings.restored('before', true, {}), true, gone);
-  assert.deepEqual([makings.names('first'), makings.names('before')], [{}, null]);
+  assert.deepEqual([makings.names(first), makings.names(makings.step)], [{}, null]);
   step(() => makings.restored('first', false, {}), true, titled);
   step(() => makings.restored('edited', false, null), false, titled);
   // What is told to be there again under its name stays, and nothing else.
   const same = { 'slide-2': { slide_id: 'slide-2', elements: { 's2-title': 's2-title' } } };
   step(() => makings.restored('partly', false, same), true, titled);
-  assert.deepEqual(makings.names('edited'), same);
+  assert.deepEqual(makings.names(edited), same);
   step(() => makings.restored('edited', true, null), false, titled);
   // The report of the first content again, after one without the slide: the comment is where the user put it. An edit by hand then gives a
   // content that the deck had before, with another place for a comment, although no name changes.
@@ -1637,9 +1728,9 @@ test('a page that shows the slides from before a rebuild gets the names that the
     const shown = await deck.read('/layout');
     assert.ok(!('names' in shown), 'a page that shows nothing yet has no names to change');
     await deck.rebuild(background, training, cards('Offices', north, east));
-    // The page gives the hash of each content that it has names of, and finds the names of now under it.
-    const from = (...hashes) => deck.read(`/layout?${hashes.map(hash => `from=${hash}`).join('&')}`);
-    const { names: { [shown.hash]: names }, ...now } = await from(shown.hash);
+    // The page gives the ID of each step that it has names of, and finds the names of now under it.
+    const from = (...steps) => deck.read(`/layout?${steps.map(step => `from=${step}`).join('&')}`);
+    const { names: { [shown.step]: names }, ...now } = await from(shown.step);
     const slideIds = names => Object.fromEntries(Object.entries(names).map(([id, { slide_id }]) => [id, slide_id]));
     assert.deepEqual(slideIds(names), { 'slide-1': 'slide-1', 'slide-3': 'slide-4', 'slide-4': 'slide-3' }, 'the slide with the costs is gone');
     // Under its new name, each element says what it said, but for the page number. The card that was left out has no name.
@@ -1651,10 +1742,10 @@ test('a page that shows the slides from before a rebuild gets the names that the
     }
     assert.ok(!(labelled(shown.slides[2], 'South').id in names['slide-3'].elements));
 
-    // The names of the slides that it shows already are the same, and nothing is said about a content that the deck never had.
+    // The names of the slides that it shows already are the same, and nothing is said about a step at which the deck never was.
     const { comments_version: version } = await deck.read('');
     assert.deepEqual(await deck.read('/layout'), now);
-    assert.deepEqual(await from(now.hash, shown.hash, 'x', ''), { ...now, names: { [now.hash]: null, [shown.hash]: names, x: {}, '': {} } });
+    assert.deepEqual(await from(now.step, shown.step, 'x', ''), { ...now, names: { [now.step]: null, [shown.step]: names, x: {}, '': {} } });
     assert.deepEqual(await deck.read('/comments'), { version, making: now.making, comments: [] });
 
     // The user has chosen the target of a comment on a slide from before the rebuild. Its ID belongs to another slide now. Under its new ID
@@ -1675,18 +1766,43 @@ test('a page that shows the slides from before a rebuild gets the names that the
     // Over an undo, the names go the other way. The answer to a save says of which making its comment is, as the list does. A page takes the
     // slides and the comments of one number, which no other making of the deck has, although its slides are those from before the rebuild.
     await deck.undo();
-    const { names: undone, ...back } = await from(now.hash, shown.hash);
+    const { names: undone, ...back } = await from(now.step, shown.step);
     assert.deepEqual(await saved('/comments/c1', { action: 'edit', version: 1 }), [200, back.making, 'slide-3']);
     assert.ok(shown.making < now.making && now.making < back.making);
-    assert.deepEqual([slideIds(undone[now.hash]), undone[shown.hash]], [{ 'slide-1': 'slide-1', 'slide-3': 'slide-4', 'slide-4': 'slide-3' }, null]);
+    assert.deepEqual([slideIds(undone[now.step]), undone[shown.step]], [{ 'slide-1': 'slide-1', 'slide-3': 'slide-4', 'slide-4': 'slide-3' }, null]);
     assert.deepEqual((await deck.read('/comments')).comments.map(({ slide_id }) => slide_id), ['slide-3', 'slide-1']);
     assert.deepEqual(back, { ...shown, making: back.making, revision: back.revision });
 
     // A page that reads the undo and another rebuild in one go finds the names of what the first rebuild had left out, too.
     await deck.rebuild(training, costs, cards('Offices', south, north, east));
-    const { names: { [shown.hash]: straight }, slides } = await from(now.hash, shown.hash);
+    const { names: { [shown.step]: straight }, slides } = await from(now.step, shown.step);
     assert.deepEqual(slideIds(straight), { 'slide-1': 'slide-1', 'slide-2': 'slide-3', 'slide-3': 'slide-4', 'slide-4': 'slide-2' });
     assert.equal(straight['slide-3'].elements[labelled(shown.slides[2], 'South').id], labelled(slides[3], 'South').id);
+  } finally { await deck.close(); }
+});
+
+test('a page that was open over a rebuild, and an edit by hand that gives the content of before, is told where its cards are', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([cards('Offices', north, south, east)]);
+  try {
+    const { deck_id, call } = deck;
+    const shown = await deck.read('/layout');
+    const [card, other] = ['North', 'South'].map(words => labelled(shown.slides[1], words).id);
+    await deck.comment({ slide_id: 'slide-2', element_id: card, element_layer: 'slide', text: 'Synthetic request' });
+    const before = await call('get_document', { deck_id });
+    await deck.rebuild(cards('Offices', south, north, east));
+    const { revision } = await call('get_deck_summary', { deck_id });
+    await call('apply_transaction', { deck_id, expected_revision: revision, operations: ['deck', 'report'].map(name => ({ op: 'replace', path: `/${name}`, value: before[name] })) });
+    const now = await deck.read(`/layout?from=${shown.step}`);
+    assert.equal(now.hash, shown.hash, 'the content is that of before');
+    // The comment stays on its card, whose words somebody has changed, and what the user is about to comment on goes the same way.
+    const [{ slide_id, element_id }] = (await deck.read('/comments')).comments;
+    assert.deepEqual([slide_id, element_id], ['slide-2', other]);
+    const { [shown.step]: { 'slide-2': offices } } = now.names;
+    assert.deepEqual([offices.slide_id, offices.elements[card]], ['slide-2', other]);
+    await deck.undo();
+    await deck.undo();
+    const { names, step } = await deck.read(`/layout?from=${now.step}&from=${shown.step}`);
+    assert.deepEqual([step, names[shown.step], names[now.step]['slide-2'].elements[other]], [shown.step, null, card]);
   } finally { await deck.close(); }
 });
 
@@ -2874,7 +2990,8 @@ test('a comment is followed over any number of rebuilds, and one whose slide the
     const url = new URL((await service.open(deck_id)).url);
     const api = (path, options = {}) => http(`${url.origin}/api/decks/${deck_id}${path}`, { ...options, headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
     const layout = async (query = '') => JSON.parse((await api(`/layout${query}`)).body);
-    for (const { id: slide_id, fingerprint: slide_fingerprint } of (await layout()).slides) {
+    const first = await layout();
+    for (const { id: slide_id, fingerprint: slide_fingerprint } of first.slides) {
       assert.equal((await api('/comments', { method: 'POST', body: JSON.stringify({ slide_id, slide_fingerprint, text: 'Synthetic request' }) })).status, 201);
     }
     const places = () => service.list(deck_id).comments.map(comment => comment.slide_id);
@@ -2901,8 +3018,8 @@ test('a comment is followed over any number of rebuilds, and one whose slide the
       service.restored(deck_id, 'redo', null, null, { names: names(count) });
       assert.deepEqual(places(), expected(count), `${count} rebuilds, an undo and a redo`);
     }
-    // A page that still shows the first content gets no names for it: nothing tells where its slides are.
-    assert.deepEqual((await layout(`?from=${contents[0]}`)).names, { [contents[0]]: {} });
+    // A page that still shows the first step gets no names for it: nothing tells where its slides are.
+    assert.deepEqual((await layout(`?from=${first.step}`)).names, { [first.step]: {} });
     // A full undo history leads 30 steps back, here over the rebuild that left out the slide of a comment made long before.
     for (let count = 149; count >= 120; count -= 1) {
       summary.hash = contents[count];

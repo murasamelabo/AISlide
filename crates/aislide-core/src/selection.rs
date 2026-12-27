@@ -341,15 +341,17 @@ pub(crate) fn transform(element: &mut Element, origin: [f64; 2], destination: [f
             for child in children { follow(child, [0.0, 0.0], child_scale)?; }
             *view_width = *width; *view_height = *height;
         }
-        Element::Text { font_size, format, .. } => { crate::rich_text::scale_frame(font_size, &format.paragraphs, scalar); scale_paragraphs(format, scale)?; }
+        Element::Text { font_size, format, .. } => { crate::rich_text::scale_frame(font_size, &format.paragraphs, scalar); scale_paragraphs(format, scale)?; readable(format, scalar)?; }
         Element::Table { width, height, font_size, format, .. } => {
             *font_size *= scalar;
             format.follow_frame(*width, *height);
+            // The words of a cell get no smaller than a table can say, and those that are so already stay as they are.
+            let least: Vec<_> = format.run_sizes().map(|size| size.min(8.0)).collect();
             format.scale_cells(scale[0], scale[1], scalar);
             for text in format.cell_texts() { scale_paragraphs(text, scale)?; }
-            if format.run_sizes().any(|size| *size < 8.0) { return Err(small_run()); }
+            for (size, least) in format.run_sizes().zip(least) { *size = size.max(least); }
         }
-        Element::Shape { font_size, stroke_width, format, .. } => { crate::rich_text::scale_frame(font_size, &format.paragraphs, scalar); *stroke_width *= scalar; scale_paragraphs(format, scale)?; }
+        Element::Shape { font_size, stroke_width, format, .. } => { crate::rich_text::scale_frame(font_size, &format.paragraphs, scalar); *stroke_width *= scalar; scale_paragraphs(format, scale)?; readable(format, scalar)?; }
         Element::Polygon { stroke_width, .. } | Element::Connector { stroke_width, .. } => *stroke_width *= scalar,
         Element::Chart { options, .. } => if let Some(style) = options.style.as_mut() { style.text_size = (style.text_size * scalar).clamp(8.0, 40.0); },
         Element::Rect { .. } | Element::Picture { .. } => {}
@@ -478,7 +480,12 @@ pub(crate) fn settle_groups(before: &Deck, deck: &mut Deck, managed: [&dyn Fn(&s
     Ok(())
 }
 
-fn small_run() -> Error { Error::Invalid("scaled run font size must be at least 8 pixels".into()) }
+/// Refuses a text whose words get smaller than a frame can say. Those that are so already, such as an exponent, do not keep it from getting larger.
+fn readable(format: &TextFormat, scalar: f64) -> Result<()> {
+    let small = format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).any(|run| run.style.font_size.is_some_and(|size| size < 8.0));
+    if small && scalar < 1.0 { return Err(Error::Invalid("scaled run font size must be at least 8 pixels".into())); }
+    Ok(())
+}
 
 /// Scales the text of a frame with it, and what is measured from its edges.
 fn scale_paragraphs(format: &mut TextFormat, scale: [f64; 2]) -> Result<()> {
@@ -491,12 +498,7 @@ fn scale_paragraphs(format: &mut TextFormat, scale: [f64; 2]) -> Result<()> {
         Ok(result as i32)
     };
     for paragraph in &mut format.paragraphs {
-        for run in &mut paragraph.runs {
-            if let Some(size) = &mut run.style.font_size {
-                crate::rich_text::scale_run(size, scalar);
-                if !size.is_finite() || *size < 8.0 { return Err(small_run()); }
-            }
-        }
+        for size in paragraph.runs.iter_mut().filter_map(|run| run.style.font_size.as_mut()) { crate::rich_text::scale_run(size, scalar); }
         for value in [&mut paragraph.margin_left, &mut paragraph.indent].into_iter().flatten() { *value = integer(*value, scale[0])?; }
         for tab in &mut paragraph.tabs { tab.position = integer(tab.position, scale[0])?; }
         for spacing in [&mut paragraph.line_spacing, &mut paragraph.space_before, &mut paragraph.space_after].into_iter().flatten() {

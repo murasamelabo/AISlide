@@ -4,7 +4,7 @@ import type { Design, Element, Slide, Theme, SelectionOperation, TableOperation 
 import { InlineEditor } from './InlineEditor'
 import { ShapeSurface } from './ShapeSurface'
 import { cssColor, displayFieldElement, mirroredShift, textStyle } from './design'
-import { moveLimits } from './move-limits'
+import { moveLimits, sizeWithin } from './move-limits'
 import type { MenuPosition } from './ContextMenu'
 import { RichTextSurface } from './RichTextSurface'
 import { TableSurface } from './TableSurface'
@@ -135,7 +135,8 @@ export function SlideSurface({ slide, pageNumber, design, width = 1280, height =
       return { ...current.preview, x: Math.max(element.x + limits.left, Math.min(element.x + limits.right, Math.round(element.x + horizontal))), y: Math.max(element.y + limits.top, Math.min(element.y + limits.bottom, Math.round(element.y + vertical))) }
     }
     const angle = gesture.current?.originals.length === 1 ? (element.type === 'shape' ? element.rotation : visualOf(element)?.rotation ?? 0) * Math.PI / 180 : 0
-    return { ...current.preview, width: Math.max(1, Math.min(width - element.x, Math.round(element.width + horizontal * Math.cos(angle) + vertical * Math.sin(angle)))), height: Math.max(1, Math.min(height - element.y, Math.round(element.height - horizontal * Math.sin(angle) + vertical * Math.cos(angle)))) }
+    const wanted = { width: Math.round(element.width + horizontal * Math.cos(angle) + vertical * Math.sin(angle)), height: Math.round(element.height - horizontal * Math.sin(angle) + vertical * Math.cos(angle)) }
+    return { ...current.preview, ...sizeWithin(gesture.current?.originals ?? [element], { width, height }, wanted) }
   }
   function moveGesture(event: ReactPointerEvent<HTMLButtonElement>) {
     const current = gesture.current
@@ -266,9 +267,9 @@ export function SlideSurface({ slide, pageNumber, design, width = 1280, height =
           onPointerUp={finishGesture}
           onPointerCancel={cancelGesture}
           onLostPointerCapture={cancelGesture}
-          onKeyDown={(event) => { if (event.key === 'Escape' && gesture.current) { event.preventDefault(); event.stopPropagation(); cancelGesture(); return }; if (gesture.current) return; const amount = event.shiftKey ? 10 : 1; const delta = { ArrowLeft: [-amount, 0], ArrowRight: [amount, 0], ArrowUp: [0, -amount], ArrowDown: [0, amount] }[event.key]; if (!delta) return; event.preventDefault(); void onResize(element.id, Math.max(1, Math.min(width - element.x, element.width + delta[0])), Math.max(1, Math.min(height - element.y, element.height + delta[1]))) }}><span /></button>}
+          onKeyDown={(event) => { if (event.key === 'Escape' && gesture.current) { event.preventDefault(); event.stopPropagation(); cancelGesture(); return }; if (gesture.current) return; const amount = event.shiftKey ? 10 : 1; const delta = { ArrowLeft: [-amount, 0], ArrowRight: [amount, 0], ArrowUp: [0, -amount], ArrowDown: [0, amount] }[event.key]; if (!delta) return; event.preventDefault(); const size = sizeWithin([element], { width, height }, { width: element.width + delta[0], height: element.height + delta[1] }); void onResize(element.id, size.width, size.height) }}><span /></button>}
       </div>})}
-      {ids.length > 1 && frameBounds && !selectionLocked && !activeEditing && <div className="selection-frame" style={{ left: frameBounds.x, top: frameBounds.y, width: frameBounds.width, height: frameBounds.height }}>{onSelect && onSelectionTransform && <button type="button" className="resize-handle" aria-label="Resize selection" style={{ width: 24 / scale, height: 24 / scale, right: -8 / scale, bottom: -8 / scale }} onPointerDown={(event) => beginGesture(event, selectedElements[0], 'resize')} onPointerMove={moveGesture} onPointerUp={finishGesture} onPointerCancel={cancelGesture} onLostPointerCapture={cancelGesture} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); cancelGesture(); return }; if (disabled || gesture.current) return; const amount = event.shiftKey ? 10 : 1; const delta = { ArrowLeft: [-amount, 0], ArrowRight: [amount, 0], ArrowUp: [0, -amount], ArrowDown: [0, amount] }[event.key]; if (!delta) return; event.preventDefault(); void onSelectionTransform({ op: 'resize', ids, x: frameBounds.x, y: frameBounds.y, width: Math.max(1, Math.min(width - frameBounds.x, frameBounds.width + delta[0])), height: Math.max(1, Math.min(height - frameBounds.y, frameBounds.height + delta[1])) }) }}><span /></button>}</div>}
+      {ids.length > 1 && frameBounds && !selectionLocked && !activeEditing && <div className="selection-frame" style={{ left: frameBounds.x, top: frameBounds.y, width: frameBounds.width, height: frameBounds.height }}>{onSelect && onSelectionTransform && <button type="button" className="resize-handle" aria-label="Resize selection" style={{ width: 24 / scale, height: 24 / scale, right: -8 / scale, bottom: -8 / scale }} onPointerDown={(event) => beginGesture(event, selectedElements[0], 'resize')} onPointerMove={moveGesture} onPointerUp={finishGesture} onPointerCancel={cancelGesture} onLostPointerCapture={cancelGesture} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); cancelGesture(); return }; if (disabled || gesture.current) return; const amount = event.shiftKey ? 10 : 1; const delta = { ArrowLeft: [-amount, 0], ArrowRight: [amount, 0], ArrowUp: [0, -amount], ArrowDown: [0, amount] }[event.key]; if (!delta) return; event.preventDefault(); void onSelectionTransform({ op: 'resize', ids, x: frameBounds.x, y: frameBounds.y, ...sizeWithin(selectedElements, { width, height }, { width: frameBounds.width + delta[0], height: frameBounds.height + delta[1] }) }) }}><span /></button>}</div>}
       {marquee && <div className="selection-marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.width, height: marquee.height }} />}
     </div>
     {gestureError && <div className="canvas-interaction-error" role="alert">{gestureError}</div>}

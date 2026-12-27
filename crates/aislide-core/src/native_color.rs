@@ -16,9 +16,10 @@ use std::cell::Cell;
 type Rgb = [f64; 3];
 
 /// The colors of the theme that applies to a part, in the order of `COLOR_KEYS`. `other` marks those that a theme override of the part
-/// redefines: `@slot` would name the color of the master there.
+/// redefines: `@slot` would name the color of the master there. `near` marks those that an override gives a color which is known only
+/// nearly, so that whatever takes one says so. For the theme itself its own warning says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Palette { colors: [[u8; 3]; COLOR_KEYS.len()], other: u16 }
+pub(crate) struct Palette { colors: [[u8; 3]; COLOR_KEYS.len()], other: u16, near: u16 }
 
 thread_local! { static ACTIVE: Cell<Option<Palette>> = const { Cell::new(None) }; }
 
@@ -29,15 +30,16 @@ impl Drop for PaletteGuard { fn drop(&mut self) { ACTIVE.with(|active| active.se
 
 impl Palette {
     pub(crate) fn of(theme: &Theme) -> Self {
-        Self { colors: COLOR_KEYS.map(|key| theme.colors.get(key).and_then(|value| digits(value)).unwrap_or_default()), other: 0 }
+        Self { colors: COLOR_KEYS.map(|key| theme.colors.get(key).and_then(|value| digits(value)).unwrap_or_default()), other: 0, near: 0 }
     }
 
     /// This palette with the colors of a theme override (`a:themeOverride/a:clrScheme`).
     pub(crate) fn overridden(mut self, scheme: Node<'_, '_>) -> Self {
         for (index, key) in COLOR_KEYS.iter().enumerate() {
             let Some(paint) = child(scheme, A, key).and_then(Color::read).and_then(|color| color.resolve(None)) else { continue };
-            let value = paint.rgb.map(byte);
-            if value != self.colors[index] { self.colors[index] = value; self.other |= 1 << index; }
+            let (value, slot) = (paint.rgb.map(byte), 1 << index);
+            if value != self.colors[index] { self.colors[index] = value; self.other |= slot; }
+            if paint.exact && paint.alpha == 1.0 { self.near &= !slot; } else { self.near |= slot; }
         }
         self
     }
@@ -232,9 +234,10 @@ impl Color {
 impl Paint {
     /// A color of the theme by the name that its slot has in the model, or black where no theme applies.
     pub(crate) fn slot(name: &str) -> Self {
-        let palette = Palette::scoped().unwrap_or(Palette { colors: Default::default(), other: 0 });
+        let palette = Palette::scoped().unwrap_or(Palette { colors: Default::default(), other: 0, near: 0 });
         let index = COLOR_KEYS.iter().position(|key| *key == name).unwrap_or(0);
-        Self { name: (palette.other & (1 << index) == 0).then(|| format!("@{}", COLOR_KEYS[index])), rgb: unit(palette.colors[index]), alpha: 1.0, exact: true }
+        let is = |marks: u16| marks & (1 << index) != 0;
+        Self { name: (!is(palette.other)).then(|| format!("@{}", COLOR_KEYS[index])), rgb: unit(palette.colors[index]), alpha: 1.0, exact: !is(palette.near) }
     }
 
     /// What stands for a color that is not known, such as that of a photo: a gray on which black and white words have the same contrast.
@@ -412,6 +415,35 @@ mod tests {
         let _colors = Palette::of(&theme("5B9BD5")).overridden(document.root_element()).enter();
         let value = |slot: &str| { let xml = format!("<fill xmlns:a=\"{A}\">{}</fill>", scheme(slot, &[])); read(crate::pptx::parse(&xml).unwrap().root_element()).unwrap().value() };
         assert_eq!([value("accent1"), value("tx1"), value("accent2")], ["FF0000", "@dk1", "@accent2"]);
+    }
+
+    /// Whatever takes a color of an override that is known only nearly is drawn only nearly, also with a change, and where the color is by chance that
+    /// of the theme. An override closer to the part takes the place of the one before.
+    #[test]
+    fn a_theme_override_says_which_of_its_colors_are_only_near() {
+        let _map = crate::design::ColorMap::default().enter();
+        let with = |palette: Palette, colors: &[(&str, &str)]| {
+            let slots: String = colors.iter().map(|(slot, color)| format!("<a:{slot}>{color}</a:{slot}>")).collect();
+            let xml = format!("<a:clrScheme xmlns:a=\"{A}\" name=\"Other\">{slots}</a:clrScheme>");
+            palette.overridden(crate::pptx::parse(&xml).unwrap().root_element())
+        };
+        let shown = |palette: Palette, slot: &str, changes: &[(&str, &str)]| {
+            let _colors = palette.enter();
+            let xml = format!("<fill xmlns:a=\"{A}\">{}</fill>", scheme(slot, changes));
+            let paint = read(crate::pptx::parse(&xml).unwrap().root_element()).unwrap();
+            (paint.value(), paint.exact)
+        };
+        let system = |name: &str, more: &str| format!("<a:sysClr val=\"{name}\"{more}/>");
+        let theme = Palette::of(&theme("5B9BD5"));
+        let layout = with(theme, &[("accent1", &system("btnFace", "")), ("accent2", &system("btnFace", " lastClr=\"112233\"")), ("dk1", &system("windowText", "")), ("accent3", "<a:srgbClr val=\"445566\"><a:alpha val=\"40000\"/></a:srgbClr>")]);
+        assert_eq!(shown(layout, "accent1", &[]), ("F0F0F0".into(), false));
+        assert_eq!(shown(layout, "accent1", &[("lumMod", "50000")]), ("787878".into(), false));
+        assert_eq!(shown(layout, "accent2", &[]), ("112233".into(), true));
+        assert_eq!(shown(layout, "tx1", &[]), ("@dk1".into(), false));
+        assert_eq!(shown(layout, "accent3", &[]), ("445566".into(), false));
+        assert_eq!(shown(layout, "accent4", &[]), ("@accent4".into(), true));
+        let slide = with(layout, &[("accent1", "<a:srgbClr val=\"FF0000\"/>")]);
+        assert_eq!((shown(slide, "accent1", &[]), shown(slide, "tx1", &[]).1), (("FF0000".into(), true), false));
     }
 
     #[test]

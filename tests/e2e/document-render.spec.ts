@@ -263,6 +263,21 @@ test('a text that PowerPoint shrank shows in its scale and keeps the indents of 
   await expect(point).toHaveCSS('text-indent', '-28px');
 });
 
+test('a paragraph is as high as its lines, also where PowerPoint made them lower than their text', async ({ page }) => {
+  const lines = (count: number) => Array.from({ length: count }, () => 'Line').join('\n');
+  const paragraphs = [{ runs: [{ text: 'One' }] }, { runs: [{ text: '' }] }, { runs: [{ text: 'Two' }] }];
+  await render(page, [
+    { ...text, id: 'lower', height: 200, font_size: 40, text: 'One\n\nTwo', format: { autofit: { font_scale: 62500, line_reduction: 20000 }, paragraphs: paragraphs.map((paragraph) => ({ ...paragraph, line_spacing: { kind: 'percent' as const, value: 100000 } })) } },
+    { ...text, id: 'full', y: 300, height: 200, font_size: 25, text: 'One\n\nTwo', format: { paragraphs: paragraphs.map((paragraph) => ({ ...paragraph, line_spacing: { kind: 'percent' as const, value: 90000 } })) } },
+    { ...text, id: 'plain', x: 900, width: 200, height: 300, font_size: 20, text: lines(3) },
+  ]);
+  // Without the scale of the page in the editor.
+  const heights = (id: string) => page.locator(`.slide-stage [data-element-id="${id}"] .document-paragraph`).evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).offsetHeight));
+  expect(await heights('lower')).toEqual([20, 20, 20]);
+  expect(await heights('full')).toEqual([25, 25, 25]);
+  expect(await heights('plain')).toEqual([23, 23, 23]);
+});
+
 test('table dimensions, merged followers and rich cell styles render as a native table', async ({ page }) => {
   await render(page, [{ ...bounds, type: 'table', rows: [['Merged', '', 'C'], ['', '', 'D'], ['E', 'F', 'G']], font_size: 22, format: {
     column_widths: { unit: 'relative', values: [1, 2, 1] }, row_heights: { unit: 'absolute', values: [160, 160, 160] }, merges: [{ row: 0, column: 0, row_span: 2, col_span: 2 }],
@@ -635,6 +650,28 @@ test('visual transforms preserve legacy shape rotation, child coordinates and ed
   const child = group.getByText('Child', { exact: true });
   await expect(child).toBeVisible();
   expect(await child.evaluate((node) => { let parent = node.parentElement; while (parent && parent.style.left !== '40px') parent = parent.parentElement; return parent?.style.top; })).toBe('60px');
+});
+
+test('a side of an object that stands on its side at the edge of a slide is drawn without the other one', async ({ page }) => {
+  await render(page, [{ ...bounds, id: 'side', type: 'shape', preset: 'rect', x: 1110, y: 300, width: 300, height: 40, text: '', font_size: 22, bold: false, color: '000000', rotation: 90, fill: 'AAFFCC', stroke: 'CC0000', stroke_width: 0 }], true);
+  const side = page.locator('.slide-stage [data-element-id="side"]');
+  const size = () => side.evaluate((node) => [(node as HTMLElement).offsetWidth, (node as HTMLElement).offsetHeight]);
+  await side.getByRole('button', { name: 'Edit side', exact: true }).click();
+  const handle = page.getByRole('button', { name: 'Resize side', exact: true });
+  const start = (await handle.boundingBox())!, scale = (await page.locator('.slide-stage').boundingBox())!.width / 1280;
+  // Turned clockwise, it gets lower toward the right.
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x + start.width / 2 + 20 * scale, start.y + start.height / 2, { steps: 4 });
+  await expect.poll(size).toEqual([300, 20]);
+  await page.mouse.up();
+  await expect(page.getByRole('button', { name: 'Save PPTX', exact: true })).toBeEnabled();
+  expect(await size()).toEqual([300, 20]);
+  await handle.focus();
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(size).toEqual([300, 19]);
+  await expect(page.getByRole('button', { name: 'Save PPTX', exact: true })).toBeEnabled();
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 // A pentagon leaves room for its words at one side only. In a mirrored group that room changes sides and the words keep their width, so they can reach over the

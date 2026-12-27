@@ -54,6 +54,42 @@ fn differences(left: &Value, right: &Value, path: &str) -> Vec<String> {
 
 fn paragraph(text: &str) -> Value { json!({"kind":"text","paragraphs":[{"runs":[{"text":text}]}]}) }
 
+/// Words can be smaller than a text can say for all of it: an exponent of 6 px. They go along with the page as the rest does, and only a size that
+/// no words can have is refused. Where a text is held at 8 px, as in a layout, they are not made larger than they were.
+#[test]
+fn words_smaller_than_a_text_can_say_follow_the_page() {
+    let formula = |id: &str, y: f64, size: f64| json!({"type":"text","id":id,"x":100,"y":y,"width":400,"height":80,"text":"x2","font_size":24,"color":"000000","bold":false,
+        "format":{"paragraphs":[{"runs":[{"text":"x"},{"text":"2","style":{"font_size":size,"baseline":30000}}]}]}});
+    let table = json!({"type":"table","id":"table","x":100,"y":300,"width":600,"height":120,"rows":[["Channel","Requests"],["Mail","340"]],"font_size":20,
+        "format":{"cells":[{"row":1,"column":0,"style":{"text_style":{"font_size":6}}}]}});
+    let run = |element: &Value| number(&element["format"]["paragraphs"][0]["runs"][1]["style"], "font_size");
+    let cell = |element: &Value| number(&element["format"]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 1 && cell["column"] == 0).unwrap()["style"]["text_style"], "font_size");
+    let with = |size: f64| applied(&created(json!({})), json!([{"op":"add_elements","slide_id":"slide-1","elements":[formula("formula", 100.0, size),table]}])).unwrap();
+    for ([width, height], factor) in [([1440, 810], 1.125), ([1920, 1080], 1.5), ([960, 540], 0.75), ([1280, 1440], 1.0)] {
+        let document = resized(&with(6.0), [width, height]);
+        for document in [&document, &reopened(&document)] {
+            let sizes = [number(element(document, 0, "formula"), "font_size"), run(element(document, 0, "formula")), cell(element(document, 0, "table"))];
+            for (size, expected) in sizes.into_iter().zip([24.0, 6.0, 6.0]) { assert!((size - expected * factor).abs() < 0.01, "{width} x {height}: {sizes:?}"); }
+        }
+    }
+    let error = execute_request(json!({"op":"resize_canvas","document":with(1.5),"expected_revision":1,"width":640,"height":360,"mode":"scale"})).unwrap_err().to_string();
+    for part in ["slide slide-1", "element formula", "a font size of 0.75px in a run", "the sizes of runs must be 1-400px"] { assert!(error.contains(part), "{part}: {error}"); }
+
+    // A layout is a pattern and refuses no page: its words are held at 8 px, and those that were smaller at the size that they had.
+    let document = created(json!({}));
+    let elements = json!([formula("small", 100.0, 6.0), formula("larger", 300.0, 12.0)]);
+    let document = request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck/design/layouts/0/elements","value":elements}]}}))["document"].clone();
+    for (page, expected) in [([1440, 810], [6.75, 13.5]), ([640, 360], [6.0, 8.0])] {
+        let resized = resized(&document, page);
+        assert_eq!([0, 1].map(|at| run(&resized["deck"]["design"]["layouts"][0]["elements"][at])), expected, "{page:?}");
+    }
+
+    // A design is put on the usual page, and the deck comes back from there with the sizes that it had.
+    let large = resized(&with(6.0), [1920, 1080]);
+    let colored = applied(&large, json!([{"op":"set_text_style","slide_id":"slide-1","ids":["formula"],"style":{"color":"@accent2"}}])).unwrap();
+    for preset in ["trust", "luxury"] { assert_eq!((run(element(&designed(&colored, preset).0, 0, "formula")), cell(element(&designed(&colored, preset).0, 0, "table"))), (9.0, 9.0), "{preset}"); }
+}
+
 /// Words and a line that somebody put on a slide, with sizes that no design has.
 fn own() -> Value {
     json!([{"type":"text","id":"own","x":101.25,"y":652.5,"width":321.75,"height":33.25,"text":"Own words","font_size":17.5,"color":"336699","bold":false},

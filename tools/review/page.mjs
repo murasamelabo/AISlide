@@ -1820,8 +1820,8 @@ function deckHeading() {
 	return element('li', { className: 'group' }, [element('span', { className: 'group-heading', text: TEXT.deckHeading })]);
 }
 
-// What the user chose as the target of a new comment, by its names in the content of the deck that the page showed then (follow).
-const chosenNow = (slideId, hits) => ({ hash: layout.hash, making: layout.making, slideId, hits });
+// What the user chose as the target of a new comment, by its names at the step of the deck that the page showed then (follow).
+const chosenNow = (slideId, hits) => ({ step: layout.step, making: layout.making, slideId, hits });
 // A click on a slide while a comment is being written gives that comment a new place; its text and presets stay, and so does the gallery
 // that is open, or is to open once the catalog is read, on it (handGallery). The comment takes the fingerprint of the slide as the page
 // shows it now: the server adds it only while the slide is still like that.
@@ -1922,16 +1922,16 @@ const typingInForm = () => editingShown() && $('comments').querySelector('form.i
 
 // The deck was made anew from its report, which gives its slides and elements other names, or an undo or a redo went over that. What the
 // page keeps of them goes along: the slide that it shows, the target of the comment being written, and the comment that a form is open on.
-// The comments come with their new names. `next` is the layout just read, and `names` tells by the hash of each content that the page has
-// names of what its slides and elements are called now, or null when that is the same.
+// The comments come with their new names. `next` is the layout just read, and `names` tells by the ID of each step of the deck that the page
+// has names of what its slides and elements are called now, or null when that is the same. Two steps can have the same content and other names.
 // "" stands for what is gone: a comment being written waits for a slide then, as it does when its slide is removed. Its target is followed
 // from where the user chose it (draft.chosen) and not from where it was last, so that an undo brings it back. Its fingerprint stays that of
 // the slide on which the user chose the target, so that they check it before the comment is added.
 function follow(next, names) {
 	const find = (list, id) => (Object.hasOwn(list, id) ? list[id] : undefined);
-	// from: the content that the names of the slide and of the item on it are from.
+	// from: the step that the names of the slide and of the item on it are from.
 	const now = (from, slideId, item) => {
-		const slides = from.making === next.making ? null : names[from.hash];
+		const slides = from.making === next.making ? null : names[from.step];
 		if (!slides) return { slide: slideId, item: item?.id ?? '' };
 		const slide = find(slides, slideId);
 		return { slide: slide?.slide_id ?? '', item: !slide || !item ? '' : item.layer === 'slide' ? find(slide.elements, item.id) ?? '' : item.id };
@@ -1960,10 +1960,10 @@ async function refresh() {
 	const run = ++refreshRun;
 	const next = await json(holdingQuery());
 	const changed = !layout || next.hash !== layout.hash || next.making !== layout.making;
-	// The page has names of the content that it shows, and of the one in which the target of a new comment was chosen. What these are called
+	// The page has names of the step that it shows, and of the one at which the target of a new comment was chosen. What these are called
 	// now is applied once, and not kept with the slides.
-	const known = new Set([layout, draft?.chosen].filter(Boolean).map(({ hash }) => hash));
-	const { names, ...nextLayout } = changed ? await json(`/layout?${[...known].map(hash => `from=${hash}`).join('&')}`) : layout;
+	const known = new Set([layout, draft?.chosen].filter(Boolean).map(({ step }) => step));
+	const { names, ...nextLayout } = changed ? await json(`/layout?${[...known].map(step => `from=${step}`).join('&')}`) : layout;
 	const listed = next.comments_version !== commentsVersion ? await json('/comments') : null;
 	if (run !== refreshRun) return;
 	// The deck was made anew between the reads, so that the slides of one and the comments of the other do not belong together: the next poll

@@ -179,8 +179,14 @@ impl Deck {
 
     fn bytes(&self) -> Vec<u8> {
         let mut package = shell().clone();
-        for (path, xml) in &self.0 { package.replace_part(path, xml.clone().into_bytes()).unwrap(); }
-        package.save().unwrap()
+        if self.0.keys().all(|path| package.parts().contains_key(path)) {
+            for (path, xml) in &self.0 { package.replace_part(path, xml.clone().into_bytes()).unwrap(); }
+            return package.save().unwrap();
+        }
+        // A part that the shell does not have.
+        let mut parts = package.parts().clone();
+        parts.extend(self.0.iter().map(|(path, xml)| (path.clone(), xml.clone().into_bytes())));
+        Package::from_parts(parts).unwrap().save().unwrap()
     }
     fn open(&self) -> Value { opened(&self.bytes()) }
 }
@@ -828,6 +834,29 @@ fn the_paper_and_the_ink_of_the_system_are_shown_nearly_too() {
     let result = open_result(&deck.with(THEME, known).with(&slide_part(1), known).bytes());
     for code in codes { assert!(named(&result["warnings"], code).is_empty(), "{code}: {}", result["warnings"]); }
     assert_eq!(result["document"]["deck"]["slides"][0]["background"], "000000");
+}
+
+/// A layout can give the slides on it other colors of the theme (`a:themeOverride`). The theme has nothing to say of one that is known only nearly, so
+/// every slide says it that takes the color for a shape, a text or its background.
+#[test]
+fn what_takes_a_color_that_a_layout_overrides_says_that_it_is_only_near() {
+    let shapes = shape(2, "Panel", &(boxed([100, 100, 200, 100]) + &solid("accent1")), "", "") + &shape(3, "Words", &boxed([400, 100, 200, 100]), "", &paragraph("", &solid("accent1"), "Synthetic"));
+    let page = format!("<p:bg><p:bgPr>{}<a:effectLst/></p:bgPr></p:bg>", solid("accent1"));
+    let codes = ["SHAPE_STYLE_APPROXIMATED", "BACKGROUND_APPROXIMATED", "TEXT_STYLE_APPROXIMATED"];
+    for (own, shown, count) in [(r#"<a:sysClr val="btnFace"/>"#, "F0F0F0", 1), (r#"<a:sysClr val="btnFace" lastClr="112233"/>"#, "112233", 0), (r#"<a:srgbClr val="112233"/>"#, "112233", 0)] {
+        const OVERRIDE: &str = "ppt/theme/themeOverride1.xml";
+        let mut deck = Deck::new().page(&slide_part(1), &page).on(&slide_part(1), &shapes)
+            .replace("ppt/slideLayouts/_rels/slideLayout1.xml.rels", "</Relationships>", r#"<Relationship Id="rIdOverride" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/themeOverride" Target="../theme/themeOverride1.xml"/></Relationships>"#)
+            .replace("[Content_Types].xml", "</Types>", &format!(r#"<Override PartName="/{OVERRIDE}" ContentType="application/vnd.openxmlformats-officedocument.themeOverride+xml"/></Types>"#));
+        let colors: String = COLORS.iter().map(|(name, value)| format!("<a:{name}>{}</a:{name}>", if *name == "accent1" { own.to_owned() } else { color(value) })).collect();
+        deck.0.insert(OVERRIDE.into(), format!(r#"<a:themeOverride xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:clrScheme name="Other">{colors}</a:clrScheme></a:themeOverride>"#));
+        let result = open_result(&deck.bytes());
+        let document = &result["document"];
+        assert_eq!((look(element(document, 1, "Panel"))[1].as_str(), ink(element(document, 1, "Words")).as_str(), document["deck"]["slides"][0]["background"].as_str()), (Some(shown), Some(shown), Some(shown)), "{own}");
+        for code in codes { assert_eq!(named(&result["warnings"], code).len(), count, "{own}, {code}: {}", result["warnings"]); }
+        assert!(named(&result["warnings"], "THEME_COLORS_APPROXIMATED").is_empty(), "{own}: {}", result["warnings"]);
+        assert!(kept(document, "unchanged") == deck.bytes(), "{own}");
+    }
 }
 
 /// A theme can change a color that it names, as a shape can (ECMA-376 part 1, 20.1.2.3). The color is what comes out of that, and a new one takes the place

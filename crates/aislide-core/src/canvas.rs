@@ -31,15 +31,15 @@ pub fn resize(mut deck: Deck, width: u32, height: u32, mode: ResizeMode) -> Resu
     fields.templates.extend(own);
     if let Some(design) = deck.design.as_mut().filter(|_| templates) {
         let before = design.clone();
-        scale_templates(design, factors, factors.0.min(factors.1));
+        scale_templates(design, factors, factors.0.min(factors.1), least_run);
         crate::design_presets::settle_resized(design, &before, (deck.width, deck.height), (width, height))?;
         fields.templates.extend(crate::fields::settle_added(design, &mut deck.slides, &added, canvas, false));
     }
     for slide in &mut deck.slides {
         for element in &mut slide.elements {
             let inherits = templates && matches!(element, Element::Text { format, .. } if format.inherit_layout);
-            if scale || inherits { scale_elements(std::slice::from_mut(element), factors); }
-            if inherits { hold_font_sizes(std::slice::from_mut(element)); } else if scale { say_in_words(std::slice::from_mut(element)); }
+            if inherits { scale_held(std::slice::from_mut(element), factors); }
+            else if scale { scale_elements(std::slice::from_mut(element), factors); say_in_words(std::slice::from_mut(element)); }
         }
         let outside: Vec<_> = slide.elements.iter().filter(|element| !scale && !fits(element, canvas)).collect();
         if let Some((id, x, y, element_width, element_height)) = outside.first().map(|element| element.bounds()) {
@@ -47,9 +47,9 @@ pub fn resize(mut deck: Deck, width: u32, height: u32, mode: ResizeMode) -> Resu
             return Err(Error::Invalid(format!("resize_canvas keep leaves slide elements where they are, but slide {} element {id} (x {}, y {}, {}x{}) does not fit the new {width}x{height} canvas{others}; move or resize it first (a managed part with update_part and a new layout), or use mode scale, which scales the slides with the canvas", slide.id, number(x), number(y), number(element_width), number(element_height))));
         }
         for root in &slide.elements {
-            let Some((id, size)) = crate::model::element_list(std::slice::from_ref(root)).into_iter().filter(|_| scale).find_map(|element| unreadable_size(element).map(|size| (element.bounds().0, size))) else { continue; };
+            let Some((id, (size, at, sizes, range))) = crate::model::element_list(std::slice::from_ref(root)).into_iter().filter(|_| scale).find_map(|element| unreadable_size(element).map(|size| (element.bounds().0, size))) else { continue; };
             let place = if id == root.bounds().0 { id.to_owned() } else { format!("{id} in {}", root.bounds().0) };
-            return Err(Error::Invalid(format!("resize_canvas scale to {width}x{height} would give slide {} element {place} a font size of {}px, and text sizes must be 8-120px; choose a canvas closer to {}x{}, change that size first, or use mode keep", slide.id, number(size), deck.width, deck.height)));
+            return Err(Error::Invalid(format!("resize_canvas scale to {width}x{height} would give slide {} element {place} a font size of {}px{at}, and {sizes} must be {}-{}px; choose a canvas closer to {}x{}, change that size first, or use mode keep", slide.id, number(size), range.start(), range.end(), deck.width, deck.height)));
         }
     }
     deck.width = width; deck.height = height;
@@ -61,10 +61,14 @@ pub fn resize(mut deck: Deck, width: u32, height: u32, mode: ResizeMode) -> Resu
     Ok(deck)
 }
 
-fn scale_templates(design: &mut Design, factors: (f64, f64), uniform: f64) {
+/// Scales the masters and the layouts. `least` tells from each element before that how small its words may get.
+fn scale_templates(design: &mut Design, factors: (f64, f64), uniform: f64, least: fn(&Element) -> f64) {
     for elements in design.masters.iter_mut().map(|master| &mut master.elements).chain(design.layouts.iter_mut().map(|layout| &mut layout.elements)) {
-        scale_elements_with_styles(elements, factors, uniform);
-        limit_font_sizes(elements);
+        for element in elements {
+            let least = least(element);
+            scale_elements_with_styles(std::slice::from_mut(element), factors, uniform);
+            limit_font_sizes(std::slice::from_mut(element), least);
+        }
     }
 }
 
@@ -112,25 +116,25 @@ pub(crate) fn from_usual((width, height): (u32, u32)) -> (f64, f64) { (f64::from
 /// Brings templates from the usual page to one of another size, as `resize` does.
 pub(crate) fn fit_templates(design: &mut Design, page: (u32, u32)) {
     let factors = from_usual(page);
-    if page != USUAL { scale_templates(design, factors, factors.0.min(factors.1)); }
+    if page != USUAL { scale_templates(design, factors, factors.0.min(factors.1), least_run); }
 }
 
 /// Brings slides that were made for the usual page to one of another size, as `fit_templates` does with templates.
 pub(crate) fn fit_slides(deck: &mut Deck, page: (u32, u32)) {
     let factors = from_usual(page);
-    if page != USUAL { for slide in &mut deck.slides { scale_elements(&mut slide.elements, factors); hold_font_sizes(&mut slide.elements); } }
+    if page != USUAL { for slide in &mut deck.slides { scale_held(&mut slide.elements, factors); } }
     (deck.width, deck.height) = page;
 }
 
-/// The deck on the usual page, as if it had come to its own from there. Sizes stop at what a text can have: `return_to` takes up again what
-/// nobody has changed meanwhile.
+/// The deck on the usual page, as if it had come to its own from there. Sizes stop only at what a text can have, for the way back is to find them
+/// again: `return_to` takes up what nobody has changed meanwhile.
 pub(crate) fn to_usual(deck: &Deck) -> Deck {
     let (across, down) = from_usual((deck.width, deck.height));
     let (factors, uniform) = ((1.0 / across, 1.0 / down), 1.0 / across.min(down));
     let mut usual = deck.clone();
     (usual.width, usual.height) = USUAL;
-    for slide in &mut usual.slides { scale_elements_with_styles(&mut slide.elements, factors, uniform); hold_font_sizes(&mut slide.elements); }
-    if let Some(design) = &mut usual.design { scale_templates(design, factors, uniform); }
+    for slide in &mut usual.slides { scale_elements_with_styles(&mut slide.elements, factors, uniform); hold_font_sizes(&mut slide.elements, *RUN_SIZES.start()); }
+    if let Some(design) = &mut usual.design { scale_templates(design, factors, uniform, |_| *RUN_SIZES.start()); }
     // Sizes are compared with those of the templates there, and 56 px must not come back as 56.00000000000001.
     let elements = usual.slides.iter_mut().map(|slide| &mut slide.elements);
     let templates = usual.design.iter_mut().flat_map(|design| design.masters.iter_mut().map(|master| &mut master.elements).chain(design.layouts.iter_mut().map(|layout| &mut layout.elements)));
@@ -141,14 +145,19 @@ pub(crate) fn to_usual(deck: &Deck) -> Deck {
 /// Brings a deck back to the page of `own`, which `usual` shows on the usual page as it was before the change.
 pub(crate) fn return_to(changed: &mut Deck, usual: &Deck, own: &Deck) -> Result<()> {
     let factors = from_usual((own.width, own.height));
-    let back = |elements: &mut [Element], before: &[Element], own: &[Element], hold: fn(&mut [Element])| -> Result<()> {
+    let back = |elements: &mut [Element], before: &[Element], own: &[Element], hold: fn(&mut [Element], f64)| -> Result<()> {
         for element in elements {
             let id = element.bounds().0;
             let find = |list: &[Element]| list.iter().find(|entry| entry.bounds().0 == id).cloned();
             let kept = match find(before) { Some(before) => serde_json::to_value(&before)? == serde_json::to_value(&*element)?, None => false };
-            match find(own).filter(|_| kept) {
-                Some(own) => *element = own,
-                None => { scale_elements(std::slice::from_mut(element), factors); hold(std::slice::from_mut(element)); }
+            match find(own) {
+                Some(own) if kept => *element = own,
+                own => {
+                    // Words that were smaller on this page than a frame can say may be so again.
+                    let least = least_run(own.as_ref().unwrap_or(&*element));
+                    scale_elements(std::slice::from_mut(element), factors);
+                    hold(std::slice::from_mut(element), least);
+                }
             }
         }
         Ok(())
@@ -172,9 +181,10 @@ pub(crate) fn return_to(changed: &mut Deck, usual: &Deck, own: &Deck) -> Result<
     Ok(())
 }
 
+/// The sizes that a frame can say for its text.
 const FONT_SIZES: std::ops::RangeInclusive<f64> = 8.0..=120.0;
-/// A run may be larger than a frame can say, as a numeral is that fills its frame.
-const RUN_SIZES: std::ops::RangeInclusive<f64> = 8.0..=400.0;
+/// A run may be larger than that, as a numeral is that fills its frame, and smaller, as an exponent is (`RunStyle`).
+const RUN_SIZES: std::ops::RangeInclusive<f64> = 1.0..=400.0;
 
 fn number(value: f64) -> f64 { (value * 100.0).round() / 100.0 }
 
@@ -184,15 +194,26 @@ fn fits(element: &Element, canvas: (f64, f64)) -> bool {
     x >= 0.0 && y >= 0.0 && x + width <= canvas.0 + 0.01 && y + height <= canvas.1 + 0.01 || crate::model::lies_on(element, canvas)
 }
 
-/// The first font size of an element that it cannot have.
-fn unreadable_size(element: &Element) -> Option<f64> {
-    let outside = |size: &f64| !FONT_SIZES.contains(size);
+/// The sizes that the words of an element have of their own. Those of the objects in a group are theirs.
+fn run_sizes(element: &Element) -> Vec<f64> {
     match element {
-        Element::Text { font_size, format, .. } | Element::Shape { font_size, format, .. } => Some(*font_size).filter(outside)
-            .or_else(|| format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).filter_map(|run| run.style.font_size).find(|size| !RUN_SIZES.contains(size))),
-        Element::Table { font_size, format, .. } => Some(*font_size).filter(outside).or_else(|| format.clone().run_sizes().map(|size| *size).find(|size| !RUN_SIZES.contains(size))),
-        _ => None,
+        Element::Text { format, .. } | Element::Shape { format, .. } => format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).filter_map(|run| run.style.font_size).collect(),
+        Element::Table { format, .. } => format.clone().run_sizes().map(|size| *size).collect(),
+        _ => Vec::new(),
     }
+}
+
+/// The first font size of an element that it cannot have, where it has it, what has such a size and from where to where that may go.
+fn unreadable_size(element: &Element) -> Option<(f64, &'static str, &'static str, std::ops::RangeInclusive<f64>)> {
+    let (Element::Text { font_size, .. } | Element::Shape { font_size, .. } | Element::Table { font_size, .. }) = element else { return None; };
+    if !FONT_SIZES.contains(font_size) { return Some((*font_size, "", "text sizes", FONT_SIZES)); }
+    run_sizes(element).into_iter().find(|size| !RUN_SIZES.contains(size)).map(|size| (size, " in a run", "the sizes of runs", RUN_SIZES))
+}
+
+/// How small the words of an element may get where they are held at a size that can be read: not smaller than a frame can say, unless some of them are
+/// so already. An exponent of 6 px does not become as large as the text beside it.
+fn least_run(element: &Element) -> f64 {
+    crate::model::element_list(std::slice::from_ref(element)).into_iter().flat_map(run_sizes).fold(*FONT_SIZES.start(), f64::min)
 }
 
 /// Puts a size that a frame cannot say into the words, which may be larger, as composing does with the numeral of a section. A layout cannot say it
@@ -210,11 +231,22 @@ pub(crate) fn say_in_words(elements: &mut [Element]) {
     }
 }
 
-/// Holds the texts of slides at sizes that they can have, where a page of another size is no reason to refuse them.
-fn hold_font_sizes(elements: &mut [Element]) { say_in_words(elements); limit_font_sizes(elements); }
+/// Scales slides, and holds their texts at sizes that they can have, where a page of another size is no reason to refuse them.
+fn scale_held(elements: &mut [Element], factors: (f64, f64)) {
+    for element in elements {
+        let least = least_run(element);
+        scale_elements(std::slice::from_mut(element), factors);
+        hold_font_sizes(std::slice::from_mut(element), least);
+    }
+}
 
-/// Holds text at sizes that a frame can say: in masters and layouts, whose scaled text is only a pattern for new slides, and what is left on slides.
-fn limit_font_sizes(elements: &mut [Element]) { set_font_sizes(elements, &|size, range| size.clamp(*range.start(), *range.end())); }
+fn hold_font_sizes(elements: &mut [Element], least: f64) { say_in_words(elements); limit_font_sizes(elements, least); }
+
+/// Holds text at sizes that a frame can say, and its words at `least`: in masters and layouts, whose scaled text is only a pattern for new slides,
+/// and what is left on slides.
+fn limit_font_sizes(elements: &mut [Element], least: f64) {
+    set_font_sizes(elements, &|size, range| if range == RUN_SIZES { size.clamp(least, *range.end()) } else { size.clamp(*range.start(), *range.end()) });
+}
 
 /// Gives each frame and each run the size that `change` makes of its own one and the range of sizes that it can have.
 fn set_font_sizes(elements: &mut [Element], change: &dyn Fn(f64, std::ops::RangeInclusive<f64>) -> f64) {
@@ -349,8 +381,7 @@ pub(crate) fn share((width, height): (f64, f64)) -> (f64, f64) {
 
 /// Makes all of a drawing larger, its texts, lines and indents included, as they are on a slide that is enlarged with its page.
 pub(crate) fn enlarge(drawing: &mut Element, factor: f64) {
-    scale_elements(std::slice::from_mut(drawing), (factor, factor));
-    hold_font_sizes(std::slice::from_mut(drawing));
+    scale_held(std::slice::from_mut(drawing), (factor, factor));
 }
 
 /// Brings a new object to a page of another size than the one it is made for. On a smaller page it has the same share of the sides; its text
@@ -361,8 +392,7 @@ pub(crate) fn place_object(object: &mut Element, page: Option<Canvas>) -> Result
     validate_size(width, height)?;
     let (across, down) = share((f64::from(width), f64::from(height)));
     if across > 1.0 || matches!(object, Element::Group { .. }) {
-        scale_elements(std::slice::from_mut(object), (across, down));
-        hold_font_sizes(std::slice::from_mut(object));
+        scale_held(std::slice::from_mut(object), (across, down));
         return Ok(());
     }
     let (_, x, y, wide, high) = object.bounds();
