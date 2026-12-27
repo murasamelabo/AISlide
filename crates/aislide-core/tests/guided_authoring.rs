@@ -1992,9 +1992,9 @@ fn invalid_aislide_owned_custom_xml_is_still_rejected() {
     let plain=plain_pptx();
     let oversized=|namespace:&str|format!("<m:provenance xmlns:m=\"{namespace}\"><m:null/>{}</m:provenance>"," ".repeat(2*1024*1024)).into_bytes();
     for (path,xml,message) in [
-        ("customXml/item1.xml",oversized("urn:aislide:provenance:1"),"2 MiB"),
-        ("customXml/item1.xml",oversized("urn:aislide:provenance:&#49;"),"2 MiB"),
-        ("customXml/item1.xml",oversized("&#x75;rn:aislide:provenance:1"),"2 MiB"),
+        ("customXml/item1.xml",oversized("urn:aislide:provenance:2"),"2 MiB"),
+        ("customXml/item1.xml",oversized("urn:aislide:provenance:&#50;"),"2 MiB"),
+        ("customXml/item1.xml",oversized("&#x75;rn:aislide:provenance:2"),"2 MiB"),
         ("customXml/aislide-provenance1.xml",b"not xml".to_vec(),""),
     ] {
         let bytes=with_custom_xml(plain.clone(),path,xml);
@@ -2017,9 +2017,9 @@ fn aislide_namespace_written_with_character_references_is_still_restored() {
     let mut parts=Package::open(bytes).unwrap().parts().clone();
     let path=parts.keys().find(|path|path.starts_with("customXml/aislide-provenance")).unwrap().clone();
     let original=String::from_utf8(parts[&path].clone()).unwrap();
-    let declaration="xmlns:m=\"urn:aislide:provenance:1\"";
+    let declaration="xmlns:m=\"urn:aislide:provenance:2\"";
     assert!(original.contains(declaration),"{original:.200}");
-    for spelling in ["urn:aislide:provenance:&#49;","urn:aislide:provenance:&#x31;","&#x75;rn&#58;aislide:provenance:1"] {
+    for spelling in ["urn:aislide:provenance:&#50;","urn:aislide:provenance:&#x32;","&#x75;rn&#58;aislide:provenance:2"] {
         parts.insert(path.clone(),original.replacen(declaration,&format!("xmlns:m=\"{spelling}\""),1).into_bytes());
         let opened=document::open_presentation("namespace-reference".into(),Package::from_parts(parts.clone()).unwrap().save().unwrap()).unwrap()["document"].clone();
         for field in ["guided_record","parts","references"] {assert_eq!(opened[field],expected[field],"{spelling}: {field}");}
@@ -3151,8 +3151,6 @@ fn issue138_description(document: &Value) -> Value {
 
 const ISSUE138_ENGLISH: &str = "つながり. Labels: 利用者; アプリ; 開く. Connections: 利用者 -> アプリ; 開く";
 const ISSUE138_JAPANESE: &str = "つながり。ラベル：利用者、アプリ、開く。つながり：1. 利用者からアプリへ。2. 開く。";
-// What the core wrote for the same diagram before issue #138, whatever the language of the deck.
-const ISSUE138_LEGACY: &str = "つながり. Labels: 利用者; アプリ; 開く. Connections: 利用者 -> アプリ (); 利用者 -> (); -> (開く)";
 
 /// Issue #138: the generated description of a diagram leaves out what has no label, and a Japanese deck gets it as Japanese text.
 #[test]
@@ -3203,11 +3201,10 @@ fn issue138_update_part_rebuilds_the_description_without_empty_items() {
     }
 }
 
-/// Issue #138, compatibility: a PPTX does not store which descriptions the core wrote, so opening recognises them by their text. That
-/// has to hold for every text the core has written for the part: the form of either language, and the form before issue #138 with
-/// its empty items. `update_part` then writes the description again in the form of today.
+/// Issue #138: a PPTX does not store which descriptions the core wrote, so opening recognises them by their text, in the form of either language.
+/// `update_part` then writes the description again.
 #[test]
-fn issue138_descriptions_written_before_the_change_are_still_recognised_and_rebuilt() {
+fn issue138_descriptions_of_an_opened_file_are_recognised_and_rebuilt() {
     let reopen = |document: &Value| {
         let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
         execute_request(json!({"op":"open_presentation","id":"issue138-reopened","base64":exported["base64"]})).unwrap()["document"].clone()
@@ -3222,19 +3219,15 @@ fn issue138_descriptions_written_before_the_change_are_still_recognised_and_rebu
     let english = "つながり. Labels: 利用者; 社内アプリ; 開く. Connections: 利用者 -> 社内アプリ; 開く";
     let japanese = "つながり。ラベル：利用者、社内アプリ、開く。つながり：1. 利用者から社内アプリへ。2. 開く。";
     for (language, ledger_notes, stored, rebuilt) in [
-        // The form before the change. A deck that keeps its creation record says which language it is in.
-        ("en", "full", ISSUE138_LEGACY, english),
-        ("ja", "summary", ISSUE138_LEGACY, japanese),
-        // Without the record nothing in the presentation says that it is Japanese, so the description stays in the language it is in.
-        ("ja", "full", ISSUE138_LEGACY, english),
-        // The forms of today, and the form of the other language.
+        // Without a creation record nothing says which language the deck is in, so the description stays in the language it is in.
         ("ja", "full", ISSUE138_JAPANESE, japanese),
         ("en", "full", ISSUE138_ENGLISH, english),
+        // With one the deck says it, whatever the description is in.
         ("en", "summary", ISSUE138_JAPANESE, english),
         ("ja", "none", ISSUE138_ENGLISH, japanese),
     ] {
         let context = format!("{language} {ledger_notes} {stored}");
-        let created = execute_request(json!({"op":"create_guided_presentation","id":"issue138-legacy","input":issue138_input(language, ledger_notes, issue138_graph())})).unwrap();
+        let created = execute_request(json!({"op":"create_guided_presentation","id":"issue138-forms","input":issue138_input(language, ledger_notes, issue138_graph())})).unwrap();
         // Written by a client, the text is the user's; only opening a presentation gives the mark back.
         let written = rewrite(&created["document"], stored);
         assert_eq!(issue138_description(&written), json!({"title":"つながり","description":stored}), "{context}");
@@ -3411,10 +3404,10 @@ fn issue155_an_update_that_does_not_fit_is_refused_in_the_words_of_creation() {
     }
 }
 
-/// Issue #155: a presentation that was saved before the parts kept how their text was finished opens as before. An unchanged definition
-/// changes nothing; a changed one is drawn at the sizes of its preset, as it was until then, because nothing says what the deck had.
+/// Issue #155: a part whose record does not say how its text was finished opens. An unchanged definition changes nothing; a changed one is drawn at the
+/// sizes of its preset, because nothing says what the deck had.
 #[test]
-fn issue155_a_presentation_without_the_stored_text_finish_opens_and_updates_as_before() {
+fn issue155_a_part_without_a_stored_text_finish_opens_and_updates() {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let created = execute_request(json!({"op":"create_guided_presentation","id":"issue155-older","input":issue148_input("reading")})).unwrap()["document"].clone();
     let exported = execute_request(json!({"op":"export_presentation","document":created})).unwrap();
@@ -3426,7 +3419,11 @@ fn issue155_a_presentation_without_the_stored_text_finish_opens_and_updates_as_b
         package.replace_part(&path, xml.into_bytes()).unwrap();
         execute_request(json!({"op":"open_presentation","id":"older","base64":STANDARD.encode(package.save().unwrap())}))
     };
-    let without = |xml: &str| { let (before, stored) = xml.split_once(" text_finish=\"").unwrap(); format!("{before}{}", stored.split_once('"').unwrap().1) };
+    let without = |xml: &str| {
+        let parsed = roxmltree::Document::parse(xml).unwrap();
+        let range = parsed.descendants().find(|node| node.attribute("name") == Some("text_finish")).unwrap().range();
+        format!("{}{}", &xml[..range.start], &xml[range.end..])
+    };
     let older = edited(&without).unwrap()["document"].clone();
     assert_eq!((&older["parts"][0]["stale"], older["parts"][0].get("text_finish")), (&json!(false), None));
     let mut spec = older["parts"][0]["spec"].clone();
@@ -3436,29 +3433,7 @@ fn issue155_a_presentation_without_the_stored_text_finish_opens_and_updates_as_b
     assert_eq!((&updated["parts"][0]["stale"], updated["parts"][0].get("text_finish")), (&json!(false), None));
     assert!(first_part(&updated).to_string().contains("変換と検査"));
     // Sizes that the settings cannot give are not taken from a file.
-    assert!(edited(&|xml| xml.replace("&quot;body_floor&quot;:16", "&quot;body_floor&quot;:4")).is_err());
-}
-
-/// Issue #155: a version that does not know the stored text finish refuses a record with an unknown field, and the whole presentation with it.
-/// The record therefore has only the fields that it always had, and the new one is where such a version does not look.
-#[test]
-fn issue155_the_stored_text_finish_does_not_keep_an_earlier_version_from_opening_the_file() {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let mut input = issue148_input("reading");
-    input["authoring"]["font_family"] = json!("Synthetic \"Sans\" <A&B>");
-    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue155-record","input":input})).unwrap()["document"].clone();
-    let exported = execute_request(json!({"op":"export_presentation","document":created})).unwrap();
-    let package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
-    let path = package.parts().keys().find(|path| path.starts_with("customXml/aislide-provenance")).unwrap();
-    let record = roxmltree::Document::parse(package.text(path).unwrap()).unwrap();
-    let parts = record.descendants().find(|node| node.attribute("name") == Some("parts")).unwrap().first_element_child().unwrap();
-    let known = ["slide_id", "element_id", "spec", "render_sha256", "native_sha256", "stale"];
-    let fields: Vec<_> = parts.children().filter(|node| node.is_element()).flat_map(|part| part.children().filter(|node| node.is_element())).map(|field| field.attribute("name").unwrap()).collect();
-    assert!(!fields.is_empty() && fields.iter().all(|field| known.contains(field)), "{fields:?}");
-    let opened = execute_request(json!({"op":"open_presentation","id":"record","base64":exported["base64"]})).unwrap()["document"].clone();
-    let finish = &created["parts"][0]["text_finish"];
-    assert_eq!(finish["font_family"], "Synthetic \"Sans\" <A&B>", "{finish}");
-    assert_eq!(&opened["parts"][0]["text_finish"], finish);
+    assert!(edited(&|xml| xml.replace("name=\"body_floor\"><m:number>16", "name=\"body_floor\"><m:number>4")).is_err());
 }
 
 /// Issue #155: a part of a guided deck gets another size through the `layout` of its definition. Its text keeps the floor of the deck there

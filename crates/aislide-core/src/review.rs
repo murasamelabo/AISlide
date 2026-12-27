@@ -488,7 +488,7 @@ pub struct InspectionFinding {
     pub category: InspectionCategory,
     pub count: usize,
     pub paths: Vec<String>,
-    /// For `custom_xml`: whether AISlide's own provenance part (`urn:aislide:provenance:1`) is present among the inspected Custom XML or carries managed part definitions.
+    /// For `custom_xml`: whether AISlide's own provenance part (`provenance::NS`, or that of another version) is present among the inspected Custom XML or carries managed part definitions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub aislide_provenance: bool,
     /// For `custom_xml`: managed part definitions currently stored in AISlide provenance.
@@ -870,6 +870,7 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
     for (scope, package) in packages {
         candidates.package(&package, if scope == "current" { "current_deck" } else { "embedded_origin" }, scope == "current")?;
         let relations = relationships(&package, true)?; let reached = crate::package_use::shown(&package, &relations, &BTreeSet::new())?;
+        let others = crate::provenance::other_versions(&package)?;
         let provenance = crate::provenance::read(&package)?;
         let provenance_info = provenance.map(|(path, metadata)| {
             let has_source = !metadata.sources.is_empty() || !metadata.bindings.is_empty() || metadata.guided_record.is_some();
@@ -877,6 +878,7 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
             (path, has_source, has_custom)
         });
         for (path, kind) in content_types(&package)? {
+            aislide_provenance |= others.contains(&path);
             if let Some((_, has_source, has_custom)) = provenance_info.as_ref().filter(|(source, _, _)| source == &path) {
                 if *has_source { found.entry(Sources).or_default().insert(format!("{scope}/{path}")); }
                 if *has_custom {
@@ -989,6 +991,7 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     let keep_source_provenance = !sanitized.sources.is_empty() || !sanitized.bindings.is_empty() || sanitized.guided_record.is_some();
     let types = content_types(&package)?; let relations = relationships(&package, true)?;
     let provenance = crate::provenance::read(&package)?.map(|(path, _)| path);
+    let others = crate::provenance::other_versions(&package)?;
     let mut removed = BTreeSet::new();
     for (path, kind) in &types {
         let is_provenance = Some(path) == provenance.as_ref();
@@ -1012,6 +1015,7 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     } else if stale_detached > 0 {
         warnings.push(format!("{stale_detached} stale managed part definition(s) were detached so pre-edit spec text is not retained in the clean copy; visible slide elements are unchanged."));
     }
+    if !others.is_empty() { warnings.push("What another version of AISlide recorded in this presentation was removed, whatever the selected categories.".into()); }
     if options.categories.contains(&Notes) {
         let main = crate::pptx::relationship_targets(&package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
         let xml = package.text(&main)?.to_owned(); let parsed = crate::pptx::parse(&xml)?;

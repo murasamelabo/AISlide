@@ -7,14 +7,17 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use xmlwriter::{Options, XmlWriter};
 
-const NS: &str = "urn:aislide:provenance:1";
+/// What the namespaces of the records of all versions begin with. The number behind it is the version of the record.
+const FAMILY: &str = "urn:aislide:provenance:";
+/// The record that this version writes and reads. Its number goes up when a record of the version before can no longer be read. A file with a record of
+/// another version opens like any other presentation (`OTHER_VERSION`), and that record goes with the first edit (`remove_other_versions`).
+pub(crate) const NS: &str = "urn:aislide:provenance:2";
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 // Each JSON level adds a value element and a field element below the root, so 30 levels fit the 64-level XML reader limit.
 pub(crate) const MAX_VALUE_DEPTH: usize = 30;
 /// A part definition stores each image that a slide of the package draws as this prefix and the SHA-256 of the image's bytes, in the place
 /// of the bytes' base64: inline base64 kept every screenshot a second time and counted it against the 2 MiB limit (issue 123). The part
-/// definitions of `parts` and the slide parts of a guided creation record are stored this way. The value stays a string, so a reader that
-/// predates references still opens the file; it only cannot draw the part again from that image. `restore_media` puts the base64 back, one
+/// definitions of `parts` and the slide parts of a guided creation record are stored this way. `restore_media` puts the base64 back, one
 /// definition at a time and within a budget; a definition with a reference that no drawn image matches, or past the budget, is left as
 /// written, and opening the presentation then leaves it out of the document (`PART_METADATA_UNMANAGED`).
 pub(crate) const MEDIA_REFERENCE: &str = "aislide-media:sha256:";
@@ -201,7 +204,7 @@ fn size_error(metadata: &Value, total: usize) -> Error {
 pub(crate) struct Identity { pub part: String, pub id: String, pub objects: BTreeMap<String, String> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Metadata { pub version: u32, pub sources: Vec<SourceDocument>, pub bindings: Vec<SourceBinding>, pub identities: Vec<Identity>, #[serde(default,skip_serializing_if="Vec::is_empty")] pub parts: Vec<crate::parts::state::PartInstance>, #[serde(default,skip_serializing_if="Option::is_none")] pub references: Option<crate::references::ReferenceState>, #[serde(default,skip_serializing_if="Option::is_none")] pub guided_record: Option<crate::guided::GuidedRecord> }
+pub(crate) struct Metadata { pub sources: Vec<SourceDocument>, pub bindings: Vec<SourceBinding>, pub identities: Vec<Identity>, #[serde(default,skip_serializing_if="Vec::is_empty")] pub parts: Vec<crate::parts::state::PartInstance>, #[serde(default,skip_serializing_if="Option::is_none")] pub references: Option<crate::references::ReferenceState>, #[serde(default,skip_serializing_if="Option::is_none")] pub guided_record: Option<crate::guided::GuidedRecord> }
 
 // Character references keep CR, and whitespace in attributes, out of XML end-of-line and attribute-value normalization.
 fn escape(text: &str, attribute: bool) -> String {
@@ -218,14 +221,9 @@ fn escape(text: &str, attribute: bool) -> String {
     output
 }
 
-/// Fields that were added to the record after its first release. A version that does not know a field refuses the record, and the presentation
-/// with it, but it skips attributes: such a field is written as one, as JSON, on the object that has it.
-const LATER_FIELDS: &[&str] = &["text_finish", "text_up_to", "look", "scaled"];
-
 fn write_value(writer: &mut XmlWriter, value: &Value) {
-    let later = |name: &str| LATER_FIELDS.contains(&name);
     match value {
-        Value::Object(values) => { writer.start_element("m:object"); for (name, value) in values.iter().filter(|(name, _)| later(name)) { writer.write_attribute(name, &escape(&value.to_string(), true)); } for (name, value) in values.iter().filter(|(name, _)| !later(name)) { writer.start_element("m:field"); writer.write_attribute("name", &escape(name, true)); write_value(writer, value); writer.end_element(); } writer.end_element(); }
+        Value::Object(values) => { writer.start_element("m:object"); for (name, value) in values { writer.start_element("m:field"); writer.write_attribute("name", &escape(name, true)); write_value(writer, value); writer.end_element(); } writer.end_element(); }
         Value::Array(values) => { writer.start_element("m:array"); for value in values { write_value(writer, value); } writer.end_element(); }
         Value::Null => empty(writer, "m:null", &[]),
         value => { writer.start_element(match value { Value::String(_) => "m:string", Value::Bool(_) => "m:boolean", _ => "m:number" }); let text = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()); writer.write_text(&escape(&text, false)); writer.end_element(); }
@@ -255,10 +253,6 @@ fn read_value(node: Node<'_, '_>, depth: usize) -> Result<Value> {
                 let children: Vec<_> = field.children().filter(|node| node.is_element()).collect();
                 if children.len() != 1 || values.contains_key(name) { return Err(Error::Invalid("duplicate or ambiguous provenance field".into())); }
                 values.insert(name.into(), read_value(children[0], depth + 1)?);
-            }
-            for name in LATER_FIELDS {
-                let Some(stored) = node.attribute(*name) else { continue; };
-                if values.insert((*name).into(), serde_json::from_str(stored)?).is_some() { return Err(Error::Invalid("duplicate or ambiguous provenance field".into())); }
             }
             Ok(Value::Object(values))
         }
@@ -324,6 +318,31 @@ fn root_namespace(bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// The Custom XML parts of the presentation.
+fn custom_xml(package: &Package) -> Result<BTreeSet<String>> {
+    let roots = relationship_targets(package, "", "officeDocument")?;
+    let main = roots.values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
+    Ok(relationship_targets(package, main, "customXml")?.into_values().collect())
+}
+
+/// The records in `package` that another version of AISlide wrote. Nothing in them is read, so no such record can keep a presentation from opening.
+pub(crate) fn other_versions(package: &Package) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for path in custom_xml(package)? {
+        if root_namespace(package.part(&path)?).is_some_and(|namespace| namespace != NS && namespace.starts_with(FAMILY)) { found.insert(path); }
+    }
+    Ok(found)
+}
+
+/// Takes out the records of other versions, which do not say what an edited presentation has, and can hold texts and sources that it no longer shows.
+pub(crate) fn remove_other_versions(package: &mut Package) -> Result<()> {
+    let others = other_versions(package)?;
+    crate::package_use::remove_parts(package, &others)
+}
+
+/// What opening a presentation with a record of another version says.
+pub(crate) const OTHER_VERSION: &str = "PROVENANCE_FROM_OTHER_VERSION: another version of AISlide saved this presentation. It opens like any other presentation and can be edited, but what that version recorded is not read: the definitions of its parts, its sources, its managed references and the input that it was made from. The first edit removes that record from the file";
+
 fn is_aislide_part(path: &str, bytes: &[u8]) -> bool {
     match root_namespace(bytes) {
         Some(namespace) => namespace == NS,
@@ -341,13 +360,10 @@ pub(crate) fn read(package: &Package) -> Result<Option<(String, Metadata)>> {
 
 /// The record of `package` as written: part images that a slide draws are still `MEDIA_REFERENCE`s.
 pub(crate) fn read_stored(package: &Package) -> Result<Option<(String, Metadata)>> {
-    let roots = relationship_targets(package, "", "officeDocument")?;
-    let main = roots.values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
-    let targets = relationship_targets(package, main, "customXml")?;
     let mut found = None;
-    for path in targets.values() {
-        if !is_aislide_part(path, package.part(path)?) { continue; }
-        let xml = package.text(path)?;
+    for path in custom_xml(package)? {
+        if !is_aislide_part(&path, package.part(&path)?) { continue; }
+        let xml = package.text(&path)?;
         if xml.len() > MAX_BYTES { return Err(Error::Limit("custom provenance XML > 2 MiB".into())); }
         let document = parse(xml)?;
         if !document.root_element().has_tag_name((NS, "provenance")) { continue; }
@@ -355,9 +371,8 @@ pub(crate) fn read_stored(package: &Package) -> Result<Option<(String, Metadata)
         let children: Vec<_> = document.root_element().children().filter(|node| node.is_element()).collect();
         if children.len() != 1 { return Err(Error::Invalid("provenance root must contain one object".into())); }
         let value: Metadata = serde_json::from_value(read_value(children[0], 0)?)?;
-        if value.version != 1 { return Err(Error::Unsupported("provenance version".into())); }
         validate_resources(&value)?;
-        found = Some((path.clone(), value));
+        found = Some((path, value));
     }
     Ok(found)
 }
@@ -374,10 +389,9 @@ pub(crate) fn attach_exact(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8
     attach_record(bytes, document, false)
 }
 
-/// A part record has the digest of the drawing as the version that saved the file read it back. The first reading of a file (`reading`) takes a
-/// rectangle with a line and without words for a text, so that such a part would count as changed by hand now. Where the drawing is still the
-/// recorded one, the record gets the digest of what the second reading makes of it. A file that opens in the first reading for its size gets that
-/// one's. `other` reads the file as the reading does that `deck` is not of.
+/// A part record has the digest of the drawing as it was read back when the file was saved. A file can be read otherwise when it opens again: a large one opens
+/// in the first reading (`reading`), which takes a rectangle with a line and without words for a text, so that such a part would count as changed by hand. Where
+/// the drawing is still the recorded one, the record gets the digest of what this reading makes of it. `other` reads the file as the reading does that `deck` is not of.
 pub(crate) fn renew_parts(parts: &mut [crate::parts::state::PartInstance], deck: &crate::model::Deck, other: impl FnOnce() -> Option<std::sync::Arc<crate::native::NativeDeck>>) -> Result<()> {
     use crate::parts::state::{PartInstance, render_hash, render_matches};
     fn drawing<'a>(deck: &'a crate::model::Deck, part: &PartInstance) -> Option<&'a crate::model::Element> {
@@ -393,6 +407,11 @@ pub(crate) fn renew_parts(parts: &mut [crate::parts::state::PartInstance], deck:
 
 fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> Result<Vec<u8>> {
     let mut package = Package::open(bytes.clone())?;
+    let bytes = if keep_unchanged || other_versions(&package)?.is_empty() { bytes } else {
+        crate::review::ensure_native_write(&package, "provenance update")?;
+        remove_other_versions(&mut package)?;
+        package.save()?
+    };
     let stored = read_stored(&package)?;
     let existing = stored.clone().map(|(path, mut metadata)| restore_media(&mut metadata, &package, MAX_RESTORED_BASE64).map(|()| (path, metadata))).transpose()?;
     let native = crate::native::read_for(&package, document)?;
@@ -416,7 +435,7 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
         } else if let Some(old)=existing.as_ref().and_then(|(_,metadata)|metadata.parts.iter().find(|old|old.slide_id==part.slide_id && old.element_id==part.element_id)) {part.stale=old.stale;}
     }
     let references = document.references.as_ref().map(|state| crate::references::exported_state(state, &document.deck, &native.deck)).transpose()?;
-    let metadata = Metadata { version: 1, sources: document.sources.clone(), bindings: document.bindings.clone(), identities, parts, references, guided_record: document.guided_record.clone() };
+    let metadata = Metadata { sources: document.sources.clone(), bindings: document.bindings.clone(), identities, parts, references, guided_record: document.guided_record.clone() };
     if existing.as_ref().is_some_and(|(_, old)| crate::canonical::bytes(old).ok() == crate::canonical::bytes(&metadata).ok()) { return Ok(bytes); }
     if keep_unchanged && document.origin.as_ref().is_some_and(|origin| origin.native && origin.sha256 == format!("{:x}", Sha256::digest(&bytes))) {
         if let Some((_, old)) = &stored {
@@ -431,6 +450,7 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
         }
     }
     crate::review::ensure_native_write(&package, "provenance update")?;
+    remove_other_versions(&mut package)?;
     let encoded = encode(&metadata, &package)?;
     if let Some((path, _)) = existing { package.replace_part(&path, encoded)?; return package.save(); }
     let mut index = 1;
@@ -453,8 +473,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A file of an earlier version has the digest of a part as that version read it back, which took the empty frame around a screenshot for a
-    /// text. The part stays a managed one, and a save without an edit leaves the file as it is.
+    /// A file can have the digest of a part as the first reading read it back, which takes the empty frame around a screenshot for a text. The part stays a managed one, and a save without an edit leaves the file as it is.
     #[test]
     fn a_part_that_the_first_reading_recorded_stays_managed() {
         let run = |request: Value| crate::execute_request(request).unwrap();

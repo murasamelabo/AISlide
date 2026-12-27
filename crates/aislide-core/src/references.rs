@@ -94,17 +94,6 @@ pub(crate) fn exported_state(state: &ReferenceState, authored: &Deck, emitted: &
     Ok(result)
 }
 
-/// Checks whether a stored `page_sha256` matches a slide whose layout ID was recorded as the
-/// pre-reopen placeholder `layout-N` (1-based index into `deck.design.layouts`) before #115.
-fn matches_legacy_layout_page_fingerprint(deck: &Deck, slide: &Slide, expected: Option<&String>) -> Result<bool> {
-    let Some(expected) = expected else { return Ok(false); };
-    let (Some(design), Some(layout_id)) = (&deck.design, &slide.layout_id) else { return Ok(false); };
-    let Some(index) = design.layouts.iter().position(|layout| &layout.id == layout_id) else { return Ok(false); };
-    let mut legacy = slide.clone();
-    legacy.layout_id = Some(format!("layout-{}", index + 1));
-    Ok(&page_fingerprint(&legacy)? == expected)
-}
-
 fn validate_options(options: &ReferenceOptions) -> Result<()> {
     valid_text(&options.title, 120)?;
     if options.title.trim().is_empty() || options.entries.len() > 64 || !options.font_size.is_finite() || !(16.0..=32.0).contains(&options.font_size) {
@@ -154,7 +143,7 @@ fn strip(deck: &mut Deck, state: &ReferenceState) -> Result<()> {
     for slide in deck.slides.iter().filter(|slide| state.slides.contains(&slide.id)) {
         let expected = state.page_sha256.get(&slide.id);
         let current = page_fingerprint(slide)?;
-        if expected != Some(&current) && !matches_legacy_layout_page_fingerprint(deck, slide, expected)? {
+        if expected != Some(&current) {
             return Err(Error::Conflict(format!(
                 "managed reference page '{}' metadata was edited (page_sha256 mismatch); change references through set_references, or pass entries: [] with detach_managed: true to keep manual edits and stop automatic reference management",
                 slide.id

@@ -117,6 +117,19 @@ With all of these rules a document can have twice the values that it had in an e
 
 OLE containers, which include encrypted/protected Office files and legacy `.ppt`, receive an explicit format error before ZIP parsing. AISlide does not decrypt, remove labels or alter protection settings. The native reader currently supports Transitional PresentationML, not the separate ISO Strict namespace profile. Reopened designs support ID-based master/layout additions, removals and reassignment within the modeled subset and capacity limits. Unknown XML is preserved, and edits that would invalidate retained references or replace unsupported content are rejected. Supported slide structure commands are described below; complex text or chart changes outside the representable subset are rejected rather than flattened.
 
+### Records of Other Versions
+
+A presentation that AISlide saves has a record in its Custom XML (`customXml/aislide-provenanceN.xml`): the definitions of its parts, its sources and their bindings, its managed references, and the input that it was made from. The number at the end of its namespace is the version of the record, `urn:aislide:provenance:2` now. Version 1 is what every AISlide saved until December 2026.
+
+A record of another version is not read, whatever it has. The presentation opens like any other one, with the warning `PROVENANCE_FROM_OTHER_VERSION`:
+
+- Texts, shapes, charts, tables, pictures, notes and comments are as they were and can be edited. The look of its charts stays too, because the file has it elsewhere.
+- A diagram is a group of shapes. `update_part` and `update_graph` do not know it.
+- The document has no sources, references and creation record. The page of references is a slide like the others.
+- Slides, masters and layouts can have other IDs than in the version that saved it, as in a file of PowerPoint (`master-1`, `layout-1`). The design preset of the deck is then not known: `design_tokens` answers for a design of someone else, and `apply_design_preset` adds its master and layouts beside the ones of the slides.
+
+An unchanged save gives the bytes of the file back. The first edit removes that record, and so do `export_clean_copy`, whatever its categories, and an import of the file as a template. It could otherwise go on holding texts and sources that the slides no longer show.
+
 ### Stored Part Metadata
 
 Current native XML remains authoritative when opening a PPTX. Parsed saved part
@@ -125,8 +138,8 @@ management, not regenerated or used to replace native figures. The returned
 `PART_METADATA_UNMANAGED` warning identifies the record index, slide and element;
 timeline label overages include `spec.data.tasks[N].label`, actual count and limit.
 Valid records remain managed. New part creation/update still enforces the current
-rules. Malformed XML, unknown metadata structure/version, invalid IDs/hashes and
-capacity violations are not ignored. No provenance-skip option bypasses these guards.
+rules. In a record of this version malformed XML, unknown metadata structure, invalid
+IDs/hashes and capacity violations are not ignored. No provenance-skip option bypasses these guards.
 A saved `icon_columns` item may carry the legacy `detail_emphasis`: an empty
 array is read and dropped, and a nonempty value is quarantined like any other
 record that fails the current creation rules.

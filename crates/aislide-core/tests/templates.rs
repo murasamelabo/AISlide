@@ -6,7 +6,7 @@ const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const CT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
-const PROVENANCE: &str = "urn:aislide:provenance:1";
+const PROVENANCE: &str = "urn:aislide:provenance:2";
 
 #[test]
 fn selected_template_layouts_expose_source_ids_and_accept_document_names() {
@@ -148,7 +148,7 @@ fn synthetic_source(layout_count: usize, slide_count: usize) -> Vec<u8> {
     }
     main_rels.push_str(&format!("<Relationship Id=\"rIdMetadata\" Type=\"{R}/customXml\" Target=\"/customXml/aislide-provenance1.xml\"/><Relationship Id=\"rIdVendor\" Type=\"{R}/customXml\" Target=\"/customXml/vendor.xml\"/></Relationships>"));
     parts.insert("ppt/_rels/presentation.xml.rels".into(), main_rels.into_bytes());
-    let metadata = serde_json::json!({"version":1,"sources":[],"bindings":[],"identities":identities});
+    let metadata = serde_json::json!({"sources":[],"bindings":[],"identities":identities});
     parts.insert("customXml/aislide-provenance1.xml".into(), format!("<m:provenance xmlns:m=\"{PROVENANCE}\">{}</m:provenance>", metadata_value(&metadata)).into_bytes());
     parts.insert("customXml/vendor.xml".into(), b"<v:data xmlns:v=\"urn:vendor\">  opaque &amp; exact  </v:data>".to_vec());
     parts.insert("vendor/opaque.bin".into(), vec![11,22,33,44]);

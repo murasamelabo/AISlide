@@ -1676,6 +1676,7 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
     let master_targets = relationship_targets(package, main, "slideMaster")?;
     let master_list = child(presentation.root_element(), P, "sldMasterIdLst").ok_or_else(|| Error::Unsupported("master list missing".into()))?;
     let mut masters = Vec::new(); let mut layouts = Vec::new(); let mut master_parts = Vec::new(); let mut layout_parts = Vec::new(); let mut warnings = Vec::new(); let mut theme = None;
+    if !crate::provenance::other_versions(package)?.is_empty() { warnings.push(crate::provenance::OTHER_VERSION.to_owned()); }
     for node in master_list.children().filter(|node| node.has_tag_name((P, "sldMasterId"))) {
         let path = node.attribute((R, "id")).and_then(|id| master_targets.get(id)).ok_or_else(|| Error::Invalid("master relationship missing".into()))?;
         let master_id = identity(path, format!("master-{}", masters.len() + 1));

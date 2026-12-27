@@ -82,7 +82,7 @@ npm run dev:local-model
 
 The final command prints a free loopback Studio URL and owns both servers. Ctrl+C closes them. Do not extract over an existing runtime without checking its version. To run a bounded, GUI-free real-model qualification instead, use `npm run model:qualify`; it generates twelve slides through MCP, checks known synthetic chart values, edits, undoes, exports, and stops its model server.
 
-**Projects of earlier versions are not opened.** Presentations stay compatible: every PPTX that opened before opens, also one that an earlier version of AISlide saved. A project file (`.aislide.json`) that an earlier version saved is refused with a message; open the `.pptx` that was saved with it instead. Scripts that were written for an earlier version may need changes: until the first release, the ways of authoring change without support for the former ones. See [project files](docs/api.md#project-files).
+**Projects of earlier versions are not opened.** Presentations stay compatible: every PPTX that opened before opens, also one that an earlier version of AISlide saved. Such a presentation is one like any other then: its slides can be edited, but the diagrams are no longer [parts](docs/api.md#records-of-other-versions) that are drawn again from their definition, and its sources and managed references are not known. A project file (`.aislide.json`) that an earlier version saved is refused with a message; open the `.pptx` that was saved with it instead. Scripts that were written for an earlier version may need changes: until the first release, the ways of authoring change without support for the former ones. See [project files](docs/api.md#project-files).
 
 ## Features
 

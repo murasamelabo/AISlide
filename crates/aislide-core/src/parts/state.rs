@@ -26,8 +26,7 @@ pub struct PartInstance {
 
 /// How many times as wide and as high as its definition draws it a part is because its page got another size (`canvas::resize`), and the digest of what it
 /// looks like there. Such a part is stale, for an update would draw it for the former page. But nobody has changed it by hand: it takes the colors of another
-/// theme, can be copied, and is current again on the former page. `PartInstance::render_sha256` stays that of the former size, so a version that does not know
-/// this takes the part for one that was edited, as before.
+/// theme, can be copied, and is current again on the former page. `PartInstance::render_sha256` stays that of the former size.
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PartScale { pub across:f64, pub down:f64, pub render_sha256:String }
@@ -174,16 +173,9 @@ fn ignore_alt(value:&mut serde_json::Value) {
     }
 }
 
-/// The hash records had before `alt` was ignored; those records still match their unchanged elements.
-fn render_hash_with_alt(element:&Element)->Result<String> {
-    let mut value=serde_json::to_value(element)?;
-    if let Some(object)=value.as_object_mut() {for field in ["x","y","width","height"] {object.remove(field);}}
-    Ok(format!("{:x}",Sha256::digest(crate::canonical::bytes(&value)?)))
-}
-
 /// Whether `element` is what a part record with the hash `stored` drew.
 pub(crate) fn render_matches(element:&Element,stored:&str)->bool {
-    [render_hash(element),render_hash_with_alt(element)].into_iter().any(|hash|hash.is_ok_and(|hash|hash==stored))
+    render_hash(element).is_ok_and(|hash|hash==stored)
 }
 
 pub(crate) fn native_hash(package:&Package,native:&NativeDeck,slide_id:&str,element_id:&str)->Result<String> {
@@ -252,9 +244,7 @@ pub(crate) fn imported_parts(parts:Vec<PartInstance>,warnings:&mut Vec<String>)-
 /// on, client writes decide the mark like any other (`review::settle_generated`): a description that a client writes, even back to the
 /// core's text, is the user's, and `update_part` keeps it.
 ///
-/// "What the core writes" is every form it has written for the part: the Japanese and the English form of today, whatever the language
-/// of the deck, and the English form before issue 138. A description of an older presentation is so still the core's, and the next
-/// `update_part` writes it again in the form of today.
+/// "What the core writes" is the Japanese and the English form, whatever the language of the deck.
 pub(crate) fn restore_generated_accessibility(deck: &mut Deck, parts: &[PartInstance]) {
     for part in parts {
         let Some(slide) = deck.slides.iter_mut().find(|slide| slide.id == part.slide_id) else { continue; };
