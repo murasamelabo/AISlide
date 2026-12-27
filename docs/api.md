@@ -111,11 +111,24 @@ The file keeps what the model does not have. A warning of each kind names it onc
 
 These rules follow ECMA-376 and files that PowerPoint wrote. They have not been compared with what PowerPoint draws.
 
-A document that an earlier version made of a presentation keeps the reading of that version: 18 pt texts without bullets, white shapes and backgrounds, a page 1280 px wide, and no dates, footers and slide numbers. It verifies and exports as before, and only its edits reach the file. Open the PPTX again to see it with the rules above. A document that differs by them says so in `origin.reading: 2`, and an earlier version refuses it. A file that AISlide itself wrote can be one of these, for example with a numbered list, with bullets in a color of their own, or with words in a hexagon or a chevron.
+A document without `origin.reading: 2` has the first reading of its presentation, which knows less of it: 18 pt texts without bullets, white shapes and backgrounds, a page 1280 px wide, and no dates, footers and slide numbers. It verifies and exports, and only its edits reach the file. It is one that opened in that reading for its size, or one whose presentation is the same in both. A file that AISlide itself wrote can differ, for example with a numbered list, with bullets in a color of their own, or with words in a hexagon or a chevron.
 
-With all of these rules a document can have twice the values that it had in an earlier version, and more objects. A large file for which the limits of the [capacity profile](#capacity-profiles) leave no room for that and for edits opens in the reading of the earlier version, and a warning says so.
+With all of these rules a document can have twice the values that it had in an earlier version, and more objects. A large file for which the limits of the [capacity profile](#capacity-profiles) leave no room for that and for edits opens in the first reading, and a warning says so.
 
 OLE containers, which include encrypted/protected Office files and legacy `.ppt`, receive an explicit format error before ZIP parsing. AISlide does not decrypt, remove labels or alter protection settings. The native reader currently supports Transitional PresentationML, not the separate ISO Strict namespace profile. Reopened designs support ID-based master/layout additions, removals and reassignment within the modeled subset and capacity limits. Unknown XML is preserved, and edits that would invalidate retained references or replace unsupported content are rejected. Supported slide structure commands are described below; complex text or chart changes outside the representable subset are rejected rather than flattened.
+
+### Records of Other Versions
+
+A presentation that AISlide saves has a record in its Custom XML (`customXml/aislide-provenanceN.xml`): the definitions of its parts, its sources and their bindings, its managed references, and the input that it was made from. The number at the end of its namespace is the version of the record, `urn:aislide:provenance:2` now. Version 1 is what every AISlide saved until December 2026.
+
+A record of another version is not read, whatever it has. The presentation opens like any other one, with the warning `PROVENANCE_FROM_OTHER_VERSION`:
+
+- Texts, shapes, charts, tables, pictures, notes and comments are as they were and can be edited. The look of its charts stays too, because the file has it elsewhere.
+- A diagram is a group of shapes. `update_part` and `update_graph` do not know it.
+- The document has no sources, references and creation record. The page of references is a slide like the others.
+- Slides, masters and layouts can have other IDs than in the version that saved it, as in a file of PowerPoint (`master-1`, `layout-1`). The design preset of the deck is then not known: `design_tokens` answers for a design of someone else, and `apply_design_preset` adds its master and layouts beside the ones of the slides.
+
+An unchanged save gives the bytes of the file back. The first edit removes that record, and so do `export_clean_copy`, whatever its categories, and an import of the file as a template. It could otherwise go on holding texts and sources that the slides no longer show. An edit of the sources or references alone leaves the slides as they are: `export_presentation` then writes the new record in place of that one, and the PPTX of `export_project` keeps the bytes of the file, because the checkpoint beside it has the new ones.
 
 ### Stored Part Metadata
 
@@ -125,8 +138,8 @@ management, not regenerated or used to replace native figures. The returned
 `PART_METADATA_UNMANAGED` warning identifies the record index, slide and element;
 timeline label overages include `spec.data.tasks[N].label`, actual count and limit.
 Valid records remain managed. New part creation/update still enforces the current
-rules. Malformed XML, unknown metadata structure/version, invalid IDs/hashes and
-capacity violations are not ignored. No provenance-skip option bypasses these guards.
+rules. In a record of this version malformed XML, unknown metadata structure, invalid
+IDs/hashes and capacity violations are not ignored. No provenance-skip option bypasses these guards.
 A saved `icon_columns` item may carry the legacy `detail_emphasis`: an empty
 array is read and dropped, and a nonempty value is quarantined like any other
 record that fails the current creation rules.
@@ -144,8 +157,7 @@ drawn when the slide's XML embeds it (`r:embed`); a relationship or media part t
 replaced picture left behind does not. The slide parts of a guided creation record
 (`ledger_notes` `summary` or `none`) are stored the same way. `document.parts`,
 `document.guided_record`, project checkpoints, `update_part` and `update_graph` see
-the same image as before, and records that earlier versions wrote with inline base64
-still open. When no picture on the slides matches a reference any more, for example
+the same image as before. When no picture on the slides matches a reference any more, for example
 after another editor replaced or recompressed it, `PART_METADATA_UNMANAGED` names the
 image path (such as `spec.data.image.base64`) and the record leaves management;
 native geometry stays. For the creation record, the warning names
@@ -2200,10 +2212,8 @@ The mark is not saved in the PPTX. `open_presentation` (SDK `openPresentation`,
 MCP `open_pptx`) gives it back to each description of a managed part's groups
 and charts that equals the description that the core writes from the part's
 definition, and the rules above apply from then on. The comparison accepts
-every form the core has written: the Japanese and the English form of today,
-whatever the language of the deck, and the English form of earlier versions
-(which listed unlabeled connections as `A -> ()`). `update_part` then writes
-the description again in the form of today: in the language of the creation
+the Japanese and the English form, whatever the language of the deck.
+`update_part` then writes the description again: in the language of the creation
 record (`guided_record`) where the document keeps one, otherwise in the
 language the description is in. No other way of opening a
 document gives it back: a project checkpoint (SDK `openProject`, MCP
@@ -2359,7 +2369,7 @@ unchanged. Focus/KPI magnitude formatting remains separate.
 
 `Document.parts` is optional when empty. An instance contains `slide_id`, `element_id`, `spec`, `render_sha256`, optional `native_sha256`, `stale`, for a part that guided creation made `text_finish`, for a part whose text may grow to the size of the text around it `text_up_to`, for a part whose preset has one of the marks `boxes`, `signals` and `centered` ([Parts With Boxes](#parts-with-boxes)) `look`, and for a part that came to a page of another size with its slide ([Page Size](#page-size)) `scaled`: how many times as wide (`across`) and as high (`down`) as its definition draws it it is there, and the hash of what it looks like there. Hashes cover rendered children and original native group/resources, including chart workbooks. Root-only movement/resizing in Studio is allowed; mismatched manual/native edits mark the part stale and block semantic update. Missing fingerprints on existing native roots also mark stale. There is no automatic regeneration, no cryptographic authentication, and benign external XML reserialization can conservatively mark stale. Ordinary native objects remain available even without metadata.
 
-`text_finish` is what `update_part` needs to draw a part of a guided deck again as creation finished it: `{kind:"preset"}` or `{kind:"event_talk"}` for an input without typography settings, and `{kind:"authored",body_floor,line_spacing,paragraph_spacing,font_family?}` for one with them. A changed specification is drawn at the text sizes, line spacing and box padding of the deck; text that does not fit at its smallest size is refused in the words of creation, not drawn smaller. This works the same after saving and reopening, and does not depend on `authoring.ledger_notes`. A part without the field, such as one that an earlier version saved, is drawn at the sizes of its preset, as it was then. Earlier versions open a presentation that has it, ignore it, and leave it out when they save the metadata again.
+`text_finish` is what `update_part` needs to draw a part of a guided deck again as creation finished it: `{kind:"preset"}` or `{kind:"event_talk"}` for an input without typography settings, and `{kind:"authored",body_floor,line_spacing,paragraph_spacing,font_family?}` for one with them. A changed specification is drawn at the text sizes, line spacing and box padding of the deck; text that does not fit at its smallest size is refused in the words of creation, not drawn smaller. This works the same after saving and reopening, and does not depend on `authoring.ledger_notes`. A part without the field is drawn at the sizes of its preset.
 
 `text_up_to` is the body size of the slide in pixels. The part is drawn with its text up to that size where it has room for it ([How A Content Slide Is Set](#how-a-content-slide-is-set)), by `compose_slide` and by every later `update_part`. It is stored and read like `text_finish`. `add_part` and `insert_part` give it to a new part with a `spec.layout`: the `type_scale.body` of [`design_tokens`](#design-tokens), so that a part in a large frame is as easy to read as the text beside it. They do so for no part with boxes, which choose their size for the frame, and for no diagram, whose nodes have the sizes that you give them. A part without the field, such as one that an earlier version made or one without a `layout`, has the text sizes of its preset in every update.
 

@@ -718,18 +718,10 @@ fn issue115_designed_deck_references_survive_export_reopen_edits_and_detach_mana
     }})).unwrap()["document"].clone();
     assert_eq!(updated_refs["references"]["options"]["entries"].as_array().unwrap().len(), 1);
 
-    // Simulate a legacy pre-#115 file where page_sha256 was hashed with placeholder layout_id="layout-1".
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut pkg = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
     let prov_path = pkg.parts().keys().find(|p| p.starts_with("customXml/aislide-provenance")).unwrap().to_owned();
     let prov_xml = pkg.text(&prov_path).unwrap().to_owned();
-    let mut legacy_slide = reopened["deck"]["slides"][3].clone();
-    legacy_slide["layout_id"] = json!("layout-1");
-    legacy_slide.as_object_mut().unwrap().remove("elements");
-    legacy_slide.as_object_mut().unwrap().remove("native_source_id");
-    // Compute SHA-256 of canonical JSON with layout-1
-    let mut legacy_doc_val = reopened.clone();
-    legacy_doc_val["deck"]["slides"][3]["layout_id"] = json!("layout-1");
     let current_hash = reopened["references"]["page_sha256"]["aislide-ref-page-1"].as_str().unwrap();
     // Replace stored page_sha256 in provenance XML with a deliberately mismatched hash to verify conflict + detach_managed.
     let tampered_xml = prov_xml.replace(current_hash, &"0".repeat(64));

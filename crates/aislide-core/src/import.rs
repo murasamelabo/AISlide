@@ -252,5 +252,6 @@ fn save_import_changed(origin: &crate::origin_cache::Origin, deck: &Deck, deck_b
         for (range, value) in edits.into_iter().rev() { updated.replace_range(range, &value); }
         parse(&updated)?; package.replace_part(&part, updated.into_bytes())?;
     }
+    crate::provenance::remove_other_versions(&mut package)?;
     package.save().map(Some)
 }

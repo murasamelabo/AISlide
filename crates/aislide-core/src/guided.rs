@@ -633,22 +633,16 @@ pub(crate) enum DescriptionForm {
     English,
     /// Japanese text, for a deck whose language is Japanese: 「ラベル：…。つながり：1. 利用者からアプリへ：開く。」
     Japanese,
-    /// The English form as it was before issue 138, which wrote a connection with its empty labels (`A -> ()`, `-> (label)`). Nothing is
-    /// written in it any more; it is kept only to recognise the descriptions of presentations saved before.
-    LegacyEnglish,
 }
 
 impl DescriptionForm {
-    /// Every form the core has written, for recognising a description as its own.
-    pub(crate) const ALL: [Self; 3] = [Self::Japanese, Self::English, Self::LegacyEnglish];
+    /// Every form that the core writes, for recognising a description as its own.
+    pub(crate) const ALL: [Self; 2] = [Self::Japanese, Self::English];
 
     /// The form for a language tag: Japanese for `ja` and its regional tags (`ja-JP`), English for every other language.
     pub(crate) fn of_language(language: &str) -> Self {
         if language.split(['-', '_']).next().is_some_and(|primary| primary.eq_ignore_ascii_case("ja")) { Self::Japanese } else { Self::English }
     }
-
-    /// The form that is written today in the language of this form.
-    fn current(self) -> Self { if self == Self::LegacyEnglish { Self::English } else { self } }
 }
 
 fn bounded_description(value: &str, limit: usize, form: DescriptionForm) -> String {
@@ -673,7 +667,6 @@ fn connection_items(graph: &crate::graphs::GraphSpec, form: DescriptionForm) -> 
     graph.edges.iter().filter_map(|edge| {
         let label = |id: &str| graph.nodes.iter().find(|node| node.id == id).map_or(id.to_owned(), |node| node.label.clone());
         let (source, target) = (label(&edge.source), label(&edge.target));
-        if form == DescriptionForm::LegacyEnglish { return Some(format!("{source} -> {target} ({})", edge.label)); }
         let japanese = form == DescriptionForm::Japanese;
         match (source.trim(), target.trim(), edge.label.trim()) {
             ("", "", "") | (_, "", "") | ("", _, "") => None,
@@ -688,7 +681,7 @@ fn connection_items(graph: &crate::graphs::GraphSpec, form: DescriptionForm) -> 
 
 /// What the description of a sequence says (issue 139): its participants from left to right, then its messages in the order they are
 /// sent, each with its sender, its receiver and its label. A reply is marked, also where a participant replies to itself, and a message of a participant to
-/// itself names that participant once. The legacy form never described a sequence, so it reads as the English form does.
+/// itself names that participant once.
 fn sequence_items(participants: &[crate::parts::SequenceParticipant], messages: &[crate::parts::SequenceMessage], form: DescriptionForm) -> (Vec<String>, Vec<String>) {
     let japanese = form == DescriptionForm::Japanese;
     let name = |id: &str| participants.iter().find(|participant| participant.id == id).map_or_else(|| id.to_owned(), |participant| participant.label.trim().to_owned());
@@ -813,13 +806,12 @@ pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec, form: De
 /// The form in which `update_part` writes the generated descriptions of a part again. It is the language of the deck where the
 /// document still has its creation record (`guided_record`, which a deck keeps unless `ledger_notes` is `full`). Otherwise nothing in
 /// the document names the language, and the descriptions keep the language they are in: the form that gives, from the part as it was
-/// (`previous`, `old`), exactly a description that is marked generated. A presentation saved before issue 138 has the legacy English
-/// form whatever its language, so without a creation record its descriptions are written again in English.
+/// (`previous`, `old`), exactly a description that is marked generated.
 pub(crate) fn rebuilt_description_form(record_language: Option<&str>, review: &crate::review::SlideReview, previous: &Element, old: &PartSpec) -> DescriptionForm {
     if let Some(language) = record_language { return DescriptionForm::of_language(language); }
     DescriptionForm::ALL.into_iter().find(|form| part_visual_descriptions(previous, old, *form).iter()
         .any(|(id, core)| review.accessibility.get(id).is_some_and(|existing| existing.generated && existing.description == core.description)))
-        .map_or(DescriptionForm::English, DescriptionForm::current)
+        .unwrap_or(DescriptionForm::English)
 }
 
 fn describe_visuals(slide: &mut crate::model::Slide, spec: Option<&PartSpec>, form: DescriptionForm) -> Result<()> {

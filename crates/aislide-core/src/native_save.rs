@@ -2303,6 +2303,7 @@ pub(crate) fn save(package: &mut Package, original: &NativeDeck, slides: &BTreeM
     let parts = save_masters(package, original, deck, reading, None)?;
     save_layouts(package, original, deck, &parts, reading)?;
     save_slides(package, original, slides, deck, &parts, managed, reading)?;
+    crate::provenance::remove_other_versions(package)?;
     package.save()
 }
 

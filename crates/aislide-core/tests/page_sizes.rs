@@ -598,24 +598,6 @@ fn a_diagram_on_another_page_is_copied_with_its_definition() {
     assert_eq!(state(&replaced["document"], 0), (true, None));
 }
 
-/// A version that does not know the size of a part passes over it and takes the part for one that was changed by hand, as it always did.
-#[test]
-fn the_size_of_a_diagram_does_not_keep_an_earlier_version_from_opening_the_file() {
-    let there = resized(&inserted(&created(json!({"design_preset":"public"})), &example("flow/cards")), [1920, 1080]);
-    let saved = STANDARD.decode(request(json!({"op":"export_presentation","document":there}))["base64"].as_str().unwrap()).unwrap();
-    let mut package = aislide_core::package::Package::open(saved).unwrap();
-    let path = package.parts().keys().find(|path| path.starts_with("customXml/aislide-provenance")).unwrap().clone();
-    let record = package.text(&path).unwrap().to_owned();
-    let (before, scaled) = record.split_once(" scaled=\"").unwrap();
-    let (scaled, after) = scaled.split_once('"').unwrap();
-    assert!(scaled.contains("render_sha256") && !record.contains("name=\"scaled\""), "{scaled}");
-    package.replace_part(&path, format!("{before}{after}").into_bytes()).unwrap();
-    let opened = request(json!({"op":"open_presentation","id":"earlier","base64":STANDARD.encode(package.save().unwrap())}))["document"].clone();
-    assert_eq!(state(&opened, 0), (true, None));
-    assert!(renamed(&opened, 0).unwrap_err().contains("Undo that edit"));
-}
-
-
 /// Somebody can keep the deck of before, or the diagram alone, and put it back into a presentation whose page got another size since. It is what the definition
 /// draws, and the presentation can be worked with.
 #[test]

@@ -187,59 +187,6 @@ fn lines_in_a_diagram_end_at_a_pause() {
     assert!(divided >= 10, "{divided} texts on two lines");
 }
 
-/// The file was saved by the version before words stood at the middle of their boxes.
-#[test]
-fn words_of_an_earlier_part_stay_where_they_were() {
-    let saved: Value = serde_json::from_str(include_str!("fixtures/parts-with-high-words.json")).unwrap();
-    let opened = request(json!({"op":"open_presentation","id":"earlier","base64":saved["parts"]}))["document"].clone();
-    // Everything but the words that are changed. A file has whole units of 1/9525 px, and lines that are not thinner than a hundredth.
-    let places = |document: &Value, id: &str| -> Vec<(Value, [f64; 4])> { pieces(element(document, id)).into_iter().map(|piece| (json!([piece["type"], piece["format"]["vertical"], piece["fill"]]), frame(piece))).collect() };
-    let alike = |one: &[(Value, [f64; 4])], other: &[(Value, [f64; 4])]| one.len() == other.len() && one.iter().zip(other).all(|(one, other)| one.0 == other.0 && one.1.iter().zip(other.1).all(|(one, other)| (one - other).abs() < 0.02));
-    for (id, field) in [("tree", "/data/nodes/1/label"), ("steps", "/data/items/1/label"), ("choice", "/data/cells/0/0"), ("hub", "/data/items/1/label")] {
-        assert_eq!((part(&opened, id)["stale"] == false, part(&opened, id)["look"].is_null()), (true, true), "{id}");
-        let mut spec = part(&opened, id)["spec"].clone();
-        *spec.pointer_mut(field).unwrap() = json!("Try");
-        let updated = update(&opened, id, &spec);
-        assert!(part(&updated, id)["look"].is_null() && part(&updated, id)["stale"] == false, "{id}");
-        assert!(alike(&places(&updated, id), &places(&opened, id)), "{id}: an update changes what the definition changes: {:?} {:?}", places(&updated, id), places(&opened, id));
-        assert_eq!(part(&reopen(&updated), id)["stale"], false, "{id}");
-        // The same definition in a new part.
-        let new = insert(&updated, "new", &spec);
-        assert!(part(&new, "new")["look"].is_object() && !alike(&places(&new, "new"), &places(&updated, id)), "{id}");
-    }
-}
-
-/// The file was saved by the version before the boxes had looks.
-#[test]
-fn a_part_of_an_earlier_version_keeps_its_look_beside_a_new_one() {
-    let saved: Value = serde_json::from_str(include_str!("fixtures/parts-with-edge-lines.json")).unwrap();
-    let opened = request(json!({"op":"open_presentation","id":"earlier","base64":saved["parts"]}))["document"].clone();
-    let fills = |part: &Value| -> Vec<Value> { pieces(part).into_iter().map(|piece| piece["fill"].clone()).collect() };
-    for (id, strips) in [("cards", 3), ("figures", 2), ("table", 0), ("heat", 0), ("panels", 2)] {
-        assert_eq!((part(&opened, id)["stale"] == false, part(&opened, id)["look"].is_null()), (true, true), "{id}");
-        assert_eq!(lines(element(&opened, id)).len(), strips, "{id}");
-        let mut spec = part(&opened, id)["spec"].clone();
-        let (field, value) = match id { "cards" => ("/data/items/0/detail", json!("Collect more facts")), "figures" => ("/data/cards/0/value", json!("14")), "heat" => ("/data/rows/0/values/0", json!(93)), "panels" => ("/data/panels/0/items/0/text", json!("Joined by hand every week")), _ => ("/data/cells/0/0", json!("125")) };
-        *spec.pointer_mut(field).unwrap() = value;
-        let updated = update(&opened, id, &spec);
-        assert!(part(&updated, id)["look"].is_null() && part(&updated, id)["stale"] == false, "{id}");
-        assert_eq!(lines(element(&updated, id)).len(), strips, "{id}: an update changes what the definition changes");
-        assert_eq!(lines(element(&reopen(&updated), id)).len(), strips, "{id}");
-        if id == "table" { assert!(table(element(&updated, id))["format"].get("column_widths").is_none_or(Value::is_null), "the columns of an earlier table stay as wide as each other"); }
-        if id == "panels" { for fill in ["F3F5FA", "AEBBE9", "EDF7F4", "087F73"] { assert!(fills(element(&updated, id)).contains(&json!(fill)), "the panels keep the colors that they had"); } }
-        if id == "heat" {
-            assert_eq!(fills(element(&updated, id)), fills(element(&opened, id)), "good and bad values keep the colors that they had");
-            let anew = insert(&opened, "anew", &spec);
-            assert_eq!(part(&anew, "anew")["look"], json!({"surface":"tint","radius":6.0}));
-            assert_ne!(fills(element(&anew, "anew")), fills(element(&updated, id)));
-        }
-    }
-    let added = insert(&opened, "added", &steps(520.0));
-    assert_eq!(part(&added, "added")["look"], json!({"surface":"tint","radius":6.0}));
-    assert!(lines(element(&added, "added")).is_empty());
-    assert_eq!(element(&added, "cards"), element(&opened, "cards"));
-}
-
 #[test]
 fn a_part_takes_the_look_of_its_deck_and_keeps_it() {
     for (preset, look) in [("public", json!({"surface":"tint","radius":10.0})), ("trust", json!({"surface":"tint","radius":6.0})), ("pop", json!({"surface":"tint","radius":24.0})), ("stylish", json!({"surface":"outline","radius":2.0})),
@@ -483,8 +430,7 @@ fn the_text_of_boxes_follows_the_slide_and_its_size() {
     assert!(large >= usual * 2.0, "{usual} {large}");
 }
 
-/// The percentage of a task stands in the larger one of the two parts of its bar, in the middle of its height. In a part of an earlier version it stands
-/// where it stood.
+/// The percentage of a task stands in the larger one of the two parts of its bar, in the middle of its height.
 #[test]
 fn the_progress_of_a_task_stands_where_its_bar_has_room() {
     let shares = [1.0, 0.7, 0.35, 0.0];
@@ -500,19 +446,6 @@ fn the_progress_of_a_task_stands_where_its_bar_has_room() {
         assert!(left >= from - 0.5 && left + across <= to + 0.5, "{share}: {left} to {} in {from} to {to}", left + across);
         assert_eq!((top, down, &text["format"]["vertical"]), (y, height, &json!("middle")), "{share}");
     }
-    // The file was saved by a version before that. An update leaves the percentages where they were.
-    let saved: Value = serde_json::from_str(include_str!("fixtures/parts-with-earlier-charts.json")).unwrap();
-    let opened = request(json!({"op":"open_presentation","id":"earlier","base64":saved["parts"]}))["document"].clone();
-    let places = |part: &Value| -> Vec<(Value, [f64; 4])> { pieces(part).into_iter().filter(|piece| piece["text"].as_str().is_some_and(|text| text.ends_with('%'))).map(|piece| (piece["text"].clone(), frame(piece))).collect() };
-    let had = places(element(&opened, "plan"));
-    let mut changed = self::part(&opened, "plan")["spec"].clone();
-    changed["data"]["tasks"][0]["label"] = json!("Prepare");
-    let updated = update(&opened, "plan", &changed);
-    let has = places(element(&updated, "plan"));
-    assert_eq!((had.len(), self::part(&updated, "plan")["stale"] == false), (4, true));
-    for (had, has) in had.iter().zip(&has) { assert!(had.0 == has.0 && had.1.iter().zip(has.1).all(|(had, has)| (had - has).abs() < 0.02), "{had:?} {has:?}"); }
-    let new = insert(&updated, "new", &changed);
-    assert!(places(element(&new, "new")).iter().zip(&has).any(|(new, has)| (new.1[0] - has.1[0]).abs() > 1.0 || (new.1[1] - has.1[1]).abs() > 1.0));
 }
 
 /// Neither part of a short bar has room for a percentage with decimals. It stands on one line behind the bar then, or before one that ends with the last
@@ -537,37 +470,6 @@ fn a_percentage_stands_beside_a_bar_that_is_too_short_for_it() {
         assert_eq!([frame(text)[1], frame(text)[3]], [bar[1], bar[3]], "{}", text["text"]);
         let entry = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["element_id"] == text["id"]).unwrap_or_else(|| panic!("{} in {measured}", text["id"]));
         assert_eq!(entry["lines"], 1, "{}", text["text"]);
-    }
-}
-
-/// Earlier versions took a line break in the label of a chart, where PowerPoint shows none. Such a part can still be changed, and a new break is refused.
-#[test]
-fn a_chart_with_a_broken_label_from_an_earlier_version_can_be_changed() {
-    let saved: Value = serde_json::from_str(include_str!("fixtures/parts-with-earlier-charts.json")).unwrap();
-    let opened = request(json!({"op":"open_presentation","id":"earlier","base64":saved["parts"]}))["document"].clone();
-    let spec = part(&opened, "sales")["spec"].clone();
-    assert!(spec["data"]["categories"][0] == "First\nhalf" && spec["data"]["series"][0]["name"] == "Sales\n(k)");
-    let chart = |document: &Value| pieces(element(document, "sales")).into_iter().find(|piece| piece["type"] == "chart").unwrap().clone();
-    let attempt = |document: &Value, id: &str, spec: &Value, name: &str| {
-        execute_request(json!({"op":name,"document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":id,"spec":spec})).map(|answer| answer["document"].clone()).map_err(|error| error.to_string())
-    };
-    let mut changed = spec.clone();
-    changed["title"] = json!("Another title");
-    let titled = attempt(&opened, "sales", &changed, "update_part").unwrap();
-    assert_eq!((chart(&titled)["categories"][0].clone(), part(&titled, "sales")["stale"].clone()), (json!("First\nhalf"), json!(false)));
-    // It follows another theme like any other part.
-    let mut theme = request(json!({"op":"design_presets"})).as_array().unwrap().iter().find(|entry| entry["id"] == "trust").unwrap()["design"]["theme"].clone();
-    theme["name"] = json!("Brand");
-    theme["colors"]["accent1"] = json!("7A2E8C");
-    let deck = request(json!({"op":"apply_theme","deck":titled["deck"],"origin":titled["origin"],"parts":titled["parts"],"theme":theme}));
-    let themed = request(json!({"op":"transaction","document":titled,"transaction":{"expected_revision":titled["revision"],"expected_hash":titled["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}}))["document"].clone();
-    assert_eq!(part(&themed, "sales")["stale"], false);
-    assert_eq!(part(&reopen(&themed), "sales")["stale"], false);
-    // A break that was not there is one that a text of a chart cannot have, and a new part has none from before.
-    changed["data"]["categories"][1] = json!("Second\nhalf");
-    for (name, id, label) in [("update_part", "sales", "Second / half"), ("insert_part", "new", "First / half")] {
-        let refused = attempt(&titled, id, &changed, name).unwrap_err();
-        assert!(refused.contains("must be one line") && refused.contains(label), "{name}: {refused}");
     }
 }
 

@@ -1,5 +1,5 @@
 ﻿use super::{TemplateImportOptions, CT, POTX, PPTX};
-use crate::{native::{child, relations_path, A, P, R, REL}, native_save::{apply, insert_child}, package::Package, pptx::{parse, relationship_targets, resolve}, Error, Result};
+use crate::{native::{child, relations_path, A, P, R, REL}, native_save::{apply, insert_child}, package::Package, pptx::{parse, relationship_targets, resolve}, provenance::NS as PROVENANCE, Error, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 
 const DESIGN: &str = "urn:aislide:design:1";
 const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
-const PROVENANCE: &str = "urn:aislide:provenance:1";
 
 #[derive(Clone, Serialize)]
 struct Master { id: String, name: String }

@@ -47,6 +47,7 @@ fn convert(mut package: Package, expected: &str, target: &str) -> Result<Vec<u8>
     let entry = parsed.root_element().children().find(|node| node.has_tag_name((CT, "Override")) && node.attribute("PartName") == Some(format!("/{main}").as_str())).ok_or_else(|| Error::Invalid("template main content type missing".into()))?;
     let mut edits = Vec::new(); set_attribute(&xml, entry, "ContentType", target, &mut edits)?;
     package.replace_part("[Content_Types].xml", apply(xml, edits)?)?;
+    crate::provenance::remove_other_versions(&mut package)?;
     package.save()
 }
 
