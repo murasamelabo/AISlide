@@ -1,0 +1,35 @@
+﻿name: Set up a Windows job
+description: Node with the npm packages, the stable Rust toolchain and the cache of the built Rust dependencies, for one job of the Verify workflow.
+inputs:
+  cache:
+    description: Name of the cache. Jobs that build the same dependencies with the same profile share one.
+    required: true
+  workspaces:
+    description: The Cargo workspaces that the job builds, in the notation of Swatinem/rust-cache.
+    default: '. -> target'
+  npm:
+    description: Whether the job needs the npm packages.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      with:
+        node-version: '24'
+        # Without `npm ci` there would be nothing to save after a change to package-lock.json, which fails the job.
+        cache: ${{ inputs.npm == 'true' && 'npm' || '' }}
+    - name: Install dependencies
+      if: inputs.npm == 'true'
+      shell: pwsh
+      run: npm ci
+    - name: Configure Rust
+      shell: pwsh
+      run: rustup default stable
+    - name: Cache Rust dependencies
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        # The action takes the lock files and the manifests of the member crates into its key, but not the root Cargo.toml, which
+        # holds the build profiles. Without the hash here a cache from before a change to a profile counts as a full match: every
+        # run then builds all dependencies again and never saves them.
+        shared-key: ${{ inputs.cache }}-${{ hashFiles('Cargo.toml') }}
+        workspaces: ${{ inputs.workspaces }}
