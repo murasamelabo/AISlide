@@ -79,6 +79,53 @@ fn checkpoints_require_the_exact_pptx_and_matching_scene() {
     assert!(execute_request(json!({"op":"open_project","base64":exported["base64"],"checkpoint":checkpoint})).is_err());
 }
 
+/// The document of a project may be of any shape in an earlier version. The answer has to come before anything reads it.
+#[test]
+fn a_project_of_an_earlier_version_is_refused_with_the_way_out() {
+    let exported = execute_request(json!({"op":"export_project","document":document()})).unwrap();
+    assert_eq!(exported["checkpoint"]["version"], 2);
+    let open = |checkpoint: &Value| execute_request(json!({"op":"open_project","base64":exported["base64"],"checkpoint":checkpoint})).map_err(|error| error.to_string());
+    let mut earlier = exported["checkpoint"].clone();
+    earlier["version"] = json!(1);
+    let mut unknown = earlier.clone();
+    unknown["document"] = json!({"version":1,"id":"old","field_of_that_time":{"any":"thing"}});
+    for checkpoint in [&earlier, &unknown] {
+        let error = open(checkpoint).unwrap_err();
+        assert!(error.contains("PROJECT_FROM_EARLIER_VERSION") && error.contains("open the .pptx"), "{error}");
+    }
+    let mut later = unknown.clone();
+    later["version"] = json!(3);
+    let error = open(&later).unwrap_err();
+    assert!(error.contains("PROJECT_FROM_LATER_VERSION"), "{error}");
+    for (field, value) in [("version", json!("2")), ("version", json!(null)), ("version", json!(0)), ("format", json!("aislide.session"))] {
+        let mut other = exported["checkpoint"].clone();
+        other[field] = value;
+        let error = open(&other).unwrap_err();
+        assert!(error.contains("not an AISlide project"), "{error}");
+    }
+    // The file beside it opens as a presentation.
+    let opened = execute_request(json!({"op":"open_presentation","id":"beside","base64":exported["base64"]})).unwrap();
+    assert_eq!(opened["document"]["deck"]["slides"].as_array().unwrap().len(), document()["deck"]["slides"].as_array().unwrap().len());
+}
+
+/// A project is bound to its file by the hash of it. That the writer of today makes other bytes of the same document is no reason to refuse it.
+#[test]
+fn a_project_opens_although_the_writer_has_changed_since() {
+    use sha2::{Digest, Sha256};
+    let exported = execute_request(json!({"op":"export_project","document":document()})).unwrap();
+    // The comment at the end of an archive is what the writer never makes.
+    let mut bytes = STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap();
+    let length = bytes.len();
+    assert_eq!(bytes[length - 2..], [0, 0]);
+    bytes[length - 2] = 1;
+    bytes.push(b'x');
+    let mut checkpoint = exported["checkpoint"].clone();
+    let open = |checkpoint: &Value| execute_request(json!({"op":"open_project","base64":STANDARD.encode(&bytes),"checkpoint":checkpoint}));
+    assert!(open(&checkpoint).unwrap_err().to_string().contains("does not match"));
+    checkpoint["pptx_sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+    assert_eq!(open(&checkpoint).unwrap(), exported["checkpoint"]["document"]);
+}
+
 #[test]
 fn source_bindings_become_stale_on_data_edit_and_recover_on_undo() {
     let source = execute_request(json!({"op":"ingest","input":{"format":"csv","name":"provided.csv","base64":STANDARD.encode(b"Quarter,Value\nQ1,-2\nQ2,0\nQ3,12\n")}})).unwrap();

@@ -98,7 +98,7 @@ fn insert_slide(package: &mut Package, layouts: &[NativePart], deck: &Deck, slid
     let around = crate::native_text::Surroundings { styles: &styles, package: &*package, path, scale, page: (deck.width, deck.height), styled: reading == crate::reading::Reading::Second, moved: false, templates: design.layouts.iter().find(|layout| &layout.id == layout_id).map_or(&[], |layout| layout.elements.as_slice()) };
     for element in &slide.elements {
         let xml = remap_resources(scaled_element(element, &ids, &design.theme, scale)?, &resources)?;
-        elements.push_str(&if reading == crate::reading::Reading::WrittenBefore { xml } else { crate::native_text::compose(xml, element, &around)? });
+        elements.push_str(&crate::native_text::compose(xml, element, &around)?);
     }
     let mut edits = Vec::new(); insert_child(&xml, tree, &elements, None, &mut edits)?;
     package.add_part(path.into(), apply(xml, edits)?)?;

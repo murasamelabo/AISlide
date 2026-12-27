@@ -11,7 +11,8 @@ struct PartResources<'a> {
     /// The elements of the managed parts, and whether the XML of the part is still exactly what AISlide wrote (`parts::state::native_parts`). It holds
     /// nothing that the model does not know then, so a part that is drawn again gets its text and its coordinate space written anew.
     managed: BTreeMap<String, bool>,
-    /// For the texts that take a part of their style from the layout and the master, `None` where they are written as before AISlide read it.
+    /// For the texts that take a part of their style from the layout and the master, `None` in the masters of the notes and the handouts, which have
+    /// neither above them.
     texts: Option<crate::native_text::Surroundings<'a>>,
 }
 
@@ -19,8 +20,8 @@ impl PartResources<'_> {
     fn own(&self, id: &str) -> bool { self.managed.get(id) == Some(&true) }
 
     fn reading(&self) -> crate::reading::Reading {
-        use crate::reading::Reading::{First, Second, WrittenBefore};
-        self.texts.as_ref().map_or(WrittenBefore, |around| if around.styled { Second } else { First })
+        use crate::reading::Reading::{First, Second};
+        if self.texts.as_ref().is_some_and(|around| around.styled) { Second } else { First }
     }
 }
 
@@ -1043,9 +1044,7 @@ fn geometry(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, '_>, 
     } else {
         let parent = parent.ok_or_else(|| Error::Unsupported("shape properties missing".into()))?;
         let generated_parent = child(next, P, "spPr").ok_or_else(|| Error::Invalid("generated shape properties".into()))?;
-        // An earlier version put it behind a pattern or a picture, where PowerPoint does not take it.
-        let order: &[&str] = if reading == crate::reading::Reading::WrittenBefore { &["xfrm", "prstGeom", "custGeom", "solidFill", "noFill", "ln", "effectLst", "extLst"] } else { crate::visual::ORDER };
-        merge_child(xml, parent, generated, generated_parent, A, "xfrm", order, edits)?;
+        merge_child(xml, parent, generated, generated_parent, A, "xfrm", crate::visual::ORDER, edits)?;
     }
     Ok(())
 }
@@ -1388,7 +1387,7 @@ fn patch_element(xml: &str, node: Node<'_, '_>, old: &Element, new: &Element, id
     let generated = crate::kept_look::keep(node, remap_resources(scaled_element(new, ids, theme, scale)?, &resources.mapping)?, &places)?;
     if exchanged { edits.push((node.range(), generated)); return Ok(()); }
     // A line may be written as a whole.
-    let generated = match node.parent().filter(|_| matches!(new, Element::Connector { .. }) && resources.reading() != crate::reading::Reading::WrittenBefore) { Some(group) => in_group(generated, new, group, scale)?, None => generated };
+    let generated = match node.parent().filter(|_| matches!(new, Element::Connector { .. })) { Some(group) => in_group(generated, new, group, scale)?, None => generated };
     // Earlier exports kept custom routes in p:cxnSp, which PowerPoint cannot open; an edited route is rewritten as the marked freeform.
     if matches!(new, Element::Connector { routing: Some(route), .. } if route.custom) && crate::native::is_line(node) {
         edits.push((node.range(), generated));
@@ -1547,10 +1546,9 @@ fn selection_transform(xml: &str, node: Node<'_, '_>, old: &Element, element: &E
         if matches!(element, Element::Text { format, .. } if !format.inherit_layout) { return Ok(()); }
         return Err(Error::Unsupported("reparenting inherited native geometry requires an explicit transform".into()));
     };
-    // The place that was written before is not that in the new container. A turn that the same save brings stays as it is; an earlier version
-    // lost it, and its projects are compared with what it wrote.
+    // The place that was written before is not that in the new container. A turn that the same save brings stays as it is.
     let (whole, start) = (transform.range(), start_end(xml, transform)?);
-    let turned = reading != crate::reading::Reading::WrittenBefore && turn_of(old) != turn_of(element);
+    let turned = turn_of(old) != turn_of(element);
     edits.retain(|(range, _)| range.end <= whole.start || range.start >= whole.end || turned && range.start > whole.start && range.end <= start);
     let (_, x, y, width, height) = element.bounds();
     for (tag, places) in [("off", [("x", x * scale.0), ("y", y * scale.1)]), ("ext", [("cx", width * scale.0), ("cy", height * scale.1)])] {
@@ -1610,24 +1608,19 @@ fn selection_scaled_style(xml: &str, node: Node<'_, '_>, old: &Element, next: &E
     let mut expected = old.clone();
     // A frame that got smaller without its text may be too small for a scaled one.
     if crate::selection::transform(&mut expected, [old_x, old_y], [x, y], scale).is_err() { return Ok(false); }
-    let earlier = crate::rich_text::earlier();
     let insets = |element: &Element| match element { Element::Text { format, .. } | Element::Shape { format, .. } => format.padding.clone(), _ => None };
-    // They are written from the result (below), whatever they are: a document of an earlier version has those that the text had before.
-    if !earlier { if let Element::Text { format, .. } | Element::Shape { format, .. } = &mut expected { format.padding = insets(next); } }
+    // They are written from the result (below), whatever they are.
+    if let Element::Text { format, .. } | Element::Shape { format, .. } = &mut expected { format.padding = insets(next); }
     if !equal(&expected, next)? { return Ok(false); }
     let scalar = scale[0].min(scale[1]);
     // Preset text rectangles do not always scale linearly, and a text may have its insets from its parents, so a padding is written from the result.
-    // The versions before did that in a shape alone, and with the insets that the file states.
-    let padded = !earlier && (crate::model::drawing_text_insets(next).is_some() || insets(old) != insets(next));
-    let stated = crate::model::preset_text_inset(next).filter(|_| earlier).and(crate::model::drawing_text_insets(next));
+    let padded = crate::model::drawing_text_insets(next).is_some() || insets(old) != insets(next);
     if let Some(body) = child(node, P, "txBody").filter(|_| padded) { text_padding_changes(xml, body, next, edits)?; }
     for current in node.descendants().filter(|current| current.tag_name().namespace() == Some(A) && !current.ancestors().take_while(|ancestor| *ancestor != node).any(|ancestor| ancestor.tag_name().name() == "extLst")) {
         if ["r", "fld"].contains(&current.tag_name().name()) && child(current, A, "rPr").and_then(|properties| properties.attribute("sz")).is_none() {
             return Err(Error::Unsupported("scaled native ungroup requires explicit run font sizes".into()));
         }
         for attribute in current.attributes().filter(|attribute| attribute.namespace().is_none()) {
-            let side = stated.as_ref().filter(|_| current.has_tag_name((A, "bodyPr"))).and_then(|insets| match attribute.name() { "lIns" => Some(insets.left), "rIns" => Some(insets.right), "tIns" => Some(insets.top), "bIns" => Some(insets.bottom), _ => None });
-            if let Some(side) = side { edits.push((attribute.range_value(), (side * 9525.0).round().to_string())); continue; }
             let factor = match (current.tag_name().name(), attribute.name()) {
                 ("bodyPr", "lIns" | "rIns" | "tIns" | "bIns") if padded => continue,
                 ("rPr" | "defRPr" | "endParaRPr", "sz" | "kern" | "spc") | ("spcPts", "val") | ("ln", "w") => scalar,
@@ -1899,11 +1892,9 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
     let new_element = |element: &Element| in_group(new_element(element, ids, theme, resources, scale)?, element, tree, scale);
     let old_order: Vec<_> = before.iter().map(|element| element.bounds().0).collect();
     let new_order: Vec<_> = after.iter().map(|element| element.bounds().0).collect();
-    // The versions before gave the shapes of the deck the places of those that they knew, from the lowest to the highest one.
-    let refilled = resources.reading() == crate::reading::Reading::WrittenBefore;
     let kept: Vec<_> = old_order.iter().copied().filter(|id| new_order.contains(id)).collect();
     // Shapes that only went or came on top leave all the others where they are.
-    if old_order != new_order && (refilled || !new_order.starts_with(&kept)) {
+    if old_order != new_order && !new_order.starts_with(&kept) {
         let mut fragments = Vec::new();
         for next in after {
             if let Some(old) = before.iter().find(|old| old.bounds().0 == next.bounds().0) {
@@ -1916,16 +1907,7 @@ fn patch_elements(xml: &str, tree: Node<'_, '_>, before: &[Element], after: &[El
                 fragments.push(new_element(next)?);
             }
         }
-        if !refilled { return stacked(xml, tree, binding, &old_order, &new_order, fragments, edits); }
-        let mut fragments = fragments.into_iter();
-        for node in tree.children().filter(|node| is_shape(*node)) {
-            if properties(node).and_then(|node| node.attribute("id")).is_some_and(|numeric| before.iter().any(|old| binding.nodes.get(old.bounds().0).is_some_and(|id| id == numeric))) {
-                edits.push((node.range(), fragments.next().unwrap_or_default()));
-            }
-        }
-        let added = fragments.collect::<String>();
-        if !added.is_empty() { insert_child(xml, tree, &added, child(tree, P, "extLst"), edits)?; }
-        return Ok(());
+        return stacked(xml, tree, binding, &old_order, &new_order, fragments, edits);
     }
     for old in before {
         let numeric = binding.nodes.get(old.bounds().0).ok_or_else(|| Error::Conflict("native object identity missing".into()))?;
@@ -2005,8 +1987,7 @@ fn patch_part_with(package: &mut Package, binding: &NativePart, before: &[Elemen
     let _scope = crate::native::enter_part_color_map(package, &binding.path);
     let _palette = crate::native_color::Palette::enter_opt(texts.as_ref().filter(|texts| texts.reading == crate::reading::Reading::Second).map(|texts| texts.styles.looks.palette(package, &binding.path, theme)));
     let mapping = resource_changes(package, binding, before, after, &ids)?;
-    let texts = texts.filter(|texts| texts.reading != crate::reading::Reading::WrittenBefore)
-        .map(|texts| crate::native_text::Surroundings { styles: texts.styles, package: &*package, path: &binding.path, scale, page: texts.page, styled: texts.reading == crate::reading::Reading::Second, moved: texts.moved, templates: texts.templates });
+    let texts = texts.map(|texts| crate::native_text::Surroundings { styles: texts.styles, package: &*package, path: &binding.path, scale, page: texts.page, styled: texts.reading == crate::reading::Reading::Second, moved: texts.moved, templates: texts.templates });
     let resources = PartResources { mapping, hyperlinks: crate::native::hyperlink_targets(package, &binding.path)?, managed, texts };
     let mut edits = Vec::new();
     if let Some(name) = name { set_attribute(&xml, common, "name", name, &mut edits)?; }
@@ -2038,14 +2019,13 @@ pub(crate) fn patch_theme(package: &mut Package, path: &str, before: &crate::des
             // `lastClr` of a system color only says what its name stood for when the file was saved: the name counts. What the file changes of the old
             // color (`a:lumMod`) would change the new one too. How opaque it is stays: the deck does not say that.
             let opacity = |node: &Node<'_, '_>| node.tag_name().namespace() == Some(A) && matches!(node.tag_name().name(), "alpha" | "alphaMod" | "alphaOff");
-            let (earlier, changed) = (crate::rich_text::earlier(), entry.children().any(|node| node.is_element() && !opacity(&node)));
-            let attribute = if entry.has_tag_name((A, "srgbClr")) && (earlier || !changed) { "val" } else if entry.has_tag_name((A, "sysClr")) && earlier { "lastClr" } else {
+            if entry.has_tag_name((A, "srgbClr")) && entry.children().all(|node| !node.is_element() || opacity(&node)) {
+                set_attribute(&xml, entry, "val", &after.colors[key], &mut edits)?;
+            } else {
                 let kept: String = entry.children().filter(opacity).map(|node| &xml[node.range()]).collect();
                 let end = if kept.is_empty() { "/>".to_owned() } else { format!(">{kept}</a:srgbClr>") };
                 edits.push((entry.range(), format!("<a:srgbClr xmlns:a=\"{A}\" val=\"{}\"{end}", after.colors[key])));
-                continue;
-            };
-            set_attribute(&xml, entry, attribute, &after.colors[key], &mut edits)?;
+            }
         }
     }
     if !equal(&before.fonts, &after.fonts)? {
@@ -2065,7 +2045,7 @@ pub(crate) fn patch_theme(package: &mut Package, path: &str, before: &crate::des
                     Some(font) => {
                         set_attribute(&xml, font, "typeface", new, &mut edits)?;
                         // These say how the former typeface looks, for a program that does not have it and takes a similar one.
-                        for attribute in font.attributes().filter(|attribute| !crate::rich_text::earlier() && matches!(attribute.name(), "panose" | "pitchFamily" | "charset")) { edits.push((attribute.range(), String::new())); }
+                        for attribute in font.attributes().filter(|attribute| matches!(attribute.name(), "panose" | "pitchFamily" | "charset")) { edits.push((attribute.range(), String::new())); }
                     }
                     None => missing.push((script, new)),
                 }

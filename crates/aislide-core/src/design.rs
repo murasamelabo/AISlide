@@ -252,8 +252,7 @@ pub(crate) fn follow_layout(elements: &mut [Element], layout: &SlideLayout, rewr
         let mut own = element.clone();
         let Element::Text { font_size, color, bold, format, .. } = &mut own else { continue; };
         if format.placeholder.is_none() { continue; }
-        // The versions before read a text that is a link as a whole as one with a look of its own.
-        let Some(template) = layout.elements.iter().find(|template| matches!(template, Element::Text { format: other, .. } if other.placeholder == format.placeholder && (other.hyperlink == format.hyperlink || !crate::rich_text::earlier()))) else { continue; };
+        let Some(template) = layout.elements.iter().find(|template| matches!(template, Element::Text { format: other, .. } if other.placeholder == format.placeholder)) else { continue; };
         format.inherit_layout = true;
         let frame = crate::rich_text::RunStyle::frame(*font_size, color, *bold, format);
         for paragraph in &mut format.paragraphs {

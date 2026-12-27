@@ -133,14 +133,14 @@ pub(crate) fn paragraph_metrics(styles: &[RunStyle], fallback: f64, spacing: Opt
 
 std::thread_local! { static EARLIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
-/// While one of these lives, this thread writes texts as the versions did that gave a number the room of a bullet and a level none. A project
-/// is bound to the bytes of its file, which one of them may have written (`document::open`).
+/// While one of these lives, this thread measures texts as the first reading does (`reading`): a number has the room of a bullet and a level none.
+/// A file that is opened in it, and what such a document compares with its file, needs those measures.
 pub(crate) struct Earlier(bool);
 
 impl Earlier {
     pub(crate) fn begin() -> Self { Self::set(true) }
 
-    /// Within the project of an earlier version a file is also read as today (`native::read_as`).
+    /// Within the first reading a file is also read as in the second one (`native::read_as`).
     pub(crate) fn set(earlier: bool) -> Self { Self(EARLIER.with(|value| value.replace(earlier))) }
 }
 

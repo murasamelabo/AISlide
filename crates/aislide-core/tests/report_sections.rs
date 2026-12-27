@@ -518,7 +518,7 @@ fn the_receipt_of_a_changed_report_tells_that_the_slides_were_made_anew() {
     assert!(edit["receipt"].get("remade").is_none() && undo(&edit["document"], &edit["receipt"])["receipt"].get("remade").is_none());
 }
 
-/// A project of an earlier version still has its report where slides were added, moved or removed, and a caller can give a report to any slides. What the report
+/// A caller can give a report to any slides. What the report
 /// has not made is not replaced, and nothing goes to the slide of another section.
 #[test]
 fn only_the_slides_of_the_report_are_made_anew() {

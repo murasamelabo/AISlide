@@ -1939,8 +1939,7 @@ pub(crate) fn save_origin(origin: &crate::origin_cache::Origin, reading: Reading
     let unchanged = origin.native_deck_sha256(original)?;
     let mut changed = crate::origin_cache::digest(&crate::canonical::bytes(&compatible)?);
     if unchanged == changed { return Ok(std::sync::Arc::clone(origin.bytes())); }
-    // The versions before wrote a text of a managed part like any other.
-    let managed = if reading == Reading::WrittenBefore { BTreeMap::new() } else { crate::parts::state::native_parts(parts, &package, original) };
+    let managed = crate::parts::state::native_parts(parts, &package, original);
     if !managed.is_empty() || reading != Reading::First { changed = crate::origin_cache::digest(format!("{changed}{managed:?}{reading:?}").as_bytes()); }
     if let Some(saved) = origin.saved(true, &changed) { return Ok(saved); }
     #[cfg(test)]

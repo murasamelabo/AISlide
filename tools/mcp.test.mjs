@@ -3351,7 +3351,7 @@ test('issue72 every deck-creating tool reports the same open-deck limit and how 
 
     const report = { title: 'Synthetic', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Statement', layout: 'statement', body: ['Synthetic'] }] };
     const mapping = { title: 'Synthetic', period: 'Synthetic', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 1, chart_kind: 'column' };
-    const checkpoint = { format: 'aislide.project', version: 1, pptx_sha256: 'a'.repeat(64), document: {} };
+    const checkpoint = { format: 'aislide.project', version: 2, pptx_sha256: 'a'.repeat(64), document: {} };
     const attempts = {
       create_presentation: { title: 'Synthetic 9' },
       create_guided_presentation: { input: guidedExamples()[0] },
@@ -5467,6 +5467,14 @@ test('MCP static export preflights every output and verifies recovery without re
     assert.equal((await client.callTool({ name: 'verify_recovery', arguments: { document_json: JSON.stringify({ ...before, hash: '0'.repeat(64) }) } })).isError, true);
     assert.deepEqual(await call('get_document', { deck_id: created.deck_id }), before);
     assert.equal(await readFile(join(directory, 'pages-page-001.png'), 'utf8'), 'existing');
+    // A project opens with its PPTX. One of an earlier version is refused by the core, which says what to open instead.
+    const project = await call('export_project', { deck_id: created.deck_id, filename: 'project.pptx' });
+    const pair = { base64: (await readFile(project.path)).toString('base64'), checkpoint: JSON.parse(await readFile(project.checkpoint_path, 'utf8')) };
+    const reopened = await call('open_project', pair);
+    assert.deepEqual(await call('get_document', { deck_id: reopened.deck_id }), before);
+    const refused = await client.callTool({ name: 'open_project', arguments: { ...pair, checkpoint: { ...pair.checkpoint, version: 1, document: { former: true } } } });
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, /PROJECT_FROM_EARLIER_VERSION.*open the \.pptx/);
   } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
