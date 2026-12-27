@@ -195,6 +195,19 @@ fn embedded_font_pptx_roundtrip_retains_exact_sfnt_and_non_target_parts() {
 }
 
 #[test]
+fn a_report_that_is_made_anew_keeps_the_fonts_of_its_presentation() {
+    let report = json!({"title":"Fonts","subtitle":"","period":"2026","source":"Synthetic data","sections":[{"title":"Yes","layout":"statement","body":["We start in November."]}]});
+    for options in [json!({}), json!({"design_preset":"trust"})] {
+        let compiled = execute_request(json!({"op":"compile","report":report,"options":options})).unwrap();
+        let document = execute_request(json!({"op":"new_document","id":"report","deck":compiled["deck"],"report":report})).unwrap();
+        let embedded = execute_request(json!({"op":"embed_font","document":document,"expected_revision":0,"base64":STANDARD.encode(outline_font(0, 0)),"license_acknowledged":true})).unwrap()["document"].clone();
+        let updated = execute_request(json!({"op":"update_report","document":embedded,"expected_revision":1,"report":report})).unwrap();
+        assert!(embedded["deck"]["embedded_fonts"].as_array().is_some_and(|fonts| fonts.len() == 1));
+        assert!(updated["document"]["deck"]["embedded_fonts"] == embedded["deck"]["embedded_fonts"], "{options}");
+    }
+}
+
+#[test]
 fn font_inspection_reports_metadata_without_claiming_license_or_renderability() {
     let info = inspect(&metadata_font(0x108, 0x21)).unwrap();
     assert_eq!(info["family"], "AISlide Synthetic");

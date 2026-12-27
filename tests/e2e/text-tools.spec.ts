@@ -2,7 +2,7 @@
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 
-async function mountEditor(page: Page, mode: 'inline' | 'panel' | 'inspector' | 'padding' = 'inline') {
+async function mountEditor(page: Page, mode: 'inline' | 'panel' | 'inspector' | 'padding' = 'inline', other: Record<string, unknown> = {}) {
   page.on('pageerror', (error) => console.error(error.message));
   page.on('requestfailed', (request) => console.error(request.url(), request.failure()));
   const clientUrl = `/@fs/${resolve('packages/client/index.mjs').replaceAll('\\', '/')}`;
@@ -29,7 +29,7 @@ async function mountEditor(page: Page, mode: 'inline' | 'panel' | 'inspector' | 
       if (!response.ok) throw new Error(await response.text());
       return response.json();
     });
-    const initial = { type: 'text', id: 'body', x: 60, y: 100, width: 600, height: 220, text: 'A😀日本B', font_size: 24, color: '112233', bold: false, format: { paragraphs: [{ runs: [{ text: 'A', style: { italic: true } }, { text: '😀日本', style: {} }, { text: 'B', style: { underline: true } }] }] } };
+    const initial = { type: 'text', id: 'body', x: 60, y: 100, width: 600, height: 220, text: 'A😀日本B', font_size: 24, color: '112233', bold: false, format: { paragraphs: [{ runs: [{ text: 'A', style: { italic: true } }, { text: '😀日本', style: {} }, { text: 'B', style: { underline: true } }] }] }, ...${JSON.stringify(other)} };
     if (mode === 'panel') initial.format = { font_family: 'Arial' };
     const source = await client.createPresentation('text-tools-test');
     const log = [];
@@ -94,6 +94,48 @@ async function mountEditor(page: Page, mode: 'inline' | 'panel' | 'inspector' | 
   expect((await initialized).ok()).toBe(true);
   await expect(page.getByRole('textbox', { name: mode === 'panel' ? 'Find text' : mode === 'inspector' || mode === 'padding' ? 'Text content' : 'Slide text editor', exact: true })).toBeVisible();
 }
+
+for (const [width, height] of [[600, 220], [240, 80]] as const) test(`the first padding of a shape leaves the other sides of its words where its form has them, ${width} by ${height}`, async ({ page }) => {
+  await mountEditor(page, 'padding', { type: 'shape', preset: 'ellipse', width, height, rotation: 0, fill: 'E3EFEB', stroke: '087F73', stroke_width: 2, format: {} });
+  const inspected = () => page.getByTestId('inspected').textContent().then(value => JSON.parse(value ?? '{}'));
+  const field = (side: string) => page.getByRole('spinbutton', { name: `Text padding ${side}`, exact: true });
+  const expectFields = async (value: (side: 'left' | 'right' | 'top' | 'bottom') => string) => { for (const side of ['left', 'right', 'top', 'bottom'] as const) await expect(field(side), side).toHaveValue(value(side)); };
+  // The words of an ellipse stand in the largest rectangle of its proportions, which leaves (1 - √½) / 2 of each side.
+  const [side, end] = [width, height].map((size) => size * (1 - Math.SQRT1_2) / 2);
+  const padding = { left: side, right: side, top: 6, bottom: end };
+  await expectFields(() => '');
+  await field('top').fill('6');
+  await expect.poll(async () => (await inspected()).format.padding?.top).toBe(6);
+  // They are no whole pixels, and only the fields round them.
+  const saved = (await inspected()).format.padding;
+  for (const name of ['left', 'right', 'top', 'bottom'] as const) expect(saved[name], name).toBeCloseTo(padding[name], 6);
+  await expectFields((name) => String(Math.round(padding[name] * 100) / 100));
+  for (const name of ['left', 'right', 'top', 'bottom']) expect(await field(name).evaluate((input: HTMLInputElement) => input.checkValidity()), name).toBe(true);
+  const words = page.locator('[data-element-id="body"] .slide-text');
+  await expect(words).toHaveCSS('padding-top', '6px');
+  expect(parseFloat(await words.evaluate((node) => getComputedStyle(node).paddingLeft))).toBeCloseTo(side, 1);
+  await page.getByRole('button', { name: 'Use default text padding', exact: true }).click();
+  await expect.poll(async () => (await inspected()).format.padding).toBeNull();
+  await expectFields(() => '');
+});
+
+test('a text of a presentation from PowerPoint takes changes although its sizes are no whole pixels', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Save PPTX', exact: true })).toBeEnabled();
+  // 14 points, and the padding that PowerPoint gives every text.
+  const format = { padding: { left: 9.6, right: 9.6, top: 4.8, bottom: 4.8 } };
+  const element = { type: 'shape', id: 'note', preset: 'rect', x: 80, y: 120, width: 480, height: 160, rotation: 12.5, fill: 'E3EFEB', stroke: '087F73', stroke_width: 4 / 3, text: 'Synthetic note', font_size: 56 / 3, color: '112233', bold: false, format };
+  const deck = { version: 1, title: 'Synthetic sizes in points', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Note', background: 'FFFFFF', notes: '', elements: [element] }] };
+  const response = await page.request.post('/api/core', { headers: { Origin: new URL(page.url()).origin }, data: { op: 'export', deck } });
+  expect(response.ok()).toBe(true);
+  await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'points.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from((await response.json()).base64, 'base64') });
+  const shape = page.locator('.slide-stage [data-element-id]').filter({ hasText: 'Synthetic note' });
+  await shape.getByRole('button', { name: /^Edit / }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Text padding left', exact: true })).toHaveValue('9.6');
+  await page.getByRole('textbox', { name: 'Text content', exact: true }).fill('Changed note');
+  await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
+  await expect(page.locator('.slide-stage')).toContainText('Changed note');
+});
 
 test('text padding controls agree with slide display and inline editing at desktop and mobile widths', async ({ page }) => {
   await mountEditor(page, 'padding');
@@ -318,6 +360,42 @@ test('search options invalidate old matches and font replacement commits through
   await page.getByRole('textbox', { name: 'To font', exact: true }).fill('Georgia');
   await page.getByRole('button', { name: 'Replace font', exact: true }).click();
   await expect.poll(async () => JSON.parse(await page.getByTestId('document').innerText()).deck.slides[0].elements[0].format.font_family).toBe('Georgia');
+});
+
+test('a font replacement says whether it changed anything and which texts keep their font', async ({ page }) => {
+  await mountEditor(page, 'panel');
+  const said = (index: number) => `PowerPoint gave the text of Formula ${index + 1} on slide 1 formatting that AISlide cannot write anew, so it keeps the font Arial; change it in PowerPoint`;
+  let kept = 0;
+  await page.route('**/api/core', async (route) => {
+    if (route.request().postDataJSON().op !== 'replace_font') return route.fallback();
+    const response = await route.fetch();
+    const render_warnings = Array.from({ length: kept }, (_, index) => ({ code: 'FONT_TEXT_KEPT', page_index: 0, element_id: `Formula ${index + 1}`, scope: 'slide', message: said(index) }));
+    await route.fulfill({ response, json: { ...await response.json(), render_warnings } });
+  });
+  const status = page.locator('#text-find-view > [role=status]');
+  const texts = page.getByRole('region', { name: 'Texts that keep their font', exact: true }).getByRole('listitem');
+  const replace = async (from: string, to: string) => {
+    await page.getByRole('textbox', { name: 'From font', exact: true }).fill(from);
+    await page.getByRole('textbox', { name: 'To font', exact: true }).fill(to);
+    await page.getByRole('button', { name: 'Replace font', exact: true }).click();
+  };
+  await replace('arial', 'Verdana');
+  await expect(status).toHaveText('No font was replaced: no text, master, layout or theme has a font named exactly "arial".');
+  await expect(texts).toHaveCount(0);
+  kept = 1;
+  await replace('arial', 'Verdana');
+  await expect(status).toHaveText('No font was replaced. Texts formatted in PowerPoint that keep their font: 1.');
+  await expect(texts).toHaveText([said(0)]);
+  // The core names 256 at most.
+  kept = 256;
+  await replace('Arial', 'Verdana');
+  await expect(status).toHaveText('Font replacement applied. Texts formatted in PowerPoint that keep their font: at least 256.');
+  await expect(texts).toHaveCount(257);
+  await expect(texts.last()).toHaveText('There may be more.');
+  kept = 0;
+  await replace('Verdana', 'Georgia');
+  await expect(status).toHaveText('Font replacement applied.');
+  await expect(texts).toHaveCount(0);
 });
 
 test('inspector whole-text formatting updates rich runs rather than only their frame default', async ({ page }) => {

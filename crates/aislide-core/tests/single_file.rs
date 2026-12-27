@@ -682,6 +682,7 @@ fn unrepresented_text_and_chart_formatting_is_preserved_or_edit_is_rejected() {
     deck["slides"][1]["elements"].as_array_mut().unwrap().push(execute_request(json!({"op":"create_object","id":"native-chart","kind":"chart","preset":"column"})).unwrap());
     let mut package = Package::open(exported(deck)).unwrap();
     let xml = package.text("ppt/slides/slide1.xml").unwrap().replace("<a:bodyPr ", "<a:bodyPr vert=\"vert270\" ");
+    let turned = xml.matches("vert=\"vert270\"").count();
     package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
     let chart = package.text("ppt/charts/chart1.xml").unwrap().replace("<c:gapWidth", "<c:dLbls><c:showVal val=\"1\"/></c:dLbls><c:gapWidth");
     package.replace_part("ppt/charts/chart1.xml", chart.into_bytes()).unwrap();
@@ -689,10 +690,14 @@ fn unrepresented_text_and_chart_formatting_is_preserved_or_edit_is_rejected() {
     let document = &opened["document"];
     let title = document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["id"] == "title").unwrap();
     let chart = document["deck"]["slides"][1]["elements"].as_array().unwrap().iter().position(|element| element["id"] == "native-chart").unwrap();
-    for operation in [json!({"op":"replace","path":format!("/deck/slides/0/elements/{title}/font_size"),"value":36}), json!({"op":"replace","path":format!("/deck/slides/1/elements/{chart}/series/0/values/0"),"value":25})] {
-        let result = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[operation]}}));
-        assert!(result.is_err(), "unrepresented formatting must not be silently dropped");
-    }
+    let edited = |path: String, value: Value| execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"replace","path":path,"value":value}]}}));
+    // A text keeps the direction of its words that the model does not have. The labels of the chart are more than AISlide can write again.
+    let larger = edited(format!("/deck/slides/0/elements/{title}/font_size"), json!(36)).unwrap();
+    let saved = execute_request(json!({"op":"export_presentation","document":larger["document"]})).unwrap();
+    let package = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let xml = package.text("ppt/slides/slide1.xml").unwrap();
+    assert!(xml.contains("sz=\"2700\"") && xml.matches("vert=\"vert270\"").count() == turned, "unrepresented formatting must not be silently dropped");
+    assert!(edited(format!("/deck/slides/1/elements/{chart}/series/0/values/0"), json!(25)).is_err(), "unrepresented formatting must not be silently dropped");
 }
 
 #[test]
@@ -756,7 +761,128 @@ fn native_replacements_reject_unrepresented_paragraph_and_table_styles() {
             json!({"op":"add","path":format!("/deck/slides/{slide_index}/elements/{element_index}/rows/-"),"value":row})
         } else { json!({"op":"replace","path":format!("/deck/slides/0/elements/{element_index}/font_size"),"value":36}) };
         let result = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[operation]}}));
-        assert!(result.is_err(), "unrepresented {} formatting must survive or reject replacement", if table_case { "table" } else { "paragraph" });
+        if table_case { assert!(result.is_err(), "unrepresented table formatting must survive or reject replacement"); continue; }
+        // The paragraph takes its bullet from the master, which the model knows (issue #168): the edit is written, and the format survives.
+        let styled = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"set_text_style","slide_id":"slide-1","ids":["title"],"style":{"font_size":36}}]}));
+        // The runs state their size: a new size of the text element alone does not reach them.
+        for (changed, size) in [(result, 62.0), (styled, 36.0)] {
+            let saved = execute_request(json!({"op":"export_presentation","document":changed.unwrap()["document"]})).unwrap();
+            let package = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
+            assert!(package.text(path).unwrap().contains(replacement), "unrepresented paragraph formatting must survive");
+            let again = execute_request(json!({"op":"open_presentation","id":"again","base64":saved["base64"]})).unwrap();
+            let after = &again["document"]["deck"]["slides"][0]["elements"][element_index];
+            let paragraph = &after["format"]["paragraphs"][1];
+            assert_eq!((&after["font_size"], &paragraph["alignment"]), (&json!(36.0), &json!("right")));
+            assert_eq!(paragraph["runs"][0]["style"]["font_size"].as_f64().unwrap_or(36.0), size);
+        }
+    }
+}
+
+/// Issue #157: a new frame style for an opened rich text that says everything about its look itself, as AISlide writes it. It was refused, and with
+/// it every edit that changes the frame style of such a text, for example a font replacement or a new theme. The formats of the paragraphs and
+/// the levels of the list style that no paragraph uses stay. So does what the text leaves to its layout and its master.
+#[test]
+fn issue157_a_frame_style_keeps_what_the_model_does_not_have() {
+    let mut deck = authored();
+    let title = deck["slides"][0]["elements"].as_array_mut().unwrap().iter_mut().find(|element| element["id"] == "title").unwrap();
+    title["text"] = json!("First paragraph\nSecond paragraph");
+    let exported = exported(deck);
+    let path = "ppt/slides/slide1.xml";
+    let drawing = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let level = "<a:lvl2pPr marL=\"914400\" indent=\"-228600\"><a:buChar char=\"&#x2013;\"/></a:lvl2pPr>";
+    let format = "<a:pPr algn=\"r\"><a:lnSpc><a:spcPct val=\"200000\"/></a:lnSpc><a:buNone/></a:pPr>";
+    // The deck with another list style of the title, and with one part of it replaced: the element, the wanted one of its kind, and its new text.
+    let opened = |list: &str, part: (&str, usize), replacement: &str| {
+        let mut package = Package::open(exported.clone()).unwrap();
+        let mut xml = package.text(path).unwrap().to_owned();
+        let (style, part) = {
+            let parsed = roxmltree::Document::parse(&xml).unwrap();
+            let title = parsed.descendants().find(|node| node.attribute("name") == Some("title")).unwrap().parent().unwrap().parent().unwrap();
+            let range = |name: &str, index: usize| title.descendants().filter(|node| node.has_tag_name((drawing, name))).nth(index).unwrap().range();
+            (range("lstStyle", 0), range(part.0, part.1))
+        };
+        xml.replace_range(part, replacement);
+        xml.replace_range(style, list);
+        package.replace_part(path, xml.into_bytes()).unwrap();
+        let opened = execute_request(json!({"op":"open_presentation","id":"styled","base64":STANDARD.encode(package.save().unwrap())})).unwrap();
+        let index = opened["document"]["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["id"] == "title").unwrap();
+        (opened["document"].clone(), index)
+    };
+    let larger = |index: usize| json!([{"op":"replace","path":format!("/deck/slides/0/elements/{index}/font_size"),"value":36}]);
+    // With the levels beside the first one, without the first one, with an empty list style and with none.
+    for list in [format!("<a:lstStyle><a:lvl1pPr algn=\"l\"/>{level}</a:lstStyle>"), format!("<a:lstStyle>{level}</a:lstStyle>"), "<a:lstStyle/>".into(), String::new()] {
+        let (document, index) = opened(&list, ("pPr", 1), format);
+        let before = &document["deck"]["slides"][0]["elements"][index];
+        assert_eq!(before["format"]["paragraphs"][1]["alignment"], "right", "{list}");
+        let changed = native_change(&document, larger(index));
+        let output = execute_request(json!({"op":"export_presentation","document":changed["document"]})).unwrap();
+        let bytes = STANDARD.decode(output["base64"].as_str().unwrap()).unwrap();
+        let again = execute_request(json!({"op":"open_presentation","id":"again","base64":STANDARD.encode(&bytes)})).unwrap();
+        let after = &again["document"]["deck"]["slides"][0]["elements"][index];
+        assert_eq!(after["font_size"], 36.0, "{list}");
+        assert_eq!(after["format"]["paragraphs"], before["format"]["paragraphs"], "{list}");
+        assert_eq!(Package::open(bytes).unwrap().text(path).unwrap().contains(level), list.contains(level), "{list}");
+    }
+    // What the text leaves to the layout or the master is not written: the file gets the new size and nothing else (issue #168). Before the model
+    // had these values, such an edit was refused: it would have made a title of 44pt one of 18pt.
+    let text = |bytes: Vec<u8>| {
+        let package = Package::open(bytes).unwrap();
+        let xml = package.text(path).unwrap();
+        let parsed = roxmltree::Document::parse(xml).unwrap();
+        let title = parsed.descendants().find(|node| node.attribute("name") == Some("title")).unwrap().parent().unwrap().parent().unwrap();
+        let mut body = xml[title.children().find(|node| node.tag_name().name() == "txBody").unwrap().range()].to_owned();
+        let sizes: Vec<String> = title.descendants().filter_map(|node| node.attribute("sz")).map(str::to_owned).collect();
+        for size in &sizes { body = body.replace(&format!(" sz=\"{size}\""), ""); }
+        (body, sizes)
+    };
+    let sizes = |element: &Value| element["format"]["paragraphs"].as_array().unwrap().iter().flat_map(|paragraph| paragraph["runs"].as_array().unwrap()).map(|run| run["style"]["font_size"].as_f64().or(element["font_size"].as_f64()).unwrap()).collect::<Vec<_>>();
+    for (part, replacement) in [
+        (("rPr", 1), "<a:rPr lang=\"en-US\"/>"),
+        (("pPr", 1), "<a:pPr algn=\"r\"><a:buNone/></a:pPr>"),
+        (("pPr", 1), "<a:pPr><a:lnSpc><a:spcPct val=\"200000\"/></a:lnSpc><a:buNone/></a:pPr>"),
+        (("pPr", 1), "<a:pPr algn=\"r\"><a:lnSpc><a:spcPct val=\"200000\"/></a:lnSpc><a:buChar char=\"&#x2013;\"/></a:pPr>"),
+    ] {
+        let (document, index) = opened("<a:lstStyle/>", part, replacement);
+        let saved = |changed: &Value| STANDARD.decode(execute_request(json!({"op":"export_presentation","document":changed["document"]})).unwrap()["base64"].as_str().unwrap()).unwrap();
+        let source = text(saved(&json!({ "document": document })));
+        let changed = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"set_text_style","slide_id":"slide-1","ids":["title"],"style":{"font_size":36}}]})).unwrap();
+        let bytes = saved(&changed);
+        let (after, stated) = text(bytes.clone());
+        assert_eq!(after, source.0, "{replacement}");
+        assert!(stated.contains(&"2700".into()), "{replacement}: {stated:?}");
+        // A new size of the text element alone shows only in the runs that take it from there.
+        let alone = native_change(&document, larger(index));
+        let again = execute_request(json!({"op":"open_presentation","id":"again","base64":STANDARD.encode(saved(&alone))})).unwrap();
+        assert_eq!(sizes(&again["document"]["deck"]["slides"][0]["elements"][index]), sizes(&alone["document"]["deck"]["slides"][0]["elements"][index]), "{replacement}");
+        assert_eq!(text(saved(&alone)).0, source.0, "{replacement}");
+        let again = execute_request(json!({"op":"open_presentation","id":"again","base64":STANDARD.encode(&bytes)})).unwrap();
+        let element = |document: &Value| document["deck"]["slides"][0]["elements"][index].clone();
+        assert_eq!(sizes(&element(&again["document"])), sizes(&element(&changed["document"])), "{replacement}");
+    }
+}
+
+/// Issue #157: AISlide's own placeholders leave their whole style to the layout, and the model has it from there: a new style and new runs go
+/// together in a reopened deck too.
+#[test]
+fn issue157_a_placeholder_of_aislide_takes_a_new_style_and_new_runs() {
+    let reopen = |document: Vec<u8>| execute_request(json!({"op":"open_presentation","id":"inherits","base64":STANDARD.encode(document)})).unwrap()["document"].clone();
+    let title = |document: &Value| {
+        let slide = document["deck"]["slides"].as_array().unwrap().iter().find(|slide| slide["id"] == "slide-3").unwrap();
+        slide["elements"].as_array().unwrap().iter().find(|element| element["id"] == "title").unwrap().clone()
+    };
+    let document = reopen(exported(authored()));
+    let before = title(&document);
+    assert_eq!(before["format"]["inherit_layout"], true);
+    let style = json!({"op":"set_text_style","slide_id":"slide-3","ids":["title"],"style":{"italic":true}});
+    let runs = json!({"op":"set_rich_text","slide_id":"slide-3","id":"title","paragraphs":[{"runs":[{"text":"Other "},{"text":"text","style":{"color":"CF5847"}}]}]});
+    for operations in [json!([style, runs]), json!([runs, style])] {
+        let changed = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations})).unwrap();
+        let output = execute_request(json!({"op":"export_presentation","document":changed["document"]})).unwrap();
+        let after = title(&reopen(STANDARD.decode(output["base64"].as_str().unwrap()).unwrap()));
+        assert_eq!((&after["text"], &after["font_size"], &after["color"]), (&json!("Other text"), &before["font_size"], &before["color"]));
+        let runs = after["format"]["paragraphs"][0]["runs"].as_array().unwrap();
+        assert!(runs.iter().all(|run| run["style"]["italic"] == true && run["style"]["font_size"] == before["font_size"]), "{runs:?}");
+        assert_eq!((&runs[0]["style"]["color"], &runs[1]["style"]["color"]), (&before["color"], &json!("CF5847")));
     }
 }
 

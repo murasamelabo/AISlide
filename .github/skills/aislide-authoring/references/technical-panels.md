@@ -99,6 +99,10 @@ The following are editorial examples, not new facts or prescribed deck outlines.
 Resolve `component_styles` once for the document before adding content. The
 optional `technical_briefing` profile is shared by pattern composition and
 recipes; its title/body/takeaway/source/page roles also guide manual elements.
+It has one small text size and the takeaway in one place on every page, for
+dense pages with short text beside diagrams, tables or screenshots. A page of
+few words looks empty in it: leave the profile out, and the design sizes text
+and boxes to the content.
 Keep family, size, frame, padding, alignment and fill consistent by role. Give
 conditional takeaways an explicit primary/context variant without dropping
 conditions. Do not force cover, divider, source appendix and body diagrams to
@@ -106,9 +110,10 @@ share the same role.
 
 ### Containment And Emphasis
 
-- A top or left accent strip is not a default component. Start with open text,
-  aligned headings, meaningful icons and measured spacing. Keep a container when
-  it communicates a real boundary, warning, comparison or bundled attributes.
+- Do not mark a box with a strong line along its top or left edge. Start with open
+  text, aligned headings, meaningful icons and measured spacing. Keep a container
+  when it communicates a real boundary, warning, comparison or bundled attributes,
+  and draw it as the deck draws its cards (`card` of `design_tokens`).
 - A one-sentence takeaway is a compact emphasized line, not a large empty band.
   Distinguish it from the source with a boundary or a deliberate container.
   Keep conditions nearby in a secondary role; do not hide them to simplify it.
@@ -171,6 +176,16 @@ geometry and source-byte checks do not prove these human-reading properties.
 | 2-4 ordered steps with outcomes, optional supplied images | `flow/cards` |
 | Agenda or chapter list with durations | `list/agenda` |
 | Messages between 2-6 participants in order (a sequence diagram) | `flow/sequence` |
+| A plan with start and end dates, status and milestones | `gantt-chart/schedule` |
+| 2-8 dated events, without durations | `flow/milestones` |
+| Options against requirements: has it, partly, not (2-5 x 2-8) | `matrix/checks` |
+| Items placed on two named axes, with a list | `matrix/quadrant` |
+| Strengths, weaknesses, opportunities, threats, or any 2 x 2 of texts | `matrix/swot` |
+| Arguments for and against one option, of unequal number | `contrast/pros-cons` |
+| Items with a status, an owner and a due date | `list/checklist` |
+| Layers with their components and a pillar across them | `layer/stack` |
+| Who reports to whom | `tree/org-chart` |
+| Commands, source code or terminal output as text | `list/code` |
 | Numeric scores, common criteria, or three or more alternatives | Matrix/table |
 | Architecture, boundaries and handoffs between systems | Managed graph |
 | Equal-status topics without icons | Open rows/columns/grid |
@@ -217,14 +232,40 @@ pyramid, map), search with `part_preset` and prefer the top-ranked stretch
 slot. A multi-panel part such as `contrast/panels` fills one slot; do not split
 it across slots. When `fits` is false, follow `fallback` or split the content.
 
+Open, divide and close a deck with `compose_slide` and the patterns
+`structure/cover`, `structure/section`, `focus/statement`, `text/quote` and
+`structure/closing`. Art, sizes and line breaks come from the design of the
+deck, so do not draw a cover by hand. Put the date, organization or presenter in
+`meta` and a chapter number in `number`, and leave an optional slot out rather
+than inventing text for it. The other slides get their numbers by themselves.
+
+On a content slide `compose_slide` chooses the heights of the boxes, the text
+size, the distance of the lines and the space between paragraphs from the
+content. Do not add blank paragraphs, sizes or spacing to fill a page, and do not
+write numbers into the labels of `sequence/steps-h`. Give a card a short label
+and a detail of one or two sentences. An item of `cards` and a `metric` take
+`icon:{name:"shield-check"}` (`lucide_icons` finds names): use it where the
+picture says the same as the label, for all cards of a row or for none, and leave
+`alt` out. A picture takes a `caption` where the pattern has no caption slot.
+A bold first paragraph heads the paragraphs after it.
+
 ## Icons
 
-1. `lucide_icons({query})` searches the installed Lucide library (ISC) by name,
-   tag or category. Choose icons for meaning; one icon per concept.
-2. `lucide_icon_assets({icons:[{name,color}]})` renders up to 32 icons and
-   returns `icon:{asset_id,mime_type,alt}`. Pass that object unchanged to part
-   or graph `icon` fields; never generate SVG/base64 through the model.
-3. Use the accent color of the card/row as the icon color. Identical renders
+1. Give icons by name where a part, a graph, a card or a metric has an `icon` field:
+   `icon:{name:"shield-check"}`. The server draws the icon in the accent of the
+   card, row, panel or node, so leave `color` out unless the icon needs its own
+   (`"@accent2"` or RGB). Never generate SVG/base64 through the model.
+2. Choose icons for meaning: one icon per concept, the same icon for the same
+   concept through the deck, and none where the label is a number or a date.
+3. `lucide_icons({query})` searches the installed Lucide library (ISC) by name,
+   tag, category or concept, in English or Japanese ("approval", 「承認」). An
+   unknown name is refused with near names; take one of them if it fits.
+4. The icon is decorative beside its label. Give `alt` only when it says something
+   that the label does not. It keeps its color when the theme changes later: give
+   the name again in `update_part` or `update_graph`.
+5. `image` fields take no names. For them, and for clients that want handles,
+   `lucide_icon_assets({icons:[{name,color}]})` renders up to 32 icons and returns
+   `icon:{asset_id,mime_type,alt}`; pass that object unchanged. Identical renders
    reuse one handle; `close_asset` unused handles because the registry holds 32.
 
 Without supplied icons no decorative stand-ins are generated. Use approved
@@ -265,7 +306,8 @@ Step images are cover-cropped without distortion; badges and icons stay square.
 Never hand-place numbered badges or numbered legend rows next to a screenshot:
 use `screenshot-callouts`, read callout `x`/`y` from the image itself, and
 preview once. Preflight `NUMBERED_SEQUENCE_UNEVEN` flags hand-placed numbered
-columns or rows with uneven pitch or left edges.
+columns or rows with uneven pitch or left edges; entries of different length are
+even where the gaps between them are.
 
 ## Non-Card Part Contracts
 
@@ -302,6 +344,38 @@ pass the handles. Do not turn unrelated facts into a causal flow or add icons
 for decoration. Reconsider repeated card compositions only when relationships
 differ; preserve deliberate comparison consistency. If `part_fit.fit` is
 `native`, use the returned frame and omit `PartSpec.layout.fit`.
+
+## Parts That Choose Their Text Size
+
+These ten presets begin with large type and step down until everything fits, never
+below 14px. Do not set a size: use fewer or shorter entries for larger text. They
+refuse what does not fit, with its path, what the place holds and at which size.
+
+| Preset | `data.kind` and fields |
+| --- | --- |
+| `gantt-chart/schedule` | `schedule`: `tasks` 1-10 `{label<=40, start, end, group<=32, status, progress 0-1, owner<=12}`, `milestones` 0-6 `{label<=24, date, task}`; days are `YYYY-MM-DD`; `status` planned/active/done/late; optional `start`, `end`, `scale` week/month/quarter, `today`, `legend`, `words` |
+| `flow/milestones` | `milestones`: `events` 2-8 `{date<=16, label<=40, detail<=100, emphasis}` in date order, `spacing` equal/proportional (proportional needs `YYYY-MM-DD` or `YYYY-MM`) |
+| `matrix/checks` | `checks`: `columns` 2-5 `{label<=24, highlight}`, `rows` 2-8 `{label<=48, cells}`; a cell is `yes`, `partial`, `no`, `na` or a text of up to 12 characters; optional `corner_label<=24`, `note<=120`, `legend`, `words` |
+| `matrix/quadrant` | `quadrant`: `x_axis`, `y_axis` `{label<=24, low<=12, high<=12}`, `items` 1-8 `{label<=32, x 0-1, y 0-1, detail<=80, emphasis}`, optional `quadrants` 4x24 (top left, top right, bottom left, bottom right), `highlight` top_left/top_right/bottom_left/bottom_right |
+| `matrix/swot` | `swot`: `panels` 4 `{heading<=24, points 1-4x80, emphasis}`; no headings for a SWOT, four of your own for another frame; optional `columns` 2x16, `rows` 2x16 |
+| `contrast/pros-cons` | `pros_cons`: `pros` 1-6x100, `cons` 1-6x100, optional `pros_label<=24`, `cons_label<=24`, `verdict<=120` |
+| `list/checklist` | `checklist`: `items` 2-8 `{label<=60, detail<=100, status, owner<=16, due<=12}`; `status` open/done/blocked/na; optional `legend`, `words` |
+| `layer/stack` | `stack`: `layers` 2-6 from the top `{label<=24, detail<=80, items 0-5 {label<=28, emphasis}, emphasis, icon}`, optional `side {label<=24, items 0-4, position right/left, emphasis}` |
+| `tree/org-chart` | `org_chart`: `nodes` 2-15 `{id, parent, name<=32, role<=48, emphasis, assistant}`; one node without `parent`, up to four levels, up to two assistants of the top box |
+| `list/code` | `code`: `code` up to 18 lines of 80 columns (a full-width character is two), `language<=16`, `caption<=80`, `style` code/terminal, `line_numbers`, `highlight` 0-4 `{from, to}`, `callouts` 0-4 `{line, text<=100}` |
+
+At 24px (`projection`) plan for about 7 tasks (5 with groups), 8 events, 6 rows of
+marks, 5 quadrant items with a detail, 2 points per SWOT field, 3 two-line pros and
+cons, 4 checklist items with a detail, 5 layers, 3 levels of boxes with roles or 10
+lines of code. Split the slide beyond that instead of lowering the text size.
+
+Give `emphasis` or `highlight` to the one entry that the headline is about: it alone
+has the accent color then. Leave it out where the slide has no such entry.
+Never invent a date, an owner, a name, a status or a position: leave the field out,
+write `open` in a cell, or ask. Legends and default words follow the language of the
+part's own text; `words` replaces them. In guided creation every date and every
+`x` and `y` needs a `numbers` entry with its path and value. A verdict repeats the
+headline of a consulting page: leave it out there.
 
 ## Business Analysis Part Contracts
 
@@ -380,15 +454,18 @@ Use `part_catalog({preset_id:"contrast/panels"})` and fetch the complete
 
 Exactly two panels, each with 1-5 rows and matching row counts. Labels are at
 most 64 Unicode scalars; row text at most 240. Both must be nonblank. Row icons
-are optional `icon` objects; MCP accepts `{asset_id,alt?}` without model base64.
+are optional `icon` objects; MCP accepts `{name}` or `{asset_id,alt?}` without
+model base64.
 Without supplied icons, no decorative stand-ins are generated. PNG/JPEG bytes
 must pass the existing media limits. Images and circular badges retain their
 aspect ratio in nonuniform part frames.
 
-Optional panel fields: `fill`, `heading_fill`, `heading_color`, `accent`,
-`icon_fill`, `body_size` (16-28px, default 18). Headings, spacing and typography
-are fixed; overflow rejects, including in a small explicit layout. The arrow
-appears only with `transition:true`; use it only for an actual transition.
+The panels look like the cards of the deck, and the text is as large as that of
+the slide where it fits. The optional panel fields `fill`, `heading_fill`,
+`heading_color`, `accent`, `icon_fill` and `body_size` (16-28px) are for a color or
+a size that the user asked for: a text that does not fit at its `body_size` is
+rejected, not drawn smaller. The arrow appears only with `transition:true`; use it
+only for an actual transition.
 
 For a `compose_slide` part block, omit `layout`: the composition supplies its
 body region. Use direct `add_part` and reusable chrome when the reference's

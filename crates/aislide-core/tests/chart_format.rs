@@ -76,7 +76,9 @@ fn extended_remaining_reports_keep_options_and_reject_wrong_data_shapes() {
         let report = json!({"title":"Synthetic report","subtitle":"","period":"","source":"Synthetic inputs","sections":[{"title":"Synthetic chart","layout":"chart","chart":chart}]});
         let result = execute_request(json!({"op":"compile","report":report})).unwrap();
         let compiled = result["deck"]["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["type"] == "chart").unwrap();
-        assert_eq!(serde_json::from_value::<aislide_core::model::ChartOptions>(compiled["options"].clone()).unwrap(), serde_json::from_value::<aislide_core::model::ChartOptions>(chart["options"].clone()).unwrap());
+        let mut options = compiled["options"].clone(); let style = options.as_object_mut().unwrap().remove("style");
+        assert!(style.is_some_and(|style| style["text_size"].is_number()), "{kind}: a report gives its charts the designed look");
+        assert_eq!(serde_json::from_value::<aislide_core::model::ChartOptions>(options).unwrap(), serde_json::from_value::<aislide_core::model::ChartOptions>(chart["options"].clone()).unwrap());
         let invalid_options = if kind == "histogram" { vec![json!({"histogram":{"samples":[1,2],"binning":{"rule":"count","count":0},"interval_closed":"right"}}), json!({"histogram":{"samples":vec![1;4097],"binning":{"rule":"count","count":2},"interval_closed":"right"}}), json!({"histogram":{"samples":[1,1000],"binning":{"rule":"width","width":0.1},"interval_closed":"right"}})] } else if kind == "box_whisker" { vec![json!({"box_whisker":{"samples":[[1,2],[3,4]],"quartile_method":"inclusive","mean_line":false,"mean_marker":true,"nonoutliers":false,"outliers":true}})] } else { vec![json!({"hierarchy":{"paths":[["Root","A"],["Root","A"],["Root","C"],["Root","D"]]}}), json!({"hierarchy":{"paths":[["Root","Wrong"],["Root","B"],["Root","C"],["Root","D"]]}})] };
         for options in invalid_options {
             let mut invalid = input.clone(); invalid["slides"][0]["elements"][0]["options"] = options;
@@ -605,7 +607,9 @@ fn original_ten_defaults_and_noop_are_preserved() {
         input["slides"][0]["elements"][0]["options"] = json!({});
         assert_eq!(package(input).save().unwrap(), original.save().unwrap());
         let document = open(&original);
-        assert!(document["deck"]["slides"][0]["elements"][0].get("options").is_none(), "{kind}");
+        // Horizontal bars say where they begin, and nothing else is said.
+        let shown = document["deck"]["slides"][0]["elements"][0].get("options").cloned();
+        assert_eq!(shown, (kind == "bar" || kind == "stacked_bar").then(|| json!({"category_axis":{"reverse":false}})), "{kind}");
         let output = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
         assert_eq!(STANDARD.decode(output["base64"].as_str().unwrap()).unwrap(), original.save().unwrap());
         assert_workbook_caches(&original, "ppt/charts/chart1.xml", "ppt/embeddings/chart1.xlsx");

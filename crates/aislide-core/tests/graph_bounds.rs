@@ -78,6 +78,7 @@ fn rows() -> Vec<Row> {
         row("GraphEdge.target_offset", &[("minimum", -0.5), ("maximum", 0.5)], |spec, value| edge(spec)["target_offset"] = value),
         row("GraphEdge.stroke_width", &[("minimum", 0.5), ("maximum", 12.0)], |spec, value| edge(spec)["stroke_width"] = value),
         row("GraphEdge.label_font_size", &[("minimum", 8.0), ("maximum", 40.0)], |spec, value| edge(spec)["label_font_size"] = value),
+        row("GraphEdge.bend", &[("minimum", 0.0), ("maximum", 1.0)], |spec, value| { edge(spec)["route"] = json!("elbow"); edge(spec)["bend"] = value; }),
         row("GraphEdge.waypoints", &[("maxItems", 16.0)], |spec, value| {
             edge(spec)["route"] = json!("manual");
             edge(spec)["waypoints"] = points(value.as_u64().unwrap() as usize, 2);
@@ -98,6 +99,7 @@ fn rows() -> Vec<Row> {
 
         row("GraphLabelPlacement.position", &[("minimum", 0.0), ("maximum", 1.0)], |spec, value| labelled(spec, json!({"position": value}))),
         row("GraphLabelPlacement.offset", &[("minimum", 0.0), ("maximum", 128.0)], |spec, value| labelled(spec, json!({"position": 0.5, "offset": value}))),
+        row("GraphLabelPlacement.width", &[("minimum", 16.0), ("maximum", 1152.0)], |spec, value| labelled(spec, json!({"position": 0.5, "width": value}))),
         row("GraphBadge.number", &[("minimum", 1.0), ("maximum", 99.0)], |spec, value| edge(spec)["badge"] = json!({"number": value})),
         row("GraphBadge.position", &[("minimum", 0.0), ("maximum", 1.0)], |spec, value| edge(spec)["badge"] = json!({"number": 1, "position": value})),
         // The number has to fit the badge, so the smallest badge takes the smallest font.

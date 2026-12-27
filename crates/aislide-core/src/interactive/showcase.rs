@@ -71,11 +71,14 @@ fn text(d:&mut Drawing,s:&str,b:[f64;4],size:f64,color:&str,bold:bool) {
 fn card(d:&mut Drawing,b:[f64;4],active:bool) {
     d.rect(b,if active {"@accent1"} else {"@lt2"});
 }
+/// The color of the words on a card: one for all of them, whatever their sizes are.
+fn ink(d:&Drawing,active:bool)->String {
+    if active {d.readable_color("@lt1","@accent1",14.0,false)} else {"@dk1".into()}
+}
 
 fn detail(d:&mut Drawing,item:&Item,b:[f64;4]) {
     let [x,y,w,h]=b;
     d.rect(b,"@lt2");
-    d.rect([x,y,5.0,h],"@accent1");
     text(d,"SELECTED / 選択中の視点",[x+24.0,y+18.0,w-48.0,22.0],14.0,"@dk2",true);
     text(d,&item.label,[x+24.0,y+52.0,w-48.0,68.0],28.0,"@dk1",true);
     text(d,&item.detail,[x+24.0,y+134.0,w-48.0,110.0],21.0,"@dk1",false);
@@ -84,7 +87,7 @@ fn detail(d:&mut Drawing,item:&Item,b:[f64;4]) {
         for (index,metric) in item.metrics.iter().enumerate() {
             let mx=x+24.0+index as f64*track;
             text(d,&metric.label,[mx,y+260.0,track-8.0,24.0],14.0,"@dk2",true);
-            text(d,&metric.value,[mx,y+292.0,track-8.0,44.0],29.0,"@accent1",true);
+            d.text_on(&metric.value,[mx,y+292.0,track-8.0,44.0],29.0,"@accent1","@lt2",true,TextAlign::Left);
             text(d,&metric.qualifier,[mx,y+344.0,track-8.0,42.0],13.0,"@dk2",false);
         }
     }
@@ -118,12 +121,12 @@ pub(super) fn draw(d:&mut Drawing,part:&PartSpec,spec:&Spec,state:&State,w:f64,h
         Template::Summary=>{
             for (index,(item,[x,y,cw,rh])) in targets.iter().copied().enumerate() {
                 let active=item.id==state.selected_id;
-                let ink=if active {"@lt1"} else {"@dk1"};
+                let ink=ink(d,active);
                 card(d,[x,y,cw,rh],active);
-                text(d,&format!("{:02}",index+1),[x+20.0,y+16.0,cw-40.0,26.0],16.0,ink,true);
-                text(d,&item.label,[x+20.0,y+54.0,cw-40.0,rh-106.0],24.0,ink,true);
+                text(d,&format!("{:02}",index+1),[x+20.0,y+16.0,cw-40.0,26.0],16.0,&ink,true);
+                text(d,&item.label,[x+20.0,y+54.0,cw-40.0,rh-106.0],24.0,&ink,true);
                 let group=spec.groups.iter().find(|g|item.group_id.as_ref()==Some(&g.id)).map_or("選択して詳細を見る",|g|g.label.as_str());
-                text(d,group,[x+20.0,y+rh-36.0,cw-40.0,24.0],14.0,ink,false);
+                text(d,group,[x+20.0,y+rh-36.0,cw-40.0,24.0],14.0,&ink,false);
             }
             detail(d,selected,[right,top,right_width,body]);
         }
@@ -150,9 +153,9 @@ pub(super) fn draw(d:&mut Drawing,part:&PartSpec,spec:&Spec,state:&State,w:f64,h
             for (item,[_,y,_,rh]) in targets.iter().copied() {
                 let active=item.id==state.selected_id;
                 card(d,[left,y,left_width,rh],active);
-                let ink=if active {"@lt1"} else {"@dk1"};
-                text(d,&item.label,[left+18.0,y+18.0,left_width*0.33-28.0,rh-30.0],23.0,ink,true);
-                text(d,&item.values[state.dimension],[left+left_width*0.34,y+18.0,left_width*0.66-22.0,rh-30.0],20.0,ink,false);
+                let ink=ink(d,active);
+                text(d,&item.label,[left+18.0,y+18.0,left_width*0.33-28.0,rh-30.0],23.0,&ink,true);
+                text(d,&item.values[state.dimension],[left+left_width*0.34,y+18.0,left_width*0.66-22.0,rh-30.0],20.0,&ink,false);
             }
             detail(d,selected,[right,top,right_width,body]);
         }
@@ -163,7 +166,7 @@ pub(super) fn draw(d:&mut Drawing,part:&PartSpec,spec:&Spec,state:&State,w:f64,h
             let current=items.iter().position(|item|item.id==state.selected_id).unwrap_or(0);
             for (index,(item,[x,_,_,_])) in targets.iter().copied().enumerate() {
                 d.rect([x,top,step-8.0,5.0],if index<=current {"@accent1"} else {"@lt2"});
-                text(d,&format!("{:02}",index+1),[x,top+16.0,step-12.0,28.0],18.0,"@accent1",true);
+                d.text_on(&format!("{:02}",index+1),[x,top+16.0,step-12.0,28.0],18.0,"@accent1","@lt1",true,TextAlign::Left);
                 text(d,&item.label,[x,top+54.0,step-14.0,54.0],19.0,"@dk1",index==current);
             }
             let y=top+134.0;
@@ -195,7 +198,8 @@ pub(super) fn draw(d:&mut Drawing,part:&PartSpec,spec:&Spec,state:&State,w:f64,h
                 for (item,[ix,iy,iw,ih]) in targets.iter().copied().filter(|(item,_)|item.group_id.as_deref()==*group) {
                     let active=item.id==state.selected_id;
                     d.rect([ix,iy,iw,ih],if active {"@accent1"} else {"@lt1"});
-                    text(d,&item.label,[ix+12.0,iy+12.0,iw-24.0,ih-22.0],20.0,if active {"@lt1"} else {"@dk1"},active);
+                    let ink=ink(d,active);
+                    text(d,&item.label,[ix+12.0,iy+12.0,iw-24.0,ih-22.0],20.0,&ink,active);
                 }
             }
             detail(d,selected,[right,top,right_width,body]);

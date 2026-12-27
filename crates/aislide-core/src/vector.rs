@@ -100,15 +100,20 @@ pub(crate) fn path_xml(path: &VectorPath) -> String {
     format!("<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l=\"0\" t=\"0\" r=\"r\" b=\"b\"/><a:pathLst><a:path w=\"1000000\" h=\"1000000\">{commands}</a:path></a:pathLst></a:custGeom>")
 }
 
+/// How the guide begins that names the preset of a shape with connection sites of its own. A version that knows the first beginning only takes a shape
+/// with the second one for a drawing.
+const WITH_SITES: [&str; 2] = ["aislideConnectionSitesV1_", "aislideConnectionSitesV2_"];
+
 pub fn connection_geometry_xml(preset: &str, adjustments: &[crate::visual::ShapeAdjustment], sites: &[crate::visual::ConnectionSite]) -> Result<String> {
-    if !matches!(preset, "rect" | "roundRect" | "ellipse" | "diamond") {
+    let defined = matches!(preset, "can" | "cloud");
+    if !defined && !matches!(preset, "rect" | "roundRect" | "ellipse" | "diamond") {
         return Err(Error::Unsupported(format!("faithful custom connection-site geometry is not implemented for {preset}")));
     }
     if sites.is_empty() || sites.len() > 128 { return Err(Error::Invalid("custom connection sites require 1-128 entries".into())); }
     if !adjustments.is_empty() && (preset != "roundRect" || adjustments.len() != 1 || adjustments[0].name != "adj" || !(0..=50000).contains(&adjustments[0].value)) {
         return Err(Error::Invalid("custom connection geometry supports only roundRect's bounded adj".into()));
     }
-    let marker = format!("<a:gd name=\"aislideConnectionSitesV1_{preset}\" fmla=\"val 0\"/>");
+    let marker = format!("<a:gd name=\"{}{preset}\" fmla=\"val 0\"/>", WITH_SITES[usize::from(defined)]);
     let adjustment = adjustments.first().map(|adjustment| format!("<a:gd name=\"adj\" fmla=\"val {}\"/>", adjustment.value)).unwrap_or_default();
     let mut guides = String::new();
     let mut connections = String::new();
@@ -121,7 +126,11 @@ pub fn connection_geometry_xml(preset: &str, adjustments: &[crate::visual::Shape
         }
         connections.push_str(&format!("<a:cxn ang=\"{}\"><a:pos x=\"site{index}x\" y=\"site{index}y\"/></a:cxn>", (site.angle * 60000.0).round()));
     }
-    let commands = match preset {
+    let paths = if defined {
+        let [more, paths] = crate::preset_shapes::custom_geometry(preset).ok_or_else(|| Error::Invalid(format!("the definition of {preset} is not valid")))?;
+        guides.push_str(&more);
+        paths
+    } else { format!("<a:path>{}</a:path>", match preset {
         "rect" | "roundRect" if preset == "rect" || adjustments.first().is_some_and(|adjustment| adjustment.value == 0) => "<a:moveTo><a:pt x=\"l\" y=\"t\"/></a:moveTo><a:lnTo><a:pt x=\"r\" y=\"t\"/></a:lnTo><a:lnTo><a:pt x=\"r\" y=\"b\"/></a:lnTo><a:lnTo><a:pt x=\"l\" y=\"b\"/></a:lnTo><a:close/>",
         "diamond" => "<a:moveTo><a:pt x=\"hc\" y=\"t\"/></a:moveTo><a:lnTo><a:pt x=\"r\" y=\"vc\"/></a:lnTo><a:lnTo><a:pt x=\"hc\" y=\"b\"/></a:lnTo><a:lnTo><a:pt x=\"l\" y=\"vc\"/></a:lnTo><a:close/>",
         "ellipse" => "<a:moveTo><a:pt x=\"l\" y=\"vc\"/></a:moveTo><a:arcTo wR=\"wd2\" hR=\"hd2\" stAng=\"10800000\" swAng=\"10800000\"/><a:arcTo wR=\"wd2\" hR=\"hd2\" stAng=\"0\" swAng=\"10800000\"/><a:close/>",
@@ -131,13 +140,14 @@ pub fn connection_geometry_xml(preset: &str, adjustments: &[crate::visual::Shape
             "<a:moveTo><a:pt x=\"radius\" y=\"t\"/></a:moveTo><a:lnTo><a:pt x=\"rightInset\" y=\"t\"/></a:lnTo><a:arcTo wR=\"radius\" hR=\"radius\" stAng=\"16200000\" swAng=\"5400000\"/><a:lnTo><a:pt x=\"r\" y=\"bottomInset\"/></a:lnTo><a:arcTo wR=\"radius\" hR=\"radius\" stAng=\"0\" swAng=\"5400000\"/><a:lnTo><a:pt x=\"radius\" y=\"b\"/></a:lnTo><a:arcTo wR=\"radius\" hR=\"radius\" stAng=\"5400000\" swAng=\"5400000\"/><a:lnTo><a:pt x=\"l\" y=\"radius\"/></a:lnTo><a:arcTo wR=\"radius\" hR=\"radius\" stAng=\"10800000\" swAng=\"5400000\"/><a:close/>"
         }
         _ => unreachable!(),
-    };
-    Ok(format!("<a:custGeom><a:avLst>{marker}{adjustment}</a:avLst><a:gdLst>{guides}</a:gdLst><a:ahLst/><a:cxnLst>{connections}</a:cxnLst><a:rect l=\"l\" t=\"t\" r=\"r\" b=\"b\"/><a:pathLst><a:path>{commands}</a:path></a:pathLst></a:custGeom>"))
+    }) };
+    Ok(format!("<a:custGeom><a:avLst>{marker}{adjustment}</a:avLst><a:gdLst>{guides}</a:gdLst><a:ahLst/><a:cxnLst>{connections}</a:cxnLst><a:rect l=\"l\" t=\"t\" r=\"r\" b=\"b\"/><a:pathLst>{paths}</a:pathLst></a:custGeom>"))
 }
 
 pub(crate) fn read_connection_geometry(geometry: Node<'_, '_>) -> Result<Option<(String, Vec<crate::visual::ShapeAdjustment>, Vec<crate::visual::ConnectionSite>)>> {
-    let Some(marker) = child(geometry, A, "avLst").and_then(|list| list.children().find(|node| node.has_tag_name((A, "gd")) && node.attribute("name").is_some_and(|name| name.starts_with("aislideConnectionSitesV1_")))) else { return Ok(None); };
-    let preset = marker.attribute("name").unwrap_or_default().trim_start_matches("aislideConnectionSitesV1_");
+    let Some(marker) = child(geometry, A, "avLst").and_then(|list| list.children().find(|node| node.has_tag_name((A, "gd")) && node.attribute("name").is_some_and(|name| WITH_SITES.iter().any(|start| name.starts_with(start))))) else { return Ok(None); };
+    let name = marker.attribute("name").unwrap_or_default();
+    let preset = WITH_SITES.iter().find_map(|start| name.strip_prefix(start)).unwrap_or_default();
     let invalid = || Error::Unsupported("unrepresented native custom connection-site geometry".into());
     let mut adjustments = Vec::new();
     if let Some(guide) = child(geometry, A, "avLst").and_then(|list| list.children().find(|node| node.has_tag_name((A, "gd")) && node.attribute("name") == Some("adj"))) {
@@ -163,7 +173,103 @@ pub(crate) fn read_connection_geometry(geometry: Node<'_, '_>) -> Result<Option<
     Ok(Some((preset.into(), adjustments, sites)))
 }
 
-pub(crate) fn read_path(geometry: Node<'_, '_>) -> Result<VectorPath> {
+/// How far an outline may stand out of the box of its path, in parts of the box, and still be set back to it. Rounded ones do by a little.
+const EDGE: f64 = 0.005;
+
+/// Sets the points that stand out of the box of a path by no more than `EDGE` back to it.
+pub(crate) fn set_back<'a>(points: impl IntoIterator<Item = &'a mut [f64; 2]>) {
+    for value in points.into_iter().flatten().filter(|value| !(0.0..=1.0).contains(&**value) && (-EDGE..=1.0 + EDGE).contains(&**value)) { crate::reading::touch(); *value = value.clamp(0.0, 1.0); }
+}
+
+/// The same outline with the control points of its curves in the box of the path. PowerPoint makes the box of a freeform as large as its
+/// outline, so the control points of a curve may stand out of it, and the model has no points there. A curve is divided where it turns
+/// back, because the control points of the parts are nearer to it. Then what is left outside is set back to the box (`set_back`).
+fn into_box(commands: Vec<PathCommand>) -> Vec<PathCommand> {
+    let mut at = [0.0; 2];
+    let mut result = Vec::with_capacity(commands.len());
+    for command in commands {
+        match &command {
+            PathCommand::Quadratic { control, point } => divide(&[at, *control, *point], 0, &mut result),
+            PathCommand::Cubic { control1, control2, point } => divide(&[at, *control1, *control2, *point], 0, &mut result),
+            _ => result.push(command.clone()),
+        }
+        if let PathCommand::Move { point } | PathCommand::Line { point } | PathCommand::Quadratic { point, .. } | PathCommand::Cubic { point, .. } = command { at = point; }
+    }
+    set_back(result.iter_mut().flat_map(|command| match command {
+        PathCommand::Move { point } | PathCommand::Line { point } => vec![point],
+        PathCommand::Quadratic { control, point } => vec![control, point],
+        PathCommand::Cubic { control1, control2, point } => vec![control1, control2, point],
+        PathCommand::Close => Vec::new(),
+    }));
+    result
+}
+
+/// Adds a curve, in parts as long as its control points stand out of the box farther than its ends do.
+fn divide(curve: &[[f64; 2]], depth: usize, commands: &mut Vec<PathCommand>) {
+    let (start, end) = (curve[0], curve[curve.len() - 1]);
+    let outside = |axis: &usize| { let axis = *axis; let (low, high) = (start[axis].min(end[axis]).min(0.0) - 1e-9, start[axis].max(end[axis]).max(1.0) + 1e-9); curve.iter().any(|point| point[axis] < low || point[axis] > high) };
+    let Some(axis) = (0..2).find(outside).filter(|_| depth < 8) else {
+        commands.push(match *curve { [_, control, point] => PathCommand::Quadratic { control, point }, [_, control1, control2, point] => PathCommand::Cubic { control1, control2, point }, _ => PathCommand::Line { point: end } });
+        return;
+    };
+    crate::reading::touch();
+    let (at, mut points) = (turning(curve, axis), curve.to_vec());
+    let (mut first, mut second) = (Vec::new(), Vec::new());
+    while let (Some(start), Some(end)) = (points.first(), points.last()) {
+        first.push(*start); second.push(*end);
+        points = points.windows(2).map(|pair| [0, 1].map(|axis| pair[0][axis] + (pair[1][axis] - pair[0][axis]) * at)).collect();
+    }
+    second.reverse();
+    divide(&first, depth + 1, commands); divide(&second, depth + 1, commands);
+}
+
+/// Where a curve turns back on one axis, or its middle.
+fn turning(curve: &[[f64; 2]], axis: usize) -> f64 {
+    let steps: Vec<f64> = curve.windows(2).map(|pair| pair[1][axis] - pair[0][axis]).collect();
+    let places = match steps[..] {
+        [first, second] => vec![first / (first - second)],
+        [first, second, third] => {
+            let (square, half) = (first - 2.0 * second + third, second - first);
+            if square.abs() < 1e-12 { vec![-first / (2.0 * half)] } else { let root = (half * half - square * first).sqrt(); vec![(-half - root) / square, (-half + root) / square] }
+        }
+        _ => Vec::new(),
+    };
+    places.into_iter().find(|place| (0.001..=0.999).contains(place)).unwrap_or(0.5)
+}
+
+/// Whether the only path of a freeform ends without coming back to its start.
+pub(crate) fn is_open(geometry: Node<'_, '_>) -> bool {
+    let paths: Vec<_> = child(geometry, A, "pathLst").into_iter().flat_map(|node| node.children()).filter(|node| node.is_element()).collect();
+    matches!(paths[..], [path] if path.children().filter(|node| node.is_element()).last().is_some_and(|command| !command.has_tag_name((A, "close"))))
+}
+
+/// The model closes every outline. The line of an open one goes back the way it came, which looks the same. With a fill, the outline is closed
+/// by a straight line, as the fill is.
+pub(crate) fn close(mut commands: Vec<PathCommand>, filled: bool) -> Vec<PathCommand> {
+    if matches!(commands.last(), None | Some(PathCommand::Close)) { return commands; }
+    crate::reading::touch();
+    let ends: Vec<[f64; 2]> = commands.iter().filter_map(|command| match command {
+        PathCommand::Move { point } | PathCommand::Line { point } | PathCommand::Quadratic { point, .. } | PathCommand::Cubic { point, .. } => Some(*point),
+        PathCommand::Close => None,
+    }).collect();
+    // Several outlines in one path stay as they are, and the model refuses them.
+    if ends.len() != commands.len() || commands.iter().skip(1).any(|command| matches!(command, PathCommand::Move { .. })) { return commands; }
+    for index in (1..ends.len()).rev().filter(|_| !filled) {
+        let point = ends[index - 1];
+        let back = match &commands[index] {
+            PathCommand::Quadratic { control, .. } => PathCommand::Quadratic { control: *control, point },
+            PathCommand::Cubic { control1, control2, .. } => PathCommand::Cubic { control1: *control2, control2: *control1, point },
+            _ => PathCommand::Line { point },
+        };
+        commands.push(back);
+    }
+    commands.push(PathCommand::Close);
+    commands
+}
+
+/// The outline of a freeform. `second` is for the second reading of a file (`reading`), which has also open outlines and those with control points
+/// out of the box (`into_box`), and tells whether the freeform has a fill.
+pub(crate) fn read_path(geometry: Node<'_, '_>, second: Option<bool>) -> Result<VectorPath> {
     let paths: Vec<_> = child(geometry, A, "pathLst").into_iter().flat_map(|node| node.children()).filter(|node| node.is_element()).collect();
     if paths.len() != 1 || !paths[0].has_tag_name((A,"path")) { return Err(Error::Unsupported("multiple native paths".into())); }
     let path = paths[0];
@@ -187,7 +293,7 @@ pub(crate) fn read_path(geometry: Node<'_, '_>) -> Result<VectorPath> {
             _ => return Err(Error::Unsupported("native path command or arity".into())),
         });
     }
-    let result = VectorPath { commands }; result.validate()?; Ok(result)
+    let result = VectorPath { commands: match second { Some(filled) => close(into_box(commands), filled), None => commands } }; result.validate()?; Ok(result)
 }
 
 thread_local! {

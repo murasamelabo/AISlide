@@ -1,4 +1,4 @@
-﻿use crate::{model::{Deck, Element, valid_color, valid_text}, parts::{PartData, PartItem, PartLayout, PartSpec}, Error, Result};
+﻿use crate::{graphs::GraphIcon, model::{Deck, Element, PlaceholderKind, valid_color, valid_text}, parts::{PartData, PartItem, PartLayout, PartSpec}, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -15,6 +15,8 @@ pub struct CompositionSpec {
     /// Layout pattern whose slots receive `slots`; frames, sizes and colors then come from design tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub pattern: Option<PatternChoice>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")] pub slots: BTreeMap<String, CompositionBlock>,
+    /// Whether the slide shows its number. Unset, slides of the current preset templates and of the default design do; a cover or a section slide never does.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub page_number: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -30,7 +32,11 @@ pub struct PatternChoice {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ImageFit { #[default] Contain, Cover }
+pub enum ImageFit {
+    /// The picture fills its slot when it loses little that way, else it is shown whole.
+    #[default] Auto,
+    Contain, Cover,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -47,10 +53,20 @@ impl Default for CompositionStyle {
     fn default() -> Self { Self { title_size: 40.0, body_size: 24.0, footer_size: 14.0, padding: 24.0, card_fill: "@lt2".into(), accent: "@accent1".into() } }
 }
 
+/// One card: a label, its explanation and an icon that says at a glance what the card is about. The steps of a sequence are cards as well.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardItem {
+    pub label: String,
+    #[serde(default)] pub detail: String,
+    /// Pattern mode only.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub icon: Option<GraphIcon>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CompositionBlock {
-    Cards { items: Vec<PartItem>, #[serde(default)] columns: Option<usize> },
+    Cards { items: Vec<CardItem>, #[serde(default)] columns: Option<usize> },
     Callout { text: String },
     Text { paragraphs: Vec<crate::rich_text::RichParagraph> },
     Emphasis { paragraphs: Vec<crate::rich_text::RichParagraph>, #[serde(default)] emphasis: crate::design_tokens::EmphasisSpec },
@@ -60,10 +76,16 @@ pub enum CompositionBlock {
     Part { spec: PartSpec, #[serde(default, skip_serializing_if = "Option::is_none")] show_title: Option<bool> },
     Statement { text: String },
     Quote { text: String, #[serde(default)] attribution: String },
-    Metric { value: String, label: String, #[serde(default)] detail: String },
+    Metric { value: String, label: String, #[serde(default)] detail: String, #[serde(default, skip_serializing_if = "Option::is_none")] icon: Option<GraphIcon> },
     Label { text: String },
-    Image { base64: String, mime_type: String, alt: String, #[serde(default)] fit: ImageFit },
-    Table { rows: Vec<Vec<String>> },
+    /// `caption` stands below the picture, in any slot that takes one.
+    Image { base64: String, mime_type: String, alt: String, #[serde(default)] fit: ImageFit, #[serde(default)] caption: String },
+    Table {
+        rows: Vec<Vec<String>>,
+        /// The column that the table is about, counted from 0. The first column names the rows and cannot be it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        highlight: Option<usize>,
+    },
     Chart { chart: crate::report::ReportChart },
 }
 
@@ -80,6 +102,7 @@ impl CompositionBlock {
     /// Content types matched against a layout-pattern slot's `accepts` list.
     pub(crate) fn content(&self) -> &'static [&'static str] {
         match self {
+            Self::Cards { .. } if crate::composition_cards::keywords(self) => &["card", "short_label"],
             Self::Cards { .. } => &["card"],
             Self::Callout { .. } => &["callout", "message"],
             Self::Text { .. } => &["text", "rich_text", "list"],
@@ -120,9 +143,9 @@ fn text(id: &str, value: &str, frame: [f64; 4], size: f64, font: &str) -> Result
     Ok(serde_json::from_value(json!({"type":"text","id":id,"x":frame[0],"y":frame[1],"width":frame[2],"height":frame[3],"text":value,"font_size":size,"bold":false,"color":"@dk1","format":{"font_family":font}}))?)
 }
 
-fn card(id: &str, item: &PartItem, frame: [f64; 4], style: &CompositionStyle) -> Result<Element> {
+fn card(id: &str, item: &CardItem, frame: [f64; 4], style: &CompositionStyle) -> Result<Element> {
     valid_text(&item.label, 80)?; valid_text(&item.detail, 400)?;
-    if item.value.is_some() { return Err(Error::Invalid("composition cards require text; use a numeric part for values".into())); }
+    if item.icon.is_some() { return Err(Error::Invalid("icons on cards require a pattern; set spec.pattern and place the cards in its slots".into())); }
     let mut paragraphs = Vec::new();
     if !item.label.is_empty() { paragraphs.push(json!({"runs":[{"text":item.label,"style":{"bold":true}}],"space_after":{"kind":"points","value":800}})); }
     if !item.detail.is_empty() { paragraphs.push(json!({"runs":[{"text":item.detail}]})); }
@@ -132,11 +155,33 @@ fn card(id: &str, item: &PartItem, frame: [f64; 4], style: &CompositionStyle) ->
     Ok(serde_json::from_value(json!({"type":"shape","id":id,"x":frame[0],"y":frame[1],"width":frame[2],"height":frame[3],"preset":"rect","fill":style.card_fill,"stroke":style.accent,"stroke_width":1,"text":crate::rich_text::plain_text(&paragraphs),"font_size":style.body_size,"bold":false,"color":"@dk1","format":{"font_family":"@minor","padding":{"left":padding,"right":padding,"top":padding,"bottom":padding},"paragraphs":paragraphs}}))?)
 }
 
+/// Takes the date, the footer and the number that it has from its layout off the new slide that is composed, and tells of which kinds they were. A slide with anything else
+/// is refused.
+pub(crate) fn cleared(deck: &mut Deck, parts: &[crate::parts::state::PartInstance], index: usize) -> Result<Vec<PlaceholderKind>> {
+    let Deck { slides, design, .. } = deck;
+    let slide = &mut slides[index];
+    let taken = slide.native_source_id.is_some() || parts.iter().any(|part| part.slide_id == slide.id);
+    let shown = if taken { None } else { crate::fields::emptied(slide, design.as_ref()) };
+    shown.ok_or_else(|| Error::Conflict("compose_slide requires a new empty slide; existing or native content is never replaced".into()))
+}
+
+/// Puts back on the slide what `cleared` has taken off, unless the composition has brought its own or leaves it no place. A pattern stands on a slide like the others of the
+/// deck, so that one has what is switched on for the deck in any case. Only the footer and the number of a cover or a section slide are up to the slide.
+pub(crate) fn complete(deck: &mut Deck, index: usize, shown: &[PlaceholderKind], spec: &CompositionSpec) -> Result<()> {
+    let whole = spec.pattern.as_ref().map(|choice| crate::layout_patterns::traits(&choice.id).is_ok_and(|traits| traits.full_page));
+    crate::fields::complete(deck, index..index + 1, |layout, template| crate::fields::special(template).is_some_and(|placeholder| {
+        let kind = placeholder.kind;
+        let given = !crate::fields::chosen(layout, template) && if kind == PlaceholderKind::Date { whole.is_some() } else { whole == Some(false) };
+        (given || shown.contains(&kind)) && (kind != PlaceholderKind::SlideNumber || spec.page_number != Some(false))
+    }), false)
+}
+
 pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, slide_id: &str, id: &str, spec: &CompositionSpec, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<()> {
     if id.is_empty() || id.len() > 24 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) { return Err(Error::Invalid("composition ID requires 1-24 ASCII letters, digits, underscores or hyphens".into())); }
     if let Some(pattern) = &spec.pattern { return crate::composition_pattern::compose(deck, parts, slide_id, id, spec, pattern, native_guard); }
     if spec.component_profile.is_some() { return Err(Error::Invalid("component_profile requires pattern mode; block mode uses its explicit style".into())); }
     if !spec.slots.is_empty() { return Err(Error::Invalid("composition slots require a pattern; set spec.pattern or use blocks".into())); }
+    if spec.page_number == Some(true) { return Err(Error::Invalid("page_number requires pattern mode; block mode draws no slide number".into())); }
     if spec.blocks.is_empty() || spec.blocks.len() > 3 { return Err(Error::Limit("composition requires 1-3 blocks".into())); }
     valid_text(&spec.title, 120)?; valid_text(&spec.subtitle, 160)?; valid_text(&spec.footer, 200)?;
     let style = &spec.style;
@@ -145,8 +190,7 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     }
     valid_color(&style.card_fill)?; valid_color(&style.accent)?;
     let index = deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("composition slide not found".into()))?;
-    let slide = &deck.slides[index];
-    if !slide.elements.is_empty() || slide.native_source_id.is_some() || parts.iter().any(|part| part.slide_id == slide_id) { return Err(Error::Conflict("compose_slide requires a new empty slide; existing or native content is never replaced".into())); }
+    let shown = cleared(deck, parts, index)?;
     let width = deck.width as f64; let height = deck.height as f64;
     let margin = 48.0; let gutter = 24.0; let body_width = width - margin * 2.0;
     let title_height = style.title_size * 1.5;
@@ -180,7 +224,7 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
                 (None, None)
             }
             CompositionBlock::Callout { text: value } => {
-                elements.push(card(&block_id, &PartItem { label: String::new(), detail: value.clone(), value: None }, frame, style)?);
+                elements.push(card(&block_id, &CardItem { detail: value.clone(), ..Default::default() }, frame, style)?);
                 (None, None)
             }
             CompositionBlock::Text { paragraphs } => {
@@ -190,7 +234,9 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
             CompositionBlock::Steps { items } => (Some(PartSpec { version: 1, preset: "list-horizontal/labeled".into(), title: String::new(), subtitle: String::new(), data: PartData::Items { items: items.clone(), center: String::new() }, layout: None }), None),
             CompositionBlock::Comparison { rows, columns, cells, corner_label } => (Some(PartSpec { version: 1, preset: "matrix/balanced".into(), title: String::new(), subtitle: String::new(), data: PartData::Matrix { rows: rows.clone(), columns: columns.clone(), cells: cells.clone(), corner_label: corner_label.clone() }, layout: None }), None),
             CompositionBlock::Graph { input } => {
-                let graph = crate::graphs::layout_graph(input)?;
+                let fallback = crate::design::Theme::default();
+                let theme = crate::design::slide_theme(&deck.slides[index], deck.design.as_ref()).unwrap_or(&fallback);
+                let graph = crate::graphs::layout_graph_on(input, &crate::graphs::Stage { frame: Some([frame[2], frame[3]]), band: !input.title.trim().is_empty(), text: style.body_size, theme, known: true })?;
                 (Some(PartSpec { version: 1, preset: "diagram/custom".into(), title: graph.title.clone(), subtitle: graph.subtitle.clone(), data: PartData::Diagram { graph }, layout: None }), None)
             }
             CompositionBlock::Part { spec: part, show_title } => {
@@ -209,11 +255,14 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     deck.slides[index].layout_id = None;
     deck.slides[index].hide_master_graphics = true;
     deck.slides[index].elements = elements;
-    for (part_id, part) in managed { crate::parts::state::change_in_deck(deck, parts, slide_id, &part_id, &part, false, native_guard)?; }
+    for (part_id, part) in managed {
+        let text_up_to = crate::parts::state::beside(&part, || Some(style.body_size));
+        crate::parts::state::change_with_text(deck, parts, slide_id, &part_id, &part, false, text_up_to, native_guard)?;
+    }
     let mut measured = deck.clone(); measured.slides = vec![deck.slides[index].clone()];
     let report = crate::layout::measure_layout(&measured)?;
     if let Some(measurement) = report.measurements.iter().find(|measurement| measurement.slide_id == slide_id && measurement.overflow) {
         return Err(Error::Invalid(format!("composition text overflows {}: reduce content or split the slide; font sizes are not reduced", measurement.element_id)));
     }
-    Ok(())
+    complete(deck, index, &shown, spec)
 }

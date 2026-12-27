@@ -148,6 +148,16 @@ pub fn preview(id: &str, part: &PartSpec, state: Option<State>, theme: Option<Th
             "Static layout and available fonts require preview; Office visual parity is not verified"]}))
 }
 
+/// Where the definition has the text that a refusal quotes (`LayoutOverflow::text`), if it is one text there and not put together from several.
+fn place(part: &PartSpec, spec: &Spec, quoted: &str) -> Option<String> {
+    let mut texts=vec![("/title".to_owned(),&part.title),("/subtitle".to_owned(),&part.subtitle)];
+    for (index,item) in spec.items.iter().enumerate() {
+        for (name,text) in [("label",&item.label),("detail",&item.detail),("action",&item.action)] { texts.push((format!("/data/spec/items/{index}/{name}"),text)); }
+    }
+    let mut found=texts.into_iter().filter(|(_,text)|text.replace('\n'," ").chars().take(40).eq(quoted.chars()));
+    found.next().filter(|_|found.next().is_none()).map(|(place,_)|place)
+}
+
 pub(crate) fn create(id: &str, part: &PartSpec, spec: &Spec, state: &State, theme: &Theme) -> Result<Element> {
     validate(spec)?; validate_state(spec,state)?;
     field(id,40,"interactive part ID",true)?;
@@ -159,7 +169,7 @@ pub(crate) fn create(id: &str, part: &PartSpec, spec: &Spec, state: &State, them
     if frame[2]<960.0 || frame[3]<min_height { return Err(Error::Invalid(format!("interactive part requires a frame of at least {requirement}; enlarge it rather than shrinking text"))); }
     let width=frame[2]; let height=frame[3]; let top=if show_title {80.0} else {0.0};
     let bottom=height-48.0; let body_height=bottom-top-12.0;
-    let mut drawing=Drawing::new(&format!("{id}-interactive"));
+    let mut drawing=Drawing::new(&format!("{id}-interactive")).with_theme(theme);
     if spec.appearance==Appearance::Showcase {
         showcase::draw(&mut drawing,part,spec,state,width,height)?;
     } else {
@@ -170,7 +180,10 @@ pub(crate) fn create(id: &str, part: &PartSpec, spec: &Spec, state: &State, them
     let selected=spec.items.iter().find(|item|item.id==state.selected_id).ok_or_else(||Error::Invalid("interactive selected item missing".into()))?;
     let items=visible_items(spec,state);
     let left_width=width*0.58; let right=left_width+28.0; let right_width=width-right;
-    let text = |d:&mut Drawing,s:&str,rect:[f64;4],size:f64,bold:bool,color:&str| d.text(s,rect,size,color,bold,TextAlign::Left);
+    // The words stand on the page. What is selected has the accent color, unless it cannot be read there.
+    let text = |d:&mut Drawing,s:&str,rect:[f64;4],size:f64,bold:bool,color:&str| {
+        if color=="@accent1" { d.text_on(s,rect,size,color,"@lt1",bold,TextAlign::Left) } else { d.text(s,rect,size,color,bold,TextAlign::Left) }
+    };
     match spec.template {
         Template::Comparison => {
             let column=left_width/items.len() as f64;
@@ -265,7 +278,8 @@ pub(crate) fn create(id: &str, part: &PartSpec, spec: &Spec, state: &State, them
     }
     let result=Element::Group{visual:None,id:id.into(),x:frame[0],y:frame[1],width,height,view_width:width,view_height:height,children:drawing.elements};
     if let Some(overflow)=crate::parts::layout_overflow(&result,theme)? {
-        return Err(Error::Invalid(format!("interactive content \"{}\" {}; enlarge the frame, shorten text or split the view",overflow.text,if overflow.missing_glyphs {"has missing glyphs"} else {"does not fit without reducing font size"})));
+        let place=place(part,spec,&overflow.text).map(|place|format!(" at {place}")).unwrap_or_default();
+        return Err(Error::Invalid(format!("interactive content \"{}\"{place} {}; enlarge the frame, shorten text or split the view",overflow.text,if overflow.missing_glyphs {"has missing glyphs"} else {"does not fit without reducing font size"})));
     }
     Ok(result)
 }

@@ -329,7 +329,7 @@ fn custom_polyline_retains_native_route_references_and_styles() {
 #[test]
 fn custom_connection_sites_retain_semantic_shapes_and_native_indices() {
     let sites = json!([{"x":0.5,"y":0.0,"angle":270.0},{"x":0.0,"y":0.5,"angle":180.0},{"x":0.5,"y":1.0,"angle":90.0},{"x":1.0,"y":0.5,"angle":0.0},{"x":0.75,"y":0.25,"angle":360.0}]);
-    for preset in ["rect", "roundRect", "ellipse", "diamond"] {
+    for preset in ["rect", "roundRect", "ellipse", "diamond", "can", "cloud"] {
         let mut node = shape(); node["preset"] = json!(preset);
         node["visual"] = json!({"connection_sites":sites});
         let mut target = node.clone(); target["id"] = json!("target"); target["x"] = json!(850);
@@ -367,7 +367,7 @@ fn custom_connection_sites_retain_semantic_shapes_and_native_indices() {
         assert!(cleared["deck"]["slides"][0]["elements"][0]["visual"].is_null());
         assert_undo(&document, &changed, &source);
     }
-    for preset in ["can", "cloud"] {
+    for preset in ["hexagon", "chevron"] {
         let mut node = shape(); node["preset"] = json!(preset); node["visual"] = json!({"connection_sites":sites});
         let error = execute_request(json!({"op":"export","deck":deck(node)})).unwrap_err().to_string();
         assert!(error.contains("faithful custom connection-site geometry"), "{error}");
@@ -701,6 +701,74 @@ fn invalid_visual_values_and_unknown_fields_reject() {
     for style in [json!({"opacity":1.1}),json!({"rotation":1}),json!({"flip_h":"true"}),json!({"soft_edge":-1}),json!({"soft_edge":101}),json!({"shadow":{"color":"x","opacity":1,"blur":0,"distance":0,"angle":0}}),json!({"text_warp":"arbitraryXml"}),json!({"adjustments":[{"name":"formula","value":1}]}),json!({"picture_mask":"ellipse"}),json!({"unknown":true})] {
         let mut element = shape(); element["visual"] = style.clone();
         assert!(execute_request(json!({"op":"export","deck":deck(element)})).is_err(), "{style}");
+    }
+}
+
+#[test]
+fn the_adjustments_of_every_preset_are_native_and_editable() {
+    let shapes = [
+        // The tip of a callout lies far outside the frame.
+        ("wedgeRectCallout", json!([{"name":"adj1","value":-90000},{"name":"adj2","value":140000}])),
+        ("rightArrow", json!([{"name":"adj1","value":30000},{"name":"adj2","value":80000}])),
+        ("star5", json!([{"name":"adj","value":40000},{"name":"hf","value":105146},{"name":"vf","value":110557}])),
+        ("chevron", json!([{"name":"adj","value":150000}])),
+        ("can", json!([{"name":"adj","value":40000}])),
+    ];
+    let mut scene = deck(shape());
+    scene["slides"][0]["elements"] = shapes.iter().enumerate().map(|(index, (preset, adjustments))| {
+        let mut element = shape(); element["id"] = json!(format!("shape-{index}")); element["preset"] = json!(preset); element["x"] = json!(20 + 240 * index); element["width"] = json!(200);
+        element["visual"] = json!({"adjustments":adjustments}); element
+    }).collect();
+    let source = export(scene); let document = open(&source);
+    let xml = Package::open(source.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+    assert!(xml.contains("<a:prstGeom prst=\"wedgeRectCallout\"><a:avLst><a:gd name=\"adj1\" fmla=\"val -90000\"/><a:gd name=\"adj2\" fmla=\"val 140000\"/></a:avLst></a:prstGeom>"), "{xml}");
+    for (index, (preset, adjustments)) in shapes.iter().enumerate() { assert_eq!(document["deck"]["slides"][0]["elements"][index]["visual"]["adjustments"], *adjustments, "{preset}"); }
+    // Another fill leaves the geometry as it is, and one adjustment can change by itself.
+    let filled = transact(&document, json!([{"op":"replace","path":"/deck/slides/0/elements/1/fill","value":"ABCDEF"}])).unwrap();
+    let geometry = |bytes: &[u8]| { let package = Package::open(bytes.to_vec()).unwrap(); let xml = package.text("ppt/slides/slide1.xml").unwrap(); let parsed = roxmltree::Document::parse(xml).unwrap();
+        parsed.descendants().filter(|node| node.tag_name().name() == "prstGeom").map(|node| xml[node.range()].to_owned()).collect::<Vec<_>>() };
+    assert_eq!(geometry(&saved(&filled["document"])), geometry(&source));
+    let changed = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],
+        "operations":[{"op":"set_shape_adjustment","slide_id":document["deck"]["slides"][0]["id"],"id":document["deck"]["slides"][0]["elements"][0]["id"],"adjustment":{"name":"adj1","value":60000}}]})).unwrap();
+    let reopened = open(&saved(&changed["document"]));
+    assert_eq!(reopened["deck"]["slides"][0]["elements"][0]["visual"]["adjustments"], json!([{"name":"adj1","value":60000},{"name":"adj2","value":140000}]));
+    assert_undo(&document, &changed, &source);
+}
+
+#[test]
+fn adjustments_that_the_model_does_not_take_stay_in_the_file() {
+    let mut element = shape(); element["preset"] = json!("rightArrow"); element["visual"] = json!({"adjustments":[{"name":"adj1","value":30000},{"name":"adj2","value":80000}]});
+    let source = export(deck(element));
+    for (from, to) in [("fmla=\"val 30000\"", "fmla=\"*/ w 1 2\""), ("name=\"adj2\"", "name=\"other\""), ("fmla=\"val 80000\"", "fmla=\"val 99999999\"")] {
+        let mut package = Package::open(source.clone()).unwrap();
+        let path = "ppt/slides/slide1.xml";
+        let xml = package.text(path).unwrap().replace(from, to);
+        assert!(xml.contains(to));
+        package.replace_part(path, xml.into_bytes()).unwrap();
+        let document = open(&package.save().unwrap());
+        // The arrow is there in its standard proportions, and an edit of something else leaves the list alone.
+        let arrow = &document["deck"]["slides"][0]["elements"][0];
+        assert_eq!((&arrow["preset"], &arrow["visual"]), (&json!("rightArrow"), &Value::Null), "{to}");
+        let filled = transact(&document, json!([{"op":"replace","path":"/deck/slides/0/elements/0/fill","value":"ABCDEF"}])).unwrap();
+        assert!(Package::open(saved(&filled["document"])).unwrap().text(path).unwrap().contains(to), "{to}");
+        // Other proportions would drop what the model does not know.
+        assert!(transact(&document, json!([{"op":"add","path":"/deck/slides/0/elements/0/visual","value":{"adjustments":[{"name":"adj1","value":20000}]}}])).is_err(), "{to}");
+    }
+}
+
+#[test]
+fn an_adjustment_has_a_name_and_a_value_that_its_shape_knows() {
+    for (preset, adjustments, message) in [
+        ("rightArrow", json!([{"name":"adj","value":1}]), "adjustment 'adj', only adj1, adj2"),
+        ("rect", json!([{"name":"adj","value":1}]), "the shape rect has no adjustment"),
+        ("roundRect", json!([{"name":"adj","value":50001}]), "must be 0 to 50000"),
+        ("wedgeRectCallout", json!([{"name":"adj1","value":10_000_001}]), "must be -10000000 to 10000000"),
+        ("rightArrow", json!([{"name":"adj1","value":1},{"name":"adj1","value":2}]), "is given twice"),
+        ("pentagon", json!([{"name":"hf","value":0}]), "must be 1 to"),
+    ] {
+        let mut element = shape(); element["preset"] = json!(preset); element["visual"] = json!({"adjustments":adjustments});
+        let error = execute_request(json!({"op":"export","deck":deck(element)})).unwrap_err().to_string();
+        assert!(error.contains(message), "{preset}: {error}");
     }
 }
 

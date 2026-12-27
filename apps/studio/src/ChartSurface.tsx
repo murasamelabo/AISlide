@@ -2,7 +2,7 @@
 import type { ComponentProps } from 'react'
 import type { AxisOptions, Element, Theme } from './types'
 import { cssColor, fontFamily } from './design'
-import { axisDomain, axisTicks, chartWarnings, dataLabel, numberFormat, waterfallData } from './chart-render'
+import { axisDomain, axisTicks, chartDescription, chartWarnings, dataLabel, numberFormat, seriesColor, waterfallData } from './chart-render'
 import './document-render.css'
 import { CoreElementPreview } from './RichTextSurface'
 
@@ -12,7 +12,7 @@ function TypedChartSurface({ element, theme }: { element: ChartElement; theme?: 
   const histogram = element.options?.histogram
   const box = element.options?.box_whisker
   const hierarchy = element.options?.hierarchy
-  const shade = cssColor(element.series[0].color, theme)
+  const shade = cssColor(seriesColor(element.series[0]), theme)
   const ink = cssColor('@dk1', theme)
   const warning = 'Approximate Studio preview; not Office visual parity. Raw data is preserved.'
   let rendering: React.ReactNode
@@ -96,7 +96,7 @@ function ExtendedChartSurface({ element, theme }: { element: ChartElement; theme
   const data = waterfallData(element)
   const domain = axisDomain(undefined, data.flatMap((entry) => entry.range))
   const dimensions = { width: element.width, height: element.height, margin: { top: 24, right: 20, bottom: 16, left: 0 }, accessibilityLayer: false }
-  const shade = cssColor(element.series[0].color, theme)
+  const shade = cssColor(seriesColor(element.series[0]), theme)
   const tick = { fontSize: compact ? 10 : 14, fill: cssColor('@dk2', theme) }
   const legendPosition = element.options?.legend ?? 'bottom'
   const sideLegend = legendPosition === 'left' || legendPosition === 'right'
@@ -112,14 +112,16 @@ function ExtendedChartSurface({ element, theme }: { element: ChartElement; theme
     <Bar dataKey="range" name={element.series[0].name} fill={shade} isAnimationActive={false} />
     {legend}
   </ComposedChart>
-  return <div className="document-chart" data-chart-layout={element.kind} role="img" aria-label={`${element.kind} chart: ${element.categories.map((category, index) => `${category} ${element.series[0].values[index]}${data[index]?.total ? ' (total)' : ''}`).join(', ')}`} title={warnings.join('; ')} data-preview-warnings={warnings.join('; ')} style={{ width: element.width, height: element.height, background: cssColor('@lt1', theme), fontFamily: fontFamily(null, theme) }}>{rendering}</div>
+  return <div className="document-chart" data-chart-layout={element.kind} role="img" aria-label={chartDescription(element)} title={warnings.join('; ')} data-preview-warnings={warnings.join('; ')} style={{ width: element.width, height: element.height, background: cssColor('@lt1', theme), fontFamily: fontFamily(null, theme) }}>{rendering}</div>
 }
 
 export function ChartSurface({ element, theme }: { element: ChartElement; theme?: Theme }) {
+  // One renderer draws a chart with a designed look everywhere: the core's, which follows the exported file. Charts without a look keep the drawing below.
+  if (element.options?.style) return <CoreElementPreview element={{ ...element, x: 0, y: 0 }} theme={theme} label={chartDescription(element)} />
   const advanced = element.series.some((series) => series.trendline || series.error_bars)
     || [element.options?.primary_axis, element.options?.secondary_axis, element.options?.category_axis].some((axis) => axis && Object.values(axis).some((value) => value != null && value !== false))
     || element.options?.data_labels?.number_format
-  if (advanced && !['pie', 'pie3d', 'doughnut', 'radar', 'radar_filled', 'funnel', 'waterfall', 'histogram', 'box_whisker', 'treemap', 'sunburst'].includes(element.kind)) return <CoreElementPreview element={{ ...element, x: 0, y: 0 }} theme={theme} label={`${element.kind} chart: ${element.series.map((series) => series.name).join(', ')}`} />
+  if (advanced && !['pie', 'pie3d', 'doughnut', 'radar', 'radar_filled', 'funnel', 'waterfall', 'histogram', 'box_whisker', 'treemap', 'sunburst'].includes(element.kind)) return <CoreElementPreview element={{ ...element, x: 0, y: 0 }} theme={theme} label={chartDescription(element)} />
   if (['histogram', 'box_whisker', 'treemap', 'sunburst'].includes(element.kind)) return <TypedChartSurface element={element} theme={theme} />
   if (element.kind === 'funnel' || element.kind === 'waterfall') return <ExtendedChartSurface element={element} theme={theme} />
   const options = element.options
@@ -188,22 +190,22 @@ export function ChartSurface({ element, theme }: { element: ChartElement; theme?
     <PolarGrid stroke={cssColor('@lt2', theme)} />
     <PolarAngleAxis dataKey="category" tick={tick} tickFormatter={categoryFormatter} />
     <PolarRadiusAxis {...axisProps(options?.primary_axis, primaryDomain)} />
-    {element.series.map((series, index) => <Radar key={index} dataKey={`series${index}`} name={series.name} stroke={cssColor(series.color, theme)} fill={cssColor(series.color, theme)} fillOpacity={element.kind === 'radar_filled' ? 0.35 : 0} isAnimationActive={false}>{labels(index)}</Radar>)}
+    {element.series.map((series, index) => <Radar key={index} dataKey={`series${index}`} name={series.name} stroke={cssColor(seriesColor(series), theme)} fill={cssColor(seriesColor(series), theme)} fillOpacity={element.kind === 'radar_filled' ? 0.35 : 0} isAnimationActive={false}>{labels(index)}</Radar>)}
     {legend}
   </RadarChart> : xy ? <ScatterChart {...dimensions}>
     {axes}
     {element.kind === 'bubble' && <ZAxis dataKey="z" domain={[0, Math.max(1, ...element.series.flatMap((series) => series.bubble_sizes ?? []))]} range={[0, compact ? 300 : 1400]} />}
-    {element.series.map((series, index) => <Scatter key={index} yAxisId={series.axis ?? 'primary'} name={series.name} data={series.values.map((value, position) => ({ x: Number(element.categories[position]), y: value, z: series.bubble_sizes?.[position] ?? 1, [`label${index}`]: dataLabel(element, index, position, options?.data_labels) }))} fill={cssColor(series.color, theme)} isAnimationActive={false}>{labels(index)}</Scatter>)}
+    {element.series.map((series, index) => <Scatter key={index} yAxisId={series.axis ?? 'primary'} name={series.name} data={series.values.map((value, position) => ({ x: Number(element.categories[position]), y: value, z: series.bubble_sizes?.[position] ?? 1, [`label${index}`]: dataLabel(element, index, position, options?.data_labels) }))} fill={cssColor(seriesColor(series), theme)} isAnimationActive={false}>{labels(index)}</Scatter>)}
   </ScatterChart> : <ComposedChart {...dimensions} data={data} layout={horizontal ? 'vertical' : 'horizontal'}>
     {axes}
     {element.series.map((series, index) => {
       const kind = element.kind === 'combo' ? series.kind ?? 'column' : element.kind
       const axis = horizontal ? { xAxisId: series.axis ?? 'primary' } : { yAxisId: series.axis ?? 'primary' }
       const common = { ...axis, dataKey: `series${index}`, name: series.name, isAnimationActive: false }
-      if (kind === 'line') return <Line key={index} {...common} type="linear" stroke={cssColor(series.color, theme)} strokeWidth={3} dot={{ r: compact ? 2 : 4 }}>{labels(index)}</Line>
-      if (kind === 'area') return <Area key={index} {...common} type="linear" fill={cssColor(series.color, theme)} stroke={cssColor(series.color, theme)} fillOpacity={0.65}>{labels(index)}</Area>
-      return <Bar key={index} {...common} fill={cssColor(series.color, theme)} stackId={stacked ? 'stack' : undefined}>{labels(index)}</Bar>
+      if (kind === 'line') return <Line key={index} {...common} type="linear" stroke={cssColor(seriesColor(series), theme)} strokeWidth={3} dot={{ r: compact ? 2 : 4 }}>{labels(index)}</Line>
+      if (kind === 'area') return <Area key={index} {...common} type="linear" fill={cssColor(seriesColor(series), theme)} stroke={cssColor(seriesColor(series), theme)} fillOpacity={0.65}>{labels(index)}</Area>
+      return <Bar key={index} {...common} fill={cssColor(seriesColor(series), theme)} stackId={stacked ? 'stack' : undefined}>{labels(index)}</Bar>
     })}
   </ComposedChart>
-  return <div className="document-chart" role="img" aria-label={`${element.kind} chart: ${element.series.map((series) => series.name).join(', ')}`} title={warnings.join('; ') || undefined} data-preview-warnings={warnings.join('; ') || undefined} style={{ width: element.width, height: element.height, background: cssColor('@lt1', theme), fontFamily: fontFamily(null, theme) }}>{rendering}</div>
+  return <div className="document-chart" role="img" aria-label={chartDescription(element)} title={warnings.join('; ') || undefined} data-preview-warnings={warnings.join('; ') || undefined} style={{ width: element.width, height: element.height, background: cssColor('@lt1', theme), fontFamily: fontFamily(null, theme) }}>{rendering}</div>
 }

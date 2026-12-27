@@ -21,9 +21,9 @@ Structure the ledger as overall status, material changes, explanations, risk/for
 | Compare units | Comparable denominators and period | horizontal-bar-graph/labeled | Same axis, category order, and units |
 | Reconcile a deviation | Opening, signed contributions, closing | water-fall/labeled | Totals reconcile, contributors have evidence |
 | Show composition | Complete categories and totals | add-vertical-bar-graph/labeled | Absolute and proportional interpretations are distinct |
-| Track delivery | Periods, tasks, owners, actual progress | gantt-chart/labeled | Progress is measured or explicitly assumed |
+| Track delivery | Start and end dates, owners, status, actual progress | gantt-chart/schedule | Progress is measured or explicitly assumed |
 | Explain risks | Assessment criteria, likelihood/impact, owner | matrix/labeled | Qualitative categories are not fabricated numeric scores |
-| Assign follow-up | Action, owner, timing and closure criterion | list-enumeration/labeled | Every action is actionable and traceable to a finding |
+| Assign follow-up | Action, owner, timing and closure criterion | list/checklist | Every action is actionable and traceable to a finding |
 
 Specialized forecast styling, shared axes, control limits or KPI lanes require explicit composition if the native preset does not implement them. Do not claim a generic line chart is a fully compliant statistical process-control plot.
 

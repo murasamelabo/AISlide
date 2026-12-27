@@ -88,6 +88,7 @@ pub fn validate(threads: &[ModernThread]) -> Result<()> {
             if authors.insert(guid(&author.id)?, author).is_some_and(|old| old != author) { return Err(invalid()); }
             crate::comments::validate_timestamp(created)?;
             crate::rich_text::validate_paragraphs_with_limit(body, 8000)?;
+            crate::rich_text::validate_unbroken(body, "comments")?;
         }
     }
     Ok(())

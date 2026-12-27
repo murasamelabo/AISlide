@@ -95,8 +95,9 @@ fn issue76_inherited_graphics_are_painted_below_slide_text_unless_hidden() {
     let hidden = inheriting(("FFFFFF", vec![cover()]), (None, vec![]), true, elements());
     assert!(outcome(&hidden, "dark").is_empty(), "hide_master_graphics removes the master rectangle, as the renderer does");
     assert_eq!(outcome(&hidden, "light"), ["text_contrast_low"]);
-    let layout_picture = inheriting(("FFFFFF", vec![]), (None, vec![picture("photo", [0.0, 0.0, 1280.0, 720.0])]), true, elements());
-    assert_eq!(outcome(&layout_picture, "dark"), ["contrast_background_unverified:unsupported_backdrop"], "a layout picture is never replaced by white");
+    let layout_picture = |hidden: bool| inheriting(("FFFFFF", vec![]), (None, vec![picture("photo", [0.0, 0.0, 1280.0, 720.0])]), hidden, elements());
+    assert_eq!(outcome(&layout_picture(false), "dark"), ["contrast_background_unverified:unsupported_backdrop"], "a layout picture is never replaced by white");
+    assert!(outcome(&layout_picture(true), "dark").is_empty(), "a slide without background graphics does not show the picture of its layout either");
 }
 
 #[test]
@@ -151,18 +152,43 @@ fn issue76_unsupported_backgrounds_name_their_reason_and_are_never_treated_as_wh
     let report = report(DARK, vec![
         picture("photo", [0.0, 0.0, 300.0, 100.0]), text("on-picture", [10.0, 10.0, 100.0, 30.0], "000000"),
         styled_rect("fade", [400.0, 0.0, 300.0, 100.0], "FFFFFF", gradient), text("on-gradient", [410.0, 10.0, 100.0, 30.0], "000000"),
-        styled_rect("glass", [800.0, 0.0, 300.0, 100.0], "FFFFFF", json!({"opacity":0.5})), text("on-glass", [810.0, 10.0, 100.0, 30.0], "000000"),
+        styled_rect("glass", [800.0, 0.0, 300.0, 100.0], "FFFFFF", json!({"opacity":0.5})), text("beside-glass", [780.0, 10.0, 100.0, 30.0], "000000"),
         group("turned", [400.0, 200.0, 300.0, 100.0], [300.0, 100.0], Some(json!({"rotation":10})), vec![text("in-turned", [10.0, 10.0, 100.0, 30.0], "000000")]),
         highlighted,
         shape("arrow", "rightArrow", [0.0, 400.0, 300.0, 100.0], "FFFFFF"), text("on-arrow", [10.0, 410.0, 100.0, 30.0], "000000"),
         group("blur", [400.0, 400.0, 300.0, 100.0], [300.0, 100.0], Some(json!({"soft_edge":4})), vec![rect("blurred", [0.0, 0.0, 300.0, 100.0], "FFFFFF"), text("in-blur", [10.0, 10.0, 100.0, 30.0], "000000")]),
     ]);
-    for (id, reason) in [("on-picture", "unsupported_backdrop"), ("on-gradient", "background_not_solid"), ("on-glass", "background_not_solid"), ("in-turned", "transformed_text"),
+    for (id, reason) in [("on-picture", "unsupported_backdrop"), ("on-gradient", "background_not_solid"), ("beside-glass", "background_not_solid"), ("in-turned", "transformed_text"),
         ("highlight", "text_highlight_or_baseline"), ("on-arrow", "unsupported_backdrop"), ("in-blur", "background_not_solid")] {
         assert_eq!(outcome(&report, id), [format!("contrast_background_unverified:{reason}")], "{id}");
     }
     assert!(report.issues.iter().filter(|issue| issue.code == "contrast_background_unverified").all(|issue| issue.status == "unsupported" && issue.reason.is_some()));
     assert_eq!((report.contrast_checked, report.contrast_unsupported), (0, 7), "dark text on the slide's dark background would have failed had it been used");
+}
+
+#[test]
+fn a_transparent_color_is_mixed_with_what_is_below_it() {
+    let veil = |id: &str, bounds: [f64; 4], fill: &str, opacity: f64| styled_rect(id, bounds, fill, json!({"opacity":opacity}));
+    let words = |fill: &str, opacity: f64, color: &str, y: f64| {
+        let mut element = shape("own", "roundRect", [800.0, y, 300.0, 100.0], fill);
+        (element["text"], element["color"], element["visual"]) = (json!("Synthetic"), json!(color), json!({"opacity":opacity}));
+        element
+    };
+    let named = |id: &str, mut element: Value| { element["id"] = json!(id); element };
+    let report = report(DARK, vec![
+        // White of one half over the dark slide is a middle gray.
+        veil("glass", [0.0, 0.0, 300.0, 100.0], "FFFFFF", 0.5), text("black-on-glass", [10.0, 10.0, 100.0, 30.0], "000000"), text("gray-on-glass", [150.0, 10.0, 100.0, 30.0], "707070"),
+        // A second one above it is lighter, and over a white card nothing of the slide is left.
+        veil("lower", [400.0, 0.0, 300.0, 100.0], "FFFFFF", 0.5), veil("upper", [400.0, 0.0, 300.0, 100.0], "FFFFFF", 0.8), text("gray-on-two", [410.0, 10.0, 100.0, 30.0], "666666"), text("white-on-two", [550.0, 10.0, 100.0, 30.0], "FFFFFF"),
+        rect("card", [0.0, 200.0, 300.0, 100.0], "FFFFFF"), veil("tint", [0.0, 200.0, 300.0, 100.0], DARK, 0.1), text("white-on-tint", [10.0, 210.0, 100.0, 30.0], "FFFFFF"), text("dark-on-tint", [150.0, 210.0, 100.0, 30.0], DARK),
+        // The words of a transparent shape stand on the same mixture.
+        named("own-dark", words("FFFFFF", 0.9, "000000", 0.0)), named("own-pale", words("FFFFFF", 0.9, "FFFFFF", 200.0)),
+        // What is below cannot be read, so the mixture cannot either.
+        picture("photo", [0.0, 400.0, 300.0, 100.0]), veil("over-photo", [0.0, 400.0, 300.0, 100.0], "FFFFFF", 0.8), text("on-photo", [10.0, 410.0, 100.0, 30.0], "000000"),
+    ]);
+    for id in ["black-on-glass", "gray-on-two", "dark-on-tint", "own-dark"] { assert!(outcome(&report, id).is_empty(), "{id}: {:?}", outcome(&report, id)); }
+    for id in ["gray-on-glass", "white-on-two", "white-on-tint", "own-pale"] { assert_eq!(outcome(&report, id), ["text_contrast_low"], "{id}"); }
+    assert_eq!(outcome(&report, "on-photo"), ["contrast_background_unverified:unsupported_backdrop"]);
 }
 
 #[test]
@@ -217,7 +243,7 @@ fn issue76_text_in_a_shape_uses_the_shapes_own_solid_fill() {
     ]);
     assert!(outcome(&report, "dark-card").is_empty());
     assert_eq!(outcome(&report, "pale-card"), ["text_contrast_low"]);
-    assert_eq!(outcome(&report, "fade-card"), ["contrast_background_unverified:background_not_solid"]);
+    assert_eq!(outcome(&report, "fade-card"), ["text_contrast_low"], "white words on what a transparent dark fill shows over white");
     assert_eq!(outcome(&report, "clear"), ["text_contrast_low"], "a shape without a fill lets the slide background show");
 }
 
@@ -273,21 +299,24 @@ fn issue76_a_shapes_own_fill_is_the_backdrop_only_where_its_text_is_drawn_inside
     let report = report("FFFFFF", vec![
         // Centered text is small and sits in the middle of a circle, though the frame it is drawn in reaches past the outline.
         labelled("badge", "ellipse", [60.0, 60.0, 200.0, 200.0], "12", centered(0.0, 0.0)),
-        // Text that starts at the frame's corner, or fills the frame, is drawn partly outside the circle.
-        labelled("starts-at-corner", "ellipse", [300.0, 60.0, 200.0, 200.0], "Synthetic", json!({})),
+        // Without a padding a text has the square inside the circle. One that starts at the frame's corner, or fills the frame, is drawn
+        // partly outside the circle.
+        labelled("in-its-area", "ellipse", [900.0, 60.0, 200.0, 200.0], &"Synthetic ".repeat(8), json!({})),
+        labelled("starts-at-corner", "ellipse", [300.0, 60.0, 200.0, 200.0], "Synthetic", json!({"padding":padding(0.0, 0.0)})),
         labelled("fills-the-frame", "ellipse", [540.0, 60.0, 200.0, 200.0], &"Synthetic ".repeat(60), centered(0.0, 0.0)),
         pill("tag", 300.0, centered(2.0, 0.0), json!({})),
         pill("tag-at-the-edge", 360.0, json!({"padding":padding(2.0, 0.0)}), json!({})),
+        // Only the form is mirrored, never the text.
         pill("tag-mirrored", 420.0, centered(2.0, 0.0), json!({"flip_h":true})),
-        // A rounded rectangle at its default radius holds its default text frame, so no measuring is needed.
+        // A rounded rectangle holds the area that it leaves for its text, so no measuring is needed.
         labelled("card", "roundRect", [60.0, 480.0, 240.0, 36.0], "Label", json!({})),
         turned("turned-badge", 60.0, "12", centered(0.0, 0.0)),
-        turned("turned-corner", 300.0, "Synthetic", json!({})),
+        turned("turned-corner", 300.0, "Synthetic", json!({"padding":padding(0.0, 0.0)})),
         custom,
         labelled("arrow", "chevron", [900.0, 600.0, 200.0, 100.0], "Next", centered(24.0, 2.0)),
     ]);
-    for id in ["badge", "tag", "card", "turned-badge"] { assert_eq!(outcome(&report, id), ["text_contrast_low"], "{id}: judged against its own fill"); }
-    for id in ["starts-at-corner", "fills-the-frame", "tag-at-the-edge", "tag-mirrored", "turned-corner"] {
+    for id in ["badge", "in-its-area", "tag", "tag-mirrored", "card", "turned-badge"] { assert_eq!(outcome(&report, id), ["text_contrast_low"], "{id}: judged against its own fill"); }
+    for id in ["starts-at-corner", "fills-the-frame", "tag-at-the-edge", "turned-corner"] {
         assert_eq!(outcome(&report, id), ["contrast_background_unverified:partial_cover"], "{id}: its text leaves the outline");
     }
     for id in ["custom", "arrow"] { assert_eq!(outcome(&report, id), ["contrast_background_unverified:unsupported_backdrop"], "{id}: an outline that is not measured"); }

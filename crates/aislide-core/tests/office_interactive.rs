@@ -165,6 +165,12 @@ fn showcase_appearance_compiles_native_views_without_changing_plain_defaults() {
             assert!(children.len()<=128);
             assert!(children.iter().any(|child|child["type"]=="rect" && child["fill"]=="@dk1"));
             assert!(children.iter().all(|child|["text","rect"].contains(&child["type"].as_str().unwrap())));
+            // No panel has a line at its left or its top edge.
+            let areas:Vec<[f64;4]>=children.iter().filter(|child|child["type"]=="rect").map(|area|["x","y","width","height"].map(|key|area[key].as_f64().unwrap())).collect();
+            for [x,y,width,height] in &areas {
+                let line=|[left,top,across,down]:&[f64;4]|(left,top)==(x,y) && (down==height && *across<=8.0 && across<width || across==width && *down<=8.0 && down<height);
+                assert!(!areas.iter().any(line),"{}: {x} {y} {width} {height}",entry["id"]);
+            }
             let targets=view["hotspots"].as_array().unwrap();
             assert!(!targets.is_empty() && targets.len()<=8);
             for target in targets {
@@ -289,4 +295,89 @@ fn content_addin_export_is_explicit_readonly_and_preserves_both_fallback_layers(
         }
         let opened=execute_request(json!({"op":"open_presentation","id":"office-readonly","base64":result["base64"]})).unwrap();
         assert_eq!(execute_request(json!({"op":"export_presentation","document":opened["document"]})).unwrap()["base64"],result["base64"]);
+}
+
+
+/// An interactive part that got another size with its page cannot be exported as it was made. The refusal names the page to go back to, where there is one.
+#[test]
+fn an_interactive_part_on_another_page_names_the_way_back() {
+    let catalog=execute_request(json!({"op":"part_catalog"})).unwrap();
+    let mut spec=catalog["presets"].as_array().unwrap().iter().find(|entry|entry["id"]=="interactive/summary").unwrap()["example"].clone();
+    spec["layout"]=json!({"x":0,"y":0,"width":1280,"height":720,"show_title":true});
+    let document=execute_request(json!({"op":"create_presentation","id":"page","title":"Synthetic page"})).unwrap();
+    let made=execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec})).unwrap()["document"].clone();
+    for (width,height,advice) in [(1920,1080,"Bring the page back to 1280 x 720 with resize_canvas"),(1280,960,"came from a page of other proportions. Undo the change of the page")] {
+        let there=execute_request(json!({"op":"resize_canvas","document":made,"expected_revision":1,"width":width,"height":height,"mode":"scale"})).unwrap()["document"].clone();
+        let error=execute_request(json!({"op":"export_copilot_interactive","document":there,"acknowledged_experimental":true})).unwrap_err().to_string();
+        assert!(error.contains("part on slide slide-1") && error.contains(advice) && error.contains("or insert the part again"),"{width} x {height}: {error}");
+    }
+}
+
+/// A part without a layout is enlarged with its text on a page larger than the usual one, and so are the views, the picture and the lab that an export makes of it.
+/// In the region of a layout it can be a little smaller than on the usual page. A frame that is too small for such a part is refused there too.
+#[test]
+fn an_interactive_part_on_a_larger_page_is_exported_with_text_as_large_as_on_the_slide() {
+    let catalog=execute_request(json!({"op":"part_catalog"})).unwrap();
+    let options=json!({"runtime_url":"https://localhost:4198/office.html","catalog":{"kind":"file_system","location":"\\\\localhost\\AISlideAddins"}});
+    // The sizes of all texts of a drawing as somebody sees them.
+    let sizes=|drawing:&serde_json::Value|{
+        let scale=drawing["width"].as_f64().unwrap()/drawing["view_width"].as_f64().unwrap();
+        drawing["children"].as_array().unwrap().iter().filter_map(|child|Some(child["font_size"].as_f64()?*scale)).collect::<Vec<_>>()
+    };
+    let property=|exported:&serde_json::Value|{
+        let package=Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let extension=roxmltree::Document::parse(package.text("ppt/webextensions/webextension1.xml").unwrap()).unwrap();
+        let value=extension.descendants().find(|node|node.tag_name().name()=="property").unwrap().attribute("value").unwrap().to_owned();
+        value
+    };
+    for id in ["interactive/summary","interactive/dashboard","interactive/comparison"] {
+        let spec=&catalog["presets"].as_array().unwrap().iter().find(|entry|entry["id"]==id).unwrap()["example"];
+        for (width,height,region) in [(1280,720,false),(1920,1080,false),(3840,2160,false),(2560,1440,true)] {
+            let name=format!("{id} on {width} x {height}");
+            let created=execute_request(json!({"op":"create_presentation","id":"larger","title":"Synthetic page","setup":if region {json!({"design_preset":"trust"})} else {json!({})}})).unwrap();
+            let mut page=execute_request(json!({"op":"resize_canvas","document":created,"expected_revision":0,"width":width,"height":height,"mode":"scale"})).unwrap()["document"].clone();
+            if region {
+                let deck=execute_request(json!({"op":"assign_layout","deck":page["deck"],"slide_id":"slide-1","layout_id":"preset-visual-content"})).unwrap();
+                page=execute_request(json!({"op":"new_document","id":"region","deck":deck})).unwrap();
+            }
+            let document=execute_request(json!({"op":"insert_part","document":page,"expected_revision":page["revision"],"slide_id":"slide-1","id":"part","spec":spec})).unwrap()["document"].clone();
+            let at=document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element|element["id"]=="part").unwrap();
+            let slide=&document["deck"]["slides"][0]["elements"][at];
+            assert_eq!(slide["width"].as_f64().unwrap()<1152.0,region,"{name}");
+            let payload:serde_json::Value=serde_json::from_str(&property(&execute_request(json!({"op":"export_powerpoint_interactive","document":document,"options":options})).unwrap())).unwrap();
+            for view in payload["views"].as_array().unwrap() { assert_eq!((&view["element"]["width"],&view["element"]["height"]),(&slide["width"],&slide["height"]),"{name}"); }
+            let first=&payload["views"].as_array().unwrap().iter().find(|view|view["state"]==payload["initial_state"]).unwrap()["element"];
+            let (shown,exported)=(sizes(slide),sizes(first));
+            assert!(!shown.is_empty() && shown.len()==exported.len() && shown.iter().zip(&exported).all(|(slide,view)|(slide-view).abs()<0.01),"{name}: {shown:?} on the slide, {exported:?} in the view");
+            let lab=property(&execute_request(json!({"op":"export_copilot_interactive","document":document,"acknowledged_experimental":true,"javascript_labs":[{"slide_id":"slide-1","element_id":"part","kind":"simulator"}]})).unwrap());
+            assert!(lab.contains("\\\"canvas\\\":{\\\"height\\\":512.0,\\\"width\\\":1152.0}"),"{name}");
+            let small=execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":format!("/deck/slides/0/elements/{at}/width"),"value":950}]}})).unwrap()["document"].clone();
+            let error=execute_request(json!({"op":"export_powerpoint_interactive","document":small,"options":options})).unwrap_err().to_string();
+            assert!(error.contains("a frame of at least 960x480"),"{name}: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_report_names_an_interactive_diagram_by_the_title_of_its_slide() {
+    fn texts<'a>(elements:&'a serde_json::Value,found:&mut Vec<&'a str>) {
+        for element in elements.as_array().unwrap() { found.extend(element["text"].as_str()); if element["children"].is_array() { texts(&element["children"],found); } }
+    }
+    let catalog=execute_request(json!({"op":"part_catalog"})).unwrap();
+    let long="What the new identity service of the city does for every office, and what each of them does first";
+    let mut seen=0;
+    for entry in catalog["presets"].as_array().unwrap().iter().filter(|entry|entry["category"]=="interactive") {
+        seen+=1;
+        for (title,name) in [("What identity\ndoes","What identity does".to_owned()),(long,long.chars().take(80).collect())] {
+            let report=json!({"title":"Identity","subtitle":"For the offices","period":"2026","source":"Synthetic data","sections":[
+                {"title":title,"layout":"diagram","part":{"preset":entry["id"],"data":entry["example"]["data"]}}]});
+            let made=execute_request(json!({"op":"compile","report":report,"options":{"design_preset":"trust"}})).unwrap_or_else(|error|panic!("{}: {error}",entry["id"]));
+            let spec=&made["parts"][0]["spec"];
+            assert_eq!((&spec["title"],&spec["layout"]["show_title"]),(&json!(name),&json!(false)),"{}",entry["id"]);
+            // The slide says its title once.
+            let mut shown=Vec::new(); texts(&made["deck"]["slides"][0]["elements"],&mut shown);
+            assert_eq!(shown.iter().filter(|text|text.starts_with(&title[..12])).count(),1,"{}: {shown:?}",entry["id"]);
+        }
+    }
+    assert_eq!(seen,5);
 }

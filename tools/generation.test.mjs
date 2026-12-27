@@ -47,7 +47,7 @@ test('preset generation sends the output language and title budgets and returns 
     assert.ok(observed.input.layout_budget.section_title_max_characters.en > 0);
     assert.equal(observed.input.layout_budget.section_title_max_characters.ja, undefined);
     assert.ok(generated.compiled.deck.design.masters.some((master) => master.id === 'preset-master'));
-    assert.deepEqual(generated.compiled.deck.slides.map((slide) => slide.layout_id), ['preset-cover', 'preset-blank', 'preset-blank']);
+    assert.deepEqual(generated.compiled.deck.slides.map((slide) => slide.layout_id), ['preset-cover', 'preset-title-only', 'preset-title-only']);
     assert.equal(generated.provenance.verified, false);
     const legacy = await requestCore({ op: 'generate', input: { prompt: 'Build a test report', slide_count: 3 } });
     const plain = await fixture.nextRequest();

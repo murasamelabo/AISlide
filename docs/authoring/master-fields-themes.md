@@ -38,6 +38,52 @@ transaction while leaving shared template caches unchanged.
 Canvas and static rendering calculate slide numbers from the current page order
 without mutating the deck. Dates remain the explicitly supplied/refreshed cache.
 
+The design presets have a footer and a slide number on their master and on every
+layout except cover and section, so that PowerPoint's Header & Footer dialog
+finds them. They start switched off: a slide has only what `compose_slide` puts
+there. `set_design_field` switches the number or a footer text on for all slides
+of these layouts, and the next preset keeps that setting. A slide whose footer
+says something of its own keeps it, and an empty footer text removes the shared
+one again without leaving an empty text box.
+
+A field that is new on its master or layout has the height, the text size and the
+color of the footer or the number at the foot of the page there (a line of text that
+begins at 85 % of the height or lower and is at most a tenth of it high), and stands
+in their row if that has room. The footer of a design preset leaves none, so a date
+stands right above it. On a layout without that row, such as a cover, the date stands
+at the foot in line with the last text. The next design preset puts it at the place
+that it has in that design, and `resize_canvas` at the one that it has on the new page
+beside the footer of a preset, unless somebody has moved it. On a master with none of the
+three at the foot, such as that of a new deck, the field stands at the foot of the
+page with text of 16 px, and larger on a page larger than 1280x720. A design preset
+cannot move it there once PowerPoint has saved the deck: the field then keeps the place
+and the look that it had, and a warning names it (`PRESET_TEXT_KEPT`).
+
+The words of these fields do not lie on something else of a slide, such as a chart that
+fills a large page, where there is another place for them. The footer and the number of
+that slide stand right below it then, both in one row, if the page has room there, and
+a footer begins behind the words of a source line in its row. A date goes into that
+row, or to the right end of a line that stands there, if it leaves the room. What finds
+no such place stays where it was. The next design preset and a page of another size
+look for these places again. `assign_layout` puts the fields at the places of the layout.
+
+The date, the footer and the number of the deck stay on all slides when
+`update_report` makes these anew from a changed report. A slide that has nothing else
+is still an empty one for `compose_slide` and the recipes, and has them again once it is
+filled, unless the content leaves them no room. One that is filled with a layout pattern
+has them in any case, except for the footer and the number on a cover or a section
+slide. Its source line takes the place of the footer of a design preset, and stands
+beside a footer that was set up in another deck.
+
+In a presentation from PowerPoint every layout has the three placeholders, and each
+slide shows those that its author switched on. They stay as they are when another
+part of the design changes. `set_design_field` switches one on for the slides of the
+master or the layout that it names, and a new slide starts with those of its neighbor.
+Some of these templates have a date with a field of the kind `datetimeFigureOut`,
+which `set_design_field` refuses.
+A date or a number that the author typed is no field: `set_design_field` names the
+slide and the element, and gives the slide a field once the element is removed.
+
 Design updates preserve existing rich slide text. Explicit footer/date default
 changes propagate to matching still-linked content; independently changed content
 is not restored from a template. Mixed or unknown dynamic-field bodies reject
@@ -102,6 +148,13 @@ than deleting masters or flattening unchanged notes.
 The typed field input is `{ master_id, layout_id?, kind, reference_date, text? }`.
 Passing `null` to `setMasterTheme` restores default inheritance. Mutation helpers
 reuse the existing revision, cancellation, native preservation and Undo checks.
+
+Other fonts can leave texts without room. What `compose_slide` has set gets smaller,
+and what somebody has put there keeps its size
+([details](../api.md#cover-section-statement-and-closing-slides)). `renderWarnings` of
+the session, and of the answer of the MCP tool, names both, and Studio says on which
+slide it is. The core returns `{deck,warnings}` where a request has
+`include_warnings:true`.
 
 ## Limits And Verification
 

@@ -49,7 +49,8 @@ fn every_proposed_preset_exists_in_the_part_catalog() {
     let known: BTreeSet<&str> = ["presets", "related"].iter().flat_map(|list| catalog[*list].as_array().unwrap()).map(|entry| entry["id"].as_str().unwrap()).collect();
     let proposed = proposal::proposed_presets();
     assert!(proposed.len() >= 30, "the tables cover lists, diagrams, charts, figures and images");
-    for preset in proposed { assert!(known.contains(preset), "{preset} is not a preset of part_catalog"); }
+    let retired: BTreeSet<&str> = catalog["presets"].as_array().unwrap().iter().filter(|entry| entry["deprecated"] == true).map(|entry| entry["id"].as_str().unwrap()).collect();
+    for preset in proposed { assert!(known.contains(preset) && !retired.contains(preset), "{preset} is not a preset that part_catalog offers"); }
 }
 
 /// The part catalog example of `preset` holding `count` of the things that the proposal counts for it: the example's own entries
@@ -82,6 +83,14 @@ fn example_holding(catalog: &Value, preset: &str, count: usize) -> Value {
             data["cells"] = json!(vec![vec!["Text"; count]; rows]);
         }
         "comparison_panels" => for panel in data["panels"].as_array_mut().unwrap() { panel["items"] = repeat(&panel["items"]); },
+        // What it counts are the option and its other side, which it always draws.
+        "pros_cons" => {}
+        "checks" => {
+            data["columns"] = (1..=count).map(|index| json!({"label": format!("Option {index}")})).collect();
+            for row in data["rows"].as_array_mut().unwrap() { row["cells"] = json!(vec!["yes"; count]); }
+        }
+        "org_chart" => data["nodes"] = (0..count).map(|index| if index == 0 { json!({"id": "n0", "name": "Lead"}) }
+            else { json!({"id": format!("n{index}"), "name": format!("Unit {index}"), "parent": format!("n{}", (index - 1) / 3)}) }).collect(),
         // Explicit columns keep the steps within the seven columns that a swimlane draws.
         "swimlane" => {
             let lanes = data["lanes"].as_array().unwrap().len();
@@ -90,10 +99,11 @@ fn example_holding(catalog: &Value, preset: &str, count: usize) -> Value {
         }
         kind => {
             let field = match kind {
-                "items" | "agenda" | "fact_columns" | "icon_columns" | "image_columns" => "items",
+                "items" | "agenda" | "fact_columns" | "icon_columns" | "image_columns" | "checklist" | "quadrant" => "items",
+                "milestones" => "events", "stack" => "layers",
                 "icon_rows" | "shift_rows" | "harvey_matrix" => "rows",
                 "open_steps" | "rail_steps" | "step_cards" => "steps",
-                "timeline" | "raci" => "tasks",
+                "timeline" | "raci" | "schedule" => "tasks",
                 "kpi_cards" => "cards", "roadmap" => "phases", "fishbone" => "categories", "groups" => "groups", "risk_matrix" => "risks",
                 "screenshot_callouts" => "callouts", "architecture" => "elements",
                 other => panic!("{preset}: no counted list for data kind {other}"),
@@ -101,6 +111,18 @@ fn example_holding(catalog: &Value, preset: &str, count: usize) -> Value {
             let list = data[field].clone();
             data[field] = repeat(&list);
             match kind {
+                // One event stands out at most.
+                "milestones" => for (index, event) in data["events"].as_array_mut().unwrap().iter_mut().enumerate() {
+                    event["date"] = json!(format!("2027-{:02}-01", index + 1));
+                    event.as_object_mut().unwrap().remove("emphasis");
+                },
+                // Two items in one place are refused.
+                "quadrant" => for (index, item) in data["items"].as_array_mut().unwrap().iter_mut().enumerate() {
+                    item["x"] = json!(0.1 + 0.2 * (index % 4) as f64);
+                    item["y"] = json!(0.25 + 0.5 * (index / 4) as f64);
+                },
+                // Tasks under one heading stand together.
+                "schedule" => for task in data["tasks"].as_array_mut().unwrap() { task.as_object_mut().unwrap().remove("group"); },
                 // One relation between the first two elements, so that no relation runs through another box.
                 "architecture" => data["relations"] = json!([{"from": "e1", "to": "e2", "label": "Uses"}]),
                 // A cell of the risk matrix holds at most four risks.
@@ -343,7 +365,11 @@ fn a_visual_that_does_not_hold_the_items_is_held_back_with_the_count() {
     // Two panels hold two options, so the table that holds three leads and the panels are listed with the count.
     let options = &point(&proposal, "options")["visual"];
     assert_eq!(options["primary"]["preset"], "matrix/labeled");
-    assert_eq!(options["withheld"], json!([{"preset": "contrast/panels", "name": "Two paired panels", "reason": "3 items exceed what one slide holds (2); using it means splitting the point across 2 slides or reducing the items"}]));
+    assert_eq!(options["alternatives"].as_array().unwrap().iter().map(|candidate| candidate["preset"].as_str().unwrap()).collect::<Vec<_>>(), ["matrix/checks", "matrix/harvey-balls"]);
+    assert_eq!(options["withheld"], json!([
+        {"preset": "contrast/panels", "name": "Two paired panels", "reason": "3 items exceed what one slide holds (2); using it means splitting the point across 2 slides or reducing the items"},
+        {"preset": "contrast/pros-cons", "name": "Pros and cons", "reason": "3 items exceed what one slide holds (1-2); using it means splitting the point across 2 slides or reducing the items"}
+    ]));
     assert!(options.get("split").is_none());
     // From-to rows show at least two changes.
     let rename = &point(&proposal, "rename")["visual"];

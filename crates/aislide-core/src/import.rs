@@ -216,9 +216,9 @@ fn save_import_changed(origin: &crate::origin_cache::Origin, deck: &Deck, deck_b
             if crate::canonical::bytes(old)? == crate::canonical::bytes(new)? { continue; }
             if old.bounds().0 != new.bounds().0 { return Err(Error::Unsupported("imported object order or identity changed".into())); }
             let policy = imported.objects.iter().find(|object| object.slide_id == before.id && object.element_id == old.bounds().0).ok_or_else(|| Error::Unsupported("imported object is read-only".into()))?;
-            let old_json = serde_json::to_value(old)?; let new_json = serde_json::to_value(new)?;
+            let old_json = crate::canonical::value(old)?; let new_json = crate::canonical::value(new)?;
             let keys: std::collections::BTreeSet<_> = old_json.as_object().into_iter().flatten().chain(new_json.as_object().into_iter().flatten()).map(|(key, _)| key.as_str()).collect();
-            let changed: Vec<_> = keys.into_iter().filter(|key| !crate::canonical::equal(old_json.get(*key).unwrap_or(&Value::Null), new_json.get(*key).unwrap_or(&Value::Null))).collect();
+            let changed: Vec<_> = keys.into_iter().filter(|key| old_json.get(*key).unwrap_or(&Value::Null) != new_json.get(*key).unwrap_or(&Value::Null)).collect();
             if changed.iter().any(|field| !policy.editable_fields.iter().any(|allowed| allowed == field)) { return Err(Error::Unsupported("imported shape change exceeds its writable fields".into())); }
             let mut nodes = document.descendants().filter(|node| node.is_element() && ["sp", "pic", "graphicFrame", "cxnSp", "grpSp"].contains(&node.tag_name().name()) && identity(*node).ok().as_deref() == Some(old.bounds().0));
             let node = nodes.next().ok_or_else(|| Error::Conflict("imported shape disappeared".into()))?;

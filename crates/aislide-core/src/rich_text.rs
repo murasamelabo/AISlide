@@ -39,6 +39,8 @@ pub struct RichParagraph {
     #[serde(skip_serializing_if = "Option::is_none")] pub alignment: Option<TextAlign>,
     #[serde(skip_serializing_if = "Option::is_none")] pub bullet: Option<Bullet>,
     #[serde(skip_serializing_if = "Option::is_none")] pub bullet_character: Option<String>,
+    /// Color of the bullet or number; without it, that of the text.
+    #[serde(skip_serializing_if = "Option::is_none")] pub bullet_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub numbering: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub number_start: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")] pub level: Option<u8>,
@@ -48,6 +50,9 @@ pub struct RichParagraph {
     #[serde(skip_serializing_if = "Option::is_none")] pub space_before: Option<Spacing>,
     #[serde(skip_serializing_if = "Option::is_none")] pub space_after: Option<Spacing>,
     #[serde(skip_serializing_if = "Vec::is_empty")] pub tabs: Vec<TabStop>,
+    /// Whether this line goes on in the paragraph before it, behind a line break (`a:br`). Such a line has its runs alone: its alignment, its
+    /// margin and its spacing are those of the paragraph (`shown`), it has no bullet, and the numbers of a list go on behind it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub continued: bool,
 }
 
 pub const NUMBERING: &[&str] = &["arabicPeriod", "arabicParenR", "arabicParenBoth", "arabicPlain", "alphaLcPeriod", "alphaUcPeriod", "alphaLcParenR", "alphaUcParenR", "romanLcPeriod", "romanUcPeriod"];
@@ -77,6 +82,12 @@ impl RunStyle {
         Self { bold: Some(bold), italic: Some(format.italic), underline: Some(format.underline), font_size: Some(size), color: Some(color.into()), font_family: Some(format.font_family.clone().unwrap_or_else(|| "@minor".into())), baseline: None, highlight: None, language: Some("ja-JP".into()), alternative_language: None }
     }
 
+    /// Drops what a run repeats from its frame.
+    pub(crate) fn drop_frame_style(&mut self, frame: &Self) {
+        macro_rules! drop_equal { ($($field:ident),*) => { $(if self.$field == frame.$field { self.$field = None; })* }; }
+        drop_equal!(bold, italic, underline, font_size, color, font_family);
+    }
+
     pub(crate) fn same_frame_style(&self, other: &Self) -> bool {
         self.bold == other.bold && self.italic == other.italic && self.underline == other.underline
             && self.font_size == other.font_size && self.color == other.color && self.font_family == other.font_family
@@ -87,48 +98,116 @@ pub fn plain_text(paragraphs: &[RichParagraph]) -> String {
     paragraphs.iter().map(|paragraph| paragraph.runs.iter().map(|run| run.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
-pub(crate) fn paragraph_metrics(styles: &[RunStyle], fallback: f64, spacing: Option<Spacing>) -> (f64, f64) {
+/// Whether paragraphs say no more than their words do: a run for each line, without a style and in Japanese, which is the language of a text
+/// without paragraphs in the file. An empty line has no language.
+pub(crate) fn bare(paragraphs: &[RichParagraph]) -> bool {
+    let japanese = RunStyle { language: Some("ja-JP".into()), ..Default::default() };
+    paragraphs.iter().all(|paragraph| match paragraph.runs.as_slice() {
+        [run] => run.field.is_none() && RichParagraph { runs: Vec::new(), ..paragraph.clone() } == RichParagraph::default()
+            && (run.style == japanese || RunStyle { language: run.style.language.clone().filter(|_| !run.text.is_empty()), ..run.style.clone() } == RunStyle::default()),
+        _ => false,
+    })
+}
+
+/// Scales the size of a text frame. A frame says 120 px at most. Where every word has a size of its own, such as a numeral as high as its
+/// frame, the size of the frame shows nowhere, and stops at what a frame can say.
+pub(crate) fn scale_frame(size: &mut f64, paragraphs: &[RichParagraph], factor: f64) {
+    *size *= factor;
+    let sized = !paragraphs.is_empty() && paragraphs.iter().all(|paragraph| !paragraph.runs.is_empty() && paragraph.runs.iter().all(|run| run.style.font_size.is_some()));
+    if sized { *size = size.clamp(8.0, 120.0); }
+}
+
+/// Scales the size of a run, which stops at the largest one that a run can have.
+pub(crate) fn scale_run(size: &mut f64, factor: f64) { *size = (*size * factor).min(400.0); }
+
+/// The largest size of a paragraph and the height of its lines. `reduction` is what a spacing in percent loses in a text that PowerPoint
+/// shrank to fit its frame (`autofit`).
+pub(crate) fn paragraph_metrics(styles: &[RunStyle], fallback: f64, spacing: Option<Spacing>, reduction: f64) -> (f64, f64) {
     let maximum = styles.iter().filter_map(|style| style.font_size).reduce(f64::max).unwrap_or(fallback);
     let height = match spacing.unwrap_or(Spacing::Percent(115000)) {
-        Spacing::Percent(value) => maximum * value as f64 / 100000.0,
-        Spacing::Points(value) => value as f64 / 75.0,
+        Spacing::Percent(value) => (maximum * value as f64 / 100000.0).max(maximum) - maximum * reduction,
+        Spacing::Points(value) => (value as f64 / 75.0).max(maximum),
     };
-    (maximum, height.max(maximum))
+    (maximum, height)
 }
 
+std::thread_local! { static EARLIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// While one of these lives, this thread writes texts as the versions did that gave a number the room of a bullet and a level none. A project
+/// is bound to the bytes of its file, which one of them may have written (`document::open`).
+pub(crate) struct Earlier(bool);
+
+impl Earlier {
+    pub(crate) fn begin() -> Self { Self::set(true) }
+
+    /// Within the project of an earlier version a file is also read as today (`native::read_as`).
+    pub(crate) fn set(earlier: bool) -> Self { Self(EARLIER.with(|value| value.replace(earlier))) }
+}
+
+impl Drop for Earlier { fn drop(&mut self) { EARLIER.with(|earlier| earlier.set(self.0)); } }
+
+pub(crate) fn earlier() -> bool { EARLIER.with(std::cell::Cell::get) }
+
+/// The left margin and the indent of a paragraph in EMU, as it states them. By default each level starts one and a half font sizes further
+/// in, a bullet has a room as wide as the font size, and a number one and a half times as wide, as in PowerPoint: "10." and "(1)" fit.
 pub(crate) fn paragraph_indents(paragraph: &RichParagraph, format: &TextFormat, size: f64) -> (i32, i32) {
-    let bullet = paragraph.bullet.unwrap_or(format.bullet) != Bullet::None;
-    let margin = paragraph.margin_left.unwrap_or_else(|| if bullet { (size * 9525.0).round() as i32 } else { 0 });
-    let indent = paragraph.indent.unwrap_or_else(|| if bullet { (-size * 0.7 * 9525.0).round() as i32 } else { 0 });
-    (margin, indent)
-}
-
-pub(crate) fn paragraph_insets(paragraph: &RichParagraph, format: &TextFormat, size: f64) -> (f64, f64) {
-    let (margin, indent) = paragraph_indents(paragraph, format, size);
-    let margin = f64::from(margin) / 9525.0;
-    let indent = f64::from(indent) / 9525.0;
-    // A hanging first-line indent must not widen the continuation-line wrap area.
-    (margin + indent.max(0.0), (margin + indent).max(0.0))
-}
-
-pub(crate) fn paragraph_runs(paragraph: &RichParagraph, format: &TextFormat, index: usize) -> Vec<RichRun> {
-    let mut runs = paragraph.runs.clone();
-    let bullet = paragraph.bullet.unwrap_or(format.bullet);
-    if bullet != Bullet::None {
-        let marker = if bullet == Bullet::Bullet {
-            paragraph.bullet_character.clone().unwrap_or_else(|| "\u{2022}".into())
-        } else {
-            let number = paragraph.number_start.unwrap_or(1) + index as u32;
-            match paragraph.numbering.as_deref() {
-                Some("arabicParenR") => format!("{number})"),
-                Some("arabicParenBoth") => format!("({number})"),
-                Some("arabicPlain") => number.to_string(),
-                _ => format!("{number}."),
-            }
-        };
-        runs.insert(0, RichRun { text: format!("{marker} "), ..Default::default() });
+    let emu = |steps: f64| (size * steps * 9525.0).round() as i32;
+    if earlier() {
+        let (margin, indent) = if paragraph.bullet.unwrap_or(format.bullet) == Bullet::None { (0, 0) } else { (emu(1.0), emu(-0.7)) };
+        return (paragraph.margin_left.unwrap_or(margin), paragraph.indent.unwrap_or(indent));
     }
-    runs
+    let (room, indent) = match paragraph.bullet.unwrap_or(format.bullet) { Bullet::None => (0.0, 0.0), Bullet::Bullet => (1.0, -0.7), Bullet::Numbered => (1.5, -1.5) };
+    let margin = paragraph.margin_left.unwrap_or_else(|| emu(room + 1.5 * f64::from(paragraph.level.unwrap_or(0))));
+    // A margin that leaves less room than that keeps the bullet inside the text area.
+    (margin, paragraph.indent.unwrap_or_else(|| emu(indent).max(-margin)))
+}
+
+/// The number of a list item in the characters of its numbering: digits, letters (a to z, then aa, ab) or Roman numerals.
+fn ordinal(number: u32, numbering: &str) -> String {
+    let mut label = String::new();
+    if numbering.starts_with("alpha") {
+        let mut rest = number;
+        while rest > 0 {
+            label.insert(0, char::from(b'A' + ((rest - 1) % 26) as u8));
+            rest = (rest - 1) / 26;
+        }
+    } else if numbering.starts_with("roman") {
+        let mut rest = number.min(3999);
+        for (amount, letters) in [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")] {
+            while rest >= amount { label.push_str(letters); rest -= amount; }
+        }
+    } else { return number.to_string(); }
+    if numbering.contains("Lc") { label.to_lowercase() } else { label }
+}
+
+/// The bullet or the number in front of each paragraph. As in PowerPoint, an empty paragraph shows none and is not counted, and a number
+/// goes on from the one before it on its level that is numbered in the same way: paragraphs of deeper levels may stand in between, any
+/// other paragraph starts the list again. A line behind a line break has none and belongs to its paragraph.
+pub(crate) fn markers(paragraphs: &[RichParagraph], format: &TextFormat) -> Vec<Option<String>> {
+    // The list that is open on each level: how it is numbered, where it starts and its last number.
+    let mut lists: Vec<Option<(&str, u32, u32)>> = Vec::new();
+    paragraphs.iter().enumerate().map(|(index, paragraph)| {
+        if paragraph.continued { return None; }
+        let bullet = paragraph.bullet.unwrap_or(format.bullet);
+        let empty = std::iter::once(paragraph).chain(paragraphs[index + 1..].iter().take_while(|line| line.continued)).flat_map(|line| &line.runs).all(|run| run.text.is_empty());
+        if empty && bullet == Bullet::Numbered { return None; }
+        let level = usize::from(paragraph.level.unwrap_or(0));
+        lists.resize(level + 1, None);
+        if bullet != Bullet::Numbered { lists[level] = None; }
+        if empty || bullet == Bullet::None { return None; }
+        if bullet == Bullet::Bullet { return Some(paragraph.bullet_character.clone().unwrap_or_else(|| "\u{2022}".into())); }
+        let numbering = paragraph.numbering.as_deref().unwrap_or("arabicPeriod");
+        let start = paragraph.number_start.unwrap_or(1);
+        let number = lists[level].filter(|list| (list.0, list.1) == (numbering, start)).map_or(start, |list| list.2 + 1);
+        lists[level] = Some((numbering, start, number));
+        let number = ordinal(number, numbering);
+        Some(match numbering {
+            "arabicPlain" => number,
+            "arabicParenBoth" => format!("({number})"),
+            _ if numbering.ends_with("ParenR") => format!("{number})"),
+            _ => format!("{number}."),
+        })
+    }).collect()
 }
 
 pub fn validate_paragraphs(paragraphs: &[RichParagraph]) -> Result<()> {
@@ -139,11 +218,13 @@ pub(crate) fn validate_paragraphs_with_limit(paragraphs: &[RichParagraph], limit
     if paragraphs.len() > 256 || paragraphs.iter().map(|paragraph| paragraph.runs.len()).sum::<usize>() > 4096 { return Err(Error::Limit("rich text exceeds 256 paragraphs or 4096 runs".into())); }
     let mut count = paragraphs.len().saturating_sub(1);
     let mut field_ids = std::collections::BTreeSet::new();
+    if paragraphs.first().is_some_and(|paragraph| paragraph.continued) { return Err(Error::Invalid("the first line of a text has no paragraph before it to go on with (continued)".into())); }
     for paragraph in paragraphs {
         if paragraph.level.is_some_and(|level| level > 8) || paragraph.margin_left.is_some_and(|value| !(0..=51_206_400).contains(&value)) || paragraph.indent.is_some_and(|value| !(-51_206_400..=51_206_400).contains(&value)) { return Err(Error::Invalid("invalid rich paragraph indentation".into())); }
         if paragraph.number_start.is_some_and(|value| !(1..=32767).contains(&value)) || paragraph.numbering.as_ref().is_some_and(|value| !NUMBERING.contains(&value.as_str())) { return Err(Error::Invalid("invalid rich paragraph numbering".into())); }
         if (paragraph.number_start.is_some() || paragraph.numbering.is_some()) && paragraph.bullet != Some(Bullet::Numbered) { return Err(Error::Invalid("numbering requires a numbered paragraph".into())); }
         if let Some(character) = &paragraph.bullet_character { valid_text(character, 1)?; if paragraph.bullet != Some(Bullet::Bullet) || character.chars().count() != 1 || character.chars().any(char::is_control) { return Err(Error::Invalid("invalid bullet character".into())); } }
+        if let Some(color) = &paragraph.bullet_color { valid_color(color)?; }
         for spacing in [paragraph.line_spacing, paragraph.space_before, paragraph.space_after].into_iter().flatten() {
             if match spacing { Spacing::Percent(value) => value > 1_000_000, Spacing::Points(value) => value > 158400 } { return Err(Error::Invalid("rich paragraph spacing out of range".into())); }
         }
@@ -160,6 +241,12 @@ pub(crate) fn validate_paragraphs_with_limit(paragraphs: &[RichParagraph], limit
     Ok(())
 }
 
+/// Refuses lines behind a line break where only whole paragraphs can be written.
+pub(crate) fn validate_unbroken(paragraphs: &[RichParagraph], place: &str) -> Result<()> {
+    if paragraphs.iter().any(|paragraph| paragraph.continued) { return Err(Error::Unsupported(format!("{place} have no lines behind a line break (continued); give each line a paragraph of its own"))); }
+    Ok(())
+}
+
 pub(crate) fn deserialize_paragraphs<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<RichParagraph>, D::Error> {
     let paragraphs = Vec::<RichParagraph>::deserialize(deserializer)?;
     validate_paragraphs(&paragraphs).map_err(serde::de::Error::custom)?;
@@ -169,6 +256,7 @@ pub(crate) fn deserialize_paragraphs<'de, D: serde::Deserializer<'de>>(deseriali
 pub fn validate_element(element: &Element) -> Result<()> {
     if let Element::Text { text, format, .. } | Element::Shape { text, format, .. } = element {
         validate_paragraphs(&format.paragraphs)?;
+        if let Some(fit) = &format.autofit { fit.validate()?; }
         if !format.paragraphs.is_empty() {
             let expected = plain_text(&format.paragraphs);
             if expected != *text {
@@ -188,12 +276,38 @@ fn editable(element: &mut Element) -> Result<(&mut String, &mut TextFormat)> {
     }
 }
 
+/// The paragraphs of a text as the model has them.
 pub(crate) fn paragraphs(text: &str, format: &TextFormat) -> Vec<RichParagraph> {
     if !format.paragraphs.is_empty() { return format.paragraphs.clone(); }
     text.split('\n').map(|line| RichParagraph { runs: vec![RichRun { text: line.into(), style: RunStyle::default(), field: None }], ..Default::default() }).collect()
 }
 
-fn append(runs: &mut Vec<RichRun>, text: String, style: RunStyle) {
+/// The paragraphs of a text as they show. A line behind a line break has the values of its paragraph, but no space before it and no indent of
+/// its own, and the space after the paragraph stands after its last line.
+pub(crate) fn shown(text: &str, format: &TextFormat) -> Vec<RichParagraph> {
+    let mut lines = paragraphs(text, format);
+    for index in 1..lines.len() {
+        if !lines[index].continued { continue; }
+        let runs = std::mem::take(&mut lines[index].runs);
+        let above = RichParagraph { runs: Vec::new(), ..lines[index - 1].clone() };
+        let none = |spacing: Option<Spacing>| matches!(spacing, Some(Spacing::Percent(0) | Spacing::Points(0)));
+        let space_after = if none(above.space_after) { lines[index].space_after } else { above.space_after };
+        lines[index] = RichParagraph { runs, continued: true, indent: Some(0), space_before: Some(Spacing::Points(0)), space_after, ..above };
+        lines[index - 1].space_after = Some(Spacing::Points(0));
+    }
+    lines
+}
+
+/// The line with which the paragraph of a line begins.
+pub(crate) fn head(paragraphs: &[RichParagraph], index: usize) -> usize { (0..=index).rev().find(|index| !paragraphs[*index].continued).unwrap_or(0) }
+
+/// The level of each line, from 0. A line behind a line break is on that of its paragraph.
+pub(crate) fn levels(paragraphs: &[RichParagraph]) -> Vec<usize> {
+    let mut level = 0;
+    paragraphs.iter().map(|paragraph| { if !paragraph.continued { level = usize::from(paragraph.level.unwrap_or(0)).min(8); } level }).collect()
+}
+
+pub(crate) fn append(runs: &mut Vec<RichRun>, text: String, style: RunStyle) {
     if text.is_empty() { return; }
     if let Some(last) = runs.last_mut().filter(|last| last.field.is_none() && last.style == style) { last.text.push_str(&text); }
     else { runs.push(RichRun { text, style, field: None }); }
@@ -206,6 +320,9 @@ pub fn apply_range(mut element: Element, start: usize, end: usize, style: RunSty
     if start == end || style == RunStyle::default() { return Ok(element); }
     let mut result = paragraphs(text, format); let mut offset = 0;
     for paragraph in &mut result {
+        let length: usize = paragraph.runs.iter().map(|run| run.text.chars().count()).sum();
+        // A paragraph outside of the range stays as it is, with runs that only the file tells apart.
+        if end <= offset || start >= offset + length { offset += length + 1; continue; }
         let mut runs = Vec::new();
         for run in &paragraph.runs {
             let chars: Vec<_> = run.text.chars().collect();
@@ -308,9 +425,9 @@ fn summarize_run_style(style: &RunStyle) -> String {
     if parts.is_empty() { "default".into() } else { parts.join(", ") }
 }
 
-/// Deterministic character-level LCS pairing between `old` and `new` slices.
+/// Deterministic LCS pairing between the `old` and `new` pieces of a text.
 /// Returns matched index pairs `(old_idx, new_idx)` in ascending order.
-fn lcs_pairs(old: &[(char, RunStyle)], new: &[char]) -> Option<Vec<(usize, usize)>> {
+fn lcs_pairs(old: &[(String, RunStyle)], new: &[String]) -> Option<Vec<(usize, usize)>> {
     let (m, n) = (old.len(), new.len());
     if m == 0 || n == 0 { return Some(Vec::new()); }
     if m.saturating_mul(n) > 250_000 { return None; }
@@ -341,33 +458,89 @@ fn lcs_pairs(old: &[(char, RunStyle)], new: &[char]) -> Option<Vec<(usize, usize
     Some(pairs)
 }
 
-fn uniform_style(slice: &[(char, RunStyle)]) -> Option<&RunStyle> {
+fn uniform_style<T>(slice: &[(T, RunStyle)]) -> Option<&RunStyle> {
     let first = &slice.first()?.1;
     slice.iter().all(|(_, style)| style == first).then_some(first)
 }
 
-fn replace_paragraph_line(paragraph: &RichParagraph, paragraph_index: usize, replacement: &str, warnings: &mut Vec<StyleInheritanceWarning>) -> RichParagraph {
+fn digit(character: char) -> bool { character.is_ascii_digit() || ('０'..='９').contains(&character) }
+
+/// The pieces of a text that an edit replaces as a whole. A number is one, with the marks between its digits, and so is every other character. Digits that
+/// two numbers have in common do not say which look the new number gets.
+fn pieces(text: &str) -> Vec<String> {
+    let mut letters = text.chars().peekable();
+    let (mut pieces, mut number) = (Vec::<String>::new(), false);
+    while let Some(letter) = letters.next() {
+        let goes_on = number && (digit(letter) || ".,．，".contains(letter) && letters.peek().copied().is_some_and(digit));
+        match pieces.last_mut().filter(|_| goes_on) { Some(piece) => piece.push(letter), None => { number = digit(letter); pieces.push(letter.into()); } }
+    }
+    pieces
+}
+
+/// Longest text that is taken for a figure, which is what the value of a metric may have.
+const FIGURE: usize = 40;
+
+/// The looks of the number and of the words of a figure such as "約 120 億円", whose words are smaller than its number. `size` is that of the text.
+fn figure(paragraph: &RichParagraph, size: f64) -> Option<[RunStyle; 2]> {
+    let line: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
+    if line.chars().count() > FIGURE { return None; }
+    let mut letters = paragraph.runs.iter().flat_map(|run| run.text.chars().map(move |letter| (letter, &run.style)));
+    let mut looks: [Option<&RunStyle>; 2] = [None; 2];
+    for (part, words) in crate::composition_cards::counted(&line) {
+        for (letter, style) in letters.by_ref().take(part.chars().count()) {
+            if !letter.is_whitespace() && *looks[usize::from(words)].get_or_insert(style) != style { return None; }
+        }
+    }
+    let [number, words] = [looks[0]?, looks[1]?];
+    let of = |style: &RunStyle| style.font_size.unwrap_or(size);
+    (of(words) < of(number)).then(|| [number.clone(), words.clone()])
+}
+
+fn replace_paragraph_line(paragraph: &RichParagraph, paragraph_index: usize, replacement: &str, size: f64, warnings: &mut Vec<StyleInheritanceWarning>) -> RichParagraph {
     let mut out = paragraph.clone();
     let old_line: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
     if old_line == replacement && !out.runs.is_empty() { return out; }
     let fallback = paragraph.runs.first().map(|run| run.style.clone()).unwrap_or_default();
-    let after: Vec<_> = replacement.chars().collect();
-    if after.is_empty() {
+    if replacement.is_empty() {
         out.runs = vec![RichRun { text: String::new(), style: fallback, field: None }];
         return out;
     }
-    let before: Vec<_> = paragraph.runs.iter().flat_map(|run| run.text.chars().map(|character| (character, run.style.clone()))).collect();
+    // Whatever comes into a figure, and wherever: a number looks like its number and words like its words, told apart as composing does it.
+    if let Some([number, words]) = figure(paragraph, size).filter(|_| replacement.chars().count() <= FIGURE) {
+        out.runs = crate::composition_cards::counted(replacement).into_iter().map(|(text, small)| RichRun { text, style: if small { words.clone() } else { number.clone() }, field: None }).collect();
+        return out;
+    }
+    let styles: Vec<&RunStyle> = paragraph.runs.iter().flat_map(|run| run.text.chars().map(|_| &run.style)).collect();
+    let styled = |pieces: Vec<String>| {
+        let mut at = 0;
+        pieces.into_iter().map(|piece| {
+            let own = &styles[at..at + piece.chars().count()];
+            at += own.len();
+            own.iter().all(|style| *style == own[0]).then(|| (piece, own[0].clone()))
+        }).collect::<Option<Vec<(String, RunStyle)>>>()
+    };
+    // A number in several looks is somebody's own doing. It is compared by its digits.
+    let letters = |text: &str| text.chars().map(String::from).collect::<Vec<_>>();
+    let (before, after) = match styled(pieces(&old_line)) { Some(before) => (before, pieces(replacement)), None => (styled(letters(&old_line)).unwrap_or_default(), letters(replacement)) };
     let prefix = before.iter().zip(&after).take_while(|((left, _), right)| left == *right).count();
     let suffix = before[prefix..].iter().rev().zip(after[prefix..].iter().rev()).take_while(|((left, _), right)| left == *right).count();
     let old_mid = &before[prefix..before.len() - suffix];
     let new_mid = &after[prefix..after.len() - suffix];
     out.runs.clear();
-    for (character, style) in &before[..prefix] { append(&mut out.runs, character.to_string(), style.clone()); }
+    for (piece, style) in &before[..prefix] { append(&mut out.runs, piece.clone(), style.clone()); }
 
     let mut emit_segment = |out_runs: &mut Vec<RichRun>, o_start: usize, o_end: usize, n_start: usize, n_end: usize, last_style: Option<&RunStyle>, next_style: Option<&RunStyle>, diff_truncated: bool| {
         if n_start >= n_end { return; }
         let old_del = &old_mid[o_start..o_end];
-        let text: String = new_mid[n_start..n_end].iter().collect();
+        if uniform_style(old_del).is_none() {
+            // A number gets the look of the number that it replaces, and words that of the words.
+            let of = |number: bool| uniform_style(&old_del.iter().filter(|(piece, _)| piece.starts_with(digit) == number).cloned().collect::<Vec<_>>()).cloned();
+            if let (Some(number), Some(words)) = (of(true), of(false)) {
+                for piece in &new_mid[n_start..n_end] { append(out_runs, piece.clone(), if piece.starts_with(digit) { number.clone() } else { words.clone() }); }
+                return;
+            }
+        }
+        let text: String = new_mid[n_start..n_end].concat();
         let (chosen, ambiguous) = if old_del.is_empty() {
             let style = last_style.or(next_style).cloned().unwrap_or_else(|| fallback.clone());
             (style, false)
@@ -378,8 +551,7 @@ fn replace_paragraph_line(paragraph: &RichParagraph, paragraph_index: usize, rep
             (style, true)
         };
         if ambiguous || (diff_truncated && !old_del.is_empty() && uniform_style(old_del).is_none()) {
-            let abs_start = prefix + n_start;
-            let abs_end = prefix + n_end;
+            let [abs_start, abs_end] = [n_start, n_end].map(|end| after[..prefix + end].iter().map(|piece| piece.chars().count()).sum::<usize>());
             warnings.push(StyleInheritanceWarning {
                 paragraph_index,
                 start: abs_start,
@@ -401,7 +573,7 @@ fn replace_paragraph_line(paragraph: &RichParagraph, paragraph_index: usize, rep
             let (mut o_cur, mut n_cur) = (0usize, 0usize);
             for (oi, ni) in pairs {
                 emit_segment(&mut out.runs, o_cur, oi, n_cur, ni, last_style.as_ref(), Some(&old_mid[oi].1), false);
-                append(&mut out.runs, old_mid[oi].0.to_string(), old_mid[oi].1.clone());
+                append(&mut out.runs, old_mid[oi].0.clone(), old_mid[oi].1.clone());
                 last_style = Some(old_mid[oi].1.clone());
                 o_cur = oi + 1;
                 n_cur = ni + 1;
@@ -411,7 +583,7 @@ fn replace_paragraph_line(paragraph: &RichParagraph, paragraph_index: usize, rep
             emit_segment(&mut out.runs, 0, old_mid.len(), 0, new_mid.len(), last_style.as_ref(), suffix_style.as_ref(), true);
         }
     }
-    for (character, style) in &before[before.len() - suffix..] { append(&mut out.runs, character.to_string(), style.clone()); }
+    for (piece, style) in &before[before.len() - suffix..] { append(&mut out.runs, piece.clone(), style.clone()); }
     out
 }
 
@@ -422,6 +594,7 @@ pub fn replace_text_content(element: Element, replacement: String) -> Result<Ele
 pub fn replace_text_content_with_warnings(mut element: Element, replacement: String) -> Result<(Element, Vec<StyleInheritanceWarning>)> {
     validate_element(&element)?; valid_text(&replacement, 4000)?;
     if crate::fields::has_fields(&element) { return Ok((crate::fields::replace_body(element, replacement)?, Vec::new())); }
+    let size = if let Element::Text { font_size, .. } | Element::Shape { font_size, .. } = &element { *font_size } else { 0.0 };
     let (text, format) = editable(&mut element)?;
     if *text == replacement { return Ok((element, Vec::new())); }
     if format.paragraphs.is_empty() { *text = replacement; return Ok((element, Vec::new())); }
@@ -430,7 +603,7 @@ pub fn replace_text_content_with_warnings(mut element: Element, replacement: Str
     let lines: Vec<_> = replacement.split('\n').collect();
     if lines.len() == format.paragraphs.len() {
         format.paragraphs = format.paragraphs.iter().enumerate().zip(&lines)
-            .map(|((idx, paragraph), line)| replace_paragraph_line(paragraph, idx, line, &mut warnings))
+            .map(|((idx, paragraph), line)| replace_paragraph_line(paragraph, idx, line, size, &mut warnings))
             .collect();
         *text = replacement;
         validate_element(&element)?;
@@ -494,7 +667,10 @@ pub fn replace_text_content_with_warnings(mut element: Element, replacement: Str
         Some((_, _, next_source)) => next_source.saturating_sub(1),
         None => start_paragraph,
     };
-    let mut paragraph = format.paragraphs[first_index].clone();
+    // A line that was split off, and one that lost the line before it, is a paragraph of its own.
+    let single = |index: usize| RichParagraph { continued: false, runs: format.paragraphs[index].runs.clone(), ..format.paragraphs[head(&format.paragraphs, index)].clone() };
+    let kept = |index: usize| index < prefix || index >= combined.len() - suffix;
+    let mut paragraph = single(first_index);
     let mut empty_style = paragraph.runs.first().map(|run| run.style.clone()).unwrap_or_else(|| first_style.clone()); paragraph.runs.clear();
     let mut result = Vec::new();
     for (index, (character, style, source)) in combined.iter().enumerate() {
@@ -502,7 +678,7 @@ pub fn replace_text_content_with_warnings(mut element: Element, replacement: Str
             if paragraph.runs.is_empty() { paragraph.runs.push(RichRun { text: String::new(), style: empty_style.clone(), field: None }); }
             result.push(paragraph);
             let next_source = combined.get(index + 1).filter(|token| token.0 != '\n').map(|token| token.2).unwrap_or(*source);
-            paragraph = format.paragraphs[next_source].clone(); empty_style = paragraph.runs.first().map(|run| run.style.clone()).unwrap_or_else(|| style.clone()); paragraph.runs.clear();
+            paragraph = if format.paragraphs[next_source].continued && kept(index) && *source == next_source { format.paragraphs[next_source].clone() } else { single(next_source) }; empty_style = paragraph.runs.first().map(|run| run.style.clone()).unwrap_or_else(|| style.clone()); paragraph.runs.clear();
         } else { append(&mut paragraph.runs, character.to_string(), style.clone()); }
     }
     if paragraph.runs.is_empty() { paragraph.runs.push(RichRun { text: String::new(), style: empty_style, field: None }); }

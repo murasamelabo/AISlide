@@ -287,6 +287,53 @@ fn marker_requires_eight_pixels_clearance_even_without_candidate_intersection() 
     assert!(!error.contains("nearby-body") && !error.contains("title"), "{error}");
 }
 
+/// Issue #161: a guided slide fills its body down to the source line and the page number, so every placement but `appendix_only` was refused
+/// on the decks that AISlide makes itself. The marker stands between the two lines now.
+#[test]
+fn issue161_markers_stand_beside_the_source_line_of_guided_slides() {
+    let guided = |context: &str, label: &str| {
+        let slides: Vec<Value> = (1..=2).map(|number| json!({"id":format!("s{number}"),"section":"合成","headline":format!("合成の構成 {number}"),"sentence_form":"explanation","pattern_id":"native-part","question":"どうつながるか","parent_message":"governing","transition":"おわり","parallel_basis":"構成要素",
+            "support":[{"clause":format!("合成の構成 {number}"),"body_paths":["/data"],"evidence_ids":["synthetic"]}],
+            "part":{"version":1,"preset":"list-horizontal/icon-cards","title":format!("項目の一覧 {number}"),"data":{"kind":"icon_cards","cards":[{"label":"一つ目の項目"},{"label":"二つ目の項目"},{"label":"三つ目の項目"}]}}})).collect();
+        let created = aislide_core::execute_request(json!({"op":"create_guided_presentation","id":"guided-references","input":{"version":1,"profile_id":"technical-explainer","title":"合成の再現","audience":"検証者","purpose":"再現する","governing_message":"合成の構成","language":"ja",
+            "authoring":{"context":context,"font_family":"Yu Gothic","headline_style":"keyword","ledger_notes":"none"},
+            "evidence":[{"id":"synthetic","kind":"assumption","label":label,"reference":"合成データ","statement":"再現のための合成"}],"slides":slides}})).unwrap();
+        assert!(created["document"].is_object(), "{}", created["review"]);
+        created["document"].clone()
+    };
+    let entries = json!([{"id":"r1","name":"参考資料 1: 公式ドキュメントの題名","url":"https://example.com/docs/1","slide_ids":["s1","s2"],"publish":true},{"id":"r2","name":"参考資料 2","url":"https://example.com/docs/2","slide_ids":["s1"],"publish":true}]);
+    for context in ["reading", "projection"] {
+        let original = guided(context, "合成データ");
+        for placement in ["auto", "footnotes", "appendix"] {
+            let changed = set_references(&original, placement, entries.clone()).unwrap()["document"].clone();
+            let slides = changed["deck"]["slides"].as_array().unwrap();
+            assert_eq!(slides.len(), 3, "{context} {placement}");
+            for (slide, before) in slides.iter().zip(original["deck"]["slides"].as_array().unwrap()) {
+                let (marker, body) = slide["elements"].as_array().unwrap().split_last().unwrap();
+                let mut before = before["elements"].as_array().unwrap().clone();
+                // The page number counts the appendix too.
+                for (element, before) in body.iter().zip(&mut before).filter(|(element, _)| element["id"] == "page") { assert!(element["text"].as_str().unwrap().ends_with("/ 3")); *before = element.clone(); }
+                assert_eq!(body, before);
+                assert_eq!(marker["id"], "aislide-ref-marker");
+                let frame: Vec<f64> = ["x", "y", "width", "height"].map(|name| marker[name].as_f64().unwrap()).to_vec();
+                // Below the part, right of the source line's text and left of the page number, with the usual 8 pixels.
+                assert!(frame[0] > 300.0 && frame[0] + frame[2] <= 1208.0 && frame[1] >= 650.0 && frame[1] + frame[3] <= 696.0, "{context} {placement}: {frame:?}");
+            }
+            let report = aislide_core::execute_request(json!({"op":"preflight_presentation","document":changed,"options":{}})).unwrap();
+            let codes: Vec<&str> = report["findings"].as_array().unwrap().iter().map(|finding| finding["code"].as_str().unwrap()).collect();
+            assert!(!codes.contains(&"REFERENCE_COLLISION") && !codes.contains(&"TEXT_OVERLAP"), "{context} {placement}: {report}");
+        }
+    }
+    // A source line that takes the whole width leaves no room, and the answer is the same as before.
+    let full = guided("reading", &"合成".repeat(30));
+    let long = json!([{"id":"r1","name":"参考資料","url":"https://example.com/docs/1","slide_ids":["s1"],"publish":true}]);
+    let mut wide = full.clone();
+    let source = wide["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["id"] == "source").unwrap();
+    wide = edit(&full, json!([{"op":"replace","path":format!("/deck/slides/0/elements/{source}/text"),"value":"合成".repeat(80)}])).unwrap()["document"].clone();
+    let error = set_references(&wide, "auto", long).unwrap_err().to_string();
+    assert!(error.contains("slide:source") && error.contains("appendix_only"), "{error}");
+}
+
 #[test]
 fn review_existing_footer_uses_free_band_above_without_moving_content() {
     for placement in ["auto", "appendix"] {

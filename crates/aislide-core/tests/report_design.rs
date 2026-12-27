@@ -53,7 +53,7 @@ fn assert_designed(deck: &Value, preset: &str, slides: usize) {
     let tokens = execute_request(json!({"op":"design_tokens","deck":deck})).unwrap();
     assert_eq!(tokens["source"], format!("preset:{preset}"), "compiled decks keep the unmodified preset design");
     for slide in deck["slides"].as_array().unwrap() {
-        assert!(matches!(slide["layout_id"].as_str(), Some("preset-blank" | "preset-cover")), "{preset} {}", slide["id"]);
+        assert!(matches!(slide["layout_id"].as_str(), Some("preset-title-only" | "preset-cover" | "preset-statement")), "{preset} {}", slide["id"]);
         assert!(slide.get("hide_master_graphics").is_none(), "{preset} keeps master decorations");
     }
     let report = execute_request(json!({"op":"measure_layout","deck":deck})).unwrap();
@@ -67,11 +67,6 @@ fn assert_designed(deck: &Value, preset: &str, slides: usize) {
 fn every_preset_compiles_the_english_sample_into_pattern_slides() {
     for preset in PRESETS {
         let mut report = sample_report();
-        if preset == "dynamic" {
-            let error = compile_report_with(&report, &CompileOptions { design_preset: Some(preset.into()) }).unwrap_err().to_string();
-            assert!(error.contains("report.sections[0].title does not fit the dynamic cover title"), "an 84px cover title is never shrunk: {error}");
-            report.sections[0].title = "Quarterly\nperformance".into();
-        }
         let deck = compiled(&report, preset)["deck"].clone();
         assert_designed(&deck, preset, 12);
         let languages = run_languages(&deck);
@@ -79,7 +74,17 @@ fn every_preset_compiles_the_english_sample_into_pattern_slides() {
         let cover = &deck["slides"][0];
         assert_eq!(cover["layout_id"], "preset-cover");
         let placeholders: Vec<&str> = cover["elements"].as_array().unwrap().iter().filter_map(|element| element["format"]["placeholder"]["kind"].as_str()).collect();
-        assert_eq!(placeholders, ["title", "subtitle"], "{preset} cover fills the preset cover placeholders");
+        assert_eq!(placeholders, ["title", "subtitle", "body"], "{preset} cover fills the title, the subtitle and the date line of its layout");
+        let meta = cover["elements"].as_array().unwrap().iter().find(|element| element["id"] == "s1-meta").unwrap();
+        assert!(meta["text"].as_str().unwrap().contains(&report.period), "{preset}: {}", meta["text"]);
+        for (index, slide) in deck["slides"].as_array().unwrap().iter().enumerate() {
+            let number = slide["elements"].as_array().unwrap().iter().find(|element| element["format"]["placeholder"]["kind"] == "slide_number");
+            assert_eq!(number.map(|element| element["text"].as_str().unwrap().to_owned()), (index > 0).then(|| (index + 1).to_string()), "{preset} numbers its content slides with a field");
+        }
+        // Wide letters, so that the title is too long in every font a machine may have.
+        report.sections[0].title = "WWWWWWWWW ".repeat(9).trim().into();
+        let error = compile_report_with(&report, &CompileOptions { design_preset: Some(preset.into()) }).unwrap_err().to_string();
+        assert!(error.contains(&format!("report.sections[0].title does not fit the {preset} cover title")), "a cover title is never shrunk: {error}");
         let columns = &deck["slides"][1];
         assert!(columns["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s2-column-3"), "{preset} three columns use columns/3");
         let metrics = &deck["slides"][2];
@@ -107,6 +112,22 @@ fn every_preset_compiles_a_japanese_report_with_every_layout() {
         assert!(ids.contains(&"s6-connector-1") || ids.contains(&"s6-marker-1"), "{preset} process draws arrows or numbers");
         assert!(output["issues"].as_array().unwrap().iter().any(|issue| issue["code"] == "FONT_PARITY_UNVERIFIED"));
     }
+}
+
+/// Beside its message a table has more height than above it, but less width. It keeps its bold names and the columns that its content asks for where one
+/// of the two has room for them.
+#[test]
+fn a_table_is_set_densely_only_where_it_has_no_room_as_usual() {
+    let look = |rows: usize| {
+        // The long name in the first row takes width from the column beside it, whose texts would stand on one line in columns of one width.
+        let cells: Vec<[String; 2]> = (0..rows).map(|row| [if row == 0 { "会議".repeat(25) } else { "部門".into() }, "会議".repeat(13)]).collect();
+        let section = json!({"title":"What is open","layout":"table","body":["Decide by Friday"],"rows":std::iter::once(["Case".to_owned(), "State".to_owned()]).chain(cells).collect::<Vec<_>>()});
+        let output = compiled(&serde_json::from_value(json!({"title":"Open cases","subtitle":"Synthetic","period":"2026","source":"Synthetic","sections":[section]})).unwrap(), "trust");
+        let table = elements(&output["deck"]).find(|(_, element)| element["type"] == "table").unwrap().1;
+        let named = table["format"]["cells"].as_array().unwrap().iter().filter(|cell| cell["column"] == 0).all(|cell| cell["style"]["text_style"]["bold"] == true);
+        (table["id"].as_str().unwrap().to_owned(), named)
+    };
+    assert_eq!([6, 7, 9].map(look), [("s1-table", true), ("s1-primary", true), ("s1-table", false)].map(|(id, named)| (id.to_owned(), named)));
 }
 
 #[test]

@@ -26,7 +26,11 @@ pub enum ObjectKind { Text, Shape, Table, Chart, Line, Arrow }
 
 pub fn catalog() -> serde_json::Value {
     serde_json::json!({
-        "shapes": SHAPES.iter().map(|(id, name)| serde_json::json!({"id":id,"name":name})).collect::<Vec<_>>(),
+        "shapes": SHAPES.iter().map(|(id, name)| {
+            let mut shape = serde_json::json!({"id":id,"name":name});
+            if let Some(adjustments) = crate::preset_shapes::adjustments(id).filter(|adjustments| !adjustments.is_empty()) { shape["adjustments"] = serde_json::json!(adjustments); }
+            shape
+        }).collect::<Vec<_>>(),
         "charts": crate::model::chart_format::KINDS,
         "chart_capabilities": crate::model::chart_format::catalog(),
         "table": {"max_rows":12,"max_columns":8}
@@ -40,7 +44,11 @@ pub fn create(id: String, kind: ObjectKind, preset: Option<String>, rows: Option
         ObjectKind::Table => {
             let rows = rows.unwrap_or(4); let columns = columns.unwrap_or(3);
             if !(1..=12).contains(&rows) || !(1..=8).contains(&columns) { return Err(Error::Invalid("table requires 1-12 rows and 1-8 columns".into())); }
-            Element::Table { id, x: 100.0, y: 200.0, width: 1080.0, height: (rows as f64 * 44.0).min(440.0), rows: (0..rows).map(|row| (0..columns).map(|column| if row == 0 { format!("Column {}", column + 1) } else { String::new() }).collect()).collect(), font_size: if rows > 6 { 16.0 } else { 22.0 }, format: Default::default() }
+            // What it says is typed later, so the default theme will do.
+            let mut table = [Element::Table { id, x: 100.0, y: 200.0, width: 1080.0, height: (rows as f64 * 44.0).min(440.0), rows: (0..rows).map(|row| (0..columns).map(|column| if row == 0 { format!("Column {}", column + 1) } else { String::new() }).collect()).collect(), font_size: if rows > 6 { 16.0 } else { 22.0 }, format: Default::default() }];
+            crate::composition_table::dress(&mut table, &crate::design::Theme::default(), 1.0);
+            let [table] = table;
+            table
         }
         ObjectKind::Chart => {
             let kind: ChartKind = serde_json::from_value(serde_json::Value::String(preset.unwrap_or_else(|| "column".into())))?;
@@ -66,6 +74,10 @@ pub fn create(id: String, kind: ObjectKind, preset: Option<String>, rows: Option
             if matches!(kind, ChartKind::Treemap | ChartKind::Sunburst) {
                 options.hierarchy = Some(HierarchyOptions { paths: categories.iter().enumerate().map(|(index, label)| vec![if index < 2 { "North".into() } else { "South".into() }, label.clone()]).collect(), parent_labels: (kind == ChartKind::Treemap).then_some(ParentLabelLayout::Banner) });
             }
+            // The value axis stays: the author replaces the example by data that nobody has seen yet.
+            crate::chart_style::dress(kind, &categories, &mut series, &mut options, [1040.0, 440.0], &crate::chart_style::Setting::new(&crate::design::Theme::default(), "@lt1", 16.0));
+            // Which accent suits the falls of a waterfall depends on the theme of the deck that takes the example.
+            if let Some(style) = options.style.as_mut() { style.fall_color = None; }
             Element::Chart { id, x: 100.0, y: 170.0, width: 1040.0, height: 440.0, kind,
                 categories,
                 series, options }

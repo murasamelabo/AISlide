@@ -303,4 +303,20 @@ fn a_part_without_a_layout_keeps_its_legacy_band_and_is_outside_the_rule_and_the
     assert!(inserted["document"]["parts"][0]["spec"].get("layout").is_none());
     let report = execute_request(json!({"op":"preflight_presentation","document":inserted["document"]})).unwrap();
     assert!(findings(&report, "PART_TITLE_BAND_EMPTY").is_empty(), "{report}");
+
+    // A page that is too small for that placement gives the part a layout of its own, which asks for no title either. The same definition again moves nothing.
+    let small = call(json!({"op":"resize_canvas","document":base,"expected_revision":base["revision"],"width":960,"height":540,"mode":"scale"})).unwrap()["document"].clone();
+    let one = |answer: Result<Value, String>| answer.unwrap()["document"].clone();
+    for added in [one(insert(&small, "p", &unplaced)), one(batch(&small, json!({"op":"add_part","slide_id":"slide-1","id":"p","spec":unplaced}))), one(add_graph(&small, &graph("", None), None))] {
+        let part = &added["parts"][0];
+        assert_eq!(part["spec"]["layout"]["width"], 864.0);
+        let report = execute_request(json!({"op":"preflight_presentation","document":added})).unwrap();
+        assert!(findings(&report, "PART_TITLE_BAND_EMPTY").is_empty(), "{report}");
+        let mut same = part["spec"].clone();
+        same.as_object_mut().unwrap().remove("layout");
+        let again = one(call(json!({"op":"update_part","document":added,"expected_revision":added["revision"],"slide_id":"slide-1","id":part["element_id"],"spec":same})));
+        assert_eq!((&again["deck"], &again["parts"]), (&added["deck"], &added["parts"]));
+    }
+    unplaced["layout"] = json!({"x":36,"y":90,"width":888,"height":405});
+    assert!(insert(&small, "p", &unplaced).unwrap_err().contains(MESSAGE), "a layout of the author's still needs one");
 }

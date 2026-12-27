@@ -156,7 +156,7 @@ fn shared_theme() -> (Package, Document) {
     let mut deck = source(json!([])).deck;
     let design = deck.design.as_mut().unwrap();
     design.masters.push(Master { id: "second".into(), name: "Second".into(), background: "@lt1".into(), elements: vec![], theme: None });
-    design.layouts.push(SlideLayout { id: "second-layout".into(), name: "Second".into(), master_id: "second".into(), source_id: None, background: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "second-layout".into(), name: "Second".into(), master_id: "second".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
     let mut package = Package::open(aislide_core::pptx::export_pptx(&deck).unwrap()).unwrap();
     let rel = "ppt/slideMasters/_rels/slideMaster2.xml.rels";
     package.replace_part(rel, package.text(rel).unwrap().replace("theme3.xml", "theme1.xml").into_bytes()).unwrap();
@@ -375,7 +375,7 @@ fn issue78_a_master_added_through_update_design_keeps_the_slots_its_source_left_
     let mut theme = theme_of(&document);
     theme.fonts.unset.minor.east_asian = Some(UnsetFont::Empty);
     design.masters.push(Master { id: "imported".into(), name: "Imported".into(), background: "@lt1".into(), elements: vec![], theme: Some(theme) });
-    design.layouts.push(SlideLayout { id: "imported-layout".into(), name: "Imported".into(), master_id: "imported".into(), source_id: None, background: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "imported-layout".into(), name: "Imported".into(), master_id: "imported".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
     let deck = design::update_design(document.deck.clone(), design).unwrap();
     let design = deck.design.as_ref().unwrap();
     let imported = design.masters.iter().find(|master| master.id == "imported").and_then(|master| master.theme.as_ref()).unwrap();
@@ -425,4 +425,22 @@ fn issue78_a_slot_an_edit_named_is_no_longer_reported_as_unset() {
     assert_eq!(report["theme_fonts"][0]["minor"]["east_asian"]["state"], "specified");
     assert_eq!(report["theme_fonts"][0]["minor"]["complex_script"]["state"], "empty");
     assert_eq!(report["theme_fonts"][0]["notes"].as_array().unwrap().len(), 2, "only the two complex-script slots are still empty: {report}");
+}
+
+
+/// A theme says how a typeface looks, so that a program that does not have it takes a similar one. That is not so of another typeface.
+#[test]
+fn another_typeface_does_not_keep_what_the_theme_says_about_the_former_one() {
+    let fonts = |latin: &str| {
+        let look = r#"panose="020F0502020204030204" pitchFamily="34" charset="0""#;
+        format!(r#"<a:latin typeface="{latin}" {look}/><a:ea typeface="Meiryo" {look}/><a:cs typeface="Arial"/>"#)
+    };
+    let document = opened(&fonts("Contoso Display"), &fonts("Contoso Text"));
+    let mut theme = theme_of(&document);
+    theme.fonts.major = "Other Display".into();
+    let theme = exported_theme(&change(&document, design::apply_theme(document.deck.clone(), theme).unwrap()));
+    let parsed = roxmltree::Document::parse(&theme).unwrap();
+    let said: Vec<_> = parsed.descendants().filter(|node| matches!(node.tag_name().name(), "majorFont" | "minorFont")).flat_map(|node| node.children().filter(|child| child.is_element()))
+        .map(|font| (font.attribute("typeface").unwrap(), font.attributes().len())).collect();
+    assert_eq!(said, [("Other Display", 1), ("Meiryo", 4), ("Arial", 1), ("Contoso Text", 4), ("Meiryo", 4), ("Arial", 1)]);
 }

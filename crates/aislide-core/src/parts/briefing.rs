@@ -1,4 +1,4 @@
-﻿use super::{count, Drawing, PartData, PartFailure, PartOverflow, PartSpec};
+﻿use super::{count, fit::Fit, look::{current, PartSurface}, Drawing, PartData, PartFailure, PartOverflow, PartSpec};
 use crate::{design::Theme, graphs::GraphIcon, model::{Bullet, Crop, Element, TextAlign, TextFormat, TextPadding, VerticalAlign, valid_color, valid_text}, rich_text::{RichParagraph, RichRun, RunStyle, Spacing}, visual::{ShapeAdjustment, VisualStyle}, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -80,6 +80,36 @@ pub(super) const PRESETS: &[Preset] = &[
     Preset { id: "flow/sequence", kind: "sequence", name: "Sequence diagram", specialized: false,
         use_when: "Who sends what to whom, in order: 2-6 participants (users, systems, services) in a row with a lifeline under each, and 1-12 messages as arrows from top to bottom, such as the steps of a sign-in or an API call. reply draws a dashed return arrow; the same participant in from and to draws a loop beside its lifeline. A label is one line above its arrow in the gap beside the sender, so keep it short: between neighbouring lifelines a label holds about 23 full-width characters at 24px (projection) with two participants, 15 with three, 11 with four, 8 with five and 7 with six, and about nine messages fit at that size.",
         avoid_when: "Steps without a sender and a receiver (flow/open-steps or flow/cards), work by role with decisions and branches (flow/swimlane), or the static structure of a system (diagram/custom or correlation/c4-container). Split a longer exchange across slides." },
+    Preset { id: "gantt-chart/schedule", kind: "schedule", name: "Schedule with dates", specialized: false,
+        use_when: "What happens when, what is done and which dates must not move: 1-10 tasks with real first and last days (YYYY-MM-DD), optionally under up to four group headings, with a status (planned, active, done, late), a share of progress and an owner, up to six milestones and a line for today when you give the date. Bars and diamonds stand where the calendar puts them, in columns of weeks, months or quarters. At 24px (projection) about seven rows fit, group headings and the row of milestones included.",
+        avoid_when: "Two to eight dates without durations (flow/milestones), phases without dates (flow/roadmap) or steps without time (flow/cards). Do not invent dates, owners or progress; leave out what is not known." },
+    Preset { id: "flow/milestones", kind: "milestones", name: "Milestones on one axis", specialized: false,
+        use_when: "The two to eight dates that matter, in order: each event with a date, a name and one short sentence, above and below one axis in turn; emphasis marks the one event the slide is about. Equal spacing takes any date text such as Q3; proportional spacing sets the events by the time between them and needs days or months (2027-04-01, 2027-04).",
+        avoid_when: "Work that lasts from one date to another (gantt-chart/schedule), phases with several points each (flow/roadmap) or steps without dates (flow/open-steps)." },
+    Preset { id: "matrix/checks", kind: "checks", name: "Check matrix", specialized: false,
+        use_when: "Which option has what: 2-5 options in columns against 2-8 criteria in rows, each cell a tick, a half mark, a cross or a dash (yes, partial, no, na) or a short text such as a price. highlight marks the one column that the slide recommends; its marks alone have the accent colour.",
+        avoid_when: "Degrees that need five levels (matrix/harvey-balls), sentences in the cells (matrix/balanced), or one option weighed against itself (contrast/pros-cons). Write an unknown cell as a text such as open; do not guess a mark." },
+    Preset { id: "matrix/quadrant", kind: "quadrant", name: "Quadrant on two axes", specialized: false,
+        use_when: "Where 1-8 items stand on two named axes, each from 0 to 1, with the numbered list of the items beside the plot: effort against benefit, cost against risk. The four quadrants can have names and one of them a tint; emphasis marks the items that the slide is about. A position is data or a judgement: bind it to its source or assumption.",
+        avoid_when: "Measured values that need numbers on the axes (scatter/balanced), risks with a likelihood and an impact from 1 to 5 (matrix/risk), or four blocks of text (matrix/swot). Two items in one place are refused; describe them as one." },
+    Preset { id: "matrix/swot", kind: "swot", name: "Four panels, SWOT", specialized: false,
+        use_when: "Strengths, weaknesses, opportunities and threats with 1-4 short points each. Without headings the preset writes the four headings and the names of both axes in the language of the text; with four headings of your own it is any other frame of two by two texts, such as start, stop, continue and change.",
+        avoid_when: "Items that have a position on two axes (matrix/quadrant) or two sides only (contrast/pros-cons). More than four points in a panel are a list, not a judgement; keep the ones that decide." },
+    Preset { id: "contrast/pros-cons", kind: "pros_cons", name: "Pros and cons", specialized: false,
+        use_when: "What speaks for one option, what speaks against it and what follows: two lists of 1-6 points, which need not be equally long, and an optional verdict below them.",
+        avoid_when: "Several options against the same criteria (matrix/checks or matrix/harvey-balls), or two states compared point by point (contrast/panels)." },
+    Preset { id: "list/checklist", kind: "checklist", name: "Checklist with status", specialized: false,
+        use_when: "What is done and what is still open: 2-8 items with a status (done, open, blocked, na), each with an optional line of detail, an owner and a due date (YYYY-MM-DD, shown in the language of the text, or a text such as Week 3). Open and blocked items stand out, settled ones step back.",
+        avoid_when: "Tasks that last from one date to another (gantt-chart/schedule), work by role (matrix/raci) or points without a status (list/icon-rows). Do not invent owners or dates; leave them out." },
+    Preset { id: "layer/stack", kind: "stack", name: "Layers with components", specialized: false,
+        use_when: "Which components sit in which layer: 2-6 layers from the top, each with a name, an optional explanation, up to five components and an optional icon, and an optional pillar for what cuts across all layers, such as security or operations. emphasis marks the layer or the component that the slide is about.",
+        avoid_when: "Requests and data between components (diagram/custom or correlation/c4-container), who calls whom in order (flow/sequence) or a hierarchy of people (tree/org-chart)." },
+    Preset { id: "tree/org-chart", kind: "org_chart", name: "Organization chart", specialized: false,
+        use_when: "Who reports to whom, for a company, a unit or a project: 2-15 boxes in up to four levels, each with a name and a role, lines that stay attached to the boxes, and up to two assistants beside the top box. Boxes with nobody below them are stacked under their lead where the width runs out.",
+        avoid_when: "A breakdown of topics (tree/balanced) or causes (tree/fishbone), tasks by role (matrix/raci) or relations across branches (diagram/custom). Names of people come from the author; never invent them." },
+    Preset { id: "list/code", kind: "code", name: "Code or terminal text", specialized: false,
+        use_when: "What exactly to type, or what the system answered: up to 18 lines of up to 80 columns in a monospace font, as code on a light ground or as a terminal on a dark one, with optional line numbers, highlighted lines and up to four numbered remarks. It stays text that can be copied. A full-width character counts as two columns.",
+        avoid_when: "A picture of a screen (list-enumeration/screenshot-callouts), a whole file, or calls between systems in order (flow/sequence). Never show real keys or passwords." },
     Preset { id: "flow/sankey", kind: "sankey", name: "Sankey flow", specialized: true,
         use_when: "2-16 nodes in up to five stages where link widths show how quantities split and merge; nodes with inflow and outflow must balance.",
         avoid_when: "Flows that do not balance (add an explicit loss node) or precise value comparison; use a table or bar chart." },
@@ -224,7 +254,7 @@ impl CalloutRegion {
 pub(super) fn keywords(id: &str) -> &'static [&'static str] {
     match id {
         "flow/sequence" => &["sequence diagram", "sequence", "message sequence", "interaction", "request and response", "API call", "sign-in flow", "protocol", "handshake", "lifeline", "UML", "シーケンス図", "シーケンス", "やり取り", "メッセージ", "認証フロー"],
-        _ => &[],
+        _ => super::figures::keywords(id),
     }
 }
 
@@ -257,6 +287,16 @@ pub(super) fn kind(data: &PartData) -> Option<&'static str> {
         PartData::Sankey { .. } => "sankey",
         PartData::Journey { .. } => "journey",
         PartData::Architecture { .. } => "architecture",
+        PartData::Schedule { .. } => "schedule",
+        PartData::Milestones { .. } => "milestones",
+        PartData::Checks { .. } => "checks",
+        PartData::Quadrant { .. } => "quadrant",
+        PartData::Swot { .. } => "swot",
+        PartData::ProsCons { .. } => "pros_cons",
+        PartData::Checklist { .. } => "checklist",
+        PartData::Stack { .. } => "stack",
+        PartData::OrgChart { .. } => "org_chart",
+        PartData::Code { .. } => "code",
         _ => return None,
     })
 }
@@ -359,9 +399,19 @@ pub(super) fn validate(data: &PartData) -> Result<()> {
         }
         PartData::OpenSteps { .. } | PartData::RailSteps { .. } | PartData::Roadmap { .. } | PartData::IconColumns { .. } | PartData::FactColumns { .. } | PartData::ImageColumns { .. } => super::editorial::validate(data)?,
         PartData::Sequence { participants, messages } => super::sequence::validate(participants, messages)?,
+        PartData::Schedule { .. } | PartData::Milestones { .. } | PartData::Checks { .. } | PartData::Quadrant { .. } | PartData::Swot { .. } | PartData::ProsCons { .. }
+        | PartData::Checklist { .. } | PartData::Stack { .. } | PartData::OrgChart { .. } | PartData::Code { .. } => super::figures::validate(data)?,
         _ => super::business::validate(data)?,
     }
     Ok(())
+}
+
+/// The title band of a part that lays itself out in its frame.
+pub(super) fn heading(drawing: &mut Drawing, spec: &PartSpec, width: f64) {
+    drawing.name_next_at("title".into(), "/title".into());
+    drawing.text(&spec.title, [0.0, 0.0, width, 40.0], 28.0, "@dk1", true, TextAlign::Left);
+    drawing.name_next_at("subtitle".into(), "/subtitle".into());
+    drawing.text(&spec.subtitle, [0.0, 44.0, width, 26.0], 16.0, "@dk2", false, TextAlign::Left);
 }
 
 pub(super) fn create(id: &str, spec: &PartSpec, theme: &Theme) -> std::result::Result<(Element, super::TextLocations), PartFailure> {
@@ -372,16 +422,14 @@ pub(super) fn create(id: &str, spec: &PartSpec, theme: &Theme) -> std::result::R
     if width < 320.0 || height - top < 120.0 { return Err(Error::Invalid(format!("{} requires a body region of at least 320x120px", spec.preset)).into()); }
     // A sequence says how many of its messages the frame holds before any of them is drawn.
     if let Some(overflow) = super::sequence::capacity_failure(spec, width, height - top, theme)? { return Err(PartFailure::Overflow(vec![overflow])); }
+    let refusals = super::figures::refusals(spec, width, height - top, theme)?;
+    if !refusals.is_empty() { return Err(PartFailure::Overflow(refusals)); }
     // The drawn texts that the preset names (for messages, and where each is in the spec as a JSON Pointer), by element ID.
     let build = |shrink: f64| -> Result<(Element, Vec<String>, super::TextLocations)> {
         let mut drawing = Drawing::new(&prefix).with_theme(theme);
-        if show_title {
-            drawing.name_next_at("title".into(), "/title".into());
-            drawing.text(&spec.title, [0.0, 0.0, width, 40.0], 28.0, "@dk1", true, TextAlign::Left);
-            drawing.name_next_at("subtitle".into(), "/subtitle".into());
-            drawing.text(&spec.subtitle, [0.0, 44.0, width, 26.0], 16.0, "@dk2", false, TextAlign::Left);
-        }
-        let flexible = render(&mut drawing, &spec.data, [0.0, top, width, height - top], theme, shrink)?;
+        if show_title { heading(&mut drawing, spec, width); }
+        let body = [0.0, top, width, height - top];
+        let flexible = if super::figures::render(&mut drawing, spec, body, theme)? { Vec::new() } else { render(&mut drawing, &spec.data, body, theme, shrink)? };
         let named = drawing.locations();
         Ok((Element::Group { visual: None, id: id.into(), x, y, width, height, view_width: width, view_height: height, children: drawing.elements }, flexible, named))
     };
@@ -433,7 +481,10 @@ fn render(drawing: &mut Drawing, data: &PartData, body: [f64; 4], theme: &Theme,
     let content = [left, top, width, height - band_height.map_or(0.0, |value| value + GAP)];
     if content[3] < 96.0 { return Err(too_small("the message band and body")); }
     let drawn = match data {
-        PartData::IconCards { cards, columns, numbered, body_size, .. } => icon_cards(drawing, cards, *columns, *numbered, body_size.unwrap_or(BODY), content, theme, shrink)?,
+        PartData::IconCards { cards, columns, numbered, body_size, .. } => match current() {
+            look if look.surface == PartSurface::EdgeLine => icon_cards(drawing, cards, *columns, *numbered, body_size.unwrap_or(BODY), content, theme, shrink)?,
+            look => super::cards::icons(drawing, cards, *columns, *numbered, body_size.unwrap_or(BODY), content, &Fit::new(theme), shrink, look)?,
+        },
         PartData::IconRows { rows, boxed, body_size, .. } => icon_rows(drawing, rows, *boxed, body_size.unwrap_or(BODY), content, theme)?,
         PartData::ShiftRows { from_label, to_label, rows, accent, body_size, .. } => shift_rows(drawing, [from_label, to_label], rows, accent.as_deref().unwrap_or("@accent1"), body_size.unwrap_or(BODY), content, theme)?,
         PartData::StepCards { steps, step_label, accent, body_size, .. } => step_cards(drawing, steps, if step_label.is_empty() { "STEP" } else { step_label }, accent.as_deref().unwrap_or("@accent1"), body_size.unwrap_or(BODY), content, theme, shrink)?,
@@ -447,14 +498,21 @@ fn render(drawing: &mut Drawing, data: &PartData, body: [f64; 4], theme: &Theme,
         PartData::Sequence { participants, messages } => super::sequence::render(drawing, participants, messages, content, theme)?,
         other => super::business::render(drawing, other, content, theme)?,
     };
-    if let (Some(band), Some(band_height)) = (band, band_height) { message_band(drawing, band, [left, drawn.bottom + GAP, width, band_height]); }
+    // The band below cards has corners like theirs.
+    let radius = if matches!(data, PartData::KpiCards { .. } | PartData::IconCards { .. }) { current().radius } else { 0.0 };
+    if let (Some(band), Some(band_height)) = (band, band_height) { message_band(drawing, band, [left, drawn.bottom + GAP, width, band_height], radius); }
     Ok(drawn.flexible)
 }
 
+/// A tint of `color`, of which the share `white` is white. A theme with light words on a dark page has its tints from the color of the page, or
+/// nobody could read those words on them.
 pub(super) fn mix(color: &str, theme: &Theme, white: f64) -> String {
-    let resolved = crate::design::resolve_color(color, Some(theme));
-    let value = u32::from_str_radix(&resolved, 16).unwrap_or(0x80_80_80);
-    let channel = |shift: u32| { let current = f64::from((value >> shift) & 0xFF); (current + (255.0 - current) * white).round() as u8 };
+    let value = |color: &str| u32::from_str_radix(&crate::design::resolve_color(color, Some(theme)), 16).unwrap_or(0x80_80_80);
+    let part = |value: u32, shift: u32| f64::from((value >> shift) & 0xFF);
+    let light = |value: u32| part(value, 16) * 0.299 + part(value, 8) * 0.587 + part(value, 0) * 0.114;
+    let (color, page) = (value(color), value("@lt1"));
+    let page = if light(page) < light(value("@dk1")) { page } else { 0xFF_FF_FF };
+    let channel = |shift: u32| (part(color, shift) + (part(page, shift) - part(color, shift)) * white).round() as u8;
     format!("{:02X}{:02X}{:02X}", channel(16), channel(8), channel(0))
 }
 
@@ -586,7 +644,7 @@ pub(super) fn label_on(drawing: &Drawing, background: &str, value: &str, size: f
     Rich::default().add_on(drawing, background, value, size, color, bold, 0).finish()
 }
 
-fn icon(drawing: &mut Drawing, icon: &GraphIcon, center: [f64; 2], size: f64) -> Result<()> {
+pub(super) fn icon(drawing: &mut Drawing, icon: &GraphIcon, center: [f64; 2], size: f64) -> Result<()> {
     let mut picture = crate::graphs::icon_element(&drawing.id(), icon)?;
     if let Element::Picture { x, y, width, height, .. } = &mut picture {
         let scale = size / width.max(*height);
@@ -624,15 +682,19 @@ fn message_height(band: &PartMessage) -> f64 {
     (24.0 + 24.0 * lines + if detail_lines > 0.0 { 4.0 + 19.0 * detail_lines } else { 0.0 }).max(52.0).round()
 }
 
-fn message_band(drawing: &mut Drawing, band: &PartMessage, frame: [f64; 4]) {
+fn message_band(drawing: &mut Drawing, band: &PartMessage, frame: [f64; 4], radius: f64) {
     let [x, top, width, band_height] = frame;
     let fill = band.fill.as_deref().unwrap_or("@dk1");
     let color = band.color.as_deref().unwrap_or("@lt1");
     let detail = if band.fill.is_some() { color } else { "@lt1" };
-    shape(drawing, Fill::solid("rect", fill), [x, top, width, band_height], None);
-    text(drawing, [x + 24.0, top + 8.0, width - 48.0, band_height - 16.0], Rich::default().add(&band.text, 17.0, color, true, 200).add(&band.detail, SMALL, detail, false, 0).finish(), TextAlign::Left, VerticalAlign::Middle);
+    let ground = if radius > 0.0 { Fill::solid("roundRect", fill).rounded((radius.min(band_height / 2.0) / band_height.min(width) * 100_000.0).round() as i32) } else { Fill::solid("rect", fill) };
+    shape(drawing, ground, [x, top, width, band_height], None);
+    // Fitting the part to a slide takes a little of the space above and below the words, and a rounded band needs all of its 8 px.
+    let inset = if radius > 0.0 { 9.0 } else { 8.0 };
+    text(drawing, [x + 24.0, top + inset, width - 48.0, band_height - 2.0 * inset], Rich::default().add(&band.text, 17.0, color, true, 200).add(&band.detail, SMALL, detail, false, 0).finish(), TextAlign::Left, VerticalAlign::Middle);
 }
 
+/// The icon cards of earlier versions, with a line in the accent color on top of each.
 fn icon_cards(drawing: &mut Drawing, cards: &[IconCard], columns: Option<usize>, numbered: bool, size: f64, frame: [f64; 4], theme: &Theme, shrink: f64) -> Result<Drawn> {
     let [left, top, width, height] = frame;
     let columns = columns.unwrap_or(if cards.len() <= 4 { cards.len() } else { 3 });
@@ -792,7 +854,7 @@ fn step_cards(drawing: &mut Drawing, steps: &[StepCard], step_label: &str, accen
             pill_y += 5.0;
         }
         let pill = format!("{step_label} {}", index + 1);
-        shape(drawing, Fill::solid("roundRect", accent).rounded(50000), [pill_x, pill_y, pill_width(&pill, 12.0).max(72.0).min(x + column - pill_x), 26.0], Some((label(&pill, 12.0, "@lt1", true), TextAlign::Center, [8.0, 0.0, 8.0, 0.0])));
+        shape(drawing, Fill::solid("roundRect", accent).rounded(50000), [pill_x, pill_y, pill_width(&pill, 12.0).max(72.0).min(x + column - pill_x), 26.0], Some((label_on(drawing, accent, &pill, 12.0, "@lt1", true), TextAlign::Center, [8.0, 0.0, 8.0, 0.0])));
         y += if has_icon { 48.0 } else { 38.0 };
         let mut bottom = top + height;
         if has_outcome {
@@ -837,7 +899,8 @@ fn agenda(drawing: &mut Drawing, items: &[AgendaItem], fill: &str, size: f64, fr
     for (index, item) in items.iter().enumerate() {
         let y = top + index as f64 * row_height;
         let middle = y + row_height / 2.0;
-        shape(drawing, Fill::solid("ellipse", fill), [left, middle - diameter / 2.0, diameter, diameter], Some((label(&format!("{:02}", index + 1), 15.0, "@lt1", true), TextAlign::Center, [0.0, 0.0, 0.0, 0.0])));
+        let number = label_on(drawing, fill, &format!("{:02}", index + 1), 15.0, "@lt1", true);
+        shape(drawing, Fill::solid("ellipse", fill), [left, middle - diameter / 2.0, diameter, diameter], Some((number, TextAlign::Center, [0.0, 0.0, 0.0, 0.0])));
         drawing.name_next_at(format!("item {} (items[{index}])", index + 1), format!("/data/items/{index}"));
         text(drawing, [text_left, y + 4.0, text_right - text_left, row_height - 8.0], Rich::default().add(&item.label, LABEL, "@dk1", true, 200).add(&item.detail, size, "@dk2", false, 0).finish(), TextAlign::Left, VerticalAlign::Middle);
         if !item.meta.is_empty() { shape(drawing, Fill::solid("roundRect", &pale).rounded(50000), [left + width - meta_width, middle - meta_height / 2.0, meta_width, meta_height], Some((label(&item.meta, meta_size, "@dk2", false), TextAlign::Center, META_PADDING))); }
@@ -848,7 +911,8 @@ fn agenda(drawing: &mut Drawing, items: &[AgendaItem], fill: &str, size: f64, fr
 
 fn number_badge(drawing: &mut Drawing, number: usize, origin: [f64; 2], fill: &str) {
     let style = Fill { preset: "ellipse", fill, stroke: "@lt1", stroke_width: 2.0, radius: None };
-    shape(drawing, style, [origin[0], origin[1], CALLOUT, CALLOUT], Some((label(&number.to_string(), 14.0, "@lt1", true), TextAlign::Center, [0.0, 0.0, 0.0, 0.0])));
+    let digits = label_on(drawing, fill, &number.to_string(), 14.0, "@lt1", true);
+    shape(drawing, style, [origin[0], origin[1], CALLOUT, CALLOUT], Some((digits, TextAlign::Center, [0.0, 0.0, 0.0, 0.0])));
 }
 
 fn screenshot_details(drawing: &mut Drawing, image: &GraphIcon, callouts: &[Callout], accent: &str, size: f64, frame: [f64; 4], theme: &Theme) -> Result<Drawn> {

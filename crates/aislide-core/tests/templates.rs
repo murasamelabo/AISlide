@@ -715,3 +715,44 @@ fn issue20_undeclared_label_part_is_accepted_and_kept_like_in_native_edits() {
     let original = Package::open(source).unwrap();
     assert_eq!(exported_package(&imported).part(LABEL_PATH).unwrap(), original.part(LABEL_PATH).unwrap());
 }
+
+/// Office takes any form of a color in a theme file.
+#[test]
+fn a_thmx_can_name_its_colors_in_any_form() {
+    let mut package = Package::open(templates::export_thmx(&Theme::default()).unwrap()).unwrap();
+    let path = "theme/theme/theme1.xml";
+    for (color, shown) in [("<a:scrgbClr r=\"100000\" g=\"0\" b=\"21586\"/>", "FF0080"), ("<a:hslClr hue=\"14400000\" sat=\"100000\" lum=\"50000\"/>", "0000FF"), ("<a:sysClr val=\"window\"/>", "FFFFFF"), ("<a:srgbClr val=\"FF0000\"><a:lumMod val=\"50000\"/></a:srgbClr>", "800000")] {
+        let xml = package.text(path).unwrap().to_owned();
+        let (before, rest) = xml.split_once("<a:accent1>").unwrap();
+        package.replace_part(path, format!("{before}<a:accent1>{color}{}", &rest[rest.find("</a:accent1>").unwrap()..]).into_bytes()).unwrap();
+        assert_eq!(templates::load_thmx(package.save().unwrap()).unwrap().colors["accent1"], shown, "{color}");
+    }
+}
+
+/// A color of the system stands in a file by its name, and the value that it had when the file was written may be missing.
+#[test]
+fn a_thmx_with_a_system_color_without_its_value_says_that_it_is_shown_nearly() {
+    let path = "theme/theme/theme1.xml";
+    let import = |color: &str, include_warnings: Option<bool>| {
+        let mut package = Package::open(templates::export_thmx(&Theme::default()).unwrap()).unwrap();
+        let xml = package.text(path).unwrap().to_owned();
+        let (before, rest) = xml.split_once("<a:accent1>").unwrap();
+        package.replace_part(path, format!("{before}<a:accent1>{color}{}", &rest[rest.find("</a:accent1>").unwrap()..]).into_bytes()).unwrap();
+        let mut request = serde_json::json!({"op":"import_template","id":"system","kind":"thmx","base64":STANDARD.encode(package.save().unwrap())});
+        if let Some(include) = include_warnings { request["include_warnings"] = include.into(); }
+        aislide_core::execute_request(request).map_err(|error| error.to_string())
+    };
+    for (color, shown, told) in [
+        ("<a:sysClr val=\"btnFace\"/>", "F0F0F0", Some("(accent1 is btnFace)")), ("<a:sysClr val=\"btnFace\" lastClr=\"ECE9D8\"/>", "ECE9D8", None),
+        ("<a:sysClr val=\"window\"/>", "FFFFFF", Some("(accent1 is window)")), ("<a:sysClr val=\"windowText\"/>", "000000", Some("(accent1 is windowText)")), ("<a:sysClr val=\"window\" lastClr=\"FFFFFF\"/>", "FFFFFF", None),
+        ("<a:srgbClr val=\"2F6DB5\"/>", "2F6DB5", None),
+    ] {
+        let answer = import(color, Some(true)).unwrap();
+        assert_eq!(answer["document"]["deck"]["design"]["theme"]["colors"]["accent1"], shown, "{color}");
+        let warnings: Vec<&str> = answer["warnings"].as_array().unwrap().iter().map(|warning| warning.as_str().unwrap()).collect();
+        assert!(warnings.len() == usize::from(told.is_some()) && warnings.iter().all(|warning| warning.starts_with("THEME_COLORS_APPROXIMATED: theme/theme/theme1.xml") && warning.contains(told.unwrap())), "{color}: {warnings:?}");
+        // Who does not ask for the warnings gets the document alone, as before.
+        for include in [None, Some(false)] { assert_eq!(import(color, include).unwrap(), answer["document"], "{color}"); }
+    }
+    assert!(import("<a:sysClr val=\"nocolor\"/>", Some(true)).unwrap_err().contains("theme color representation"));
+}

@@ -3,7 +3,7 @@
 //! Layers are the master, layout and slide in the order the renderer paints them, so a nested group, an inherited slide
 //! background and an inherited graphic are read the way they are drawn. Text gets a background only when the paint behind it
 //! is known exactly: the topmost opaque solid shape below it that covers its whole frame, or else the background the renderer
-//! paints for the slide. A shape that holds text is its own backdrop only where its outline holds that text: the content
+//! paints for the slide. A solid color with some transparency that covers the frame is mixed with what is found below it. A shape that holds text is its own backdrop only where its outline holds that text: the content
 //! frame the text is drawn in lies inside a rectangle, rounded rectangle or ellipse, or else the laid-out text does (centered
 //! text in a circle or a pill usually does). The outline is read in the shape's own coordinates, so a turned shape is judged
 //! like an upright one. A line is no backdrop of its own: a connector, or the outline of a shape that has no fill, leaves the text
@@ -11,9 +11,9 @@
 //! covered by squares and rectangles a little larger than the paint, so the check errs toward unsupported), while the border of a filled
 //! shape is an edge of that fill. The shadow, glow and reflection of a shape reach past it, out to the extent
 //! the renderer draws them, and text there is unsupported unless a shape above them covers it. A partial cover, a picture, chart or
-//! table, a gradient, transparency, a soft edge, an outline this module cannot measure (a custom path or another preset), or rotation
+//! table, a gradient, a soft edge, an outline this module cannot measure (a custom path or another preset), or rotation
 //! and skew when the background has to be found behind the text is reported with a reason. Nothing is guessed to be white.
-use crate::{model::{Deck, Element, TextAlign, VerticalAlign}, visual::VisualStyle};
+use crate::{design::Theme, model::{Deck, Element, TextAlign, VerticalAlign}, visual::VisualStyle};
 use kurbo::{Affine, Point, Rect};
 use std::collections::BTreeMap;
 
@@ -28,7 +28,8 @@ pub(crate) const TEXT_STYLE: &str = "text_highlight_or_baseline";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Backdrop {
-    /// One solid color as written (`@lt1` or `RRGGBB`), behind the whole text frame.
+    /// One solid color as written (`@lt1` or `RRGGBB`), behind the whole text frame. Where transparent colors lie above each other it is what
+    /// they show together.
     Solid(String),
     /// Why the paint behind the text is not known exactly.
     Unsupported(&'static str),
@@ -43,15 +44,16 @@ pub(crate) struct TextBackdrop {
 
 enum Geometry { Rect(Rect), RoundRect(Rect, f64), Ellipse(Rect), Convex(Vec<Point>), Other }
 
-enum Paint { Solid(String, Geometry), Unknown(&'static str), Line(Vec<[Point; 4]>) }
+enum Paint { Solid(String, Geometry), Veil(String, f64, Geometry), Unknown(&'static str), Line(Vec<[Point; 4]>) }
 
 struct Painter { frame: Rect, paint: Paint }
 
-enum Fill { Nothing, Solid(String), Unknown(&'static str) }
+/// `Veil` is a solid color that lets a part of what is below shine through.
+enum Fill { Nothing, Solid(String), Veil(String, f64), Unknown(&'static str) }
 
 /// What a text-bearing shape lays under its own text. Its outline is kept in the shape's own coordinates, where a turn or a
 /// group's scale changes nothing about whether the text sits inside it.
-enum OwnPaint<'a> { Nothing, Unknown(&'static str), Solid(Own<'a>) }
+enum OwnPaint<'a> { Nothing, Unknown(&'static str), Solid(Own<'a>), Veil(Own<'a>, f64) }
 
 struct Own<'a> { color: String, shape: &'a Element, outline: Geometry, frame: Rect }
 
@@ -68,10 +70,21 @@ pub(crate) fn text_backdrops(deck: &Deck, page: usize) -> BTreeMap<String, TextB
     let mut sites = Vec::new();
     let context = Context { transform: Affine::IDENTITY, faded: false, hidden: false };
     for (index, (_, elements)) in layers.iter().enumerate() { walk(elements, &context, index + 1 == layers.len(), &mut painters, &mut sites); }
+    let theme = crate::design::slide_theme(slide, deck.design.as_ref());
+    for site in &mut sites {
+        // The words of a transparent shape stand on its color and what is below all of it, together.
+        site.own = match std::mem::replace(&mut site.own, OwnPaint::Nothing) {
+            OwnPaint::Veil(own, opacity) => match backdrop(site, &painters, background, theme) {
+                Backdrop::Solid(below) => mixed(&own.color, opacity, &below, theme).map_or(OwnPaint::Unknown(BACKGROUND_NOT_SOLID), |color| OwnPaint::Solid(Own { color, ..own })),
+                Backdrop::Unsupported(reason) => OwnPaint::Unknown(reason),
+            },
+            own => own,
+        };
+    }
     let mut backdrops: Vec<Option<Backdrop>> = sites.iter().map(|site| match &site.own {
-        OwnPaint::Nothing => Some(backdrop(site, &painters, background)),
+        OwnPaint::Nothing => Some(backdrop(site, &painters, background, theme)),
         OwnPaint::Unknown(reason) => Some(Backdrop::Unsupported(reason)),
-        OwnPaint::Solid(own) => own.settle(),
+        OwnPaint::Solid(own) | OwnPaint::Veil(own, _) => own.settle(),
     }).collect();
     // A frame that reaches outside its shape's outline is left to the text itself; one pass measures every such shape.
     let open: Vec<usize> = (0..sites.len()).filter(|&index| backdrops[index].is_none()).collect();
@@ -104,11 +117,14 @@ fn walk<'a>(elements: &'a [Element], parent: &Context, slide_layer: bool, painte
         if slide_layer {
             if let Element::Text { text, .. } | Element::Shape { text, .. } = element {
                 if !text.trim().is_empty() {
-                    sites.push(Site { id: id.to_owned(), before: painters.len(), frame, scale: (a.hypot(b).min(c.hypot(d)) * 1e6).round() / 1e6, aligned, faded, own: own_paint(element, style, &fill) });
+                    sites.push(Site { id: id.to_owned(), before: painters.len(), frame, scale: (a.hypot(b).min(c.hypot(d)) * 1e6).round() / 1e6, aligned, faded, own: own_paint(element, style, &fill, parent.transform.determinant() < 0.0) });
                 }
             }
         }
         if !hidden { if let Some(painter) = effect_painter(element, style, transform) { painters.push(painter); } }
+        // The tip of a callout lies outside its frame.
+        let [left, top, right, bottom] = crate::preset_shapes::painted(element);
+        let painted = transform.transform_rect_bbox(Rect::new(left, top, right, bottom));
         if let Element::Group { view_width, view_height, children, .. } = element {
             if *view_width > 0.0 && *view_height > 0.0 {
                 let context = Context { transform: transform * Affine::scale_non_uniform(width / view_width, height / view_height), faded, hidden };
@@ -117,16 +133,31 @@ fn walk<'a>(elements: &'a [Element], parent: &Context, slide_layer: bool, painte
             continue;
         }
         if hidden { continue; }
-        if let Some(painter) = line_painter(element, style, transform, frame, width, height) { painters.push(painter); }
+        if let Some(painter) = line_painter(element, style, transform, painted, width, height) { painters.push(painter); }
         match fill {
             Fill::Nothing => {}
-            Fill::Unknown(reason) => painters.push(Painter { frame, paint: Paint::Unknown(reason) }),
-            Fill::Solid(color) => painters.push(Painter { frame, paint: if aligned { Paint::Solid(color, geometry(element, style, transform, frame)) } else { Paint::Unknown(UNSUPPORTED_BACKDROP) } }),
+            Fill::Unknown(reason) => painters.push(Painter { frame: painted, paint: Paint::Unknown(reason) }),
+            Fill::Solid(_) | Fill::Veil(..) if !aligned => painters.push(Painter { frame: painted, paint: Paint::Unknown(UNSUPPORTED_BACKDROP) }),
+            Fill::Solid(color) => painters.push(Painter { frame: painted, paint: Paint::Solid(color, geometry(element, style, transform, frame)) }),
+            Fill::Veil(color, opacity) => painters.push(Painter { frame: painted, paint: Paint::Veil(color, opacity, geometry(element, style, transform, frame)) }),
         }
     }
 }
 
-/// What an element paints over its area: a plain opaque solid, something that is not one, or nothing.
+/// What `over` shows where it covers `below` with this opacity. Screens and PowerPoint mix the values of the channels as they are.
+fn mixed(over: &str, opacity: f64, below: &str, theme: Option<&Theme>) -> Option<String> {
+    let channels = |color: &str| -> Option<[f64; 3]> {
+        let color = crate::design::resolve_color(color, theme);
+        if color.len() != 6 || !color.is_ascii() { return None; }
+        let channel = |at: usize| u8::from_str_radix(&color[at..at + 2], 16).ok().map(f64::from);
+        Some([channel(0)?, channel(2)?, channel(4)?])
+    };
+    let (over, below) = (channels(over)?, channels(below)?);
+    let [red, green, blue] = [0, 1, 2].map(|index| (over[index] * opacity + below[index] * (1.0 - opacity)).round() as u8);
+    Some(format!("{red:02X}{green:02X}{blue:02X}"))
+}
+
+/// What an element paints over its area: a plain solid, something that is not one, or nothing.
 fn fill_of(element: &Element, style: &VisualStyle, faded: bool) -> Fill {
     let transparent = style.opacity.is_some_and(|opacity| opacity <= 0.0);
     let fill = match element {
@@ -135,8 +166,8 @@ fn fill_of(element: &Element, style: &VisualStyle, faded: bool) -> Fill {
         _ => return Fill::Nothing,
     };
     if fill == "none" || transparent { Fill::Nothing }
-    else if faded || style.opacity.is_some_and(|opacity| opacity < 1.0) || style.gradient.is_some() || style.soft_edge.is_some_and(|radius| radius > 0.0) { Fill::Unknown(BACKGROUND_NOT_SOLID) }
-    else { Fill::Solid(fill.to_owned()) }
+    else if faded || style.gradient.is_some() || style.soft_edge.is_some_and(|radius| radius > 0.0) { Fill::Unknown(BACKGROUND_NOT_SOLID) }
+    else { match style.opacity { Some(opacity) if opacity < 1.0 => Fill::Veil(fill.to_owned(), opacity), _ => Fill::Solid(fill.to_owned()) } }
 }
 
 fn geometry(element: &Element, style: &VisualStyle, transform: Affine, frame: Rect) -> Geometry {
@@ -163,9 +194,12 @@ fn geometry(element: &Element, style: &VisualStyle, transform: Affine, frame: Re
 }
 
 /// The background of text that has no paint of its own: the nearest painter below it, or else the slide's background.
-fn backdrop(site: &Site, painters: &[Painter], background: &str) -> Backdrop {
+fn backdrop(site: &Site, painters: &[Painter], background: &str, theme: Option<&Theme>) -> Backdrop {
     if !site.aligned { return Backdrop::Unsupported(TRANSFORMED_TEXT); }
     if site.faded { return Backdrop::Unsupported(BACKGROUND_NOT_SOLID); }
+    // Transparent colors between the text and its backdrop, from the top one down.
+    let mut veils: Vec<(&str, f64)> = Vec::new();
+    let through = |veils: &[(&str, f64)], ground: &str| veils.iter().rev().try_fold(ground.to_owned(), |below, (over, opacity)| mixed(over, *opacity, &below, theme)).map_or(Backdrop::Unsupported(BACKGROUND_NOT_SOLID), Backdrop::Solid);
     for painter in painters[..site.before].iter().rev() {
         if !overlaps(painter.frame, site.frame) { continue; }
         return match &painter.paint {
@@ -173,13 +207,15 @@ fn backdrop(site: &Site, painters: &[Painter], background: &str) -> Backdrop {
             // the paint under it is not one color.
             Paint::Line(quads) if !quads.iter().any(|quad| meets(quad, site.frame)) => continue,
             Paint::Line(_) => Backdrop::Unsupported(UNSUPPORTED_BACKDROP),
-            Paint::Solid(color, shape) if shape.covers(site.frame) => Backdrop::Solid(color.clone()),
+            Paint::Solid(color, shape) if shape.covers(site.frame) => through(&veils, color),
+            Paint::Veil(color, opacity, shape) if shape.covers(site.frame) => { veils.push((color, *opacity)); continue; }
             Paint::Solid(_, Geometry::Other) => Backdrop::Unsupported(UNSUPPORTED_BACKDROP),
             Paint::Solid(..) => Backdrop::Unsupported(PARTIAL_COVER),
+            Paint::Veil(..) => Backdrop::Unsupported(BACKGROUND_NOT_SOLID),
             Paint::Unknown(reason) => Backdrop::Unsupported(reason),
         };
     }
-    Backdrop::Solid(background.to_owned())
+    through(&veils, background)
 }
 
 fn overlaps(first: Rect, second: Rect) -> bool {
@@ -301,16 +337,19 @@ fn meets(quad: &[Point; 4], frame: Rect) -> bool {
     })
 }
 
-fn own_paint<'a>(element: &'a Element, style: &VisualStyle, fill: &Fill) -> OwnPaint<'a> {
-    let Element::Shape { width, height, format, .. } = element else { return OwnPaint::Nothing; };
+// `mirrored` says that the groups around the element mirror it. The outlines measured here look the same in a mirror.
+fn own_paint<'a>(element: &'a Element, style: &VisualStyle, fill: &Fill, mirrored: bool) -> OwnPaint<'a> {
+    let Element::Shape { width, height, .. } = element else { return OwnPaint::Nothing; };
+    let own = |color: &str| {
+        // Words that reach out of this frame stay inside the form, or else are reported as an overflow.
+        let [x, y, text_width, text_height] = element.content_frame_in(mirrored);
+        Own { color: color.to_owned(), shape: element, outline: geometry(element, style, Affine::IDENTITY, Rect::new(0.0, 0.0, *width, *height)), frame: Rect::new(x, y, x + text_width, y + text_height) }
+    };
     match fill {
         Fill::Nothing => OwnPaint::Nothing,
         Fill::Unknown(reason) => OwnPaint::Unknown(reason),
-        Fill::Solid(color) => {
-            // The renderer clips a shape's text to this frame, so no glyph is drawn outside it.
-            let [x, y, text_width, text_height] = format.content_frame(*width, *height, true);
-            OwnPaint::Solid(Own { color: color.clone(), shape: element, outline: geometry(element, style, Affine::IDENTITY, Rect::new(0.0, 0.0, *width, *height)), frame: Rect::new(x, y, x + text_width, y + text_height) })
-        }
+        Fill::Solid(color) => OwnPaint::Solid(own(color)),
+        Fill::Veil(color, opacity) => OwnPaint::Veil(own(color), *opacity),
     }
 }
 
@@ -333,28 +372,26 @@ impl Own<'_> {
     }
 }
 
-/// Where the text of a shape is drawn inside its content frame, from the size it measures and how it is aligned. `None` when
+/// Where the text of a shape or a text box is drawn inside its content frame, from the size it measures and how it is aligned. `None` when
 /// that is not known for sure: a warped shape, or paragraphs that carry tabs.
-fn laid_out_text(shape: &Element, frame: Rect, width: f64, height: f64) -> Option<Rect> {
-    let Element::Shape { text, font_size, visual, format, .. } = shape else { return None; };
+pub(crate) fn laid_out_text(shape: &Element, frame: Rect, width: f64, height: f64) -> Option<Rect> {
+    let shape = &*crate::autofit::drawn(shape);
+    let (Element::Shape { text, font_size, visual, format, .. } | Element::Text { text, font_size, visual, format, .. }) = shape else { return None; };
     if visual.as_ref().is_some_and(|style| style.text_warp.is_some()) { return None; }
-    let (mirrored_x, mirrored_y) = visual.as_ref().map_or((false, false), |style| (style.flip_h, style.flip_v));
-    let paragraphs = crate::rich_text::paragraphs(text, format);
+    let paragraphs = crate::rich_text::shown(text, format);
     if paragraphs.iter().any(|paragraph| !paragraph.tabs.is_empty() || paragraph.runs.iter().any(|run| run.text.contains('\t'))) { return None; }
     let alignment = paragraphs.first()?.alignment.unwrap_or(format.alignment);
-    // Lines of one alignment and no indent share one edge or center; anything else may use the frame's whole width. A mirrored
-    // shape draws its text mirrored too, so along the mirrored axis the whole frame is allowed.
-    let shared = paragraphs.iter().all(|paragraph| paragraph.alignment.unwrap_or(format.alignment) == alignment && crate::rich_text::paragraph_insets(paragraph, format, *font_size) == (0.0, 0.0));
+    // Lines of one alignment and no indent share one edge or center; anything else may use the frame's whole width.
+    let shared = paragraphs.iter().all(|paragraph| paragraph.alignment.unwrap_or(format.alignment) == alignment && crate::rich_text::paragraph_indents(paragraph, format, *font_size) == (0, 0));
     let (width, height) = (width.min(frame.width()), height.min(frame.height()));
     let (left, right) = match alignment {
-        _ if !shared || mirrored_x => (frame.x0, frame.x1),
+        _ if !shared => (frame.x0, frame.x1),
         TextAlign::Left => (frame.x0, frame.x0 + width),
         TextAlign::Center => (frame.x0 + (frame.width() - width) / 2.0, frame.x0 + (frame.width() + width) / 2.0),
         TextAlign::Right => (frame.x1 - width, frame.x1),
         TextAlign::Justify => (frame.x0, frame.x1),
     };
     let (top, bottom) = match format.vertical {
-        _ if mirrored_y => (frame.y0, frame.y1),
         VerticalAlign::Top => (frame.y0, frame.y0 + height),
         VerticalAlign::Middle => (frame.y0 + (frame.height() - height) / 2.0, frame.y0 + (frame.height() + height) / 2.0),
         VerticalAlign::Bottom => (frame.y1 - height, frame.y1),
@@ -488,8 +525,7 @@ mod tests {
             crate::model::validate_deck(&deck).unwrap();
             let slide = &deck.slides[0];
             let element = &slide.elements[0];
-            let Element::Shape { width, height, format, .. } = element else { unreachable!() };
-            let [x, y, frame_width, frame_height] = format.content_frame(*width, *height, true);
+            let [x, y, frame_width, frame_height] = element.content_frame();
             let frame = Rect::new(x, y, x + frame_width, y + frame_height);
             let drawn = crate::render::render_validated(&deck, 0, false).unwrap().text.iter()
                 .find(|item| item.element_id == "label").and_then(|item| item.occupied_bounds()).expect("the renderer draws the text");

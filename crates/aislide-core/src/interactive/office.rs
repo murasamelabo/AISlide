@@ -147,7 +147,14 @@ fn export_target(document:&Document,own_addin:Option<(&str,&str)>,labs:&[super::
             return Err(Error::Invalid("JavaScript lab selections must identify unique existing managed interactive components".into()));
         }
     }
-    if managed.iter().any(|part| part.stale) { return Err(Error::Conflict("interactive metadata is stale; do not replace manually edited content with active playback".into())); }
+    if let Some(part) = managed.iter().find(|part| part.stale) {
+        let why = match crate::parts::state::former_page(part, (document.deck.width, document.deck.height)) {
+            _ if part.edited() => "was edited after it was drawn. Undo that edit".into(),
+            Some((width, height)) => format!("got another size with its page. Bring the page back to {width} x {height} with resize_canvas and mode scale"),
+            None => "came from a page of other proportions. Undo the change of the page".to_owned(),
+        };
+        return Err(Error::Conflict(format!("interactive metadata is stale; do not replace manually edited content with active playback: {} on slide {} {why}, or insert the part again", part.element_id, part.slide_id)));
+    }
     let static_export = crate::document::export_presentation(document)?;
     let bytes = STANDARD.decode(static_export["base64"].as_str().ok_or_else(||Error::Invalid("static export omitted its PPTX".into()))?).map_err(|_|Error::Invalid("static export base64".into()))?;
     let mut package = Package::open(bytes)?;
@@ -167,9 +174,16 @@ fn export_target(document:&Document,own_addin:Option<(&str,&str)>,labs:&[super::
         let theme=crate::design::slide_theme(slide,document.deck.design.as_ref()).unwrap_or(&fallback);
         let mut spec=part.spec.clone();
         let (_,x,y,width,height)=element.bounds();
+        // On a page that is larger than the usual one a part without a layout is drawn as there and brought to its size with its text, and so are its views. A
+        // frame that is too small for such a part stays so.
+        let factor=(width/1152.0).min(height/512.0);
+        let usual=spec.layout.is_none() && crate::canvas::share((f64::from(document.deck.width),f64::from(document.deck.height))).0>1.0;
+        let larger=if usual && (factor>1.0 || super::javascript_lab::supports_frame(width,height)) {factor} else {1.0};
+        let (across,down)=(width/larger,height/larger);
         let show_title=spec.layout.as_ref().is_none_or(|layout|layout.show_title);
-        spec.layout=Some(crate::parts::PartLayout { x,y,width,height,show_title,fit: crate::parts::PartFit::Stretch });
-        let payload=compile(&part.element_id,&spec,Some(theme.clone()))?;
+        spec.layout=Some(crate::parts::PartLayout { x,y,width:across,height:down,show_title,fit: crate::parts::PartFit::Stretch });
+        let mut payload=compile(&part.element_id,&spec,Some(theme.clone()))?;
+        for view in payload["views"].as_array_mut().into_iter().flatten() { view["element"]["width"]=json!(width);view["element"]["height"]=json!(height); }
         let serialized=serde_json::to_string(&payload)?;
         total_payload+=serialized.len();
         if total_payload>16*1024*1024 { return Err(Error::Limit("compiled PowerPoint interaction data exceeds 16 MiB".into())); }
@@ -201,10 +215,10 @@ fn export_target(document:&Document,own_addin:Option<(&str,&str)>,labs:&[super::
             // The observed Copilot property contains a JSON string, not raw HTML or a settings object.
             let html=if let Some(lab)=labs.iter().find(|lab|lab.slide_id==part.slide_id && lab.element_id==part.element_id) {
                 let PartData::Interactive{spec:interactive}=&part.spec.data else {return Err(Error::Invalid("JavaScript lab source metadata missing".into()));};
-                if !super::javascript_lab::supports_frame(width,height) {
+                if !super::javascript_lab::supports_frame(across,down) {
                     return Err(Error::Invalid(format!("{}; slide {} element {} is {width}x{height}: enlarge its frame to at least 960x480, or leave it out of javascript_labs to export its typed content",super::javascript_lab::CANVAS_REQUIREMENT,part.slide_id,part.element_id)));
                 }
-                super::javascript_lab::html(lab.kind,&part.spec.title,&interactive.source,width,height)?
+                super::javascript_lab::html(lab.kind,&part.spec.title,&interactive.source,across,down)?
             } else {standalone_html(&payload)?};
             let encoded=serde_json::to_string(&html)?;
             total_payload+=encoded.len();

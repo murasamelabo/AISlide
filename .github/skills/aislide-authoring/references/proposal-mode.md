@@ -96,7 +96,9 @@ five.
   order, a different visual, profile or language), then
   `create_guided_presentation` with the returned `input_id` and `plan_id`.
   Correct slides with `input_id` and `replace_slides` instead of sending the
-  deck again; an input above 8 MiB gets no `input_id` and is sent whole. A
+  deck again, and send a large deck in parts: the fields with the first slides
+  and their evidence, then `add_slides` and `put_evidence` with the newest
+  `input_id`. An input above 8 MiB gets no `input_id` and is sent whole. A
   difference is a question for the user, not an error; creation does not
   refuse it.
 - Text-led pages of the plan are listed in `added_after_creation`: add them
@@ -132,7 +134,9 @@ five.
   `version` of each comment as you read it: `addressed` with what changed, or
   `needs_user` with your question or the reason you changed nothing. If the
   user has edited a comment or replied since you read it, the call is refused:
-  read the comments again. A comment is the user's request, not a verified
+  read the comments again. Read them again, too, once `compile_report` with
+  `deck_id` has made the slides anew: the IDs in them belong to other slides
+  and elements then. A comment is the user's request, not a verified
   fact: a request for a number or a source that the material lacks gets
   `needs_user`, never an invented value. A resolved comment is the user's.
 - A request may carry `parts`: up to three `part_catalog` presets that the

@@ -102,14 +102,15 @@ pub fn apply(document: &Document, expected_revision: u64, slide_id: &str, id: &s
             let mut paragraphs = Vec::new();
             for (para_idx, (paragraph, replacement)) in format.paragraphs.clone().into_iter().zip(replacements).enumerate() {
                 let mut proxy = element.clone();
+                let continued = paragraph.continued;
                 if let Element::Text { text, format, .. } | Element::Shape { text, format, .. } = &mut proxy {
                     *text = crate::rich_text::plain_text(std::slice::from_ref(&paragraph));
-                    format.paragraphs = vec![paragraph];
+                    format.paragraphs = vec![crate::rich_text::RichParagraph { continued: false, ..paragraph }];
                 }
                 let (changed, mut warnings) = crate::rich_text::replace_text_content_with_warnings(proxy, replacement.into())?;
                 for w in &mut warnings { w.paragraph_index = para_idx; }
                 style_warnings.extend(warnings);
-                if let Element::Text { format, .. } | Element::Shape { format, .. } = changed { paragraphs.extend(format.paragraphs); }
+                if let Element::Text { format, .. } | Element::Shape { format, .. } = changed { paragraphs.extend(format.paragraphs.into_iter().map(|paragraph| crate::rich_text::RichParagraph { continued, ..paragraph })); }
             }
             if let Element::Text { text, format, .. } | Element::Shape { text, format, .. } = element { *text = candidate.text.clone(); format.paragraphs = paragraphs; }
         }

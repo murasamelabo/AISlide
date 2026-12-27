@@ -2,7 +2,7 @@
 import { flushSync } from 'react-dom'
 import { ReactFlow, Background, Controls, Handle, Position, ConnectionMode, NodeResizer, BaseEdge, EdgeText, MarkerType, applyNodeChanges, applyEdgeChanges, getSmoothStepPath, getStraightPath, useUpdateNodeInternals } from '@xyflow/react'
 import type { Node, Edge, NodeProps, EdgeProps, NodeChange, EdgeChange, Connection } from '@xyflow/react'
-import { Square, RectangleHorizontal, Circle, Diamond, Database, Cloud, Plus, Trash2, Undo2, Redo2, AlignLeft, AlignCenter, AlignCenterHorizontal, AlignRight, AlignStartVertical, AlignCenterVertical, AlignEndVertical, Bold, Grid2X2, Code2, Eye, MousePointer2, Copy, Check, Sticker, ArrowLeft, ChevronDown, ChevronUp } from 'lucide-react'
+import { Square, RectangleHorizontal, Circle, Diamond, Database, Cloud, Plus, Trash2, Undo2, Redo2, AlignLeft, AlignCenter, AlignCenterHorizontal, AlignRight, AlignStartVertical, AlignCenterVertical, AlignEndVertical, Bold, Grid2X2, Workflow, Code2, Eye, MousePointer2, Copy, Check, Sticker, ArrowLeft, ChevronDown, ChevronUp, X } from 'lucide-react'
 import { AislideClient } from '../../../packages/client/index.mjs'
 import { core } from './api'
 import { Content } from './SlideSurface'
@@ -12,7 +12,7 @@ import { Tool } from './Tool'
 import { ContextMenu } from './ContextMenu'
 import type { MenuCommand, MenuPosition } from './ContextMenu'
 import { cssColor } from './design'
-import type { AssetInput, GraphCatalog, GraphSpec, GraphNode, GraphEdge, GraphGroup, GraphNodeKind, GraphOperation, GraphIcon, GraphDiagnostics, Element, Theme } from './types'
+import type { AssetInput, GraphCatalog, GraphSpec, GraphNode, GraphEdge, GraphGroup, GraphNodeKind, GraphOperation, GraphIcon, GraphDiagnostics, Element, PartLayout, Theme } from './types'
 import '@xyflow/react/dist/style.css'
 import './graph-editor.css'
 
@@ -93,7 +93,7 @@ function GraphNodeView({ id, data, selected }: NodeProps<GraphFlowNode>) {
   const updateNodeInternals = useUpdateNodeInternals()
   useEffect(() => { updateNodeInternals(id) }, [id, data.ports, updateNodeInternals])
   return <div className={`graph-node-content ${data.boundary ? 'graph-boundary' : ''}`}>
-    {(data.boundary || node.presentation !== 'icon') && <ShapeSurface preset={data.boundary ? 'rect' : kinds[node.kind ?? 'rectangle'].preset} fill={cssColor(item.fill ?? (data.boundary ? '@lt2' : '@lt1'), data.theme)} stroke={cssColor(item.stroke ?? '@accent1', data.theme)} strokeWidth={1.5} width={item.width ?? 176} height={item.height ?? 80} nativeGeometry={Boolean(data.ports?.length)} />}
+    {(data.boundary || node.presentation !== 'icon') && <ShapeSurface preset={data.boundary ? 'rect' : kinds[node.kind ?? 'rectangle'].preset} fill={cssColor(item.fill ?? (data.boundary ? '@lt2' : '@lt1'), data.theme)} stroke={cssColor(item.stroke ?? '@accent1', data.theme)} strokeWidth={1.5} width={item.width ?? 176} height={item.height ?? 80} />}
     {data.icon && <div className="graph-node-icon" style={{ left: data.icon.x - item.x, top: data.icon.y - item.y, width: data.icon.width, height: data.icon.height }}><Content element={data.icon} theme={data.theme} /></div>}
     {data.labels.map((label) => <div key={label.id} className="graph-fitted-label" style={{ left: label.x - item.x, top: label.y - item.y, width: label.width, height: label.height }}><Content element={label} theme={data.theme} /></div>)}
     <NodeResizer isVisible={selected} minWidth={64} minHeight={40} maxWidth={1152} maxHeight={data.maxHeight} onResizeEnd={(_event, bounds) => data.resize(id, bounds)} />
@@ -216,13 +216,10 @@ function EdgeProperties({ edge, nodes, contentTop, theme, onApply }: { edge: Gra
   return <form className="graph-properties-form" onSubmit={(event) => { event.preventDefault(); onApply(draft) }}>
     <label className="field">Label<input aria-label="Edge label" maxLength={64} value={draft.label ?? ''} onChange={(event) => setDraft({ ...draft, label: event.target.value })} /></label>
     {(['source', 'target'] as const).map((key) => <div className="graph-connection-fields" key={key}><label className="field">{key}<select aria-label={`Edge ${key}`} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}>{nodes.map((node) => <option key={node.id} value={node.id}>{node.label}</option>)}</select></label><label className="field">Port<select aria-label={`Edge ${key} port`} value={draft[`${key}_port`] ?? 'auto'} onChange={(event) => setDraft({ ...draft, [`${key}_port`]: event.target.value })}>{['auto', 'top', 'left', 'bottom', 'right'].map((port) => <option key={port}>{port}</option>)}</select></label></div>)}
-    {(['source', 'target'] as const).map((end) => {
-      const kind = nodes.find((node) => node.id === draft[end])?.kind
-      const unsupported = kind === 'cloud' || kind === 'cylinder'
-      return <label className="field" key={end} title={unsupported ? 'Offsets are unsupported for cloud and cylinder nodes.' : undefined}>{end} offset<input aria-label={`Edge ${end} offset`} required type="number" min={unsupported ? 0 : -0.5} max={unsupported ? 0 : 0.5} step="any" value={Number.isFinite(draft[`${end}_offset`] ?? 0) ? draft[`${end}_offset`] ?? 0 : ''} onChange={(event) => setDraft({ ...draft, [`${end}_offset`]: event.currentTarget.valueAsNumber })} /></label>
-    })}
+    {(['source', 'target'] as const).map((end) => <label className="field" key={end}>{end} offset<input aria-label={`Edge ${end} offset`} required type="number" min={-0.5} max={0.5} step="any" value={Number.isFinite(draft[`${end}_offset`] ?? 0) ? draft[`${end}_offset`] ?? 0 : ''} onChange={(event) => setDraft({ ...draft, [`${end}_offset`]: event.currentTarget.valueAsNumber })} /></label>)}
     <label className="field">Route<select aria-label="Edge route" value={draft.route ?? 'straight'} onChange={(event) => {
       const next = { ...draft, route: event.target.value as GraphEdge['route'] }
+      if (next.route !== 'elbow') delete next.bend
       if (next.route !== 'manual') delete next.waypoints
       else if (!next.waypoints?.length) {
         const source = nodes.find((node) => node.id === next.source)!, target = nodes.find((node) => node.id === next.target)!
@@ -271,7 +268,7 @@ function NativePreview({ element, theme }: { element: Element; theme?: Theme }) 
   return <div ref={container} className="graph-native-preview"><div className="graph-native-frame" style={{ height: 512 * scale }}><div style={{ transform: `scale(${scale})`, transformOrigin: 'top left', width: 1152, height: 512 }}><Content element={element} theme={theme} /></div></div></div>
 }
 
-export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy }: { catalog: GraphCatalog; initial?: GraphSpec; theme?: Theme; editing: boolean; onApply: (spec: GraphSpec) => Promise<void>; onBusy: (busy: boolean) => void }) {
+export function GraphEditor({ catalog, initial, theme, layout, editing, onApply, onBusy }: { catalog: GraphCatalog; initial?: GraphSpec; theme?: Theme; layout?: PartLayout; editing: boolean; onApply: (spec: GraphSpec) => Promise<void>; onBusy: (busy: boolean) => void }) {
   const [spec, setSpec] = useState<GraphSpec>(() => structuredClone(initial ?? catalog.examples[0].spec))
   const current = useRef(spec)
   const [nodes, setNodes] = useState<GraphFlowNode[]>([])
@@ -293,6 +290,8 @@ export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy 
   const [findingsOpen, setFindingsOpen] = useState(false)
   const [heldFindings, setHeldFindings] = useState<GraphDiagnostics['findings']>([])
   const findingsList = useRef<HTMLUListElement>(null)
+  const statusText = useRef<HTMLParagraphElement>(null)
+  const findingsFocused = useRef(false)
   // On a narrow screen the editor scrolls as one page; without this a list opened below the visible part would look as if the button did nothing.
   useEffect(() => { if (findingsOpen) findingsList.current?.scrollIntoView({ block: 'nearest' }) }, [findingsOpen])
   const [error, setError] = useState('')
@@ -392,7 +391,7 @@ export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy 
     gate.current = true; setBusy(true); onBusy(true); setError(''); setDiagnostics(null)
     try {
       await previewQueue
-      const candidate = operations ? await client.transformGraph(next, operations) : next
+      const candidate = operations ? await client.transformGraph(next, operations, { theme, layout }) : next
       const rendered = await client.createGraph({ id: 'graph-preview', spec: candidate, theme, include_diagnostics: true })
       if (record && JSON.stringify(current.current) !== JSON.stringify(candidate)) remember(current.current)
       install(candidate, rendered.element, rendered.diagnostics)
@@ -539,11 +538,14 @@ export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy 
   const locked = busy || view !== 'edit' || Boolean(iconTarget)
   const contentTop = spec.show_title === false ? 0 : 88
   const nested = Boolean(spec.groups?.some((group) => group.parent))
-  // There are no diagnostics while a preview runs. An open list keeps the last findings until the next ones arrive: taking it away and putting it back resized the workspace twice without a toggle, under a pointer that may be pressing one of its buttons.
+  // There are no diagnostics while a preview runs. The last findings stay until the next ones arrive: taking an open list away and putting it back resized the workspace twice without a toggle, under a pointer that may be pressing one of its buttons, and a toggle that went away took the keyboard focus with it.
   if (diagnostics && heldFindings !== diagnostics.findings) setHeldFindings(diagnostics.findings)
   // A result without findings closes the list for good, so later findings wait for the user's own toggle.
   if (diagnostics && !diagnostics.findings.length && findingsOpen) setFindingsOpen(false)
-  const findings = diagnostics?.findings ?? (findingsOpen ? heldFindings : [])
+  const findings = diagnostics?.findings ?? heldFindings
+  const hasFindings = findings.length > 0
+  // The browser gives the focus of a removed element to the page. React reports no blur for it, so the note about the focus is still there.
+  useEffect(() => { if (!hasFindings && findingsFocused.current) { findingsFocused.current = false; statusText.current?.focus() } }, [hasFindings])
   const menuCommands: MenuCommand[] = [
     { label: 'Undo diagram edit', icon: Undo2, action: () => void restore(false), disabled: locked || !history.past.length },
     { label: 'Redo diagram edit', icon: Redo2, action: () => void restore(true), disabled: locked || !history.future.length },
@@ -554,6 +556,7 @@ export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy 
     { label: 'Delete selection', icon: Trash2, action: () => perform([{ op: 'remove', ids: selected }]), disabled: locked || !selected.length, danger: true },
     ...(['left', 'center', 'right', 'top', 'middle', 'bottom'] as const).map((alignment, index) => ({ label: `Align ${alignment}`, icon: AlignLeft, action: () => perform([{ op: 'align', ids: selected, alignment }]), disabled: locked || selected.length < 2 || selected.some((id) => !spec.nodes.some((node) => node.id === id)), separator: index === 0 })),
     { label: 'Add rectangle node', icon: Square, action: () => perform([{ op: 'put_node', node: { id: `node-${crypto.randomUUID().slice(0, 8)}`, label: 'Rectangle', x: 64, y: contentTop + 32 } }]), disabled: locked, separator: true },
+    { label: 'Arrange along arrows', icon: Workflow, action: () => perform([{ op: 'arrange' }]), disabled: locked },
     { label: 'Grid layout', icon: Grid2X2, action: () => perform([{ op: 'layout', columns: Math.min(4, Math.ceil(Math.sqrt(spec.nodes.length))) }]), disabled: locked || nested },
   ]
   function contextAt(target: HTMLElement, position: MenuPosition) {
@@ -584,6 +587,7 @@ export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy 
       <GraphTool label="Delete graph selection" Icon={Trash2} onClick={() => perform([{ op: 'remove', ids: selected }])} disabled={locked || !selected.length} />
       <GraphTool label="Duplicate node" Icon={Copy} onClick={() => { if (node) perform([{ op: 'put_node', node: { ...node, id: `node-${crypto.randomUUID().slice(0, 8)}`, x: node.x + 24, y: node.y + 24 } }]) }} disabled={locked || !node} />
       {([['left', AlignLeft], ['center', AlignCenterHorizontal], ['right', AlignRight], ['top', AlignStartVertical], ['middle', AlignCenterVertical], ['bottom', AlignEndVertical]] as const).map(([alignment, Icon]) => <GraphTool key={alignment} label={`Align ${alignment}`} Icon={Icon} onClick={() => perform([{ op: 'align', ids: selected, alignment }])} disabled={locked || selected.length < 2 || selected.some((id) => !spec.nodes.some((node) => node.id === id))} />)}
+      <GraphTool label="Arrange along arrows" Icon={Workflow} onClick={() => perform([{ op: 'arrange' }])} disabled={locked} />
       <span className="graph-layout-control" title={nested ? 'Grid layout is unavailable for nested boundaries.' : undefined}><GraphTool label="Grid layout" Icon={Grid2X2} onClick={() => perform([{ op: 'layout', columns: Math.min(4, Math.ceil(Math.sqrt(spec.nodes.length))) }])} disabled={locked || nested} />{nested && <span className="visually-hidden">Grid layout is unavailable for nested boundaries.</span>}</span>
       <label className="checkbox"><input type="checkbox" checked={snap} disabled={locked} onChange={(event) => setSnap(event.target.checked)} />Snap</label>
       <div className="graph-views" role="tablist" aria-label="Diagram views">{([['edit', MousePointer2, 'Canvas'], ['preview', Eye, 'Preview'], ['json', Code2, 'JSON']] as const).map(([mode, Icon, label], index, modes) => <button type="button" key={mode} id={`graph-tab-${mode}`} role="tab" aria-selected={view === mode} aria-controls={`graph-panel-${mode}`} tabIndex={view === mode ? 0 : -1} disabled={busy} onClick={() => void switchView(mode)} onKeyDown={(event) => { const offset = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0; if (offset) { event.preventDefault(); const next = modes[(index + offset + modes.length) % modes.length][0]; void switchView(next).then(() => document.getElementById(`graph-tab-${next}`)?.focus()) } }}><Icon size={16} />{label}</button>)}</div>
@@ -604,14 +608,17 @@ export function GraphEditor({ catalog, initial, theme, editing, onApply, onBusy 
         <div className="graph-new-edge"><label className="field">From<select aria-label="Connect from" value={source} onChange={(event) => setFrom(event.target.value)}>{spec.nodes.map((node) => <option value={node.id} key={node.id}>{node.label}</option>)}</select></label><label className="field">To<select aria-label="Connect to" value={target} onChange={(event) => setTo(event.target.value)}>{spec.nodes.map((node) => <option value={node.id} key={node.id}>{node.label}</option>)}</select></label><button type="button" className="secondary" disabled={source === target} onClick={() => perform([{ op: 'put_edge', edge: { id: `edge-${crypto.randomUUID().slice(0, 8)}`, source, target, route: 'elbow' } }])}><Plus size={16} />Connect nodes</button></div>
       </fieldset>
     </div>
-    {error && <p className="error graph-error" role="alert">{error}</p>}
     {/* Always rendered, with a status row of one height: a section that appeared when a preview finished shrank the workspace and slid under a pointer that was pressing one of its buttons. Only the user's own toggle opens or closes the findings; while a preview runs, an open list stays, marked busy. */}
     <section className="graph-diagnostics" aria-label="Graph diagnostics">
       <div className="graph-diagnostics-status">
-        <p role="status">{diagnostics ? `Diagnostics ${diagnostics.status}${diagnostics.status === 'complete' ? `: ${diagnostics.findings.length} findings` : ': some checks could not be completed.'}` : 'Diagnostics pending'}</p>
-        {findings.length > 0 && <button type="button" aria-expanded={findingsOpen} aria-controls="graph-findings" onClick={() => setFindingsOpen(!findingsOpen)}>{findingsOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}{findingsOpen ? 'Hide findings' : 'Show findings'}</button>}
+        <div className="graph-diagnostics-text">
+        <p role="status" ref={statusText} tabIndex={-1}>{diagnostics ? `Diagnostics ${diagnostics.status}${diagnostics.status === 'complete' ? `: ${diagnostics.findings.length} findings` : ': some checks could not be completed.'}` : 'Diagnostics pending'}</p>
+        {/* Covers the status text: in a row of its own a message took its height from the panels above, under a pointer that may be pressing one of their buttons. */}
+        {error && <div className="error graph-error" role="alert"><span>{error}</span><Tool label="Dismiss error" onClick={() => { setError(''); statusText.current?.focus({ preventScroll: true }) }}><X size={16} /></Tool></div>}
+        </div>
+        {hasFindings && <button type="button" aria-expanded={findingsOpen} aria-controls="graph-findings" onFocus={() => { findingsFocused.current = true }} onBlur={() => { findingsFocused.current = false }} onClick={() => setFindingsOpen(!findingsOpen)}>{findingsOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}{findingsOpen ? 'Hide findings' : 'Show findings'}</button>}
       </div>
-      {findings.length > 0 && <ul ref={findingsList} id="graph-findings" aria-label="Diagnostic findings" aria-busy={!diagnostics} tabIndex={0} hidden={!findingsOpen}>{findings.slice(0, 64).map((finding, index) => <li key={`${finding.code}-${finding.entity_id}-${index}`}><strong>{finding.severity === 'warning' ? 'Warning' : 'Info'}: {finding.entity_id}</strong> {finding.message} <small>{finding.code}</small></li>)}</ul>}
+      {hasFindings && <ul ref={findingsList} id="graph-findings" aria-label="Diagnostic findings" aria-busy={!diagnostics} tabIndex={0} hidden={!findingsOpen} onFocus={() => { findingsFocused.current = true }} onBlur={() => { findingsFocused.current = false }}>{findings.slice(0, 64).map((finding, index) => <li key={`${finding.code}-${finding.entity_id}-${index}`}><strong>{finding.severity === 'warning' ? 'Warning' : 'Info'}: {finding.entity_id}</strong> {finding.message} <small>{finding.code}</small></li>)}</ul>}
     </section>
     <footer className="graph-actions"><span role="status">{busy ? 'Validating diagram' : `${spec.nodes.length} nodes / ${spec.edges?.length ?? 0} connections`}</span><button type="button" className="primary" disabled={busy} onClick={() => void save()}><Check size={18} />{editing ? 'Update graph' : 'Insert graph'}</button></footer>
     {menu && <ContextMenu position={menu} label="Diagram actions" commands={menuCommands} onClose={closeMenu} />}

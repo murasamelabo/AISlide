@@ -3,7 +3,7 @@ use xmlwriter::{Options, XmlWriter};
 
 pub(super) fn required(series: &[ChartSeries], options: &ChartOptions) -> bool {
     series.iter().any(|entry| entry.trendline.is_some() || entry.error_bars.is_some())
-        || [&options.primary_axis, &options.secondary_axis].iter().any(|axis| axis.major_unit.is_some() || axis.minor_unit.is_some() || axis.log_base.is_some() || axis.reverse || axis.number_format.is_some() || axis.label_position.is_some())
+        || [&options.primary_axis, &options.secondary_axis].iter().any(|axis| axis.major_unit.is_some() || axis.minor_unit.is_some() || axis.log_base.is_some() || axis.reverse.is_on() || axis.number_format.is_some() || axis.label_position.is_some())
         || !options.category_axis.is_default()
         || options.data_labels.as_ref().is_some_and(|labels| labels.number_format.is_some())
 }

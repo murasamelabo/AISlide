@@ -50,10 +50,16 @@ fn convert(mut package: Package, expected: &str, target: &str) -> Result<Vec<u8>
     package.save()
 }
 
-pub fn load_potx(id: String, bytes: Vec<u8>) -> Result<Document> {
-    let pptx = convert(Package::open(bytes)?, POTX, PPTX)?;
-    let result = document::open_presentation(id, pptx)?;
-    Ok(serde_json::from_value(result["document"].clone())?)
+pub fn load_potx(id: String, bytes: Vec<u8>) -> Result<Document> { Ok(open_potx(id, bytes, None)?.0) }
+
+/// The document made from a template, and what opening the presentation in it says.
+pub(crate) fn open_potx(id: String, bytes: Vec<u8>, options: Option<&TemplateImportOptions>) -> Result<(Document, Vec<String>)> {
+    let pptx = match options {
+        Some(options) => selection::select(bytes, options)?.save()?,
+        None => convert(Package::open(bytes)?, POTX, PPTX)?,
+    };
+    let mut result = document::open_presentation(id, pptx)?;
+    Ok((serde_json::from_value(result["document"].take())?, serde_json::from_value(result["warnings"].take())?))
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -92,11 +98,7 @@ pub fn inspect_potx_with_options(bytes: Vec<u8>, options: Option<&TemplateImport
     selection::inspect(bytes, options)
 }
 
-pub fn load_potx_with_options(id: String, bytes: Vec<u8>, options: &TemplateImportOptions) -> Result<Document> {
-    let package = selection::select(bytes, options)?;
-    let result = document::open_presentation(id, package.save()?)?;
-    Ok(serde_json::from_value(result["document"].clone())?)
-}
+pub fn load_potx_with_options(id: String, bytes: Vec<u8>, options: &TemplateImportOptions) -> Result<Document> { Ok(open_potx(id, bytes, Some(options))?.0) }
 
 fn strip_sections(package: &mut Package, main: &str) -> Result<()> {
     let xml = package.text(main)?.to_owned(); let parsed = parse(&xml)?;
@@ -124,7 +126,10 @@ pub fn export_potx(document: &Document) -> Result<Vec<u8>> {
     convert(Package::open(bytes)?, PPTX, POTX)
 }
 
-pub fn load_thmx(bytes: Vec<u8>) -> Result<Theme> {
+pub fn load_thmx(bytes: Vec<u8>) -> Result<Theme> { open_thmx(bytes, &mut Vec::new()) }
+
+/// `load_thmx`, which tells in `warnings` which colors the theme has only nearly.
+pub(crate) fn open_thmx(bytes: Vec<u8>, warnings: &mut Vec<String>) -> Result<Theme> {
     let package = Package::open(bytes)?;
     safe(&package)?;
     let main = main_part(&package)?;
@@ -140,7 +145,7 @@ pub fn load_thmx(bytes: Vec<u8>) -> Result<Theme> {
         _ => return Err(Error::Unsupported("not an explicitly declared non-macro THMX theme".into())),
     };
     if content_type(&package, &path)? != THEME || !parse(package.text(&path)?)?.root_element().has_tag_name((A, "theme")) { return Err(Error::Unsupported("THMX theme part type".into())); }
-    crate::native::read_theme(&package, &path)
+    crate::native::read_theme_telling(&package, &path, true, warnings)
 }
 
 pub fn export_thmx(theme: &Theme) -> Result<Vec<u8>> {

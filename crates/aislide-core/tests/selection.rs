@@ -49,6 +49,41 @@ fn translate_is_selection_wide_and_atomic() {
     assert_eq!(serde_json::to_value(&source).unwrap(), before);
 }
 
+/// The frame of a turned object stands upright and may reach over the edge of the page where the object itself does not. A selection with one is
+/// moved and resized like any other, as long as what is drawn stays on the page.
+#[test]
+fn a_turned_object_at_the_edge_is_moved_and_resized() {
+    // It covers 40 by 200 pixels from 10, 100 on.
+    let side = |rotation: f64| serde_json::from_value::<Element>(json!({"type":"shape","id":"side","x":-70,"y":180,"width":200,"height":40,"preset":"rect","fill":"@accent1",
+        "stroke":"@dk1","stroke_width":0,"rotation":rotation,"text":"","font_size":24,"color":"@dk1","bold":false})).unwrap();
+    // Nearly on its side it covers a little more, and lies on the page with its frame as before.
+    for turned in [90.0, 84.0] {
+        let source = deck(vec![side(turned), rect("a", 300.0, 100.0, 100.0, 30.0)]);
+        let moved = run(&source, json!({"op":"translate","ids":["side","a"],"dx":-5,"dy":10}));
+        assert_eq!(moved.deck.slides[0].elements.iter().map(geometry).collect::<Vec<_>>(), [[-75.0, 190.0, 200.0, 40.0], [295.0, 110.0, 100.0, 30.0]]);
+        let resized = run(&source, json!({"op":"resize","ids":["side"],"x":-35,"y":180,"width":100,"height":20}));
+        assert_eq!(geometry(&resized.deck.slides[0].elements[0]), [-35.0, 180.0, 100.0, 20.0]);
+        for beyond in [json!({"op":"translate","ids":["side"],"dx":-20,"dy":0}), json!({"op":"resize","ids":["side"],"x":-100,"y":180,"width":200,"height":40})] {
+            assert!(apply(&source, "slide", &operation(beyond), None).is_err());
+        }
+    }
+    // One that stands upright has no such frame.
+    assert!(apply(&deck(vec![rect("a", 10.0, 10.0, 100.0, 30.0)]), "slide", &operation(json!({"op":"translate","ids":["a"],"dx":-20,"dy":0})), None).is_err());
+}
+
+/// An object that stands on its side has its width along the height of its group. A group that gets twice as wide makes it twice as wide as it is drawn,
+/// which is twice its own height.
+#[test]
+fn an_object_on_its_side_follows_its_group() {
+    let bar = json!({"type":"shape","id":"bar","x":20,"y":80,"width":100,"height":20,"preset":"rect","fill":"@accent1","stroke":"@dk1","stroke_width":0,"rotation":90,"text":"","font_size":24,"color":"@dk1","bold":false});
+    let group = |width: f64| serde_json::from_value::<Element>(json!({"type":"group","id":"group","x":100,"y":100,"width":width,"height":200,"view_width":400,"view_height":200,"children":[bar, rect("a", 200.0, 80.0, 100.0, 20.0)]})).unwrap();
+    let children = |elements: &[Element]| match &elements[0] { Element::Group { children, view_width, view_height, .. } => ([*view_width, *view_height], children.iter().map(geometry).collect::<Vec<_>>()), _ => panic!("expected group") };
+    let resized = run(&deck(vec![group(400.0)]), json!({"op":"resize","ids":["group"],"x":100,"y":100,"width":800,"height":200}));
+    assert_eq!(children(&resized.deck.slides[0].elements), ([800.0, 200.0], vec![[90.0, 70.0, 100.0, 40.0], [400.0, 80.0, 200.0, 20.0]]));
+    let loose = run(&deck(vec![group(800.0)]), json!({"op":"ungroup","ids":["group"]}));
+    assert_eq!(loose.deck.slides[0].elements.iter().map(geometry).collect::<Vec<_>>(), [[190.0, 170.0, 100.0, 40.0], [500.0, 180.0, 200.0, 20.0]]);
+}
+
 #[test]
 fn selection_rejects_empty_duplicate_missing_and_nested_ids() {
     let group: Element = serde_json::from_value(json!({"type":"group","id":"group","x":0,"y":0,"width":200,"height":200,
@@ -424,4 +459,26 @@ fn rich_run_fonts_colors_and_absolute_paragraph_geometry_follow_selection() {
     let mut tiny = source.clone();
     if let Element::Text { format, .. } = &mut tiny.slides[0].elements[0] { format.paragraphs[0].runs[0].style.font_size = Some(8.0); }
     assert!(apply(&tiny, "slide", &operation(json!({"op":"resize","ids":["rich"],"x":0,"y":0,"width":100,"height":50})), None).is_err());
+    // Words that are smaller than that already grow with their text, and stay as they are in one that gets no larger as a whole.
+    if let Element::Text { format, .. } = &mut tiny.slides[0].elements[0] { format.paragraphs[0].runs[0].style.font_size = Some(6.0); }
+    for (height, size) in [(110, 6.6), (100, 6.0)] {
+        let resized = run(&tiny, json!({"op":"resize","ids":["rich"],"x":100,"y":100,"width":220,"height":height}));
+        let Element::Text { format, .. } = &resized.deck.slides[0].elements[0] else { panic!("a text") };
+        assert!((format.paragraphs[0].runs[0].style.font_size.unwrap() - size).abs() < 1e-9);
+    }
+}
+
+/// The versions before left the sizes in the cells of a table as they were when it got smaller, so none of them is a reason to refuse that.
+#[test]
+fn a_table_with_small_words_gets_smaller_and_its_words_stop_where_they_can_still_be_read() {
+    let words = |size: f64| json!({"text_format":{"paragraphs":[{"runs":[{"text":"Words","style":{"font_size":size}}]}]}});
+    let table = serde_json::from_value(json!({"type":"table","id":"table","x":100,"y":100,"width":500,"height":200,"font_size":20,"rows":[["Words","Words","Words"],["A","B","C"]],
+        "format":{"cells":[{"row":0,"column":0,"style":words(6.0)},{"row":0,"column":1,"style":words(9.0)},{"row":0,"column":2,"style":words(20.0)},{"row":1,"column":0,"style":{"text_style":{"font_size":7.0}}}]}})).unwrap();
+    let source = deck(vec![table]);
+    for (scale, expected) in [(0.5, [6.0, 8.0, 10.0, 7.0]), (2.0, [12.0, 18.0, 40.0, 14.0])] {
+        let resized = run(&source, json!({"op":"resize","ids":["table"],"x":100,"y":100,"width":500.0 * scale,"height":200.0 * scale}));
+        let value = serde_json::to_value(&resized.deck.slides[0].elements[0]).unwrap();
+        let sizes = [0, 1, 2, 3].map(|at| { let style = &value["format"]["cells"][at]["style"]; let size = &style["text_format"]["paragraphs"][0]["runs"][0]["style"]["font_size"]; size.as_f64().or(style["text_style"]["font_size"].as_f64()).unwrap() });
+        assert_eq!((sizes, &value["font_size"]), (expected, &json!(20.0 * scale)));
+    }
 }

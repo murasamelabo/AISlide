@@ -21,7 +21,8 @@ fn every_preset_resolves_its_own_frames_spacing_and_type_scale() {
         assert_eq!(tokens.margin, rules["margin"].as_f64().unwrap(), "{preset} margin");
         assert_eq!(tokens.type_scale.title, rules["heading_size"].as_f64().unwrap(), "{preset} heading");
         assert_eq!(tokens.type_scale.body, rules["body_size"].as_f64().unwrap(), "{preset} body");
-        assert_eq!(tokens.layout_id.as_deref(), Some("preset-blank"));
+        assert_eq!(tokens.layout_id.as_deref(), Some("preset-title-only"));
+        assert_eq!(tokens.template_version, Some(2));
         assert!(tokens.master_graphics);
         let frames = tokens.frames;
         for frame in [frames.title, frames.body, frames.footer, frames.full_page] { assert!(inside(frame, 1280.0, 720.0), "{preset} frame {frame:?}"); }
@@ -30,7 +31,7 @@ fn every_preset_resolves_its_own_frames_spacing_and_type_scale() {
         assert!(frames.title.y + frames.title.height <= frames.body.y, "{preset} title above body");
         assert!(frames.body.y + frames.body.height <= frames.footer.y, "{preset} footer below body");
         let scale = tokens.type_scale;
-        assert!(scale.metric > scale.title && scale.title > scale.statement && scale.statement > scale.body && scale.body >= scale.caption && scale.caption >= scale.minimum, "{preset} scale {scale:?}");
+        assert!(scale.display > scale.title && scale.metric > scale.title && scale.title > scale.statement && scale.statement > scale.body && scale.body >= scale.caption && scale.caption >= scale.minimum, "{preset} scale {scale:?}");
         assert_eq!(scale.minimum, 16.0);
         assert_eq!(scale.line_spacing, 115);
         let gaps = tokens.gaps;
@@ -47,14 +48,22 @@ fn every_preset_resolves_its_own_frames_spacing_and_type_scale() {
     let minimal = design_tokens::resolve(&preset_deck("minimal")).unwrap();
     let pop = design_tokens::resolve(&preset_deck("pop")).unwrap();
     assert!(minimal.gaps.contrast > pop.gaps.contrast, "spacious presets separate regions further");
-    assert_eq!(pop.card.rule, 8.0);
+    // What a card is differs from design to design, and none of them has a line along one edge.
+    for (surface, designs) in [("tint", vec![("public", 10.0), ("pop", 24.0), ("trust", 6.0)]), ("outline", vec![("stylish", 2.0)]), ("open", vec![("minimal", 0.0), ("luxury", 0.0)]), ("header", vec![("dynamic", 0.0)])] {
+        for (preset, radius) in designs {
+            let card = serde_json::to_value(design_tokens::resolve(&preset_deck(preset)).unwrap().card).unwrap();
+            assert_eq!((card["surface"].as_str(), card["radius"].as_f64()), (Some(surface), Some(radius)), "{preset}");
+            assert_eq!(card["fill"], if matches!(surface, "tint" | "header") { "@lt2" } else { "@lt1" }, "{preset}: words stand on this");
+            assert!(card.get("rule").is_none(), "{preset}");
+        }
+    }
 }
 
 #[test]
 fn other_designs_and_edited_presets_use_neutral_defaults() {
     let plain = aislide_core::editing::create("plain".into(), "Synthetic".into()).unwrap().deck;
     let tokens = design_tokens::resolve(&plain).unwrap();
-    assert_eq!(tokens.source, "default");
+    assert_eq!((tokens.source.as_str(), tokens.template_version), ("default", None));
     assert_eq!(tokens.layout_id.as_deref(), Some("blank"));
     assert!(!tokens.master_graphics);
     assert_eq!([tokens.frames.body.x, tokens.frames.body.y, tokens.frames.body.width, tokens.frames.body.height], [48.0, 120.0, 1184.0, 540.0], "matches the layout-pattern default body");
@@ -63,7 +72,19 @@ fn other_designs_and_edited_presets_use_neutral_defaults() {
     let design = edited.design.as_mut().unwrap();
     let master = design.masters.iter_mut().find(|master| master.id == "preset-master").unwrap();
     master.background = "@lt2".into();
-    assert_eq!(design_tokens::resolve(&edited).unwrap().source, "default", "an edited preset master is no longer the preset");
+    let neutral = design_tokens::resolve(&edited).unwrap();
+    assert_eq!(neutral.source, "default", "an edited preset master is no longer the preset");
+    let card = |tokens: &design_tokens::DesignTokens| { let card = serde_json::to_value(&tokens.card).unwrap(); (card["surface"].clone(), card["radius"].as_f64()) };
+    assert_eq!((card(&neutral), card(&tokens)), (("tint".into(), Some(6.0)), ("tint".into(), Some(10.0))), "but new cards still look like those on its slides");
+    let mut open = preset_deck("minimal");
+    open.design.as_mut().unwrap().masters.iter_mut().find(|master| master.id == "preset-master").unwrap().background = "@lt2".into();
+    assert_eq!(card(&design_tokens::resolve(&open).unwrap()), ("open".into(), Some(0.0)));
+    // A file keeps what tells this.
+    let document = execute_request(json!({"op":"new_document","id":"edited","deck":open})).unwrap();
+    let saved = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+    let opened = execute_request(json!({"op":"open_presentation","id":"opened","base64":saved["base64"]})).unwrap();
+    let read = execute_request(json!({"op":"design_tokens","deck":opened["document"]["deck"]})).unwrap();
+    assert_eq!((&read["source"], &read["card"]["surface"]), (&json!("default"), &json!("open")));
     let mut wide = plain.clone();
     wide.width = 1920; wide.height = 1080;
     let scaled = design_tokens::resolve(&wide).unwrap();

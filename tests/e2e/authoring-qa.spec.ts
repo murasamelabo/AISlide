@@ -1,5 +1,5 @@
 ﻿import { expect, test } from '@playwright/test'
-import { openSample, waitForCoreOperation } from './fixtures';
+import { chartPicture, openSample, waitForCoreOperation } from './fixtures';
 import AxeBuilder from '@axe-core/playwright'
 import { readFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
@@ -626,10 +626,10 @@ for (const kind of ['Column', 'Bar', 'Line', 'Pie', 'Doughnut', 'Area', 'Scatter
     const inserted = waitForCoreOperation(page, 'transaction')
     await page.getByRole('button', { name: `Insert ${kind} chart`, exact: true }).click()
     await inserted
-    const chart = page.locator('.canvas-workspace .recharts-wrapper')
+    const chart = page.locator('.canvas-workspace [data-core-preview]')
     await expect(chart).toHaveCount(1)
     await expect(chart).toBeVisible()
-    expect(await chart.locator('path').count()).toBeGreaterThan(0)
+    expect((await chartPicture(page, '.canvas-workspace')).marks).toBeGreaterThan(0)
     const undone = waitForCoreOperation(page, 'undo_transaction')
     await page.getByRole('button', { name: 'Undo', exact: true }).click()
     await undone

@@ -46,6 +46,32 @@ pub(super) const OPEN_LISTS: &[(&str, &str, &str, &str, &str)] = &[
     ("list-enumeration", "grid", "Open text grid", "2-8 unordered peers with short labels and descriptions; group by whitespace, not item colors.", "Steps, ranks or categories that need an explicit relationship; choose the matching diagram instead."),
 ];
 
+/// Presets that documents keep and that are no longer offered, each with the one to use instead: it draws the same bars, shapes or cells, or
+/// says more about the same thing. It takes the same data; only the schedule takes dates in place of named periods.
+const RETIRED: &[(&str, &str)] = &[
+    ("contrast/balanced", "matrix/balanced"), ("contrast/focus", "matrix/focus"), ("contrast/labeled", "matrix/labeled"),
+    ("scale-contrast/focus", "ranking/balanced"), ("grow/labeled", "ranking/balanced"), ("infographic/labeled", "ranking/balanced"),
+    ("triangle/labeled", "triangle/balanced"), ("radiation/focus", "radiation/balanced"), ("gantt-chart/labeled", "gantt-chart/schedule"),
+];
+
+/// Adds to an entry what helps to choose: the mark of a preset that is no longer offered, or a name and a use that say what it is for.
+fn guide(mut entry: Value) -> Value {
+    let id = entry["id"].as_str().unwrap_or_default().to_owned();
+    if let Some((_, replacement)) = RETIRED.iter().find(|(retired, _)| *retired == id) {
+        entry["deprecated"] = json!(true);
+        entry["replacement"] = json!(replacement);
+    } else if entry["family"] == "Charts" && id.ends_with("/labeled") {
+        let shown = if id == "water-fall/labeled" { "running totals" } else { "data table" };
+        entry["name"] = json!(format!("{} with {shown}", entry["category_name"].as_str().unwrap_or_default()));
+    } else if id == "interactive/map" {
+        entry["name"] = json!("items by group (not a geographic map)");
+    } else if id.starts_with("correlation/") && entry["use_when"].is_null() {
+        entry["use_when"] = json!("Two to four named things and the relations between them, all of the same rank.");
+        entry["avoid_when"] = json!("More than four nodes, boundaries or a structure with a place for each node; use diagram/custom.");
+    }
+    entry
+}
+
 pub fn catalog() -> Value {
     let mut presets: Vec<_> = CATEGORIES.iter().enumerate().flat_map(|(index,(category,name,names))| {
         ["balanced","focus","labeled"].into_iter().enumerate().map(move |(variant,suffix)| {
@@ -65,7 +91,7 @@ pub fn catalog() -> Value {
     }));
     let example = PartSpec { version: 1, preset: "contrast/panels".into(), title: "Paired explanatory panels".into(), subtitle: "Synthetic example".into(), data: example("contrast", 3), layout: None };
     presets.push(json!({"id":"contrast/panels","category":"contrast","category_name":"Item comparison","name":"Paired explanatory panels","family":"Diagrams","recommended":true,
-        "use_when":"Two alternatives explained through 1-5 paired statements. Tint each panel, use supplied meaningful icons, and show a transition arrow only when the relationship warrants it. Fixed typography rejects overflow.",
+        "use_when":"Two alternatives explained through 1-5 paired statements, which stand side by side in panels that look like the cards of the deck. Give each pair an icon where that helps, and show the arrow only where the first one becomes the second. Leave out the colors and body_size: a size that you give is never reduced, and a text that does not fit at it is refused.",
         "avoid_when":"Three or more alternatives, numeric evaluation matrices or dense tabular data. Do not convert every comparison or every slide into cards.","example":example}));
     presets.extend(super::briefing::PRESETS.iter().map(|preset| {
         let category = preset.id.split_once('/').expect("briefing preset category").0;
@@ -79,6 +105,16 @@ pub fn catalog() -> Value {
         entry
     }));
     presets.extend(crate::interactive::presets());
+    let mut presets: Vec<_> = presets.into_iter().map(guide).collect();
+    for entry in &mut presets {
+        let Ok(spec) = serde_json::from_value::<PartSpec>(entry["example"].clone()) else { continue };
+        // Their boxes look like the cards of the deck's design.
+        if super::boxes::draws(&spec) { entry["boxes"] = json!(true); }
+        // They have colors for good and bad values.
+        if super::signals::shown(&spec.data) { entry["signals"] = json!(true); }
+        // Their words stand higher in a part that an earlier version made.
+        if super::diagrams::centered::applies(&spec) { entry["centered"] = json!(true); }
+    }
     json!({"version":1,"presets":presets,"related":related(),"schema":schemars::schema_for!(PartSpec),"style":"Theme-linked minimal modern","default_bounds":{"x":64,"y":144,"width":1152,"height":512}})
 }
 
@@ -92,13 +128,14 @@ fn related() -> Vec<Value> {
         "id": "diagram/custom", "category": "diagram", "category_name": "Custom diagram", "name": "Relationship, architecture or concept diagram", "family": "Diagrams", "recommended": true,
         "keywords": ["architecture", "architecture diagram", "concept", "concept map", "relationship", "boundary", "boundaries", "handoff", "dependency", "system", "components", "topology", "network", "integration", "data flow", "構成図", "概念図", "関係図", "アーキテクチャ", "境界", "受け渡し"],
         "use_when": "Relationships, boundaries or handoffs between named things: system architecture and the calls between components, a concept and its instances, who passes what to whom, dependencies. Editable nodes, labeled edges and grouped boundaries (managed graph, data.kind \"diagram\"; add_graph and graph_catalog describe the same part).",
-        "avoid_when": "Equal peers with no relation between them (use list/rows, list-horizontal/columns or list-enumeration/grid), a single ordered sequence (flow/open-steps), a process by actor (flow/swimlane), messages between participants in order (flow/sequence, a sequence diagram with lifelines; do not build one from helper nodes) or a C4 container view (correlation/c4-container) when one of those fits; shared criteria belong in a table. Do not draw relations the content does not state, and do not replace the diagram with icons beside a list.",
-        "see": ["flow/swimlane", "flow/sequence", "correlation/c4-container", "graph_catalog", "add_graph"],
+        "avoid_when": "Equal peers with no relation between them (use list/rows, list-horizontal/columns or list-enumeration/grid), a single ordered sequence (flow/open-steps), a process by actor (flow/swimlane), messages between participants in order (flow/sequence, a sequence diagram with lifelines; do not build one from helper nodes), a reporting hierarchy (tree/org-chart), layers with their components (layer/stack) or a C4 container view (correlation/c4-container) when one of those fits; shared criteria belong in a table. Do not draw relations the content does not state, and do not replace the diagram with icons beside a list.",
+        "see": ["flow/swimlane", "flow/sequence", "correlation/c4-container", "tree/org-chart", "layer/stack", "graph_catalog", "add_graph"],
         "example": example,
     })]
 }
 
 fn briefing_example(kind: &str) -> PartData {
+    if let Some(example) = super::figures::example(kind) { return serde_json::from_value(example).expect("built-in example of a native figure"); }
     let value = match kind {
         "open_steps" | "rail_steps" => json!({"kind":kind,"steps":[
             {"label":"Collect","detail":"Gather the approved evidence."},

@@ -23,7 +23,9 @@ Build the ledger in this order: problem and constraints, system boundary, mechan
 | Show failure handling | Trigger, detection, containment, recovery | vertical-flow/balanced | Failure, retry and human intervention remain distinguishable |
 | Explain a control loop | Observed state, decision, action, feedback | cycle/focus | Feedback is real; diagram does not invent automation |
 | Present a benchmark | Hardware, workload, versions, repeated measurements | horizontal-bar-graph/labeled | Units, baseline, distribution and limitations are stated |
-| Plan a migration | Phases, owners, rollback and acceptance gates | gantt-chart/labeled | Dates and progress are supplied, rollback is not implied by an arrow |
+| Explain the layers | Layers, components, what cuts across them | layer/stack | A layer is not a call; calls need arrows in diagram/custom |
+| Show a command or a configuration | The exact text, which lines matter | list/code | The text is the real one and holds no secret |
+| Plan a migration | Phases, owners, rollback and acceptance gates | gantt-chart/schedule with dates; flow/roadmap for phases without them | Dates and progress are supplied, rollback is not implied by an arrow |
 
 These are starting components, not automatic trust-boundary or physical-timing certification. `flow/sequence` draws the participants, lifelines and messages that are supplied; it does not infer a message, an activation or a timing that the source does not state, and a sequence diagram is not built from helper nodes of `diagram/custom`. Add native annotations when a specialized composition is required.
 
@@ -40,8 +42,11 @@ layer stack. Use a table only for common criteria; paired verbal approaches fit
 contrast panels. Short peers fit open columns; cards fit bundled attributes.
 Short order fits open steps; longer text fits a vertical rail; phases and outcomes
 fit a roadmap only when supplied. A wide source figure may need full width above
-readings; exact screenshot locations need source-relative callouts. Allow no
-suitable recipe instead of recategorizing facts to fit an available variant.
+readings; exact screenshot locations need source-relative callouts. Whole-page
+recipes exist as well for options on common criteria, dated milestones with or
+without the work before them, handoffs between owners, peer concepts and the
+layers or containers of one system. Allow no suitable recipe instead of
+recategorizing facts to fit an available variant.
 
 `recommend_recipes` exposes contextual reasons, avoid cases, decision checks and
 rejected alternatives. It uses the supplied classification and cannot verify the

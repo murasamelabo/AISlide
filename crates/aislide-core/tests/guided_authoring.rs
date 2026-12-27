@@ -29,6 +29,8 @@ fn catalog_brief(preset: &str) -> Value {
     fn numbers(value: &Value, path: &str, output: &mut Vec<Value>) {
         match value {
             Value::Number(_) => output.push(json!({"path":path,"value":value,"evidence_id":"source-a"})),
+            // The day of a schedule or of a milestone is a claim like a number.
+            Value::String(text) if text.len() == 10 && text.bytes().enumerate().all(|(at, byte)| if at == 4 || at == 7 { byte == b'-' } else { byte.is_ascii_digit() }) => output.push(json!({"path":path,"value":value,"evidence_id":"source-a"})),
             Value::Array(values) => for (index, value) in values.iter().enumerate() { numbers(value,&format!("{path}/{index}"),output); },
             Value::Object(values) => for (key, value) in values { numbers(value,&format!("{path}/{}",key.replace('~',"~0").replace('/',"~1")),output); },
             _ => {}
@@ -148,11 +150,23 @@ fn review46_protected_page_edits_explain_the_supported_authored_style_path() {
     let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
     let reopened = execute_request(json!({"op":"open_presentation","id":"page-edit-guidance-native","base64":exported["base64"]})).unwrap();
     let document = &reopened["document"];
-    let error = execute_request(json!({"op":"apply_operations","document":document,
+    // In an opened file the look of a text with fields may change too, and its words may not.
+    let styled = execute_request(json!({"op":"apply_operations","document":document,
         "expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[
             {"op":"set_text_style","slide_id":"evidence-slide","ids":["page"],"style":{"bold":true}}
-        ]})).unwrap_err().to_string();
-    assert!(error.contains("set_text_style") && error.contains("authored source") && error.contains("protected"),"{error}");
+        ]})).unwrap();
+    let saved = execute_request(json!({"op":"export_presentation","document":styled["document"]})).unwrap();
+    let again = execute_request(json!({"op":"open_presentation","id":"page-bold-native","base64":saved["base64"]})).unwrap();
+    for changed in [&styled["document"],&again["document"]] {
+        let [was,now] = [document,changed].map(|document| &document["deck"]["slides"][0]["elements"][3]);
+        assert_eq!((&now["text"],&now["font_size"]),(&was["text"],&was["font_size"])); assert_eq!(now["bold"],true);
+        for index in [0,2] {
+            assert_eq!(now["format"]["paragraphs"][0]["runs"][index]["field"],was["format"]["paragraphs"][0]["runs"][index]["field"]);
+        }
+    }
+    let error = execute_request(json!({"op":"replace_text_content","document":document,
+        "expected_revision":document["revision"],"slide_id":"evidence-slide","id":"page","text":"Manual footer"})).unwrap_err().to_string();
+    assert!(error.contains("set_text_style") && error.contains("dynamic fields") && error.contains("refresh_fields"),"{error}");
 }
 
 #[test]
@@ -413,8 +427,9 @@ fn issue41_labeled_charts_show_grouped_exact_values_without_mixed_units() {
         ]}});
     let element = execute_request(json!({"op":"create_part","id":"exact-values","spec":spec})).unwrap();
     let strings: Vec<_> = element["children"].as_array().unwrap().iter().filter_map(|element| element["text"].as_str()).collect();
-    for expected in ["41,172 / 7,497", "4.3 / 2.2", "-1,234.567890123 / 0.00000012345"] {
-        assert!(strings.contains(&expected), "{expected}: {strings:?}");
+    // Each series has a column of its own in the table, so no unit has to be shared by two values.
+    for expected in ["41,172", "7,497", "4.3", "2.2", "-1,234.567890123", "0.00000012345"] {
+        assert_eq!(strings.iter().filter(|text| **text == expected).count(), 1, "{expected}: {strings:?}");
     }
     let deck = json!({"version":1,"title":"Synthetic exact native values","width":1280,"height":720,
         "slides":[{"id":"values","title":"Values","background":"FFFFFF","notes":"","elements":[element]}]});
@@ -656,6 +671,8 @@ fn guided_authoring_defaults_distinguish_reading_and_projection() {
 fn guided_authoring_omitted_preserves_legacy_rendering_and_notes() {
     for profile in ["status-report","event-talk"] {for double in [false,true] {
         let mut input=authoring_brief(profile);
+        // A preset without boxes is still drawn in one size and fitted to the slide.
+        input["slides"][0]["part"]["preset"]=json!("list/balanced");
         if double {
             input["slides"][0]["headline"]=json!("The measured baseline needs another review because current evidence does not establish the expected operational benefit.");
             input["slides"][0]["support"][0]["clause"]=input["slides"][0]["headline"].clone();
@@ -1118,7 +1135,7 @@ fn issue76_guided_deck_text_is_checked_and_a_pale_heading_is_reported() {
     // The pale tint of the report: drawn in the fourth accent again, the heading is found.
     let mut deck = document["deck"].clone();
     let id = recolor_text(&mut deck["slides"][0]["elements"], "Domain 4", "@accent4").expect("the fourth group heading");
-    let expected = wcag_contrast(&theme_color(&deck, "@accent4"), &theme_color(&deck, "@lt1"));
+    let expected = wcag_contrast(&theme_color(&deck, "@accent4"), &theme_color(&deck, "@lt2"));
     assert!(expected < 3.0, "the default brand's fourth accent is pale: {expected:.2}:1");
     let pale = aislide_core::review::check_accessibility(&serde_json::from_value(deck).unwrap());
     let found: Vec<_> = pale.issues.iter().filter(|issue| issue.code == "text_contrast_low").collect();
@@ -1237,7 +1254,7 @@ fn issue74_a_response_that_has_to_be_cut_says_how_much_was_left_out() {
 #[test]
 fn issue74_a_layout_that_does_not_fit_is_still_reported_next_to_the_slides_that_do_not_compile() {
     let matrix = |transition: &str| {
-        let mut slide = issue74_slide("m1", transition, json!({"version":1,"preset":"matrix/labeled","title":"Review","subtitle":"Decisions","data":{"kind":"matrix","rows":["Now","Next"],"columns":["A","B"],"cells":[["A\nB\nC","No"],["No","Yes"]]}}));
+        let mut slide = issue74_slide("m1", transition, json!({"version":1,"preset":"matrix/labeled","title":"Review","subtitle":"Decisions","data":{"kind":"matrix","rows":["Now","Next"],"columns":["A","B"],"cells":[["A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL","No"],["No","Yes"]]}}));
         slide["support"][0]["body_paths"] = json!(["/data/cells"]);
         slide
     };
@@ -1252,7 +1269,7 @@ fn issue74_a_layout_that_does_not_fit_is_still_reported_next_to_the_slides_that_
     let issues: Vec<_> = checked["issues"].as_array().unwrap().iter().map(|issue| issue.as_str().unwrap()).collect();
     assert_eq!(issues.len(), found.len(), "{checked}");
     assert!(issues[0].starts_with("r2 / /data/rows/0/from: "), "{issues:?}");
-    assert!(issues[1..].iter().all(|issue| issue.starts_with("m1: matrix/labeled text ") && !issue.contains("guided layout does not fit")), "{issues:?}");
+    assert!(issues[1..].iter().all(|issue| issue.starts_with("m1 / /data/cells/0/0: matrix/labeled text ") && !issue.contains("guided layout does not fit")), "{issues:?}");
     assert!(!issues.iter().any(|issue| issue.contains("r2") && issue.contains("does not fit on the finished slide")), "the slide that did not compile is not measured: {issues:?}");
 
     // The problems follow the order of the slides, whether they were found in a part or on the finished slide.
@@ -1622,7 +1639,7 @@ fn issue92_the_advice_for_a_heading_or_a_badge_names_the_frame_that_its_size_nee
     assert!(findings[0]["suggestions"][0].as_str().unwrap().contains(&format!("That size needs header_height of at least {band} (it is 30).")), "{}", findings[0]);
 
     // A badge is a disc with the number in it. `validate` holds the font to the size of the badge, and the layout check of the finished slide asks
-    // for more, because the text insets of the shape do not scale with the diagram, so the advice names what both accept.
+    // for more, because the number has the square inside the circle, so the advice names what both accept.
     let badge = |size: u32, font: Option<u32>| {
         let mut graph = issue92_graph([18, 18, 18]);
         graph["edges"][0]["badge"] = json!({"number":12,"position":0.5,"size":size});
@@ -1643,7 +1660,7 @@ fn issue92_the_advice_for_a_heading_or_a_badge_names_the_frame_that_its_size_nee
     let size = advised_size(message);
     let (disc, held) = frame_needed(message, "badge.size").unwrap_or_else(|| panic!("{message}"));
     assert_eq!(held, 30, "{message}");
-    assert!(f64::from(disc) >= (2.0 * f64::from(size) * 0.65 + 12.0).ceil() && disc <= 64, "two digits and the text insets of the shape: {message}");
+    assert!(f64::from(disc) >= (2.0 * f64::from(size) * 0.65 * std::f64::consts::SQRT_2).ceil() && disc <= 64, "two digits in the square inside the circle: {message}");
 
     let alone = validate(&badge(30, Some(size)));
     assert_eq!(alone["ready"], false, "the size alone is rejected, which is why the advice names the badge size: {alone}");
@@ -2045,12 +2062,12 @@ fn guided_authoring_table_cells_keep_effective_floor_and_native_editability() {
 fn guided_authoring_rejects_rich_table_overflow_without_shrinking() {
     let mut input=authoring_brief("status-report");
     input["authoring"]=json!({"body_font_min":28,"spacing":"relaxed","font_family":"Arial"});
-    input["slides"][0]["part"]=json!({"version":1,"preset":"matrix/labeled","title":"Review","subtitle":"Decisions","data":{"kind":"matrix","rows":["Now","Next"],"columns":["A","B"],"cells":[["A\nB\nC","No"],["No","Yes"]]}});
+    input["slides"][0]["part"]=json!({"version":1,"preset":"matrix/labeled","title":"Review","subtitle":"Decisions","data":{"kind":"matrix","rows":["Now","Next"],"columns":["A","B"],"cells":[["A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL","No"],["No","Yes"]]}});
     input["slides"][0]["support"][0]["body_paths"]=json!(["/data/cells"]);
     let checked=execute_request(json!({"op":"validate_guided_presentation","input":input})).unwrap();
     assert_eq!(checked["ready"],false,"relaxed cell typography must be measured: {checked}");
     assert!(checked["diagnostics"].to_string().contains("LAYOUT_TEXT_OVERFLOW"),"{checked}");
-    assert!(checked["issues"].as_array().unwrap().iter().any(|issue|issue.as_str().unwrap().contains("matrix/labeled text \"A B C\"")),"the cell is named by what it says: {checked}");
+    assert!(checked["issues"].as_array().unwrap().iter().any(|issue|issue.as_str().unwrap().contains("matrix/labeled text \"A B C D")),"the cell is named by what it says: {checked}");
     assert!(execute_request(json!({"op":"create_guided_presentation","id":"overflow","input":input})).is_err());
 }
 
@@ -2317,11 +2334,13 @@ fn issue99_and_100_guided_matrix_sets_table_headers_and_rejects_overflowing_part
     let post_report = execute_request(json!({"op":"check_accessibility","document":updated["document"]})).unwrap();
     assert!(post_report["issues"].as_array().unwrap().iter().all(|issue| issue["code"] != "table_headers_unknown"), "{post_report}");
 
-    // Updating the guided layoutless table to overflowing 4x3 content is rejected instead of clipping silently.
+    // Updating the guided layoutless table to overflowing 4x3 content is rejected instead of clipping silently. A row with more lines gets more
+    // height, so it takes 24 of them.
+    let tall = ('A'..='X').map(String::from).collect::<Vec<_>>().join("\n");
     let mut overflowing = updated["document"]["parts"][0]["spec"].clone();
     overflowing["data"] = json!({
         "kind":"matrix","rows":["行 1","行 2","行 3","行 4"],"columns":["列 A","列 B","列 C"],"corner_label":"観点",
-        "cells":[["値 1A","値 1B","値 1C"],["これは合成の文字列。セルに収まるかを確かめるための長い文です","値 2B","値 2C"],["値 3A","値 3B","値 3C"],["値 4A","値 4B","値 4C"]]
+        "cells":[["値 1A","値 1B","値 1C"],[tall,"値 2B","値 2C"],["値 3A","値 3B","値 3C"],["値 4A","値 4B","値 4C"]]
     });
     let err = execute_request(json!({"op":"update_part","document":updated["document"],"expected_revision":updated["document"]["revision"],"slide_id":"m1","id":"guided-part-1","spec":overflowing})).unwrap_err().to_string();
     assert!(err.contains("table[3,2] (cells[1][0])") && err.contains("over by "), "{err}");
@@ -2371,7 +2390,8 @@ fn issue101_structural_and_placement_numbers_do_not_require_evidence_and_stay_sy
         assert!(guide_md.contains(key), "guide missing excluded key {key}");
         assert!(readme.contains(&format!("`{key}`")), "README missing excluded key {key}");
     }
-    for (kinds, segments) in aislide_core::guided::EXCLUDED_NUMERIC_PATHS {
+    // The same for the paths that need a declaration although their key or their type would leave them out.
+    for (kinds, segments) in aislide_core::guided::EXCLUDED_NUMERIC_PATHS.iter().chain(aislide_core::guided::BOUND_PATHS) {
         let path = format!("/data/{}", segments.join("/"));
         let kinds_joined = kinds.join("|");
         assert!(guide_md.contains(&format!("{kinds_joined} {path}")), "guide missing {kinds_joined} {path}");
@@ -2569,7 +2589,7 @@ fn issue108_replace_text_reports_changes_overflow_and_stale_parts_and_supports_s
     let doc = &created["document"];
 
     // 1. replace_all replaces 3 occurrences, returns replacement_count=3, changes, stale_parts, and TEXT_OVERFLOW warning.
-    let long_label = "見本（合成の長いラベルをここまで足した）";
+    let long_label = &"見本（合成の長いラベルをここまで足した）".repeat(3);
     let replaced = execute_request(json!({"op":"replace_text","document":doc,"expected_revision":doc["revision"],"options":{
         "search":{"query":"見本","include_notes":false},"replacement":long_label,"replace_all":true
     }})).unwrap();
@@ -3006,16 +3026,14 @@ fn issue144_guided_shift_rows_keep_the_padding_floor_after_the_part_is_fitted() 
 
 // Catalog examples that guided creation rejects in a context because their text does not fit the slide at that context's sizes ("does
 // not fit on the finished slide"), so there is no slide to check. That is not about padding: the examples are written for the 1152x512
-// part canvas at the preset's own sizes, and a 24px floor is more than most charts, small-label diagrams and dense cards hold on a
-// slide. Since issue #140 the step boxes of flow/swimlane and the time pill of list/agenda follow the raised text: the swimlane example
+// part canvas at the preset's own sizes, and a 24px floor is more than small-label diagrams and dense cards hold on a slide. The chart
+// presets lay their texts out at the size of the context and are not listed. Since issue #140 the step boxes of flow/swimlane and the time pill of list/agenda follow the raised text: the swimlane example
 // is created in the reading context and the agenda example in both, while the 24px of projection is still more than the decision
 // diamond and the event ellipses of the swimlane example hold in three lanes. An example is skipped only when it is listed here and
 // rejected for that reason; a listed example that is created is checked like the others.
 const ISSUE144_READING_OVERFLOW: &[&str] = &["venn/focus", "matrix/risk", "correlation/c4-container"];
 const ISSUE144_PROJECTION_OVERFLOW: &[&str] = &[
-    "vertical-bar-graph/balanced", "vertical-bar-graph/labeled", "add-vertical-bar-graph/balanced", "add-vertical-bar-graph/labeled", "100-add-vertical-bar-graph/balanced", "100-add-vertical-bar-graph/labeled",
-    "horizontal-bar-graph/balanced", "horizontal-bar-graph/labeled", "horizontal-bar-graph/bullet", "area-graph/balanced", "area-graph/labeled", "water-fall/balanced", "water-fall/focus", "water-fall/labeled", "water-fall/variance",
-    "line-graph/balanced", "line-graph/labeled", "scatter/balanced", "scatter/labeled", "map/balanced", "map/focus", "map/labeled", "puzzle/balanced", "puzzle/focus", "puzzle/labeled",
+    "horizontal-bar-graph/bullet", "water-fall/variance", "map/balanced", "map/focus", "map/labeled", "puzzle/balanced", "puzzle/focus", "puzzle/labeled",
     "radiation/balanced", "radiation/focus", "radiation/labeled", "venn/balanced", "venn/focus", "venn/labeled", "step/balanced", "step/focus", "step/labeled", "contrast/panels", "list-horizontal/icon-cards",
     "before-after/shift", "flow/cards", "list-enumeration/screenshot-callouts", "flow/roadmap", "matrix/raci", "matrix/risk", "tree/fishbone", "flow/swimlane", "flow/journey", "correlation/c4-container",
 ];
@@ -3038,10 +3056,26 @@ fn issue144_catalog_padding(context: &str, authoring: impl Fn(&str) -> Value, ov
         let document = &created["document"];
         let found = padding_codes(document);
         if !found.is_empty() { problems.push(format!("{preset} created: {found:?}")); }
-        // Drawing the part again must not bring the scaled padding back; a diagram also reports its nodes in the response.
         let spec = document["parts"][0]["spec"].clone();
-        match execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":"evidence-slide","id":"guided-part-1","spec":spec})) {
+        let update = |document: &Value, spec: &Value| execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":"evidence-slide","id":"guided-part-1","spec":spec}));
+        // Issue #155: the definition that the part has changes nothing.
+        match update(document, &spec) {
+            Ok(unchanged) if unchanged["document"] == *document && unchanged["receipt"].is_null() => {}
+            Ok(_) => problems.push(format!("{preset}: an unchanged definition changed the document")),
+            Err(error) => problems.push(format!("{preset}: unchanged definition: {error}")),
+        }
+        // Drawn again, for another title and then for the one that it had, the part is what creation drew: with the text sizes of the context
+        // (issues #148 and #155), and without the scaled padding. A diagram also reports its nodes in the response.
+        let mut renamed = spec.clone();
+        renamed["title"] = json!("T");
+        match update(document, &renamed).and_then(|renamed| update(&renamed["document"], &spec)) {
             Ok(updated) => {
+                let part = |document: &Value| document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["id"] == "guided-part-1").unwrap().clone();
+                let (before, after) = (part(document), part(&updated["document"]));
+                if before != after {
+                    let changed = before["children"].as_array().into_iter().flatten().zip(after["children"].as_array().into_iter().flatten()).find(|(before, after)| before != after);
+                    problems.push(format!("{preset}: update_part does not draw what creation drew: {changed:?}"));
+                }
                 let found = padding_codes(&updated["document"]);
                 if !found.is_empty() { problems.push(format!("{preset} after update_part: {found:?}")); }
                 let nodes: Vec<_> = updated["diagnostics"]["findings"].as_array().into_iter().flatten().filter(|finding| finding["code"] == "GRAPH_NODE_PADDING").collect();
@@ -3218,7 +3252,8 @@ fn issue138_descriptions_written_before_the_change_are_still_recognised_and_rebu
 }
 
 /// Issue #144: the padding floor is restored after a part was scaled into a frame. A part that keeps its canvas size is not changed
-/// by that: `update_part`, which fits the part to the frame it has, draws every catalog preset exactly as `insert_part` drew it.
+/// by that: `update_part`, which fits the part to the frame it has, draws every catalog preset exactly as `insert_part` drew it. The
+/// definition goes by way of another title, because an unchanged one is not drawn again (issue #155).
 #[test]
 fn issue144_update_part_draws_an_unscaled_part_as_insert_part_drew_it() {
     let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
@@ -3227,7 +3262,10 @@ fn issue144_update_part_draws_an_unscaled_part_as_insert_part_drew_it() {
         let (preset, spec) = (entry["id"].as_str().unwrap(), entry["example"].clone());
         let document = execute_request(json!({"op":"create_presentation","id":"issue144-unscaled","title":"Synthetic"})).unwrap();
         let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide-1","id":"part","spec":spec})).unwrap_or_else(|error| panic!("{preset}: {error}"));
-        let updated = execute_request(json!({"op":"update_part","document":inserted["document"],"expected_revision":inserted["document"]["revision"],"slide_id":"slide-1","id":"part","spec":spec})).unwrap_or_else(|error| panic!("{preset}: {error}"));
+        let update = |result: &Value, spec: &Value| execute_request(json!({"op":"update_part","document":result["document"],"expected_revision":result["document"]["revision"],"slide_id":"slide-1","id":"part","spec":spec})).unwrap_or_else(|error| panic!("{preset}: {error}"));
+        let mut renamed = spec.clone();
+        renamed["title"] = json!("T");
+        let updated = update(&update(&inserted, &renamed), &spec);
         let part = |result: &Value| result["document"]["deck"]["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["id"] == "part").unwrap().clone();
         let (before, after) = (part(&inserted), part(&updated));
         if before != after {
@@ -3236,6 +3274,223 @@ fn issue144_update_part_draws_an_unscaled_part_as_insert_part_drew_it() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+fn issue148_input(context: &str) -> Value {
+    let node = |id: &str, label: &str, x: u32| json!({"id":id,"label":label,"font_size":16,"x":x,"y":200,"width":240,"height":120});
+    let edge = |id: &str, source: &str, target: &str| json!({"id":id,"source":source,"source_port":"right","target":target,"target_port":"left"});
+    let mut input = issue92_input(json!({"version":1,"title":"流れ","subtitle":"合成の副題","nodes":[node("a", "入力", 24), node("b", "変換", 456), node("c", "出力", 888)],"edges":[edge("ab", "a", "b"), edge("bc", "b", "c")]}));
+    input["slides"][0]["part"]["subtitle"] = json!("合成の副題");
+    input["authoring"] = json!({"context":context,"font_family":"Yu Gothic","ledger_notes":"none"});
+    input
+}
+
+fn reopened(document: &Value) -> Value {
+    let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+    execute_request(json!({"op":"open_presentation","id":"reopened","base64":exported["base64"]})).unwrap()["document"].clone()
+}
+
+fn update_first_part(document: &Value, spec: &Value) -> aislide_core::Result<Value> {
+    let part = &document["parts"][0];
+    execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":part["slide_id"],"id":part["element_id"],"spec":spec}))
+}
+
+fn first_part(document: &Value) -> Value {
+    let part = &document["parts"][0];
+    let slide = document["deck"]["slides"].as_array().unwrap().iter().find(|slide| slide["id"] == part["slide_id"]).unwrap();
+    slide["elements"].as_array().unwrap().iter().find(|element| element["id"] == part["element_id"]).unwrap().clone()
+}
+
+/// Issues #148 and #155: `update_part` drew a part of a guided deck at the sizes of its preset scaled into the body frame, so the subtitle of
+/// this diagram went from the 16px of the reading context to 14.8px although nothing had been changed, and preflight reported small text.
+/// The deck does not keep its settings with `ledger_notes: none`; the part does, in the document and in the saved presentation.
+#[test]
+fn issue148_update_part_keeps_the_text_sizes_of_the_authored_context() {
+    for (context, floor) in [("reading", 16.0), ("projection", 24.0)] {
+        let created = execute_request(json!({"op":"create_guided_presentation","id":"issue148","input":issue148_input(context)})).unwrap()["document"].clone();
+        let small_text = |document: &Value| preflight(document, json!({"page_indices":[0],"min_font_size":floor}))["findings"].as_array().unwrap().iter().filter(|finding| finding["code"] == "SMALL_TEXT").count();
+        assert_body_floor(&first_part(&created), 1.0, floor);
+        for (name, document) in [("in memory", created.clone()), ("reopened", reopened(&created))] {
+            let spec = document["parts"][0]["spec"].clone();
+            let same = update_first_part(&document, &spec).unwrap();
+            assert_eq!((&same["document"], same["receipt"].is_null()), (&document, true), "{context}, {name}: an unchanged definition changes nothing");
+            // A batch answers the same.
+            let batch = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],
+                "operations":[{"op":"update_part","slide_id":"g1","id":"guided-part-1","spec":spec}]})).unwrap();
+            assert_eq!((&batch["document"], batch["receipt"].is_null()), (&document, true), "{context}, {name}: in a batch");
+
+            let mut changed = spec.clone();
+            changed["data"]["graph"]["nodes"][1]["label"] = json!("変換と検査");
+            let updated = update_first_part(&document, &changed).unwrap()["document"].clone();
+            assert_body_floor(&first_part(&updated), 1.0, floor);
+            assert_eq!(small_text(&updated), small_text(&created), "{context}, {name}: no small text that creation did not have");
+            let frame = |document: &Value| { let part = first_part(document); ["x", "y", "width", "height"].map(|field| part[field].as_f64().unwrap()) };
+            assert_eq!(frame(&updated), frame(&document), "{context}, {name}: the part stays where it was");
+            // Written to the file and read again, the part has the changed text at the same sizes and is still managed.
+            let again = reopened(&updated);
+            assert_eq!(again["parts"][0]["stale"], false, "{context}, {name}");
+            assert_eq!(again["parts"][0]["text_finish"], created["parts"][0]["text_finish"], "{context}, {name}");
+            assert_body_floor(&first_part(&again), 1.0, floor);
+            assert!(first_part(&again).to_string().contains("変換と検査"), "{context}, {name}");
+        }
+    }
+}
+
+/// Issue #155: every kind of part of a guided deck can be updated after saving and opening. The text of `interactive/*`, whose elements keep
+/// their IDs, was refused with "rich native text must be edited through the rich text API".
+#[test]
+fn issue155_update_part_works_on_a_reopened_guided_deck() {
+    for preset in ["interactive/summary", "interactive/dashboard", "interactive/timeline", "interactive/comparison", "interactive/map", "matrix/labeled", "flow/sequence", "list-horizontal/icon-cards"] {
+        let mut input = catalog_brief(preset);
+        input["authoring"] = json!({"context":"reading","ledger_notes":"none"});
+        let created = execute_request(json!({"op":"create_guided_presentation","id":"issue155","input":input})).unwrap_or_else(|error| panic!("{preset}: {error}"))["document"].clone();
+        let opened = reopened(&created);
+        assert_eq!(opened["parts"][0]["stale"], false, "{preset}");
+        let spec = opened["parts"][0]["spec"].clone();
+        let same = update_first_part(&opened, &spec).unwrap_or_else(|error| panic!("{preset}: unchanged: {error}"));
+        assert_eq!((&same["document"], same["receipt"].is_null()), (&opened, true), "{preset}: an unchanged definition changes nothing");
+        // A text that every preset shows: the first label, title or cell of its content.
+        fn first_text(value: &mut Value) -> Option<&mut Value> {
+            match value {
+                Value::Object(fields) => fields.iter_mut().filter(|(key, _)| !["kind", "template", "icon", "id"].contains(&key.as_str())).find_map(|(key, value)| if key == "label" { Some(value) } else { first_text(value) }),
+                Value::Array(values) => if values.first().is_some_and(Value::is_string) { values.first_mut() } else { values.iter_mut().find_map(first_text) },
+                _ => None,
+            }
+        }
+        let mut changed = spec.clone();
+        let text = if preset.starts_with("interactive/") { changed.pointer_mut("/data/spec/items/0/label") } else { first_text(&mut changed["data"]) };
+        *text.unwrap_or_else(|| panic!("{preset}: {spec}")) = json!("Revised");
+        let updated = update_first_part(&opened, &changed).unwrap_or_else(|error| panic!("{preset}: changed: {error}"));
+        assert_body_floor(&first_part(&updated["document"]), 1.0, 16.0);
+        // The same change without the file in between gives the same drawing: texts, sizes and frames (to the unit of the file).
+        let direct = update_first_part(&created, &changed).unwrap()["document"].clone();
+        let again = reopened(&updated["document"]);
+        assert_eq!((&again["parts"][0]["stale"], &again["parts"][0]["spec"]), (&json!(false), &direct["parts"][0]["spec"]), "{preset}");
+        let mut texts = [Vec::new(), Vec::new()];
+        collect_text(&first_part(&again), &mut texts[0]);
+        collect_text(&first_part(&direct), &mut texts[1]);
+        assert_eq!(texts[0].len(), texts[1].len(), "{preset}");
+        for (saved, direct) in texts[0].iter().zip(&texts[1]) {
+            assert_eq!(saved["text"], direct["text"], "{preset}");
+            // A presentation stores a hundredth of a point.
+            assert!((saved["font_size"].as_f64().unwrap() - direct["font_size"].as_f64().unwrap()).abs() < 0.02, "{preset}: {saved} {direct}");
+        }
+        assert!(first_part(&again).to_string().contains("Revised"), "{preset}");
+        // One Undo gives the bytes of the opened file back.
+        let undone = execute_request(json!({"op":"undo_transaction","document":updated["document"],"expected_revision":updated["document"]["revision"],"receipt":updated["receipt"]})).unwrap();
+        assert_eq!(execute_request(json!({"op":"export_presentation","document":undone["document"]})).unwrap()["base64"], execute_request(json!({"op":"export_presentation","document":opened})).unwrap()["base64"], "{preset}");
+    }
+}
+
+/// Issue #155: a changed definition whose text does not fit at the size of the deck is refused as creation refuses it, with the place in the
+/// definition and the measured height, and the document stays as it was. It was drawn with smaller text before.
+#[test]
+fn issue155_an_update_that_does_not_fit_is_refused_in_the_words_of_creation() {
+    let mut rows = issue74_part(&[]);
+    rows["data"].as_object_mut().unwrap().remove("message");
+    let matrix = json!({"version":1,"preset":"matrix/labeled","title":"比較","data":{"kind":"matrix","rows":["行 1","行 2"],"columns":["列 A","列 B"],"corner_label":"観点","cells":[["短 A","短 B"],["短 C","短 D"]]}});
+    // Both texts fit at the size of the preset and not at the 24px of the projection context.
+    for (part, path, long) in [(rows, "/data/rows/2/detail", "説明".repeat(25)), (matrix, "/data/cells/1/0", (1..=16).map(|line| line.to_string()).collect::<Vec<_>>().join("\n"))] {
+        let mut slide = issue74_slide("s1", "終わり", part);
+        slide["support"][0]["body_paths"] = json!([path]);
+        let mut input = issue74_input(vec![slide]);
+        input["authoring"] = json!({"context":"projection","ledger_notes":"none"});
+        let created = execute_request(json!({"op":"create_guided_presentation","id":"issue155-overflow","input":input})).unwrap()["document"].clone();
+        let mut spec = created["parts"][0]["spec"].clone();
+        *spec.pointer_mut(path).unwrap() = json!(long);
+        *input["slides"][0]["part"].pointer_mut(path).unwrap() = json!(long);
+        let checked = execute_request(json!({"op":"validate_guided_presentation","input":input})).unwrap();
+        let diagnostic = checked["diagnostics"].as_array().unwrap().iter().find(|diagnostic| diagnostic["code"] == "LAYOUT_TEXT_OVERFLOW").unwrap_or_else(|| panic!("{path}: {checked}"));
+        assert_eq!(diagnostic["path"], path, "{checked}");
+        let said = diagnostic["message"].as_str().unwrap().split("; ").next().unwrap();
+        for document in [&created, &reopened(&created)] {
+            let error = update_first_part(document, &spec).unwrap_err().to_string();
+            assert!(error.contains(&format!("s1 / {path}: {said}")), "{error}\n{said}");
+            assert!(error.contains("over by ") && error.contains("shorten the text"), "{error}");
+        }
+    }
+}
+
+/// Issue #155: a presentation that was saved before the parts kept how their text was finished opens as before. An unchanged definition
+/// changes nothing; a changed one is drawn at the sizes of its preset, as it was until then, because nothing says what the deck had.
+#[test]
+fn issue155_a_presentation_without_the_stored_text_finish_opens_and_updates_as_before() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue155-older","input":issue148_input("reading")})).unwrap()["document"].clone();
+    let exported = execute_request(json!({"op":"export_presentation","document":created})).unwrap();
+    let edited = |change: &dyn Fn(&str) -> String| {
+        let mut package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let path = package.parts().keys().find(|path| path.starts_with("customXml/aislide-provenance")).unwrap().clone();
+        let xml = change(package.text(&path).unwrap());
+        assert_ne!(xml, package.text(&path).unwrap());
+        package.replace_part(&path, xml.into_bytes()).unwrap();
+        execute_request(json!({"op":"open_presentation","id":"older","base64":STANDARD.encode(package.save().unwrap())}))
+    };
+    let without = |xml: &str| { let (before, stored) = xml.split_once(" text_finish=\"").unwrap(); format!("{before}{}", stored.split_once('"').unwrap().1) };
+    let older = edited(&without).unwrap()["document"].clone();
+    assert_eq!((&older["parts"][0]["stale"], older["parts"][0].get("text_finish")), (&json!(false), None));
+    let mut spec = older["parts"][0]["spec"].clone();
+    assert_eq!(update_first_part(&older, &spec).unwrap()["document"], older);
+    spec["data"]["graph"]["nodes"][1]["label"] = json!("変換と検査");
+    let updated = update_first_part(&older, &spec).unwrap()["document"].clone();
+    assert_eq!((&updated["parts"][0]["stale"], updated["parts"][0].get("text_finish")), (&json!(false), None));
+    assert!(first_part(&updated).to_string().contains("変換と検査"));
+    // Sizes that the settings cannot give are not taken from a file.
+    assert!(edited(&|xml| xml.replace("&quot;body_floor&quot;:16", "&quot;body_floor&quot;:4")).is_err());
+}
+
+/// Issue #155: a version that does not know the stored text finish refuses a record with an unknown field, and the whole presentation with it.
+/// The record therefore has only the fields that it always had, and the new one is where such a version does not look.
+#[test]
+fn issue155_the_stored_text_finish_does_not_keep_an_earlier_version_from_opening_the_file() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut input = issue148_input("reading");
+    input["authoring"]["font_family"] = json!("Synthetic \"Sans\" <A&B>");
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue155-record","input":input})).unwrap()["document"].clone();
+    let exported = execute_request(json!({"op":"export_presentation","document":created})).unwrap();
+    let package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let path = package.parts().keys().find(|path| path.starts_with("customXml/aislide-provenance")).unwrap();
+    let record = roxmltree::Document::parse(package.text(path).unwrap()).unwrap();
+    let parts = record.descendants().find(|node| node.attribute("name") == Some("parts")).unwrap().first_element_child().unwrap();
+    let known = ["slide_id", "element_id", "spec", "render_sha256", "native_sha256", "stale"];
+    let fields: Vec<_> = parts.children().filter(|node| node.is_element()).flat_map(|part| part.children().filter(|node| node.is_element())).map(|field| field.attribute("name").unwrap()).collect();
+    assert!(!fields.is_empty() && fields.iter().all(|field| known.contains(field)), "{fields:?}");
+    let opened = execute_request(json!({"op":"open_presentation","id":"record","base64":exported["base64"]})).unwrap()["document"].clone();
+    let finish = &created["parts"][0]["text_finish"];
+    assert_eq!(finish["font_family"], "Synthetic \"Sans\" <A&B>", "{finish}");
+    assert_eq!(&opened["parts"][0]["text_finish"], finish);
+}
+
+/// Issue #155: a part of a guided deck gets another size through the `layout` of its definition. Its text keeps the floor of the deck there
+/// too, in the document and in a file that was opened.
+#[test]
+fn issue155_a_new_layout_resizes_a_guided_part_with_the_text_sizes_of_the_deck() {
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue155-layout","input":issue148_input("reading")})).unwrap()["document"].clone();
+    for document in [created.clone(), reopened(&created)] {
+        let mut spec = document["parts"][0]["spec"].clone();
+        spec["layout"] = json!({"x":100,"y":180,"width":1040,"height":440,"show_title":true});
+        // The nodes of the example are placed for the full width.
+        for (index, x) in [24, 400, 776].into_iter().enumerate() { spec["data"]["graph"]["nodes"][index]["x"] = json!(x); }
+        let updated = update_first_part(&document, &spec).unwrap()["document"].clone();
+        let part = first_part(&updated);
+        assert_eq!(["x", "y", "width", "height"].map(|field| part[field].as_f64().unwrap()), [100.0, 180.0, 1040.0, 440.0]);
+        assert_body_floor(&part, 1.0, 16.0);
+        assert_eq!(reopened(&updated)["parts"][0]["stale"], false);
+    }
+}
+
+/// Issue #155: the 22px that the event-talk profile gives its body text without typography settings come back after `update_part` as well.
+#[test]
+fn issue155_update_part_keeps_the_body_size_of_the_event_talk_profile() {
+    for (profile, body) in [("event-talk", 22.0), ("status-report", 12.0)] {
+        let created = execute_request(json!({"op":"create_guided_presentation","id":"issue155-event","input":authoring_brief(profile)})).unwrap()["document"].clone();
+        let sizes = |document: &Value| { let mut texts = Vec::new(); collect_text(&first_part(document), &mut texts); texts.iter().map(|text| text["font_size"].as_f64().unwrap()).collect::<Vec<_>>() };
+        assert!(sizes(&created).iter().any(|size| *size >= body), "{profile}: {:?}", sizes(&created));
+        let mut spec = created["parts"][0]["spec"].clone();
+        spec["data"]["items"][1]["detail"] = json!("Continue");
+        let updated = update_first_part(&created, &spec).unwrap()["document"].clone();
+        assert_eq!(sizes(&updated), sizes(&created), "{profile}");
+    }
 }
 
 /// Issue #141: an edge label that wraps for want of a one-line position, and a label that the author placed over a node, are named in the
@@ -3646,9 +3901,13 @@ fn issue139_sequence_is_sized_for_the_text_as_guided_creation_finishes_it() {
             let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap_or_else(|error| panic!("{context}: export: {error}"));
             let reopened = execute_request(json!({"op":"open_presentation","id":"issue139-reopened","base64":exported["base64"]})).unwrap();
             assert_eq!(reopened["document"]["parts"][0]["stale"], false, "{context}");
-            // Drawn again in the frame it has, it still fits and still has nothing to warn about.
-            let updated = execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":"s3","id":"guided-part-1","spec":document["parts"][0]["spec"]})).unwrap_or_else(|error| panic!("{context}: update_part: {error}"));
+            // Drawn again in the frame it has, by way of another title, it still fits and still has nothing to warn about.
+            let update = |document: &Value, spec: &Value| execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":"s3","id":"guided-part-1","spec":spec})).unwrap_or_else(|error| panic!("{context}: update_part: {error}"));
+            let mut renamed = document["parts"][0]["spec"].clone();
+            renamed["title"] = json!("T");
+            let updated = update(&update(document, &renamed)["document"], &document["parts"][0]["spec"]);
             assert_eq!(updated["document"]["parts"][0]["stale"], false, "{context}");
+            assert_eq!(issue140_part(&updated), part, "{context}: update_part draws the sequence as creation did");
             assert_eq!(issue139_findings(&updated["document"]), Vec::<Value>::new(), "{context}: after update_part");
         }
     }
@@ -3825,4 +4084,124 @@ fn issue139_sequence_description_lists_the_messages_in_order_and_is_rebuilt() {
     let created = execute_request(json!({"op":"create_guided_presentation","id":"issue139-user","input":input("ja", "summary")})).unwrap();
     let reopened = reopen(&rewrite(&created["document"], "利用者がサインインする流れ"));
     assert_eq!(issue139_description(&reopened), json!({"title":"サインインの流れ","description":"利用者がサインインする流れ"}));
+}
+
+/// Issue #158: the validation of a guided input called a chart with a line break in a label ready.
+#[test]
+fn issue158_a_line_break_in_a_chart_label_is_a_diagnostic_with_its_path() {
+    for (path, place) in [("/data/categories/1", "categories[1]"), ("/data/series/0/name", "series[0].name"), ("/data/x_axis", "x_axis"), ("/data/y_axis", "y_axis")] {
+        let mut input = catalog_brief("vertical-bar-graph/balanced");
+        input["authoring"] = json!({"context":"reading","ledger_notes":"none"});
+        assert_eq!(execute_request(json!({"op":"validate_guided_presentation","input":input})).unwrap()["ready"], true);
+        *input["slides"][0]["part"].pointer_mut(path).unwrap() = json!("Two\nlines");
+        let checked = execute_request(json!({"op":"validate_guided_presentation","input":input})).unwrap();
+        assert_eq!(checked["ready"], false, "{checked}");
+        let found = checked["diagnostics"].as_array().unwrap();
+        assert_eq!((found[0]["code"].as_str(), found[0]["path"].as_str()), (Some("PART_INVALID"), Some(path)), "{checked}");
+        assert!(found[0]["message"].as_str().unwrap().contains(&format!("{place} must be one line")), "{checked}");
+        assert!(execute_request(json!({"op":"create_guided_presentation","id":"issue158","input":input})).is_err());
+    }
+}
+
+/// Issue #159: the checks of guided creation name the node whose label is drawn smaller than its `font_size`, with the field as path. The
+/// fit of the diagram to the body of the slide scales every text and is no reduction.
+#[test]
+fn issue159_guided_checks_name_the_node_whose_label_is_drawn_smaller() {
+    let node = |id: &str, x: u32, width: u32, height: u32| json!({"id":id,"label":"OpenTelemetryCollectorExporter","font_size":40,"x":x,"y":100,"width":width,"height":height});
+    let input = issue92_input(json!({"version":1,"title":"流れ","nodes":[node("wide", 24, 700, 120), node("narrow", 800, 300, 90)],"edges":[]}));
+    let checked = execute_request(json!({"op":"validate_guided_presentation","input":input})).unwrap();
+    assert_eq!(checked["ready"], true, "{checked}");
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"issue159","input":input})).unwrap();
+    for (name, warnings) in [("validate", &checked["warnings"]), ("create", &created["validation"]["warnings"])] {
+        let shown: Vec<_> = warnings.as_array().unwrap_or_else(|| panic!("{name}: {checked}")).iter().map(|warning| (warning["code"].as_str().unwrap(), warning["path"].as_str().unwrap_or_default())).collect();
+        assert_eq!(shown, [("GRAPH_NODE_LABEL_SHRUNK", "/data/graph/nodes/1/font_size")], "{name}");
+        let message = warnings[0]["message"].as_str().unwrap();
+        assert!(message.starts_with("Node 'narrow' of diagram 'guided-part-1': Node label is drawn at ") && message.contains("instead of 40.0px (") && message.contains("at the scale of the part)"), "{message}");
+    }
+}
+
+/// Issue #163: guided validation points at the title or subtitle of a part that does not fit, as it does at any other text of the part.
+#[test]
+fn issue163_a_part_subtitle_that_does_not_fit_is_a_diagnostic_with_its_path() {
+    let diagram = json!({"version":1,"preset":"diagram/custom","title":"Flow","subtitle":"あ".repeat(120),"data":{"kind":"diagram","graph":{"version":1,"title":"Flow","subtitle":"あ".repeat(120),
+        "nodes":[{"id":"a","label":"Check","x":40,"y":140,"width":240,"height":100},{"id":"b","label":"Act","x":600,"y":140,"width":240,"height":100}],"edges":[{"id":"e","source":"a","target":"b"}]}}});
+    let mut gantt = execute_request(json!({"op":"part_catalog"})).unwrap()["presets"].as_array().unwrap().iter().find(|entry| entry["id"] == "gantt-chart/balanced").unwrap()["example"].clone();
+    gantt["subtitle"] = json!("First line\nsecond line\nthird line");
+    for (name, spec) in [("diagram", diagram), ("gantt", gantt)] {
+        let checked = execute_request(json!({"op":"validate_guided_presentation","input":part_brief(spec)})).unwrap();
+        let found = checked["diagnostics"].as_array().unwrap().iter().find(|diagnostic| diagnostic["code"] == "PART_TEXT_OVERFLOW").unwrap_or_else(|| panic!("{name}: {checked}"));
+        assert_eq!(found["path"], "/subtitle", "{name}: {found}");
+        assert!(found["measured_px"].as_u64().unwrap() > found["available_px"].as_u64().unwrap(), "{name}: {found}");
+        assert!(found["message"].as_str().unwrap().contains("shorten it"), "{name}: {found}");
+    }
+}
+
+
+/// The diagram of a guided slide keeps the text sizes of its deck on another page. With another design it has the colors there that it has on the usual page.
+#[test]
+fn a_guided_diagram_takes_the_colors_of_a_design_on_another_page() {
+    let asked = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let resized = |document: &Value, width: u32, height: u32| asked(json!({"op":"resize_canvas","document":document,"expected_revision":document["revision"],"width":width,"height":height,"mode":"scale"}))["document"].clone();
+    let designed = |document: &Value| {
+        let deck = asked(json!({"op":"apply_design_preset","deck":document["deck"],"origin":document["origin"],"parts":document["parts"],"preset_id":"pop","include_warnings":true}))["deck"].clone();
+        asked(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}}))["document"].clone()
+    };
+    let shape = |document: &Value| { let mut fills = Vec::new(); collect_fills(&first_part(document), &mut fills); fills };
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"guided-page","input":issue148_input("reading")})).unwrap()["document"].clone();
+    let there = resized(&created, 1920, 1080);
+    let (usual, large) = (designed(&created), designed(&there));
+    assert_eq!(shape(&large), shape(&usual));
+    assert_ne!(large["deck"]["design"]["theme"], there["deck"]["design"]["theme"]);
+    assert_eq!((&large["parts"][0]["stale"], &large["parts"][0]["scaled"]["across"], &large["parts"][0]["text_finish"]), (&json!(true), &json!(1.5), &created["parts"][0]["text_finish"]));
+    let back = resized(&large, 1280, 720);
+    let mut spec = back["parts"][0]["spec"].clone();
+    spec["data"]["graph"]["nodes"][1]["label"] = json!("変換と検査");
+    assert_eq!(update_first_part(&back, &spec).unwrap()["document"]["parts"][0]["stale"], false);
+}
+
+fn collect_fills(element: &Value, fills: &mut Vec<Value>) {
+    for field in ["fill", "stroke", "color"] { if let Some(color) = element.get(field) { fills.push(color.clone()); } }
+    for child in element["children"].as_array().into_iter().flatten() { collect_fills(child, fills); }
+}
+
+
+/// Guided creation fits a part to the body of its slide, which may have another shape than the frame that the part was drawn for. The lines of a diagram go with
+/// its small circles there too, with their numbers, and so does an icon in a circle.
+#[test]
+fn the_lines_of_a_diagram_go_with_its_circles_into_the_body_of_a_guided_slide() {
+    let node = |id: &str, label: &str, x: i32, y: i32| json!({"id":id,"label":label,"kind":"ellipse","x":x,"y":y,"width":110,"height":110,"font_size":14});
+    let mut marked = node("d", "済", 900, 100);
+    marked["icon"] = json!({"base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==","mime_type":"image/png","alt":"Synthetic mark"});
+    let graph = json!({"version":1,"title":"流れ","show_title":false,"nodes":[node("a", "受付", 100, 100), node("b", "確認", 100, 360), node("c", "送付", 500, 100), marked],
+        "edges":[{"id":"down","source":"a","target":"b"},{"id":"across","source":"a","target":"c","source_port":"top","target_port":"bottom","route":"straight","badge":{"number":1,"position":0.3}},{"id":"bent","source":"b","target":"c","route":"elbow","source_port":"right","target_port":"bottom"}]});
+    for (name, settings) in ISSUE139_CONTEXTS.iter().take(2) {
+        for (width, height) in [(1152, 512), (900, 512), (760, 480)] {
+            let part = json!({"version":1,"preset":"diagram/custom","title":"流れ","data":{"kind":"diagram","graph":graph},"layout":{"x":64,"y":144,"width":width,"height":height,"show_title":false}});
+            let created = execute_request(json!({"op":"create_guided_presentation","id":"circles","input":issue140_input(part, "/data/graph/nodes/0/label", serde_json::from_str(settings).unwrap())})).unwrap_or_else(|error| panic!("{name} {width}x{height}: {error}"));
+            let part = issue140_part(&created);
+            let field = |element: &Value, name: &str| element[name].as_f64().unwrap();
+            let lines = issue139_children(&part, "connector");
+            assert_eq!(lines.len(), 3);
+            for line in lines {
+                let points = line["routing"]["points"].as_array().unwrap();
+                for (end, point) in [("start", &points[0]), ("end", points.last().unwrap())] {
+                    let circle = part["children"].as_array().unwrap().iter().find(|child| child["id"] == line[end]["element_id"]).unwrap();
+                    let away = |at: usize, start: &str, extent: &str| (field(line, start) + point[at].as_f64().unwrap() * field(line, extent) - field(circle, start)) / field(circle, extent) * 2.0 - 1.0;
+                    let reach = away(0, "x", "width").hypot(away(1, "y", "height"));
+                    assert!((reach - 1.0).abs() < 0.01, "{name} {width}x{height}: {} {end} is {reach:.3} of the way to the outline", line["id"]);
+                }
+            }
+            let named = |ending: &str| part["children"].as_array().unwrap().iter().find(|child| child["id"].as_str().unwrap().ends_with(ending)).unwrap();
+            let middle = |element: &Value| [field(element, "x") + field(element, "width") / 2.0, field(element, "y") + field(element, "height") / 2.0];
+            let (line, number) = (named("-e-across"), middle(named("-eb-across")));
+            let [start, end] = [0, 1].map(|index| { let point = &line["routing"]["points"][index]; [field(line, "x") + point[0].as_f64().unwrap() * field(line, "width"), field(line, "y") + point[1].as_f64().unwrap() * field(line, "height")] });
+            let way = [end[0] - start[0], end[1] - start[1]];
+            let beside = (way[0] * (number[1] - start[1]) - way[1] * (number[0] - start[0])).abs() / way[0].hypot(way[1]);
+            assert!(beside < 0.05, "{name} {width}x{height}: the number is {beside:.2} beside its line");
+            let (circle, icon) = (named("-n-d"), named("-ni-d"));
+            let corners = [0.0, 1.0].into_iter().flat_map(|right| [0.0, 1.0].map(|below| [field(icon, "x") + field(icon, "width") * right, field(icon, "y") + field(icon, "height") * below]));
+            let radius = field(circle, "width") / 2.0;
+            assert!(corners.into_iter().all(|corner| (corner[0] - middle(circle)[0]).hypot(corner[1] - middle(circle)[1]) < radius), "{name} {width}x{height}: the icon is not in its circle");
+        }
+    }
 }

@@ -43,6 +43,55 @@ fn issue36_inherited_font_findings_aggregate_before_the_report_budget() {
 }
 
 #[test]
+fn a_full_report_lists_the_most_severe_findings_and_counts_the_rest() {
+    let slide = document()["deck"]["slides"][0].clone();
+    let filled = |clipped: bool| { let mut deck = document()["deck"].clone(); deck["slides"] = json!((0..8).map(|page| {
+        let mut elements: Vec<_> = (0..40).map(|index| json!({"type":"text","id":format!("note-{index}"),"x":24 + index % 8 * 150,"y":40 + index / 8 * 60,
+            "width":140,"height":32,"text":"Small annotation","font_size":10,"color":"000000","bold":false,"format":{"font_family":"Arial"}})).collect();
+        if clipped && page == 7 {
+            elements.push(json!({"type":"shape","id":"clipped","preset":"rect","x":24,"y":500,"width":180,"height":20,"fill":"FFFFFF","stroke":"FFFFFF","stroke_width":0,
+                "text":"Clipped","font_size":20,"color":"000000","bold":false,"format":{"font_family":"Arial"}}));
+        }
+        let mut slide = slide.clone(); slide["id"] = json!(format!("page-{page}")); slide["elements"] = json!(elements); slide
+    }).collect::<Vec<_>>()); execute_request(json!({"op":"new_document","id":"full-report","deck":deck})).unwrap() };
+    let report = |document: &Value, pages: Vec<usize>| execute_request(json!({"op":"preflight_presentation","document":document,"options":{"page_indices":pages}})).unwrap();
+    let document = filled(true);
+    let single: Vec<_> = (0..8).map(|page| report(&document, vec![page])).collect();
+    assert!(single.iter().all(|report| report.get("findings_left_out").is_none()));
+    let all = report(&document, (0..8).collect());
+    let findings = all["findings"].as_array().unwrap();
+    let total: usize = single.iter().map(|report| report["findings"].as_array().unwrap().len()).sum();
+    assert_eq!((findings.len(), all["findings_left_out"].as_u64().unwrap() as usize), (256, total - 256));
+    // The error of the last page takes the place of a warning.
+    assert!(findings.iter().any(|finding| finding["severity"] == "error" && finding["page_index"] == 7 && finding["element_ids"] == json!(["clipped"])));
+    assert!(all["limitations"].as_array().unwrap().iter().any(|text| text.as_str().unwrap().starts_with("The list holds 256 findings; ")));
+    // A delivery does not take a text that is cut off, but a long list of warnings.
+    let document = filled(false);
+    let delivery = execute_request(json!({"op":"prepare_delivery","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],
+        "options":{"page_indices":[0,1,2,3,4,5,6,7],"preview":"none","preflight":true}})).unwrap();
+    let expected = report(&document, (0..8).collect());
+    assert!(expected["findings_left_out"].as_u64().unwrap() > 0);
+    for field in ["findings", "findings_left_out"] { assert_eq!(delivery["manifest"]["preflight"][field], expected[field], "{field}"); }
+}
+
+#[test]
+fn a_preview_carries_the_preflight_of_its_pages_where_it_is_asked_for() {
+    let mut deck = document()["deck"].clone();
+    let slide = deck["slides"][0].clone();
+    let page = |id: &str, elements: Value| { let mut slide = slide.clone(); slide["id"] = json!(id); slide["elements"] = elements; slide };
+    let small = json!([{"type":"text","id":"note","x":40,"y":40,"width":400,"height":32,"text":"Small annotation","font_size":10,"color":"000000","bold":false}]);
+    deck["slides"] = json!([page("plain", json!([])), page("small", small)]);
+    let document = execute_request(json!({"op":"new_document","id":"checked-preview","deck":deck})).unwrap();
+    let preview = |options: Value| execute_request(json!({"op":"preview_presentation","document":document,"options":options})).unwrap();
+    let plain = preview(json!({"page_indices":[1]}));
+    assert!(plain.get("preflight").is_none());
+    let checked = preview(json!({"page_indices":[1],"preflight":true}));
+    assert_eq!(checked["preflight"], execute_request(json!({"op":"preflight_presentation","document":document,"options":{"page_indices":[1]}})).unwrap());
+    assert!(checked["preflight"]["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "SMALL_TEXT"));
+    assert_eq!(checked["images"], plain["images"], "the pictures are the same");
+}
+
+#[test]
 fn review_inherited_only_density_is_filtered_but_mixed_density_stays_actionable() {
     let mut deck = document()["deck"].clone();
     let layout_id = deck["design"]["layouts"][0]["id"].clone();
@@ -208,7 +257,7 @@ fn issue16_approximation_does_not_hide_unsupported_content_on_any_page() {
     use aislide_core::Error;
     for page in [0, 1] {
         let mut deck = issue16_document()["deck"].clone();
-        deck["slides"][page]["elements"].as_array_mut().unwrap().push(json!({"type":"text","id":"unsupported-tabs","x":40,"y":600,"width":400,"height":80,"text":"Left\tRight","font_size":24,"color":"000000","bold":false}));
+        deck["slides"][page]["elements"].as_array_mut().unwrap().push(json!({"type":"chart","id":"unsupported-chart","x":40,"y":560,"width":150,"height":110,"kind":"column","categories":["A"],"series":[{"name":"S","values":[1.0],"color":"2563EB"}]}));
         let document = execute_request(json!({"op":"new_document","id":"effect-unsupported","deck":deck})).unwrap();
         let typed = serde_json::from_value(document["deck"].clone()).unwrap();
         assert_eq!(aislide_core::render::effect_budget_warnings(&typed, 0, 1.0).unwrap().len(), 1);
@@ -218,7 +267,7 @@ fn issue16_approximation_does_not_hide_unsupported_content_on_any_page() {
             json!({"op":"prepare_delivery","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"options":{"pdf":true,"preview":"none","preflight":false}}),
         ] {
             let error = execute_request(request).unwrap_err();
-            assert!(matches!(error, Error::Unsupported(ref message) if message.contains("unsupported-tabs") && message.contains("tab stops")), "{error}");
+            assert!(matches!(error, Error::Unsupported(ref message) if message.contains("chart unsupported-chart: static chart")), "{error}");
         }
     }
 }
@@ -358,6 +407,43 @@ fn delivery_preparation_bounds_selection_and_rejects_stale_or_unknown_options() 
 }
 
 #[test]
+fn a_delivery_can_inspect_more_pages_than_it_draws() {
+    let mut deck = document()["deck"].clone();
+    let first = deck["slides"][0].clone();
+    // The words of the last page are too small, and nobody would see that on a sheet of the first eight.
+    deck["slides"] = json!((0..11).map(|index| {
+        let mut slide = first.clone();
+        slide["id"] = json!(format!("page-{index}"));
+        slide["elements"] = json!([{"type": "text", "id": "words", "x": 100, "y": 100, "width": 900, "height": 60, "text": "Words of a page", "font_size": if index == 10 { 9 } else { 28 }, "color": "202525", "bold": false}]);
+        slide
+    }).collect::<Vec<_>>());
+    let document = execute_request(json!({"op":"new_document","id":"delivery-scope","deck":deck})).unwrap();
+    let deliver = |options: Value| execute_request(json!({"op":"prepare_delivery","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"options":options}));
+    let every = json!((0..11).collect::<Vec<_>>());
+    let small = |output: &Value| output["manifest"]["preflight"]["findings"].as_array().unwrap().iter().filter(|finding| finding["code"] == "SMALL_TEXT" && finding["severity"] == "warning").map(|finding| finding["page_index"].as_u64().unwrap()).collect::<Vec<_>>();
+
+    let checked = deliver(json!({"preflight_scope": "all", "preview": "none"})).unwrap();
+    assert_eq!(checked["manifest"]["checks"]["preflight_page_indices"], every);
+    assert_eq!(checked["manifest"]["checks"]["static_render_page_indices"], json!([]));
+    assert_eq!(checked["manifest"]["options"]["preflight_scope"], "all");
+    assert_eq!(small(&checked), [10]);
+
+    let drawn = deliver(json!({"preflight_scope": "all", "page_indices": [3, 1], "max_dimension": 320})).unwrap();
+    assert_eq!((&drawn["manifest"]["checks"]["preflight_page_indices"], &drawn["manifest"]["checks"]["static_render_page_indices"]), (&every, &json!([3, 1])));
+    assert_eq!(small(&drawn), [10]);
+
+    // Drawing stays bounded, and so does the preflight of a selection.
+    let selected = deliver(json!({"page_indices": [3, 1], "preview": "none"})).unwrap();
+    assert_eq!((&selected["manifest"]["checks"]["preflight_page_indices"], &selected["manifest"]["options"]["preflight_scope"]), (&json!([3, 1]), &json!("selected")));
+    assert_eq!(small(&selected), Vec::<u64>::new());
+    for refused in [json!({"preflight_scope": "all"}), json!({"preflight_scope": "all", "preview": "none", "pdf": true}), json!({"preview": "none"})] {
+        assert!(deliver(refused).unwrap_err().to_string().contains("requires 1-8 unique existing page indices"));
+    }
+    // Without a preflight its scope says nothing.
+    assert_eq!(deliver(json!({"preflight": false, "preflight_scope": "all", "preview": "none"})).unwrap()["manifest"]["checks"]["preflight_page_indices"], json!([]));
+}
+
+#[test]
 fn delivery_preparation_reports_source_metadata_without_raw_data_and_rejects_stale_bindings() {
     let sentinel="private-fixture-cell-not-for-source-report";
     let source=execute_request(json!({"op":"ingest","input":{"name":"supplied.csv","format":"csv","base64":STANDARD.encode(format!("Label\n{sentinel}\n"))}})).unwrap();
@@ -439,71 +525,23 @@ fn chart_parity_notices_are_summarized_without_hiding_specific_preview_limits() 
 }
 
 #[test]
-fn shape_approximation_notices_are_one_info_per_page_and_owner_and_can_be_omitted() {
+fn preset_shapes_are_drawn_from_their_definitions_and_need_no_notice() {
     let mut deck = document()["deck"].clone();
     for master in deck["design"]["masters"].as_array_mut().unwrap() { master["elements"] = json!([]); }
     let layout_id = deck["design"]["layouts"][0]["id"].clone();
     let shape = |id: &str, preset: &str, x: u32| json!({"type":"shape","id":id,"preset":preset,"x":x,"y":120,"width":100,"height":80,
         "fill":"FFFFFF","stroke":"087F73","stroke_width":1,"text":"","font_size":16,"color":"000000","bold":false});
     deck["design"]["layouts"][0]["elements"] = json!([shape("template-badge", "hexagon", 1000)]);
-    let mut slide = deck["slides"][0].clone();
-    slide["layout_id"] = layout_id;
-    slide["elements"] = json!([shape("card-a", "roundRect", 24), shape("card-b", "roundRect", 144), shape("card-c", "hexagon", 264), shape("exact", "rect", 384),
-        {"type":"text","id":"small","x":24,"y":300,"width":400,"height":40,"text":"Small note","font_size":10,"color":"000000","bold":false}]);
-    deck["slides"] = json!((0..2).map(|index| { let mut page = slide.clone(); page["id"] = json!(format!("page-{index}")); page }).collect::<Vec<_>>());
+    deck["slides"][0]["layout_id"] = layout_id;
+    deck["slides"][0]["elements"] = json!([shape("rounded", "roundRect", 24), shape("cloud", "cloud", 144), shape("star", "star5", 264), shape("callout", "wedgeEllipseCallout", 384)]);
     let document = execute_request(json!({"op":"new_document","id":"shape-notices","deck":deck})).unwrap();
-    let preflight = |options: Value| execute_request(json!({"op":"preflight_presentation","document":document,"options":options})).unwrap()["findings"].as_array().unwrap().clone();
-    let notices = |findings: &[Value]| findings.iter().filter(|finding| finding["code"] == "SHAPE_APPROXIMATION").cloned().collect::<Vec<_>>();
-    let others = |findings: &[Value]| findings.iter().filter(|finding| finding["code"] != "SHAPE_APPROXIMATION").cloned().collect::<Vec<_>>();
-
-    let findings = preflight(json!({"page_indices":[0,1]}));
-    let owned = notices(&findings);
-    let local: Vec<_> = owned.iter().filter(|finding| finding["scopes"][0] == "slide").collect();
-    assert_eq!(local.len(), 2, "{owned:?}");
-    for (page, finding) in local.iter().enumerate() {
-        assert_eq!(finding["severity"], "info");
-        assert_eq!(finding["page_index"], page);
-        assert_eq!(finding["slide_id"], format!("page-{page}"));
-        assert_eq!(finding["element_ids"], json!(["card-a", "card-b", "card-c"]), "the exact rect is not approximated");
-        let message = finding["message"].as_str().unwrap();
-        assert!(message.contains("3 shape(s)") && message.contains("hexagon, roundRect") && message.contains("not Office visual parity"), "{message}");
-        assert!(!finding["suggestions"].as_array().unwrap().is_empty());
-    }
-    let inherited: Vec<_> = owned.iter().filter(|finding| finding["scopes"][0] != "slide").collect();
-    assert_eq!(inherited.len(), 1, "template-owned notices aggregate across pages like other inherited findings: {owned:?}");
-    assert_eq!(inherited[0]["severity"], "info");
-    assert_eq!(inherited[0]["element_ids"], json!(["template-badge"]));
-    assert_eq!(inherited[0]["affected_page_indices"], json!([0, 1]));
-    assert!(others(&findings).iter().any(|finding| finding["code"] == "SMALL_TEXT"), "the fixture must keep an actionable finding");
-
-    let selected = notices(&preflight(json!({"page_indices":[1]})));
-    assert_eq!(selected.len(), 2);
-    assert!(selected.iter().all(|finding| finding["page_index"] == 1 && finding["affected_page_indices"] == json!([1])), "{selected:?}");
-
-    let slide_owned = notices(&preflight(json!({"page_indices":[0,1],"include_inherited":false})));
-    assert_eq!(slide_owned.len(), 2);
-    assert!(slide_owned.iter().all(|finding| finding["scopes"][0] == "slide"));
-
-    let without = preflight(json!({"page_indices":[0,1],"include_preview_notices":false}));
-    assert!(notices(&without).is_empty(), "{without:?}");
-    assert_eq!(others(&without), others(&findings), "omitting the notices leaves every other finding as it was");
-
-    let preview = execute_request(json!({"op":"preview_presentation","document":document,"options":{"page_indices":[0,1],"max_dimension":320}})).unwrap();
-    let warnings: Vec<_> = preview["warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "SHAPE_APPROXIMATION").collect();
-    assert_eq!(warnings.len(), 4, "one notice per page and owner: {warnings:?}");
-    for page in 0..2 {
-        let local = warnings.iter().find(|warning| warning["page_index"] == page && warning["scope"] == "slide").unwrap();
-        assert_eq!(local["element_id"], "");
-        assert_eq!(local["element_ids"], json!(["card-a", "card-b", "card-c"]));
-        assert!(local["message"].as_str().unwrap().contains("3 shape(s)"));
-        let template = warnings.iter().find(|warning| warning["page_index"] == page && warning["scope"] != "slide").unwrap();
-        assert_eq!(template["element_ids"], json!(["template-badge"]));
-    }
-
+    let report = execute_request(json!({"op":"preflight_presentation","document":document,"options":{"page_indices":[0]}})).unwrap();
+    assert_eq!(report["findings"], json!([]));
+    let preview = execute_request(json!({"op":"preview_presentation","document":document,"options":{"page_indices":[0],"max_dimension":320}})).unwrap();
+    assert_eq!(preview["warnings"], json!([]));
     let delivery = execute_request(json!({"op":"prepare_delivery","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],
         "options":{"page_indices":[0],"max_dimension":320,"pdf":true,"preflight":false}})).unwrap();
-    let delivered: Vec<_> = delivery["manifest"]["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "SHAPE_APPROXIMATION").collect();
-    assert_eq!(delivered.len(), 2, "the PDF and the overview report each owner's notice once: {delivered:?}");
+    assert_eq!(delivery["manifest"]["render_warnings"], json!([]));
 }
 
 #[test]
@@ -512,7 +550,7 @@ fn authoring_preflight_reports_renderer_clipping_and_connector_label_interferenc
         {"type":"rect","id":"background","x":0,"y":0,"width":640,"height":360,"fill":"FFFFFF"},
         {"type":"connector","id":"route","x":100,"y":180,"width":300,"height":1,"color":"000000","stroke_width":2,"arrow":true},
         {"type":"shape","id":"label","preset":"rect","x":180,"y":166,"width":90,"height":28,"fill":"FFFFFF","stroke":"FFFFFF","stroke_width":0,"text":"route","font_size":16,"color":"000000","bold":false},
-        {"type":"shape","id":"clipped","preset":"rect","x":30,"y":30,"width":180,"height":20,"fill":"FFFFFF","stroke":"FFFFFF","stroke_width":0,"text":"Clipped","font_size":16,"color":"000000","bold":false},
+        {"type":"shape","id":"clipped","preset":"rect","x":30,"y":30,"width":180,"height":14,"fill":"FFFFFF","stroke":"FFFFFF","stroke_width":0,"text":"Clipped","font_size":16,"color":"000000","bold":false},
         {"type":"text","id":"small","x":30,"y":260,"width":200,"height":40,"text":"Too small for projection","font_size":12,"color":"000000","bold":false}
     ]);
     let deck = json!({"version":1,"title":"Diagnostic fixture","width":640,"height":360,"slides":[{"id":"slide-1","title":"Fixture","background":"FFFFFF","notes":"","elements":elements}]});
@@ -559,17 +597,19 @@ fn authoring_preflight_checks_rounded_container_corners_and_safe_padding() {
 
 #[test]
 fn authoring_preflight_container_clearance_respects_transforms_visibility_and_nearest_frame() {
-    for (case, scale, rotation, gap, hidden, transparent, expected) in [
-        ("scaled-clear", 2.0, 0.0, 6.0, false, false, false),
-        ("scaled-tight", 2.0, 0.0, 2.0, false, false, true),
-        ("rotated-tight", 1.0, 30.0, 2.0, false, false, true),
-        ("hidden", 1.0, 0.0, 2.0, true, false, false),
-        ("transparent", 1.0, 0.0, 2.0, false, true, false),
+    // The group is mirrored and its words are not: at the right end of their frame they stand beside the edge of the card, and at the left end far from it.
+    for (case, scale, rotation, gap, hidden, transparent, alignment, expected) in [
+        ("scaled-clear", 2.0, 0.0, 6.0, false, false, "right", false),
+        ("scaled-tight", 2.0, 0.0, 2.0, false, false, "right", true),
+        ("scaled-far", 2.0, 0.0, 2.0, false, false, "left", false),
+        ("rotated-tight", 1.0, 30.0, 2.0, false, false, "right", true),
+        ("hidden", 1.0, 0.0, 2.0, true, false, "right", false),
+        ("transparent", 1.0, 0.0, 2.0, false, true, "right", false),
     ] {
         let mut card = json!({"type":"shape","id":"card","preset":"roundRect","x":0,"y":0,"width":300,"height":200,"fill":"FFFFFF","stroke":"000000","stroke_width":0,"text":"","font_size":16,"color":"000000","bold":false});
         if hidden { card["visual"] = json!({"hidden":true}); }
         if transparent { card["visual"] = json!({"gradient":{"kind":"linear","angle":0,"stops":[{"offset":0,"color":"FFFFFF","opacity":0},{"offset":1,"color":"FFFFFF","opacity":0}]}}); }
-        let label = json!({"type":"text","id":"label","x":gap,"y":80,"width":180,"height":32,"text":"Readable label","font_size":16,"color":"000000","bold":false});
+        let label = json!({"type":"text","id":"label","x":gap,"y":80,"width":180,"height":32,"text":"Readable label","font_size":16,"color":"000000","bold":false,"format":{"alignment":alignment}});
         let mut deck = document()["deck"].clone();
         deck["slides"][0]["elements"] = json!([{"type":"group","id":"group","x":100,"y":100,"width":300.0 * scale,"height":200.0 * scale,"view_width":300,"view_height":200,"visual":{"rotation":rotation,"flip_h":true},"children":[card,label]}]);
         let document = execute_request(json!({"op":"new_document","id":format!("container-{case}"),"deck":deck})).unwrap();
@@ -751,7 +791,7 @@ fn authoring_preview_handles_minimum_contact_sheets_and_strict_output_budgets() 
 #[test]
 fn authoring_preflight_matches_fill_opacity_visibility_and_connected_nodes() {
     let deck = json!({"version":1,"title":"Visibility","width":360,"height":640,"slides":[{"id":"portrait","title":"Visibility","background":"FFFFFF","notes":"","elements":[
-        {"type":"shape","id":"transparent-text","preset":"rect","x":30,"y":30,"width":180,"height":20,"fill":"FFFFFF","stroke":"FFFFFF","stroke_width":0,"text":"Visible text","font_size":16,"color":"000000","bold":false,"visual":{"opacity":0}},
+        {"type":"shape","id":"transparent-text","preset":"rect","x":30,"y":30,"width":180,"height":14,"fill":"FFFFFF","stroke":"FFFFFF","stroke_width":0,"text":"Visible text","font_size":16,"color":"000000","bold":false,"visual":{"opacity":0}},
         {"type":"text","id":"rotated","x":0,"y":10,"width":200,"height":50,"text":"Rotated","font_size":24,"color":"000000","bold":false,"visual":{"rotation":45}},
         {"type":"shape","id":"endpoint","preset":"rect","x":50,"y":300,"width":100,"height":80,"fill":"FFFFFF","stroke":"000000","stroke_width":1,"text":"Node","font_size":20,"color":"000000","bold":false},
         {"type":"connector","id":"attached","x":100,"y":330,"width":180,"height":1,"color":"000000","stroke_width":2,"arrow":true,"start":{"element_id":"endpoint","site":1}},
@@ -930,4 +970,171 @@ fn static_api_selects_any_32_pages_from_128_without_modifying_document() {
         assert!(error.to_string().contains("1-32 pages"), "{error}");
     }
     assert_eq!(execute_request(json!({"op":"verify_recovery","document":document})).unwrap(), document);
+}
+
+/// A deck with these elements on its first slide and a small text, which preflight reports, on the second.
+fn two_slides(elements: Value) -> Value {
+    let mut deck = document()["deck"].clone();
+    deck["slides"][0]["elements"] = elements;
+    let mut second = deck["slides"][0].clone();
+    second["id"] = json!("second");
+    second["elements"] = json!([{"type":"text","id":"small","x":64,"y":64,"width":400,"height":40,"text":"Another slide","font_size":9,"color":"000000","bold":false}]);
+    deck["slides"].as_array_mut().unwrap().push(second);
+    execute_request(json!({"op":"new_document","id":"two-slides","deck":deck})).unwrap()
+}
+
+fn reopened(document: &Value) -> Value {
+    let exported = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+    execute_request(json!({"op":"open_presentation","id":"opened","base64":exported["base64"]})).unwrap()["document"].clone()
+}
+
+/// Checks, previews and delivers both slides of the deck and gives the findings back.
+fn checked_and_delivered(document: &Value) -> Vec<Value> {
+    let checked = execute_request(json!({"op":"preflight_presentation","document":document,"options":{"page_indices":[0,1]}})).unwrap();
+    let preview = execute_request(json!({"op":"preview_presentation","document":document,"options":{"page_indices":[0,1],"max_dimension":640}})).unwrap();
+    assert_eq!(preview["pages"].as_array().unwrap().len(), 2);
+    let delivery = execute_request(json!({"op":"prepare_delivery","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"options":{"pdf":true,"preview":"none","preflight":false}})).unwrap();
+    assert!(delivery["files"].as_array().unwrap().iter().any(|file| file["kind"] == "pdf"), "{}", delivery["status"]);
+    let findings = checked["findings"].as_array().unwrap().clone();
+    assert!(findings.iter().any(|finding| finding["code"] == "SMALL_TEXT" && finding["slide_id"] == "second"), "the other slide is checked as well: {findings:?}");
+    findings
+}
+
+/// Issue #156: one tab anywhere stopped the preview, the preflight and the delivery of the whole deck. Text that is aligned to the left is
+/// drawn as PowerPoint draws it; elsewhere a warning names the element.
+#[test]
+fn issue156_a_tab_does_not_stop_the_check_and_the_delivery_of_a_deck() {
+    let text = |id: &str, y: f64, format: Value| json!({"type":"text","id":id,"x":64,"y":y,"width":500,"height":50,"text":"Total\t120","font_size":20,"color":"000000","bold":false,"format":format});
+    let source = two_slides(json!([
+        text("left", 64.0, json!({})), text("centred", 120.0, json!({"alignment":"center"})),
+        {"type":"shape","id":"shape","x":600,"y":64,"width":400,"height":60,"preset":"rect","fill":"FFFFFF","stroke":"000000","stroke_width":1,"text":"Name\tRole","font_size":20,"color":"000000","bold":false,"format":{"alignment":"left"}},
+        {"type":"table","id":"table","x":600,"y":150,"width":400,"height":120,"rows":[["Item","Amount\tyen"],["One","1"]],"font_size":16},
+        {"type":"chart","id":"chart","x":64,"y":300,"width":600,"height":300,"kind":"column","categories":["Q1\t2026","Q2"],"series":[{"name":"Sales\tplan","values":[12,42],"color":"FF0000"}]}
+    ]));
+    for (name, document) in [("authored", source.clone()), ("opened", reopened(&source))] {
+        let findings = checked_and_delivered(&document);
+        let tabs: Vec<_> = findings.iter().filter(|finding| finding["code"] == "TAB_APPROXIMATION").collect();
+        let mut elements: Vec<_> = tabs.iter().map(|finding| finding["element_ids"][0].as_str().unwrap()).collect();
+        elements.sort_unstable();
+        assert_eq!(elements, ["centred", "chart", "table"], "{name}: {tabs:?}");
+        assert!(tabs.iter().all(|finding| finding["severity"] == "warning" && finding["suggestions"].to_string().contains("tab")), "{name}: {tabs:?}");
+        assert!(tabs.iter().any(|finding| finding["message"].as_str().unwrap().contains("cell [1,2]")), "{name}: {tabs:?}");
+        assert!(tabs.iter().any(|finding| finding["message"].as_str().unwrap().contains("categories[0], series[0].name")), "{name}: {tabs:?}");
+        assert!(!findings.iter().any(|finding| finding["severity"] == "error"), "{name}: {findings:?}");
+        assert_eq!(document["deck"]["slides"][0]["elements"][0]["text"], "Total\t120", "{name}: the deck and the file keep the tab");
+    }
+}
+
+/// Issue #156: the tab stops that a presentation from elsewhere sets are used, and the ones that are not drawn exactly are reported.
+#[test]
+fn issue156_an_opened_presentation_with_its_own_tab_stops_is_drawn_and_checked() {
+    let source = two_slides(json!([{"type":"text","id":"text","x":64,"y":64,"width":600,"height":60,"text":"A\tB","font_size":20,"color":"000000","bold":false}]));
+    let exported = execute_request(json!({"op":"export_presentation","document":source})).unwrap();
+    let distance = |stops: &str| {
+        let mut package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+        let xml = package.text("ppt/slides/slide1.xml").unwrap().to_owned();
+        let parsed = roxmltree::Document::parse(&xml).unwrap();
+        let run = parsed.descendants().find(|node| node.tag_name().name() == "t" && node.text() == Some("A\tB")).unwrap();
+        let paragraph = run.ancestors().find(|node| node.tag_name().name() == "p").unwrap();
+        let list = format!("<a:tabLst>{stops}</a:tabLst>");
+        let mut changed = xml.clone();
+        match paragraph.children().find(|node| node.tag_name().name() == "pPr") {
+            Some(node) if xml[node.range()].ends_with("/>") => changed.replace_range(node.range().end - 2..node.range().end, &format!(">{list}</a:pPr>")),
+            Some(node) => changed.insert_str(node.range().end - "</a:pPr>".len(), &list),
+            None => changed.insert_str(paragraph.range().start + xml[paragraph.range()].find('>').unwrap() + 1, &format!("<a:pPr>{list}</a:pPr>")),
+        }
+        package.replace_part("ppt/slides/slide1.xml", changed.into_bytes()).unwrap();
+        let opened = execute_request(json!({"op":"open_presentation","id":"stops","base64":STANDARD.encode(package.save().unwrap())})).unwrap()["document"].clone();
+        let findings = checked_and_delivered(&opened);
+        // The columns of the picture where a letter starts: ink after at least four columns without.
+        let preview = execute_request(json!({"op":"preview_presentation","document":opened,"options":{"page_indices":[0],"max_dimension":1280}})).unwrap();
+        let picture = image::load_from_memory(&STANDARD.decode(preview["images"][0]["base64"].as_str().unwrap()).unwrap()).unwrap().into_luma8();
+        assert_eq!(picture.width(), 1280);
+        let inked: Vec<u32> = (64..664).filter(|column| (64..124).any(|row| picture.get_pixel(*column, row).0[0] < 128)).collect();
+        let starts: Vec<u32> = inked.iter().copied().filter(|column| !(1..=4).any(|step| inked.contains(&(column - step)))).collect();
+        assert_eq!(starts.len(), 2, "{stops}: {starts:?}");
+        (i64::from(starts[1] - starts[0]), findings.iter().any(|finding| finding["code"] == "TAB_APPROXIMATION"))
+    };
+    let (inch, reported) = distance("");
+    assert!((92..=100).contains(&inch) && !reported, "{inch}, {reported}");
+    for (position, expected) in [(1905000, 200), (285750, 30)] {
+        let (distance, reported) = distance(&format!("<a:tab pos=\"{position}\" algn=\"l\"/>"));
+        assert!((distance - inch - (expected - 96)).abs() <= 1 && !reported, "{position}: {distance} and {inch}, {reported}");
+    }
+    assert!(distance("<a:tab pos=\"1905000\" algn=\"r\"/>").1, "text that ends at a stop is reported");
+}
+
+/// Issue #158: a table whose rows are smaller than the padding of their cells stopped the preflight and the preview of the whole deck without
+/// saying where. It is a finding of its own now, one for the table and not one for each of its 96 cells.
+#[test]
+fn issue158_a_table_without_room_for_its_padding_is_one_finding_and_the_other_slides_are_checked() {
+    let rows: Vec<Vec<String>> = (0..12).map(|row| (0..8).map(|column| format!("{row}-{column}")).collect()).collect();
+    let table = |id: &str, y: f64, height: f64| json!({"type":"table","id":id,"x":64,"y":y,"width":200,"height":height,"rows":rows,"font_size":16});
+    let document = two_slides(json!([table("tiny", 100.0, 60.0)]));
+    let checked = execute_request(json!({"op":"preflight_presentation","document":document,"options":{"page_indices":[0,1]}})).unwrap();
+    let findings = checked["findings"].as_array().unwrap();
+    let overflow: Vec<_> = findings.iter().filter(|finding| finding["code"] == "TEXT_OVERFLOW").collect();
+    assert_eq!(overflow.len(), 1, "{overflow:?}");
+    assert_eq!((&overflow[0]["element_ids"], &overflow[0]["severity"], &overflow[0]["slide_id"]), (&json!(["tiny"]), &json!("error"), &json!("slide-1")));
+    let message = overflow[0]["message"].as_str().unwrap();
+    for part in ["smaller than its padding", "table tiny", "cell [1,1]", "and 91 more"] { assert!(message.contains(part), "{part}: {message}"); }
+    assert!(findings.iter().any(|finding| finding["code"] == "SMALL_TEXT" && finding["slide_id"] == "second"), "{findings:?}");
+    assert!(execute_request(json!({"op":"preview_presentation","document":document,"options":{"page_indices":[0,1],"max_dimension":640}})).is_ok());
+
+    // Three tables with too little room for their text came to more findings than a report holds, one for each cell.
+    let document = two_slides(json!([table("first", 20.0, 180.0), table("middle", 240.0, 180.0), table("third", 460.0, 180.0)]));
+    let checked = execute_request(json!({"op":"preflight_presentation","document":document,"options":{"page_indices":[0,1]}})).unwrap();
+    let overflow: Vec<_> = checked["findings"].as_array().unwrap().iter().filter(|finding| finding["code"] == "TEXT_OVERFLOW").map(|finding| finding["element_ids"][0].as_str().unwrap()).collect();
+    assert_eq!(overflow, ["first", "middle", "third"]);
+}
+
+/// Issue #158: a line break in a chart label passed the authoring and came out as a text overflow that did not say where. Authoring refuses
+/// it at its place; an opened chart that has one is drawn with a space, and a warning says so.
+#[test]
+fn issue158_a_line_break_in_a_chart_label_is_refused_where_it_is_written_and_reported_where_it_is_opened() {
+    let part = |pointer: &str, value: &str| {
+        let mut spec = json!({"version":1,"preset":"vertical-bar-graph/balanced","title":"Column chart","subtitle":"Synthetic example","data":{"kind":"chart","categories":["Q1","Q2","Q3","Q4"],"series":[{"name":"Primary","values":[12,24,18,30]}],"x_axis":"Quarter","y_axis":"Units"}});
+        *spec.pointer_mut(pointer).unwrap() = json!(value);
+        spec
+    };
+    let base = document();
+    let apply = |document: &Value, operation: Value| execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[operation]}));
+    for (pointer, place) in [("/data/categories/1", "categories[1]"), ("/data/series/0/name", "series[0].name"), ("/data/x_axis", "x_axis"), ("/data/y_axis", "y_axis")] {
+        for preset in ["vertical-bar-graph/balanced", "horizontal-bar-graph/focus", "line-graph/labeled"] {
+            let mut spec = part(pointer, "Two\nlines");
+            spec["preset"] = json!(preset);
+            for error in [execute_request(json!({"op":"create_part","id":"p1","spec":spec})).unwrap_err(), apply(&base, json!({"op":"add_part","slide_id":"slide-1","id":"p1","spec":spec})).unwrap_err()] {
+                let error = error.to_string();
+                assert!(error.contains(&format!("{preset} {place} must be one line")) && error.contains("Two / lines"), "{error}");
+            }
+        }
+    }
+    let added = apply(&base, json!({"op":"add_part","slide_id":"slide-1","id":"p1","spec":part("/data/categories/1", "Q2 2026")})).unwrap()["document"].clone();
+    assert!(apply(&added, json!({"op":"update_part","slide_id":"slide-1","id":"p1","spec":part("/data/categories/1", "Q2\r\n2026")})).unwrap_err().to_string().contains("categories[1] must be one line"));
+
+    let chart = |label: &str| json!({"type":"chart","id":"chart","x":64,"y":100,"width":600,"height":300,"kind":"column","categories":["Q1",label],"series":[{"name":"Sales","values":[12,42],"color":"FF0000"}]});
+    let group = json!({"type":"group","id":"group","x":64,"y":100,"width":600,"height":300,"view_width":1280,"view_height":720,"children":[chart("Q2\n2026")]});
+    for element in [chart("Q2\n2026"), group] {
+        let error = apply(&base, json!({"op":"add_elements","slide_id":"slide-1","elements":[element]})).unwrap_err().to_string();
+        assert!(error.contains("chart chart categories[1] must be one line"), "{error}");
+    }
+
+    // A deck that has one already, as a presentation from elsewhere may, opens, is drawn and can be edited.
+    let source = two_slides(json!([chart("Q2\n2026")]));
+    let opened = reopened(&source);
+    let chart_of = |document: &Value| document["deck"]["slides"][0]["elements"][0].clone();
+    assert_eq!(chart_of(&opened)["categories"][1], "Q2\n2026");
+    for document in [&source, &opened] {
+        let findings = checked_and_delivered(document);
+        let found: Vec<_> = findings.iter().filter(|finding| finding["code"] == "CHART_LABEL_LINE_BREAK").collect();
+        assert!(found.len() == 1 && found[0]["severity"] == "warning" && found[0]["message"].as_str().unwrap().contains("categories[1]"), "{findings:?}");
+        assert!(!findings.iter().any(|finding| finding["code"] == "TEXT_OVERFLOW"), "{findings:?}");
+    }
+    let id = chart_of(&opened)["id"].clone();
+    let options = apply(&opened, json!({"op":"update_chart","slide_id":"slide-1","id":id,"options":{"legend":"hidden"}})).unwrap()["document"].clone();
+    assert_eq!(chart_of(&options)["categories"], chart_of(&opened)["categories"]);
+    let renamed = apply(&opened, json!({"op":"update_chart","slide_id":"slide-1","id":id,"categories":["First","Q2\n2026"]})).unwrap()["document"].clone();
+    assert_eq!(chart_of(&renamed)["categories"], json!(["First","Q2\n2026"]));
+    let error = apply(&opened, json!({"op":"update_chart","slide_id":"slide-1","id":id,"categories":["Fir\nst","Q2\n2026"]})).unwrap_err().to_string();
+    assert!(error.contains("categories[0] must be one line"), "{error}");
 }

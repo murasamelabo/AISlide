@@ -446,12 +446,15 @@ fn issue23_inside_and_full_canvas_groups_are_unchanged_but_large_group_clip_is_o
     issue23_set_frame(&mut package, "ppt/slides/slide1.xml", "probe", [-1, 300 * 9525, 160 * 9525, 80 * 9525]);
     let normalized = open(package.save().unwrap());
     assert_eq!(serde_json::to_value(&normalized.deck.slides[0].elements[..2]).unwrap(), serde_json::to_value(&baseline.deck.slides[0].elements[..2]).unwrap());
-    issue23_set_frame(&mut package, "ppt/slides/slide1.xml", "full", [-2 * 9525, 0, 1280 * 9525, 720 * 9525]);
-    let bytes = package.save().unwrap(); let opened = document::open_presentation("issue23-group".into(), bytes.clone()).unwrap();
-    let document: Document = serde_json::from_value(opened["document"].clone()).unwrap();
-    assert!(!document.deck.slides[0].elements.iter().any(|element| element.bounds().0 == "full"));
-    assert!(opened["warnings"].as_array().unwrap().iter().filter_map(|warning| warning.as_str()).any(|warning| warning.contains("element full") && warning.contains("left=2.000000px") && warning.contains("retained without preview")));
-    assert_eq!(save(&document), bytes);
+    // A group cannot be cut. By up to four pixels it is set back to the edge of the page, and farther out it has no preview.
+    for (left, shown, message) in [(2, Some(("full", 0.0, 0.0, 1278.0, 720.0)), "set back to the edge of the page"), (16, None, "retained without preview")] {
+        issue23_set_frame(&mut package, "ppt/slides/slide1.xml", "full", [-left * 9525, 0, 1280 * 9525, 720 * 9525]);
+        let bytes = package.save().unwrap(); let opened = document::open_presentation("issue23-group".into(), bytes.clone()).unwrap();
+        let document: Document = serde_json::from_value(opened["document"].clone()).unwrap();
+        assert_eq!(document.deck.slides[0].elements.iter().map(|element| element.bounds()).find(|bounds| bounds.0 == "full"), shown);
+        assert!(opened["warnings"].as_array().unwrap().iter().filter_map(|warning| warning.as_str()).any(|warning| warning.contains("element full") && warning.contains(&format!("left={left}.000000px")) && warning.contains(message)), "{}", opened["warnings"]);
+        assert_eq!(save(&document), bytes);
+    }
 }
 
 #[test]
@@ -566,17 +569,21 @@ fn issue23_one_pixel_is_read_only_and_unsupported_clip_has_quantified_warning() 
     let document: Document = serde_json::from_value(opened["document"].clone()).unwrap();
     assert!(document.deck.slides[0].elements[0].visual().unwrap().locked);
     assert!(opened["warnings"].as_array().unwrap().iter().filter_map(|warning| warning.as_str()).any(|warning| warning.contains("clipped read-only") && warning.contains("left=1.000000px")));
-    for (label, edit) in [("rotation", "<a:xfrm rot=\"60000\">"), ("flip", "<a:xfrm flipH=\"1\">"), ("opaque-effect", "<a:xfrm>")] {
+    // A flip and an effect leave a rectangle what it is, so it is cut. One that is turned by a degree is not, and it covers a little more; nor is
+    // another outline.
+    for (label, edit, left, cut) in [("rotation", "<a:xfrm rot=\"60000\">", "17.031914", false), ("outline", "<a:xfrm>", "16.000000", false), ("flip", "<a:xfrm flipH=\"1\">", "16.000000", true), ("opaque-effect", "<a:xfrm>", "16.000000", true)] {
         let mut package = issue23_package(vec![issue23_rect("candidate", 0.0, 40.0, 200.0, 120.0)], (1280, 720));
         issue23_set_frame(&mut package, "ppt/slides/slide1.xml", "candidate", [-16 * 9525, 40 * 9525, 200 * 9525, 120 * 9525]);
         issue23_edit_shape(&mut package, "ppt/slides/slide1.xml", "candidate", |fragment| {
             let value = fragment.replacen("<a:xfrm>", edit, 1);
-            if label == "opaque-effect" { value.replace("</p:spPr>", "<a:effectDag/></p:spPr>") } else { value }
+            match label { "opaque-effect" => value.replace("</p:spPr>", "<a:effectDag/></p:spPr>"), "outline" => value.replace("prst=\"rect\"", "prst=\"ellipse\""), _ => value }
         });
         let bytes = package.save().unwrap(); let opened = document::open_presentation("issue23-unsupported".into(), bytes.clone()).unwrap();
         let document: Document = serde_json::from_value(opened["document"].clone()).unwrap();
-        assert!(document.deck.slides[0].elements.is_empty(), "{label}");
-        assert!(opened["warnings"].as_array().unwrap().iter().filter_map(|warning| warning.as_str()).any(|warning| warning.contains("element candidate") && warning.contains("left=16.000000px") && warning.contains("retained without preview")), "{label}");
+        let shown: Vec<_> = document.deck.slides[0].elements.iter().map(|element| (element.bounds(), element.visual().is_some_and(|style| style.locked))).collect();
+        assert_eq!(shown, if cut { vec![(("candidate", 0.0, 40.0, 184.0, 120.0), true)] } else { Vec::new() }, "{label}");
+        let message = if cut { "clipped read-only" } else { "retained without preview" };
+        assert!(opened["warnings"].as_array().unwrap().iter().filter_map(|warning| warning.as_str()).any(|warning| warning.contains("element candidate") && warning.contains(&format!("left={left}px")) && warning.contains(message)), "{label}: {}", opened["warnings"]);
         assert_eq!(save(&document), bytes);
     }
     let table = serde_json::from_value(json!({"type":"table","id":"candidate","x":0,"y":40,"width":200,"height":120,"rows":[["A","B"],["C","D"]],"font_size":16})).unwrap();
@@ -605,7 +612,7 @@ fn issue23_subpixel_repair_does_not_relax_preset_font_text_path_or_visual_guards
         issue23_edit_shape(&mut package, "ppt/slides/slide1.xml", "candidate", |fragment| {
             let value = match label {
                 "preset" => fragment.replace("prst=\"rect\"", "prst=\"not-supported\""),
-                "font-family" => fragment.replace("typeface=\"Aptos\"", "typeface=\"\""),
+                "font-family" => fragment.replace("typeface=\"Aptos\"", &format!("typeface=\"{}\"", "A".repeat(200))),
                 "font-size" => fragment.replace("sz=\"1800\"", "sz=\"999999\""),
                 "text" => fragment.replace("TINY", &"X".repeat(4001)),
                 "path" => fragment.replacen("<a:pt x=\"0\" y=\"0\"/>", "<a:pt x=\"999999999999\" y=\"0\"/>", 1),
@@ -615,6 +622,13 @@ fn issue23_subpixel_repair_does_not_relax_preset_font_text_path_or_visual_guards
         });
         let bytes = package.save().unwrap(); let opened = document::open_presentation("issue23-invalid-content".into(), bytes.clone()).unwrap();
         let original: Document = serde_json::from_value(opened["document"].clone()).unwrap();
+        // More than all of an opacity is all of it, so this one is a rectangle like any other.
+        if label == "opacity" {
+            let candidate = &original.deck.slides[0].elements[0];
+            assert_eq!((candidate.bounds().0, candidate.visual().and_then(|style| style.opacity)), ("candidate", Some(1.0)));
+            assert_eq!(save(&original), bytes);
+            continue;
+        }
         assert_eq!(original.deck.slides[0].elements.len(), 1, "{label}");
         assert_eq!(original.deck.slides[0].elements[0].bounds().0, "control");
         assert!(!opened["warnings"].as_array().unwrap().iter().filter_map(|warning| warning.as_str()).any(|warning| warning.contains("element candidate") && warning.contains("normalized in disposable projection")), "rejected {label} must not be advertised as a normalized projection");
@@ -689,7 +703,7 @@ fn native_topology_add_move_remove_and_undo_retains_unknown_parts() {
     let mut deck = original.deck.clone();
     let design = deck.design.as_mut().unwrap();
     design.masters.push(Master { id: "brand-master".into(), name: "Brand master".into(), background: "@accent1".into(), elements: vec![], theme: None });
-    design.layouts.push(SlideLayout { id: "brand-layout".into(), name: "Brand layout".into(), master_id: "brand-master".into(), source_id: None, background: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "brand-layout".into(), name: "Brand layout".into(), master_id: "brand-master".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
     deck.slides[0].layout_id = Some("brand-layout".into());
     let changed = change(&original, deck);
     let output = save(&changed.document);
@@ -744,7 +758,7 @@ fn simultaneous_native_master_layout_and_slide_addition_writes_real_theme_and_ar
     let design = deck.design.as_mut().unwrap();
     design.theme.colors.insert("accent2".into(), "FEDCBA".into());
     design.masters.push(Master { id: "new-master".into(), name: "New & master".into(), background: "@lt1".into(), elements: vec![aislide_core::model::Element::Rect { visual: None, id: "brand-band".into(), x: 0.0, y: 0.0, width: 1280.0, height: 20.0, fill: "@accent2".into() }], theme: None });
-    design.layouts.push(SlideLayout { id: "new-layout".into(), name: "New layout".into(), master_id: "new-master".into(), source_id: None, background: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "new-layout".into(), name: "New layout".into(), master_id: "new-master".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
     let mut slide = deck.slides[0].clone(); slide.id = "new-slide".into(); slide.layout_id = Some("new-layout".into()); slide.notes = "New speaker notes".into(); deck.slides.push(slide);
     let output = save(&change(&original, deck).document);
     let package = Package::open(output.clone()).unwrap();
@@ -764,7 +778,7 @@ fn different_native_themes_are_retained_and_default_theme_edits_are_owner_scoped
     let mut original = source();
     let design = original.deck.design.as_mut().unwrap();
     design.masters.push(Master { id: "second".into(), name: "Second".into(), background: "@lt1".into(), elements: vec![], theme: None });
-    design.layouts.push(SlideLayout { id: "second-layout".into(), name: "Second layout".into(), master_id: "second".into(), source_id: None, background: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "second-layout".into(), name: "Second layout".into(), master_id: "second".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
     let original = document::create("topology".into(), original.deck, vec![], vec![], None).unwrap();
     let mut package = Package::open(save(&original)).unwrap();
     let xml = package.text("ppt/theme/theme3.xml").unwrap().replace("087F73", "ABC123");
@@ -804,8 +818,8 @@ fn retained_topology_rows_keep_unknown_attributes() {
     let mut deck = original.deck.clone();
     let design = deck.design.as_mut().unwrap();
     design.masters.push(Master { id: "extra".into(), name: "Extra".into(), background: "@lt1".into(), elements: vec![], theme: None });
-    design.layouts.push(SlideLayout { id: "extra-layout".into(), name: "Extra layout".into(), master_id: "extra".into(), source_id: None, background: None, elements: vec![] });
-    design.layouts.push(SlideLayout { id: "main-extra-layout".into(), name: "Main extra layout".into(), master_id: "master-1".into(), source_id: None, background: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "extra-layout".into(), name: "Extra layout".into(), master_id: "extra".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "main-extra-layout".into(), name: "Main extra layout".into(), master_id: "master-1".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
     let output = Package::open(save(&change(&original, deck).document)).unwrap();
     for (path, count) in [("ppt/presentation.xml", 1), ("ppt/slideMasters/slideMaster1.xml", 4)] {
         let parsed = roxmltree::Document::parse(output.text(path).unwrap()).unwrap();
@@ -826,8 +840,11 @@ fn layout_assignment_preserves_freeform_objects_with_template_ids() {
     assert_eq!(assigned.slides[0].elements.len(), 3);
     let repeated = aislide_core::design::assign_layout_with_options(assigned.clone(), &slide_id, "title-content", true).unwrap();
     assert_eq!(serde_json::to_value(repeated).unwrap(), serde_json::to_value(assigned).unwrap());
+    // A deck without a design gets one of its page size with its first layout, however narrow the page is.
     deck.design = None; deck.width = 320; deck.height = 720;
-    assert!(aislide_core::design::assign_layout(deck, &slide_id, "title-content").is_err());
+    let narrow = aislide_core::design::assign_layout(deck, &slide_id, "title-content").unwrap();
+    let layouts = &narrow.design.as_ref().unwrap().layouts;
+    assert!(layouts.iter().flat_map(|layout| &layout.elements).all(|element| { let (_, x, _, width, _) = element.bounds(); x >= 0.0 && x + width <= 320.0 }));
 }
 
 #[test]
@@ -863,7 +880,7 @@ fn shared_native_theme_is_cloned_without_losing_unknown_xml_or_other_owner_bytes
     let mut deck = source().deck;
     let design = deck.design.as_mut().unwrap();
     design.masters.push(Master { id: "second".into(), name: "Second".into(), background: "@lt1".into(), elements: vec![], theme: None });
-    design.layouts.push(SlideLayout { id: "second-layout".into(), name: "Second".into(), master_id: "second".into(), source_id: None, background: None, elements: vec![] });
+    design.layouts.push(SlideLayout { id: "second-layout".into(), name: "Second".into(), master_id: "second".into(), source_id: None, background: None, hide_master_graphics: None, elements: vec![] });
     let mut package = Package::open(aislide_core::pptx::export_pptx(&deck).unwrap()).unwrap();
     let rel = "ppt/slideMasters/_rels/slideMaster2.xml.rels";
     package.replace_part(rel, package.text(rel).unwrap().replace("theme3.xml", "theme1.xml").into_bytes()).unwrap();
@@ -911,6 +928,30 @@ fn theme_attribute_edits_preserve_unknown_color_transforms_and_other_script_font
     let output = Package::open(save(&change(&original, deck).document)).unwrap();
     assert!(output.text(path).unwrap().contains(&sentinel.replace("087F73", "ABC123")));
     assert!(output.text(path).unwrap().contains("<a:ea typeface=\"MS Gothic\"/>"));
+}
+
+/// Black and white of the themes of PowerPoint are colors of the system: a name, and what it stood for when the file was saved. Programs go by the name.
+#[test]
+fn a_changed_theme_color_does_not_keep_the_name_of_a_system_color() {
+    let mut package = Package::open(save(&source())).unwrap();
+    let path = "ppt/theme/theme1.xml";
+    let mut xml = package.text(path).unwrap().to_owned();
+    for (slot, color) in [("dk1", "<a:sysClr val=\"windowText\" lastClr=\"010203\"/>"), ("lt1", "<a:sysClr val=\"window\" lastClr=\"FFFFFF\"/>")] {
+        let (start, end) = (xml.find(&format!("<a:{slot}>")).unwrap() + slot.len() + 4, xml.find(&format!("</a:{slot}>")).unwrap());
+        xml.replace_range(start..end, color);
+    }
+    package.replace_part(path, xml.into_bytes()).unwrap();
+    let original = open(package.save().unwrap());
+    let mut theme = original.deck.design.as_ref().unwrap().theme.clone();
+    assert_eq!([theme.colors["dk1"].as_str(), theme.colors["lt1"].as_str()], ["010203", "FFFFFF"]);
+    theme.colors.insert("dk1".into(), "1D2B3A".into());
+    let deck = aislide_core::design::set_master_theme(original.deck.clone(), "master-1", Some(theme)).unwrap();
+    let saved = save(&change(&original, deck).document);
+    let output = Package::open(saved.clone()).unwrap();
+    let theme = output.text(path).unwrap();
+    assert!(!theme.contains("windowText") && theme.contains("val=\"1D2B3A\""), "{theme}");
+    assert!(theme.contains("<a:sysClr val=\"window\" lastClr=\"FFFFFF\"/>"), "a color that did not change stays as it is: {theme}");
+    assert_eq!(open(saved).deck.design.unwrap().theme.colors["dk1"], "1D2B3A");
 }
 
 #[test]
@@ -1019,4 +1060,79 @@ fn auxiliary_native_edits_retain_notes_styles_extensions_and_shared_themes() {
     for (path, content) in package.parts().iter().filter(|(path, _)| path.starts_with("ppt/slides/") || path.starts_with("ppt/notesSlides/")) { assert_eq!(updated.part(path).unwrap(), content, "{path}"); }
     let restored = document::undo(&changed.document, changed.document.revision, changed.receipt.unwrap()).unwrap();
     assert_eq!(save(&restored.document), bytes);
+}
+/// Gives a theme an accent color as a file can name it.
+fn accented(package: &mut Package, path: &str, color: &str) {
+    let xml = package.text(path).unwrap().to_owned();
+    let (before, rest) = xml.split_once("<a:accent1>").unwrap();
+    package.replace_part(path, format!("{before}<a:accent1>{color}{}", &rest[rest.find("</a:accent1>").unwrap()..]).into_bytes()).unwrap();
+}
+
+/// A file can name a color as shares of light, by its hue or by its name, in the theme of the notes and of the handouts as in that of the slides.
+#[test]
+fn the_masters_of_notes_and_handouts_have_the_colors_of_their_themes_however_the_file_names_them() {
+    let first = open(save(&source()));
+    let mut value = serde_json::to_value(&first.deck).unwrap();
+    let master = json!({"name":"Auxiliary page","background":"@lt1","theme":value["design"]["theme"],"elements":[{"type":"text","id":"aux-title","x":50,"y":60,"width":500,"height":50,"text":"Notes","font_size":24,"color":"@accent1","bold":false}]});
+    value["auxiliary_design"] = json!({"width":720,"height":960,"notes_master":master,"handout_master":master});
+    let plain = Package::open(save(&change(&first, serde_json::from_value(value).unwrap()).document)).unwrap();
+    let rels = |kind: &str| plain.parts().keys().find(|path| path.starts_with(&format!("ppt/{kind}Masters/_rels/"))).unwrap().to_owned();
+    let theme = |kind: &str| { let xml = plain.text(&rels(kind)).unwrap(); let name = xml.split("theme/").last().unwrap(); format!("ppt/theme/{}", &name[..name.find('"').unwrap()]) };
+    let reading = |document: &Document| serde_json::to_value(document).unwrap()["origin"].get("reading").cloned();
+    // What earlier versions can read stays theirs.
+    assert_eq!(reading(&open(plain.save().unwrap())), None);
+    for (color, shown) in [("<a:scrgbClr r=\"100000\" g=\"0\" b=\"21586\"/>", "FF0080"), ("<a:hslClr hue=\"14400000\" sat=\"100000\" lum=\"50000\"/>", "0000FF"), ("<a:prstClr val=\"red\"/>", "FF0000"), ("<a:srgbClr val=\"FF0000\"><a:lumMod val=\"50000\"/></a:srgbClr>", "800000")] {
+        for kind in ["notes", "handout"] {
+            for shared in [false, true] {
+                let mut package = Package::open(plain.save().unwrap()).unwrap();
+                let slides = "ppt/theme/theme1.xml";
+                if shared {
+                    let path = rels(kind); let own = theme(kind);
+                    let changed = package.text(&path).unwrap().replace(own.rsplit('/').next().unwrap(), "theme1.xml");
+                    package.replace_part(&path, changed.into_bytes()).unwrap();
+                    accented(&mut package, slides, color);
+                } else { accented(&mut package, &theme(kind), color); }
+                let (what, bytes) = (format!("{color} {kind} {shared}"), package.save().unwrap());
+                let document = open(bytes.clone());
+                let mut value = serde_json::to_value(&document.deck).unwrap();
+                let place = format!("/auxiliary_design/{kind}_master/theme/colors/accent1");
+                assert_eq!((value.pointer(&place).unwrap(), value["design"]["theme"]["colors"]["accent1"] == shown), (&json!(shown), shared), "{what}");
+                assert_eq!(reading(&document), Some(json!(2)), "{what}");
+                assert_eq!(save(&document), bytes, "{what}: unchanged");
+                // Another color for this master only.
+                *value.pointer_mut(&place).unwrap() = json!("ABCDEF");
+                let changed = change(&document, serde_json::from_value(value).unwrap());
+                let reopened = serde_json::to_value(&open(save(&changed.document)).deck).unwrap();
+                assert_eq!((reopened.pointer(&place).unwrap(), &reopened["design"]["theme"]), (&json!("ABCDEF"), &serde_json::to_value(&document.deck).unwrap()["design"]["theme"]), "{what}");
+                let restored = document::undo(&changed.document, changed.document.revision, changed.receipt.unwrap()).unwrap();
+                assert_eq!(save(&restored.document), bytes, "{what}: undone");
+            }
+        }
+    }
+}
+
+/// A document says which reading of its file it holds, also where only the page of the notes is another one. Otherwise the next edit of a project that an earlier
+/// version saved writes that page anew.
+#[test]
+fn a_document_names_the_reading_of_its_notes_master() {
+    let path = "ppt/notesMasters/notesMaster1.xml";
+    let shape = |look: &str, text: &str| format!("<p:sp><p:nvSpPr><p:cNvPr id=\"90\" name=\"Added\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"600000\" y=\"600000\"/><a:ext cx=\"3000000\" cy=\"900000\"/></a:xfrm>{look}<a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:noAutofit/></a:bodyPr><a:lstStyle/>{text}</p:txBody></p:sp>");
+    let (rect, run) = ("<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>", "<a:r><a:rPr lang=\"en-US\" sz=\"1200\"><a:solidFill><a:srgbClr val=\"202525\"/></a:solidFill></a:rPr><a:t>One</a:t></a:r>");
+    for (what, added, other) in [
+        ("plain", shape(rect, &format!("<a:p>{run}</a:p>")), false),
+        ("a bullet with a color", shape(rect, &format!("<a:p><a:pPr marL=\"152400\" indent=\"-106680\"><a:buClr><a:srgbClr val=\"FF0000\"/></a:buClr><a:buChar char=\"•\"/></a:pPr>{run}</a:p>")), true),
+        ("a hexagon", shape("<a:prstGeom prst=\"hexagon\"><a:avLst><a:gd name=\"adj\" fmla=\"val 40000\"/><a:gd name=\"vf\" fmla=\"val 115470\"/></a:avLst></a:prstGeom>", &format!("<a:p>{run}</a:p>")), true),
+    ] {
+        let mut package = Package::open(save(&source())).unwrap();
+        let xml = package.text(path).unwrap().replace("</p:spTree>", &format!("{added}</p:spTree>"));
+        package.replace_part(path, xml.clone().into_bytes()).unwrap();
+        let bytes = package.save().unwrap();
+        let document = open(bytes.clone());
+        assert_eq!(serde_json::to_value(&document).unwrap()["origin"].get("reading"), other.then_some(&json!(2)), "{what}");
+        assert_eq!(save(&document), bytes, "{what}: unchanged");
+        let mut value = serde_json::to_value(&document.deck).unwrap();
+        value["slides"][0]["title"] = json!("Another title");
+        let changed = Package::open(save(&change(&document, serde_json::from_value(value).unwrap()).document)).unwrap();
+        assert_eq!(changed.text(path).unwrap(), xml, "{what}: after an edit of a slide");
+    }
 }

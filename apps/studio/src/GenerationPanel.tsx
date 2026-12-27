@@ -1,6 +1,8 @@
 ﻿import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, Check, LoaderCircle, Sparkles, Square } from 'lucide-react'
 import { core } from './api'
+import { IssueList } from './IssueList'
+import { reportNotes } from './report-notes'
 import { SlideSurface } from './SlideSurface'
 import type { DesignPreset, GeneratedReport, ProviderStatus } from './types'
 
@@ -77,6 +79,7 @@ export function GenerationPanel({ provider, designs, onApply, onBusy }: { provid
       <div className="draft-preview"><SlideSurface slide={draft.compiled.deck.slides[0]} design={draft.compiled.deck.design} width={draft.compiled.deck.width} height={draft.compiled.deck.height} /></div>
       <ol className="draft-outline">{draft.compiled.deck.slides.map((slide) => <li key={slide.id}>{slide.title}</li>)}</ol>
       <p className="warning">{draft.compiled.issues.find((issue) => issue.code === 'AI_CONTENT_UNVERIFIED')?.message}</p>
+      <IssueList issues={reportNotes(draft.compiled.issues)} />
     </section>}
     <div className="generation-actions">
       {busy ? <button key="cancel" type="button" className="secondary" onClick={(event) => { event.preventDefault(); setMessage('Cancelling generation'); running.current?.abort() }}><Square size={15} />Cancel generation</button>

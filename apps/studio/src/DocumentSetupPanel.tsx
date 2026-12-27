@@ -3,6 +3,7 @@ import { Check, Download, FolderOpen, RefreshCw, Trash2 } from 'lucide-react'
 import { AislideClient, CAPACITY_PROFILES, type CapacityProfile, type DocumentSession } from '../../../packages/client/index.mjs'
 import type { AislideDocument, CanvasResizeInput, TemplateKind } from './types'
 import { core, decodeBase64, fileBase64 } from './api'
+import { KeptList } from './KeptList'
 import { Tool } from './Tool'
 import './object-tools.css'
 
@@ -20,6 +21,7 @@ export function usePanelTask(session: DocumentSession, onBusy: (busy: boolean) =
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [details, setDetails] = useState<string[]>([])
   const pending = useRef(false)
   const alive = useRef(true)
   const currentSession = useRef(session)
@@ -28,7 +30,7 @@ export function usePanelTask(session: DocumentSession, onBusy: (busy: boolean) =
   async function run(action: (active: () => boolean) => Promise<void>, expectedRevision = session.revision) {
     if (pending.current || session.busy) return
     pending.current = true
-    setWorking(true); setError(''); setMessage(''); onBusy(true)
+    setWorking(true); setError(''); setMessage(''); setDetails([]); onBusy(true)
     const active = () => alive.current && currentSession.current === session
     try {
       if (session.revision !== expectedRevision) throw new Error('Document changed. Reload this panel before applying the draft.')
@@ -41,7 +43,7 @@ export function usePanelTask(session: DocumentSession, onBusy: (busy: boolean) =
       onBusy(false)
     }
   }
-  return { run, busy: working || session.busy, error, message, setMessage }
+  return { run, busy: working || session.busy, error, message, setMessage, details, setDetails }
 }
 
 type Favorite = { id: string; name: string; kind: TemplateKind; base64: string }
@@ -112,7 +114,10 @@ function DocumentSetupForm({ session, onDocument, onBusy, onExport, onBeforeOpen
     </fieldset>
     <form onSubmit={(event) => { event.preventDefault(); void task.run(async (active) => {
       const document = await session.resizeCanvas({ ...size, mode }, { expectedRevision: revision })
-      if (active()) { setRevision(document.revision); onDocument(document) }
+      const kept = session.renderWarnings?.warnings.filter((warning) => warning.code === 'NATIVE_OBJECT_NOT_RESIZED').map((warning) => warning.message) ?? []
+      if (!active()) return
+      setRevision(document.revision); onDocument(document)
+      if (kept.length) { task.setMessage('Page size applied. What only PowerPoint can edit keeps its place and size:'); task.setDetails(kept) }
     }, revision) }}><fieldset disabled={task.busy || stale}><legend>Page size</legend>
       <label>Preset<select value={preset} onChange={(event) => {
         const value = event.target.value; setPreset(value)
@@ -145,6 +150,6 @@ function DocumentSetupForm({ session, onDocument, onBusy, onExport, onBeforeOpen
       <Tool label="Load local template favorites" disabled={task.busy} onClick={() => void task.run(async (active) => { const items = await favorites<Favorite[]>((store) => store.getAll()); if (active()) setSaved(items) })}><FolderOpen /></Tool>
       <ul className="object-tools-list">{saved.map((template) => <li key={template.id}><span>{template.name} ({template.kind.toUpperCase()})</span><Tool label={`Open ${template.name}`} disabled={task.busy || !replaceConfirmed} onClick={() => void task.run((active) => open(template, active), revision)}><FolderOpen /></Tool><Tool label={`Forget ${template.name}`} disabled={task.busy} onClick={() => void task.run(async (active) => { await favorites((store) => store.delete(template.id), true); if (active()) setSaved((items) => items.filter((item) => item.id !== template.id)) })}><Trash2 /></Tool></li>)}</ul>
     </fieldset>
-    <p role="status">{task.message}</p>{task.error && <p role="alert">{task.error}</p>}
+    <p role="status">{task.message}</p><KeptList label="Objects to resize in PowerPoint" messages={task.details} />{task.error && <p role="alert">{task.error}</p>}
   </section>
 }

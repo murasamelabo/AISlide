@@ -59,7 +59,7 @@ try {
     const items = [];
     for (const item of panel.items) {
       assert.ok(Object.keys(item).every(key => ['text', 'icon'].includes(key)), 'Unknown example row field');
-      items.push({ text: item.text, ...(item.icon ? { icon: await icon(item.icon, panelIndex === 0 ? 'CC3355' : item.icon === 'grid' ? '0F6CBD' : '087F73') } : {}) });
+      items.push({ text: item.text, ...(item.icon ? { icon: await icon(item.icon, ['586563', '087F73'][panelIndex]) } : {}) });
     }
     panels.push({ label: panel.label, items });
   }

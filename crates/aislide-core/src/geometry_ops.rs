@@ -1,5 +1,5 @@
 ﻿use crate::{model::{Deck, Element, element_list, validate_deck}, selection::{ClipboardFormat, SelectionOperation, SelectionResult}, vector::{PathCommand, VectorPath}, visual::VisualStyle, Error, Result};
-use geo::{Area, BooleanOps, BoundingRect, Contains, Intersects, LineString, MultiPolygon, Polygon, Validation};
+use geo::{Area, BooleanOps, BoundingRect, Contains, Coord, Intersects, Line, LineString, MultiPolygon, Polygon, Validation, coordinate_position::{CoordPos, coord_pos_relative_to_ring}};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -28,15 +28,15 @@ fn flatten(control: &[[f64; 2]], tolerance: f64, depth: usize, points: &mut Vec<
     });
     if flat { points.push((end[0],end[1])); return Ok(()); }
     if depth >= 20 { return Err(Error::Limit("curve cannot meet flattening tolerance within 20 subdivisions".into())); }
-    let mut level = control.to_vec();
-    let mut left = vec![start]; let mut right = vec![end];
-    while level.len()>1 {
-        level = level.windows(2).map(|pair| [(pair[0][0]+pair[1][0])/2.0,(pair[0][1]+pair[1][1])/2.0]).collect();
-        left.push(level[0]); right.push(level[level.len()-1]);
+    let count = control.len();
+    let (mut level, mut left, mut right) = ([start; 4], [start; 4], [end; 4]);
+    level[..count].copy_from_slice(control);
+    for last in (0..count-1).rev() {
+        for index in 0..=last { level[index] = [(level[index][0]+level[index+1][0])/2.0,(level[index][1]+level[index+1][1])/2.0]; }
+        left[count-1-last] = level[0]; right[last] = level[last];
     }
-    right.reverse();
-    flatten(&left,tolerance,depth+1,points)?;
-    flatten(&right,tolerance,depth+1,points)
+    flatten(&left[..count],tolerance,depth+1,points)?;
+    flatten(&right[..count],tolerance,depth+1,points)
 }
 
 fn rings(path: &VectorPath, tolerance: f64) -> Result<Vec<LineString<f64>>> {
@@ -104,8 +104,47 @@ fn topology(rings: Vec<LineString<f64>>) -> Result<MultiPolygon<f64>> {
     Ok(geometry)
 }
 
+/// Whether these contours are plainly in order: simple, apart from each other, and wound as the fill needs them. `topology` finds that out from
+/// every pair of edges, which takes 30 ms for a ring of two circles, and a deck has its paths checked again and again. Sorted from left to
+/// right, an edge has few others next to it. Whatever is not plain is left to `topology`.
+fn plain(rings: &[LineString<f64>]) -> bool {
+    const DOUBT: f64 = 1e-12;
+    // The side of an edge on which a point is: twice the area of the triangle that they make.
+    let side = |edge: &Line<f64>, point: Coord<f64>| edge.dx() * (point.y - edge.start.y) - edge.dy() * (point.x - edge.start.x);
+    let apart = |edge: &Line<f64>, other: &Line<f64>| { let [start, end] = [other.start, other.end].map(|point| side(edge, point)); start.min(end) > DOUBT || start.max(end) < -DOUBT };
+    let turns_back = |edge: &Line<f64>, next: &Line<f64>| side(edge, next.end).abs() <= DOUBT && edge.dx() * next.dx() + edge.dy() * next.dy() <= 0.0;
+    let (mut edges, mut areas) = (Vec::new(), Vec::new());
+    for (ring, line) in rings.iter().enumerate() {
+        let mut points = line.0.clone();
+        points.dedup();
+        let count = points.len().saturating_sub(1);
+        let area: f64 = points.windows(2).map(|pair| pair[0].x * pair[1].y - pair[1].x * pair[0].y).sum();
+        if count < 3 || area.abs() <= DOUBT { return false; }
+        areas.push(area);
+        edges.extend(points.windows(2).enumerate().map(|(index, pair)| ((ring, index), (ring, (index + 1) % count), Line::new(pair[0], pair[1]))));
+    }
+    edges.sort_by(|(.., one), (.., other)| one.start.x.min(one.end.x).total_cmp(&other.start.x.min(other.end.x)));
+    let mut near: Vec<&((usize, usize), (usize, usize), Line<f64>)> = Vec::new();
+    for edge in &edges {
+        let (place, next, line) = edge;
+        near.retain(|(.., other)| other.start.x.max(other.end.x) + DOUBT >= line.start.x.min(line.end.x));
+        for (other_place, other_next, other) in &near {
+            if line.start.y.min(line.end.y) > other.start.y.max(other.end.y) + DOUBT || other.start.y.min(other.end.y) > line.start.y.max(line.end.y) + DOUBT { continue; }
+            // Two edges in a row share their corner.
+            let touching = if next == other_place { turns_back(line, other) } else if other_next == place { turns_back(other, line) } else { !apart(line, other) && !apart(other, line) };
+            if touching { return false; }
+        }
+        near.push(edge);
+    }
+    (0..rings.len()).all(|index| {
+        let around = (0..rings.len()).filter(|other| *other != index && coord_pos_relative_to_ring(rings[index].0[0], &rings[*other]) == CoordPos::Inside);
+        around.min_by(|one, other| areas[*one].abs().total_cmp(&areas[*other].abs())).is_none_or(|parent| (areas[parent] > 0.0) != (areas[index] > 0.0))
+    })
+}
+
 pub(crate) fn validate_compound(path: &VectorPath) -> Result<()> {
-    topology(rings(path,0.00001)?)?;
+    let rings = rings(path,0.00001)?;
+    if !plain(&rings) { topology(rings)?; }
     Ok(())
 }
 
@@ -237,4 +276,38 @@ fn charge(left: &MultiPolygon<f64>, right: &MultiPolygon<f64>, work: &mut usize)
     *work += vertex_count(left) * vertex_count(right);
     if *work > MAX_EDGE_PAIRS { return Err(Error::Limit("boolean clipping work budget exceeds 262144 edge pairs".into())); }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The quick check of contours has the answer of the thorough one, for contours that nest, touch and cross as well as for any others.
+    #[test]
+    fn the_quick_check_of_contours_agrees_with_the_thorough_one() {
+        let ring = |points: &[[f64; 2]]| { let mut ring = LineString::from(points.iter().map(|[x, y]| (*x, *y)).collect::<Vec<_>>()); ring.close(); ring };
+        let square = |low: f64, high: f64, hole: bool| { let mut points = [[low, low], [high, low], [high, high], [low, high]]; if hole { points.reverse(); } ring(&points) };
+        for (contours, sound) in [
+            (vec![square(0.0, 1.0, false), square(0.25, 0.75, true)], true), (vec![square(0.0, 1.0, false), square(0.25, 0.75, true), square(0.4, 0.6, false)], true), (vec![square(0.5, 1.0, false), square(0.0, 0.4, false)], true),
+            (vec![square(0.0, 1.0, false), square(0.25, 0.75, false)], false), (vec![square(0.0, 0.5, false), square(0.5, 1.0, false)], false), (vec![square(0.0, 0.6, false), square(0.5, 1.0, false)], false),
+            (vec![ring(&[[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]])], false), (vec![ring(&[[0.0, 0.0], [1.0, 0.0], [0.5, 0.0], [0.5, 1.0]])], false), (vec![ring(&[[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [1.0, 1.0]])], true),
+        ] { assert_eq!((plain(&contours), topology(contours.clone()).is_ok()), (sound, sound), "{contours:?}"); }
+        let mut seed = 7u64;
+        let mut random = || { seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407); (seed >> 32) as f64 / 4_294_967_296.0 };
+        let mut counts = [0; 2];
+        for round in 0..8_000 {
+            let contours: Vec<_> = (0..1 + round % 3).map(|_| {
+                let (left, top, size) = (random(), random(), random());
+                let mut points: Vec<[f64; 2]> = [[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]].map(|[x, y]| [left + size * (x + 0.5 * random()), top + size * (y + 0.5 * random())]).to_vec();
+                // On a grid many of them touch.
+                if round % 2 == 0 { for value in points.iter_mut().flatten() { *value = (*value * 8.0).round() / 8.0; } }
+                if random() < 0.5 { points.reverse(); }
+                ring(&points)
+            }).collect();
+            let sound = topology(contours.clone()).is_ok();
+            assert_eq!(plain(&contours), sound, "{contours:?}");
+            counts[usize::from(sound)] += 1;
+        }
+        assert!(counts.iter().all(|count| *count > 1_000), "{counts:?}");
+    }
 }

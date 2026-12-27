@@ -67,13 +67,18 @@ fn clone_slide(package: &mut Package, original: &NativePart, path: &str, id: &st
     Ok(NativePart { path: path.into(), id: id.into(), nodes: original.nodes.clone() })
 }
 
-fn insert_slide(package: &mut Package, layouts: &[NativePart], deck: &Deck, slide: &Slide, path: &str, main: &str, scale: (f64, f64)) -> Result<NativePart> {
+#[allow(clippy::too_many_arguments)]
+fn insert_slide(package: &mut Package, layouts: &[NativePart], deck: &Deck, slide: &Slide, path: &str, main: &str, scale: (f64, f64), reading: crate::reading::Reading) -> Result<NativePart> {
     let design = deck.design.as_ref().ok_or_else(|| Error::Invalid("native design missing".into()))?;
     let layout_id = slide.layout_id.as_ref().unwrap_or(&design.layouts[0].id);
     let layout = layouts.iter().find(|layout| &layout.id == layout_id).ok_or_else(|| Error::Invalid("native layout missing".into()))?;
     let blank = Slide { id: slide.id.clone(), elements: Vec::new(), layout_id: None, native_source_id: None, review: None, ..slide.clone() };
     let generated = Package::open(crate::pptx::export_pptx(&Deck { slides: vec![blank], design: None, ..deck.clone() })?)?;
+    let styles = crate::text_styles::TextStyles::default();
     let _scope = crate::native::enter_part_color_map(package, &layout.path);
+    // What the layout gives a text is known only with the colors of its theme.
+    let theme = crate::design::slide_theme(slide, Some(design)).unwrap_or(&design.theme);
+    let _palette = crate::native_color::Palette::enter_opt((reading == crate::reading::Reading::Second).then(|| styles.looks.palette(package, &layout.path, theme)));
     let xml = crate::native_save::encode_scheme_colors(generated.text("ppt/slides/slide1.xml")?.to_owned(), crate::design::ColorMap::scoped())?; let parsed = parse(&xml)?;
     let tree = child(parsed.root_element(), P, "cSld").and_then(|node| child(node, P, "spTree")).ok_or_else(|| Error::Invalid("generated slide tree".into()))?;
     let ids: BTreeMap<_, _> = element_list(&slide.elements).into_iter().enumerate().map(|(index, element)| (element.bounds().0, index + 2)).collect();
@@ -90,7 +95,11 @@ fn insert_slide(package: &mut Package, layouts: &[NativePart], deck: &Deck, slid
     package.add_part(relations_path(path), relationships.into_bytes())?;
     let resources = resource_changes(package, &binding, &[], &slide.elements, &ids)?;
     let mut elements = String::new();
-    for element in &slide.elements { elements.push_str(&remap_resources(scaled_element(element, &ids, &design.theme, scale)?, &resources)?); }
+    let around = crate::native_text::Surroundings { styles: &styles, package: &*package, path, scale, page: (deck.width, deck.height), styled: reading == crate::reading::Reading::Second, moved: false, templates: design.layouts.iter().find(|layout| &layout.id == layout_id).map_or(&[], |layout| layout.elements.as_slice()) };
+    for element in &slide.elements {
+        let xml = remap_resources(scaled_element(element, &ids, &design.theme, scale)?, &resources)?;
+        elements.push_str(&if reading == crate::reading::Reading::WrittenBefore { xml } else { crate::native_text::compose(xml, element, &around)? });
+    }
     let mut edits = Vec::new(); insert_child(&xml, tree, &elements, None, &mut edits)?;
     package.add_part(path.into(), apply(xml, edits)?)?;
     Ok(binding)
@@ -130,7 +139,7 @@ fn remove_deleted(package: &mut Package, original: &NativeDeck, deck: &Deck, mai
     Ok(())
 }
 
-pub(crate) fn prepare(package: &mut Package, original: &NativeDeck, deck: &Deck, main: &str, scale: (f64, f64), layouts: &[NativePart]) -> Result<Vec<NativePart>> {
+pub(crate) fn prepare(package: &mut Package, original: &NativeDeck, deck: &Deck, main: &str, scale: (f64, f64), layouts: &[NativePart], reading: crate::reading::Reading) -> Result<Vec<NativePart>> {
     if original.deck.slides.iter().map(|slide| &slide.id).eq(deck.slides.iter().map(|slide| &slide.id)) {
         if deck.slides.iter().any(|slide| slide.native_source_id.is_some()) { return Err(Error::Unsupported("existing native slide cannot change its source".into())); }
         return original.slides.iter().map(|part| Ok(NativePart { path: part.path.clone(), id: part.id.clone(), nodes: part.nodes.clone() })).collect();
@@ -156,7 +165,7 @@ pub(crate) fn prepare(package: &mut Package, original: &NativeDeck, deck: &Deck,
         let binding = if let Some(source) = &slide.native_source_id {
             let source = original.slides.iter().find(|part| &part.id == source).ok_or_else(|| Error::Invalid("native duplicate source missing".into()))?;
             clone_slide(package, source, &path, &slide.id)?
-        } else { insert_slide(package, layouts, deck, slide, &path, main, scale)? };
+        } else { insert_slide(package, layouts, deck, slide, &path, main, scale, reading)? };
         add_type(package, &path, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml")?;
         let relation = loop { let candidate = format!("rIdAislideSlide{counter}"); counter += 1; if used.insert(candidate.clone()) { break candidate; } };
         next_id = next_id.checked_add(1).filter(|id| *id < 2147483648).ok_or_else(|| Error::Limit("native slide IDs exhausted".into()))?;

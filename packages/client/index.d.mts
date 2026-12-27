@@ -42,7 +42,8 @@ export type SessionSummary = {
 export type AssignLayoutOptions = TransactionOptions & { preserveFreeform?: boolean }
 export type ReplaceOptions = TransactionOptions & { sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null }
 export type CoreTransport = <T>(request: unknown, options?: RequestOptions) => Promise<T>
-export type ObjectInput = { id: string; kind: ObjectKind; preset?: string; rows?: number; columns?: number }
+/** `page` is the size of the page that the object is for, 1280 x 720 px by default. A session makes its objects for its own page. */
+export type ObjectInput = { id: string; kind: ObjectKind; preset?: string; rows?: number; columns?: number; page?: { width: number; height: number } }
 export class AislideClient {
   constructor(transport: CoreTransport, options?: SessionOptions)
   request<T>(request: unknown, options?: RequestOptions): Promise<T>
@@ -76,7 +77,7 @@ export class AislideClient {
   editImage(input: ImageEditInput, options?: RequestOptions): Promise<EditedImage>
   /** Reads the package's transitions, animations, images and theme fonts; with `options` it also reports (as `import`) what `importTemplate` with the same options would retain and remove. */
   inspectTemplate(input: { kind: 'potx'; base64: string; options?: import('./types').TemplateImportOptions }, options?: RequestOptions): Promise<import('./types').TemplateInspection>
-  /** Explicit POTX/THMX factory returning a new revision-zero document, never modifying another session. */
+  /** Explicit POTX/THMX factory returning a new revision-zero document, never modifying another session. Its `importWarnings` name what the document shows otherwise than the file. */
   importTemplate(id: string, input: TemplateInput, options?: RequestOptions): Promise<DocumentSession>
   ingest(input: SourceInput, options?: RequestOptions): Promise<SourceDocument>
   dataReport(source: SourceDocument, mapping: DataMapping, options?: RequestOptions): Promise<DataReport>
@@ -109,15 +110,19 @@ export class AislideClient {
   createGraph(input: { id: string; spec: GraphSpec; theme?: Theme; include_diagnostics: true }, options?: RequestOptions): Promise<GraphCreation>
   createGraph(input: { id: string; spec: GraphSpec; theme?: Theme; include_diagnostics?: false }, options?: RequestOptions): Promise<Element>
   createGraph(input: { id: string; spec: GraphSpec; theme?: Theme; include_diagnostics?: boolean }, options?: RequestOptions): Promise<Element | GraphCreation>
-  transformGraph(spec: GraphSpec, operations: GraphOperation[], options?: RequestOptions): Promise<GraphSpec>
-  layoutGraph(input: import('./types').GraphLayoutInput, options?: RequestOptions): Promise<GraphSpec>
-  createPart(input: { id: string; spec: PartSpec; theme?: Theme }, options?: RequestOptions): Promise<Element>
+  /** `arrange` places the nodes for a deck with this `theme` and for the frame `layout` of the diagram. Without them it leaves room for the text of every design. */
+  transformGraph(spec: GraphSpec, operations: GraphOperation[], options?: RequestOptions & { theme?: Theme; layout?: import('./types').PartLayout }): Promise<GraphSpec>
+  /** With the `theme` of the deck the text is measured in its font. Without it there is room for the text of every design. */
+  layoutGraph(input: import('./types').GraphLayoutInput, options?: RequestOptions & { theme?: Theme }): Promise<GraphSpec>
+  /** Without `look`, boxes look as in a deck without a design preset. */
+  createPart(input: { id: string; spec: PartSpec; theme?: Theme; look?: import('./types').PartLook }, options?: RequestOptions): Promise<Element>
   createObject(input: ObjectInput, options?: RequestOptions): Promise<Element>
   createAsset(input: AssetInput, options?: RequestOptions): Promise<Element>
   createPresentation(id: string, title?: string, options?: RequestOptions & { setup?: import('./types').PresentationSetup }): Promise<DocumentSession>
   openPresentation(id: string, base64: string, options?: RequestOptions): Promise<{ session: DocumentSession; warnings: string[]; objects: ImportedObject[]; format: 'open_xml_pptx' }>
   importPresentation(id: string, base64: string, options?: RequestOptions): Promise<{ session: DocumentSession; warnings: string[]; objects: ImportedObject[] }>
-  createDocument(input: { id: string; deck: Deck; sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null }, options?: RequestOptions): Promise<DocumentSession>
+  /** `parts` are the diagram definitions of a compiled report, so that its diagrams can be changed as a whole. */
+  createDocument(input: { id: string; deck: Deck; sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null; parts?: import('./types').PartInstance[] }, options?: RequestOptions): Promise<DocumentSession>
   openProject(input: { base64: string; checkpoint: Checkpoint }, options?: RequestOptions): Promise<DocumentSession>
 }
 export class DocumentSession {
@@ -140,12 +145,17 @@ export class DocumentSession {
   readonly canRedo: boolean
   readonly busy: boolean
   readonly fieldWarnings: string[]
+  /** What `importTemplate` said of the file that this session was made from. Empty for every other session; `openPresentation` returns its warnings beside the session. */
+  readonly importWarnings: string[]
   readonly graphDiagnostics: GraphDiagnosticsSnapshot | null
+  /** Set by the latest accepted operation only: null unless the core had something to say of it, such as the texts for which another design or theme has too little room. */
   readonly renderWarnings: import('./types').RenderWarningsSnapshot | null
   /** Set by the latest accepted operation only: null unless remove_elements removed something. Lists group children and attached connectors removed in addition to the requested IDs. */
   readonly removedElements: import('./types').RemovedElementsSnapshot | null
   /** Set by the latest accepted operation only: null unless regenerating a part dropped child review settings (table_headers or accessibility) whose targets are no longer drawn. */
   readonly droppedReview: import('./types').DroppedReviewSnapshot | null
+  /** Set by `undo` and `redo` only: null unless the step went over slides that `updateReport` had made anew, so that their IDs and those of their elements may belong to others now. */
+  readonly remade: import('./types').Remade | null
   getSummary(options?: { offset?: number; limit?: number; slideId?: string }): SessionSummary
   transact(operations: PatchOperation[], options?: TransactionOptions): Promise<AislideDocument>
   /** 1..128 typed operations, one core transaction and Undo per changed batch. Prefer add_part/add_graph for regenerable metadata; add_elements is unmanaged. add_graph accepts layout here only; update_graph retains its existing PartLayout. Core capacity and 128 total metadata entries still apply. */
@@ -171,14 +181,16 @@ export class DocumentSession {
   /** Imports selected authored source slides with matching canvas in one Undo. Native source documents fail closed. */
   importSlides(source: AislideDocument, input: SlideImportInput, options?: AuthoringOptions): Promise<AislideDocument>
   replaceDeck(deck: Deck, options?: ReplaceOptions): Promise<AislideDocument>
+  /** Makes all slides anew from a changed report, in the design that the deck has by now or in that of `designPreset`. What was edited on them since is replaced; one Undo. Values from cells of a source keep their bindings where the report still has them. With `successors` the answer also tells by the ID of each former slide which slide is about the same now and which IDs its elements have there, without those that are gone, or null where none is. */
+  updateReport(report: Report, options?: TransactionOptions & { designPreset?: string; successors?: boolean }): Promise<{ document: AislideDocument; issues: import('./types').Issue[]; successors?: Record<string, { slide_id: string; elements: Partial<Record<string, string>> } | null> }>
   updateDesign(design: Design, options?: TransactionOptions): Promise<AislideDocument>
   setMasterTheme(masterId: string, theme: Theme | null, options?: TransactionOptions): Promise<AislideDocument>
   setDesignField(field: import('./types').DesignField, options?: TransactionOptions): Promise<AislideDocument>
   applyDesignPreset(presetId: string, options?: TransactionOptions): Promise<AislideDocument>
   applyTheme(theme: Theme, options?: TransactionOptions): Promise<AislideDocument>
   assignLayout(slideId: string, layoutId: string, options?: AssignLayoutOptions): Promise<AislideDocument>
-  addObject(slideId: string, input: ObjectInput, options?: TransactionOptions): Promise<AislideDocument>
-  addAsset(slideId: string, input: AssetInput, options?: TransactionOptions): Promise<AislideDocument>
+  addObject(slideId: string, input: Omit<ObjectInput, 'page'>, options?: TransactionOptions): Promise<AislideDocument>
+  addAsset(slideId: string, input: Omit<AssetInput, 'page'>, options?: TransactionOptions): Promise<AislideDocument>
   editSlides(operations: SlideOperation[], options?: TransactionOptions): Promise<AislideDocument>
   editElements(slideId: string, operations: ElementOperation[], options?: TransactionOptions): Promise<AislideDocument>
   updateNotes(slideId: string, notes: string, options?: TransactionOptions): Promise<AislideDocument>

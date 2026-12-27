@@ -25,8 +25,10 @@ fn within(inner: [f64; 4], outer: [f64; 4]) -> bool {
     inner[0] >= outer[0] - 0.01 && inner[1] >= outer[1] - 0.01 && inner[0] + inner[2] <= outer[0] + outer[2] + 0.01 && inner[1] + inner[3] <= outer[1] + outer[3] + 0.01
 }
 
+/// The languages of a text. One without paragraphs is Japanese in the file: see `a_composed_text_states_a_language_only_where_an_open_text_has_another`.
 fn languages(element: &Value) -> Vec<String> {
-    element["format"]["paragraphs"].as_array().unwrap().iter().flat_map(|paragraph| paragraph["runs"].as_array().unwrap().iter()).filter(|run| !run["text"].as_str().unwrap().is_empty())
+    let Some(paragraphs) = element["format"]["paragraphs"].as_array() else { return vec!["ja-JP".into()]; };
+    paragraphs.iter().flat_map(|paragraph| paragraph["runs"].as_array().unwrap().iter()).filter(|run| !run["text"].as_str().unwrap().is_empty())
         .map(|run| run["style"]["language"].as_str().unwrap().to_owned()).collect()
 }
 
@@ -67,23 +69,28 @@ fn columns_keep_master_decorations_token_sizes_and_language_tags_in_english_and_
             "column-1":card(items[0].0, items[0].1),"column-2":card(items[1].0, items[1].1),"column-3":card(items[2].0, items[2].1)}});
         let result = compose(&before, spec).unwrap();
         let composed = slide(&result);
-        assert_eq!(composed["layout_id"], "preset-blank");
+        assert_eq!(composed["layout_id"], "preset-title-only");
         assert!(composed.get("hide_master_graphics").is_none_or(|value| value == false), "preset decorations stay visible");
         assert_eq!(composed["title"], title);
         let heading = element(composed, "c-title");
         assert_eq!(heading["font_size"], tokens["type_scale"]["title"]);
         assert_eq!(frame(heading), token_frame(&tokens, "title"));
         let body = token_frame(&tokens, "body");
+        // Three cards with a line each may take one of the larger sizes of the design, and their padding grows with it.
+        let (size, scale) = (element(composed, "c-column-1")["font_size"].clone(), &tokens["type_scale"]);
+        assert!(size == scale["body"] || scale["steps"].as_array().unwrap().contains(&size), "{language}: {size}");
         for index in 1..=3 {
             let column = element(composed, &format!("c-column-{index}"));
             assert_eq!(column["type"], "shape");
-            assert_eq!(column["font_size"], tokens["type_scale"]["body"]);
+            assert_eq!(column["font_size"], size, "all slots of a slide have one text size");
             assert_eq!(column["fill"], "@lt2");
             assert!(within(frame(column), body), "column {index} stays in the token body");
-            assert_eq!(column["format"]["padding"]["left"], tokens["card"]["padding"]);
+            let (padding, least) = (column["format"]["padding"]["left"].as_f64().unwrap(), tokens["card"]["padding"].as_f64().unwrap());
+            assert!(padding >= least && padding <= least * 1.5, "{language}: {padding}");
             assert_eq!(languages(column), vec![language; 2], "card runs carry {language}");
-            assert_eq!(element(composed, &format!("c-column-{index}-rule"))["fill"], "@accent1");
+            assert_eq!((column["preset"].as_str(), column["stroke_width"].as_f64()), (Some("roundRect"), Some(0.0)), "a pale area with round corners");
         }
+        assert!(composed["elements"].as_array().unwrap().iter().all(|element| !element["id"].as_str().unwrap().ends_with("-rule")), "and no line along its edge");
         let gap = frame(element(composed, "c-column-2"))[0] - (frame(element(composed, "c-column-1"))[0] + frame(element(composed, "c-column-1"))[2]);
         assert_eq!(gap, tokens["gaps"]["support"].as_f64().unwrap(), "columns use the preset support gap");
         assert_eq!(languages(heading), vec![language]);
@@ -123,7 +130,7 @@ fn visual_metric_quote_and_flow_patterns_fill_slots_from_tokens() {
     let composed = slide(&result);
     assert_eq!(element(composed, "c-attribution")["text"], "Synthetic interview, 2026", "attribution fills the pattern's attribution slot");
     assert_eq!(languages(element(composed, "c-quote")), vec!["ja-JP"]);
-    assert_eq!(element(composed, "c-quote-rule")["fill"], "@accent1");
+    assert_eq!(composed["layout_id"], "preset-statement", "the layout has the mark of a quotation");
     assert!(compose(&document(Some("luxury")), json!({"title":"Quote","pattern":{"id":"text/quote"},"slots":{"quote":{"kind":"quote","text":"Unattributed words."}}})).unwrap_err().contains("attribution"));
 
     let result = compose(&document(Some("stylish")), json!({"title":"Synthetic flow","pattern":{"id":"sequence/steps-h"},"slots":{
@@ -183,7 +190,8 @@ fn tables_images_bands_and_full_page_patterns_compose_natively() {
         "table":{"kind":"table","rows":rows},"decision":{"kind":"callout","text":"\u{307e}\u{305a}\u{54c1}\u{8cea}\u{3092}\u{8a08}\u{6e2c}\u{3059}\u{308b}\u{3002}"}}})).unwrap();
     let composed = slide(&result);
     assert_eq!(element(composed, "c-table")["type"], "table");
-    assert_eq!(element(composed, "c-decision-bar")["fill"], "@accent1");
+    let decision = element(composed, "c-decision");
+    assert_eq!((decision["fill"].as_str(), decision["color"].as_str(), decision["bold"].as_bool()), (Some("@dk1"), Some("@lt1"), Some(true)), "the message of this design is a dark band");
     no_preflight_errors(&result);
 
     let images = [png(64, 48), png(48, 64), png(64, 64)];
@@ -211,7 +219,7 @@ fn tables_images_bands_and_full_page_patterns_compose_natively() {
     let result = compose(&before, json!({"title":"\u{7b2c}2\u{7ae0} \u{691c}\u{8a3c}","pattern":{"id":"structure/section"},"slots":{"number":{"kind":"label","text":"02"}}})).unwrap();
     let composed = slide(&result);
     let title = element(composed, "c-title");
-    assert_eq!(title["font_size"], tokens["type_scale"]["statement"], "full-page patterns place the title in their own slot");
+    assert_eq!(title["font_size"], tokens["type_scale"]["display"], "a section title is display text");
     assert!(within(frame(title), token_frame(&tokens, "full_page")));
     assert_eq!(composed["elements"].as_array().unwrap().iter().filter(|element| element["id"] == "c-title").count(), 1);
 
@@ -220,8 +228,9 @@ fn tables_images_bands_and_full_page_patterns_compose_natively() {
     let composed = slide(&result);
     assert_eq!(composed["layout_id"], "blank");
     assert_eq!(composed["hide_master_graphics"], true, "unknown masters stay hidden as in block mode");
-    assert_eq!(element(composed, "c-title")["font_size"], 36.0);
-    assert_eq!(element(composed, "c-statement")["format"]["alignment"], "center", "centered slots center the statement");
+    let tokens = self::tokens(&plain);
+    assert_eq!(element(composed, "c-statement")["font_size"], tokens["type_scale"]["display"], "the statement is the headline of its slide");
+    assert!(element(composed, "c-title")["font_size"].as_f64().unwrap() * 2.0 < tokens["type_scale"]["display"].as_f64().unwrap(), "and the title the label above it");
     assert_round_trip(&result);
 }
 

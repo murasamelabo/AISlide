@@ -120,10 +120,10 @@ button svg { flex: 0 0 auto; }
 .panel-tabs button { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1; min-height: 48px; font-size: 16px; padding: 12px 8px; color: var(--muted); border-bottom: 3px solid transparent; }
 .panel-tabs button[aria-selected=true] { color: var(--action); border-color: var(--action); font-weight: 700; }
 .layer-list { padding: 12px; max-height: 233px; overflow-y: auto; border-bottom: 1px solid var(--border); scrollbar-width: thin; }
-.layer-list button { display: flex; gap: 8px; align-items: center; width: 100%; padding: 10px 8px; border-left: 3px solid transparent; text-align: left; font-size: 14px; min-height: 44px; border-radius: var(--radius); }
+.layer-list button { display: flex; gap: 8px; align-items: center; width: 100%; padding: 10px 11px; text-align: left; font-size: 14px; min-height: 44px; border-radius: var(--radius); }
 .layer-list button svg { color: var(--muted); }
 .layer-list button:hover { background: var(--surface-muted); }
-.layer-list button.active { background: var(--action-soft); color: var(--action); border-left-color: var(--action); }
+.layer-list button.active { background: var(--action-soft); color: var(--action); box-shadow: inset 0 0 0 1px var(--action); }
 .layer-list button span { overflow: hidden; text-overflow: ellipsis; }
 .selection-heading { padding: 16px 16px 0; display: flex; align-items: center; justify-content: space-between; font-size: 16px; min-width: 0; }
 .selection-heading strong { font-weight: 700; overflow: hidden; text-overflow: ellipsis; }
@@ -156,7 +156,7 @@ button svg { flex: 0 0 auto; }
 .status::before { display: inline-block; content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--teal); margin-right: 7px; }
 .status.busy::before { background: var(--coral); }
 .status-divider { padding: 0 12px; color: var(--muted); }
-.error-strip { display: flex; align-items: center; gap: 8px; padding: 16px 24px; background: var(--danger-soft); color: var(--danger); font-size: 16px; border-left: 4px solid var(--danger); overflow-wrap: anywhere; }
+.error-strip { display: flex; align-items: center; gap: 8px; padding: 16px 24px; background: var(--danger-soft); color: var(--danger); font-size: 16px; border: 1px solid var(--danger); overflow-wrap: anywhere; }
 .error-strip button { margin-left: auto; min-width: 44px; min-height: 44px; }
 .loading-state { padding: 100px 20px; text-align: center; color: var(--muted); }
 .modal { width: min(880px, calc(100vw - 32px)); max-height: 92dvh; border: 1px solid var(--input-border); border-radius: 8px; padding: 0; color: var(--text); background: var(--surface); box-shadow: 0 16px 48px #00000033; }
@@ -164,6 +164,7 @@ button svg { flex: 0 0 auto; }
 .modal > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--border); }
 .modal h2 { font-size: 22px; line-height: 1.5; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
 .report-field { margin: 20px 22px; }
+.report-note { margin: 0 22px 20px; color: var(--muted); font-size: 14px; line-height: 1.5; }
 .code-input { font-family: 'Noto Sans Mono', monospace; font-size: 14px !important; }
 .modal-actions { border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px; font-size: 16px; }
 .upload-label { cursor: pointer; }
@@ -269,4 +270,9 @@ button svg { flex: 0 0 auto; }
 @media (max-width: 800px) { .workbench, .workbench.inspector-hidden { grid-template-columns: 148px minmax(0, 1fr); } .inspector { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); } .layer-list { display: flex; flex-wrap: wrap; max-height: 130px; } .layer-list button { width: auto; } .properties { grid-template-columns: 1fr 1fr; } .section-label, .properties > .field, .apply-button { grid-column: 1 / -1; } .thumbnails { max-height: 630px; padding: 0 12px; } .canvas-workspace { min-height: 660px; } .version { display: none; } }
 @media (max-width: 540px) { .app-header { gap: 12px; padding: 16px; } .brand { gap: 8px; } .brand h1 { font-size: 24px; } .header-actions { width: 100%; justify-content: space-between; gap: 8px; } .header-actions .secondary { width: 44px; min-height: 44px; padding: 8px; } .header-actions .secondary span { display: none; } .header-actions .primary { padding: 8px 12px; min-height: 44px; } .ribbon { gap: 8px; padding: 8px; } .ribbon-group { gap: 0; padding-right: 8px; } .zoom-select { width: 72px; padding: 8px 4px; } .workbench, .workbench.inspector-hidden { display: flex; flex-direction: column; } .slide-list { border-right: 0; border-bottom: 1px solid var(--border); } .panel-heading { padding: 16px 16px 0; } .thumbnails { display: flex; gap: 16px; padding: 0 16px; overflow-x: auto; max-height: none; } .thumbnail { width: 144px; flex: 0 0 144px; margin-bottom: 16px; } .canvas-workspace { min-height: 390px; } .canvas-heading { min-height: 64px; padding: 16px; gap: 8px; } .canvas-scroll { padding: 8px 16px 0; } .canvas-footer { margin: 8px 16px; } .notes-preview { padding: 16px; min-height: 64px; } .status-bar { flex-wrap: wrap; } .tooltip { display: none !important; } .modal-actions { align-items: stretch; flex-wrap: wrap; } }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
+/* High contrast drops shadows and gives all buttons the same colors. What is chosen has a frame there, which takes no room and leaves the outline to the focus. */
+@media (forced-colors: active) {
+  button:is([aria-pressed=true], [aria-selected=true], .active) { position: relative; }
+  button:is([aria-pressed=true], [aria-selected=true], .active)::after { content: ''; position: absolute; inset: 0; border: 3px solid Highlight; border-radius: inherit; pointer-events: none; }
+}
 @media (max-width: 800px) { .app-header { grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding: 8px 12px; } .header-actions { grid-column: 1 / -1; width: 100%; margin-left: 0; justify-content: flex-end; } .workbench > .pane-resize-handle { display: none; } .workbench .canvas-workspace { min-height: 390px; height: clamp(390px, 75dvh, 660px); flex: none; } .canvas-heading { min-height: 44px; padding: 0 8px; } .canvas-scroll { padding: 12px; } .canvas-footer { margin: 0 12px; } .notes-preview { min-height: 44px; padding: 0 12px; } }

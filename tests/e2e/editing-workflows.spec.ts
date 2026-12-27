@@ -470,6 +470,38 @@ test('phase6 modern native comments reply resolve undo and nondeletable inspecti
   await expect(review.getByRole('alert')).toHaveCount(0)
 })
 
+test('the design check of the review names what a deck lacks and goes to the slide', async ({ page }) => {
+  await openEditingFixture(page, false)
+  const base64 = await page.evaluate(async root => {
+    const { AislideClient } = await import(`${root}/packages/client/index.mjs`)
+    const apiUrl = '/src/api.ts'
+    const { core } = await import(apiUrl)
+    const session = await new AislideClient(core).createPresentation('design-check', 'Synthetic design check')
+    const deck = session.document.deck
+    deck.slides = Array.from({ length: 9 }, (_, index) => ({ id: `slide-${index + 1}`, title: `Region ${index + 1}`, background: 'FFFFFF', notes: '', elements: [
+      { type: 'text', id: 'title', x: 48, y: 40, width: 1184, height: 56, text: `Orders of region ${index + 1}`, font_size: 36, bold: true, color: '202525' },
+      ...(index === 8 ? [] : [{ type: 'table', id: 'orders', x: 48, y: 140, width: 1184, height: 440, rows: [['Shop', 'Orders'], ['North', '120'], ['South', '64']], font_size: 20 }]),
+    ] }))
+    await session.replaceDeck(deck)
+    return (await session.exportPresentation()).base64
+  }, `/@fs/${process.cwd().replaceAll('\\', '/')}`)
+  await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'design-check.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from(base64, 'base64') })
+  await expect(page.getByRole('button', { name: /^Slide 9:/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Review document', exact: true }).click()
+  const review = page.getByRole('dialog', { name: 'Review document', exact: true })
+  await review.getByRole('combobox', { name: 'Review section', exact: true }).selectOption('design')
+  await review.getByRole('button', { name: 'Check design', exact: true }).click()
+  // The ninth slide needs a second request, and what is about the whole deck is there once.
+  const advice = review.getByRole('list', { name: 'Design advice', exact: true })
+  await expect(advice.getByText('Deck without opening', { exact: true })).toHaveCount(1)
+  await expect(advice.getByText('Same arrangement run', { exact: true })).toHaveCount(1)
+  const empty = advice.getByRole('listitem').filter({ hasText: 'Slide mostly empty' })
+  await expect(empty).toContainText('Slide 9')
+  await empty.getByRole('button', { name: /^Go to design advice / }).click()
+  await expect(review).toHaveCount(0)
+  await expect(page.locator('.slide-stage')).toContainText('Orders of region 9')
+})
+
 test('comments accessibility and clean-copy export run from Studio review', async ({ page }) => {
   await openEditingFixture(page, false)
   await page.getByRole('button', { name: 'Select first', exact: true }).click()
@@ -539,6 +571,65 @@ test('external image paste takes priority over Studio clipboard without duplicat
   await page.getByRole('button', { name: 'Paste selection', exact: true }).click()
   await expect(page.locator('.slide-stage [data-element-id]')).toHaveCount(5)
   await expect(page.locator('.slide-stage img')).toHaveCount(1)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+/** Opens a deck of one title slide that `compose_slide` made. */
+async function openComposed(page: Page, setup: { design_preset?: string }, spec: object, shown: string) {
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Save PPTX', exact: true })).toBeEnabled({ timeout: 30_000 })
+  const { base64, count } = await page.evaluate(async ({ root, setup, spec }) => {
+    const { AislideClient } = await import(`${root}/packages/client/index.mjs`)
+    const apiUrl = '/src/api.ts'
+    const { core } = await import(apiUrl)
+    const session = await new AislideClient(core).createPresentation('composed', 'Composed', { setup })
+    await session.applyOperations([{ op: 'compose_slide', slide_id: 'slide-1', id: 'c', spec }])
+    return { base64: (await session.exportPresentation()).base64 as string, count: session.document.deck.slides[0].elements.length as number }
+  }, { root: `/@fs/${process.cwd().replaceAll('\\', '/')}`, setup, spec })
+  await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'composed.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from(base64, 'base64') })
+  await expect(page.locator(`.slide-stage [data-element-id="${shown}"]`)).toHaveCount(1)
+  return count
+}
+
+function openComposedCover(page: Page, setup: { design_preset?: string }) {
+  const title = '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画のご説明'
+  return openComposed(page, setup, { title, pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] } } }, 'c-title')
+}
+
+test('a whole title slide whose art fills the page can be copied and pasted', async ({ page }) => {
+  await openComposedCover(page, {})
+  const objects = page.locator('.slide-stage [data-element-id]')
+  const count = await objects.count()
+  await page.getByRole('main', { name: 'Active slide canvas' }).focus()
+  await page.keyboard.press('Control+a')
+  await page.getByRole('button', { name: 'Copy selection', exact: true }).click()
+  await page.getByRole('button', { name: 'New slide', exact: true }).click()
+  await page.getByRole('button', { name: 'Paste selection', exact: true }).click()
+  await expect(objects).toHaveCount(count)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('another design says on which slide it has less room for the text', async ({ page }) => {
+  await openComposedCover(page, { design_preset: 'trust' })
+  await page.getByRole('button', { name: 'Edit masters and layouts', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Masters and layouts', exact: true })
+  await dialog.getByRole('button', { name: 'Browse presets', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Preset Bold momentum', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Use preset', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.status-bar')).toContainText('less room for the text on slide 1')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('another heading font says on which slide it has less room for the text', async ({ page }) => {
+  const metric = (value: string, label: string) => ({ kind: 'metric', value, label, detail: '' })
+  const slots = { 'column-1': metric('1,200万円', '節約した額'), 'column-2': metric('94%', '見つかった割合'), 'column-3': metric('45,900 時間', '減った時間') }
+  await openComposed(page, { design_preset: 'trust' }, { title: '数字で見る', pattern: { id: 'columns/3' }, slots }, 'c-column-1-value')
+  await page.getByRole('button', { name: 'Edit theme', exact: true }).click()
+  await page.getByLabel('Heading font', { exact: true }).fill('Verdana')
+  await page.getByRole('button', { name: 'Apply theme', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.status-bar')).toContainText('less room for the text on slide 1')
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 

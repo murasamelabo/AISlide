@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import sharp from 'sharp';
 import { AislideClient, DocumentSession, encodeCoreRequest, encodeSizedCoreRequest } from '../packages/client/index.mjs';
 import { requestCore } from './core-client.mjs';
 import { guidedExamples } from './guided-demo.mjs';
@@ -447,6 +448,24 @@ test('issue36 SDK warning snapshots retain validated owner scopes', async () => 
   }
 });
 
+test('SDK counts the IDs of a report in characters, as the core does', async () => {
+  const original = { id: 'long-ids', revision: 0, hash: 'a'.repeat(64), deck: { slides: [] } };
+  let report, revision = 0;
+  const session = new DocumentSession(async () => ({ document: { ...original, revision: ++revision }, receipt: { inverse: [] }, ...report }), original);
+  const faces = count => '\u{1f600}'.repeat(count);
+  const warning = element_id => ({ code: 'TEXT_OVERFLOW', page_index: 0, element_id, scope: 'slide', message: 'Synthetic overflow' });
+  const removal = id => ({ slide_id: id, requested: [id], cascaded: [id] });
+  const drop = id => ({ slide_id: id, part_id: id, element_id: id, kind: 'accessibility', reason: 'Synthetic reason' });
+  for (const [id, status] of [['n'.repeat(80), 'complete'], [faces(41), 'complete'], [faces(80), 'complete'], ['n'.repeat(81), 'unavailable'], [faces(81), 'unavailable']]) {
+    // One entry that is too long is no reason to lose the others, so a name that the core allows has to pass.
+    report = { render_warnings: [warning('short'), warning(status === 'complete' ? `${id}[11,7]` : id + 'n'.repeat(16))], removed: [removal('short'), removal(id)], dropped_review: [drop('short'), drop(id)] };
+    await session.applyOperations([{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }]);
+    const { renderWarnings, removedElements, droppedReview } = session, kept = list => status === 'complete' ? list : [];
+    assert.deepEqual([renderWarnings.status, removedElements.status, droppedReview.status], Array(3).fill(status), `${id.length} units`);
+    assert.deepEqual([renderWarnings.warnings, removedElements.removed, droppedReview.dropped], [report.render_warnings, report.removed, report.dropped_review].map(kept));
+  }
+});
+
 test('issue58 SDK reports cascaded removals bound to the accepted revision', async () => {
   const original = { id: 'removals', revision: 0, hash: 'a'.repeat(64), deck: { slides: [] } };
   const removal = { slide_id: 'slide-1', requested: ['rect'], cascaded: ['connector'] };
@@ -653,6 +672,55 @@ test('graph feedback SDK malformed optional diagnostics cannot lose a successful
   await session.applyOperations([]);
   assert.equal(session.revision, 1);
   assert.equal(session.graphDiagnostics.status, 'unavailable');
+});
+
+test('what cannot be read beside the document of an answer does not undo an edit that the core has made', async () => {
+  const first = { id: 'metadata', revision: 0, hash: 'a'.repeat(64), deck: { width: 1280, height: 720, slides: [{ id: 'slide-1', notes: '', elements: [] }] } };
+  const changed = { ...first, revision: 1, hash: 'b'.repeat(64) };
+  let reads = 0;
+  const locked = (value, ...names) => Object.defineProperties({ ...value }, Object.fromEntries(names.map(name => [name, { enumerable: true, get() { reads += 1; throw new Error('Metadata accessor'); } }])));
+  const everything = ['diagnostics', 'render_warnings', 'removed', 'dropped_review', 'text_replace', 'publication', 'warnings', 'issues', 'successors'];
+  const redesigns = ['update_design', 'apply_theme', 'set_master_theme', 'apply_design_preset'];
+  const edits = {
+    transact: [[]], applyOperations: [[]], updateNotes: ['slide-1', 'Synthetic notes'], updateDesign: [{}], applyTheme: [{}], setMasterTheme: ['master', {}], applyDesignPreset: ['trust'], setDesignField: [{}],
+    addObject: ['slide-1', {}], replaceText: [{}], setReferences: [{}], setReadingOrder: ['slide-1', []], updateReport: [{}, { successors: true }], refreshFields: ['2027-01-15'],
+  };
+  for (const [method, input] of Object.entries(edits)) {
+    const session = new DocumentSession(async ({ op }) => (redesigns.includes(op) ? locked({ deck: first.deck }, 'warnings') : locked({ document: changed, receipt: { inverse: [] } }, ...everything)), first);
+    const answer = await session[method](...input);
+    assert.deepEqual([(answer.document ?? answer).revision, session.revision, session.canUndo], [1, 1, true], method);
+    assert.deepEqual([session.renderWarnings.status, session.graphDiagnostics.status, session.removedElements.status, session.droppedReview.status], Array(4).fill('unavailable'), method);
+    assert.deepEqual([session.textReplace, session.referencePublication, session.fieldWarnings], [null, null, []], method);
+  }
+  const replaced = new DocumentSession(async () => ({ document: changed, receipt: { inverse: [] }, text_replace: locked({ replacement_count: 1 }, 'changes'), publication: locked({ supplied: 1, published: 1 }, 'excluded') }), first);
+  await replaced.replaceText({});
+  assert.deepEqual([replaced.revision, replaced.textReplace, replaced.referencePublication], [1, null, null]);
+
+  // What the answer about the new look says is in renderWarnings, unless the edit itself has more to say.
+  const warning = message => ({ code: 'PRESET_TEXT_REDUCED', page_index: 0, element_id: 'title', message });
+  reads = 0;
+  for (const [look, edit, expected] of [
+    [{ warnings: [warning('Smaller')] }, {}, { status: 'complete', warnings: [warning('Smaller')] }],
+    [{ warnings: [warning('Smaller')] }, { render_warnings: [warning('Of the edit')] }, { status: 'complete', warnings: [warning('Of the edit')] }],
+    [{ warnings: [] }, {}, null], [{}, {}, null], [{ warnings: 'invalid' }, {}, { status: 'unavailable', warnings: [] }], [locked({}, 'warnings'), {}, { status: 'unavailable', warnings: [] }],
+  ]) {
+    const session = new DocumentSession(async ({ op }) => (op === 'apply_theme' ? Object.defineProperties({ deck: first.deck }, Object.getOwnPropertyDescriptors(look)) : { document: changed, receipt: { inverse: [] }, ...edit }), first);
+    await session.applyTheme({});
+    assert.deepEqual([session.revision, session.renderWarnings], [1, expected && { revision: 1, hash: changed.hash, ...expected }]);
+  }
+  assert.equal(reads, 0, 'an accessor is not run');
+});
+
+test('a session made from a template keeps what the import said of the file', async () => {
+  const document = { id: 'template', revision: 0, hash: 'a'.repeat(64), deck: { slides: [] } };
+  const calls = [];
+  const client = new AislideClient(async request => { calls.push(request); return { document, warnings: ['THEME_COLORS_APPROXIMATED: synthetic'] }; });
+  const session = await client.importTemplate('template', { kind: 'thmx', base64: 'UEs=' });
+  assert.deepEqual([session.document, session.importWarnings], [document, ['THEME_COLORS_APPROXIMATED: synthetic']]);
+  session.importWarnings.push('Must not leak');
+  assert.equal(session.importWarnings.length, 1);
+  assert.deepEqual(calls.map(({ op, id, kind, include_warnings }) => [op, id, kind, include_warnings]), [['import_template', 'template', 'thmx', true]]);
+  assert.deepEqual(new DocumentSession(async () => {}, document).importWarnings, []);
 });
 
 test('graph feedback SDK createGraph preserves bare default and opt-in envelope', async () => {
@@ -886,7 +954,11 @@ test('feedback SDK types accept the new contracts and reject raw or mistyped ope
     const graph: GraphSpec = { version: 1, title: 'Synthetic', show_title: false, nodes: [{ id: 'node', label: 'Heading', detail: 'Detail', detail_font_size: 12, text_align: 'right', heading_bold: false, x: 0, y: 0, height: 512 }] };
     const initial: Promise<DocumentSession> = client.createPresentation('setup', 'Synthetic', { setup: { design_preset: 'minimal', font_family: 'Noto Sans JP' } });
     const positioned: Promise<GraphSpec> = client.layoutGraph({ version: 1, title: 'Synthetic', nodes: [{ id: 'node', label: 'Node' }], columns: 2 });
-    void [initial, positioned];
+    const arranged: Promise<GraphSpec> = client.layoutGraph({ version: 1, title: 'Synthetic', direction: 'down', nodes: [{ id: 'node', label: 'Node', group: 'zone' }], groups: [{ id: 'zone', label: 'Zone' }] });
+    const again: Promise<GraphSpec> = client.transformGraph(graph, [{ op: 'arrange', direction: 'right' }]);
+    void [initial, positioned, arranged, again];
+    // @ts-expect-error the frame of a group follows from its nodes
+    client.layoutGraph({ version: 1, title: 'Synthetic', nodes: [{ id: 'node', label: 'Node' }], groups: [{ id: 'zone', label: 'Zone', x: 0 }] });
     // @ts-expect-error coordinate-free input must not accept explicit coordinates
     client.layoutGraph({ version: 1, title: 'Synthetic', nodes: [{ id: 'node', label: 'Node', x: 0, y: 0 }] });
     // @ts-expect-error rich content has only one source
@@ -909,6 +981,10 @@ test('feedback SDK types accept the new contracts and reject raw or mistyped ope
     graph.edges = [edge, { ...edge, stroke_width: null, label_color: null, label_font_size: null, source_offset: null, target_offset: null, label_placement: null, badge: null }];
     graph.groups = [group, { ...group, padding: null, header_height: null, header_font_size: null, header_color: null }];
     results.push(session.addElements('slide-1', [{ type: 'connector', id: 'edge', ...frame, ...connector, visual }]));
+    results.push(session.addElements('slide-1', [{ type: 'chart', id: 'chart', ...frame, kind: 'bar', categories: ['A', 'B'], series: [{ name: 'Without a color', values: [1, 2] }], options: { style: { text_size: 18, highlight: [1], series_title: false } } }]));
+    results.push(session.updateChart('slide-1', { id: 'chart', options: { style: { highlight: [] } } }, options));
+    // @ts-expect-error highlighted categories are given by their position
+    session.updateChart('slide-1', { id: 'chart', options: { style: { highlight: ['B'] } } });
     const part: PartSpec = { version: 1, preset: 'synthetic', title: 'Synthetic', data: { kind: 'diagram', graph }, layout: { ...frame, show_title: false } };
     const matrix: PartSpec = { ...part, data: { kind: 'matrix', corner_label: 'Criterion', rows: ['A', 'B'], columns: ['C', 'D'], cells: [['a', 'b'], ['c', 'd']] } };
     const panels: PartSpec = { version: 1, preset: 'contrast/panels', title: 'Synthetic', data: { kind: 'comparison_panels', transition: true, panels: [{ label: 'Before', body_size: 18, items: [{ text: 'Separate', icon: { base64: 'synthetic', mime_type: 'image/png' } }] }, { label: 'After', items: [{ text: 'Shared' }] }] } };
@@ -1273,6 +1349,25 @@ test('phase6 SDK authored modern metadata cannot be forged by raw transactions',
   }
 });
 
+test('SDK charts may leave out colors and get the look, while plain charts stay plain', async () => {
+  const client = new AislideClient(requestCore);
+  const session = await client.createPresentation('chart-look-sdk', 'Synthetic look');
+  const chart = { type: 'chart', x: 60, y: 60, width: 640, height: 448, kind: 'column', categories: ['North', 'East'], series: [{ name: 'Sales (units)', values: [3, 5] }] };
+  const find = (from, id) => from.document.deck.slides[0].elements.find(element => element.id === id);
+  await session.addElements('slide-1', [{ ...chart, id: 'new' }]);
+  await session.transact([{ op: 'add', path: '/deck/slides/0/elements/-', value: { ...chart, id: 'plain' } }]);
+  assert.deepEqual(['new', 'plain'].map(id => [find(session, id).series[0].color, find(session, id).options?.style]), [['@accent1', { text_size: 16 }], ['@accent1', undefined]]);
+  const before = session.document;
+  await session.updateChart('slide-1', { id: 'new', options: { style: { highlight: [1] } } });
+  await session.updateChart('slide-1', { id: 'plain', categories: ['West', 'South'] });
+  const { session: reopened } = await client.openPresentation('chart-look-reopened', (await session.exportPresentation()).base64);
+  assert.deepEqual([find(reopened, 'new').options.style, find(reopened, 'plain').options?.style, find(reopened, 'plain').categories], [{ text_size: 16, highlight: [1] }, undefined, ['West', 'South']]);
+  const preview = await client.renderElementPreview(find(reopened, 'new'));
+  assert.ok(preview.svg.includes('Sales (units)') && preview.svg.includes('North'));
+  await session.undo(); await session.undo();
+  assert.equal(session.document.hash, before.hash);
+});
+
 test('phase3 SDK projection and WordArt previews preserve native state and exact Undo', async () => {
   const client = new AislideClient(requestCore);
   const authored = await client.createPresentation('phase3-sdk', 'Synthetic statistics');
@@ -1525,6 +1620,8 @@ test('expanded authoring SDK integrates rich, notes, selection, table, images, c
     assert.equal(exported.filename, `template.${kind}`);
     const opened = await client.importTemplate(`template-${kind}`, { kind, base64: exported.base64 });
     assert.equal(opened.revision, 0);
+    // A theme that names every color by its value is shown as it is; a presentation says how it was opened.
+    assert.deepEqual(opened.importWarnings.map((warning) => warning.split('.')[0]), kind === 'thmx' ? [] : ['Opened from standard PPTX XML']);
     const beforeTemplate = session.document;
     if (kind === 'potx') {
       const inspection = await client.inspectTemplate({ kind, base64: exported.base64 }, { capacityProfile: 'standard' });
@@ -1738,10 +1835,15 @@ test('design tokens and pattern composition share one preset scale through the S
     'column-3': { kind: 'text', paragraphs: [{ runs: [{ text: 'Start with the conclusion.' }] }] },
   } } });
   const slide = session.document.deck.slides[0];
-  assert.equal(slide.layout_id, 'preset-blank');
+  assert.equal(slide.layout_id, 'preset-title-only');
   const title = slide.elements.find((element) => element.id === 'pillars-title');
   assert.equal(title.font_size, tokens.type_scale.title);
-  assert.equal(title.format.paragraphs[0].runs[0].style.language, 'ja-JP');
+  assert.deepEqual([title.format.placeholder.kind, title.format.inherit_layout], ['title', true]);
+  assert.ok(tokens.type_scale.display > tokens.type_scale.title);
+  assert.equal(tokens.template_version, 2);
+  const number = slide.elements.find((element) => element.id === 'pillars-page');
+  assert.deepEqual([number.text, number.format.placeholder.kind, number.format.paragraphs[0].runs[0].field.kind], ['1', 'slide_number', 'slidenum']);
+  assert.equal(title.format.paragraphs, undefined, 'a text that states no language is Japanese in the file');
   assert.equal(slide.elements.find((element) => element.id === 'pillars-column-3').format.paragraphs[0].runs[0].style.language, 'en-US');
   await assert.rejects(() => session.composeSlide('slide-1', { id: 'again', spec: { title: 'Again', pattern: { id: 'focus/statement' }, slots: { statement: { kind: 'statement', text: 'Synthetic' } } } }), /new empty slide/);
   await session.undo();
@@ -1785,7 +1887,7 @@ test('design preset SDK shares native layouts, preservation, revision guards and
     const session = await client.createPresentation(`preset-${preset.id}`, 'Preset example');
     const original = session.document;
     await session.applyDesignPreset(preset.id, { expectedRevision: 0 });
-    assert.equal(session.document.deck.design.masters.length, 2);
+    assert.deepEqual(session.document.deck.design.masters.map((master) => master.id), ['preset-master'], 'the unused master of a new deck goes');
     await assert.rejects(() => session.applyDesignPreset(preset.id, { expectedRevision: 0 }), /Revision conflict/);
     await session.undo();
     assert.equal(session.document.hash, original.hash);
@@ -1796,11 +1898,83 @@ test('design preset SDK shares native layouts, preservation, revision guards and
     const opened = (await client.openPresentation(`reopen-${preset.id}`, exported.base64)).session;
     assert.equal(opened.document.deck.design.theme.colors.accent1, preset.design.theme.colors.accent1);
     assert.equal(opened.document.deck.slides[0].layout_id, 'preset-cover');
-    assert.equal(opened.document.deck.design.layouts.length, 11);
-    assert.equal(opened.document.deck.slides.length, 7);
+    assert.equal(opened.document.deck.design.layouts.length, 10);
+    assert.equal(opened.document.deck.slides.length, 10);
     await opened.applyDesignPreset('minimal');
     assert.equal(opened.document.deck.slides[0].elements.find((entry) => entry.id === 'title').text, 'Presentation title');
   }
+});
+
+test('a design preset names the texts for which it has too little room', async () => {
+  const client = new AislideClient(requestCore);
+  const session = await client.createPresentation('preset-room', 'Room', { setup: { design_preset: 'trust' } });
+  await session.applyOperations([{ op: 'compose_slide', slide_id: 'slide-1', id: 'c', spec: { title: '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画のご説明', pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] } } } }]);
+  const composed = session.document;
+  await session.applyDesignPreset('minimal');
+  assert.equal(session.renderWarnings, null, 'nothing to say about a preset that has the room');
+  await session.undo();
+  await session.applyDesignPreset('dynamic');
+  const { status, revision, warnings } = session.renderWarnings;
+  assert.deepEqual([status, revision, warnings.map(({ code, page_index, element_id }) => [code, page_index, element_id])], ['complete', session.revision, [['PRESET_TEXT_REDUCED', 0, 'c-title']]]);
+  await session.undo();
+  assert.deepEqual([session.document.hash, session.renderWarnings], [composed.hash, null], 'one step back');
+});
+
+test('other fonts name the texts for which they have too little room, however they come into the design', async () => {
+  const client = new AislideClient(requestCore);
+  const session = await client.createPresentation('theme-room', 'Room', { setup: { design_preset: 'trust' } });
+  const metric = (value, label) => ({ kind: 'metric', value, label, detail: '' });
+  await session.applyOperations([{ op: 'compose_slide', slide_id: 'slide-1', id: 'c', spec: { title: '数字で見る', pattern: { id: 'columns/3' }, slots: { 'column-1': metric('1,200万円', '節約した額'), 'column-2': metric('94%', '見つかった割合'), 'column-3': metric('45,900 時間', '減った時間') } } }]);
+  const { hash, document: { deck: { design } } } = session;
+  const wide = { ...design.theme, fonts: { ...design.theme.fonts, major: 'Verdana', minor: 'Verdana' } };
+  for (const change of [() => session.applyTheme(wide), () => session.setMasterTheme('preset-master', wide), () => session.updateDesign({ ...design, theme: wide })]) {
+    await change();
+    const { status, revision, warnings } = session.renderWarnings;
+    assert.deepEqual([status, revision], ['complete', session.revision]);
+    assert.deepEqual(warnings.map(({ code, page_index, element_id }) => [code, page_index, element_id]), [1, 2, 3].map(at => ['PRESET_TEXT_REDUCED', 0, `c-column-${at}-value`]));
+    await session.undo();
+    assert.deepEqual([session.hash, session.renderWarnings], [hash, null], 'one step back');
+  }
+  await session.applyTheme({ ...design.theme, colors: { ...design.theme.colors, accent1: 'AA5500' } });
+  assert.equal(session.renderWarnings, null, 'nothing to say about other colors');
+});
+
+test('a design preset is told of the diagrams, which are drawn again where the new typeface needs more room', async () => {
+  const sent = [];
+  const client = new AislideClient((request, options) => { sent.push(request); return requestCore(request, options); });
+  const { theme } = (await client.designPresets()).find(({ id }) => id === 'trust').design;
+  const session = await client.createPresentation('preset-parts', 'Parts', { setup: { design_preset: 'trust', theme: { ...theme, name: 'Narrow', fonts: { ...theme.fonts, major: 'Times New Roman', minor: 'Times New Roman' } } } });
+  const { example } = (await client.partCatalog()).presets.find(({ id }) => id === 'list-horizontal/labeled');
+  await session.addPart('slide-1', { id: 'columns', spec: { ...example, layout: { x: 72, y: 80, width: 1136, height: 505, show_title: false, fit: 'contain' } } });
+  const overflows = async deck => (await requestCore({ op: 'measure_layout', deck })).issues.filter(({ code }) => code === 'TEXT_OVERFLOW').length;
+  assert.equal(await overflows(session.document.deck), 0);
+
+  await session.applyDesignPreset('public');
+  const change = sent.findLast(({ op }) => op === 'apply_design_preset');
+  assert.deepEqual(change.parts.map(({ element_id }) => element_id), ['columns']);
+  const { deck } = await requestCore(change);
+  assert.ok(await overflows(deck) > 0, 'the words of this diagram have no room in the typeface of the preset');
+  assert.equal(session.renderWarnings, null, 'nothing to say about a diagram that is drawn again');
+  assert.equal(await overflows(session.document.deck), 0);
+  assert.equal(session.document.parts[0].stale ?? false, false);
+  assert.deepEqual((await requestCore({ ...change, parts: undefined })).warnings.map(({ code, element_id }) => [code, element_id]), [['PRESET_TEXT_OVERFLOW', 'columns']]);
+});
+
+test('a change of the whole design takes the file of an opened presentation along', async () => {
+  const sent = [];
+  const client = new AislideClient((request, options) => { sent.push(request); return requestCore(request, options); });
+  const made = await client.createPresentation('design-file', 'File', { setup: { design_preset: 'trust' } });
+  await made.applyDesignPreset('pop');
+  const { session } = await client.openPresentation('opened', (await made.exportPresentation()).base64);
+  const { design } = session.document.deck;
+  const theme = { ...design.theme, colors: { ...design.theme.colors, accent1: 'FFD54F' } };
+  await session.applyTheme(theme);
+  await session.setMasterTheme('preset-master', { ...theme, colors: { ...theme.colors, accent2: 'AA5500' } });
+  await session.updateDesign({ ...session.document.deck.design, theme: { ...theme, name: 'Brand' } });
+  await session.applyDesignPreset('trust');
+  const files = ['apply_theme', 'set_master_theme', 'update_design', 'apply_design_preset'].map(op => sent.filter(request => request.op === op).map(({ origin }) => origin?.sha256));
+  const { sha256 } = session.document.origin;
+  assert.deepEqual(files, [[sha256], [sha256], [sha256], [undefined, sha256]]);
 });
 
 test('new slides use the applied preset blank layout without adding sample text', async () => {
@@ -1858,6 +2032,28 @@ test('editor SDK creates blank files, edits native slides and inserts SVG assets
   await assert.rejects(() => reopened.editSlides([{ op: 'remove', slide_id: 'asset-slide' }], { expectedRevision: 0 }), /Revision conflict/);
   await reopened.undo();
   assert.equal((await reopened.exportPresentation()).base64, saved.base64);
+});
+
+test('a session makes a new object for its own page and acts on its own document, whatever the input names', async () => {
+  const sent = [];
+  const client = new AislideClient(async (request, options) => { sent.push(request); return requestCore(request, options); });
+  const slides = [{ id: 'one', title: 'One', background: '@lt1', notes: '', elements: [] }];
+  const session = await client.createDocument({ id: 'large-page', deck: { version: 1, title: 'Large', width: 1920, height: 1080, slides } });
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="#0017c1"/></svg>').toString('base64');
+  const other = { page: { width: 960, height: 540 }, op: 'create_part', capacity_profile: 'legacy' };
+  const asset = { base64: svg, mime_type: 'image/svg+xml', alt: 'Icon', size: 96 };
+  for (const more of [{}, other]) {
+    const name = more.page ? 'given' : 'own';
+    await session.addObject('one', { id: `${name}-arrow`, kind: 'arrow', preset: 'right', ...more });
+    await session.addAsset('one', { id: `${name}-asset`, ...asset, ...more });
+  }
+  const frames = session.document.deck.slides[0].elements.map(({ x, y, width, height }) => ({ x, y, width, height }));
+  assert.deepEqual(frames.slice(2), frames.slice(0, 2));
+  assert.deepEqual(sent.filter(({ op }) => op.startsWith('create_')).map(({ page }) => page), Array(4).fill({ width: 1920, height: 1080 }));
+  await session.addPart('one', { id: 'part', spec: (await client.partCatalog()).presets[0].example, capacity_profile: 'legacy' });
+  assert.ok(sent.every(({ capacity_profile = 'large' }) => capacity_profile === 'large'), 'a session keeps its capacity profile');
+  await assert.rejects(session.exportCopilotInteractive({ acknowledged_experimental: false, document: null, op: 'compile' }), /acknowledged_experimental=true/);
+  assert.equal(sent.at(-1).document.id, 'large-page');
 });
 
 test('graph SDK creates, edits and reopens native graph metadata with undo', async () => {
@@ -1918,7 +2114,10 @@ test('graph authoring SDK retains routes annotations sites and group layout thro
     const moved = await client.transformGraph(spec, [{ op: 'move', ids, dx: 8, dy: 8 }]);
     assert.deepEqual(moved.edges[0].waypoints, ids.length === 1 && ids[0] === 'source' ? spec.edges[0].waypoints : spec.edges[0].waypoints.map(([horizontal, vertical]) => [horizontal + 8, vertical + 8]));
   }
-  for (const kind of ['cloud', 'cylinder']) await assert.rejects(() => client.createGraph({ id: 'graph', spec: { ...spec, nodes: [{ ...spec.nodes[0], kind }, spec.nodes[1]] } }), /offset/i);
+  for (const kind of ['cloud', 'cylinder']) {
+    const drawn = await client.createGraph({ id: 'graph', spec: { ...spec, nodes: [{ ...spec.nodes[0], kind }, spec.nodes[1]] } });
+    assert.ok(drawn.children.some(element => element.preset === (kind === 'cloud' ? 'cloud' : 'can') && element.visual?.connection_sites?.length));
+  }
   for (const patch of [{ waypoints: [] }, { route: 'elbow' }, { waypoints: [[400, 200], [400, 200]] }, { label: '' }, { label_placement: { position: 0, offset: 128 } }, { badge: { number: 99, size: 16, font_size: 32 } }]) {
     await assert.rejects(() => client.createGraph({ id: 'graph', spec: { ...spec, edges: [{ ...spec.edges[0], ...patch }] } }));
   }
@@ -2025,7 +2224,7 @@ test('interactive SDK preview is transient and persists only explicitly saved de
 test('metadata parts share catalog, revisioned updates, undo and single PPTX persistence', async () => {
   const client = new AislideClient(requestCore);
   const catalog = await client.partCatalog();
-  assert.equal(catalog.presets.length, 144);
+  assert.equal(catalog.presets.length, 154);
   const spec = catalog.presets.find((preset) => preset.id === 'vertical-bar-graph/balanced').example;
   const deck = { version: 1, title: 'Parts', width: 1280, height: 720, slides: [{ id: 'slide', title: 'Parts', background: 'FFFFFF', notes: 'Synthetic fixture', elements: [] }] };
   const session = await client.createDocument({ id: 'parts-sdk', deck });
@@ -2056,6 +2255,108 @@ test('fractional part geometry remains stable through JSON transport', async () 
   const reopened = await client.openPresentation('fraction-reopen', exported.base64);
   assert.equal(reopened.session.document.parts[0].stale, false);
   assert.equal((await reopened.session.exportPresentation()).base64, exported.base64);
+});
+
+test('a deck from an outline keeps its report, and a changed report makes its slides anew in the design of the deck', async () => {
+  const client = new AislideClient(requestCore);
+  const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64').toString('base64');
+  const report = { title: 'Synthetic plan', subtitle: '', period: 'January 2027', source: 'Synthetic example', sections: [
+    { title: 'Synthetic plan', layout: 'cover' },
+    { title: 'Three dates', layout: 'timeline', highlight: 1, items: [{ label: 'Set up', date: '2027-02' }, { label: 'Trial', date: '2027-04' }, { label: 'Go live', date: '2027-09' }] },
+    { title: 'The new form', layout: 'image', image: { base64: pixels, mime_type: 'image/png', alt: 'One pixel' }, body: ['It has four fields.'] },
+  ] };
+  const { deck, issues, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
+  assert.deepEqual(issues.map(({ code }) => code), ['FONT_PARITY_UNVERIFIED']);
+  const session = await client.createDocument({ id: 'outline', deck, report, parts });
+  assert.deepEqual(session.document.parts.map(({ spec, stale }) => [spec.preset, stale]), [['flow/milestones', false]]);
+  // The document holds the picture once, and its report names it by its content.
+  assert.match(session.document.report.sections[2].image.base64, /^aislide-media:sha256:[0-9a-f]{64}$/);
+
+  const theme = structuredClone(session.document.deck.design.theme);
+  theme.colors.accent1 = '7A2E8C';
+  await session.applyTheme(theme, { expectedRevision: 0 });
+  const before = session.document;
+  const changed = structuredClone(before.report);
+  changed.sections[1].items.push({ label: 'Review', date: '2027-12' });
+  changed.sections.push({ title: 'Next steps', layout: 'closing', items: [{ label: 'Approve the trial', date: 'by 31 Jan' }, { label: 'Name two teams' }] });
+  await assert.rejects(() => session.updateReport(changed, { expectedRevision: 0 }), /Revision conflict/);
+  const updated = await session.updateReport(changed, { expectedRevision: 1 });
+  assert.deepEqual([session.revision, updated.document.hash, updated.issues.map(({ code }) => code)], [2, session.document.hash, ['FONT_PARITY_UNVERIFIED']]);
+  assert.deepEqual([session.document.deck.slides.length, session.document.deck.design.theme.colors.accent1], [4, '7A2E8C']);
+  assert.deepEqual(session.document.parts.map(({ spec, stale }) => [spec.data.events.length, stale]), [[4, false]]);
+  assert.ok(session.document.deck.slides[2].elements.some((element) => element.type === 'picture' && element.base64 === pixels));
+  await session.undo();
+  assert.deepEqual([session.document.deck, session.document.report, session.document.parts], [before.deck, before.report, before.parts]);
+  await session.updateReport(changed, { designPreset: 'luxury' });
+  assert.deepEqual([session.document.deck.slides.length, session.document.deck.design.masters[0].name], [4, 'Quiet prestige']);
+
+  const plain = await client.createDocument({ id: 'plain', deck: (await client.request({ op: 'compile', report: await client.request({ op: 'sample' }) })).deck });
+  await assert.rejects(() => plain.updateReport(report), /was not made from a report/);
+});
+
+test('a changed report tells a caller who asks for it which slide and which element each of the former ones is by now', async () => {
+  const sent = [];
+  const client = new AislideClient(async (request, options) => { sent.push(request); return requestCore(request, options); });
+  const statement = (title, text) => ({ title, layout: 'statement', body: [text] });
+  const [costs, training, background] = [statement('Costs', 'Licenses are paid for each user.'), statement('Training', 'Two short lessons show the new form.'), statement('Background', 'The old tool ends in June.')];
+  const report = { title: 'Synthetic plan', subtitle: '', period: 'January 2027', source: 'Synthetic example', sections: [costs, training] };
+  const { deck, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
+  const session = await client.createDocument({ id: 'successors', deck, report, parts });
+  const before = session.document.deck.slides;
+  const changed = { ...report, sections: [background, costs] };
+  // Neither the request nor the answer has them unasked.
+  for (const options of [undefined, { designPreset: 'trust' }, { successors: false }]) {
+    const updated = await session.updateReport(changed, options);
+    assert.deepEqual([Object.keys(updated).sort(), 'successors' in sent.at(-1)], [['document', 'issues'], false]);
+    await session.undo();
+  }
+  const updated = await session.updateReport(changed, { successors: true });
+  assert.deepEqual([sent.at(-1).successors, updated.document.hash, updated.issues.map(({ code }) => code)], [true, session.document.hash, ['FONT_PARITY_UNVERIFIED']]);
+  // The costs are on slide-2 now, where the training was, and the training is on no slide any more.
+  const { successors } = updated;
+  assert.deepEqual([Object.keys(successors), successors['slide-1'].slide_id, successors['slide-2']], [['slide-1', 'slide-2'], 'slide-2', null]);
+  const texts = ({ elements }) => elements.filter(({ type, id }) => type === 'text' && !id.endsWith('-page')).map(({ id, text }) => [id, text]);
+  const now = new Map(texts(updated.document.deck.slides[1]));
+  assert.ok(texts(before[0]).some(([, text]) => text === 'Licenses are paid for each user.'));
+  assert.deepEqual(texts(before[0]).map(([id]) => now.get(successors['slide-1'].elements[id])), texts(before[0]).map(([, text]) => text));
+
+  // An undo and a redo over it say the same for their way, in a recovered session too, and other steps say nothing.
+  assert.equal(session.remade, null);
+  await session.updateNotes('slide-1', 'Synthetic notes');
+  for (const history of [session, await client.recoverSession(session.recoveryEnvelope)]) {
+    const said = [];
+    for (const step of ['undo', 'undo', 'redo', 'redo']) { await history[step](); said.push(history.remade); }
+    const [notes, back, there, again] = said;
+    assert.deepEqual([notes, again, there], [null, null, { names: { 'slide-1': successors['slide-1'] } }]);
+    assert.deepEqual([Object.keys(back.names), back.names['slide-2'].slide_id], [['slide-2'], 'slide-1']);
+    assert.deepEqual(Object.entries(back.names['slide-2'].elements).map(([id, former]) => [former, id]).sort(), Object.entries(successors['slide-1'].elements).sort());
+    await history.updateNotes('slide-1', 'Other notes');
+    assert.equal(history.remade, null);
+  }
+  // Without the successors the session knows only that there was a change of the report.
+  await session.updateReport(report);
+  await session.undo();
+  assert.deepEqual(session.remade, {});
+});
+
+test('a report with many photos can be changed and undone', async () => {
+  const client = new AislideClient(requestCore);
+  // Four photos of 1.2 MiB each. A history has room for 4 MiB, and all slides change.
+  const photos = await Promise.all([90, 110, 130, 150].map(async (mean) => (await sharp({ create: { width: 600, height: 540, channels: 3, background: '#808080',
+    noise: { type: 'gaussian', mean, sigma: 60 } } }).png().toBuffer()).toString('base64')));
+  assert.ok(photos.join('').length > 4 * 1024 * 1024);
+  const report = { title: 'Synthetic photos', subtitle: '', period: 'January 2027', source: 'Synthetic example',
+    sections: photos.map((base64, index) => ({ title: `Photo ${index + 1}`, layout: 'image', image: { base64, mime_type: 'image/png', alt: 'Synthetic noise' }, body: ['A synthetic example.'] })) };
+  const { deck, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
+  const session = await client.createDocument({ id: 'photos', deck, report, parts });
+  const hashes = [session.document.hash];
+  const longer = { ...session.document.report, sections: [{ title: 'Four photos', layout: 'section' }, ...session.document.report.sections] };
+  for (const options of [{}, { designPreset: 'luxury' }]) hashes.push((await session.updateReport(longer, options)).document.hash);
+  assert.deepEqual([session.document.deck.slides.length, session.historyBoundary], [5, null]);
+  for (const hash of [hashes[1], hashes[0]]) { await session.undo(); assert.equal(session.document.hash, hash); }
+  assert.deepEqual([session.canUndo, session.document.deck.slides.length], [false, 4]);
+  for (const hash of [hashes[1], hashes[2]]) { await session.redo(); assert.equal(session.document.hash, hash); }
+  assert.deepEqual([session.canRedo, session.historyBoundary], [false, null]);
 });
 
 test('one PPTX opens, edits and saves without a checkpoint file', async () => {
@@ -2378,4 +2679,99 @@ test('a request is measured in UTF-8 bytes, the same with Buffer and without it'
   ].join('\n');
   const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, new URL('../packages/client/index.mjs', import.meta.url).href, 'aé界😀']);
   assert.deepEqual(JSON.parse(stdout), { buffer: 'undefined', bytes: encodeSizedCoreRequest({ op: 'sample', text: 'aé界😀' }).bytes, exact: limit, refused: true, boundary: 'history_limit', undo: false });
+});
+
+test('issue163 the SDK names the place of half of a surrogate pair, and undo and redo give the document with its hash', async () => {
+  const session = await new AislideClient(requestCore).createPresentation('surrogate', 'Synthetic');
+  const element = (id, text) => ({ type: 'text', id, x: 64, y: 64, width: 400, height: 60, text, font_size: 20, color: '000000', bold: false });
+  const add = elements => session.applyOperations([{ op: 'add_elements', slide_id: 'slide-1', elements }]);
+  await assert.rejects(() => add([element('half', 'cut \ud83d')]), /operations\[0\]\.elements\[0\]\.text has half of a surrogate pair \(U\+D83D\).*send the whole character/);
+  const before = session.document.hash;
+  await add([element('whole', '\u{1f600}')]);
+  const after = session.document.hash;
+  assert.equal((await session.undo()).hash, before);
+  assert.equal((await session.redo()).hash, after);
+});
+
+/** A saved deck as PowerPoint leaves it with an equation, which it keeps in two forms, or with one among the words of the first text. */
+async function byPowerPoint(base64, addition, name = 'Formula') {
+  const { unzipSync, zipSync } = await import('fflate');
+  const entries = unzipSync(Buffer.from(base64, 'base64')), slide = 'ppt/slides/slide1.xml';
+  const box = body => `<p:sp><p:nvSpPr><p:cNvPr id="90" name="${name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="6667500" y="3810000"/><a:ext cx="2857500" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p>${body}</a:p></p:txBody></p:sp>`;
+  const space = 'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"';
+  const math = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></a14:m>';
+  const forms = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice ${space} Requires="a14">${box(`<a14:m>${math}`)}</mc:Choice><mc:Fallback>${box('<a:r><a:rPr lang="en-US"/><a:t>x</a:t></a:r>')}</mc:Fallback></mc:AlternateContent>`;
+  const xml = new TextDecoder().decode(entries[slide]);
+  const changed = addition === 'equation' ? xml.replace('</p:spTree>', `${forms}</p:spTree>`) : xml.replace('Words of first</a:t></a:r>', `$&<a14:m ${space}>${math}`);
+  assert.notEqual(changed, xml);
+  entries[slide] = new TextEncoder().encode(changed);
+  return Buffer.from(zipSync(entries)).toString('base64');
+}
+
+test('changes of the page and of a font name what they leave in an opened file as it is', async () => {
+  const client = new AislideClient(requestCore);
+  const created = await client.createPresentation('left-alone', 'Left alone');
+  const words = (id, y) => ({ type: 'text', id, x: 80, y, width: 400, height: 60, text: `Words of ${id}`, font_size: 24, color: '202525', bold: false, format: { font_family: 'Arial' } });
+  await created.applyOperations([{ op: 'add_elements', slide_id: 'slide-1', elements: [words('first', 80), words('second', 200)] }]);
+  const { base64 } = await created.exportPresentation();
+  const said = session => session.renderWarnings.warnings.map(({ code, page_index, element_id }) => [code, page_index, element_id]);
+  const steps = [
+    ['equation', session => session.resizeCanvas({ width: 960, height: 540, mode: 'scale' }), [['NATIVE_OBJECT_NOT_RESIZED', 0, 'Formula']], ['Arial', 'Arial']],
+    ['words', session => session.replaceFont('Arial', 'Verdana'), [['FONT_TEXT_KEPT', 0, 'first']], ['Arial', 'Verdana']],
+  ];
+  for (const [addition, change, expected, fonts] of steps) {
+    const { session, warnings } = await client.openPresentation(addition, await byPowerPoint(base64, addition));
+    assert.equal(warnings.some(warning => warning.includes('a text with an equation')), addition === 'equation', warnings.join('\n'));
+    const opened = session.document;
+    await change(session);
+    assert.deepEqual([said(session), session.document.deck.slides[0].elements.map(({ format }) => format.font_family)], [expected, fonts], addition);
+    await session.undo();
+    assert.deepEqual([session.document.hash, session.renderWarnings], [opened.hash, null], `${addition}: one step back`);
+  }
+
+  // A deck of AISlide has nothing that would stay.
+  await created.resizeCanvas({ width: 960, height: 540, mode: 'scale' });
+  await created.replaceFont('Arial', 'Verdana');
+  assert.equal(created.renderWarnings, null);
+});
+
+test('a long name costs no report of what an edit did', async () => {
+  const client = new AislideClient(requestCore);
+  for (const id of ['n'.repeat(80), '\u{1f600}'.repeat(41)]) {
+    const session = await client.createPresentation('long-names', 'Long names');
+    const words = (id, y) => ({ type: 'text', id, x: 80, y, width: 400, height: 60, text: 'Words', font_size: 24, color: '202525', bold: false });
+    const table = { type: 'table', id: 'other', x: 80, y: 300, width: 400, height: 120, rows: [['A', 'B'], ['1', '2']], font_size: 14 };
+    await session.applyOperations([{ op: 'add_elements', slide_id: 'slide-1', elements: [words(id, 80), words('second', 200), table] }]);
+    const said = () => [session.renderWarnings.status, session.renderWarnings.warnings.map(({ code, element_id }) => [code, element_id])];
+    await session.replaceTextContent('slide-1', { id, text: 'many words '.repeat(80) });
+    assert.deepEqual(said(), ['complete', [['TEXT_OVERFLOW', id]]]);
+    await session.applyOperations([{ op: 'remove_elements', slide_id: 'slide-1', ids: [id] }]);
+    assert.deepEqual([session.removedElements.status, session.removedElements.removed], ['complete', [{ slide_id: 'slide-1', requested: [id], cascaded: [] }]]);
+    await session.applyOperations([{ op: 'add_elements', slide_id: 'slide-1', elements: [{ ...table, id, y: 450 }] }]);
+    await session.editTable('slide-1', { id, operations: [{ op: 'set_cell_style', row: 1, column: 1, style: { fill: 'FF0000' } }, { op: 'replace_cell_style', row: 1, column: 1, style: {} }] });
+    assert.deepEqual(said(), ['complete', [['TABLE_STYLE_CLEARED', `${id}[1,1]`]]]);
+    await session.removeElements('slide-1', [id]);
+    const { session: opened } = await client.openPresentation('opened', await byPowerPoint((await session.exportPresentation()).base64, 'equation', id));
+    await opened.resizeCanvas({ width: 960, height: 540, mode: 'scale' });
+    assert.deepEqual([opened.renderWarnings.status, opened.renderWarnings.warnings.filter(({ code }) => code === 'NATIVE_OBJECT_NOT_RESIZED').map(({ element_id, message }) => [element_id, message.startsWith(`${id} on slide 1 `)])], ['complete', [[id, true]]]);
+  }
+});
+
+test('SDK lays a diagram out for the fonts of a theme and for a frame', async () => {
+  const sent = [];
+  const client = new AislideClient((request, options) => { sent.push(request); return requestCore(request, options); });
+  const theme = (await client.designPresets()).find(({ id }) => id === 'luxury').design.theme;
+  const layout = { x: 80, y: 160, width: 520, height: 480 };
+  const nodes = ['Request received', 'Check of the contents', 'Approval by the manager', 'Answer to the customer'].map((label, index) => ({ id: `n${index}`, label }));
+  const edges = nodes.slice(1).map((node, index) => ({ id: `e${index}`, source: nodes[index].id, target: node.id }));
+  const input = { version: 1, title: 'Path of a request', nodes, edges };
+  const plain = await client.layoutGraph(input), themed = await client.layoutGraph(input, { theme });
+  assert.deepEqual(sent.splice(1).map(({ theme, layout }) => [theme?.fonts?.major, layout]), [[undefined, undefined], [theme.fonts.major, undefined]]);
+  const down = await client.transformGraph(themed, [{ op: 'arrange', direction: 'down' }], { theme, layout });
+  assert.deepEqual(sent.splice(1).map(({ op, theme, layout }) => [op, theme?.fonts?.major, layout]), [['transform_graph', theme.fonts.major, layout]]);
+  for (const [spec, look] of [[plain, undefined], [themed, theme], [down, theme]]) {
+    assert.deepEqual(spec.nodes.map(({ id }) => id).sort(), nodes.map(({ id }) => id));
+    const drawn = await client.createGraph({ id: 'graph', spec, ...(look && { theme: look }) });
+    assert.ok(nodes.every(({ label }) => drawn.children.some(element => element.text?.replace(/\s+/g, ' ').includes(label))), JSON.stringify(drawn.children.map(({ text }) => text)));
+  }
 });

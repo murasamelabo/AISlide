@@ -1,6 +1,6 @@
 ﻿use super::briefing::{colors, field, finished_text_height, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, SMALL};
 use super::business::{darken, figure, finite, items, path_polygon, single};
-use super::{accent, Drawing, PartData, PartSpec};
+use super::{accent, look::{current, PartSurface}, signals::Signals, Drawing, PartData, PartSpec};
 use crate::{design::Theme, graphs::{GraphSpec, NodeKind}, model::{Element, TextAlign, VerticalAlign}, vector::PathCommand, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -78,7 +78,7 @@ pub struct ArchitectureElement {
 #[serde(deny_unknown_fields)]
 pub struct ArchitectureRelation { pub from: String, pub to: String, #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 24))] pub label: String }
 
-fn identifier(value: &str, name: &str) -> Result<()> {
+pub(super) fn identifier(value: &str, name: &str) -> Result<()> {
     if value.is_empty() || value.len() > 24 || !value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_') {
         return Err(Error::Invalid(format!("{name} must be 1-24 ASCII letters, digits, '-' or '_'")));
     }
@@ -253,7 +253,8 @@ fn sankey(drawing: &mut Drawing, nodes: &[SankeyNode], links: &[SankeyLink], uni
     let mut y = vec![0.0; nodes.len()];
     for group in &members {
         let total = group.iter().map(|position| value[*position] * scale).sum::<f64>() + gap * (group.len() - 1) as f64;
-        let mut cursor = top + (height - total) / 2.0;
+        // The bars of the fullest stage take the whole height, and their sum may exceed it by a rounding error.
+        let mut cursor = top + ((height - total) / 2.0).max(0.0);
         let mut previous = f64::NEG_INFINITY;
         for &position in group {
             y[position] = cursor;
@@ -311,7 +312,13 @@ fn sankey(drawing: &mut Drawing, nodes: &[SankeyNode], links: &[SankeyLink], uni
 #[allow(clippy::too_many_arguments)]
 fn journey(drawing: &mut Drawing, stages: &[String], rows: &[JourneyRow], emotions: &[i8], notes: &[String], emotion_label: &str, highlight: Option<usize>, frame: [f64; 4], theme: &Theme) -> Result<Drawn> {
     let [left, top, width, height] = frame;
-    let label_width = (width * 0.11).clamp(96.0, 140.0);
+    let mut label_width = (width * 0.11).clamp(96.0, 140.0);
+    if current().surface != PartSurface::EdgeLine {
+        // A word of a label stays in one piece where the stages leave it the room. Beside the word are the padding of its box and a gap.
+        let words = rows.iter().map(|row| row.label.as_str()).chain((!emotions.is_empty()).then_some(emotion_label)).flat_map(str::split_whitespace);
+        let most = (width * 0.14).min(width - 120.0 * stages.len() as f64);
+        for word in words { label_width = label_width.max((crate::layout::text_width(word, 14.0, true, &Default::default(), theme)? + 28.0).ceil().min(most)); }
+    }
     let column = (width - label_width) / stages.len() as f64;
     let header = 40.0;
     let curve = 64.0;
@@ -322,12 +329,15 @@ fn journey(drawing: &mut Drawing, stages: &[String], rows: &[JourneyRow], emotio
     if column < 120.0 || row_height < 52.0 { return Err(too_small("journey stages and rows")); }
     let bottom = body_top + row_height * rows.len() as f64 + gap * (rows.len() - 1) as f64;
     let x = |stage: usize| left + label_width + stage as f64 * column;
-    if let Some(stage) = highlight { shape(drawing, Fill::solid("rect", &mix("@accent2", theme, 0.9)), [x(stage), top + header + 4.0, column, bottom - top - header - 4.0], None); }
+    // The column that the slide is about is gray, so that only the points of the curve say what is good and what is bad.
+    let column_color = if current().surface == PartSurface::EdgeLine { "@accent2" } else { "@dk2" };
+    if let Some(stage) = highlight { shape(drawing, Fill::solid("rect", &mix(column_color, theme, 0.9)), [x(stage), top + header + 4.0, column, bottom - top - header - 4.0], None); }
     for (index, stage) in stages.iter().enumerate() {
         let fill = if highlight == Some(index) { "@dk1" } else { "@accent1" };
         let preset = if index == 0 { "homePlate" } else { "chevron" };
         let padding = if index == 0 { [12.0, 2.0, 22.0, 2.0] } else { [24.0, 2.0, 22.0, 2.0] };
-        shape(drawing, Fill::solid(preset, fill), [x(index) + 2.0, top, column - 4.0, header - 4.0], Some((label(stage, 14.0, "@lt1", true), TextAlign::Center, padding)));
+        let name = label_on(drawing, fill, stage, 14.0, "@lt1", true);
+        shape(drawing, Fill::solid(preset, fill), [x(index) + 2.0, top, column - 4.0, header - 4.0], Some((name, TextAlign::Center, padding)));
     }
     if !emotions.is_empty() {
         let region = top + header + 10.0;
@@ -336,8 +346,9 @@ fn journey(drawing: &mut Drawing, stages: &[String], rows: &[JourneyRow], emotio
         shape(drawing, Fill::solid("rect", &mix("@dk2", theme, 0.8)), [x(0) + 8.0, middle - 0.5, column * stages.len() as f64 - 16.0, 1.0], None);
         let points: Vec<[f64; 2]> = emotions.iter().enumerate().map(|(index, value)| [x(index) + column / 2.0, middle - f64::from(*value) * 13.0]).collect();
         for pair in points.windows(2) { connector(drawing, pair[0], pair[1], "@dk2", 2.0, false); }
+        let signals = Signals::of(theme);
         for (point, value) in points.iter().zip(emotions) {
-            let fill = match value.signum() { 1 => "@accent1", -1 => "@accent2", _ => "@dk2" };
+            let fill = match value.signum() { 1 => signals.good, -1 => signals.bad, _ => signals.neutral };
             shape(drawing, Fill { preset: "ellipse", fill, stroke: "@lt1", stroke_width: 2.0, radius: None }, [point[0] - 8.0, point[1] - 8.0, 16.0, 16.0], None);
         }
         for (index, note) in notes.iter().enumerate() {
@@ -420,8 +431,8 @@ fn swimlane_columns(steps: &[SwimlaneStep], flows: &[SwimlaneFlow], index: &BTre
 }
 
 /// The sizes at which the preset draws the names of steps and the labels of flows.
-const STEP_SIZE: f64 = 14.0;
-const FLOW_LABEL_SIZE: f64 = 12.0;
+pub(super) const STEP_SIZE: f64 = 14.0;
+pub(super) const FLOW_LABEL_SIZE: f64 = 12.0;
 
 fn step_kind(shape: StepShape) -> NodeKind {
     match shape { StepShape::Task => NodeKind::Rectangle, StepShape::Decision => NodeKind::Diamond, StepShape::Event => NodeKind::Ellipse }
@@ -442,12 +453,23 @@ fn finished_step_height(name: &str, width: f64, kind: NodeKind, finish: super::T
     Ok(framed.max(padded))
 }
 
+/// The announcement of a caller that draws the diagram for a smaller frame than it has, with text of the usual size, and enlarges the
+/// drawing afterwards (`enlarge`): its boxes have to hold more text for their size than those of the preset alone.
+fn compact() -> Option<super::TextHint> { super::text_hint().filter(|finish| finish.floor <= STEP_SIZE) }
+
+/// The width of a rectangle, from `usual` to `most` px, in which each of `names` stays on one line in the finished drawing.
+fn roomy<'a>(names: impl Iterator<Item = &'a str>, size: f64, finish: super::TextHint, [usual, most]: [f64; 2], theme: &Theme) -> Result<f64> {
+    let mut width = 0.0_f64;
+    for name in names.flat_map(str::lines) { width = width.max(crate::layout::text_width(name, size, true, &Default::default(), theme)?); }
+    Ok(((width + 4.0) / ((1.0 - 2.0 * NodeKind::Rectangle.label_inset()) * finish.horizontal)).clamp(usual, most))
+}
+
 /// Where the texts of a swimlane are in its spec, by the ID of the element in which the diagram engine draws each. `prefix` is the
 /// engine's for this drawing (`graphs::render_prefix`). The other presets that the engine draws name nothing here.
 pub(super) fn locations(spec: &PartSpec, prefix: &str) -> super::TextLocations {
     let PartData::Swimlane { lanes, steps, flows } = &spec.data else { return super::TextLocations::new(); };
     let entry = |element: String, place: String, pointer: String| (element, super::TextLocation { place, pointer });
-    lanes.iter().enumerate().map(|(lane, _)| entry(format!("{prefix}-n-lane-label-{lane}"), format!("lanes[{lane}]"), format!("/data/lanes/{lane}")))
+    ["title", "subtitle"].into_iter().map(|name| entry(format!("{prefix}-{name}"), name.into(), format!("/{name}"))).chain(lanes.iter().enumerate().map(|(lane, _)| entry(format!("{prefix}-n-lane-label-{lane}"), format!("lanes[{lane}]"), format!("/data/lanes/{lane}"))))
         .chain(steps.iter().enumerate().map(|(index, step)| entry(format!("{prefix}-n-{}", step.id), format!("steps[{index}].label"), format!("/data/steps/{index}/label"))))
         .chain(flows.iter().enumerate().filter(|(_, flow)| !flow.label.is_empty()).map(|(index, _)| entry(format!("{prefix}-et-flow-{index}"), format!("flows[{index}].label"), format!("/data/flows/{index}/label"))))
         .collect()
@@ -503,12 +525,16 @@ fn swimlane(lanes: &[String], steps: &[SwimlaneStep], flows: &[SwimlaneFlow], th
     let columns = column.iter().max().copied().unwrap_or(0) + 1;
     // Lane names sit in a left label column, so flows never cross a full-width header band.
     // Unlabeled groups still reserve the smallest header the engine accepts (8px font needs 22px).
-    let (header, gap, label_width) = (22.0, 6.0, 112.0);
+    let (header, gap) = (22.0, 6.0);
+    let label_width = match compact() { Some(finish) => roomy(lanes.iter().map(String::as_str), STEP_SIZE, finish, [112.0, 176.0], theme)?, None => 112.0 };
     let lane_height = (CANVAS_HEIGHT - gap * (lanes.len() - 1) as f64) / lanes.len() as f64;
     let lane_top = |lane: usize| CANVAS_TOP + lane as f64 * (lane_height + gap);
     let columns_left = 16.0 + label_width;
     let column_width = (1152.0 - columns_left - 16.0) / columns as f64;
-    let node_width = (column_width - 40.0).min(190.0);
+    let node_width = match compact() {
+        Some(finish) => roomy(steps.iter().map(|step| step.label.as_str()), STEP_SIZE, finish, [(column_width - 40.0).min(190.0), column_width - 40.0], theme)?,
+        None => (column_width - 40.0).min(190.0),
+    };
     let usable = lane_height - header - 8.0;
     if node_width < 96.0 || usable < 40.0 { return Err(too_small("swimlane steps")); }
     // The frame of each kind of step as the preset draws it: its width, and a height that holds a line or two of the 14px names.
@@ -539,7 +565,9 @@ fn swimlane(lanes: &[String], steps: &[SwimlaneStep], flows: &[SwimlaneFlow], th
         let fit = finish.horizontal.min(finish.vertical);
         if finish.horizontal != finish.vertical { heights = grown([fit, fit], true, heights)?; }
     }
-    let label_size = finish.map_or(FLOW_LABEL_SIZE, |finish| (finish.floor / finish.horizontal.min(finish.vertical)).clamp(FLOW_LABEL_SIZE, 40.0));
+    let label_size = finish.map_or(FLOW_LABEL_SIZE, |finish| (compact().map_or(finish.floor, |_| FLOW_LABEL_SIZE) / finish.horizontal.min(finish.vertical)).clamp(FLOW_LABEL_SIZE, 40.0));
+    // A name a little too long for its box gets a little smaller before it takes a second line.
+    let label_fit = if compact().is_some() { "shrink" } else { "wrap" };
     let groups = lanes.iter().enumerate().map(|(lane, _)| json!({
         "id": format!("lane-{lane}"), "label": "", "x": 0.0, "y": round(lane_top(lane)), "width": 1152.0, "height": round(lane_height),
         "fill": mix("@dk2", theme, if lane % 2 == 0 { 0.95 } else { 0.975 }), "stroke": mix("@dk2", theme, 0.78), "header_height": header, "header_font_size": 8, "padding": 6,
@@ -559,7 +587,7 @@ fn swimlane(lanes: &[String], steps: &[SwimlaneStep], flows: &[SwimlaneFlow], th
         let x = columns_left + column[position] as f64 * column_width + (column_width - width) / 2.0;
         let y = lane_top(step.lane) + header + (lane_height - header - 6.0 - height) / 2.0;
         bounds.push([x, y, width, height]);
-        json!({"id": step.id, "label": step.label, "kind": kind, "x": round(x), "y": round(y), "width": round(width), "height": round(height), "fill": fill, "stroke": outline, "color": "@dk1", "font_size": STEP_SIZE, "group": format!("lane-{}", step.lane)})
+        json!({"id": step.id, "label": step.label, "kind": kind, "x": round(x), "y": round(y), "width": round(width), "height": round(height), "fill": fill, "stroke": outline, "color": "@dk1", "font_size": STEP_SIZE, "label_fit": label_fit, "group": format!("lane-{}", step.lane)})
     }));
     // Steps keep at least 20px from every column boundary and sit between the lane header and a bottom band,
     // so returns, exceptions and flows past occupied cells run through those free gutters and channels instead of across steps.
@@ -704,7 +732,9 @@ fn architecture(system: &str, elements: &[ArchitectureElement], relations: &[Arc
     if inner_rows > 3 {
         return Err(Error::Invalid(format!("architecture boundary holds at most three rows of up to three boxes, and databases start a new row; {} containers and {} databases need {inner_rows} rows (for example, six containers and three databases fit)", containers.len(), databases.len())));
     }
-    let (side, gap, header) = (196.0, 44.0, 34.0);
+    // Text of the usual size in a smaller frame needs a larger part of it.
+    let (gap, header, tallest, between) = if compact().is_some() { (44.0, 42.0, 128.0, 30.0) } else { (44.0, 34.0, 96.0, 36.0) };
+    let side = match compact() { Some(finish) => roomy(people.iter().chain(&externals).map(|position| elements[*position].label.as_str()), 15.0, finish, [196.0, 250.0], theme)?, None => 196.0 };
     let boundary_left = if people.is_empty() { 16.0 } else { 16.0 + side + gap };
     let boundary_right = if externals.is_empty() { 1136.0 } else { 1136.0 - side - gap };
     let boundary_width = boundary_right - boundary_left;
@@ -719,7 +749,7 @@ fn architecture(system: &str, elements: &[ArchitectureElement], relations: &[Arc
         let rows = containers.len().div_ceil(grid) + databases.len().div_ceil(grid);
         let pitch = (CANVAS_HEIGHT - header - 20.0) / rows as f64;
         // Rounded boxes inset text by 10% of their height, so at least 80px keeps the 8px container padding.
-        let height = (pitch - 36.0).min(96.0);
+        let height = (pitch - between).min(tallest);
         let column = (boundary_width - 24.0) / grid as f64;
         let width = (column - 56.0).min(230.0);
         if rows > 3 || height < 80.0 || width < 110.0 { continue; }
@@ -727,7 +757,7 @@ fn architecture(system: &str, elements: &[ArchitectureElement], relations: &[Arc
         let mut occupants: Vec<usize> = Vec::new();
         for (members, x) in [(&people, 16.0), (&externals, 1136.0 - side)] {
             let side_pitch = CANVAS_HEIGHT / members.len().max(1) as f64;
-            let side_height = (side_pitch - 40.0).min(96.0);
+            let side_height = (side_pitch - 40.0).min(tallest);
             for (position, element) in members.iter().enumerate() { slots.push([x, CANVAS_TOP + position as f64 * side_pitch + (side_pitch - side_height) / 2.0, side, side_height]); occupants.push(*element); }
         }
         let mut row = 0;
@@ -747,9 +777,12 @@ fn architecture(system: &str, elements: &[ArchitectureElement], relations: &[Arc
     }
     // Three columns always fit once inner_rows <= 3 (87px boxes at least 149px wide), so a candidate always exists.
     let (_, slots, occupants) = best.ok_or_else(|| Error::Invalid("architecture layout found no arrangement".into()))?;
-    let style = |kind: ArchitectureKind| -> (&'static str, String, String, &'static str) {
+    let person = darken("@accent1", theme, 0.1);
+    // The smaller of the two texts in the box decides.
+    let person_color = Drawing::new("architecture").with_theme(theme).readable_color("@lt1", &person, 12.0, false);
+    let style = |kind: ArchitectureKind| -> (&'static str, String, String, &str) {
         match kind {
-            ArchitectureKind::Person => ("rounded_rectangle", darken("@accent1", theme, 0.1), darken("@accent1", theme, 0.3), "@lt1"),
+            ArchitectureKind::Person => ("rounded_rectangle", person.clone(), darken("@accent1", theme, 0.3), &person_color),
             ArchitectureKind::Container => ("rounded_rectangle", mix("@accent3", theme, 0.84), "@accent3".into(), "@dk1"),
             ArchitectureKind::Database => ("cylinder", mix("@accent3", theme, 0.84), "@accent3".into(), "@dk1"),
             ArchitectureKind::External => ("rectangle", mix("@dk2", theme, 0.86), "@dk2".into(), "@dk1"),
@@ -764,7 +797,9 @@ fn architecture(system: &str, elements: &[ArchitectureElement], relations: &[Arc
         if matches!(element.kind, ArchitectureKind::Container | ArchitectureKind::Database) { value["group"] = json!("system"); }
         value
     }).collect();
-    let edges: Vec<Value> = relations.iter().enumerate().map(|(position, relation)| json!({"id": format!("relation-{position}"), "source": relation.from, "target": relation.to, "label": relation.label, "label_font_size": 12, "color": "@dk2"})).collect();
+    // A caller that fits the drawing to a smaller frame gets label frames that hold their text there all the same.
+    let label_size = super::text_hint().map_or(FLOW_LABEL_SIZE, |finish| (FLOW_LABEL_SIZE / finish.horizontal.min(finish.vertical)).clamp(FLOW_LABEL_SIZE, 40.0));
+    let edges: Vec<Value> = relations.iter().enumerate().map(|(position, relation)| json!({"id": format!("relation-{position}"), "source": relation.from, "target": relation.to, "label": relation.label, "label_font_size": label_size, "color": "@dk2"})).collect();
     let mut slot_of = vec![0; elements.len()];
     for (slot, element) in occupants.iter().enumerate() { slot_of[*element] = slot; }
     let boxes: Vec<[f64; 4]> = slot_of.iter().map(|slot| slots[*slot]).collect();
@@ -806,7 +841,8 @@ fn relation_ports(mut edges: Vec<Value>, links: &[(usize, usize)], boxes: &[[f64
     edges
 }
 
-fn crosses_box(start: [f64; 2], end: [f64; 2], bounds: [f64; 4]) -> bool {
+/// Whether the line between two points meets a box.
+pub(crate) fn crosses_box(start: [f64; 2], end: [f64; 2], bounds: [f64; 4]) -> bool {
     let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
     let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
     for (direction, distance) in [(-dx, start[0] - bounds[0]), (dx, bounds[0] + bounds[2] - start[0]), (-dy, start[1] - bounds[1]), (dy, bounds[1] + bounds[3] - start[1])] {

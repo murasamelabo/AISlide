@@ -6,11 +6,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { Agent, request } from 'node:http';
+import { isDeepStrictEqual } from 'node:util';
 import { crc32, deflateSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { guidedExamples } from './guided-demo.mjs';
 import { DRAWN_SLIDE_FIELDS, REVIEW_ATTACHMENTS, REVIEW_LIMITS, REVIEW_PREVIEW, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry, sniffImage, svgText } from './review-server.mjs';
+import { createMakings } from './review-makings.mjs';
+import { pointNow } from './review/places.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review', 'get_review_attachments', 'register_review_attachments'];
@@ -222,7 +225,10 @@ test('review frames follow flipped groups and include what the layout and the ma
   const shown = slideGeometry(deck, slide);
   assert.deepEqual(shown.elements.map(item => [item.layer, item.id]), [['master:m1', 'logo'], ['layout:l1', 'band'], ['slide', 'logo']], 'the placeholder of the master is not drawn on slides');
   assert.equal(shown.truncated, false);
-  assert.deepEqual(slideGeometry(deck, { ...slide, hide_master_graphics: true }).elements.map(item => item.layer), ['layout:l1', 'slide']);
+  assert.deepEqual(slideGeometry(deck, { ...slide, hide_master_graphics: true }).elements.map(item => item.layer), ['slide'], 'a slide without background graphics shows neither the shapes of its master nor those of its layout');
+  const hiding = structuredClone(deck);
+  hiding.design.layouts[0].hide_master_graphics = true;
+  assert.deepEqual(slideGeometry(hiding, slide).elements.map(item => item.layer), ['layout:l1', 'slide'], 'a layout hides the master on all its slides');
   // Like the core, a slide whose layout is missing shows the first one.
   assert.deepEqual(slideGeometry(deck, { ...slide, layout_id: 'gone' }).elements.map(item => item.layer), ['master:m1', 'layout:l1', 'slide']);
   assert.deepEqual(slideGeometry({}, slide).elements.map(item => item.layer), ['slide']);
@@ -350,6 +356,396 @@ test('an element label gives the page number that the core draws on the slide, n
   assert.equal(labels(undefined)['slide/number'], '9');
 });
 
+test('the point of a comment keeps its place in the frame of its element, and any other point stays where the user clicked', () => {
+  // The user clicked a quarter along the element and three quarters down.
+  const frame = { x: 100, y: 200, width: 400, height: 100 };
+  const comment = Object.freeze({ point: Object.freeze({ x: 200, y: 275 }), element_frame: Object.freeze({ ...frame }) });
+  for (const [what, element, expected] of [
+    ['moved', { ...frame, x: 300, y: 50 }, { x: 400, y: 125 }],
+    ['larger', { ...frame, width: 800, height: 300 }, { x: 300, y: 425 }],
+    ['moved and smaller, to a tenth of a pixel', { x: 0, y: 0, width: 33, height: 11 }, { x: 8.3, y: 8.3 }],
+    ['of no width any more', { ...frame, x: 640, width: 0 }, { x: 640, y: 275 }],
+    ['where it was', { ...frame }, { x: 200, y: 275 }],
+    ['gone', undefined, { x: 200, y: 275 }],
+  ]) assert.deepEqual(pointNow(comment, element), expected, what);
+  // An upright line has no width, and a click some pixels beside it is still on it. So a point off the frame counts as one on its edge, and
+  // along a side without any length as one in the middle, whatever length that side has now.
+  const line = { x: 500, y: 100, width: 0, height: 200 };
+  const beside = { point: { x: 503, y: 97 }, element_frame: line };
+  assert.deepEqual(pointNow(beside, { ...line, x: 700, height: 400 }), { x: 700, y: 100 });
+  assert.deepEqual(pointNow(beside, { ...line, width: 60 }), { x: 530, y: 100 });
+  assert.deepEqual(pointNow({ point: { x: 510, y: 304 }, element_frame: line }, { ...line, y: 0, width: 60 }), { x: 530, y: 200 });
+  // As long as the element is where it was, the point is where the user clicked, off the frame or not.
+  assert.deepEqual(pointNow(beside, { ...line }), beside.point);
+  // A comment at a point is on no element, so nothing takes it along, and one on a whole slide has no point.
+  for (const element_frame of [null, undefined]) assert.deepEqual(pointNow({ point: { x: 1, y: 2 }, element_frame }, frame), { x: 1, y: 2 });
+  for (const point of [null, undefined]) assert.equal(pointNow({ point, element_frame: frame }, { ...frame, x: 0 }), null);
+});
+
+// The names that slides and elements get back when a rebuild with these successors is undone, as the receipt of the undo has them.
+const undone = successors => Object.fromEntries(Object.entries(successors).filter(([, next]) => next)
+  .map(([id, { slide_id, elements }]) => [slide_id, { slide_id: id, elements: Object.fromEntries(Object.entries(elements).map(([own, now]) => [now, own])) }]));
+
+// Numbers that look random and are the same in every run.
+const randomly = seed => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let mixed = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+  return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+};
+
+test('a comment is followed to the same slide and element over any rebuilds, edits, undos and redos of its deck, also when a content comes again', () => {
+  const seen = { crossed: 0, again: 0, back: 0, told: 0, same: 0 };
+  for (let seed = 1; seed <= 6; seed += 1) {
+    const random = randomly(seed);
+    const shuffled = list => list.map(value => [random(), value]).sort(([one], [other]) => one - other).map(([, value]) => value);
+    // The model knows each slide and each element of a report as a thing of its own. A rebuild gives them their IDs: the slides by their order
+    // in the report, the elements by their order on the slide. The contents of the deck up to the next rebuild have these names.
+    let last = 0;
+    const thing = () => (last += 1);
+    const named = slides => new Map(shuffled(slides).map(([slide, elements], at) => [slide, {
+      id: `slide-${at + 1}`, elements: new Map(shuffled(elements).map((element, place) => [element, `s${at + 1}-part-${place + 1}`])),
+    }]));
+    const content = (slides, more = {}) => ({ hash: `content-${thing()}`, slides, drawn: [], ...more });
+    // The IDs that things have in one content by those that they have in another: what the core tells about a rebuild. through: contents on the
+    // way that must have them too.
+    const names = (from, to, through = []) => Object.fromEntries([...from.slides].flatMap(([slide, { id, elements }]) => {
+      const now = to.slides.get(slide);
+      if (!now || through.some(({ slides }) => !slides.has(slide))) return [];
+      const kept = [...elements].filter(([element]) => now.elements.has(element) && through.every(({ slides }) => slides.get(slide).elements.has(element)));
+      return [[id, { slide_id: now.id, elements: Object.fromEntries(kept.map(([element, own]) => [own, now.elements.get(element)])) }]];
+    }));
+
+    const slide = () => [thing(), [thing(), thing(), thing()]];
+    let now = content(named([slide(), slide(), slide(), slide()]), { rebuilt: true });
+    const makings = createMakings(now.hash);
+    // The steps back and on: the content that each leads to, and whether it goes over a rebuild.
+    const [past, future, comments] = [[], [], []];
+    // The contents in the order in which the deck had them, and the pairs of which the second was made anew from the first.
+    const log = [now];
+    const pairs = new Set();
+    // The steps of its history in the order in which the deck was at them, each with its content.
+    const visits = [{ step: makings.step, content: now }];
+    const where = () => new Map(comments.map(({ id }) => [id, makings.place(id)]));
+    for (let step = 0; step < 170; step += 1) {
+      const [before, number, places] = [now, makings.number, where()];
+      const act = random();
+      if (act < 0.35) {
+        // The report leaves out some slides and elements, has new ones and another order. It never has what somebody drew by hand. Now and then
+        // it is an earlier report again, which gives the same slides as it did then.
+        const kept = [...now.slides].filter(() => random() < 0.85).map(([own, { elements }]) => [own, [...elements.keys()].filter(() => random() < 0.85)]);
+        for (const [, elements] of kept) if (random() < 0.4) elements.push(thing());
+        const earlier = log.filter(({ rebuilt }) => rebuilt);
+        const again = random() < 0.3;
+        const next = again ? earlier[Math.floor(random() * earlier.length)] : content(named([...kept, ...(random() < 0.6 ? [slide()] : [])]), { rebuilt: true });
+        makings.rebuilt(now.hash, next.hash, { ...Object.fromEntries([...now.slides.values()].map(({ id }) => [id, null])), ...names(now, next) });
+        if (next.hash !== now.hash) {
+          pairs.add(`${now.hash} ${next.hash}`);
+          past.push({ to: now, remade: true });
+          if (past.length > 30) past.shift();
+          future.length = 0;
+          now = next;
+          seen.again += Number(again);
+        }
+      } else if (act < 0.55) {
+        // An edit by hand leaves the IDs as they are. It may draw an element.
+        const [own] = shuffled([...now.slides.keys()]);
+        past.push({ to: now, remade: false });
+        future.length = 0;
+        now = content(now.slides, { drawn: random() < 0.5 && own ? [...now.drawn, [own, `drawn-${thing()}`]] : now.drawn });
+        makings.edited(now.hash);
+      } else {
+        const back = act < 0.8;
+        const [from, onto] = back ? [past, future] : [future, past];
+        if (from.length) {
+          const { to, remade } = from.pop();
+          onto.push({ to: now, remade });
+          makings.restored(to.hash, back, remade ? names(now, to) : null);
+          now = to;
+        }
+      }
+      if (now !== before) {
+        log.push(now);
+        visits.push({ step: makings.step, content: now });
+      }
+      const crossed = [`${before.hash} ${now.hash}`, `${now.hash} ${before.hash}`].some(pair => pairs.has(pair));
+      seen.crossed += Number(crossed && act >= 0.55);
+
+      // What a comment is on is found as long as each step on its way has it, and again in a content in which it was found before.
+      const at = `seed ${seed}, step ${step}`;
+      for (const comment of comments) {
+        const place = makings.place(comment.id);
+        const own = comment.layer && [place.element_id].filter(Boolean);
+        assert.deepEqual(place.element_path, own ?? [], at);
+        if (comment.drawn) {
+          // Nothing else ever gets the comment on what somebody drew by hand.
+          assert.ok(['', comment.drawn].includes(place.element_id), `${at}: ${JSON.stringify([comment, place])}`);
+          continue;
+        }
+        const slide = now.slides.get(comment.slide);
+        const there = !slide ? 0 : comment.layer !== 'slide' || slide.elements.has(comment.element) ? 2 : 1;
+        const [step, again] = [Math.min(comment.found, there), comment.known.get(now.hash) ?? 0];
+        seen.back += Number(again > step);
+        comment.found = Math.max(step, again);
+        comment.known.set(now.hash, comment.found);
+        const element_id = !comment.layer ? null : comment.found < 2 ? '' : comment.layer === 'slide' ? slide.elements.get(comment.element) : 'logo';
+        assert.deepEqual([place.slide_id, place.element_id], [comment.found ? slide.id : '', element_id], `${at}: ${JSON.stringify(comment)}`);
+      }
+      // The number tells a page that names or places may be others now. It never comes back.
+      const moved = [...places].some(([id, { slide_id, element_id }]) => slide_id !== makings.place(id).slide_id || element_id !== makings.place(id).element_id);
+      assert.deepEqual([makings.number > number, makings.number < number], [crossed || moved, false], at);
+
+      // A page that shows an earlier step is told where its things went from there, over the steps since the deck left it last, and each of them
+      // goes the way of a comment on it.
+      const present = [...now.slides.values()].map(({ id, elements }) => [id, [...elements.values()]]);
+      for (const { step: from, content: shown } of shuffled([...new Map(visits.map(visit => [visit.step, visit])).values()]).slice(0, 4)) {
+        const way = [];
+        for (let step = from; step !== makings.step; step = way.at(-1).step) way.push(visits[visits.findLastIndex(visit => visit.step === step) + 1]);
+        const contents = way.map(({ content }) => content);
+        const remade = contents.some((next, index) => { const last = contents[index - 1] ?? shown; return pairs.has(`${last.hash} ${next.hash}`) || pairs.has(`${next.hash} ${last.hash}`); });
+        const stays = (slide, element) => {
+          const known = new Map([[shown.hash, 2]]);
+          let found = 2;
+          for (const { hash, slides } of contents) {
+            const there = !slides.has(slide) ? 0 : element === undefined || slides.get(slide).elements.has(element) ? 2 : 1;
+            found = Math.max(Math.min(found, there), known.get(hash) ?? 0);
+            known.set(hash, found);
+          }
+          return found === 2;
+        };
+        const expected = [...shown.slides].filter(([slide]) => stays(slide)).map(([slide, { id, elements }]) => {
+          const own = now.slides.get(slide);
+          return [id, { slide_id: own.id, elements: Object.fromEntries([...elements].filter(([element]) => stays(slide, element)).map(([element, name]) => [name, own.elements.get(element)])) }];
+        });
+        // What is told about slides and elements that this step does not have, but another one on the way, is nothing that a page asks for.
+        const asked = names => Object.fromEntries([...shown.slides.values()].filter(({ id }) => names[id]).map(({ id, elements }) => {
+          const { slide_id, elements: told } = names[id];
+          return [id, { slide_id, elements: Object.fromEntries([...elements.values()].filter(name => name in told).map(name => [name, told[name]])) }];
+        }));
+        const told = makings.names(from, present);
+        assert.deepEqual(told && asked(told), remade ? Object.fromEntries(expected) : null, `${at}: from ${shown.hash}`);
+        seen.told += Number(remade);
+        seen.same += Number(remade && shown.hash === now.hash);
+      }
+
+      // The user comments on a slide, on one of its elements, on something that its layout draws and on something drawn by hand.
+      const [target] = shuffled([...now.slides]);
+      if (target && random() < 0.6) {
+        const [own, { id: slide_id, elements }] = target;
+        const [part] = shuffled([...elements]);
+        const [drawn] = shuffled(now.drawn.filter(([on]) => on === own));
+        for (const [element_id, element_layer, more] of [[null, null, {}], ['logo', 'layout:plain', {}], ...(part ? [[part[1], 'slide', { element: part[0] }]] : []), ...(drawn ? [[drawn[1], 'slide', { drawn: drawn[1] }]] : [])]) {
+          const id = `c${comments.length + 1}`;
+          makings.put({ id, slide_id, element_id, element_layer, element_path: element_id ? [element_id] : [] });
+          comments.push({ id, slide: own, layer: element_layer, found: 2, known: new Map([[now.hash, 2]]), ...more });
+        }
+      }
+    }
+  }
+  assert.ok(seen.crossed > 100 && seen.again > 40 && seen.back > 100 && seen.told > 1000 && seen.same > 10, JSON.stringify(seen));
+});
+
+test('whatever contents come again, an edit by hand moves no comment, and an undo and a redo take each one to where it was at that step', () => {
+  const seen = { met: 0, edited: 0, stepped: 0, told: 0, kept: 0 };
+  for (let seed = 1; seed <= 40; seed += 1) {
+    const random = randomly(seed);
+    const pick = list => list[Math.floor(random() * list.length)];
+    const shuffled = list => list.map(value => [random(), value]).sort(([one], [other]) => one - other).map(([, value]) => value);
+    // Three slides with three elements each, always under the same IDs. There are only five contents, so most steps lead to one that the deck had
+    // before, by another way: a report that gives new names, or an edit by hand, which leaves them.
+    const [slides, elements] = [['slide-1', 'slide-2', 'slide-3'], ['part-1', 'part-2', 'part-3']];
+    const hashes = ['one', 'two', 'three', 'four', 'five'];
+    const report = () => { const turned = shuffled(slides); return Object.fromEntries(slides.map((slide, at) => [slide, random() < 0.1 ? null : { slide_id: turned[at], elements: Object.fromEntries(shuffled(elements).flatMap((element, at) => (random() < 0.1 ? [] : [[elements[at], element]]))) }])); };
+    const found = ({ slide_id, element_id }) => Boolean(slide_id && element_id);
+    const told = (names, { slide_id, element_id }) => { const slide = names[slide_id]; const now = slide?.elements[element_id]; return { slide_id: slide?.slide_id ?? '', element_id: now ?? '', element_path: now ? [now] : [] }; };
+    const makings = createMakings(hashes[0]);
+    const comments = [];
+    const where = () => new Map(comments.map(id => [id, makings.place(id)]));
+    // Each step with the names that led to it, or null, and where the comments were at it. by content: each place that a comment had in it.
+    const steps = [{ hash: hashes[0], names: null, places: new Map() }];
+    const had = new Map();
+    let at = 0;
+    for (let count = 0; count < 120; count += 1) {
+      const [before, number, { hash }] = [where(), makings.number, steps[at]];
+      const act = random();
+      const next = pick(hashes.filter(other => other !== hash));
+      const what = `seed ${seed}, step ${count}`;
+      steps[at].places = before;
+      if (act < 0.55) {
+        const names = act < 0.3 ? report() : null;
+        if (names) makings.rebuilt(hash, next, names); else makings.edited(next);
+        steps.splice(at += 1, steps.length, { hash: next, names, places: new Map() });
+        for (const [id, place] of before) {
+          if (!found(place)) continue;
+          const now = makings.place(id);
+          if (!names) { assert.deepEqual(now, place, what); seen.edited += 1; continue; }
+          // A report that gives a content again may find the comment where it was in it.
+          const [expected, known] = [told(names, place), had.get(`${next} ${id}`) ?? []];
+          if (known.length) assert.ok([expected, ...known].some(one => isDeepStrictEqual(one, now)), `${what}: ${JSON.stringify([id, now, expected, known])}`);
+          else assert.deepEqual(now, expected, what);
+          seen[isDeepStrictEqual(now, expected) ? 'told' : 'kept'] += 1;
+        }
+      } else {
+        const back = act < 0.8;
+        if (!steps[back ? at - 1 : at + 1]) continue;
+        const { names } = steps[back ? at : at + 1];
+        at += back ? -1 : 1;
+        makings.restored(steps[at].hash, back, names && (back ? undone(names) : names));
+        for (const [id, place] of before) {
+          const [now, own] = [makings.place(id), steps[at].places.get(id)];
+          // What was lost at the step may be found by now, as this content came again.
+          if (own ? !found(own) : !found(place)) continue;
+          const expected = own ?? (names ? told(back ? undone(names) : names, place) : place);
+          if (found(expected)) { assert.deepEqual(now, expected, what); seen.stepped += 1; }
+        }
+      }
+      seen.met += Number(steps.some((step, index) => index !== at && step.hash === steps[at].hash));
+      const moved = [...before].some(([id, place]) => !isDeepStrictEqual(makings.place(id), place));
+      assert.ok(makings.number > number || !moved && makings.number === number, what);
+      if (random() < 0.5) {
+        const [id, slide_id, element_id] = [`c${comments.length + 1}`, pick(slides), pick(elements)];
+        makings.put({ id, slide_id, element_id, element_layer: 'slide', element_path: [element_id] });
+        comments.push(id);
+      }
+      for (const [id, place] of where()) { const key = `${steps[at].hash} ${id}`; had.set(key, [...had.get(key) ?? [], place]); }
+    }
+  }
+  assert.ok(seen.met > 2000 && seen.edited > 5000 && seen.stepped > 5000 && seen.told > 5000 && seen.kept > 500, JSON.stringify(seen));
+});
+
+test('what a page is about to comment on goes the way of a comment that was put there at that step, whatever contents come again', () => {
+  const seen = { stayed: 0, moved: 0, gone: 0, apart: 0 };
+  for (let seed = 1; seed <= 12; seed += 1) {
+    const random = randomly(seed);
+    const pick = list => list[Math.floor(random() * list.length)];
+    const shuffled = list => list.map(value => [random(), value]).sort(([one], [other]) => one - other).map(([, value]) => value);
+    const [slides, elements] = [['slide-1', 'slide-2', 'slide-3'], ['part-1', 'part-2', 'part-3']];
+    const report = () => { const turned = shuffled(slides); return Object.fromEntries(slides.map((slide, at) => [slide, random() < 0.2 ? null : { slide_id: turned[at], elements: Object.fromEntries(shuffled(elements).flatMap((element, at) => (random() < 0.1 ? [] : [[elements[at], element]]))) }])); };
+    const present = slides.map(slide => [slide, elements]);
+    let hash = 'one';
+    const makings = createMakings(hash);
+    const steps = [];
+    for (let count = 0; count < 40; count += 1) {
+      // A comment on each slide and on each element.
+      const comments = present.flatMap(([slide_id, elements]) => [null, ...elements].map(element_id => ({ id: `${count} ${slide_id} ${element_id}`, slide_id, element_id })));
+      for (const { id, slide_id, element_id } of comments) makings.put({ id, slide_id, element_id, element_layer: element_id && 'slide', element_path: element_id ? [element_id] : [] });
+      steps.push({ step: makings.step, comments });
+      const next = pick(['one', 'two', 'three', 'four'].filter(other => other !== hash));
+      if (random() < 0.5) makings.rebuilt(hash, next, report()); else makings.edited(next);
+      hash = next;
+      for (const { step, comments } of steps) {
+        const names = makings.names(step, present);
+        for (const { id, slide_id, element_id } of comments) {
+          const [place, what] = [makings.place(id), `seed ${seed}, step ${count}, comment ${id}`];
+          const slide = names ? names[slide_id] : { slide_id, elements: { [element_id]: element_id } };
+          const element = slide?.elements[element_id];
+          if (element_id === null) assert.equal(place.slide_id, slide?.slide_id ?? '', what);
+          else if (element) assert.deepEqual([place.slide_id, place.element_id], [slide.slide_id, element], what);
+          // A page takes an element only on the slide on which it takes the point. A comment on the element alone may be found on another one.
+          else assert.ok(!place.element_id || place.slide_id !== slide?.slide_id, what);
+          seen[element_id && !element ? (place.element_id ? 'apart' : 'gone') : !slide ? 'gone' : slide.slide_id === slide_id && (!element_id || element === element_id) ? 'stayed' : 'moved'] += 1;
+        }
+      }
+    }
+  }
+  assert.ok(seen.stayed > 5000 && seen.moved > 5000 && seen.gone > 5000, JSON.stringify(seen));
+});
+
+test('two steps with the same content have names of their own: a page that shows the first one is told where its card is at the other', () => {
+  const makings = createMakings('content');
+  const first = makings.step;
+  const all = [['slide-1', ['north', 'south']]];
+  // The report has the two cards in the other order. Then somebody writes the words of each into the other one, which gives the first content.
+  const turned = { 'slide-1': { slide_id: 'slide-1', elements: { north: 'south', south: 'north' } } };
+  makings.put({ id: 'c1', slide_id: 'slide-1', element_id: 'north', element_layer: 'slide', element_path: ['north'] });
+  makings.rebuilt('content', 'turned', turned);
+  makings.edited('content');
+  assert.deepEqual([makings.names(first, all), makings.place('c1').element_id], [turned, 'south']);
+  makings.restored('turned', true, null);
+  makings.restored('content', true, undone(turned));
+  assert.deepEqual([makings.step, makings.names(first, all), makings.place('c1').element_id], [first, null, 'north'], 'at the first step again');
+  // What a report leaves out is there again with the content of before. The names of the report say nothing of it.
+  makings.rebuilt('content', 'without', { 'slide-1': null });
+  assert.deepEqual([makings.names(first), makings.place('c1').slide_id], [{}, '']);
+  makings.edited('content');
+  assert.deepEqual([makings.names(first, all), makings.place('c1').element_id], [{ 'slide-1': { slide_id: 'slide-1', elements: { north: 'north', south: 'south' } } }, 'north']);
+});
+
+test('the last steps of a deck are known, more than its undo history leads to, and nothing is said about what came before them', () => {
+  const makings = createMakings('content-0');
+  const steps = [makings.step];
+  // Each report has the last of three slides in front.
+  const turned = slide => ({ slide_id: `slide-${slide % 3 + 1}`, elements: { [`s${slide}-title`]: `s${slide % 3 + 1}-title` } });
+  const successors = { 'slide-1': turned(1), 'slide-2': turned(2), 'slide-3': turned(3) };
+  // Where the title of the first slide is after so many rebuilds.
+  const title = count => ({ slide_id: `slide-${count % 3 + 1}`, element_id: `s${count % 3 + 1}-title`, element_path: [`s${count % 3 + 1}-title`] });
+  const gone = { slide_id: '', element_id: '', element_path: [] };
+  makings.put({ id: 'c1', element_layer: 'slide', ...title(0) });
+  for (let count = 1; count <= 200; count += 1) {
+    makings.rebuilt(`content-${count - 1}`, `content-${count}`, successors);
+    assert.deepEqual(makings.place('c1'), title(count), `after ${count} rebuilds`);
+    steps.push(makings.step);
+  }
+  // A page that shows an earlier step is told the names of now, or that nothing is known any more, but never other names.
+  for (let back = 1; back <= 200; back += 1) {
+    const [names, turns] = [makings.names(steps[200 - back]), back % 3];
+    const known = Object.fromEntries([1, 2, 3].map(slide => [`slide-${slide}`, { slide_id: title(slide - 1 + turns).slide_id, elements: { [`s${slide}-title`]: title(slide - 1 + turns).element_id } }]));
+    assert.deepEqual(names, back <= 60 || Object.keys(names).length ? known : {}, `${back} rebuilds behind`);
+  }
+  assert.deepEqual([steps[0], 'no-step', '', 0].map(step => makings.names(step)), [{}, {}, {}, {}]);
+
+  // A full undo history leads 30 steps back, and on again.
+  for (let back = 1; back <= 30; back += 1) {
+    makings.restored(`content-${200 - back}`, true, undone(successors));
+    assert.deepEqual(makings.place('c1'), title(200 - back), `${back} steps back`);
+  }
+  for (let back = 29; back >= 0; back -= 1) {
+    makings.restored(`content-${200 - back}`, false, successors);
+    assert.deepEqual(makings.place('c1'), title(200 - back), `redone up to ${back} steps back`);
+  }
+  // However many reports are tried and undone, the content that they start from stays known: what they leave out comes back.
+  for (let count = 1; count <= 150; count += 1) {
+    makings.rebuilt('content-200', `try-${count}`, { 'slide-1': null });
+    assert.deepEqual(makings.place('c1'), gone, `try ${count}`);
+    makings.restored('content-200', true, {});
+    assert.deepEqual(makings.place('c1'), title(200), `try ${count}, undone`);
+  }
+});
+
+test('an undo of a rebuild that nobody told leaves nothing in its place, and the number of a deck grows with every place that changes', () => {
+  const makings = createMakings('first');
+  const titled = { slide_id: 'slide-2', element_id: 's2-title', element_path: ['s2-title'] };
+  const gone = { slide_id: '', element_id: '', element_path: [] };
+  const step = (what, moved, expected) => {
+    const { number } = makings;
+    what();
+    assert.deepEqual([Math.sign(makings.number - number), makings.place('c1')], [Number(moved), expected]);
+  };
+  makings.put({ id: 'c1', element_layer: 'slide', ...titled });
+  const first = makings.step;
+  step(() => makings.edited('edited'), false, titled);
+  const edited = makings.step;
+  step(() => makings.restored('first', true, null), false, titled);
+  step(() => makings.restored('before', true, {}), true, gone);
+  assert.deepEqual([makings.names(first), makings.names(makings.step)], [{}, null]);
+  step(() => makings.restored('first', false, {}), true, titled);
+  step(() => makings.restored('edited', false, null), false, titled);
+  // What is told to be there again under its name stays, and nothing else.
+  const same = { 'slide-2': { slide_id: 'slide-2', elements: { 's2-title': 's2-title' } } };
+  step(() => makings.restored('partly', false, same), true, titled);
+  assert.deepEqual(makings.names(edited), same);
+  step(() => makings.restored('edited', true, null), false, titled);
+  // The report of the first content again, after one without the slide: the comment is where the user put it. An edit by hand then gives a
+  // content that the deck had before, with another place for a comment, although no name changes.
+  step(() => makings.rebuilt('edited', 'without', { 'slide-2': null }), true, gone);
+  step(() => makings.rebuilt('without', 'first', {}), true, titled);
+  step(() => makings.rebuilt('first', 'without', { 'slide-2': null }), true, gone);
+  step(() => makings.rebuilt('without', 'new', {}), true, gone);
+  step(() => makings.edited('first'), true, titled);
+  makings.drop('c1');
+  assert.throws(() => makings.place('c1'));
+});
+
 test('the review follows the deck and slide fields and the element limit of the core', async () => {
   // Each field of a deck and of a slide in the core is either drawn, and so in the fingerprint, or not drawn. A field that the core adds
   // fails here until it is placed in one of the two.
@@ -391,7 +787,7 @@ test('review mode puts its six tools in the initial list and adds the review ste
   const { client } = await connect(['--review-mode', 'on']);
   try {
     const names = (await client.listTools()).tools.map(tool => tool.name);
-    assert.equal(names.length, 16);
+    assert.equal(names.length, 17);
     for (const name of reviewTools) assert.ok(names.includes(name), name);
     assert.match(client.getInstructions(), /Review mode is on: after you build a deck.*open_review.*list_review_comments.*wait_for_review.*update_review_comments/s);
     const proposal = await client.readResource({ uri: 'aislide://authoring/proposal-workflow' });
@@ -418,6 +814,15 @@ test('the review page is served to this machine only, gives data only with its t
     const script = await http(`${deck.page.origin}/review/assets/page.mjs`, { headers: { Host: deck.page.host } });
     assert.equal(script.status, 200);
     assert.match(script.headers['content-type'], /^text\/javascript/);
+    // A browser runs the script only when it gets every module that the script imports as well.
+    const imports = ({ body }) => [...body.toString().matchAll(/^import .* from '\.\/([^']+)';/gm)].map(match => match[1]);
+    const modules = new Set(imports(script));
+    assert.ok(modules.size > 0);
+    for (const name of modules) {
+      const module = await http(`${deck.page.origin}/review/assets/${name}`, { headers: { Host: deck.page.host } });
+      assert.deepEqual([module.status, module.headers['content-type']], [200, script.headers['content-type']], name);
+      for (const other of imports(module)) modules.add(other);
+    }
     assert.equal((await http(`${deck.page.origin}/review/assets/other.mjs`, { headers: { Host: deck.page.host } })).status, 404);
     assert.equal((await http(`${deck.page.origin}/review/not-a-deck`, { headers: { Host: deck.page.host } })).status, 404);
 
@@ -457,18 +862,21 @@ test('comments go from the page to the assistant and back, and are saved apart f
     // A point is kept to a tenth of a pixel.
     assert.deepEqual([first.id, first.status, first.version, first.element_layer, first.element_path, first.point], ['c1', 'open', 1, 'slide', ['headline'], { x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10 }]);
     const second = await deck.comment({ slide_id: layout.slides[0].id, text: 'Use more white space' });
-    for (const [value, pattern] of [
-      [{ slide_id: 'missing', text: 'x' }, /Unknown slide/],
-      [{ slide_id: slide.id, element_id: 'missing', text: 'x' }, /Unknown element/],
-      [{ slide_id: slide.id, element_id: headline.id, element_layer: 'master:missing', text: 'x' }, /Unknown element/],
+    // What is not there any more is refused as a slide that changed is, so that the page reads the deck and has the user check the target.
+    for (const [value, pattern, code] of [
+      [{ slide_id: 'missing', text: 'x' }, /Unknown slide/, 'slide_changed'],
+      [{ slide_id: slide.id, element_id: 'missing', text: 'x' }, /Unknown element/, 'slide_changed'],
+      [{ slide_id: slide.id, element_id: headline.id, element_layer: 'master:missing', text: 'x' }, /Unknown element/, 'slide_changed'],
+      [{ text: 'x' }, /slide_id and slide_fingerprint are required/],
       [{ slide_id: slide.id, point: { x: -1, y: 0 }, text: 'x' }, /outside/],
       [{ slide_id: slide.id, point: { x: layout.width + 1, y: 0 }, text: 'x' }, /outside/],
       [{ slide_id: slide.id, text: '   ' }, /empty/],
       [{ slide_id: slide.id, text: 'x'.repeat(REVIEW_LIMITS.text + 1) }, /exceeds/],
     ]) {
       const refused = await deck.post('/comments', { slide_fingerprint: slide.fingerprint, ...value });
-      assert.equal(refused.status, 400, JSON.stringify(value));
-      assert.match(JSON.parse(refused.body).error, pattern);
+      const answer = JSON.parse(refused.body);
+      assert.deepEqual([refused.status, answer.code], [code ? 409 : 400, code], JSON.stringify(value));
+      assert.match(answer.error, pattern);
     }
 
     const before = await deck.call('get_deck_summary', { deck_id: deck.deck_id });
@@ -484,6 +892,10 @@ test('comments go from the page to the assistant and back, and are saved apart f
     assert.equal(slideComment.target, 'slide');
     assert.equal(slideComment.id, second.id);
     assert.match(listed.next_action, /update_review_comments/);
+    assert.match(listed.next_action, /compile_report with deck_id\), read the others again before you edit for them/);
+    const single = await deck.call('list_review_comments', { deck_id: deck.deck_id, slide_id: slideComment.slide_id });
+    assert.equal(single.comments.length, 1);
+    assert.doesNotMatch(single.next_action, /compile_report/, 'one comment has no others');
     const seen = await deck.read('/comments');
     assert.ok(seen.comments.every(comment => comment.seen_at), 'reading open comments marks them seen for the page');
 
@@ -545,7 +957,7 @@ test('the review page frames what the master draws, and a comment there names it
     const [slide] = (await deck.read('/layout')).slides;
     assert.deepEqual(slide.elements.map(item => [item.layer, item.id, item.x, item.y, item.width, item.height]), [['master:preset-master', 'preset-corner', 1152, 0, 128, 64]]);
     const bare = await deck.post('/comments', { slide_id: slide.id, slide_fingerprint: slide.fingerprint, element_id: 'preset-corner', text: 'x' });
-    assert.equal(bare.status, 400, 'without a layer the ID names an element of the slide itself');
+    assert.deepEqual([bare.status, JSON.parse(bare.body).code], [409, 'slide_changed'], 'without a layer the ID names an element of the slide itself');
     const created = await deck.comment({ slide_id: slide.id, element_id: 'preset-corner', element_layer: 'master:preset-master', text: 'Make the corner smaller' });
     assert.deepEqual([created.element_layer, created.element_path], ['master:preset-master', ['preset-corner']]);
     const [listed] = (await deck.call('list_review_comments', { deck_id: deck.deck_id })).comments;
@@ -823,6 +1235,574 @@ test('a commented element is read where it is now: a group made since names it, 
     await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: state.revision, expected_hash: state.hash, operations: [{ op: 'remove_elements', slide_id: slide.id, ids: ['review-group'] }] });
     const removed = await read();
     assert.deepEqual([removed.path, removed.exists, removed.frame], [['headline'], false, null]);
+  } finally { await deck.close(); }
+});
+
+// Sections of a synthetic report, and the deck that compile_report makes of some of them behind a cover, with its review page open. The slides
+// are slide-1, slide-2 and so on by their places, and their elements s2-title or s2-column-1. Once rebuild has made all slides anew from other
+// sections, these IDs belong to others.
+const statement = (title, text) => ({ title, layout: 'statement', body: [text] });
+const cards = (title, ...items) => ({ title, layout: 'columns', items: items.map(([label, detail]) => ({ label, detail })) });
+const steps = (title, ...labels) => ({ title, layout: 'process', items: labels.map(label => ({ label })) });
+const cycle = (title, ...labels) => ({ title, layout: 'diagram', part: { preset: 'cycle/balanced', data: { kind: 'items', items: labels.map(label => ({ label })) } } });
+const costs = statement('Costs', 'Licenses are paid for each user.');
+const background = statement('Background', 'The old tool ends in June.');
+const training = statement('Training', 'Two short lessons show the new form.');
+const [north, south, east, west] = [['North', 'Opens in May with twelve desks'], ['South', 'Moves to a quieter street'], ['East', 'Gets a second meeting room'], ['West', 'Closes at the end of the year']];
+const outline = sections => ({ title: 'Synthetic plan', subtitle: 'Synthetic example', period: 'January 2027', source: 'Synthetic example', sections: [{ title: 'Synthetic plan', layout: 'cover' }, ...sections] });
+async function outlinedDeck(sections, options) {
+  const deck = await reviewedDeck({ outputDirectory: false, create: session => session.call('compile_report', { report: outline(sections), design_preset: 'trust' }), ...options });
+  const { deck_id, call } = deck;
+  const summary = () => call('get_deck_summary', { deck_id });
+  const listed = async filter => (await call('list_review_comments', { deck_id, status: 'all', ...filter })).comments;
+  return {
+    ...deck, listed,
+    rebuild: async (...changed) => call('compile_report', { deck_id, expected_revision: (await summary()).revision, report: outline(changed) }),
+    edit: async (...operations) => { const { revision, hash } = await summary(); return call('apply_operations', { deck_id, expected_revision: revision, expected_hash: hash, operations }); },
+    undo: () => call('undo', { deck_id }),
+    redo: () => call('redo', { deck_id }),
+    // Where the comments are now, told by what stands there: the title of the slide and the text of the element, null where there is none.
+    // The assistant and the page get the same places, but for the page what is gone is "".
+    async places() {
+      const { slides } = await deck.read('/layout');
+      const [comments, { comments: held }] = [await listed(), await deck.read('/comments')];
+      for (const { id } of slides) {
+        assert.deepEqual((await listed({ slide_id: id })).map(comment => comment.id), comments.filter(comment => comment.slide_id === id).map(comment => comment.id), `the comments of ${id}`);
+      }
+      return comments.map((comment, index) => {
+        const { slide_id, element } = comment;
+        const slide = slides.find(({ id }) => id === slide_id);
+        const item = element && slide?.elements.find(({ id, layer }) => id === element.id && layer === element.layer);
+        const path = [];
+        for (let part = item; part; part = slide.elements.find(({ id, layer }) => id === part.parent_id && layer === part.layer)) path.unshift(part.id);
+        const exists = comment.target === 'deck' ? null : Boolean(slide);
+        assert.deepEqual([comment.slide_index, comment.slide_exists, element?.exists], [slide?.index ?? null, exists, element && Boolean(item)], comment.id);
+        assert.deepEqual([held[index].slide_id || null, held[index].element_id || null], [slide_id, element?.id ?? null], comment.id);
+        if (slide) assert.equal(comment.slide_title, slide.title);
+        if (item) assert.deepEqual([element.path, held[index].element_path, element.frame], [path, path, { x: item.x, y: item.y, width: item.width, height: item.height }], comment.id);
+        return [slide?.title ?? null, item?.label ?? null];
+      });
+    },
+  };
+}
+const labelled = (slide, words) => slide.elements.find(({ label }) => label.startsWith(words));
+
+test('comments stay on what they are about when a changed report makes the slides anew, and when that is undone and redone', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([costs, cards('Offices', north, south, east), cycle('Requests', 'Ask', 'Check', 'Answer'), training]);
+  try {
+    const [, first, offices, requests, lessons] = (await deck.read('/layout')).slides;
+    const rule = first.elements.find(({ layer }) => layer.startsWith('layout:'));
+    for (const target of [
+      { slide_id: first.id }, { slide_id: offices.id, element_id: labelled(offices, 'South').id }, { slide_id: requests.id, element_id: labelled(requests, 'Check').id },
+      { slide_id: lessons.id, point: { x: 1000, y: 600 } }, { target: 'deck' }, { slide_id: first.id, element_id: rule.id, element_layer: rule.layer },
+    ]) await deck.comment({ ...target, text: 'Synthetic request' });
+    const before = [['Costs', null], ['Offices', 'South Moves to a quieter street'], ['Requests', 'Check'], ['Training', null], [null, null], ['Costs', '']];
+    assert.deepEqual(await deck.places(), before);
+    // The assistant answers with the versions that it read before it changed the report: what changes a place is no new request.
+    const versions = new Map((await deck.listed()).map(({ id, version }) => [id, version]));
+    const answer = (...ids) => deck.call('update_review_comments', { deck_id: deck.deck_id, updates: ids.map(id => ({ comment_id: id, version: versions.get(id), status: 'addressed', note: 'Synthetic answer' })) });
+    const slideIds = async () => (await deck.read('/comments')).comments.map(({ slide_id }) => slide_id);
+    assert.deepEqual(await slideIds(), ['slide-2', 'slide-3', 'slide-4', 'slide-5', null, 'slide-2']);
+
+    // Every slide moves, the cards of one and the boxes of another change their order, and the card with the comment gets other words, as the
+    // comment may have asked.
+    await deck.rebuild(background, cycle('Requests', 'Check', 'Ask', 'Answer'), training, costs, cards('Offices', west, east, north, ['South', 'Moves in June']));
+    const after = [['Costs', null], ['Offices', 'South Moves in June'], ['Requests', 'Check'], ['Training', null], [null, null], ['Costs', '']];
+    assert.deepEqual(await deck.places(), after);
+    assert.deepEqual(await slideIds(), ['slide-5', 'slide-6', 'slide-3', 'slide-4', null, 'slide-5']);
+    assert.equal((await deck.listed())[1].element.label, 'South Moves to a quieter street', 'the label is what the user saw');
+    await answer('c1', 'c2');
+    await deck.undo();
+    assert.deepEqual(await deck.places(), before);
+    assert.deepEqual(await slideIds(), ['slide-2', 'slide-3', 'slide-4', 'slide-5', null, 'slide-2']);
+    await answer('c3', 'c4');
+    await deck.redo();
+    assert.deepEqual(await deck.places(), after);
+    await answer('c5', 'c6');
+    assert.deepEqual((await deck.listed()).map(({ status, version }) => [status, version]), Array(6).fill(['addressed', 1]));
+  } finally { await deck.close(); }
+});
+
+test('a comment on what a changed report leaves out names nothing in its place, and an undo brings back what it is on', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([costs, steps('Requests', 'Ask', 'Check', 'Answer', 'File'), training, cycle('Approvals', 'Ask', 'Check', 'Approve', 'Answer')], { outputDirectory: true });
+  // What the assistant reads about a comment whose slide or element is gone. The title, the label and the point stay as the user saw them.
+  const elementGone = comment => ({ ...comment, ...(comment.element ? { element: { ...comment.element, id: null, path: [], exists: false, frame: null } } : {}) });
+  const slideGone = comment => ({ ...elementGone(comment), slide_id: null, slide_index: null, slide_exists: false });
+  const named = ({ comments }) => comments.map(({ slide_id, slide_title, element_id, element_path }) => [slide_id, slide_title, element_id, element_path]);
+  const held = async () => named(await deck.read('/comments'));
+  try {
+    const [, first, requests, , approvals] = (await deck.read('/layout')).slides;
+    const [text, step] = [labelled(first, 'Licenses'), labelled(requests, 'Check')];
+    await deck.comment({ slide_id: first.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: first.id, element_id: text.id, point: { x: text.x + 10, y: text.y + 20 }, text: 'Synthetic request' });
+    await deck.comment({ slide_id: first.id, point: { x: 1000, y: 600 }, text: 'Synthetic request' });
+    await deck.comment({ slide_id: requests.id, element_id: step.id, point: { x: step.x + 10, y: step.y + 20 }, text: 'Synthetic request' });
+    // A box of a diagram stands in the group that the diagram is.
+    await deck.comment({ slide_id: approvals.id, element_id: labelled(approvals, 'Check').id, text: 'Synthetic request' });
+    const before = await deck.listed();
+    assert.deepEqual(before.map(({ target }) => target), ['slide', 'element', 'point', 'element', 'element']);
+    assert.equal(before[4].element.path.length, 2);
+
+    // The slide about the costs, the step Check and the box Check are left out. The IDs of the first two are there again, but on the training
+    // and on the step Answer.
+    await deck.rebuild(training, steps('Requests', 'Ask', 'Answer', 'File'), background, cycle('Approvals', 'Ask', 'Approve', 'Answer'));
+    const [, second, third] = (await deck.read('/layout')).slides;
+    assert.deepEqual([second.id, labelled(second, 'Two short lessons').id, third.id, labelled(third, 'Answer').id], [first.id, text.id, requests.id, step.id]);
+    const without = [...before.slice(0, 3).map(slideGone), ...before.slice(3).map(elementGone)];
+    assert.deepEqual(await deck.listed(), without);
+    assert.deepEqual(without[1].element, { id: null, layer: 'slide', path: [], type: 'text', label: 'Licenses are paid for each user.', exists: false, frame: null });
+    assert.deepEqual(await deck.places(), [[null, null], [null, null], [null, null], ['Requests', null], ['Approvals', null]]);
+    // null stands for a comment on the whole deck and for one on no element, so that the page can tell what is gone.
+    const heldWithout = [['', 'Costs', null, []], ['', 'Costs', '', []], ['', 'Costs', null, []], ['slide-3', 'Requests', '', []], ['slide-5', 'Approvals', '', []]];
+    assert.deepEqual(await held(), heldWithout);
+    const saved = () => readFile(join(deck.directory, 'aislide-review', `${deck.deck_id}.json`), 'utf8').then(text => named(JSON.parse(text)), () => undefined);
+    await until(async () => isDeepStrictEqual(await saved(), heldWithout), 'the comment file');
+    // The assistant can still ask about one of them, and the user can still answer.
+    await deck.call('update_review_comments', { deck_id: deck.deck_id, updates: [{ comment_id: 'c1', version: 1, status: 'needs_user', note: 'The slide is gone. Shall it come back?' }] });
+    assert.equal((await deck.post('/comments/c1', { action: 'reopen', text: 'Yes, please', version: 1 })).status, 200);
+
+    // What the changed report has for the first time is gone in its turn with an undo, and there again with a redo.
+    const fresh = (await deck.read('/layout')).slides[3];
+    await deck.comment({ slide_id: fresh.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: fresh.id, element_id: labelled(fresh, 'The old tool').id, text: 'Synthetic request' });
+    const now = await deck.listed();
+    assert.deepEqual(now.slice(1, 5), without.slice(1));
+    assert.deepEqual((await deck.places()).slice(5), [['Background', null], ['Background', 'The old tool ends in June.']]);
+    await deck.undo();
+    const [asked, ...others] = await deck.listed();
+    assert.deepEqual([asked.slide_id, asked.slide_index, asked.slide_exists, asked.version, asked.thread.length], [first.id, 1, true, 2, 3]);
+    assert.deepEqual(others, [...before.slice(1), ...now.slice(5).map(slideGone)]);
+    assert.deepEqual((await held()).slice(5), [['', 'Background', null, []], ['', 'Background', '', []]]);
+    await deck.redo();
+    assert.deepEqual(await deck.listed(), now);
+  } finally { await deck.close(); }
+});
+
+test('a review opened after a rebuild follows its comments back over it, and what is drawn by hand between two rebuilds keeps its comment until the next', { timeout: 120000 }, async () => {
+  const offices = cards('Offices', north, south);
+  const deck = await outlinedDeck([], { create: async session => {
+    const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, offices]), design_preset: 'trust' });
+    await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([background, costs, offices]) });
+    return { deck_id };
+  } });
+  try {
+    const [, added, paid, sites] = (await deck.read('/layout')).slides;
+    await deck.comment({ slide_id: added.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: paid.id, element_id: labelled(paid, 'Licenses').id, text: 'Synthetic request' });
+    const [drawn, moved] = [{ x: 900, y: 520, width: 200, height: 100 }, { x: 80, y: 540, width: 300, height: 60 }];
+    await deck.edit({ op: 'add_elements', slide_id: sites.id, elements: [{ type: 'rect', id: 'by-hand', ...drawn, fill: '1976D2' }] });
+    await deck.edit({ op: 'set_frame', slide_id: sites.id, id: 'by-hand', frame: moved });
+    await deck.comment({ slide_id: sites.id, element_id: 'by-hand', text: 'Synthetic request' });
+    await deck.rebuild(training, background, costs, offices);
+
+    // Where the comments are after so many steps back, and what the third one says about the box, which no report has. An undo of the drawing
+    // leaves the ID of the box, for the slides are of the same rebuild still. Beyond that, the ID can belong to another element.
+    const [onAdded, onPaid] = [['Background', null], ['Costs', 'Licenses are paid for each user.']];
+    const nothing = { id: null, path: [], exists: false, frame: null };
+    const box = frame => ({ id: 'by-hand', path: ['by-hand'], exists: Boolean(frame), frame });
+    const told = [
+      [[onAdded, onPaid, ['Offices', null]], nothing],
+      [[onAdded, onPaid, ['Offices', '']], box(moved)],
+      [[onAdded, onPaid, ['Offices', '']], box(drawn)],
+      [[onAdded, onPaid, ['Offices', null]], box(null)],
+      [[[null, null], onPaid, ['Offices', null]], nothing],
+    ];
+    const read = async () => {
+      const { id, path, exists, frame } = (await deck.listed())[2].element;
+      return [await deck.places(), { id, path, exists, frame }];
+    };
+    for (const [back, expected] of told.entries()) {
+      if (back) await deck.undo();
+      assert.deepEqual(await read(), expected, `${back} steps back`);
+    }
+    for (let back = 3; back >= 0; back -= 1) {
+      await deck.redo();
+      assert.deepEqual(await read(), told[back], `redone up to ${back} steps back`);
+    }
+  } finally { await deck.close(); }
+});
+
+test('when a changed report gives slides that the deck had before, a comment is where it was on them, or where the core tells now', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([costs, cards('Offices', north, south, east)]);
+  try {
+    const hash = async () => (await deck.call('get_deck_summary', { deck_id: deck.deck_id })).hash;
+    const first = await hash();
+    const { id: slide_id, elements } = (await deck.read('/layout')).slides[2];
+    const card = labelled({ elements }, 'North').id;
+    await deck.comment({ slide_id, element_id: card, text: 'Synthetic request' });
+    const onNorth = ['Offices', 'North Opens in May with twelve desks'];
+    assert.deepEqual(await deck.places(), [onNorth]);
+
+    // Somebody takes the card away by hand, and the same report brings it back.
+    await deck.edit({ op: 'remove_elements', slide_id, ids: [card] });
+    assert.deepEqual(await deck.places(), [['Offices', null]]);
+    await deck.rebuild(costs, cards('Offices', north, south, east));
+    assert.deepEqual([await hash(), await deck.places()], [first, [onNorth]]);
+    await deck.undo();
+    assert.deepEqual(await deck.places(), [['Offices', null]]);
+    await deck.undo();
+    assert.deepEqual([await hash(), await deck.places()], [first, [onNorth]]);
+
+    // Somebody writes the words of another office over the card, and a report has that office, so the comment goes along. Once both are undone,
+    // the comment is on the first office again, and the same report leaves that one out.
+    const others = cards('Offices', south, east, west, ['Upstairs', 'Has room for two more teams']);
+    const without = [costs, others];
+    await deck.edit({ op: 'set_rich_text', slide_id, id: card, paragraphs: west.map(text => ({ runs: [{ text }] })) });
+    await deck.rebuild(...without);
+    const tried = await hash();
+    assert.deepEqual(await deck.places(), [['Offices', 'West Closes at the end of the year']]);
+    await deck.undo();
+    await deck.undo();
+    await deck.comment({ slide_id, element_id: card, text: 'Synthetic request' });
+    assert.deepEqual([await hash(), await deck.places()], [first, [onNorth, onNorth]]);
+    await deck.rebuild(...without);
+    assert.deepEqual([await hash(), await deck.places()], [tried, [['Offices', null], ['Offices', null]]]);
+
+    // From another report, this one takes the comments along that were made meanwhile.
+    await deck.undo();
+    await deck.rebuild(training, costs, others);
+    const [, lessons, , offices] = (await deck.read('/layout')).slides;
+    await deck.comment({ slide_id: lessons.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: offices.id, element_id: labelled(offices, 'West').id, text: 'Synthetic request' });
+    await deck.rebuild(...without);
+    assert.deepEqual([await hash(), await deck.places()], [tried, [['Offices', null], ['Offices', null], [null, null], ['Offices', 'West Closes at the end of the year']]]);
+  } finally { await deck.close(); }
+});
+
+test('a report that the deck had before takes a comment there by the shorter way, and brings back what somebody took away', { timeout: 120000 }, async () => {
+  const licenses = 'Each user pays a monthly price for the editor.';
+  const support = 'A partner answers calls from museums on weekdays and trains two colleagues in the spring.';
+  const say = (title, ...body) => ({ title, layout: 'statement', body });
+  const offices = cards('Offices', north, south, east);
+  const [first, both, apart] = [[say('Costs', licenses), offices], [say('Costs', licenses, support), offices], [say('Licenses', licenses), say('Support', support), offices]];
+  const deck = await outlinedDeck(first);
+  try {
+    const [, money, places] = (await deck.read('/layout')).slides;
+    await deck.comment({ slide_id: money.id, text: 'Synthetic request' });
+    // Another text comes to the slide, and then each of the two has a slide of its own. Of the slide with both, the longer one is the greater part.
+    await deck.rebuild(...both);
+    await deck.rebuild(...apart);
+    assert.deepEqual(await deck.places(), [['Support', null]]);
+    // From the slide that the comment is on, the same report leads straight to the text that the user saw.
+    await deck.rebuild(...first);
+    assert.deepEqual(await deck.places(), [['Costs', null]]);
+    await deck.rebuild(...apart);
+    assert.deepEqual(await deck.places(), [['Licenses', null]]);
+    // The deck had these slides twice, and the comment is where it was each time.
+    for (const [step, title] of [['undo', 'Costs'], ['undo', 'Support'], ['undo', 'Costs'], ['redo', 'Support'], ['redo', 'Costs'], ['redo', 'Licenses']]) {
+      await deck[step]();
+      assert.deepEqual(await deck.places(), [[title, null]], step);
+    }
+
+    // Somebody has edited the deck since the comment on a card, and later takes this card away. The report brings it back.
+    while ((await deck.read('/layout')).slides.length > 3) await deck.undo();
+    await deck.comment({ slide_id: places.id, element_id: labelled(places, 'North').id, text: 'Synthetic request' });
+    await deck.edit({ op: 'update_notes', slide_id: money.id, notes: 'Synthetic note' });
+    await deck.rebuild(...apart);
+    const [, , , moved] = (await deck.read('/layout')).slides;
+    const onNorth = ['Offices', 'North Opens in May with twelve desks'];
+    assert.deepEqual((await deck.places())[1], onNorth);
+    await deck.edit({ op: 'remove_elements', slide_id: moved.id, ids: [labelled(moved, 'North').id] });
+    assert.deepEqual((await deck.places())[1], ['Offices', null]);
+    await deck.rebuild(...apart);
+    assert.deepEqual((await deck.places())[1], onNorth);
+    await deck.undo();
+    await deck.undo();
+    assert.deepEqual((await deck.places())[1], onNorth);
+  } finally { await deck.close(); }
+});
+
+// The deck in a session that was recovered: as the server gives its history, or without the names in it, as a server without the review mode does,
+// for which nobody asks for them.
+const recovered = async (session, deck_id, { names = true } = {}) => {
+  const envelope = await session.call('get_session_recovery', { deck_id });
+  const receipts = [...envelope.past, ...envelope.future].filter(({ remade }) => remade);
+  assert.ok(receipts.length && receipts.every(({ remade }) => Object.keys(remade.names).length), 'the history tells of the slides that were made anew');
+  if (!names) for (const { remade } of receipts) delete remade.names;
+  return session.call('recover_session', { recovery_json: JSON.stringify(envelope) });
+};
+
+test('an undo over a rebuild from before a session was recovered takes the comments with it, or leaves them on nothing without its names', { timeout: 240000 }, async () => {
+  for (const names of [true, false]) {
+    const deck = await outlinedDeck([], { create: async session => {
+      const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, background, training]), design_preset: 'trust' });
+      await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([background, training, costs]) });
+      return recovered(session, deck_id, { names });
+    } });
+    try {
+      const [, added, , paid] = (await deck.read('/layout')).slides;
+      await deck.comment({ slide_id: added.id, text: 'Synthetic request' });
+      await deck.comment({ slide_id: paid.id, element_id: labelled(paid, 'Licenses').id, text: 'Synthetic request' });
+      const before = [['Background', null], ['Costs', 'Licenses are paid for each user.']];
+      // An edit by hand and its undo leave the names as they are.
+      await deck.edit({ op: 'set_frame', slide_id: added.id, id: labelled(added, 'The old tool').id, frame: { x: 100, y: 300, width: 600, height: 80 } });
+      await deck.undo();
+      assert.deepEqual(await deck.places(), before);
+      await deck.undo();
+      assert.deepEqual((await deck.read('/layout')).slides.map(({ id, title }) => [id, title]), [['slide-1', 'Synthetic plan'], ['slide-2', 'Costs'], ['slide-3', 'Background'], ['slide-4', 'Training']]);
+      assert.deepEqual(await deck.places(), names ? before : [[null, null], [null, null]]);
+      await deck.redo();
+      assert.deepEqual(await deck.places(), before);
+    } finally { await deck.close(); }
+  }
+});
+
+test('the same report again replaces what was edited by hand, and an undo in a recovered session finds the comments as in the one before', { timeout: 240000 }, async () => {
+  const offices = cards('Offices', north, south, east);
+  for (const [what, recover] of [['the same session', null], ['a recovered session', { names: true }], ['a recovered session without the names', { names: false }]]) {
+    const deck = await outlinedDeck([], { create: async session => {
+      const made = await session.call('compile_report', { report: outline([costs, offices, training]), design_preset: 'trust' });
+      const { deck_id } = made;
+      const { deck: { slides } } = await session.call('get_document', { deck_id });
+      const at = slides.findIndex(({ title }) => title === 'Offices');
+      // Somebody lets two cards change their words, so that each of them has the ID of the other one.
+      const [first, second] = ['Opens in May', 'Moves to a quieter'].map(words => slides[at].elements.findIndex(({ text }) => text?.includes(words)));
+      const says = (index, { text, format }) => ({ op: 'replace', path: `/deck/slides/${at}/elements/${index}`, value: { ...slides[at].elements[index], text, format } });
+      const { revision } = await session.call('get_deck_summary', { deck_id });
+      await session.call('apply_transaction', { deck_id, expected_revision: revision, operations: [says(first, slides[at].elements[second]), says(second, slides[at].elements[first])] });
+      await session.call('compile_report', { deck_id, expected_revision: revision + 1, report: outline([costs, offices, training]) });
+      return recover ? recovered(session, deck_id, recover) : made;
+    } });
+    try {
+      const [, paid, places] = (await deck.read('/layout')).slides;
+      const [card, other] = [labelled(places, 'South'), labelled(places, 'East')];
+      for (const { id } of [card, other]) await deck.comment({ slide_id: places.id, element_id: id, text: 'Synthetic request' });
+      await deck.comment({ slide_id: paid.id, element_id: labelled(paid, 'Licenses').id, text: 'Synthetic request' });
+      const before = [['Offices', card.label], ['Offices', other.label], ['Costs', 'Licenses are paid for each user.']];
+      assert.deepEqual(await deck.places(), before, what);
+      await deck.undo();
+      const [, , edited] = (await deck.read('/layout')).slides;
+      assert.ok(edited.elements.find(({ id }) => id === card.id).label.startsWith('North'), 'another card has the ID of the one with the comment');
+      assert.deepEqual(await deck.places(), recover?.names === false ? [[null, null], [null, null], before[2]] : before, what);
+      await deck.redo();
+      assert.deepEqual(await deck.places(), before, what);
+    } finally { await deck.close(); }
+  }
+});
+
+test('an undo over a rebuild from before a session was recovered does not take the comment on a photo to the one that stood there before', { timeout: 120000 }, async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'aislide-review-photos-'));
+  try {
+    for (const name of ['old', 'new']) await writeFile(join(folder, `${name}.png`), pngImage(160, 90, true));
+    const deck = await outlinedDeck([], { args: ['--asset-dir', folder], create: async session => {
+      const form = async name => ({ title: 'The form', layout: 'image', image: { asset_id: (await session.call('register_asset', { path: `${name}.png` })).asset_id, alt: 'The first page of the form' }, body: ['It has four fields.'] });
+      const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, await form('old')]), design_preset: 'trust' });
+      await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([costs, await form('new')]) });
+      return recovered(session, deck_id, { names: false });
+    } });
+    try {
+      const [, paid, form] = (await deck.read('/layout')).slides;
+      const photo = form.elements.find(({ type }) => type === 'picture');
+      await deck.comment({ slide_id: form.id, element_id: photo.id, text: 'Synthetic request' });
+      await deck.comment({ slide_id: paid.id, element_id: labelled(paid, 'Licenses').id, text: 'Synthetic request' });
+      const [onPhoto, onPaid] = [['The form', photo.label], ['Costs', 'Licenses are paid for each user.']];
+      assert.deepEqual(await deck.places(), [onPhoto, onPaid]);
+      // Without the photo on the slide the report holds it itself, and with it the report names it. It is the same one.
+      await deck.edit({ op: 'remove_elements', slide_id: form.id, ids: [photo.id] });
+      assert.deepEqual(await deck.places(), [['The form', null], onPaid]);
+      await deck.undo();
+      assert.deepEqual(await deck.places(), [onPhoto, onPaid]);
+      await deck.undo();
+      assert.deepEqual((await deck.read('/layout')).slides[2].elements.find(({ type }) => type === 'picture').id, photo.id, 'the photo from before has the same ID');
+      assert.deepEqual(await deck.places(), [[null, null], onPaid]);
+      await deck.redo();
+      assert.deepEqual(await deck.places(), [onPhoto, onPaid]);
+    } finally { await deck.close(); }
+  } finally { await rm(folder, { recursive: true, force: true }); }
+});
+
+test('an edit by hand leaves a comment on its element, also between two contents of which a report made one from the other before', { timeout: 120000 }, async () => {
+  const offices = cards('Offices', north, south, east);
+  const deck = await outlinedDeck([costs, offices]);
+  const { deck_id } = deck;
+  try {
+    const shown = async () => (await deck.read('/layout')).slides[2];
+    const on = async () => (await deck.listed()).map(({ element }) => element.id);
+    // Two cards change their words, and each keeps its ID.
+    const swap = async () => {
+      const { deck: { slides: { 2: { elements } } } } = await deck.call('get_document', { deck_id });
+      const places = ['Opens in May', 'Moves to a quieter'].map(words => elements.findIndex(({ text }) => text?.includes(words)));
+      const { revision } = await deck.call('get_deck_summary', { deck_id });
+      await deck.call('apply_transaction', { deck_id, expected_revision: revision, operations: places.map((index, at) => {
+        const { text, format } = elements[places[1 - at]];
+        return { op: 'replace', path: `/deck/slides/2/elements/${index}`, value: { ...elements[index], text, format } };
+      }) });
+    };
+    const hash = async () => (await deck.call('get_deck_summary', { deck_id })).hash;
+    const made = await hash();
+    await swap();
+    const slide = await shown();
+    const [first, second] = ['South', 'North'].map(words => labelled(slide, words).id);
+    await deck.comment({ slide_id: slide.id, element_id: first, text: 'Synthetic request' });
+    // The same report again gives the words back to the other card, and the comment goes with them.
+    await deck.rebuild(costs, offices);
+    assert.deepEqual([await hash(), await on()], [made, [second]]);
+    await deck.undo();
+    assert.deepEqual(await on(), [first]);
+    // By hand the deck comes to the same content, but nothing was made anew: the comment stays on its card, and so it does over this step.
+    await swap();
+    assert.deepEqual([await hash(), await on()], [made, [first]]);
+    for (const step of ['undo', 'redo', 'undo']) {
+      await deck[step]();
+      assert.deepEqual(await on(), [first], step);
+    }
+    // The report again: what counts is this step, and not where the edit by hand has left the comment.
+    await deck.rebuild(costs, offices);
+    assert.deepEqual([await hash(), await on()], [made, [second]]);
+    await deck.undo();
+    assert.deepEqual(await on(), [first]);
+  } finally { await deck.close(); }
+});
+
+test('the undo and the redo of an edit by hand leave the comments where they are, also when it changes the report, alone or with a slide', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([costs, background, training]);
+  const { deck_id } = deck;
+  try {
+    const patch = async (...operations) => { const { revision } = await deck.call('get_deck_summary', { deck_id }); await deck.call('apply_transaction', { deck_id, expected_revision: revision, operations }); };
+    const { report, deck: { slides: shown } } = await deck.call('get_document', { deck_id });
+    const section = `/report/sections/${report.sections.findIndex(({ title }) => title === 'Background')}`;
+    const slide = shown.findIndex(({ title }) => title === 'Costs');
+    await patch({ op: 'replace', path: section, value: { title: 'Offices', layout: 'statement', body: ['Synthetic example'] } });
+    const [, paid, added] = (await deck.read('/layout')).slides;
+    const [licenses, tool] = [labelled(paid, 'Licenses'), labelled(added, 'The old tool')];
+    await deck.comment({ slide_id: added.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: added.id, element_id: tool.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: paid.id, element_id: licenses.id, text: 'Synthetic request' });
+    const places = await deck.places();
+    assert.deepEqual(places.map(([title]) => title), ['Background', 'Background', 'Costs']);
+    for (const step of ['undo', 'redo']) {
+      await deck[step]();
+      assert.deepEqual(await deck.places(), places, step);
+    }
+    // One step with a new section and without the text on the slide about the costs. A comment that is made after it stays on this slide.
+    await patch({ op: 'replace', path: section, value: { title: 'Rooms', layout: 'statement', body: ['Synthetic example'] } }, { op: 'remove', path: `/deck/slides/${slide}/elements/0` });
+    await deck.comment({ slide_id: added.id, element_id: tool.id, text: 'Synthetic request' });
+    await deck.comment({ slide_id: paid.id, text: 'Synthetic request' });
+    await deck.undo();
+    assert.deepEqual(await deck.places(), [...places, places[1], ['Costs', null]]);
+    await deck.redo();
+    assert.deepEqual(await deck.places(), [...places, places[1], ['Costs', null]]);
+  } finally { await deck.close(); }
+});
+
+test('the point of a comment goes with the frame of its element over rebuilds and edits, and is where the user clicked once that is gone', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([cards('Offices', north, south, east)]);
+  try {
+    const { id: slide_id, elements } = (await deck.read('/layout')).slides[1];
+    const { id, x, y, width, height } = labelled({ elements }, 'South');
+    // The user clicks a quarter along the card and three quarters down it, and below all cards, where nothing is.
+    const clicked = { x: Math.round((x + width / 4) * 10) / 10, y: Math.round((y + height * 3 / 4) * 10) / 10 };
+    const beside = { x: 1000, y: 620 };
+    await deck.comment({ slide_id, element_id: id, point: clicked, text: 'Synthetic request' });
+    await deck.comment({ slide_id, point: beside, text: 'Synthetic request' });
+    const read = async () => {
+      const [{ point, element }, other] = await deck.listed();
+      assert.deepEqual(other.point, beside, 'a point on no element stays where it is');
+      return { point, frame: element.frame };
+    };
+    assert.deepEqual(await read(), { point: clicked, frame: { x, y, width, height } });
+    // With a fourth card, the cards are wider and stand in two rows.
+    await deck.rebuild(cards('Offices', west, north, south, east));
+    const { point, frame } = await read();
+    for (const [side, before] of Object.entries({ x, y, width, height })) assert.notEqual(frame[side], before, side);
+    assert.deepEqual([(point.x - frame.x) / frame.width, (point.y - frame.y) / frame.height].map(share => share.toFixed(2)), ['0.25', '0.75']);
+    // The page gets the point and the frame that the element had when the user clicked, from which it works out the same.
+    const [held] = (await deck.read('/comments')).comments;
+    assert.deepEqual([held.point, held.element_frame, pointNow(held, frame)], [clicked, { x, y, width, height }, point]);
+
+    const edited = { x: 100, y: 200, width: 400, height: 80 };
+    await deck.edit({ op: 'set_frame', slide_id, id: held.element_id, frame: edited });
+    assert.deepEqual(await read(), { point: { x: 200, y: 260 }, frame: edited });
+    await deck.edit({ op: 'remove_elements', slide_id, ids: [held.element_id] });
+    assert.deepEqual(await read(), { point: clicked, frame: null });
+    await deck.undo();
+    assert.deepEqual(await read(), { point: { x: 200, y: 260 }, frame: edited });
+    await deck.rebuild(cards('Offices', west, north, east));
+    assert.deepEqual(await read(), { point: clicked, frame: null });
+  } finally { await deck.close(); }
+});
+
+test('a page that shows the slides from before a rebuild gets the names that they have now, and its comment on one of them is refused', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([costs, cards('Offices', north, south, east), training]);
+  try {
+    const shown = await deck.read('/layout');
+    assert.ok(!('names' in shown), 'a page that shows nothing yet has no names to change');
+    await deck.rebuild(background, training, cards('Offices', north, east));
+    // The page gives the ID of each step that it has names of, and finds the names of now under it.
+    const from = (...steps) => deck.read(`/layout?${steps.map(step => `from=${step}`).join('&')}`);
+    const { names: { [shown.step]: names }, ...now } = await from(shown.step);
+    const slideIds = names => Object.fromEntries(Object.entries(names).map(([id, { slide_id }]) => [id, slide_id]));
+    assert.deepEqual(slideIds(names), { 'slide-1': 'slide-1', 'slide-3': 'slide-4', 'slide-4': 'slide-3' }, 'the slide with the costs is gone');
+    // Under its new name, each element says what it said, but for the page number. The card that was left out has no name.
+    const own = ({ slides }, slide_id) => slides.find(({ id }) => id === slide_id).elements.filter(({ layer, label }) => layer === 'slide' && !/^\d+$/.test(label));
+    for (const [id, { slide_id, elements }] of Object.entries(names)) {
+      const labels = new Map(own(now, slide_id).map(item => [item.id, item.label]));
+      const kept = own(shown, id).filter(({ label }) => !label.startsWith('South'));
+      assert.deepEqual(kept.map(item => labels.get(elements[item.id])), kept.map(({ label }) => label), id);
+    }
+    assert.ok(!(labelled(shown.slides[2], 'South').id in names['slide-3'].elements));
+
+    // The names of the slides that it shows already are the same, and nothing is said about a step at which the deck never was.
+    const { comments_version: version } = await deck.read('');
+    assert.deepEqual(await deck.read('/layout'), now);
+    assert.deepEqual(await from(now.step, shown.step, 'x', ''), { ...now, names: { [now.step]: null, [shown.step]: names, x: {}, '': {} } });
+    assert.deepEqual(await deck.read('/comments'), { version, making: now.making, comments: [] });
+
+    // The user has chosen the target of a comment on a slide from before the rebuild. Its ID belongs to another slide now. Under its new ID
+    // too, the user is to see the slide first, for it can say something else.
+    const [cover, , offices, lessons] = shown.slides;
+    const saved = async (path, value) => {
+      const reply = await deck.post(path, { text: 'Synthetic request', ...value });
+      const { code, making: of, comment } = JSON.parse(reply.body);
+      return [reply.status, code ?? of, comment?.slide_id];
+    };
+    for (const [slide_id, { fingerprint }] of [[offices.id, offices], [lessons.id, lessons], [names[offices.id].slide_id, offices], [names[lessons.id].slide_id, lessons]]) {
+      assert.deepEqual(await saved('/comments', { slide_id, slide_fingerprint: fingerprint }), [409, 'slide_changed', undefined], slide_id);
+    }
+    assert.deepEqual((await deck.read('/comments')).comments, []);
+    assert.deepEqual(await saved('/comments', { slide_id: 'slide-4', slide_fingerprint: now.slides[3].fingerprint }), [201, now.making, 'slide-4']);
+    assert.deepEqual(await saved('/comments', { slide_id: cover.id, slide_fingerprint: cover.fingerprint }), [201, now.making, cover.id], 'the cover is as it was');
+
+    // Over an undo, the names go the other way. The answer to a save says of which making its comment is, as the list does. A page takes the
+    // slides and the comments of one number, which no other making of the deck has, although its slides are those from before the rebuild.
+    await deck.undo();
+    const { names: undone, ...back } = await from(now.step, shown.step);
+    assert.deepEqual(await saved('/comments/c1', { action: 'edit', version: 1 }), [200, back.making, 'slide-3']);
+    assert.ok(shown.making < now.making && now.making < back.making);
+    assert.deepEqual([slideIds(undone[now.step]), undone[shown.step]], [{ 'slide-1': 'slide-1', 'slide-3': 'slide-4', 'slide-4': 'slide-3' }, null]);
+    assert.deepEqual((await deck.read('/comments')).comments.map(({ slide_id }) => slide_id), ['slide-3', 'slide-1']);
+    assert.deepEqual(back, { ...shown, making: back.making, revision: back.revision });
+
+    // A page that reads the undo and another rebuild in one go finds the names of what the first rebuild had left out, too.
+    await deck.rebuild(training, costs, cards('Offices', south, north, east));
+    const { names: { [shown.step]: straight }, slides } = await from(now.step, shown.step);
+    assert.deepEqual(slideIds(straight), { 'slide-1': 'slide-1', 'slide-2': 'slide-3', 'slide-3': 'slide-4', 'slide-4': 'slide-2' });
+    assert.equal(straight['slide-3'].elements[labelled(shown.slides[2], 'South').id], labelled(slides[3], 'South').id);
+  } finally { await deck.close(); }
+});
+
+test('a page that was open over a rebuild, and an edit by hand that gives the content of before, is told where its cards are', { timeout: 120000 }, async () => {
+  const deck = await outlinedDeck([cards('Offices', north, south, east)]);
+  try {
+    const { deck_id, call } = deck;
+    const shown = await deck.read('/layout');
+    const [card, other] = ['North', 'South'].map(words => labelled(shown.slides[1], words).id);
+    await deck.comment({ slide_id: 'slide-2', element_id: card, element_layer: 'slide', text: 'Synthetic request' });
+    const before = await call('get_document', { deck_id });
+    await deck.rebuild(cards('Offices', south, north, east));
+    const { revision } = await call('get_deck_summary', { deck_id });
+    await call('apply_transaction', { deck_id, expected_revision: revision, operations: ['deck', 'report'].map(name => ({ op: 'replace', path: `/${name}`, value: before[name] })) });
+    const now = await deck.read(`/layout?from=${shown.step}`);
+    assert.equal(now.hash, shown.hash, 'the content is that of before');
+    // The comment stays on its card, whose words somebody has changed, and what the user is about to comment on goes the same way.
+    const [{ slide_id, element_id }] = (await deck.read('/comments')).comments;
+    assert.deepEqual([slide_id, element_id], ['slide-2', other]);
+    const { [shown.step]: { 'slide-2': offices } } = now.names;
+    assert.deepEqual([offices.slide_id, offices.elements[card]], ['slide-2', other]);
+    await deck.undo();
+    await deck.undo();
+    const { names, step } = await deck.read(`/layout?from=${now.step}&from=${shown.step}`);
+    assert.deepEqual([step, names[shown.step], names[now.step]['slide-2'].elements[other]], [shown.step, null, card]);
   } finally { await deck.close(); }
 });
 
@@ -1909,6 +2889,144 @@ test('the page reads an image file whose full path the user wrote, on this machi
     service.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('a rebuild, and an undo or a redo over it, give the list of comments a new version, even when it is empty', { timeout: 30000 }, async () => {
+  const { service, summary, headers, change } = stubReview(undefined, { slides: 2 });
+  try {
+    const [deck_id, other] = [randomUUID(), randomUUID()];
+    const url = new URL((await service.open(deck_id)).url);
+    await service.open(other);
+    const get = (path, id = deck_id) => http(`${url.origin}/api/decks/${id}${path}`, { headers: headers(url) });
+    // The page shows slides and comments of one making only. It reads the list again when that has a new version, so it finds the new making.
+    const read = async id => {
+      const [state, list] = [JSON.parse((await get('', id)).body), JSON.parse((await get('/comments', id)).body)];
+      assert.deepEqual([list.making, list.version, list.comments], [state.making, state.comments_version, []]);
+      return { making: state.making, version: state.comments_version };
+    };
+    const [opened, untouched] = [await read(), await read(other)];
+    const first = summary.hash;
+    const successors = { 'page-1': { slide_id: 'page-2', elements: {} }, 'page-2': null };
+    change();
+    service.rebuilt(deck_id, first, summary.hash, successors);
+    const rebuilt = await read();
+    assert.ok(rebuilt.making > opened.making && rebuilt.version > opened.version);
+    // The same report again gives the same slides, and an edit leaves the names of the slides as they are.
+    service.rebuilt(deck_id, summary.hash, summary.hash, successors);
+    assert.deepEqual(await read(), rebuilt);
+    const second = summary.hash;
+    change();
+    service.changed(deck_id);
+    assert.deepEqual(await read(), rebuilt);
+    // An undo goes back to the content before the rebuild, and a redo to the content after it. Both have a number that was never there: a page
+    // that has read neither would else take comments of one making for those of another.
+    const step = async (what, hash, names) => {
+      summary.hash = hash;
+      service.restored(deck_id, what, null, null, names && { names });
+      return read();
+    };
+    assert.deepEqual(await step('undo', second, null), rebuilt);
+    const back = await step('undo', first, undone(successors));
+    assert.ok(back.making > rebuilt.making && back.version > rebuilt.version);
+    const redone = await step('redo', second, successors);
+    assert.ok(redone.making > back.making && redone.version > back.version);
+    // An edit by hand that gives the content before the rebuild leaves the names as they are.
+    summary.hash = first;
+    service.changed(deck_id);
+    assert.deepEqual(await read(), redone);
+    assert.deepEqual(await read(other), untouched, 'another deck has makings of its own');
+
+    // A closed deck leaves nothing behind, and a deck may be rebuilt before anybody reviews it.
+    service.forget(deck_id);
+    assert.equal((await get('')).status, 404);
+    await service.open(deck_id);
+    assert.deepEqual(await read(), opened);
+    const unseen = randomUUID();
+    service.rebuilt(unseen, first, second, successors);
+    assert.equal((await get('', unseen)).status, 404);
+    await service.open(unseen);
+    assert.equal((await read(unseen)).making, rebuilt.making);
+  } finally { service.close(); }
+});
+
+test('an undo or a redo goes by what the session says of the step: the names of a rebuild, the slides that are the same, or an edit by hand', { timeout: 30000 }, async () => {
+  const { service, summary, headers, change } = stubReview(undefined, { slides: 2 });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const api = (path, options = {}) => http(`${url.origin}/api/decks/${deck_id}${path}`, { ...options, headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
+    const [, { id: slide_id, fingerprint: slide_fingerprint }] = JSON.parse((await api('/layout')).body).slides;
+    assert.equal((await api('/comments', { method: 'POST', body: JSON.stringify({ slide_id, slide_fingerprint, text: 'Synthetic request' }) })).status, 201);
+    const place = () => service.list(deck_id).comments[0].slide_id;
+    const shown = (...texts) => ({ deck: { slides: texts.map((text, at) => ({ id: `page-${at + 1}`, elements: [{ id: 'title', type: 'text', text }] })) } });
+    const [offices, training] = [shown('Costs', 'Offices'), shown('Costs', 'Training')];
+    // Whether slides were made anew is for the session to say. Without the names, what a slide shows tells whether it is the same one.
+    for (const [what, before, after, remade, expected] of [
+      ['an edit by hand', offices, training, null, 'page-2'],
+      ['a rebuild, and another slide', offices, training, {}, null],
+      ['a rebuild, and the same slide', offices, shown('Costs of 2026', 'Offices'), {}, 'page-2'],
+      ['a rebuild without the slide', offices, shown('Costs'), {}, null],
+      ['a rebuild that changed no slide', offices, offices, {}, 'page-2'],
+      ['a rebuild with its names', offices, training, { names: { 'page-1': { slide_id: 'page-2', elements: {} }, 'page-2': { slide_id: 'page-1', elements: {} } } }, 'page-1'],
+      ['a rebuild whose names do not have the slide', offices, offices, { names: { 'page-1': { slide_id: 'page-1', elements: {} } } }, null],
+    ]) {
+      const first = summary.hash;
+      change();
+      service.restored(deck_id, 'redo', before, after, remade);
+      assert.equal(place(), expected, what);
+      service.changed(deck_id);
+      assert.equal(place(), expected, what);
+      summary.hash = first;
+      service.restored(deck_id, 'undo', after, before, remade);
+      assert.equal(place(), 'page-2', `${what}, and back`);
+    }
+  } finally { service.close(); }
+});
+
+test('a comment is followed over any number of rebuilds, and one whose slide the last of them left out comes back with an undo', { timeout: 30000 }, async () => {
+  const { service, summary, headers, change } = stubReview(undefined, { slides: 3 });
+  try {
+    const deck_id = randomUUID();
+    const url = new URL((await service.open(deck_id)).url);
+    const api = (path, options = {}) => http(`${url.origin}/api/decks/${deck_id}${path}`, { ...options, headers: { ...headers(url), Origin: url.origin, 'Content-Type': 'application/json' } });
+    const layout = async (query = '') => JSON.parse((await api(`/layout${query}`)).body);
+    const first = await layout();
+    for (const { id: slide_id, fingerprint: slide_fingerprint } of first.slides) {
+      assert.equal((await api('/comments', { method: 'POST', body: JSON.stringify({ slide_id, slide_fingerprint, text: 'Synthetic request' }) })).status, 201);
+    }
+    const places = () => service.list(deck_id).comments.map(comment => comment.slide_id);
+    // Each report has the last slide in front. The 75th one leaves that slide out for a new one, and so does the 145th: that of the first
+    // comment, and that of the third.
+    const turned = { 'page-1': { slide_id: 'page-2', elements: {} }, 'page-2': { slide_id: 'page-3', elements: {} }, 'page-3': { slide_id: 'page-1', elements: {} } };
+    const without = [75, Infinity, 145];
+    const expected = count => [0, 1, 2].map(comment => (count >= without[comment] ? null : `page-${(comment + count) % 3 + 1}`));
+    const contents = [summary.hash];
+    const names = count => (without.includes(count) ? { ...turned, 'page-3': null } : turned);
+    for (let count = 1; count <= 150; count += 1) {
+      const before = summary.hash;
+      change();
+      contents.push(summary.hash);
+      service.rebuilt(deck_id, before, summary.hash, names(count));
+      assert.deepEqual(places(), expected(count), `after ${count} rebuilds`);
+      if (count !== 75 && count !== 150) continue;
+      // The place before the last rebuild is known however many there were, also that of the slide which this one has left out.
+      const after = summary.hash;
+      summary.hash = before;
+      service.restored(deck_id, 'undo', null, null, { names: undone(names(count)) });
+      assert.deepEqual(places(), expected(count - 1), `${count} rebuilds and an undo`);
+      summary.hash = after;
+      service.restored(deck_id, 'redo', null, null, { names: names(count) });
+      assert.deepEqual(places(), expected(count), `${count} rebuilds, an undo and a redo`);
+    }
+    // A page that still shows the first step gets no names for it: nothing tells where its slides are.
+    assert.deepEqual((await layout(`?from=${first.step}`)).names, { [first.step]: {} });
+    // A full undo history leads 30 steps back, here over the rebuild that left out the slide of a comment made long before.
+    for (let count = 149; count >= 120; count -= 1) {
+      summary.hash = contents[count];
+      service.restored(deck_id, 'undo', null, null, { names: undone(names(count + 1)) });
+      assert.deepEqual(places(), expected(count), `back to ${count} rebuilds`);
+    }
+  } finally { service.close(); }
 });
 
 test('the review page does not run in the async context of the call that opened the review', { timeout: 30000 }, async () => {

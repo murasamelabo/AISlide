@@ -11,6 +11,11 @@ pub const MAX_DELIVERY_BYTES: usize = 32 * 1024 * 1024;
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryPreview { None, Pages, #[default] ContactSheet }
 
+/// The pages that the preflight of a delivery inspects: those that are selected, or the whole deck, however long it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PreflightScope { #[default] Selected, All }
+
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeliveryOptions {
@@ -20,6 +25,7 @@ pub struct DeliveryOptions {
     pub notes: bool,
     pub source_report: bool,
     pub preflight: bool,
+    pub preflight_scope: PreflightScope,
     pub max_dimension: u32,
     pub min_font_size: f64,
     pub max_output_bytes: usize,
@@ -27,7 +33,7 @@ pub struct DeliveryOptions {
 
 impl Default for DeliveryOptions {
     fn default() -> Self {
-        Self { page_indices: None, pdf: false, preview: DeliveryPreview::ContactSheet, notes: false, source_report: false, preflight: true, max_dimension: 1280, min_font_size: 16.0, max_output_bytes: MAX_DELIVERY_BYTES }
+        Self { page_indices: None, pdf: false, preview: DeliveryPreview::ContactSheet, notes: false, source_report: false, preflight: true, preflight_scope: PreflightScope::Selected, max_dimension: 1280, min_font_size: 16.0, max_output_bytes: MAX_DELIVERY_BYTES }
     }
 }
 
@@ -75,7 +81,9 @@ pub fn prepare_delivery(document: &Document, expected_revision: u64, expected_ha
     { return Err(Error::Invalid("delivery requires 1..32MiB output, 160..1600px images and 8..48px font floor".into())); }
     let all_pages: Vec<_> = (0..document.deck.slides.len()).collect();
     let selected = options.page_indices.clone().unwrap_or_else(|| all_pages.clone());
-    let visual_requested = options.pdf || options.preflight || !matches!(options.preview, DeliveryPreview::None);
+    // Drawing and a report of what is on the pages are bounded by their number. Findings are bounded by themselves, so they may be about all pages.
+    let whole = options.preflight && options.preflight_scope == PreflightScope::All;
+    let visual_requested = options.pdf || options.preflight && !whole || !matches!(options.preview, DeliveryPreview::None);
     if selected.is_empty() || selected.iter().any(|index| *index >= all_pages.len()) || selected.iter().collect::<BTreeSet<_>>().len() != selected.len()
         || (visual_requested && selected.len() > 8) || (options.page_indices.is_some() && selected.len() > 8)
     { return Err(Error::Invalid("delivery visual selection requires 1-8 unique existing page indices (use options.page_indices); PPTX always contains the whole deck".into())); }
@@ -84,14 +92,16 @@ pub fn prepare_delivery(document: &Document, expected_revision: u64, expected_ha
     let mut bundle = Builder { files: Vec::new(), remaining: options.max_output_bytes };
     bundle.add("pptx", ".pptx".into(), "application/vnd.openxmlformats-officedocument.presentationml.presentation", all_pages.clone(), STANDARD.decode(base64).map_err(|_| Error::Invalid("PPTX export encoding".into()))?, None)?;
 
+    let inspected = if !options.preflight { Vec::new() } else if whole { all_pages.clone() } else { selected.clone() };
     let preflight = if options.preflight {
-        Some(crate::authoring_preflight::preflight_presentation_verified(verified, &crate::authoring_preflight::PreflightOptions { page_indices: Some(selected.clone()), min_font_size: options.min_font_size, ..Default::default() })?)
+        let look = crate::authoring_preflight::PreflightOptions { page_indices: Some(inspected.clone()), min_font_size: options.min_font_size, ..Default::default() };
+        Some(if whole { crate::authoring_preflight::preflight_deck(verified, &look)? } else { crate::authoring_preflight::preflight_presentation_verified(verified, &look)? })
     } else { None };
     let mut render_warnings = Vec::new();
     let mut preview_pages = Vec::new();
     if options.pdf {
         let output = export_static::export_delivery_static(&document.deck, &ExportOptions { format: ExportFormat::Pdf, page_indices: Some(selected.clone()), max_output_bytes: bundle.remaining.min(export_static::MAX_OUTPUT_BYTES), ..Default::default() })?;
-        render_warnings.extend(crate::render::summarize_theme_font_notices(crate::render::summarize_shape_approximations(output.warnings)));
+        render_warnings.extend(crate::render::summarize_theme_font_notices(output.warnings));
         for artifact in output.artifacts {
             bundle.add("pdf", ".pdf".into(), &artifact.mime_type, artifact.page_indices, artifact.bytes, None)?;
         }
@@ -133,7 +143,7 @@ pub fn prepare_delivery(document: &Document, expected_revision: u64, expected_ha
         "checks":{"document_verified":true,"pptx_exported":true,"native_preservation_checked":document.origin.is_some(),"source_bindings_current":true,
             "layout_measured":!presentation["layout"].is_null(),"layout_issues":presentation["layout"].get("issues").cloned().unwrap_or(json!([])),
             "layout_scope":if presentation["layout"].is_null() {"not_measured_for_native_origin"} else {"visible_slide_elements_and_used_design"},
-            "preflight_page_indices":if options.preflight {selected.clone()} else {Vec::new()},
+            "preflight_page_indices":inspected,
             "static_render_page_indices":if options.pdf || !matches!(options.preview,DeliveryPreview::None) {selected} else {Vec::new()},
             "office_visual_parity":false,"source_authenticity_verified":false,"source_freshness_verified":false,"semantic_truth_verified":false,"accessibility_checked":false},
         "preflight":preflight,"render_warnings":render_warnings,
