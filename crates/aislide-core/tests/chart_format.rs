@@ -918,7 +918,8 @@ fn extended_charts_roundtrip_edit_and_undo_without_fabricated_values() {
         assert_extended_caches(&edited, "ppt/charts/chart2.xml", "ppt/embeddings/chart2.xlsx");
         assert_eq!(open(&edited)["deck"]["slides"][0]["elements"][0]["series"][0]["values"][0].as_f64(), Some(140.0));
         for (path, bytes) in original.parts() {
-            if path != "[Content_Types].xml" && !path.starts_with("ppt/slides/") && !path.starts_with("customXml/") {
+            if path.starts_with("ppt/charts/") || path.starts_with("ppt/embeddings/") { assert!(edited.part(path).is_err(), "the old numbers are gone: {path}"); }
+            else if path != "[Content_Types].xml" && !path.starts_with("ppt/slides/") && !path.starts_with("customXml/") {
                 assert_eq!(edited.part(path).unwrap(), bytes, "unchanged resource {path}");
             }
         }

@@ -2430,7 +2430,8 @@ fn save_slides(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<S
     crate::native_design::remove_deleted(package, original, topology)?;
     crate::review::save_end(package, original, deck, &bindings)?;
     crate::fonts::write_native(package, main, &original.deck.embedded_fonts, deck)?;
-    crate::review::remove_unused_hyperlinks(package)
+    crate::package_use::remove_unused_hyperlinks(package)?;
+    crate::package_use::remove_left_behind(package)
 }
 
 /// Whether the part at `path` has no `p:bg` of its own, so its background is inherited from an ancestor.
