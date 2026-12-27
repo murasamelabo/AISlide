@@ -200,6 +200,7 @@ export class DocumentSession {
   #droppedReview = null;
   #textReplace = null;
   #referencePublication = null;
+  #remade = null;
   #profile;
   #historyBoundary = null;
   #copyResults = true;
@@ -264,6 +265,7 @@ export class DocumentSession {
   get droppedReview() { return structuredClone(this.#droppedReview); }
   get textReplace() { return structuredClone(this.#textReplace); }
   get referencePublication() { return structuredClone(this.#referencePublication); }
+  get remade() { return structuredClone(this.#remade); }
 
   getSummary({ offset = 0, limit = 16, slideId } = {}) {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 0 || limit > 32) throw new Error('Summary requires a nonnegative offset and limit 0..32');
@@ -401,6 +403,7 @@ export class DocumentSession {
     this.#droppedReview = droppedReviewSnapshot(result, this.#document);
     this.#textReplace = textReplaceSnapshot(result);
     this.#referencePublication = referencePublicationSnapshot(result);
+    this.#remade = null;
     return this.#result();
   }
   #part(op, slideId, input, options = {}) {
@@ -617,6 +620,7 @@ export class DocumentSession {
       this.#removedElements = null;
       this.#droppedReview = null;
       this.#textReplace = null;
+      this.#remade = receipt.remade ?? null;
       return this.#result();
     }, options);
   }

@@ -2319,6 +2319,24 @@ test('a changed report tells a caller who asks for it which slide and which elem
   const now = new Map(texts(updated.document.deck.slides[1]));
   assert.ok(texts(before[0]).some(([, text]) => text === 'Licenses are paid for each user.'));
   assert.deepEqual(texts(before[0]).map(([id]) => now.get(successors['slide-1'].elements[id])), texts(before[0]).map(([, text]) => text));
+
+  // An undo and a redo over it say the same for their way, in a recovered session too, and other steps say nothing.
+  assert.equal(session.remade, null);
+  await session.updateNotes('slide-1', 'Synthetic notes');
+  for (const history of [session, await client.recoverSession(session.recoveryEnvelope)]) {
+    const said = [];
+    for (const step of ['undo', 'undo', 'redo', 'redo']) { await history[step](); said.push(history.remade); }
+    const [notes, back, there, again] = said;
+    assert.deepEqual([notes, again, there], [null, null, { names: { 'slide-1': successors['slide-1'] } }]);
+    assert.deepEqual([Object.keys(back.names), back.names['slide-2'].slide_id], [['slide-2'], 'slide-1']);
+    assert.deepEqual(Object.entries(back.names['slide-2'].elements).map(([id, former]) => [former, id]).sort(), Object.entries(successors['slide-1'].elements).sort());
+    await history.updateNotes('slide-1', 'Other notes');
+    assert.equal(history.remade, null);
+  }
+  // Without the successors the session knows only that there was a change of the report.
+  await session.updateReport(report);
+  await session.undo();
+  assert.deepEqual(session.remade, {});
 });
 
 test('a report with many photos can be changed and undone', async () => {

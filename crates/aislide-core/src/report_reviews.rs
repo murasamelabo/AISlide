@@ -48,8 +48,14 @@ fn describe(elements: &mut [Element], id: &str, words: &str) {
 }
 
 /// A slide and the elements that are on it by now, each by the ID that it had before.
-#[derive(serde::Serialize)]
-pub struct Successor { slide_id: String, elements: BTreeMap<String, String> }
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Successor { pub slide_id: String, pub elements: BTreeMap<String, String> }
+
+/// The same names the other way round: by the ID that a slide has now, the one that it had before. No two slides and no two elements become the same one.
+pub(crate) fn backwards<'a>(names: impl IntoIterator<Item = (&'a String, &'a Successor)>) -> BTreeMap<String, Successor> {
+    names.into_iter().map(|(id, now)| (now.slide_id.clone(), Successor { slide_id: id.clone(), elements: now.elements.iter().map(|(id, now)| (now.clone(), id.clone())).collect() })).collect()
+}
 
 /// Which slide each one of a document is by now, which was made from the sections `before` and looked like `made` then, and which element each of its elements
 /// is. `slides` tells the first of the two, and a slide that is on none of the new ones has nothing.

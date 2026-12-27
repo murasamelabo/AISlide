@@ -284,10 +284,6 @@ export function slideLayers(deck, slide) {
 	];
 }
 
-// The name of a picture in a report, which stands there in place of its data while a slide shows it: the hash of its bytes (report_pictures.rs).
-const MEDIA_REFERENCE = 'aislide-media:sha256:';
-const pictureName = base64 => (base64.startsWith(MEDIA_REFERENCE) ? base64 : `${MEDIA_REFERENCE}${createHash('sha256').update(base64, 'base64').digest('hex')}`);
-
 // The slides of `before` that show the same in `after` under the same ID, in the form in which update_report names successors: with all their
 // elements, also those in groups. null when these are all of them.
 function sameSlides(before, after) {
@@ -1561,14 +1557,12 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			histories.get(deck_id).rebuilt(before, after, successors);
 			settle(deck_id);
 		},
-		// Called at once after an undo or a redo, with the documents before and after it. A session that recover_session made has the undo history
-		// of another one, whose rebuilds nobody told here: reports with other sections tell that slides may have been made anew between them. Whether
-		// a report holds a picture or names it goes by what the slides show (report_pictures.rs), so a picture counts by its name here. An edit
-		// can change the report alone, or some slides with it: a slide that shows the same under its name as before is the same one.
-		restored(deck_id, before, after) {
-			const sections = ({ report }) => JSON.parse(JSON.stringify(report.sections, (key, value) => (key === 'base64' && typeof value === 'string' ? pictureName(value) : value)));
-			const reported = () => before.report && after.report && !isDeepStrictEqual(sections(before), sections(after));
-			settle(deck_id, () => (reported() ? sameSlides(before.deck.slides, after.deck.slides) : null));
+		// Called at once after an undo or a redo, with the documents before and after it and what the session says of the step (`remade` of the
+		// SDK), or null for one over an edit by hand. A session that recover_session made has the undo history of another one, whose rebuilds
+		// nobody told here, but its receipts have their names. Without the names, as from a server without the review mode, a slide that shows
+		// the same under its ID as before is the same one.
+		restored(deck_id, before, after, remade) {
+			settle(deck_id, () => remade && (remade.names ?? sameSlides(before.deck.slides, after.deck.slides)));
 		},
 		// Called after each call that may have changed the deck: the comments go where an undo or a redo has brought what they are about, and the
 		// renders of a revision that the deck no longer shows are cancelled now, not when the page asks for the new revision.

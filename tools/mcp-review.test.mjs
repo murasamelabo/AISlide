@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { resolve, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { Agent, request } from 'node:http';
@@ -1340,28 +1340,72 @@ test('a report that the deck had before takes a comment there by the shorter way
   } finally { await deck.close(); }
 });
 
-test('an undo over a rebuild from before a session was recovered leaves its comments on nothing, and a redo brings them back', { timeout: 120000 }, async () => {
-  const deck = await outlinedDeck([], { create: async session => {
-    const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, background, training]), design_preset: 'trust' });
-    await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([background, training, costs]) });
-    const recovery = await session.call('get_session_recovery', { deck_id });
-    return session.call('recover_session', { recovery_json: JSON.stringify(recovery) });
-  } });
-  try {
-    const [, added, , paid] = (await deck.read('/layout')).slides;
-    await deck.comment({ slide_id: added.id, text: 'Synthetic request' });
-    await deck.comment({ slide_id: paid.id, element_id: labelled(paid, 'Licenses').id, text: 'Synthetic request' });
-    const before = [['Background', null], ['Costs', 'Licenses are paid for each user.']];
-    // An edit by hand and its undo leave the names as they are.
-    await deck.edit({ op: 'set_frame', slide_id: added.id, id: labelled(added, 'The old tool').id, frame: { x: 100, y: 300, width: 600, height: 80 } });
-    await deck.undo();
-    assert.deepEqual(await deck.places(), before);
-    await deck.undo();
-    assert.deepEqual((await deck.read('/layout')).slides.map(({ id, title }) => [id, title]), [['slide-1', 'Synthetic plan'], ['slide-2', 'Costs'], ['slide-3', 'Background'], ['slide-4', 'Training']]);
-    assert.deepEqual(await deck.places(), [[null, null], [null, null]]);
-    await deck.redo();
-    assert.deepEqual(await deck.places(), before);
-  } finally { await deck.close(); }
+// The deck in a session that was recovered: as the server gives its history, or without the names in it, as a server without the review mode does,
+// for which nobody asks for them.
+const recovered = async (session, deck_id, { names = true } = {}) => {
+  const envelope = await session.call('get_session_recovery', { deck_id });
+  const receipts = [...envelope.past, ...envelope.future].filter(({ remade }) => remade);
+  assert.ok(receipts.length && receipts.every(({ remade }) => Object.keys(remade.names).length), 'the history tells of the slides that were made anew');
+  if (!names) for (const { remade } of receipts) delete remade.names;
+  return session.call('recover_session', { recovery_json: JSON.stringify(envelope) });
+};
+
+test('an undo over a rebuild from before a session was recovered takes the comments with it, or leaves them on nothing without its names', { timeout: 240000 }, async () => {
+  for (const names of [true, false]) {
+    const deck = await outlinedDeck([], { create: async session => {
+      const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, background, training]), design_preset: 'trust' });
+      await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([background, training, costs]) });
+      return recovered(session, deck_id, { names });
+    } });
+    try {
+      const [, added, , paid] = (await deck.read('/layout')).slides;
+      await deck.comment({ slide_id: added.id, text: 'Synthetic request' });
+      await deck.comment({ slide_id: paid.id, element_id: labelled(paid, 'Licenses').id, text: 'Synthetic request' });
+      const before = [['Background', null], ['Costs', 'Licenses are paid for each user.']];
+      // An edit by hand and its undo leave the names as they are.
+      await deck.edit({ op: 'set_frame', slide_id: added.id, id: labelled(added, 'The old tool').id, frame: { x: 100, y: 300, width: 600, height: 80 } });
+      await deck.undo();
+      assert.deepEqual(await deck.places(), before);
+      await deck.undo();
+      assert.deepEqual((await deck.read('/layout')).slides.map(({ id, title }) => [id, title]), [['slide-1', 'Synthetic plan'], ['slide-2', 'Costs'], ['slide-3', 'Background'], ['slide-4', 'Training']]);
+      assert.deepEqual(await deck.places(), names ? before : [[null, null], [null, null]]);
+      await deck.redo();
+      assert.deepEqual(await deck.places(), before);
+    } finally { await deck.close(); }
+  }
+});
+
+test('the same report again replaces what was edited by hand, and an undo in a recovered session finds the comments as in the one before', { timeout: 240000 }, async () => {
+  const offices = cards('Offices', north, south, east);
+  for (const [what, recover] of [['the same session', null], ['a recovered session', { names: true }], ['a recovered session without the names', { names: false }]]) {
+    const deck = await outlinedDeck([], { create: async session => {
+      const made = await session.call('compile_report', { report: outline([costs, offices, training]), design_preset: 'trust' });
+      const { deck_id } = made;
+      const { deck: { slides } } = await session.call('get_document', { deck_id });
+      const at = slides.findIndex(({ title }) => title === 'Offices');
+      // Somebody lets two cards change their words, so that each of them has the ID of the other one.
+      const [first, second] = ['Opens in May', 'Moves to a quieter'].map(words => slides[at].elements.findIndex(({ text }) => text?.includes(words)));
+      const says = (index, { text, format }) => ({ op: 'replace', path: `/deck/slides/${at}/elements/${index}`, value: { ...slides[at].elements[index], text, format } });
+      const { revision } = await session.call('get_deck_summary', { deck_id });
+      await session.call('apply_transaction', { deck_id, expected_revision: revision, operations: [says(first, slides[at].elements[second]), says(second, slides[at].elements[first])] });
+      await session.call('compile_report', { deck_id, expected_revision: revision + 1, report: outline([costs, offices, training]) });
+      return recover ? recovered(session, deck_id, recover) : made;
+    } });
+    try {
+      const [, paid, places] = (await deck.read('/layout')).slides;
+      const [card, other] = [labelled(places, 'South'), labelled(places, 'East')];
+      for (const { id } of [card, other]) await deck.comment({ slide_id: places.id, element_id: id, text: 'Synthetic request' });
+      await deck.comment({ slide_id: paid.id, element_id: labelled(paid, 'Licenses').id, text: 'Synthetic request' });
+      const before = [['Offices', card.label], ['Offices', other.label], ['Costs', 'Licenses are paid for each user.']];
+      assert.deepEqual(await deck.places(), before, what);
+      await deck.undo();
+      const [, , edited] = (await deck.read('/layout')).slides;
+      assert.ok(edited.elements.find(({ id }) => id === card.id).label.startsWith('North'), 'another card has the ID of the one with the comment');
+      assert.deepEqual(await deck.places(), recover?.names === false ? [[null, null], [null, null], before[2]] : before, what);
+      await deck.redo();
+      assert.deepEqual(await deck.places(), before, what);
+    } finally { await deck.close(); }
+  }
 });
 
 test('an undo over a rebuild from before a session was recovered does not take the comment on a photo to the one that stood there before', { timeout: 120000 }, async () => {
@@ -1372,7 +1416,7 @@ test('an undo over a rebuild from before a session was recovered does not take t
       const form = async name => ({ title: 'The form', layout: 'image', image: { asset_id: (await session.call('register_asset', { path: `${name}.png` })).asset_id, alt: 'The first page of the form' }, body: ['It has four fields.'] });
       const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, await form('old')]), design_preset: 'trust' });
       await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([costs, await form('new')]) });
-      return session.call('recover_session', { recovery_json: JSON.stringify(await session.call('get_session_recovery', { deck_id })) });
+      return recovered(session, deck_id, { names: false });
     } });
     try {
       const [, paid, form] = (await deck.read('/layout')).slides;
@@ -1395,7 +1439,7 @@ test('an undo over a rebuild from before a session was recovered does not take t
   } finally { await rm(folder, { recursive: true, force: true }); }
 });
 
-test('the undo and the redo of an edit of the report alone leave the comments where they are, and one that changes a slide with it those on the others', { timeout: 120000 }, async () => {
+test('the undo and the redo of an edit by hand leave the comments where they are, also when it changes the report, alone or with a slide', { timeout: 120000 }, async () => {
   const deck = await outlinedDeck([costs, background, training]);
   const { deck_id } = deck;
   try {
@@ -1415,12 +1459,12 @@ test('the undo and the redo of an edit of the report alone leave the comments wh
       await deck[step]();
       assert.deepEqual(await deck.places(), places, step);
     }
-    // One step with a new section and another text on the slide about the costs. A comment that is made after it is on the slide of that content.
+    // One step with a new section and without the text on the slide about the costs. A comment that is made after it stays on this slide.
     await patch({ op: 'replace', path: section, value: { title: 'Rooms', layout: 'statement', body: ['Synthetic example'] } }, { op: 'remove', path: `/deck/slides/${slide}/elements/0` });
     await deck.comment({ slide_id: added.id, element_id: tool.id, text: 'Synthetic request' });
     await deck.comment({ slide_id: paid.id, text: 'Synthetic request' });
     await deck.undo();
-    assert.deepEqual(await deck.places(), [...places, places[1], [null, null]]);
+    assert.deepEqual(await deck.places(), [...places, places[1], ['Costs', null]]);
     await deck.redo();
     assert.deepEqual(await deck.places(), [...places, places[1], ['Costs', null]]);
   } finally { await deck.close(); }
@@ -2662,7 +2706,7 @@ test('a rebuild, and an undo or a redo over it, give the list of comments a new 
   } finally { service.close(); }
 });
 
-test('an undo or a redo over a rebuild that nobody told leaves the comments on nothing, and over anything else where they are', { timeout: 30000 }, async () => {
+test('an undo or a redo goes by what the session says of the step: the names of a rebuild, the slides that are the same, or an edit by hand', { timeout: 30000 }, async () => {
   const { service, summary, headers, change } = stubReview(undefined, { slides: 2 });
   try {
     const deck_id = randomUUID();
@@ -2671,34 +2715,26 @@ test('an undo or a redo over a rebuild that nobody told leaves the comments on n
     const [, { id: slide_id, fingerprint: slide_fingerprint }] = JSON.parse((await api('/layout')).body).slides;
     assert.equal((await api('/comments', { method: 'POST', body: JSON.stringify({ slide_id, slide_fingerprint, text: 'Synthetic request' }) })).status, 201);
     const place = () => service.list(deck_id).comments[0].slide_id;
-    const report = (title, base64, subtitle) => ({ report: { title: 'Synthetic plan', subtitle, sections: [{ title: 'Costs' }, { title, image: { base64, alt: 'Synthetic picture' } }] } });
-    const [photo, other] = ['iVBORw0K', 'iVBORw0L'];
-    const name = base64 => `aislide-media:sha256:${createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex')}`;
     const shown = (...texts) => ({ deck: { slides: texts.map((text, at) => ({ id: `page-${at + 1}`, elements: [{ id: 'title', type: 'text', text }] })) } });
-    // The slides of a deck come from the sections of its report. A deck may have no report, or lose it with an edit by hand, and a report
-    // names the pictures that its slides show instead of holding them.
-    for (const [what, before, after, kept] of [
-      ['no report', {}, {}, true],
-      ['a report that an edit took away', report('Offices'), {}, true],
-      ['a report that comes back', {}, report('Offices'), true],
-      ['the same sections', { ...report('Offices', photo), ...shown('Costs', 'No picture') }, { ...report('Offices', name(photo), 'Synthetic example'), ...shown('Costs', 'A picture') }, true],
-      ['another picture', { ...report('Offices', name(photo)), ...shown('Costs', 'A picture') }, { ...report('Offices', name(other)), ...shown('Costs', 'Another picture') }, false],
-      ['another picture that only the report holds', { ...report('Offices', name(photo)), ...shown('Costs', 'A picture') }, { ...report('Offices', other), ...shown('Costs', 'No picture') }, false],
-      ['another picture on another slide', { ...report('Offices', name(photo)), ...shown('A picture', 'Offices') }, { ...report('Offices', name(other)), ...shown('Another picture', 'Offices') }, true],
-      ['another section', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs', 'Training') }, false],
-      // An edit can change the report alone, or another slide with it.
-      ['another section that no slide shows', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs', 'Offices') }, true],
-      ['another section and an edit of another slide', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs of 2026', 'Offices') }, true],
-      ['another section without the slide', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs') }, false],
+    const [offices, training] = [shown('Costs', 'Offices'), shown('Costs', 'Training')];
+    // Whether slides were made anew is for the session to say. Without the names, what a slide shows tells whether it is the same one.
+    for (const [what, before, after, remade, expected] of [
+      ['an edit by hand', offices, training, null, 'page-2'],
+      ['a rebuild, and another slide', offices, training, {}, null],
+      ['a rebuild, and the same slide', offices, shown('Costs of 2026', 'Offices'), {}, 'page-2'],
+      ['a rebuild without the slide', offices, shown('Costs'), {}, null],
+      ['a rebuild that changed no slide', offices, offices, {}, 'page-2'],
+      ['a rebuild with its names', offices, training, { names: { 'page-1': { slide_id: 'page-2', elements: {} }, 'page-2': { slide_id: 'page-1', elements: {} } } }, 'page-1'],
+      ['a rebuild whose names do not have the slide', offices, offices, { names: { 'page-1': { slide_id: 'page-1', elements: {} } } }, null],
     ]) {
       const first = summary.hash;
       change();
-      service.restored(deck_id, before, after);
-      assert.equal(place(), kept ? 'page-2' : null, what);
+      service.restored(deck_id, before, after, remade);
+      assert.equal(place(), expected, what);
       service.changed(deck_id);
-      assert.equal(place(), kept ? 'page-2' : null, what);
+      assert.equal(place(), expected, what);
       summary.hash = first;
-      service.restored(deck_id, after, before);
+      service.restored(deck_id, after, before, remade);
       assert.equal(place(), 'page-2', `${what}, and back`);
     }
   } finally { service.close(); }

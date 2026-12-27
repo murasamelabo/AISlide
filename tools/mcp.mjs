@@ -2554,7 +2554,7 @@ async function restore(deck_id, step, signal) {
 	const state = getDeck(deck_id);
 	const before = state.view;
 	await state[step]({ signal });
-	review?.restored(deck_id, before, state.view);
+	review?.restored(deck_id, before, state.view, state.remade);
 	return historyState(deck_id);
 }
 register('undo', 'Undo the previous complete transaction using core-verified inverse operations. Returns the revision and hash that the next edit starts from, and whether another undo or redo is possible.', { deck_id: handle }, false, async ({ deck_id }, signal) => restore(deck_id, 'undo', signal));

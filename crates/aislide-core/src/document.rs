@@ -1,4 +1,4 @@
-﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::ReportInput, sources::{SourceDocument, validate_source}, Error, Result};
+﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::ReportInput, report_reviews::{backwards, Successor}, sources::{SourceDocument, validate_source}, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use json_patch::Patch;
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,26 @@ pub struct Transaction { pub expected_revision: u64, pub expected_hash: String, 
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct UndoReceipt { pub document_id: String, pub after_hash: String, pub inverse: Patch }
+pub struct UndoReceipt {
+    pub document_id: String, pub after_hash: String, pub inverse: Patch,
+    /// Set where `update_report` has made all slides anew between the content that the receipt takes back and the one that it leads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub remade: Option<Remade>,
+}
+
+/// Slides that are made anew have the IDs of their places, which belonged to others before. `names` tells by the ID of each slide in the content that the receipt
+/// takes back which slide it is in the one that the receipt leads to, and which element each of its elements is there. What is not there is left out. Without
+/// `names`, nobody has asked `update_report` for the `successors`, and all that is known is that the IDs may belong to others.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remade { #[serde(default, skip_serializing_if = "Option::is_none")] pub names: Option<BTreeMap<String, Successor>> }
+
+impl Remade {
+    /// The same step the other way round, for the receipt of an undo or a redo.
+    fn back(&self) -> Result<Self> {
+        for (id, now) in self.names.iter().flatten() { for name in [id, &now.slide_id].into_iter().chain(now.elements.iter().flat_map(|(id, now)| [id, now])) { valid_text(name, 80)?; } }
+        Ok(Self { names: self.names.as_ref().map(backwards) })
+    }
+}
 
 pub const MAX_HISTORY_BYTES: usize = 4 * crate::limits::MIB;
 pub const MAX_HISTORY_RECEIPTS: usize = 30;
@@ -354,7 +373,7 @@ pub struct ReportUpdate {
     pub transaction: TransactionResult,
     pub issues: Vec<crate::model::Issue>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub successors: Option<BTreeMap<String, Option<crate::report_reviews::Successor>>>,
+    pub successors: Option<BTreeMap<String, Option<Successor>>>,
 }
 
 /// Makes the slides of a document anew from a changed report, in the design that the document has by now or in that of another preset.
@@ -393,7 +412,11 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
         change("/deck", serde_json::to_value(&compiled.deck)?), change("/parts", serde_json::to_value(&compiled.parts)?), change("/report", serde_json::to_value(&report)?),
         change("/bindings", serde_json::to_value(&bindings)?),
     ]))?;
-    let transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations })?;
+    let mut transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations })?;
+    // The history of a session outlives the caller who gets the successors, for the session can be recovered.
+    if let Some(receipt) = &mut transaction.receipt {
+        receipt.remade = Some(Remade { names: successors.as_ref().map(|names| backwards(names.iter().filter_map(|(id, now)| Some((id, now.as_ref()?))))) });
+    }
     Ok(ReportUpdate { transaction, issues: compiled.issues, successors })
 }
 
@@ -608,14 +631,17 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
     }
     let changes = serde_json::to_value(&transaction.operations)?.as_array().into_iter().flatten().filter_map(|operation| operation["path"].as_str().map(String::from)).collect();
     crate::receipt_media::name(&mut inverse, &updated_content);
-    let receipt = UndoReceipt { document_id: updated.id.clone(), after_hash: updated.hash.clone(), inverse };
+    let receipt = UndoReceipt { document_id: updated.id.clone(), after_hash: updated.hash.clone(), inverse, remade: None };
     Ok(TransactionResult { document: updated, receipt: Some(receipt), changes, diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None })
 }
 
 pub fn undo(document: &Document, expected_revision: u64, mut receipt: UndoReceipt) -> Result<TransactionResult> {
     if document.id != receipt.document_id || document.hash != receipt.after_hash { return Err(Error::Conflict("undo receipt does not match current document content".into())); }
     crate::receipt_media::complete(&mut receipt.inverse, document.capacity_profile.limits().document_bytes, || Ok(serde_json::to_value(content_ref(document))?))?;
-    commit(verify(document)?, &Transaction { expected_revision, expected_hash: receipt.after_hash, operations: receipt.inverse }, |_, _| Ok(()))
+    let remade = receipt.remade.as_ref().map(Remade::back).transpose()?;
+    let mut result = commit(verify(document)?, &Transaction { expected_revision, expected_hash: receipt.after_hash, operations: receipt.inverse }, |_, _| Ok(()))?;
+    if let Some(receipt) = &mut result.receipt { receipt.remade = remade; }
+    Ok(result)
 }
 
 fn presentation(document: &Document) -> Result<Vec<u8>> { presentation_with(document, crate::reading::Reading::of) }

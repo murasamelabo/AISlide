@@ -476,6 +476,48 @@ fn a_document_names_the_pictures_of_its_report_and_can_be_made_anew() {
     assert!(request(&plain, 0, &changed).unwrap_err().to_string().contains("was not made from a report"));
 }
 
+/// The slides that a changed report makes have the IDs of others. The receipt keeps that beyond the answer, for a session can be recovered: an undo, a redo and
+/// the check of a recovered history go by it, and an edit by hand says nothing of the kind.
+#[test]
+fn the_receipt_of_a_changed_report_tells_that_the_slides_were_made_anew() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let page = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
+    let [costs, training, background] = [page("Costs", "Licenses are paid for each user."), page("Training", "Two short lessons show the new form."), page("Background", "The old tool ends in June.")];
+    let made = document(&compiled(json!([costs, training]), "trust"), &report(json!([costs, training])));
+    let update = |options: Value| run(with(json!({"op":"update_report","document":made,"expected_revision":0,"report":report(json!([background, costs]))}), options));
+    let undo = |document: &Value, receipt: &Value| run(json!({"op":"undo_transaction","document":document,"expected_revision":document["revision"],"receipt":receipt}));
+    let checked = |document: &Value, [past, future]: [Vec<&Value>; 2]| execute_request(json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":1,"capacity_profile":"large","document":document,"past":past,"future":future,"history_boundary":null}}));
+
+    let told = update(json!({"successors": true}));
+    let successors = told["successors"].as_object().unwrap();
+    assert!(successors["slide-1"]["slide_id"] == "slide-2" && successors["slide-2"].is_null());
+    // The receipt leads back, and so do its names. What is on no slide any more has none.
+    let names = told["receipt"]["remade"]["names"].as_object().unwrap();
+    assert_eq!((names.len(), &names["slide-2"]["slide_id"]), (1, &json!("slide-1")));
+    let [there, back] = [&successors["slide-1"], &names["slide-2"]].map(|names| names["elements"].as_object().unwrap());
+    assert!(!there.is_empty() && there.len() == back.len() && there.iter().all(|(id, now)| back[now.as_str().unwrap()] == *id));
+
+    let undone = undo(&told["document"], &told["receipt"]);
+    assert_eq!((&undone["document"]["hash"], &undone["receipt"]["remade"]["names"]), (&made["hash"], &json!({"slide-1": successors["slide-1"]})));
+    let redone = undo(&undone["document"], &undone["receipt"]);
+    assert_eq!((&redone["document"]["hash"], &redone["receipt"]["remade"]), (&told["document"]["hash"], &told["receipt"]["remade"]));
+    for (document, histories) in [(&told["document"], [vec![&told["receipt"]], Vec::new()]), (&undone["document"], [Vec::new(), vec![&undone["receipt"]]])] {
+        let sent = json!(histories);
+        let envelope = checked(document, histories).unwrap();
+        assert_eq!(json!([envelope["past"], envelope["future"]]), sent);
+    }
+    let mut other = told["receipt"].clone();
+    other["remade"]["names"]["slide-2"]["slide_id"] = json!("x".repeat(81));
+    assert!(checked(&told["document"], [vec![&other], Vec::new()]).is_err());
+
+    // Nobody has asked for the names here.
+    let quiet = update(json!({}));
+    assert_eq!((quiet.get("successors"), &quiet["receipt"]["remade"]), (None, &json!({})));
+    assert_eq!(undo(&quiet["document"], &quiet["receipt"])["receipt"]["remade"], json!({}));
+    let edit = run(json!({"op":"transaction","document":made,"transaction":{"expected_revision":0,"expected_hash":made["hash"],"operations":[{"op":"replace","path":"/deck/title","value":"Another title"}]}}));
+    assert!(edit["receipt"].get("remade").is_none() && undo(&edit["document"], &edit["receipt"])["receipt"].get("remade").is_none());
+}
+
 /// A project of an earlier version still has its report where slides were added, moved or removed, and a caller can give a report to any slides. What the report
 /// has not made is not replaced, and nothing goes to the slide of another section.
 #[test]
@@ -1144,7 +1186,9 @@ fn a_caller_can_ask_what_each_slide_and_element_is_by_now() {
     let on = |was: usize, now: usize| ["title", "statement", "footer", "page"].iter().map(|name| (format!("s{was}-{name}"), json!(format!("s{now}-{name}")))).collect::<serde_json::Map<_, _>>();
     let successors = output.as_object_mut().unwrap().remove("successors");
     assert_eq!(successors, Some(json!({"slide-1": {"slide_id": "slide-3", "elements": on(1, 3)}, "slide-2": {"slide_id": "slide-1", "elements": on(2, 1)}, "slide-3": null})));
-    // Nobody gets them without asking, and the rest of the answer is the same.
+    // Nobody gets them without asking, neither in the answer nor in the receipt, and the rest is the same.
+    let names = output["receipt"]["remade"].as_object_mut().unwrap().remove("names");
+    assert_eq!(names.unwrap().as_object().unwrap().keys().collect::<Vec<_>>(), ["slide-1", "slide-3"]);
     assert_eq!(output, update(&document, changed));
 }
 
