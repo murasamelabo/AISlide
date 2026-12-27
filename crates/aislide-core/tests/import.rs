@@ -38,6 +38,26 @@ fn imported_text_geometry_edits_preserve_every_other_part() {
     assert!(reloaded["deck"]["slides"][2]["elements"].as_array().unwrap().iter().any(|element| element["text"] == "Edited imported title" && element["x"] == 70.0));
 }
 
+/// A document says where its horizontal bars begin. The file does not, so that this is no change of the chart, which can still be moved.
+#[test]
+fn a_bar_chart_of_an_imported_file_can_be_moved() {
+    let chart = json!({"type":"chart","id":"bars","x":80,"y":200,"width":600,"height":300,"kind":"bar","categories":["A","B"],"series":[{"name":"S","values":[1,2],"color":"2F6DB5"}],"options":{"category_axis":{"reverse":false}}});
+    let deck = json!({"version":1,"title":"Bars","width":1280,"height":720,"slides":[{"id":"one","title":"Bars","background":"FFFFFF","notes":"","elements":[chart]}]});
+    let file = execute_request(json!({"op":"export","deck":deck})).unwrap()["base64"].clone();
+    let document = execute_request(json!({"op":"import_document","id":"bars","base64":file})).unwrap()["document"].clone();
+    let place = document["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["type"] == "chart").unwrap();
+    assert_eq!(document["deck"]["slides"][0]["elements"][place]["options"], json!({"category_axis":{"reverse":false}}));
+    // An earlier version left it out.
+    let mut earlier = document.clone();
+    earlier["deck"]["slides"][0]["elements"][place].as_object_mut().unwrap().remove("options");
+    for document in [document, earlier] {
+        let changed = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"replace","path":format!("/deck/slides/0/elements/{place}/x"),"value":100}]}})).unwrap();
+        let saved = execute_request(json!({"op":"export_project","document":changed["document"]})).unwrap();
+        let again = execute_request(json!({"op":"import_pptx","base64":saved["base64"]})).unwrap();
+        assert_eq!(again["deck"]["slides"][0]["elements"][place]["x"], 100.0);
+    }
+}
+
 #[test]
 fn unsupported_import_changes_and_signed_edits_fail_closed() {
     let bytes = presentation();

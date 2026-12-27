@@ -1,5 +1,5 @@
 ﻿import { test, expect } from '@playwright/test';
-import { chartPicture, openSample } from './fixtures';
+import { chartPicture, openSample, waitForCoreOperation } from './fixtures';
 import sharp from 'sharp';
 import { readFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
@@ -32,9 +32,12 @@ test('a waterfall that was just inserted becomes columns', async ({ page }) => {
   await page.getByRole('button', { name: 'Insert Waterfall chart', exact: true }).click();
   const kind = page.getByLabel('Chart type', { exact: true });
   await expect(kind).toHaveValue('waterfall');
+  // The waterfall has four bars too, but what rises, what falls and a total have colors of their own there.
+  const bars = async () => { const { bars } = await chartPicture(page); return [bars.length, new Set(bars.map((bar) => bar.fill)).size]; };
+  await expect.poll(bars).toEqual([4, 3]);
   await kind.selectOption('column');
-  await page.getByRole('button', { name: 'Apply changes', exact: true }).click();
-  await expect.poll(async () => (await chartPicture(page)).bars.length).toBe(4);
+  await Promise.all([waitForCoreOperation(page, 'transaction'), page.getByRole('button', { name: 'Apply changes', exact: true }).click()]);
+  await expect.poll(bars).toEqual([4, 1]);
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(kind).toHaveValue('column');
 });

@@ -188,19 +188,23 @@ test('text behind a tab starts at the next stop that the words in front of it le
 });
 
 test('a tab is as wide in a turned shape, in a scaled group and in a thumbnail', async ({ page }) => {
-  const label = { ...text, width: 300, height: 60, text: 'Name:\tValue\t12', format: { paragraphs: [{ tabs: [{ position: 2286000, alignment: 'right' as const }], margin_left: 228600, indent: -228600, runs: [{ text: 'Name:\tValue\t12' }] }] } };
+  // The tabs are above the middle of their paragraph, so that a place below or above it must not count as one along the line.
+  const words = 'Name:\tValue\t12 and more words that go on in the lines below';
+  const label = { ...text, width: 300, height: 120, text: words, format: { paragraphs: [{ tabs: [{ position: 1428750, alignment: 'right' as const }], margin_left: 228600, indent: -228600, runs: [{ text: words }] }] } };
   await render(page, [
     { ...label, id: 'upright' },
     { ...label, id: 'turned', y: 300, visual: { rotation: 30, flip_v: true } },
     { ...bounds, id: 'group', x: 600, width: 450, height: 240, type: 'group', view_width: 600, view_height: 480, visual: { rotation: -20 }, children: [{ ...label, id: 'child', x: 40, y: 60 }] },
+    // A turned shape leans in a group that is stretched more in one direction: its lines and its height are no longer at a right angle.
+    { ...bounds, id: 'stretched', x: 500, y: 420, width: 600, height: 120, type: 'group', view_width: 400, view_height: 240, children: [{ ...label, id: 'leaning', x: 40, y: 60, visual: { rotation: 30 } }] },
   ]);
   const widths = async (place: string) => page.locator(`${place} .document-tab`).evaluateAll((tabs) => tabs.map((tab) => parseFloat(getComputedStyle(tab).letterSpacing)));
   const [first, second, ...others] = await widths('.slide-stage');
-  expect(others).toHaveLength(4);
+  expect(others).toHaveLength(6);
   expect(Math.abs(first - second)).toBeGreaterThan(1);
   others.forEach((width, index) => expect(Math.abs(width - (index % 2 ? second : first))).toBeLessThan(0.2));
   const small = await widths('.thumbnail');
-  expect(small).toHaveLength(6);
+  expect(small).toHaveLength(8);
   small.forEach((width, index) => expect(Math.abs(width - (index % 2 ? second : first))).toBeLessThan(0.6));
 });
 

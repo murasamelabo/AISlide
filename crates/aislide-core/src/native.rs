@@ -565,7 +565,8 @@ fn read_chart(package: &Package, part: &str, node: Node<'_, '_>, id: String, bou
     let targets = relationship_targets(package, part, if extended { "chartEx" } else { "chart" })?;
     let path = targets.get(relationship).ok_or_else(|| Error::Invalid("chart target missing".into()))?;
     let document = parse(package.text(path)?)?;
-    let (kind, categories, series, options) = crate::charts::read(&document, color)?;
+    let (kind, categories, series, mut options) = crate::charts::read(&document, color)?;
+    crate::chart_style::say_order(kind, &mut options);
     let [x, y, width, height] = bounds;
     Ok(Element::Chart { id, x, y, width, height, kind, categories, series, options })
 }

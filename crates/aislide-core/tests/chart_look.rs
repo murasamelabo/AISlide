@@ -644,8 +644,7 @@ fn whoever_wants_the_first_bar_at_the_bottom_gets_it() {
     for kind in ["bar", "stacked_bar", "percent_stacked_bar"] {
         let (bars, turned) = (add(&new_deck(None), json!([chart(kind)])), add(&new_deck(None), json!([with(chart(kind), "options", up.clone())])));
         assert_eq!((order(&bars).as_str(), order(&turned).as_str()), ("maxMin", "minMax"), "{kind}");
-        // The deck says it as before, by saying nothing.
-        assert!(first(&turned)["options"]["category_axis"].is_null(), "{kind}: {}", first(&turned)["options"]);
+        assert_eq!(first(&turned)["options"]["category_axis"], json!({"reverse":false}), "{kind}");
         assert_eq!(order(&edit(&turned, json!({"options":{"legend":"top"}}))), "minMax", "{kind}: another edit");
         let columns = add(&new_deck(None), json!([chart("column")]));
         for (document, fields, expected) in [
@@ -656,6 +655,53 @@ fn whoever_wants_the_first_bar_at_the_bottom_gets_it() {
             assert_eq!(order(&edit(document, fields.clone())), expected, "{kind}: {fields}");
         }
     }
+}
+
+/// What a caller reads and gives back is the same chart: the look would turn bars that say nothing about their order.
+#[test]
+fn bars_that_were_read_and_put_in_again_keep_their_order() {
+    let said = |chart: &Value| chart["options"]["category_axis"].clone();
+    let bottom = json!({"reverse":false});
+    for kind in ["bar", "stacked_bar", "percent_stacked_bar", "bar3d"] {
+        let made = add(&new_deck(None), json!([with(chart(kind), "options", json!({"category_axis":bottom}))]));
+        // Raw data say what the file has, which begins at the bottom unless they turn the axis.
+        let raw = with(chart(kind), "series", json!([{"name":"Actual","values":[12, 24, 18, 30],"color":"2F6DB5"}]));
+        let deck = json!({"version":1,"title":"Raw","width":1280,"height":720,"slides":[{"id":"slide-1","title":"Raw","background":"FFFFFF","notes":"","elements":[raw]}]});
+        let written = execute_request(json!({"op":"new_document","id":"raw","deck":deck})).unwrap();
+        for (route, document) in [("made", made.clone()), ("opened", reopen(&export(&made))), ("raw", written.clone()), ("raw and opened", reopen(&export(&written)))] {
+            assert_eq!(said(first(&document)), bottom, "{kind}, {route}");
+            let again = add(&document, json!([with(first(&document).clone(), "id", json!("again"))]));
+            let charts = all_charts(&again["deck"]["slides"][0]["elements"]);
+            assert_eq!([said(charts[0]), said(charts[1])], [bottom.clone(), bottom.clone()], "{kind}, {route}, put in again");
+            assert_eq!(chart_xml(&again).matches("maxMin").count(), 0, "{kind}, {route}");
+        }
+        // Columns stand in the usual order without a word about it.
+        let columns = edit(&made, json!({"kind":"column"}));
+        assert_eq!(said(first(&columns)), Value::Null, "{kind} as columns");
+    }
+    let columns = add(&new_deck(None), json!([with(chart("column"), "options", json!({"category_axis":bottom,"primary_axis":bottom,"legend":"top"}))]));
+    let options = &first(&columns)["options"];
+    assert_eq!([&options["category_axis"], &options["primary_axis"], &options["legend"]], [&Value::Null, &Value::Null, &json!("top")]);
+}
+
+/// A document of an earlier version leaves out that its bars begin at the bottom. It is the same document: its hash holds, and so do its edits and their receipts.
+#[test]
+fn a_document_that_leaves_the_order_of_its_bars_out_is_the_same_document() {
+    let document = add(&new_deck(None), json!([with(chart("bar"), "options", json!({"category_axis":{"reverse":false}})), words()]));
+    let mut older = document.clone();
+    older["deck"]["slides"][0]["elements"][0]["options"].as_object_mut().unwrap().remove("category_axis").unwrap();
+    let request = |document: &Value| {
+        let edit = json!([{"op":"set_text_style","slide_id":"slide-1","ids":["words"],"style":{"bold":true}}]);
+        execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":edit})).unwrap()
+    };
+    let (now, before) = (request(&document), request(&older));
+    assert_eq!(before, now);
+    assert_eq!(first(&before["document"])["options"]["category_axis"], json!({"reverse":false}));
+    let undone = execute_request(json!({"op":"undo_transaction","document":before["document"],"expected_revision":before["document"]["revision"],"receipt":before["receipt"]})).unwrap();
+    assert_eq!(undone["document"]["hash"], older["hash"]);
+    // To say it is no change of such a chart.
+    let same = execute_request(json!({"op":"apply_operations","document":older,"expected_revision":older["revision"],"expected_hash":older["hash"],"operations":[{"op":"update_chart","slide_id":"slide-1","id":"chart","options":{"category_axis":{"reverse":false}}}]})).unwrap();
+    assert_eq!((&same["document"]["hash"], &same["document"]["revision"]), (&older["hash"], &older["revision"]));
 }
 
 #[test]
@@ -1189,6 +1235,8 @@ fn the_order_of_bars_goes_with_them_in_a_raw_edit_too() {
     // An order that somebody has given stays, in a later raw edit and in the call that changes the kind.
     let own = edit(&line, json!({"options":{"category_axis":{"reverse":true}}})); assert!(reversed(&turned(&own, "column")));
     assert!(reversed(&edit(&bars, json!({"kind":"line","options":{"category_axis":{"reverse":true}}}))));
+    let mut below = first(&line).clone(); below["kind"] = json!("bar"); below["options"]["category_axis"] = json!({"reverse":false});
+    assert!(!reversed(&replace(&line, "/deck/slides/0/elements/0", below)), "an edit that says it gets it");
 }
 
 #[test]

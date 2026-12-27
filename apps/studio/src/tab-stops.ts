@@ -40,11 +40,15 @@ function widthBehind(runs: HTMLElement, tab: HTMLElement, decimal: boolean): num
   return width
 }
 
-/** How a pixel to the right in an element goes on the screen. Slides are scaled, and shapes may be turned. */
-function alongLine(element: HTMLElement): [number, number] {
+/**
+ * How far along its lines a place in an element lies from another one, which is so far to the right and so far down on the screen. Slides are scaled, shapes may be
+ * turned, and a group may be stretched more in one direction, so that its turned shapes lean. It is nothing where the element does not show.
+ */
+function alongLine(element: HTMLElement): ((right: number, down: number) => number) | null {
   let matrix = new DOMMatrix()
   for (let node: HTMLElement | null = element; node; node = node.parentElement) matrix = new DOMMatrix(getComputedStyle(node).transform).multiply(matrix)
-  return [matrix.a, matrix.b]
+  const { a, b, c, d } = matrix, area = a * d - b * c
+  return area ? (right, down) => (d * right - c * down) / area : null
 }
 
 function middle(element: HTMLElement): [number, number] {
@@ -61,9 +65,8 @@ export function placeTabs(runs: HTMLElement, stops: TabStop[], margin: number): 
   const paragraph = runs.closest<HTMLElement>('.document-paragraph')
   if (!paragraph) return 0
   const width = parseFloat(getComputedStyle(paragraph).width) || 0
-  const [right, down] = alongLine(paragraph)
-  const scale = right * right + down * down
-  if (!width || !scale) return 0
+  const along = alongLine(paragraph)
+  if (!width || !along) return 0
   const tabs = [...runs.querySelectorAll<HTMLElement>('.document-tab')].map((tab) => ({ tab, space: widthOf(' ', tab) }))
   const alignment = paragraph.style.textAlign
   // Stops are places in a left-aligned line; the line is moved as a whole afterwards.
@@ -72,7 +75,7 @@ export function placeTabs(runs: HTMLElement, stops: TabStop[], margin: number): 
   for (const { tab, space } of tabs) {
     // The middle of a box stays its middle when the box is turned, and this one has no width yet.
     const [x, y] = middle(tab), [centerX, centerY] = middle(paragraph)
-    const start = width / 2 + ((x - centerX) * right + (y - centerY) * down) / scale
+    const start = width / 2 + along(x - centerX, y - centerY)
     const reached = margin + start + SAME_PLACE
     const stop = stops.find(({ place }) => place > reached) ?? { place: (Math.floor(reached / INCH) + 1) * INCH, alignment: 'left' }
     const before = stop.alignment === 'left' ? 0 : SAME_PLACE + widthBehind(runs, tab, stop.alignment === 'decimal') / (stop.alignment === 'center' ? 2 : 1)

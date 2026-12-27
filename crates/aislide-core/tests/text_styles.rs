@@ -1322,6 +1322,75 @@ fn a_shrunk_text_gets_another_scale_with_another_font_of_the_theme() {
     assert_eq!(fit(&colored), fit(&document));
 }
 
+/// `document` with another font for all the texts that follow the theme.
+fn in_font(document: &Value, font: &str) -> Value {
+    redesign(document, |design| {
+        for theme in std::iter::once("/theme".to_owned()).chain((0..design["masters"].as_array().unwrap().len()).map(|master| format!("/masters/{master}/theme"))) {
+            if let Some(theme) = design.pointer_mut(&theme).filter(|theme| !theme.is_null()) { theme["fonts"]["major"] = json!(font); theme["fonts"]["minor"] = json!(font); }
+        }
+    })
+}
+
+/// Two fonts can set a title alike at the scale that it has, and only one of them needs that scale.
+#[test]
+fn a_shrunk_title_gets_its_size_back_with_a_font_that_needs_less_room() {
+    // One line of it has room in the frame at its full size, and two lines have not.
+    let title = |words: usize, run: &str| {
+        let shape = shape(2, "Title", Some(r#"type="title""#), Some([838_200, 365_125, 10_515_600, 762_000]), "", &paragraph(0, &["lilt"; 32][..words].join(" ")));
+        Deck { slide: shape.replace("<a:bodyPr/>", "<a:bodyPr><a:normAutofit/></a:bodyPr>").replace(r#" dirty="0"/>"#, &format!(r#" dirty="0">{run}</a:rPr>"#)), ..Default::default() }.open()
+    };
+    let at = |document: &Value| format!("/slides/{}/elements/{}/format/autofit", index(document), position(slide(document), "Title"));
+    let scaled = |document: &Value, scale: u32| transaction(document, json!([{"op":"add","path":format!("/deck{}", at(document)),"value":{"font_scale":scale,"line_reduction":0}}]))["document"].clone();
+    let fits = |document: &Value, scale: u32| {
+        let mut deck = document["deck"].clone(); *deck.pointer_mut(&at(document)).unwrap() = json!({"font_scale":scale,"line_reduction":0});
+        let measured = execute_request(json!({"op":"measure_layout","deck":deck})).unwrap();
+        let entry = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["slide_id"] == "slide-3" && entry["element_id"] == "Title").unwrap();
+        entry["measured_height"].as_f64().unwrap() <= entry["height"].as_f64().unwrap()
+    };
+    let scale = |document: &Value| text(document, "Title")["format"]["autofit"]["font_scale"].as_u64().unwrap();
+    // All letters of the first font are as wide as its widest one. Where neither is installed, both are the same font, and nothing changes.
+    let [wide, narrow] = ["Courier New", "Arial"];
+    let Some((words, document)) = (4..=32).map(|words| (words, in_font(&title(words, ""), wide))).find(|(_, document)| fits(document, 62_500) && !fits(document, 70_000)) else { panic!("no title fits its frame at 62.5% and not at 70%") };
+    if !fits(&in_font(&document, narrow), 100_000) { return; }
+    let shrunk = scaled(&document, 62_500);
+    let whole = in_font(&shrunk, narrow);
+    assert_eq!((scale(&shrunk), scale(&whole)), (62_500, 100_000), "{words} words");
+    assert_eq!(scale(&in_font(&whole, wide)), 62_500, "{words} words");
+    // A title with a font of its own shows the same with every theme.
+    let own = scaled(&in_font(&title(words, &format!(r#"<a:latin typeface="{wide}"/>"#)), wide), 55_000);
+    assert_eq!(scale(&in_font(&own, narrow)), 55_000);
+}
+
+/// A shape without a padding has its text in the text rectangle of its form, which can change while the frame stays.
+#[test]
+fn a_shrinking_text_gets_another_scale_with_another_form_of_its_shape() {
+    let own = execute_request(json!({"op":"create_presentation","id":"own","title":"Own deck"})).unwrap();
+    let slide = own["deck"]["slides"][0]["id"].clone();
+    let words = "A long text that needs quite some lines in the narrow middle of this arrow ".repeat(6);
+    let arrow = json!({"type":"shape","id":"arrow","x":80,"y":200,"width":630,"height":210,"preset":"chevron","fill":"EEF1FB","stroke":"2F6DB5","stroke_width":1,"rotation":0,"text":words.trim_end(),"font_size":24,"color":"112233","bold":false,"format":{"autofit":{"font_scale":100_000}}});
+    let document = edit(&own, json!([{"op":"add_elements","slide_id":slide,"elements":[arrow]}]));
+    let place = document["deck"]["slides"][0]["elements"].as_array().unwrap().len() - 1;
+    let shown = |document: &Value| document["deck"]["slides"][0]["elements"][place].clone();
+    assert_eq!((&shown(&document)["id"], &shown(&document)["format"]["padding"]), (&json!("arrow"), &Value::Null));
+    let scale = |document: &Value| shown(document)["format"]["autofit"]["font_scale"].as_u64().unwrap();
+    let pointed = |document: &Value, value: i32| edit(document, json!([{"op":"set_shape_adjustment","slide_id":slide,"id":"arrow","adjustment":{"name":"adj","value":value}}]));
+    let blunt = pointed(&document, 5_000);
+    let sharp = pointed(&blunt, 90_000);
+    assert!(scale(&sharp) < scale(&blunt), "{} and {}", scale(&sharp), scale(&blunt));
+    for document in [&blunt, &sharp] {
+        let measured = execute_request(json!({"op":"measure_layout","deck":document["deck"]})).unwrap();
+        let entry = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["element_id"] == "arrow").unwrap();
+        assert_eq!(entry["overflow"], false, "{entry}");
+    }
+    assert_eq!(scale(&pointed(&sharp, 5_000)), scale(&blunt));
+    // Another form, with the same frame.
+    let plain = transaction(&sharp, json!([{"op":"replace","path":format!("/deck/slides/0/elements/{place}/preset"),"value":"rect"},{"op":"remove","path":format!("/deck/slides/0/elements/{place}/visual")}]))["document"].clone();
+    assert!(scale(&plain) > scale(&sharp), "{} and {}", scale(&plain), scale(&sharp));
+    // Another place changes nothing.
+    let moved = edit(&sharp, json!([{"op":"set_frame","slide_id":slide,"id":"arrow","frame":{"x":120,"y":200,"width":630,"height":210}}]));
+    assert_eq!(scale(&moved), scale(&sharp));
+}
+
 /// The preview of a single element, with which the editor shows a warped text, draws it as the slide does.
 #[test]
 fn the_preview_of_one_element_goes_by_its_scale() {

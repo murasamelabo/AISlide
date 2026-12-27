@@ -118,7 +118,7 @@ impl Placed<'_> {
     }
 }
 
-/// Gives a text that PowerPoint shrinks, and that an edit changed or gave another font by way of the theme, the scale that fits it now. `before`
+/// Gives a text that PowerPoint shrinks, and that an edit changed, or gave another area in its form or another font by way of the theme, the scale that fits it now. `before`
 /// is the deck before the edit, and `origin` the file it was opened from. A scale that the edit itself gave stays, and so does that of a text
 /// with fields, whose words change without an edit, and that of a text that the file sets in another way than it is measured here.
 pub(crate) fn refit(origin: Option<&ImportedOrigin>, before: &Deck, after: &mut Deck) -> Result<()> {
@@ -133,7 +133,10 @@ pub(crate) fn refit(origin: Option<&ImportedOrigin>, before: &Deck, after: &mut 
             if format(old).and_then(|format| format.autofit) != Some(fit) || crate::fields::has_fields(element) { continue; }
             let (was, now) = (Placed { deck: before, slide: source, element: old }, Placed { deck: &*after, slide, element });
             let same_fonts = match (was.theme(), now.theme()) { (Some(was), Some(now)) => crate::line_ends::same_fonts([was, now]), (None, None) => true, _ => false };
-            if resized(old, element) || !same_fonts && was.heights(&[fit]) != now.heights(&[fit]) { changed.push((index, was, now, fit)); }
+            // The form of a shape can change while its frame stays. Fonts that set a text alike at its own scale may do so no longer at a larger one, which fits by now.
+            let area = |element: &Element| { let [.., width, height] = element.content_frame(); (width, height) };
+            let other_lines = || { let steps = up_to(&now, fit); was.heights(&steps) != now.heights(&steps) };
+            if resized(old, element) || area(old) != area(element) || !same_fonts && other_lines() { changed.push((index, was, now, fit)); }
         }
     }
     if changed.is_empty() { return Ok(()); }
@@ -151,6 +154,26 @@ pub(crate) fn refit(origin: Option<&ImportedOrigin>, before: &Deck, after: &mut 
 
 fn set(element: &mut Element, fit: Autofit) { if let Element::Text { format, .. } | Element::Shape { format, .. } = element { format.autofit = Some(fit); } }
 
+/// The scales that a text can get after `fit`, from the largest one down.
+fn steps(text: &Placed<'_>, fit: Autofit) -> Vec<Autofit> {
+    // With the size PowerPoint takes from the space between the lines, but for a title. It may take nothing but that space.
+    let title = format(text.element).and_then(|format| format.placeholder.as_ref()).is_some_and(|placeholder| placeholder.kind == PlaceholderKind::Title);
+    let line_reduction = |scale: u32| if fit != Autofit::FULL { fit.line_reduction } else if title { 0 } else if scale > 85_000 { 10_000 } else { 20_000 };
+    let mut scales: Vec<u32> = (SMALLEST..WHOLE).step_by(STEP as usize).chain([fit.font_scale].into_iter().filter(|scale| *scale < WHOLE)).collect();
+    scales.sort_unstable(); scales.dedup();
+    let mut steps = vec![Autofit::FULL];
+    if fit != Autofit::FULL && fit.font_scale == WHOLE { steps.push(fit); }
+    steps.extend(scales.into_iter().rev().map(|font_scale| Autofit { font_scale, line_reduction: line_reduction(font_scale) }));
+    steps
+}
+
+/// The scale that a text has and all the larger ones.
+fn up_to(text: &Placed<'_>, fit: Autofit) -> Vec<Autofit> {
+    let mut steps = steps(text, fit);
+    if let Some(at) = steps.iter().position(|step| *step == fit) { steps.truncate(at + 1); }
+    steps
+}
+
 /// The largest step with which the new text fits. PowerPoint took the largest one with which the old text did, and it does not set its lines
 /// exactly as AISlide does. Where the old text is too high for its frame here as well with the next larger step, both agree, and the frame is
 /// the measure. So a text gets its scale back when an edit is taken back. Otherwise the lines of PowerPoint take more than these, and the old
@@ -158,14 +181,7 @@ fn set(element: &mut Element, fit: Autofit) { if let Element::Text { format, .. 
 /// may not have fitted it: there the frame counts, with what the lines of PowerPoint may take more than these. Where no step fits, as with an
 /// exact line spacing, which has no scale, a text is not made smaller for nothing.
 fn next(old: Placed<'_>, new: Placed<'_>, fit: Autofit) -> Autofit {
-    // With the size PowerPoint takes from the space between the lines, but for a title. It may take nothing but that space.
-    let title = format(new.element).and_then(|format| format.placeholder.as_ref()).is_some_and(|placeholder| placeholder.kind == PlaceholderKind::Title);
-    let line_reduction = |scale: u32| if fit != Autofit::FULL { fit.line_reduction } else if title { 0 } else if scale > 85_000 { 10_000 } else { 20_000 };
-    let mut scales: Vec<u32> = (SMALLEST..WHOLE).step_by(STEP as usize).chain([fit.font_scale].into_iter().filter(|scale| *scale < WHOLE)).collect();
-    scales.sort_unstable(); scales.dedup();
-    let mut steps = vec![Autofit::FULL];
-    if fit != Autofit::FULL && fit.font_scale == WHOLE { steps.push(fit); }
-    steps.extend(scales.into_iter().rev().map(|font_scale| Autofit { font_scale, line_reduction: line_reduction(font_scale) }));
+    let steps = steps(&new, fit);
     let larger = steps.iter().position(|step| *step == fit).and_then(|at| at.checked_sub(1)).map(|at| steps[at]);
     let measured = old.heights(&std::iter::once(fit).chain(larger).collect::<Vec<_>>());
     let ([Some(before), ..], [Some(full)]) = (&measured[..], &new.heights(&steps[..1])[..]) else { return fit };

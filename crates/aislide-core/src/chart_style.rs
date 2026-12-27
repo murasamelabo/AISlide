@@ -636,6 +636,7 @@ fn styled(elements: &[Element]) -> bool { crate::model::element_list(elements).i
 /// parts, which depend on the theme and the page.
 pub(crate) fn complete_deck(deck: &mut Deck) {
     color_deck(deck);
+    say_orders(deck);
     for index in 0..deck.slides.len() {
         if !styled(&deck.slides[index].elements) { continue; }
         let page = Page::of(deck, &deck.slides[index]);
@@ -724,6 +725,7 @@ pub(crate) fn dress(kind: ChartKind, categories: &[String], series: &mut [ChartS
     if kind.is_extended() { return fill_label_colors(kind, categories, series, options, setting.theme, setting.background); }
     // A list of bars is read from the top, but Office starts at the bottom. Who wants that says so.
     from_the_top(kind, options);
+    say_order(kind, options);
     choose(kind, categories, series, options, size, setting.direct, false);
     fill_label_colors(kind, categories, series, options, setting.theme, setting.background);
 }
@@ -732,6 +734,36 @@ pub(crate) fn dress(kind: ChartKind, categories: &[String], series: &mut [ChartS
 pub(crate) fn from_the_top(kind: ChartKind, options: &mut ChartOptions) {
     let turned = &mut options.category_axis.reverse;
     if kind.is_horizontal() && turned.told().is_none() { *turned = true.into(); }
+}
+
+/// Lets a finished chart say in which order its horizontal bars stand, also where they begin at the bottom. The look would turn them in a chart that is made from an
+/// answer that leaves this out. Other axes that are not turned say nothing.
+pub(crate) fn say_order(kind: ChartKind, options: &mut ChartOptions) {
+    for axis in [&mut options.primary_axis, &mut options.secondary_axis, &mut options.category_axis] { if !axis.reverse.is_on() { axis.reverse = Default::default(); } }
+    let turned = &mut options.category_axis.reverse;
+    if kind.is_horizontal() && !turned.is_on() { *turned = false.into(); }
+}
+
+/// `say_order` for all the charts of a deck. It changes no hash (`canonical`), so that it also holds for a document of an earlier version.
+pub(crate) fn say_orders(deck: &mut Deck) {
+    fn visit(elements: &mut [Element]) {
+        for element in elements {
+            match element {
+                Element::Chart { kind, options, .. } => say_order(*kind, options),
+                Element::Group { children, .. } => visit(children),
+                _ => {}
+            }
+        }
+    }
+    let templates = deck.design.iter_mut().flat_map(|design| design.masters.iter_mut().map(|master| &mut master.elements).chain(design.layouts.iter_mut().map(|layout| &mut layout.elements)));
+    for elements in deck.slides.iter_mut().map(|slide| &mut slide.elements).chain(templates) { visit(elements); }
+}
+
+/// The deck of a document that somebody gives back. One of an earlier version says nothing where its bars begin at the bottom.
+pub(crate) fn finished<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Deck, D::Error> {
+    let mut deck = <Deck as serde::Deserialize>::deserialize(deserializer)?;
+    say_orders(&mut deck);
+    Ok(deck)
 }
 
 /// The labels that can take the place of the value axis: values on the bars of one series, shares on the parts of a whole.
@@ -1037,8 +1069,10 @@ pub(crate) fn settle_deck(document: &crate::document::Document, deck: &mut Deck)
                         if style.fall_color == was.fall_color && was.fall_color.as_deref().is_some_and(|fall| fall == counterpart(&old.theme, beneath)) { style.fall_color = None; }
                     }
                     let (chosen, asked) = (Chosen::of(*before, names, values, chosen, size), Asked::of(&slide.id, id));
-                    // A call that names the chart has turned it already, and what the call says about the order comes over that.
-                    if asked.is_none() && options.style.is_some() { turn(&chosen, kind, options); }
+                    // A call that names the chart has turned it already, and what the call says about the order comes over that. A finished chart of another kind
+                    // than horizontal bars does not say `false`: there the edit does.
+                    let told = !before.is_horizontal() && options.category_axis.reverse.told() == Some(false);
+                    if asked.is_none() && !told && options.style.is_some() { turn(&chosen, kind, options); }
                     repair(&chosen, kind, categories, series, options, size);
                     if asked != Some(true) { reveal(&chosen, options); }
                 }

@@ -584,7 +584,7 @@ pub(crate) fn resource_changes(package: &mut Package, binding: &NativePart, befo
         let needed = match (previous, element) {
             (Some(Element::Chart { kind: old_kind, categories: old_categories, series: old_series, options: old_options, .. }), Element::Chart { kind, categories, series, options, .. }) => {
                 if old_kind.is_extended() != kind.is_extended() { return Err(Error::Unsupported("native chart/chartEx conversion requires a new chart object".into())); }
-                let changed = old_kind != kind || old_categories != categories || !equal(old_series, series)? || !equal(old_options, options)?;
+                let changed = old_kind != kind || old_categories != categories || !equal(old_series, series)? || old_options != options;
                 if changed && !chart_is_representable(package, binding, element.bounds().0, *old_kind, old_categories, old_series, old_options)? { return Err(Error::Unsupported("custom native chart settings or workbook changes are preserved; data/style replacement is not safely representable".into())); }
                 changed
             }
@@ -1465,7 +1465,7 @@ fn patch_element(xml: &str, node: Node<'_, '_>, old: &Element, new: &Element, id
             })?;
         }
         (Element::Chart { kind, categories, series, options, .. }, Element::Chart { kind: next_kind, categories: next_categories, series: next_series, options: next_options, .. }) => {
-            if kind != next_kind || categories != next_categories || !equal(series, next_series)? || !equal(options, next_options)? {
+            if kind != next_kind || categories != next_categories || !equal(series, next_series)? || options != next_options {
                 let namespace = if kind.is_extended() { crate::chart_extended::NS } else { crate::native::C };
                 let chart = node.descendants().find(|node| node.has_tag_name((namespace, "chart"))).ok_or_else(|| Error::Invalid("chart reference missing".into()))?;
                 let attribute = chart.attributes().find(|attribute| attribute.namespace() == Some(crate::native::R) && attribute.name() == "id").ok_or_else(|| Error::Invalid("chart relationship missing".into()))?;

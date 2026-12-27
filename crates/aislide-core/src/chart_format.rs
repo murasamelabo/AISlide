@@ -10,14 +10,14 @@ pub use presentation::*;
 pub enum ChartAxis { #[default] Primary, Secondary }
 
 /// Whether an axis runs the other way. An author who says `false` is told from one who says nothing, for whom the look of a chart chooses. A finished chart is the same
-/// with both.
+/// with both. Its horizontal bars say `false` where they begin at the bottom (`chart_style::say_order`), so that they keep their order in a chart that is made from it.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(from = "bool", into = "bool")]
 pub struct Turned(Option<bool>);
 
 impl Turned {
     pub fn is_on(&self) -> bool { self.0 == Some(true) }
-    fn is_off(&self) -> bool { !self.is_on() }
+    fn untold(&self) -> bool { self.0.is_none() }
     /// What the author says about it, if anything.
     pub(crate) fn told(self) -> Option<bool> { self.0 }
 }
@@ -40,7 +40,7 @@ pub struct AxisOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_base: Option<f64>,
     /// Leave this out for the usual order, in which horizontal bars begin at the top. With `false` they begin at the bottom.
-    #[serde(default, skip_serializing_if = "Turned::is_off")]
+    #[serde(default, skip_serializing_if = "Turned::untold")]
     #[schemars(with = "bool")]
     pub reverse: Turned,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,7 +49,10 @@ pub struct AxisOptions {
     pub label_position: Option<AxisLabelPosition>,
 }
 
-impl AxisOptions { pub fn is_default(&self) -> bool { *self == Self::default() } }
+impl AxisOptions {
+    pub fn is_default(&self) -> bool { *self == Self::default() }
+    fn says_nothing(&self) -> bool { self.is_default() && self.reverse.untold() }
+}
 
 /// `low` keeps category labels at the plot edge when bars extend to both sides of zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -90,11 +93,11 @@ pub struct DataLabels {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChartOptions {
-    #[serde(default, skip_serializing_if = "AxisOptions::is_default")]
+    #[serde(default, skip_serializing_if = "AxisOptions::says_nothing")]
     pub primary_axis: AxisOptions,
-    #[serde(default, skip_serializing_if = "AxisOptions::is_default")]
+    #[serde(default, skip_serializing_if = "AxisOptions::says_nothing")]
     pub secondary_axis: AxisOptions,
-    #[serde(default, skip_serializing_if = "AxisOptions::is_default")]
+    #[serde(default, skip_serializing_if = "AxisOptions::says_nothing")]
     pub category_axis: AxisOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend: Option<LegendPosition>,
@@ -191,21 +194,8 @@ pub struct HierarchyOptions {
 impl ChartOptions {
     pub fn is_default(&self) -> bool { *self == Self::default() }
 
-    /// The axes that an author does not want to be turned, by their names.
-    fn unturned(&self) -> impl Iterator<Item = &'static str> + '_ {
-        [("primary_axis", &self.primary_axis), ("secondary_axis", &self.secondary_axis), ("category_axis", &self.category_axis)].into_iter().filter(|(_, axis)| axis.reverse.told() == Some(false)).map(|(name, _)| name)
-    }
-
-    pub(crate) fn says_nothing(&self) -> bool { self.is_default() && self.unturned().next().is_none() }
-
-    /// The options as their author gave them. A finished chart does not say that an axis is not turned. A report does, for its charts are made anew from it, and the look
-    /// would choose then.
-    pub(crate) fn as_said<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        if self.unturned().next().is_none() { return self.serialize(serializer); }
-        let mut options = serde_json::to_value(self).map_err(serde::ser::Error::custom)?;
-        for axis in self.unturned() { options[axis]["reverse"] = false.into(); }
-        options.serialize(serializer)
-    }
+    /// Whether nothing is said here, not even that an axis is not turned.
+    pub(crate) fn says_nothing(&self) -> bool { self.is_default() && [&self.primary_axis, &self.secondary_axis, &self.category_axis].into_iter().all(AxisOptions::says_nothing) }
 }
 
 /// The texts that a chart shows as labels, each with its place in the definition of the chart.

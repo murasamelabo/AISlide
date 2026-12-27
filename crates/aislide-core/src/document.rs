@@ -14,6 +14,7 @@ pub struct Document {
     #[serde(default, skip_serializing)]
     pub capacity_profile: crate::limits::CapacityProfile,
     pub version: u32, pub id: String, pub revision: u64, pub hash: String,
+    #[serde(deserialize_with = "crate::chart_style::finished")]
     pub deck: Deck, pub sources: Vec<SourceDocument>, pub bindings: Vec<SourceBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub references: Option<crate::references::ReferenceState>,
@@ -224,6 +225,7 @@ fn seal(document: &mut Document) -> Result<()> {
 
 fn seal_with_previous(document: &mut Document, previous: Option<&Deck>) -> Result<()> {
     let _phase = crate::timing::span(crate::timing::Phase::Seal);
+    crate::chart_style::say_orders(&mut document.deck);
     // Sealing reads the document and writes three things: which part records and which source bindings are stale, and the hash.
     let mut parts = std::mem::take(&mut document.parts);
     let mut bindings = std::mem::take(&mut document.bindings);

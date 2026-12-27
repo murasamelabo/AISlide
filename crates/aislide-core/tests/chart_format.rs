@@ -607,7 +607,9 @@ fn original_ten_defaults_and_noop_are_preserved() {
         input["slides"][0]["elements"][0]["options"] = json!({});
         assert_eq!(package(input).save().unwrap(), original.save().unwrap());
         let document = open(&original);
-        assert!(document["deck"]["slides"][0]["elements"][0].get("options").is_none(), "{kind}");
+        // Horizontal bars say where they begin, and nothing else is said.
+        let shown = document["deck"]["slides"][0]["elements"][0].get("options").cloned();
+        assert_eq!(shown, (kind == "bar" || kind == "stacked_bar").then(|| json!({"category_axis":{"reverse":false}})), "{kind}");
         let output = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
         assert_eq!(STANDARD.decode(output["base64"].as_str().unwrap()).unwrap(), original.save().unwrap());
         assert_workbook_caches(&original, "ppt/charts/chart1.xml", "ppt/embeddings/chart1.xlsx");
