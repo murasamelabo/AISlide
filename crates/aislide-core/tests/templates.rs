@@ -742,11 +742,15 @@ fn a_thmx_with_a_system_color_without_its_value_says_that_it_is_shown_nearly() {
         if let Some(include) = include_warnings { request["include_warnings"] = include.into(); }
         aislide_core::execute_request(request).map_err(|error| error.to_string())
     };
-    for (color, shown, told) in [("<a:sysClr val=\"btnFace\"/>", "F0F0F0", 1), ("<a:sysClr val=\"btnFace\" lastClr=\"ECE9D8\"/>", "ECE9D8", 0), ("<a:sysClr val=\"window\"/>", "FFFFFF", 0), ("<a:srgbClr val=\"2F6DB5\"/>", "2F6DB5", 0)] {
+    for (color, shown, told) in [
+        ("<a:sysClr val=\"btnFace\"/>", "F0F0F0", Some("(accent1 is btnFace)")), ("<a:sysClr val=\"btnFace\" lastClr=\"ECE9D8\"/>", "ECE9D8", None),
+        ("<a:sysClr val=\"window\"/>", "FFFFFF", Some("(accent1 is window)")), ("<a:sysClr val=\"windowText\"/>", "000000", Some("(accent1 is windowText)")), ("<a:sysClr val=\"window\" lastClr=\"FFFFFF\"/>", "FFFFFF", None),
+        ("<a:srgbClr val=\"2F6DB5\"/>", "2F6DB5", None),
+    ] {
         let answer = import(color, Some(true)).unwrap();
         assert_eq!(answer["document"]["deck"]["design"]["theme"]["colors"]["accent1"], shown, "{color}");
         let warnings: Vec<&str> = answer["warnings"].as_array().unwrap().iter().map(|warning| warning.as_str().unwrap()).collect();
-        assert!(warnings.len() == told && warnings.iter().all(|warning| warning.starts_with("THEME_COLORS_APPROXIMATED: theme/theme/theme1.xml") && warning.contains("(accent1 is btnFace)")), "{color}: {warnings:?}");
+        assert!(warnings.len() == usize::from(told.is_some()) && warnings.iter().all(|warning| warning.starts_with("THEME_COLORS_APPROXIMATED: theme/theme/theme1.xml") && warning.contains(told.unwrap())), "{color}: {warnings:?}");
         // Who does not ask for the warnings gets the document alone, as before.
         for include in [None, Some(false)] { assert_eq!(import(color, include).unwrap(), answer["document"], "{color}"); }
     }

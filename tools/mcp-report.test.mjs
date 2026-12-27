@@ -22,6 +22,7 @@ async function realServer(run) {
     await client.connect(transport);
     await run({
       directory, picture,
+      async tools() { return (await client.listTools()).tools; },
       async call(name, input) {
         const response = await raw(name, input);
         assert.ok(!response.isError, `${name}: ${JSON.stringify(response.content).slice(0, 2000)}`);
@@ -105,6 +106,14 @@ test('one call of compile_report makes a slide of every layout, with icons by na
     assert.deepEqual((await call('get_document', { deck_id: opened.deck_id })).parts.map(({ spec, stale }) => [spec.preset, stale]), parts.map(({ spec, stale }) => [spec.preset, stale]));
     const { issues } = await call('measure_layout', { deck_id });
     assert.deepEqual(issues.filter(({ code }) => code === 'TEXT_OVERFLOW'), []);
+  });
+});
+
+test('compile_report says that it can take edits away for good, for clients that ask before such a call', { timeout: 120000 }, async () => {
+  await realServer(async ({ tools }) => {
+    const listed = await tools();
+    assert.deepEqual(listed.filter(({ annotations }) => annotations.destructiveHint).map(({ name }) => name), ['compile_report']);
+    assert.deepEqual(listed.find(({ name }) => name === 'compile_report').annotations, { readOnlyHint: false, destructiveHint: true, openWorldHint: false });
   });
 });
 

@@ -150,15 +150,14 @@ impl Color {
         let base = match node.tag_name().name() {
             "schemeClr" => match value? { "phClr" => Base::Reference, slot => Base::Scheme(slot.into()) },
             "srgbClr" => Base::Rgb(unit(digits(value?)?), Some(value?.into())),
-            // The color that the system of the writing application had. A file can leave it out and give the name alone. The paper and the ink of a
-            // document are white and black then, as in every program, and any other color is known only nearly.
+            // The color that the system of the writing application had. A file can leave it out and give the name alone. The color is known only
+            // nearly then, also that of the paper and the ink: a contrast theme of Windows changes both.
             "sysClr" => match node.attribute("lastClr") {
                 Some(last) => Base::Rgb(unit(digits(last)?), Some(last.into())),
                 None => {
-                    let (name, color) = SYSTEM.iter().find(|(name, _)| Some(*name) == value)?;
+                    let (_, color) = SYSTEM.iter().find(|(name, _)| Some(*name) == value)?;
                     let [_, red, green, blue] = color.to_be_bytes();
-                    let color = unit([red, green, blue]);
-                    if matches!(*name, "window" | "windowText") { Base::Rgb(color, None) } else { Base::Near(color) }
+                    Base::Near(unit([red, green, blue]))
                 }
             },
             "prstClr" => Base::Rgb(unit(preset(value?)?), None),
@@ -397,9 +396,9 @@ mod tests {
             (!paint.exact).then(|| paint.value())
         };
         assert_eq!([nearly(&scheme("accent1", &[("lumMod", "75000")])), nearly(&scheme("accent1", &[("gamma", "")]))], [None, Some("@accent1".into())]);
-        // A color of the system has the value that the file gives it. Without one, only white paper and black ink are sure.
+        // A color of the system has the value that the file gives it. Without one, each computer can have another.
         for (name, color) in SYSTEM {
-            assert_eq!(nearly(&format!("<a:sysClr val=\"{name}\"/>")), (!["window", "windowText"].contains(&name)).then(|| format!("{color:06X}")), "{name}");
+            assert_eq!(nearly(&format!("<a:sysClr val=\"{name}\"/>")), Some(format!("{color:06X}")), "{name}");
             assert_eq!(nearly(&format!("<a:sysClr val=\"{name}\" lastClr=\"010203\"/>")), None, "{name}");
         }
         assert_eq!(shown("5B9BD5", "<a:sysClr val=\"btnFace\"><a:lumMod val=\"50000\"/></a:sysClr>", None).unwrap().0, "787878");

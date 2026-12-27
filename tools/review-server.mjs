@@ -422,7 +422,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	const token = randomBytes(24).toString('base64url');
 	const tokenBytes = Buffer.from(token);
 	const reviews = new Map();
-	// Where the comments of each deck are in each content that it had (review-makings.mjs), kept from the first rebuild of its slides or from the
+	// Where the comments of each deck are at each step of its history (review-makings.mjs), kept from the first rebuild of its slides or from the
 	// beginning of its review on, whichever comes first: an undo can go back behind the beginning of the review.
 	const histories = new Map();
 	const assetCache = new Map();
@@ -457,12 +457,13 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	};
 	// Puts each comment where what it is about is now, once the slides of the deck were made anew, or an undo or a redo went over that. What is
 	// gone is "" (review-makings.mjs), which no slide and no element has as its ID, and an undo brings it back. The list has a new version then,
-	// also without any comment, for the page takes the list and the slides of one making only. remade: see at() there.
-	function settle(deck_id, remade) {
+	// also without any comment, for the page takes the list and the slides of one making only. A change that nobody has told of is an edit by
+	// hand, or whatever else leaves the names as they are.
+	function settle(deck_id, follow = (makings, hash) => makings.edited(hash)) {
 		const makings = histories.get(deck_id);
 		const summary = makings && deck(deck_id)?.summary();
 		if (!summary) return;
-		makings.at(summary.hash, remade);
+		follow(makings, summary.hash);
 		const review = reviews.get(deck_id);
 		if (!review || review.making === makings.number) return;
 		for (const comment of review.comments) if (comment.slide_id !== null) Object.assign(comment, makings.place(comment.id));
@@ -1557,12 +1558,12 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			histories.get(deck_id).rebuilt(before, after, successors);
 			settle(deck_id);
 		},
-		// Called at once after an undo or a redo, with the documents before and after it and what the session says of the step (`remade` of the
-		// SDK), or null for one over an edit by hand. A session that recover_session made has the undo history of another one, whose rebuilds
-		// nobody told here, but its receipts have their names. Without the names, as from a server without the review mode, a slide that shows
-		// the same under its ID as before is the same one.
-		restored(deck_id, before, after, remade) {
-			settle(deck_id, () => remade && (remade.names ?? sameSlides(before.deck.slides, after.deck.slides)));
+		// Called at once after a step, 'undo' or 'redo', with the documents before and after it and what the session says of it (`remade` of the
+		// SDK), or null for one over an edit by hand. Only this tells which names there are: an edit by hand can lie between the same two contents
+		// as a rebuild. The history of a session that recover_session made has them as well. Without the names, as from a server without the
+		// review mode, a slide that shows the same under its ID as before is the same one.
+		restored(deck_id, step, before, after, remade) {
+			settle(deck_id, (makings, hash) => makings.restored(hash, step === 'undo', remade && (remade.names ?? sameSlides(before.deck.slides, after.deck.slides))));
 		},
 		// Called after each call that may have changed the deck: the comments go where an undo or a redo has brought what they are about, and the
 		// renders of a revision that the deck no longer shows are cancelled now, not when the page asks for the new revision.

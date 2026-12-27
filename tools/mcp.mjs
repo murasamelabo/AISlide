@@ -1491,7 +1491,8 @@ function register(name, description, inputSchema, readOnly, action, lenientShape
 	const binary = Boolean(inputSchema.base64);
 	const schema = binary ? withAssetReference(originalSchema) : originalSchema;
 	if (binary) description += ' Accepts base64 or a registered asset_id; MIME type can be inferred from the asset.';
-	const annotations = { readOnlyHint: readOnly, destructiveHint: false, openWorldHint: name === 'generate_report' };
+	// A changed report replaces what was edited on the slides, and an undo cannot always bring that back (compile_report with deck_id).
+	const annotations = { readOnlyHint: readOnly, destructiveHint: name === 'compile_report', openWorldHint: name === 'generate_report' };
 	toolDefinitions.push({ name, description, schema, annotations });
 	// A tool whose lenientShape leaves out the document rules accepts what they reject and hands the violations to the action as options.documentRules
 	// (validate_guided_presentation reports them as diagnostics). What tools/list publishes, and every other tool, keeps the strict schema.
@@ -2554,7 +2555,7 @@ async function restore(deck_id, step, signal) {
 	const state = getDeck(deck_id);
 	const before = state.view;
 	await state[step]({ signal });
-	review?.restored(deck_id, before, state.view, state.remade);
+	review?.restored(deck_id, step, before, state.view, state.remade);
 	return historyState(deck_id);
 }
 register('undo', 'Undo the previous complete transaction using core-verified inverse operations. Returns the revision and hash that the next edit starts from, and whether another undo or redo is possible.', { deck_id: handle }, false, async ({ deck_id }, signal) => restore(deck_id, 'undo', signal));

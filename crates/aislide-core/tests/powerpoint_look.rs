@@ -803,6 +803,33 @@ fn a_system_color_without_its_value_is_shown_nearly() {
     assert!(warnings.len() == 1 && warnings[0].contains(OTHER_THEME), "{warnings:?}");
 }
 
+/// The paper and the ink are colors of the system as well: a contrast theme of Windows changes both. White and black stand for them when a file has
+/// only their names, and the warnings say so wherever one of them is drawn.
+#[test]
+fn the_paper_and_the_ink_of_the_system_are_shown_nearly_too() {
+    let (paper, ink) = (r#"<a:sysClr val="window"/>"#, r#"<a:sysClr val="windowText"/>"#);
+    let slot = |name: &str, color: &str| format!("<a:{name}>{color}</a:{name}>");
+    let words = paragraph("", &format!("<a:solidFill>{ink}</a:solidFill>"), "Synthetic");
+    let shapes = shape(2, "Panel", &(boxed([100, 100, 200, 100]) + &format!("<a:solidFill>{paper}</a:solidFill>")), "", "") + &shape(3, "Words", &boxed([400, 100, 200, 100]), "", &words);
+    let page = format!("<p:bg><p:bgPr><a:solidFill>{ink}</a:solidFill><a:effectLst/></p:bgPr></p:bg>");
+    let deck = Deck::new().replace(THEME, &slot("accent1", &color("2F6DB5")), &slot("accent1", ink)).replace(THEME, &slot("accent6", &color("C0392B")), &slot("accent6", paper)).page(&slide_part(1), &page).on(&slide_part(1), &shapes);
+    let codes = ["THEME_COLORS_APPROXIMATED", "SHAPE_STYLE_APPROXIMATED", "BACKGROUND_APPROXIMATED", "TEXT_STYLE_APPROXIMATED"];
+    let result = open_result(&deck.bytes());
+    let document = &result["document"];
+    let colors = &document["deck"]["design"]["theme"]["colors"];
+    assert_eq!((&colors["accent1"], &colors["accent6"], look(element(document, 1, "Panel"))[1].as_str(), &document["deck"]["slides"][0]["background"]), (&json!("000000"), &json!("FFFFFF"), Some("FFFFFF"), &json!("000000")));
+    for code in codes { assert_eq!(named(&result["warnings"], code).len(), 1, "{code}: {}", result["warnings"]); }
+    let warnings = named(&result["warnings"], "THEME_COLORS_APPROXIMATED");
+    assert!(warnings[0].contains("(accent1 is windowText, accent6 is window)"), "{warnings:?}");
+    assert!(kept(document, "unchanged") == deck.bytes());
+
+    // With the values that they had, as PowerPoint writes them, nothing is only near.
+    let known = |xml: String| xml.replace(r#"val="window""#, r#"val="window" lastClr="FFFFFF""#).replace(r#"val="windowText""#, r#"val="windowText" lastClr="000000""#);
+    let result = open_result(&deck.with(THEME, known).with(&slide_part(1), known).bytes());
+    for code in codes { assert!(named(&result["warnings"], code).is_empty(), "{code}: {}", result["warnings"]); }
+    assert_eq!(result["document"]["deck"]["slides"][0]["background"], "000000");
+}
+
 /// A theme can change a color that it names, as a shape can (ECMA-376 part 1, 20.1.2.3). The color is what comes out of that, and a new one takes the place
 /// of all of it: what was changed of the old color would change the new one too. The deck does not say how opaque a color of the theme is, so that stays.
 #[test]
@@ -816,7 +843,7 @@ fn a_changed_color_of_a_theme_is_shown_as_it_is_and_replaced_with_its_changes() 
         (r#"<a:sysClr val="btnFace" lastClr="FF0000"><a:lumMod val="50000"/></a:sysClr>"#.into(), "800000", "400000", None, None),
         (color("FF0000 gamma=1"), "FF0000", "800000", Some("(accent1 has a change that AISlide does not know)"), None),
         (color("FF0000 alpha=40000"), "FF0000", "800000", Some(clear), Some(clear)), (color("FF0000 alpha=40000 lumMod=50000"), "800000", "400000", Some(clear), Some(clear)),
-        (r#"<a:sysClr val="window"><a:alpha val="40000"/></a:sysClr>"#.into(), "FFFFFF", "808080", Some(clear), Some(clear)),
+        (r#"<a:sysClr val="window" lastClr="FFFFFF"><a:alpha val="40000"/></a:sysClr>"#.into(), "FFFFFF", "808080", Some(clear), Some(clear)),
     ] {
         let deck = Deck::new().replace(THEME, &slot("accent1", &color("2F6DB5")), &slot("accent1", &stated)).on(&slide_part(1), &shapes);
         let result = open_result(&deck.bytes());
