@@ -1038,6 +1038,46 @@ fn auxiliary_notes_and_handout_masters_are_native_independent_and_editable() {
     assert_eq!(save(&restored.document), save(&original));
 }
 
+/// The master of the notes is written by the rules of a slide: what the deck does not have stays on the shape that it stood on, a line keeps its place in a
+/// group with coordinates of its own, and a turn that comes with a new container is not lost.
+#[test]
+fn a_notes_master_is_edited_like_a_slide() {
+    const PATH: &str = "ppt/notesMasters/notesMaster1.xml";
+    let shape = |id: u32| format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Shape {id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="952500" y="952500"/><a:ext cx="1905000" cy="952500"/></a:xfrm><a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="DDEEFF"/></a:solidFill></p:spPr></p:sp>"#);
+    let unread = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="99" name="Unread"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></p:xfrm><a:graphic><a:graphicData uri="urn:synthetic"/></a:graphic></p:graphicFrame>"#;
+    let line = r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="96" name="Line"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="1905000" y="1905000"/><a:ext cx="952500" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="19050"><a:solidFill><a:srgbClr val="112233"/></a:solidFill></a:ln></p:spPr></p:cxnSp>"#;
+    let group = format!(r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="95" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="952500" y="3810000"/><a:ext cx="1905000" cy="952500"/><a:chOff x="952500" y="1428750"/><a:chExt cx="1905000" cy="952500"/></a:xfrm></p:grpSpPr>{line}</p:grpSp>"#);
+    let mut package = Package::open(save(&source())).unwrap();
+    let xml = package.text(PATH).unwrap().to_owned();
+    let (start, end) = (xml.find("</p:grpSpPr>").unwrap() + "</p:grpSpPr>".len(), xml.find("</p:spTree>").unwrap());
+    package.replace_part(PATH, format!("{}{}{unread}{}{}{group}{}", &xml[..start], shape(92), shape(93), shape(94), &xml[end..]).into_bytes()).unwrap();
+    let original = open(package.save().unwrap());
+    let master = |document: &Document| serde_json::to_value(&document.deck).unwrap()["auxiliary_design"]["notes_master"].clone();
+    assert_eq!(master(&original)["elements"].as_array().unwrap().iter().map(|element| element["type"].as_str().unwrap()).collect::<Vec<_>>(), ["shape", "shape", "shape", "group"]);
+    let edited = |edit: &dyn Fn(&mut Vec<serde_json::Value>)| {
+        let mut value = serde_json::to_value(&original.deck).unwrap();
+        edit(value["auxiliary_design"]["notes_master"]["elements"].as_array_mut().unwrap());
+        let bytes = save(&change(&original, serde_json::from_value(value).unwrap()).document);
+        (Package::open(bytes.clone()).unwrap().text(PATH).unwrap().to_owned(), master(&open(bytes))["elements"].clone())
+    };
+
+    let (xml, _) = edited(&|elements| elements[..3].rotate_right(1));
+    let names: Vec<_> = xml.split("<p:cNvPr ").skip(2).map(|rest| rest.split("name=\"").nth(1).unwrap().split('"').next().unwrap()).collect();
+    assert_eq!(names, ["Shape 94", "Shape 92", "Unread", "Shape 93", "Group", "Line"]);
+
+    // A route of its own is written as a whole, among the coordinates of the group.
+    let (_, elements) = edited(&|elements| { let line = &mut elements[3]["children"][0]; line["height"] = json!(50.0); line["routing"] = json!({"points":[[0.0,0.0],[0.25,0.75],[1.0,1.0]],"custom":true}); });
+    let line = &elements[3]["children"][0];
+    assert_eq!([&line["x"], &line["y"], &line["width"], &line["height"]], [&json!(100.0), &json!(50.0), &json!(100.0), &json!(50.0)], "{line}");
+
+    let (_, elements) = edited(&|elements| {
+        let mut child = elements.remove(0);
+        for (field, value) in [("x", 0.0), ("y", 0.0), ("rotation", 30.0)] { child[field] = json!(value); }
+        elements.insert(0, json!({"type":"group","id":"new-group","x":300.0,"y":300.0,"width":200.0,"height":100.0,"view_width":200.0,"view_height":100.0,"children":[child]}));
+    });
+    assert_eq!(elements[0]["children"][0]["rotation"], 30.0, "{elements}");
+}
+
 #[test]
 fn auxiliary_native_edits_retain_notes_styles_extensions_and_shared_themes() {
     let mut package = Package::open(save(&source())).unwrap();
@@ -1111,8 +1151,8 @@ fn the_masters_of_notes_and_handouts_have_the_colors_of_their_themes_however_the
     }
 }
 
-/// A document says which reading of its file it holds, also where only the page of the notes is another one. Otherwise the next edit of a project that an earlier
-/// version saved writes that page anew.
+/// A document says which reading of its file it holds, also where only the page of the notes is another one. Otherwise the next edit of a document of the
+/// first reading writes that page anew.
 #[test]
 fn a_document_names_the_reading_of_its_notes_master() {
     let path = "ppt/notesMasters/notesMaster1.xml";

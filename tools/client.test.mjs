@@ -2399,6 +2399,7 @@ test('authoring APIs share revision guards, theme inheritance and undo', async (
   assert.equal(session.document.deck.design.theme.colors.accent1, design.theme.colors.accent1);
   const exported = await session.exportProject();
   assert.equal((await client.openProject(exported)).document.hash, session.document.hash);
+  await assert.rejects(() => client.openProject({ ...exported, checkpoint: { ...exported.checkpoint, version: 1 } }), /PROJECT_FROM_EARLIER_VERSION.*open the \.pptx/);
 });
 
 test('portable client ingests, edits, undoes and restores a source-bound project without a GUI', async () => {

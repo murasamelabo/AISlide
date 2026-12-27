@@ -219,6 +219,7 @@ fn parse_request(mut value: Value, profile: crate::limits::CapacityProfile, canc
     if let Some(encoded) = value.get("base64").and_then(Value::as_str) {
         crate::preflight::archive_admission(encoded, profile.limits().archive_bytes)?;
     }
+    if let Some(checkpoint) = value.get("checkpoint").filter(|_| value["op"] == "open_project") { crate::document::check_project_version(checkpoint)?; }
     if let Some(object) = value.as_object_mut() { object.remove("capacity_profile"); }
     for pointer in ["/document", "/checkpoint/document"] {
         if let Some(document) = value.pointer_mut(pointer).and_then(Value::as_object_mut) {

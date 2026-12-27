@@ -490,8 +490,7 @@ fn readable(format: &TextFormat, scalar: f64) -> Result<()> {
 /// Scales the text of a frame with it, and what is measured from its edges.
 fn scale_paragraphs(format: &mut TextFormat, scale: [f64; 2]) -> Result<()> {
     let scalar = scale[0].min(scale[1]);
-    // The versions before left the insets of a text as they were.
-    if let Some(padding) = format.padding.as_mut().filter(|_| !crate::rich_text::earlier()) { padding.scale(scale[0], scale[1]); }
+    if let Some(padding) = &mut format.padding { padding.scale(scale[0], scale[1]); }
     let integer = |value: i32, factor: f64| -> Result<i32> {
         let result = (f64::from(value) * factor).round();
         if !result.is_finite() || result < i32::MIN as f64 || result > i32::MAX as f64 { return Err(Error::Limit("scaled paragraph geometry overflows".into())); }

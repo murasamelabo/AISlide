@@ -2,7 +2,7 @@
 
 This private, transport-independent client is shared by Studio and MCP. Rust owns schemas, layouts, transactions, validation, and PPTX behavior; the client only manages transport and bounded session history. It is not published to npm.
 
-The normal file workflow is `client.openPresentation(id, pptxBase64)` and `session.exportPresentation()`. It uses one standard PPTX and retains optional sources/bindings internally. Current native XML is always authoritative. `openProject()` / `exportProject()` below remain legacy exact-checkpoint APIs and are not required for normal editing.
+The normal file workflow is `client.openPresentation(id, pptxBase64)` and `session.exportPresentation()`. It uses one standard PPTX and retains optional sources/bindings internally. Current native XML is always authoritative. `openProject()` / `exportProject()` below also keep the whole document in a [project file](../../docs/api.md#project-files) and are not required for normal editing.
 
 ```js
 const opened = await client.openPresentation('document-id', pptxBase64);
@@ -411,4 +411,4 @@ Everything edited on the slides since is replaced, in one step that `undo` takes
 
 `importPresentation(id, base64)` returns a session retaining the original archive, approximate-preview warnings and per-object writable fields. Edits outside the supported fields fail before state commits. Imported documents cannot detach or change their origin within a transaction; create a new document for authoring.
 
-Sources and checkpoints can contain private input data. Store them with the same care as the source presentation. Unkeyed SHA-256 hashes prove neither identity nor factual truth. Exact project reopening is guaranteed for the same exporter checkpoint; exporter/schema migrations are not yet supported.
+Sources and checkpoints can contain private input data. Store them with the same care as the source presentation. Unkeyed SHA-256 hashes prove neither identity nor factual truth. `openProject()` opens a project with exactly the PPTX that was saved with it, and only one of the current project version. For a project of an earlier version, open its PPTX with `openPresentation()`.

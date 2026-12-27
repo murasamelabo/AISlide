@@ -384,8 +384,8 @@ pub struct ReportUpdate {
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, design_preset: Option<&str>, successors: bool) -> Result<ReportUpdate> {
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
-    // Each slide is taken for the one of its section, and all of them are replaced. A project of an earlier version still has its report where slides were added,
-    // moved or removed, a transaction may have changed the sections of the report alone, and a caller may have given a report to other slides.
+    // Each slide is taken for the one of its section, and all of them are replaced. A transaction may have changed the
+    // sections of the report alone, and a caller may have given a report to other slides.
     let made = |report: &ReportInput| authored(document).cloned().eq((0..report.sections.len()).map(crate::report::slide_id));
     let Some(before) = document.report.as_ref().filter(|report| document.origin.is_none() && made(report)) else {
         return Err(Error::Invalid("this presentation was not made from a report, or its slides were added, moved or removed since, or the sections of its report alone, which ends the link between them; compile the report as a new presentation".into()));
@@ -646,22 +646,12 @@ pub fn undo(document: &Document, expected_revision: u64, mut receipt: UndoReceip
     Ok(result)
 }
 
-fn presentation(document: &Document) -> Result<Vec<u8>> { presentation_with(document, crate::reading::Reading::of) }
-
-fn presentation_with(document: &Document, reading: impl Fn(&ImportedOrigin) -> crate::reading::Reading) -> Result<Vec<u8>> {
+fn presentation(document: &Document) -> Result<Vec<u8>> {
     if let Some(origin) = &document.origin {
         let bytes = STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("invalid imported origin".into()))?;
-        if origin.native { crate::native::save(bytes, reading(origin), &document.deck, &document.parts) } else { crate::import::save_import(bytes, &document.deck) }
+        if origin.native { crate::native::save(bytes, crate::reading::Reading::of(origin), &document.deck, &document.parts) } else { crate::import::save_import(bytes, &document.deck) }
     }
     else { crate::pptx::export_pptx(&document.deck) }
-}
-
-/// Whether `bytes` is what an earlier version wrote for this document. It gave numbers and levels less room, and where it did not know the text
-/// styles of a master, it wrote the style of a whole text where one value of it was edited.
-fn written_before(document: &Document, bytes: &[u8]) -> bool {
-    if document.origin.as_ref().is_some_and(|origin| !crate::reading::is_first(&origin.reading)) { return false; }
-    let _earlier = crate::rich_text::Earlier::begin();
-    presentation_with(document, |_| crate::reading::Reading::WrittenBefore).and_then(|saved| with_provenance(saved, document, true)).is_ok_and(|saved| saved == bytes)
 }
 
 pub fn export(document: &Document) -> Result<Value> {
@@ -697,22 +687,34 @@ fn export_internal(document: Verified<'_>, checkpoint: bool) -> Result<Value> {
     let (bytes, layout) = written(document, checkpoint)?;
     let mut result = json!({"base64":STANDARD.encode(&bytes),"filename":"report.pptx","layout":layout});
     if checkpoint {
-        result["checkpoint"] = json!({"format":"aislide.project","version":1,"pptx_sha256":digest(&bytes),"document":document});
+        result["checkpoint"] = json!({"format":PROJECT_FORMAT,"version":PROJECT_VERSION,"pptx_sha256":digest(&bytes),"document":document});
         result["checkpoint_filename"] = json!("report.aislide.json");
     }
     Ok(result)
 }
 
+const PROJECT_FORMAT: &str = "aislide.project";
+/// The version of the project files that are written and opened. It goes up when a document of the version before can no longer be read or means
+/// something else. That the writer makes other bytes of a document is no reason: a project is bound to its file by the hash of it.
+const PROJECT_VERSION: u32 = 2;
+
+/// Refuses a checkpoint that is not of this version. It takes the JSON as it came, since the document of another version may have fields that
+/// this one does not know, and an answer about such a field would help nobody.
+pub(crate) fn check_project_version(checkpoint: &Value) -> Result<()> {
+    let version = checkpoint["version"].as_u64().filter(|version| checkpoint["format"] == PROJECT_FORMAT && *version > 0)
+        .ok_or_else(|| Error::Invalid(format!("not an AISlide project: a checkpoint has the format {PROJECT_FORMAT} and a version")))?;
+    match version.cmp(&u64::from(PROJECT_VERSION)) {
+        std::cmp::Ordering::Equal => Ok(()),
+        std::cmp::Ordering::Less => Err(Error::Unsupported(format!("PROJECT_FROM_EARLIER_VERSION: an earlier version of AISlide saved this project (version {version}), and this one opens version {PROJECT_VERSION} only. Instead, open the .pptx that was saved with it: it opens like any other presentation"))),
+        std::cmp::Ordering::Greater => Err(Error::Unsupported(format!("PROJECT_FROM_LATER_VERSION: a later version of AISlide saved this project (version {version}), and this one opens version {PROJECT_VERSION} only. Open it with that version, or open the .pptx that was saved with it"))),
+    }
+}
+
 pub fn open(base64: &str, checkpoint: Checkpoint) -> Result<Document> {
-    if checkpoint.format != "aislide.project" || checkpoint.version != 1 { return Err(Error::Unsupported("project checkpoint version".into())); }
+    check_project_version(&json!({"format":checkpoint.format,"version":checkpoint.version}))?;
     let bytes = STANDARD.decode(base64).map_err(|_| Error::Invalid("invalid project PPTX base64".into()))?;
     if digest(&bytes) != checkpoint.pptx_sha256 { return Err(Error::Conflict("PPTX does not match this checkpoint".into())); }
     verify(&checkpoint.document)?;
-    let reproduced = presentation(&checkpoint.document).and_then(|saved| with_provenance(saved, &checkpoint.document, true));
-    // What an earlier version wrote opens, also where the writer of today would refuse the document.
-    if !reproduced.as_ref().is_ok_and(|saved| *saved == bytes) && !written_before(&checkpoint.document, &bytes) {
-        return Err(reproduced.err().unwrap_or_else(|| Error::Conflict("checkpoint scene does not reproduce its bound PPTX".into())));
-    }
     Ok(checkpoint.document)
 }
 
@@ -1055,44 +1057,9 @@ mod tests {
         assert_eq!((struck(&older), struck(&current)), ("Plum".into(), "Pear".into()));
     }
 
-    /// A project is a file and the document that it was saved from. An earlier version wrote its edits into the file in its own way.
+    /// A text of the first reading that is scaled with its frame beside a new group, and whose insets the document left as they were, is saved as it is.
     #[test]
-    fn a_project_of_an_earlier_version_opens() {
-        let turn_and_group = |deck: &mut Deck| {
-            let mut children = std::mem::take(&mut deck.slides[0].elements);
-            for child in &mut children { if let crate::model::Element::Shape { x, y, rotation, .. } = child { (*x, *y, *rotation) = (0.0, 0.0, 30.0); } }
-            deck.slides[0].elements = vec![crate::model::Element::Group { id: "group".into(), x: 100.0, y: 100.0, width: 200.0, height: 100.0, view_width: 200.0, view_height: 100.0, children, visual: None }];
-        };
-        let bold = styled_by_its_master();
-        let grouped = drawn(&(boxed(2, "", "roundRect", "", "", WORDS) + &boxed(3, "", "ellipse", "", "", WORDS)), &[]);
-        // A title with a pattern that has its place from the layout gets one of its own.
-        let own_place = |deck: &mut Deck| match &mut deck.slides[0].elements[0] { crate::model::Element::Text { y, format, .. } => { *y += 20.0; format.inherit_layout = false; } other => panic!("{other:?}") };
-        let titled = drawn(&format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title" idx="0"/></p:nvPr></p:nvSpPr><p:spPr><a:pattFill prst="pct5"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill></p:spPr>{WORDS}</p:sp>"#), &[("ppt/slides/_rels/slide1.xml.rels", "slideLayouts/slideLayout", ".xml", "4")]);
-        for (bytes, document) in [(&bold, opened_before(&bold, make_bold)), (&grouped, opened_before(&grouped, turn_and_group)), (&titled, opened_before(&titled, own_place))] {
-            let project = |reading: crate::reading::Reading| {
-                let _earlier = (reading == crate::reading::Reading::WrittenBefore).then(crate::rich_text::Earlier::begin);
-                let saved = crate::native::save(bytes.clone(), reading, &document.deck, &document.parts).unwrap();
-                let saved = with_provenance(saved, &document, true).unwrap();
-                let checkpoint = Checkpoint { format: "aislide.project".into(), version: 1, pptx_sha256: digest(&saved), document: document.clone() };
-                (STANDARD.encode(&saved), checkpoint)
-            };
-            let (before, checkpoint) = project(crate::reading::Reading::WrittenBefore);
-            let (now, _) = project(crate::reading::Reading::First);
-            assert_ne!(before, now, "the fixture has to tell both ways apart");
-            assert_eq!(open(&before, checkpoint).unwrap().hash, document.hash);
-            let (now, checkpoint) = project(crate::reading::Reading::First);
-            assert_eq!(open(&now, checkpoint).unwrap().hash, document.hash);
-            // Any other file is not the one of the project.
-            let (_, mut checkpoint) = project(crate::reading::Reading::First);
-            checkpoint.pptx_sha256 = digest(bytes);
-            assert!(matches!(open(&STANDARD.encode(bytes), checkpoint), Err(Error::Conflict(_))));
-        }
-    }
-
-    /// An earlier version left the insets of a text as they were where it scaled the text with its frame. Beside a new group it wrote the numbers of such
-    /// a text and nothing else, in a text box those of the insets too. Its project opens, and its document is saved as it is.
-    #[test]
-    fn a_project_of_an_earlier_version_opens_with_a_scaled_text_beside_a_new_group() {
+    fn a_document_of_the_first_reading_keeps_a_scaled_text_beside_a_new_group() {
         use crate::model::Element;
         const SIZED: &str = r#"<p:txBody><a:bodyPr lIns="95250" tIns="38100" rIns="95250" bIns="38100"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2400"/><a:t>Words</a:t></a:r></a:p></p:txBody>"#;
         let look = r#"<a:solidFill><a:srgbClr val="DDEEFF"/></a:solidFill>"#;
@@ -1113,77 +1080,13 @@ mod tests {
             elements.push(Element::Group { id: "group".into(), x: 100.0, y: 100.0, width: 200.0, height: 100.0, view_width: 200.0, view_height: 100.0, children, visual: None });
         });
         verify(&document).unwrap();
-        let slide = |bytes: &[u8]| crate::package::Package::open(bytes.to_vec()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
-        let written = {
-            let _earlier = crate::rich_text::Earlier::begin();
-            let saved = crate::native::save(bytes.clone(), crate::reading::Reading::WrittenBefore, &document.deck, &document.parts).unwrap();
-            with_provenance(saved, &document, true).unwrap()
-        };
-        let halved = SIZED.replace("2400", "1200");
-        assert!(slide(&written).contains(&halved) && slide(&written).contains(r#"<a:ln w="9525" algn="ctr">"#), "{}", slide(&written));
-        assert!(slide(&written).contains(&halved.replace("95250", "47625").replace("38100", "19050")), "{}", slide(&written));
-        let checkpoint = Checkpoint { format: "aislide.project".into(), version: 1, pptx_sha256: digest(&written), document: document.clone() };
-        assert_eq!(open(&STANDARD.encode(&written), checkpoint).unwrap().hash, document.hash);
-        // Today the file says what the document does.
         let saved = STANDARD.decode(export_presentation(&document).unwrap()["base64"].as_str().unwrap()).unwrap();
-        assert_ne!(slide(&saved), slide(&written));
         let file = crate::native::read_first(&crate::package::Package::open(saved).unwrap()).unwrap().deck;
         assert_eq!(rounded(json!(file.slides[0].elements[..2])), rounded(json!(document.deck.slides[0].elements[..2])));
     }
 
-    /// The same for the parts of a guided deck. An earlier version wrote a text of a managed part like any other. The record in its file has the digests
-    /// of the parts as it read them, and it passed over the fields that it did not know: its document is without them, and the file keeps them.
-    #[test]
-    fn a_project_of_an_earlier_version_opens_with_its_managed_parts() {
-        let input: crate::guided::GuidedInput = serde_json::from_value(json!({"version":1,"profile_id":"status-report","title":"Synthetic briefing","audience":"Decision owners","purpose":"Choose the first step","governing_message":"We should check before we act.","language":"en",
-            "authoring":{"ledger_notes":"none"},"evidence":[{"id":"source-a","kind":"source","reference":"Synthetic test fixture","statement":"Checks come before acts."}],
-            "slides":[{"id":"steps-slide","section":"Steps","headline":"We should check before we act because that is cheaper.","sentence_form":"causal","pattern_id":"native-part","question":"What comes first?","parent_message":"governing","transition":"because","parallel_basis":"step",
-                "part":part_spec(),"support":[{"clause":"We should check before we act because that is cheaper.","body_paths":["/data/items/0/label"],"evidence_ids":["source-a"]}],"numbers":[]}]})).unwrap();
-        let made = crate::guided::create("guided", &input).unwrap()["document"].clone();
-        // The earlier version took the empty frame around a screenshot for a text.
-        let callouts = execute_request(json!({"op":"part_catalog"})).unwrap()["presets"].as_array().unwrap().iter().find(|preset| preset["id"] == "list-enumeration/screenshot-callouts").unwrap()["example"].clone();
-        let made = parsed(&execute_request(json!({"op":"insert_part","document":made,"expected_revision":made["revision"],"slide_id":"steps-slide","id":"callouts","spec":callouts})).unwrap()["document"]);
-        assert!(made.guided_record.is_some() && made.parts[0].text_finish.is_some());
-        const RECORD: &str = "customXml/aislide-provenance1.xml";
-        let mut package = crate::package::Package::open(STANDARD.decode(export_presentation(&made).unwrap()["base64"].as_str().unwrap()).unwrap()).unwrap();
-        let digests = [crate::native::read_first(&package), crate::native::read(&package)].map(|native| {
-            let deck = native.unwrap().deck;
-            made.parts.iter().map(|part| crate::parts::state::render_hash(deck.slides[0].elements.iter().find(|element| element.bounds().0 == part.element_id).unwrap()).unwrap()).collect::<Vec<_>>()
-        });
-        assert_ne!(digests[0], digests[1]);
-        let record = digests[1].iter().zip(&digests[0]).fold(package.text(RECORD).unwrap().to_owned(), |record, (now, before)| { assert!(record.contains(now)); record.replace(now, before) });
-        package.replace_part(RECORD, record.into_bytes()).unwrap();
-        let bytes = package.save().unwrap();
-        fn reword(elements: &mut [crate::model::Element]) {
-            for element in elements {
-                match element {
-                    crate::model::Element::Text { text, .. } if text == "Check" => *text = "Look".into(),
-                    crate::model::Element::Group { children, .. } => reword(children),
-                    _ => {}
-                }
-            }
-        }
-        for edited in [false, true] {
-            let mut document = opened_before(&bytes, |deck| if edited { reword(&mut deck.slides[0].elements); });
-            for (part, before) in document.parts.iter_mut().zip(&digests[0]) { (part.text_finish, part.text_up_to, part.look, part.render_sha256) = (None, None, None, before.clone()); }
-            seal(&mut document).unwrap();
-            assert_eq!(document.parts.iter().map(|part| part.stale).collect::<Vec<_>>(), [edited, false]);
-            let written = {
-                let _earlier = crate::rich_text::Earlier::begin();
-                let saved = crate::native::save(bytes.clone(), crate::reading::Reading::WrittenBefore, &document.deck, &document.parts).unwrap();
-                with_provenance(saved, &document, true).unwrap()
-            };
-            assert_eq!(changed_parts(&bytes, &written), if edited { vec!["ppt/slides/slide1.xml".to_owned()] } else { Vec::new() });
-            // It exchanged the words alone.
-            let slide = |bytes: &[u8]| crate::package::Package::open(bytes.to_vec()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
-            assert_eq!(slide(&written), if edited { slide(&bytes).replacen("<a:t>Check</a:t>", &format!("<a:t xmlns:a=\"{}\">Look</a:t>", crate::native::A), 1) } else { slide(&bytes) });
-            let checkpoint = Checkpoint { format: "aislide.project".into(), version: 1, pptx_sha256: digest(&written), document: document.clone() };
-            assert_eq!(open(&STANDARD.encode(&written), checkpoint).unwrap().hash, document.hash);
-        }
-    }
-
-    /// An earlier version read a color of a theme without what the file changes of it, and left the change with a new color. Neither the old color nor the
-    /// project that it saved so is an edit now, and a new color takes the place of the whole one.
+    /// An earlier version read a color of a theme without what the file changes of it, and left the change with a new color. The old color is
+    /// no edit now, and a new color takes the place of the whole one.
     #[test]
     fn a_document_of_an_earlier_version_keeps_the_changed_colors_of_its_theme() {
         const THEME: &str = "ppt/theme/theme1.xml";
@@ -1206,15 +1109,6 @@ mod tests {
             assert_eq!(recolored("accent2"), stated);
             assert_eq!(recolored("accent1"), format!("<a:srgbClr xmlns:a=\"{}\" val=\"123456\"/>", crate::native::A));
         }
-        let edited = opened_before(&bytes, |deck| { deck.design.as_mut().unwrap().theme.colors.insert("accent1".into(), "123456".into()); });
-        let before = {
-            let _earlier = crate::rich_text::Earlier::begin();
-            let saved = crate::native::save(bytes.clone(), crate::reading::Reading::WrittenBefore, &edited.deck, &edited.parts).unwrap();
-            with_provenance(saved, &edited, true).unwrap()
-        };
-        assert_eq!(slot(&before), stated.replace("FF0000", "123456"));
-        let checkpoint = Checkpoint { format: "aislide.project".into(), version: 1, pptx_sha256: digest(&before), document: edited.clone() };
-        assert_eq!(open(&STANDARD.encode(&before), checkpoint).unwrap().hash, edited.hash);
     }
 
     /// Files whose first slide has these shapes, each made of the same export with other parts replaced.
@@ -1501,23 +1395,6 @@ mod tests {
             assert_eq!(serde_json::to_value(&current.deck).unwrap(), serde_json::to_value(&first.deck).unwrap(), "{name}");
         }
         assert!(counts[0] > 50 && counts[1] > 50, "{counts:?}");
-    }
-
-    /// Projects as the version before the hanging indents of lists saved them: one that AISlide created, an opened file with an edit, and one
-    /// whose layouts have nothing but a page number.
-    #[test]
-    fn projects_with_the_indents_of_an_earlier_version_open() {
-        let projects: Value = serde_json::from_str(include_str!("../tests/fixtures/projects-before-hanging-indents.json")).unwrap();
-        for name in ["created", "opened", "numbered"] {
-            let checkpoint = |project: &Value| -> Checkpoint { serde_json::from_value(project["checkpoint"].clone()).unwrap() };
-            let base64 = projects[name]["base64"].as_str().unwrap();
-            let document = open(base64, checkpoint(&projects[name])).unwrap();
-            // Saved again it has the indents of today, and opens as well.
-            let saved = export(&document).unwrap();
-            assert_ne!(saved["base64"], base64, "{name}: the project has to tell both ways apart");
-            assert_eq!(open(saved["base64"].as_str().unwrap(), checkpoint(&saved)).unwrap().hash, document.hash);
-        }
-        assert!(!crate::rich_text::earlier());
     }
 
     #[test]

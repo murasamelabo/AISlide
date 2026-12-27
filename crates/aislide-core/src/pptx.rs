@@ -658,7 +658,7 @@ pub fn export_pptx(deck: &Deck) -> Result<Vec<u8>> {
             for (layout_index, _) in &layouts { empty(writer, "p:sldLayoutId", &[("id", &(2147483648u64 + design.masters.len() as u64 + *layout_index as u64).to_string()), ("r:id", &format!("rIdLayout{}", layout_index + 1))]); } writer.end_element();
             writer.start_element("p:txStyles"); for (tag, size, font) in TEXT_STYLES {
                 writer.start_element(tag);
-                if tag == "p:bodyStyle" && !crate::rich_text::earlier() { body_levels(writer, body_size(&layouts)); } else { first_level(writer, size, font); }
+                if tag == "p:bodyStyle" { body_levels(writer, body_size(&layouts)); } else { first_level(writer, size, font); }
                 writer.end_element();
             } writer.end_element();
         }));
@@ -683,9 +683,7 @@ pub fn export_pptx(deck: &Deck) -> Result<Vec<u8>> {
         let path = format!("ppt/slideLayouts/slideLayout{number}.xml");
         parts.insert(path.clone(), xml("p:sldLayout", |writer| {
             if layout.hides_master() { writer.write_attribute("showMasterSp", "0"); }
-            // Earlier versions called a layout blank only when it had nothing at all, not even a page number.
-            let blank = if crate::rich_text::earlier() { layout.elements.is_empty() } else { layout.is_blank() };
-            writer.write_attribute("type", if blank { "blank" } else { "cust" }); writer.write_attribute("preserve", "1");
+            writer.write_attribute("type", if layout.is_blank() { "blank" } else { "cust" }); writer.write_attribute("preserve", "1");
             writer.start_element("p:cSld"); writer.write_attribute("name", &quick_xml::escape::escape(&layout.name));
             if let Some(background) = &layout.background { writer.start_element("p:bg"); writer.start_element("p:bgPr"); color(writer, background); empty(writer, "a:effectLst", &[]); writer.end_element(); writer.end_element(); }
             writer.start_element("p:spTree"); group(writer); for element in &layout.elements { shape(writer, element, ids[element.bounds().0], &ids, crate::design::master_theme(&design, &layout.master_id)); } writer.end_element(); writer.end_element();

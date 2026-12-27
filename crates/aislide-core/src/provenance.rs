@@ -393,13 +393,9 @@ pub(crate) fn renew_parts(parts: &mut [crate::parts::state::PartInstance], deck:
 
 fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> Result<Vec<u8>> {
     let mut package = Package::open(bytes.clone())?;
-    let mut stored = read_stored(&package)?;
-    // A version that does not know a later field passes over it: its document is without the field, and a record that says the same but for that
-    // stays as it is.
-    if let Some((_, record)) = stored.as_mut().filter(|_| crate::rich_text::earlier()) { for part in &mut record.parts { (part.text_finish, part.text_up_to, part.look, part.scaled) = (None, None, None, None); } }
+    let stored = read_stored(&package)?;
     let existing = stored.clone().map(|(path, mut metadata)| restore_media(&mut metadata, &package, MAX_RESTORED_BASE64).map(|()| (path, metadata))).transpose()?;
-    // The record of an earlier version has the digests of the reading that it knew.
-    let native = if crate::rich_text::earlier() { crate::native::read_first(&package)? } else { crate::native::read_for(&package, document)? };
+    let native = crate::native::read_for(&package, document)?;
     let different_ids = native.deck.slides.iter().map(|slide| &slide.id).ne(document.deck.slides.iter().map(|slide| &slide.id))
         || document.deck.design.as_ref().is_some_and(|design| native.masters.iter().map(|master| &master.id).ne(design.masters.iter().map(|master| &master.id)) || native.layouts.iter().map(|layout| &layout.id).ne(design.layouts.iter().map(|layout| &layout.id)));
     if document.sources.is_empty() && document.bindings.is_empty() && document.parts.is_empty() && document.references.is_none() && document.guided_record.is_none() && existing.is_none() && !different_ids { return Ok(bytes); }

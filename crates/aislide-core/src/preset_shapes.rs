@@ -123,7 +123,7 @@ fn calculate(operation: &str, x: f64, y: f64, z: f64) -> Option<f64> {
     })
 }
 
-/// The text areas that the versions before knew, worked out as they did. A file, a part or a project of theirs is compared with what is
+/// The text areas that the versions before knew, worked out as they did. A file or a part of theirs is compared with what is
 /// written now, and where a distance is half an EMU over a whole one, the last bit of another way to the same number would decide.
 fn released_insets(preset: &str, width: f64, height: f64, adjustments: &[ShapeAdjustment]) -> Option<[f64; 4]> {
     let short = width.min(height);
@@ -355,8 +355,8 @@ mod tests {
         assert_eq!(adjusted("roundRect", 90_000).0, adjusted("roundRect", 50_000).0);
     }
 
-    /// A project of an earlier version is bound to the bytes of its file, and these are the insets that it wrote. The definitions of the standard
-    /// say the same but for the last digits.
+    /// The files of earlier versions have these insets, and what they have is compared with what is written now. The definitions of the standard say the
+    /// same but for the last digits.
     #[test]
     fn the_text_areas_that_earlier_versions_knew_are_the_same() {
         for (width, height) in [(200.0_f64, 100.0_f64), (123.4, 456.7), (42.796875, 42.796875), (100.0, 123.4), (230.0, 831_818.0 / 9525.0)] {

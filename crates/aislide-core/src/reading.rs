@@ -28,8 +28,6 @@ pub(crate) enum Reading {
     Second,
     /// The first reading, where the second one is another deck. Only what differs from the first is an edit.
     First,
-    /// `First`, written as the versions wrote an edit that knew no other reading.
-    WrittenBefore,
 }
 
 impl Reading {

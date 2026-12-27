@@ -32,7 +32,7 @@ thread_local! {
 fn measurement_key(fonts: &FontSystem, rich: bool, text: &str, width: f64, height: f64, size: f64, bold: bool, format: &TextFormat, theme: &Theme) -> Option<String> {
     #[cfg(test)]
     if tests::FORGETFUL.with(std::cell::Cell::get) { return None; }
-    if INSTALLED.get() != Some(&(std::ptr::from_ref(fonts) as usize)) || crate::rich_text::earlier() { return None; }
+    if INSTALLED.get() != Some(&(std::ptr::from_ref(fonts) as usize)) { return None; }
     // The text comes last, so that nothing in it can be read as another part of the key.
     Some(format!("{}\u{0}{:x}\u{0}{:x}\u{0}{:x}\u{0}{bold}\u{0}{format:?}\u{0}{:?}\u{0}{text}", u8::from(rich), width.to_bits(), height.to_bits(), size.to_bits(), theme.fonts))
 }
