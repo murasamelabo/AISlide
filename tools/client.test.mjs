@@ -448,6 +448,24 @@ test('issue36 SDK warning snapshots retain validated owner scopes', async () => 
   }
 });
 
+test('SDK counts the IDs of a report in characters, as the core does', async () => {
+  const original = { id: 'long-ids', revision: 0, hash: 'a'.repeat(64), deck: { slides: [] } };
+  let report, revision = 0;
+  const session = new DocumentSession(async () => ({ document: { ...original, revision: ++revision }, receipt: { inverse: [] }, ...report }), original);
+  const faces = count => '\u{1f600}'.repeat(count);
+  const warning = element_id => ({ code: 'TEXT_OVERFLOW', page_index: 0, element_id, scope: 'slide', message: 'Synthetic overflow' });
+  const removal = id => ({ slide_id: id, requested: [id], cascaded: [id] });
+  const drop = id => ({ slide_id: id, part_id: id, element_id: id, kind: 'accessibility', reason: 'Synthetic reason' });
+  for (const [id, status] of [['n'.repeat(80), 'complete'], [faces(41), 'complete'], [faces(80), 'complete'], ['n'.repeat(81), 'unavailable'], [faces(81), 'unavailable']]) {
+    // One entry that is too long is no reason to lose the others, so a name that the core allows has to pass.
+    report = { render_warnings: [warning('short'), warning(status === 'complete' ? `${id}[11,7]` : id + 'n'.repeat(16))], removed: [removal('short'), removal(id)], dropped_review: [drop('short'), drop(id)] };
+    await session.applyOperations([{ op: 'set_slide_background', slide_id: 'slide-1', color: 'FFFFFF' }]);
+    const { renderWarnings, removedElements, droppedReview } = session, kept = list => status === 'complete' ? list : [];
+    assert.deepEqual([renderWarnings.status, removedElements.status, droppedReview.status], Array(3).fill(status), `${id.length} units`);
+    assert.deepEqual([renderWarnings.warnings, removedElements.removed, droppedReview.dropped], [report.render_warnings, report.removed, report.dropped_review].map(kept));
+  }
+});
+
 test('issue58 SDK reports cascaded removals bound to the accepted revision', async () => {
   const original = { id: 'removals', revision: 0, hash: 'a'.repeat(64), deck: { slides: [] } };
   const removal = { slide_id: 'slide-1', requested: ['rect'], cascaded: ['connector'] };
@@ -2658,10 +2676,10 @@ test('issue163 the SDK names the place of half of a surrogate pair, and undo and
 });
 
 /** A saved deck as PowerPoint leaves it with an equation, which it keeps in two forms, or with one among the words of the first text. */
-async function byPowerPoint(base64, addition) {
+async function byPowerPoint(base64, addition, name = 'Formula') {
   const { unzipSync, zipSync } = await import('fflate');
   const entries = unzipSync(Buffer.from(base64, 'base64')), slide = 'ppt/slides/slide1.xml';
-  const box = body => `<p:sp><p:nvSpPr><p:cNvPr id="90" name="Formula"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="6667500" y="3810000"/><a:ext cx="2857500" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p>${body}</a:p></p:txBody></p:sp>`;
+  const box = body => `<p:sp><p:nvSpPr><p:cNvPr id="90" name="${name}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="6667500" y="3810000"/><a:ext cx="2857500" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p>${body}</a:p></p:txBody></p:sp>`;
   const space = 'xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main"';
   const math = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></a14:m>';
   const forms = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice ${space} Requires="a14">${box(`<a14:m>${math}`)}</mc:Choice><mc:Fallback>${box('<a:r><a:rPr lang="en-US"/><a:t>x</a:t></a:r>')}</mc:Fallback></mc:AlternateContent>`;
@@ -2697,6 +2715,28 @@ test('changes of the page and of a font name what they leave in an opened file a
   await created.resizeCanvas({ width: 960, height: 540, mode: 'scale' });
   await created.replaceFont('Arial', 'Verdana');
   assert.equal(created.renderWarnings, null);
+});
+
+test('a long name costs no report of what an edit did', async () => {
+  const client = new AislideClient(requestCore);
+  for (const id of ['n'.repeat(80), '\u{1f600}'.repeat(41)]) {
+    const session = await client.createPresentation('long-names', 'Long names');
+    const words = (id, y) => ({ type: 'text', id, x: 80, y, width: 400, height: 60, text: 'Words', font_size: 24, color: '202525', bold: false });
+    const table = { type: 'table', id: 'other', x: 80, y: 300, width: 400, height: 120, rows: [['A', 'B'], ['1', '2']], font_size: 14 };
+    await session.applyOperations([{ op: 'add_elements', slide_id: 'slide-1', elements: [words(id, 80), words('second', 200), table] }]);
+    const said = () => [session.renderWarnings.status, session.renderWarnings.warnings.map(({ code, element_id }) => [code, element_id])];
+    await session.replaceTextContent('slide-1', { id, text: 'many words '.repeat(80) });
+    assert.deepEqual(said(), ['complete', [['TEXT_OVERFLOW', id]]]);
+    await session.applyOperations([{ op: 'remove_elements', slide_id: 'slide-1', ids: [id] }]);
+    assert.deepEqual([session.removedElements.status, session.removedElements.removed], ['complete', [{ slide_id: 'slide-1', requested: [id], cascaded: [] }]]);
+    await session.applyOperations([{ op: 'add_elements', slide_id: 'slide-1', elements: [{ ...table, id, y: 450 }] }]);
+    await session.editTable('slide-1', { id, operations: [{ op: 'set_cell_style', row: 1, column: 1, style: { fill: 'FF0000' } }, { op: 'replace_cell_style', row: 1, column: 1, style: {} }] });
+    assert.deepEqual(said(), ['complete', [['TABLE_STYLE_CLEARED', `${id}[1,1]`]]]);
+    await session.removeElements('slide-1', [id]);
+    const { session: opened } = await client.openPresentation('opened', await byPowerPoint((await session.exportPresentation()).base64, 'equation', id));
+    await opened.resizeCanvas({ width: 960, height: 540, mode: 'scale' });
+    assert.deepEqual([opened.renderWarnings.status, opened.renderWarnings.warnings.filter(({ code }) => code === 'NATIVE_OBJECT_NOT_RESIZED').map(({ element_id, message }) => [element_id, message.startsWith(`${id} on slide 1 `)])], ['complete', [[id, true]]]);
+  }
 });
 
 test('SDK lays a diagram out for the fonts of a theme and for a frame', async () => {

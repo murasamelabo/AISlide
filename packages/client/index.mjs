@@ -644,6 +644,13 @@ function referencePublicationSnapshot(result) {
     ? { supplied, published, excluded } : null;
 }
 
+// The core allows an ID 80 characters and counts Unicode scalars, while `length` counts UTF-16 units: an emoji has two. A warning about a cell of a table
+// names it by the ID of the table with [row,column] after it.
+const ID_CHARACTERS = 80, CELL_CHARACTERS = 16;
+function withinCharacters(value, limit) {
+  return typeof value === 'string' && (value.length <= limit || value.length <= 2 * limit && Array.from(value).length <= limit);
+}
+
 function renderWarningsSnapshot(result, document, redesign) {
   const binding = { revision: document.revision, hash: document.hash };
   try {
@@ -661,7 +668,7 @@ function renderWarningsSnapshot(result, document, redesign) {
     if (source === undefined) return null;
     if (!Array.isArray(source) || source.length > 256) throw new Error('Render warning array limit');
     const text = (value, limit) => {
-      if (typeof value !== 'string' || value.length > limit) throw new Error('Render warning text limit');
+      if (!withinCharacters(value, limit)) throw new Error('Render warning text limit');
       return value;
     };
     const warnings = [];
@@ -670,7 +677,7 @@ function renderWarningsSnapshot(result, document, redesign) {
       const page_index = data(item, 'page_index');
       if (!Number.isSafeInteger(page_index) || page_index < 0 || page_index > 255) throw new Error('Render warning page index');
       const scope = data(item, 'scope');
-      warnings.push({ code: text(data(item, 'code'), 64), page_index, element_id: text(data(item, 'element_id'), 80),
+      warnings.push({ code: text(data(item, 'code'), 64), page_index, element_id: text(data(item, 'element_id'), ID_CHARACTERS + CELL_CHARACTERS),
         ...(scope === undefined ? {} : { scope: text(scope, 192) }), message: text(data(item, 'message'), 2048) });
     }
     return { ...binding, status: 'complete', warnings };
@@ -691,7 +698,7 @@ function removedElementsSnapshot(result, document) {
       return property.value;
     };
     const id = value => {
-      if (typeof value !== 'string' || value.length > 80) throw new Error('Removed element ID limit');
+      if (!withinCharacters(value, ID_CHARACTERS)) throw new Error('Removed element ID limit');
       return value;
     };
     const ids = (value, limit) => {
@@ -723,7 +730,7 @@ function droppedReviewSnapshot(result, document) {
       return property.value;
     };
     const text = (value, limit) => {
-      if (typeof value !== 'string' || value.length > limit) throw new Error('Dropped review text limit');
+      if (!withinCharacters(value, limit)) throw new Error('Dropped review text limit');
       return value;
     };
     const source = data(result, 'dropped_review');
@@ -734,7 +741,7 @@ function droppedReviewSnapshot(result, document) {
       const item = data(source, String(index));
       const kind = text(data(item, 'kind'), 32);
       if (kind !== 'table_headers' && kind !== 'accessibility') throw new Error('Dropped review kind');
-      dropped.push({ slide_id: text(data(item, 'slide_id'), 80), part_id: text(data(item, 'part_id'), 80), element_id: text(data(item, 'element_id'), 80), kind, reason: text(data(item, 'reason'), 256) });
+      dropped.push({ slide_id: text(data(item, 'slide_id'), ID_CHARACTERS), part_id: text(data(item, 'part_id'), ID_CHARACTERS), element_id: text(data(item, 'element_id'), ID_CHARACTERS), kind, reason: text(data(item, 'reason'), 256) });
     }
     return { ...binding, status: 'complete', dropped };
   } catch {

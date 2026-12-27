@@ -1225,7 +1225,7 @@ test('MCP says what a change of the page or of a font leaves in an opened file a
     const created = await call('create_presentation', { title: 'Synthetic objects' });
     let revision = 0;
     for (const [tool, input, code] of [['resize_canvas', { width: 960, height: 540, mode: 'scale' }, 'NATIVE_OBJECT_NOT_RESIZED'], ['replace_font', { from: 'Arial', to: 'Verdana' }, 'FONT_TEXT_KEPT']]) {
-      const warnings = [{ code, page_index: 0, element_id: 'Formula', message: 'Synthetic object' }];
+      const warnings = ['Formula', '\u{1f600}'.repeat(41)].map(element_id => ({ code, page_index: 0, element_id, message: 'Synthetic object' }));
       fixture.onRequest = async request => ({ document: { ...request.document, revision: request.document.revision + 1, hash: 'b'.repeat(64) }, receipt: { inverse: [] }, render_warnings: warnings });
       const changed = await call(tool, { deck_id: created.deck_id, expected_revision: revision++, ...input });
       assert.deepEqual(changed.renderWarnings, { revision, hash: 'b'.repeat(64), status: 'complete', warnings }, tool);
