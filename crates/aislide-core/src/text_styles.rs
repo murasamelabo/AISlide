@@ -41,7 +41,7 @@ pub(crate) enum Loss { PictureBullet, SymbolBullet, BulletColor, BulletSize, Num
 const LOSSES: [(Loss, &str); 26] = [
     (Loss::PictureBullet, "picture bullets"), (Loss::SymbolBullet, "bullets of a symbol font"), (Loss::BulletColor, "adjusted bullet colors"), (Loss::BulletSize, "bullet sizes"),
     (Loss::Numbering, "numbering styles"), (Loss::Alignment, "distributed alignment"), (Loss::Direction, "right-to-left paragraphs"), (Loss::Capitals, "capitals"),
-    (Loss::LetterSpacing, "letter spacing"), (Loss::Strikethrough, "strikethrough"), (Loss::Underline, "underline styles"), (Loss::Color, "adjusted colors"),
+    (Loss::LetterSpacing, "letter spacing"), (Loss::Strikethrough, "strikethrough"), (Loss::Underline, "underline styles"), (Loss::Color, "adjusted and system colors"),
     (Loss::Fill, "text without a plain fill"), (Loss::Outline, "text outlines"), (Loss::Effects, "text effects"), (Loss::Size, "sizes above 300 pt"),
     (Loss::Link, "links of single words, to slides or to files"), (Loss::Symbols, "characters of a symbol font"), (Loss::Objects, "equations and other objects among the words"),
     // These are styles of the whole text (`Body::lost`).

@@ -749,10 +749,12 @@ fn a_background_by_reference_is_the_one_of_the_theme() {
     let fading = gradient(&[(0, "FF0000 alpha=0"), (100_000, "FF0000")], DOWN);
     let veiled = gradient(&[(0, "FF0000 alpha=40000"), (100_000, "FF0000 alpha=40000")], DOWN);
     let unknown = gradient(&[(0, "FF0000"), (100_000, "nothing")], DOWN);
+    let system = r#"<a:solidFill><a:sysClr val="btnFace"/></a:solidFill>"#;
     for (background, expected, name) in [
         (stated(&halves), "800080", "gradients"), (stated(&pattern), "808080", "patterns"), (stated(image), "757575", "pictures"), (reference(1003, "accent1"), "769ACA", "gradients"),
         (stated(&fading), "FF0000", "gradients"), (stated(&veiled), "FF0000", "transparent colors"), (stated(&unknown), "FF0000", "gradients"),
         (stated(&solid("FF0000 alpha=40000")), "FF0000", "transparent colors"), (reference(1001, "FF0000 alpha=40000"), "FF0000", "transparent colors"),
+        (stated(system), "F0F0F0", "changed and system colors"), (stated(&solid("FF0000 gamma=1")), "FF0000", "changed and system colors"),
     ] {
         let result = open_result(&Deck::new().page(&slide_part(1), &background).bytes());
         assert_eq!(result["document"]["deck"]["slides"][0]["background"], expected, "{name}");
@@ -763,6 +765,42 @@ fn a_background_by_reference_is_the_one_of_the_theme() {
     // A gradient between two equal colors that let nothing through is one plain color.
     let even = open_result(&Deck::new().page(&slide_part(1), &stated(&gradient(&[(0, "FF0000"), (100_000, "FF0000 alpha=100000")], DOWN))).bytes());
     assert_eq!((&even["document"]["deck"]["slides"][0]["background"], named(&even["warnings"], "BACKGROUND_APPROXIMATED")), (&json!("FF0000"), Vec::<String>::new()));
+}
+
+/// The last value of a color of the system is optional (ECMA-376 part 1, 20.1.2.3.33). A theme that names one without it does not keep the
+/// presentation closed: the color is drawn nearly, one warning for each theme says so, and the file keeps the name.
+#[test]
+fn a_system_color_without_its_value_is_shown_nearly() {
+    let system = r#"<a:sysClr val="btnFace"/>"#;
+    let slot = |name: &str, color: &str| format!("<a:{name}>{color}</a:{name}>");
+    let named_so = |deck: Deck, path: &str, before: &str| deck.replace(path, &slot("accent1", &color(before)), &slot("accent1", system)).replace(path, &slot("accent6", &color("C0392B")), &slot("accent6", r#"<a:sysClr val="highlight"/>"#));
+    let shapes = shape(2, "Panel", &(boxed([100, 100, 200, 100]) + &solid("accent1")), "", "") + &shape(3, "Button", &(boxed([400, 100, 200, 100]) + r#"<a:solidFill><a:sysClr val="highlight"/></a:solidFill>"#), "", "");
+    let deck = named_so(Deck::new(), THEME, "2F6DB5").on(&slide_part(1), &shapes);
+    let result = open_result(&deck.bytes());
+    let document = &result["document"];
+    let colors = &document["deck"]["design"]["theme"]["colors"];
+    assert_eq!((&colors["accent1"], &colors["accent6"], look(element(document, 1, "Panel"))[1].as_str(), look(element(document, 1, "Button"))[1].as_str()), (&json!("F0F0F0"), &json!("0078D7"), Some("@accent1"), Some("0078D7")));
+    let warnings = named(&result["warnings"], "THEME_COLORS_APPROXIMATED");
+    assert!(warnings.len() == 1 && warnings[0].contains(THEME) && warnings[0].contains("(accent1 is btnFace, accent6 is highlight)"), "{warnings:?}");
+    let warnings = named(&result["warnings"], "SHAPE_STYLE_APPROXIMATED");
+    assert!(warnings.len() == 1 && warnings[0].contains("on 1 slide have") && warnings[0].contains("changed and system colors"), "{warnings:?}");
+    assert!(kept(document, "unchanged") == deck.bytes());
+
+    // Another color of the theme leaves the names as they are, and a new value takes the place of one.
+    let theme = |document: &Value| Package::open(saved(document)).unwrap().text(THEME).unwrap().to_owned();
+    let other = theme(&transaction(document, json!([{"op":"replace","path":"/deck/design/theme/colors/accent2","value":"123456"}]))["document"]);
+    assert!(other.contains(&slot("accent1", system)) && other.contains(r#"<a:sysClr val="highlight"/>"#) && other.contains("123456"), "{other}");
+    let new = theme(&transaction(document, json!([{"op":"replace","path":"/deck/design/theme/colors/accent1","value":"123456"}]))["document"]);
+    assert!(!new.contains(system) && new.contains(r#"<a:sysClr val="highlight"/>"#) && new.contains("123456"), "{new}");
+
+    // Each theme is named once. With the last values nothing is only near.
+    let both = named_so(deck, OTHER_THEME, "C2410C");
+    assert_eq!(named(&open_result(&both.bytes())["warnings"], "THEME_COLORS_APPROXIMATED").len(), 2);
+    let exact = both.with(THEME, |xml| xml.replace(r#"val="btnFace""#, r#"val="btnFace" lastClr="ECE9D8""#).replace(r#"val="highlight""#, r#"val="highlight" lastClr="316AC5""#));
+    let result = open_result(&exact.bytes());
+    assert_eq!(result["document"]["deck"]["design"]["theme"]["colors"]["accent1"], "ECE9D8");
+    let warnings = named(&result["warnings"], "THEME_COLORS_APPROXIMATED");
+    assert!(warnings.len() == 1 && warnings[0].contains(OTHER_THEME), "{warnings:?}");
 }
 
 /// Only a new background replaces the one of the file.

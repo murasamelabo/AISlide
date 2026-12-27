@@ -60,6 +60,10 @@ function receiptLength(receipt) {
 // The operations that give a whole deck another look. Their answers say what it leaves without room.
 const REDESIGNS = new Set(['update_design', 'apply_theme', 'set_master_theme', 'apply_design_preset']);
 
+// What an answer says beside the document. The edit has been made by then, so what cannot be read of it must not reject that: an accessor, which
+// a transport of its own can give, counts as nothing said and is not run.
+const said = (answer, key) => Object.getOwnPropertyDescriptor(answer, key)?.value;
+
 export class AislideClient {
   #transport;
   #profile;
@@ -116,8 +120,8 @@ export class AislideClient {
   editImage(input, options) { return this.request({ ...input, op: 'edit_image' }, options); }
   inspectTemplate(input, options) { return this.request({ ...input, op: 'inspect_template' }, options); }
   async importTemplate(id, input, options) {
-    const document = await this.request({ ...input, op: 'import_template', id }, options);
-    return new DocumentSession(this.#transport, document, this.#options(options));
+    const { document, warnings } = await this.request({ ...input, op: 'import_template', id, include_warnings: true }, options);
+    return new DocumentSession(this.#transport, document, { ...this.#options(options), importWarnings: warnings });
   }
   ingest(input, options) { return this.request({ op: 'ingest', input }, options); }
   dataReport(source, mapping, options) { return this.request({ op: 'data_report', source, mapping }, options); }
@@ -189,6 +193,7 @@ export class DocumentSession {
   #queueTimeoutMs = 0;
   #maxQueueSize = 32;
   #fieldWarnings = [];
+  #importWarnings = [];
   #graphDiagnostics = null;
   #renderWarnings = null;
   #removedElements = null;
@@ -200,11 +205,13 @@ export class DocumentSession {
   #copyResults = true;
   // copyResults: false makes a method that changes the document resolve to the session's own document (see `view`) instead of a copy
   // of it: for a caller that only reads what comes back, such as a server that reports the new revision and hash.
+  // importWarnings: what importTemplate has to say of the file that the document was made from.
   constructor(transport, document, options = {}) {
     this.#copyResults = options.copyResults !== false;
     this.#profile = capacityProfile(options.capacityProfile);
     this.#queueTimeoutMs = Number.isInteger(options.queueTimeoutMs) && options.queueTimeoutMs > 0 ? options.queueTimeoutMs : 0;
     this.#maxQueueSize = Number.isInteger(options.maxQueueSize) && options.maxQueueSize > 0 ? options.maxQueueSize : 32;
+    this.#importWarnings = [...options.importWarnings ?? []];
     // The session decides which capacity profile holds, whatever the input of a method names.
     this.#request = (request, requestOptions, profile = this.#profile) => transport(withProfile(request, profile), requestOptions);
     this.#document = structuredClone(document);
@@ -250,6 +257,7 @@ export class DocumentSession {
   get canRedo() { return this.#future.length > 0; }
   get busy() { return this.#busy; }
   get fieldWarnings() { return [...this.#fieldWarnings]; }
+  get importWarnings() { return [...this.#importWarnings]; }
   get graphDiagnostics() { return structuredClone(this.#graphDiagnostics); }
   get renderWarnings() { return structuredClone(this.#renderWarnings); }
   get removedElements() { return structuredClone(this.#removedElements); }
@@ -375,26 +383,24 @@ export class DocumentSession {
       return this.#accept(result, options);
     }, options);
   }
-  async #commit(operations, options, findings) {
+  async #commit(operations, options, redesign) {
     const result = await this.#request({ op: 'transaction', document: this.#document, transaction: {
       expected_revision: options.expectedRevision ?? this.#document.revision,
       expected_hash: this.#document.hash, operations,
     } }, { signal: options.signal });
-    return this.#accept({ ...findings, ...result }, options);
+    return this.#accept(result, options, redesign);
   }
-  #accept(result, options) {
+  // redesign: the answer that made the deck of this edit, one of REDESIGNS. It has warnings of its own.
+  #accept(result, options, redesign) {
     if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
     if (result.receipt) { this.#retain(this.#past, result.receipt); this.#future = []; }
     this.#document = result.document;
     this.#graphDiagnostics = graphDiagnosticsSnapshot(result, this.#document);
-    this.#renderWarnings = renderWarningsSnapshot(result, this.#document);
+    this.#renderWarnings = renderWarningsSnapshot(result, this.#document, redesign);
     this.#removedElements = removedElementsSnapshot(result, this.#document);
     this.#droppedReview = droppedReviewSnapshot(result, this.#document);
-    this.#textReplace = result.text_replace && typeof result.text_replace === 'object' ? structuredClone(result.text_replace) : null;
-    const publication = result.publication;
-    this.#referencePublication = publication && [publication.supplied, publication.published, publication.excluded].every(value => Number.isInteger(value) && value >= 0 && value <= 64)
-      && publication.supplied === publication.published + publication.excluded
-      ? { supplied: publication.supplied, published: publication.published, excluded: publication.excluded } : null;
+    this.#textReplace = textReplaceSnapshot(result);
+    this.#referencePublication = referencePublicationSnapshot(result);
     return this.#result();
   }
   #part(op, slideId, input, options = {}) {
@@ -433,7 +439,7 @@ export class DocumentSession {
     return this.#run(async () => {
       this.#expectRevision(options);
       const result = await this.#request({ op: 'set_reading_order', document: this.#document, expected_revision: this.revision, slide_id: slideId, order }, { signal: options.signal });
-      return { document: this.#accept(result, options), warnings: result.warnings };
+      return { document: this.#accept(result, options), warnings: said(result, 'warnings') };
     }, options);
   }
   updateNotes(slideId, notes, options = {}) {
@@ -460,7 +466,7 @@ export class DocumentSession {
     return this.#run(async () => {
       this.#expectRevision(options);
       const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(designPreset === undefined ? {} : { design_preset: designPreset }), ...(successors ? { successors } : {}) }, { signal: options.signal });
-      return { document: this.#accept(result, options), issues: result.issues, ...(successors ? { successors: result.successors } : {}) };
+      return { document: this.#accept(result, options), issues: said(result, 'issues'), ...(successors ? { successors: said(result, 'successors') } : {}) };
     }, options);
   }
   refreshFields(referenceDate, options = {}) {
@@ -468,7 +474,7 @@ export class DocumentSession {
       this.#expectRevision(options);
       const result = await this.#request({ op: 'refresh_fields', document: this.#document, expected_revision: this.revision, reference_date: referenceDate, ...(options.referenceTime === undefined ? {} : { reference_time: options.referenceTime }), ...(options.locale === undefined ? {} : { locale: options.locale }) }, { signal: options.signal });
       const document = this.#accept(result, options);
-      this.#fieldWarnings = [...(result.warnings ?? [])];
+      this.#fieldWarnings = [...(said(result, 'warnings') ?? [])];
       return document;
     }, options);
   }
@@ -568,8 +574,7 @@ export class DocumentSession {
       const file = redesign ? { include_warnings: true, ...(origin ? { origin } : {}), ...(parts ? { parts } : {}) } : {};
       const answer = await this.#request({ ...input, ...file, op, deck: current }, { signal: options.signal });
       if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
-      const { deck, warnings } = redesign ? answer : { deck: answer, warnings: [] };
-      return this.#commit([{ op: 'replace', path: '/deck', value: deck }], options, warnings.length ? { render_warnings: warnings } : {});
+      return this.#commit([{ op: 'replace', path: '/deck', value: redesign ? answer.deck : answer }], options, redesign ? answer : undefined);
     }, options);
   }
   // After these four renderWarnings names the texts for which the new look has too little room, and those that keep the one that they have in the file.
@@ -625,7 +630,21 @@ export class DocumentSession {
 
 export const FONT_LIMITS = Object.freeze({ face_bytes: 12 * 1048576, total_bytes: 24 * 1048576, faces: 8 });
 
-function renderWarningsSnapshot(result, document) {
+function textReplaceSnapshot(result) {
+  const changes = said(result, 'text_replace');
+  if (!changes || typeof changes !== 'object') return null;
+  try { return structuredClone(changes); } catch { return null; }
+}
+
+function referencePublicationSnapshot(result) {
+  const publication = said(result, 'publication');
+  if (!publication || typeof publication !== 'object') return null;
+  const [supplied, published, excluded] = ['supplied', 'published', 'excluded'].map(key => said(publication, key));
+  return [supplied, published, excluded].every(value => Number.isInteger(value) && value >= 0 && value <= 64) && supplied === published + excluded
+    ? { supplied, published, excluded } : null;
+}
+
+function renderWarningsSnapshot(result, document, redesign) {
   const binding = { revision: document.revision, hash: document.hash };
   try {
     const data = (value, key) => {
@@ -634,7 +653,11 @@ function renderWarningsSnapshot(result, document) {
       if (!Object.hasOwn(property, 'value')) throw new Error('Render warning accessor');
       return property.value;
     };
-    const source = data(result, 'render_warnings');
+    let source = data(result, 'render_warnings');
+    if (source === undefined && redesign) {
+      source = data(redesign, 'warnings');
+      if (Array.isArray(source) && !source.length) return null;
+    }
     if (source === undefined) return null;
     if (!Array.isArray(source) || source.length > 256) throw new Error('Render warning array limit');
     const text = (value, limit) => {

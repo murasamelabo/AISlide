@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { resolve, join } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { Agent, request } from 'node:http';
@@ -1364,6 +1364,37 @@ test('an undo over a rebuild from before a session was recovered leaves its comm
   } finally { await deck.close(); }
 });
 
+test('an undo over a rebuild from before a session was recovered does not take the comment on a photo to the one that stood there before', { timeout: 120000 }, async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'aislide-review-photos-'));
+  try {
+    for (const name of ['old', 'new']) await writeFile(join(folder, `${name}.png`), pngImage(160, 90, true));
+    const deck = await outlinedDeck([], { args: ['--asset-dir', folder], create: async session => {
+      const form = async name => ({ title: 'The form', layout: 'image', image: { asset_id: (await session.call('register_asset', { path: `${name}.png` })).asset_id, alt: 'The first page of the form' }, body: ['It has four fields.'] });
+      const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, await form('old')]), design_preset: 'trust' });
+      await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([costs, await form('new')]) });
+      return session.call('recover_session', { recovery_json: JSON.stringify(await session.call('get_session_recovery', { deck_id })) });
+    } });
+    try {
+      const [, paid, form] = (await deck.read('/layout')).slides;
+      const photo = form.elements.find(({ type }) => type === 'picture');
+      await deck.comment({ slide_id: form.id, element_id: photo.id, text: 'Synthetic request' });
+      await deck.comment({ slide_id: paid.id, element_id: labelled(paid, 'Licenses').id, text: 'Synthetic request' });
+      const [onPhoto, onPaid] = [['The form', photo.label], ['Costs', 'Licenses are paid for each user.']];
+      assert.deepEqual(await deck.places(), [onPhoto, onPaid]);
+      // Without the photo on the slide the report holds it itself, and with it the report names it. It is the same one.
+      await deck.edit({ op: 'remove_elements', slide_id: form.id, ids: [photo.id] });
+      assert.deepEqual(await deck.places(), [['The form', null], onPaid]);
+      await deck.undo();
+      assert.deepEqual(await deck.places(), [onPhoto, onPaid]);
+      await deck.undo();
+      assert.deepEqual((await deck.read('/layout')).slides[2].elements.find(({ type }) => type === 'picture').id, photo.id, 'the photo from before has the same ID');
+      assert.deepEqual(await deck.places(), [[null, null], onPaid]);
+      await deck.redo();
+      assert.deepEqual(await deck.places(), [onPhoto, onPaid]);
+    } finally { await deck.close(); }
+  } finally { await rm(folder, { recursive: true, force: true }); }
+});
+
 test('the undo and the redo of an edit of the report alone leave the comments where they are, and one that changes a slide with it those on the others', { timeout: 120000 }, async () => {
   const deck = await outlinedDeck([costs, background, training]);
   const { deck_id } = deck;
@@ -2641,6 +2672,8 @@ test('an undo or a redo over a rebuild that nobody told leaves the comments on n
     assert.equal((await api('/comments', { method: 'POST', body: JSON.stringify({ slide_id, slide_fingerprint, text: 'Synthetic request' }) })).status, 201);
     const place = () => service.list(deck_id).comments[0].slide_id;
     const report = (title, base64, subtitle) => ({ report: { title: 'Synthetic plan', subtitle, sections: [{ title: 'Costs' }, { title, image: { base64, alt: 'Synthetic picture' } }] } });
+    const [photo, other] = ['iVBORw0K', 'iVBORw0L'];
+    const name = base64 => `aislide-media:sha256:${createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex')}`;
     const shown = (...texts) => ({ deck: { slides: texts.map((text, at) => ({ id: `page-${at + 1}`, elements: [{ id: 'title', type: 'text', text }] })) } });
     // The slides of a deck come from the sections of its report. A deck may have no report, or lose it with an edit by hand, and a report
     // names the pictures that its slides show instead of holding them.
@@ -2648,7 +2681,10 @@ test('an undo or a redo over a rebuild that nobody told leaves the comments on n
       ['no report', {}, {}, true],
       ['a report that an edit took away', report('Offices'), {}, true],
       ['a report that comes back', {}, report('Offices'), true],
-      ['the same sections', report('Offices', 'iVBORw0K'), report('Offices', 'sha256:00', 'Synthetic example'), true],
+      ['the same sections', { ...report('Offices', photo), ...shown('Costs', 'No picture') }, { ...report('Offices', name(photo), 'Synthetic example'), ...shown('Costs', 'A picture') }, true],
+      ['another picture', { ...report('Offices', name(photo)), ...shown('Costs', 'A picture') }, { ...report('Offices', name(other)), ...shown('Costs', 'Another picture') }, false],
+      ['another picture that only the report holds', { ...report('Offices', name(photo)), ...shown('Costs', 'A picture') }, { ...report('Offices', other), ...shown('Costs', 'No picture') }, false],
+      ['another picture on another slide', { ...report('Offices', name(photo)), ...shown('A picture', 'Offices') }, { ...report('Offices', name(other)), ...shown('Another picture', 'Offices') }, true],
       ['another section', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs', 'Training') }, false],
       // An edit can change the report alone, or another slide with it.
       ['another section that no slide shows', { ...report('Offices'), ...shown('Costs', 'Offices') }, { ...report('Training'), ...shown('Costs', 'Offices') }, true],

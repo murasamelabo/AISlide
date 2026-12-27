@@ -448,23 +448,24 @@ pub fn apply_image_edit(document: &Document, expected_revision: u64, slide_id: &
 #[serde(rename_all = "snake_case")]
 pub enum TemplateKind { Potx, Thmx }
 
-pub fn import_template(id: String, kind: TemplateKind, bytes: Vec<u8>) -> Result<Document> {
-    match kind {
-        TemplateKind::Potx => crate::templates::load_potx(id, bytes),
-        TemplateKind::Thmx => {
-            let theme = crate::templates::load_thmx(bytes)?;
-            let mut deck = crate::editing::create(id.clone(), theme.name.clone())?.deck;
-            deck.design.as_mut().ok_or_else(|| Error::Invalid("blank design missing".into()))?.theme = theme;
-            document::create(id, deck, Vec::new(), Vec::new(), None)
-        }
-    }
-}
+pub fn import_template(id: String, kind: TemplateKind, bytes: Vec<u8>) -> Result<Document> { import_template_with_options(id, kind, bytes, None) }
 
 pub fn import_template_with_options(id: String, kind: TemplateKind, bytes: Vec<u8>, options: Option<&crate::templates::TemplateImportOptions>) -> Result<Document> {
+    Ok(import_template_with_warnings(id, kind, bytes, options)?.0)
+}
+
+/// The document made from a template or a theme, and what of it AISlide leaves out or shows only nearly.
+pub fn import_template_with_warnings(id: String, kind: TemplateKind, bytes: Vec<u8>, options: Option<&crate::templates::TemplateImportOptions>) -> Result<(Document, Vec<String>)> {
     match (kind, options) {
-        (TemplateKind::Potx, Some(options)) => crate::templates::load_potx_with_options(id, bytes, options),
+        (TemplateKind::Potx, options) => crate::templates::open_potx(id, bytes, options),
         (TemplateKind::Thmx, Some(_)) => Err(Error::Invalid("template selection options apply only to POTX".into())),
-        (kind, None) => import_template(id, kind, bytes),
+        (TemplateKind::Thmx, None) => {
+            let mut warnings = Vec::new();
+            let theme = crate::templates::open_thmx(bytes, &mut warnings)?;
+            let mut deck = crate::editing::create(id.clone(), theme.name.clone())?.deck;
+            deck.design.as_mut().ok_or_else(|| Error::Invalid("blank design missing".into()))?.theme = theme;
+            Ok((document::create(id, deck, Vec::new(), Vec::new(), None)?, warnings))
+        }
     }
 }
 

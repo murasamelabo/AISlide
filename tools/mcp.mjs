@@ -1804,7 +1804,7 @@ register('import_template', 'Create a NEW document from explicit POTX or THMX by
 	if (signal.aborted) throw new Error('Operation cancelled');
 	storeHandle(decks, id, state);
 	const summary = state.getSummary({ limit: 0 });
-	return { deck_id: id, revision: state.revision, slides: summary.slide_count, kind: input.kind, masters: summary.masters, layouts: summary.layouts, theme_fonts, ...(template_effects ? { template_effects } : {}), ...planReceipt(plan_id, plan) };
+	return { deck_id: id, revision: state.revision, slides: summary.slide_count, kind: input.kind, masters: summary.masters, layouts: summary.layouts, theme_fonts, ...(template_effects ? { template_effects } : {}), ...(state.importWarnings.length ? { warnings: state.importWarnings } : {}), ...planReceipt(plan_id, plan) };
 });
 register('inspect_master_source', 'Inspect supplied PPTX/POTX bytes for source SHA-256, page size and selectable master/slide IDs with importability reasons. No files, source handles, network access or document mutation; not Office visual parity.', masterSourceSchema.shape, true, async (input, _signal, options) => client.inspectMasterSource(input, options));
 register('preview_master_import', 'Preview 1-8 distinct inspected source masters or sample slides as editable design content under exact source and base revision/hash guards. Returns candidate hash, Design and preview_slides as JSON only; no cached candidate, files, document or Undo changes. Not Office visual parity.', { ...mutationInput, expected_hash: contentHash, input: masterImportSchema }, true, async ({ deck_id, expected_revision, expected_hash, input }, signal) => {

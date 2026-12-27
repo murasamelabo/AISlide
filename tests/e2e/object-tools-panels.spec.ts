@@ -783,7 +783,7 @@ test('template import uses a fresh session, retains filename, and stores only by
   await page.route('**/api/core', (route) => {
     const request = route.request().postDataJSON();
     if (request.op !== 'import_template') return route.fallback();
-    return route.fulfill({ json: { ...source, id: request.id, hash: 'new-template' } });
+    return route.fulfill({ json: { document: { ...source, id: request.id, hash: 'new-template' }, warnings: [] } });
   });
   await page.getByLabel('Replace active document').check();
   await page.getByLabel('Open POTX or THMX').setInputFiles({ name: 'Brand.thmx', mimeType: 'application/octet-stream', buffer: Buffer.from('PK') });

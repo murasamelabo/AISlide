@@ -77,7 +77,7 @@ export class AislideClient {
   editImage(input: ImageEditInput, options?: RequestOptions): Promise<EditedImage>
   /** Reads the package's transitions, animations, images and theme fonts; with `options` it also reports (as `import`) what `importTemplate` with the same options would retain and remove. */
   inspectTemplate(input: { kind: 'potx'; base64: string; options?: import('./types').TemplateImportOptions }, options?: RequestOptions): Promise<import('./types').TemplateInspection>
-  /** Explicit POTX/THMX factory returning a new revision-zero document, never modifying another session. */
+  /** Explicit POTX/THMX factory returning a new revision-zero document, never modifying another session. Its `importWarnings` name what the document shows otherwise than the file. */
   importTemplate(id: string, input: TemplateInput, options?: RequestOptions): Promise<DocumentSession>
   ingest(input: SourceInput, options?: RequestOptions): Promise<SourceDocument>
   dataReport(source: SourceDocument, mapping: DataMapping, options?: RequestOptions): Promise<DataReport>
@@ -145,6 +145,8 @@ export class DocumentSession {
   readonly canRedo: boolean
   readonly busy: boolean
   readonly fieldWarnings: string[]
+  /** What `importTemplate` said of the file that this session was made from. Empty for every other session; `openPresentation` returns its warnings beside the session. */
+  readonly importWarnings: string[]
   readonly graphDiagnostics: GraphDiagnosticsSnapshot | null
   /** Set by the latest accepted operation only: null unless the core had something to say of it, such as the texts for which another design or theme has too little room. */
   readonly renderWarnings: import('./types').RenderWarningsSnapshot | null

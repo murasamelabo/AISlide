@@ -1274,7 +1274,7 @@ test('issue18 MCP exposes bounded template inspection and selection', async () =
       if (request.op === 'inspect_template') return { source_sha256: 'c'.repeat(64), layouts: [{ id: selection.layout_ids[0], name: 'Blank', master_id: 'master' }], masters: [{ id: 'master', name: 'Master' }] };
       if (request.op === 'design_tokens') return { theme_fonts: [] };
       assert.equal(request.op, 'import_template');
-      return { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Selected template', width: 1280, height: 720, slides: [{ id: 'slide-1', title: '', background: 'FFFFFF', elements: [], notes: '' }] } };
+      return { warnings: [], document: { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Selected template', width: 1280, height: 720, slides: [{ id: 'slide-1', title: '', background: 'FFFFFF', elements: [], notes: '' }] } } };
     };
     const inspected = await call('inspect_template', { kind: 'potx', base64: 'UEs=', capacity_profile: 'standard' });
     assert.equal(inspected.source_sha256, selection.source_sha256);
@@ -1290,11 +1290,11 @@ test('issue27 MCP returns template layout mappings without full-document payload
       if (request.op === 'design_tokens') return { theme_fonts: [] };
       if (request.op === 'inspect_template') return {};
       assert.equal(request.op, 'import_template');
-      return { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [],
+      return { warnings: [], document: { version: 1, id: request.id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [],
         deck: { version: 1, title: 'Synthetic template', width: 1280, height: 720,
           design: { masters: [{ id: 'master', name: 'Brand', elements: [{ base64: 'PRIVATE_MASTER_BYTES' }] }],
             layouts: [{ source_id: 'ppt/slideLayouts/slideLayout2.xml', id: 'title-content', name: 'Title and content', master_id: 'master', elements: [{ base64: 'PRIVATE_LAYOUT_BYTES' }] }] },
-          slides: [{ id: 'slide-1', title: '', background: 'FFFFFF', elements: [], notes: 'PRIVATE_NOTES' }] } };
+          slides: [{ id: 'slide-1', title: '', background: 'FFFFFF', elements: [], notes: 'PRIVATE_NOTES' }] } } };
     };
     const imported = await call('import_template', { kind: 'potx', base64: 'UEs=' });
     assert.deepEqual(imported.masters, [{ id: 'master', name: 'Brand' }]);
@@ -1313,9 +1313,9 @@ test('issue78 and issue79 import_template reports theme fonts and template effec
     const created = id => ({ version: 1, id, revision: 0, hash: 'a'.repeat(64), sources: [], bindings: [], parts: [], deck: { version: 1, title: 'Template', width: 1280, height: 720, slides: [{ id: 'slide-1', title: '', background: 'FFFFFF', elements: [], notes: '' }] } });
     const fonts = [{ theme: 'Brand', slots: { minor: { east_asian: { state: 'empty', font: 'Yu Gothic', installed: true } } } }];
     const effects = { masters: 1, layouts: 2, removed: { transitions: 1, animations: 0 } };
-    let reportable = true;
+    let [reportable, warnings] = [true, []];
     fixture.onRequest = async request => {
-      if (request.op === 'import_template') return created(request.id);
+      if (request.op === 'import_template') return { document: created(request.id), warnings };
       if (request.op === 'design_tokens') return { theme_fonts: fonts };
       assert.equal(request.op, 'inspect_template');
       if (!reportable) throw new Error('inspection failed');
@@ -1325,6 +1325,7 @@ test('issue78 and issue79 import_template reports theme fonts and template effec
     const imported = await call('import_template', { kind: 'potx', base64: 'UEs=', options });
     assert.deepEqual(imported.theme_fonts, fonts);
     assert.deepEqual(imported.template_effects, effects);
+    assert.equal('warnings' in imported, false);
     // The same selection and stripping run again on the original bytes, so the report matches what was imported.
     const inspection = calls.filter(entry => entry.request.op === 'inspect_template').at(-1).request;
     assert.deepEqual({ kind: inspection.kind, options: inspection.options }, { kind: 'potx', options });
@@ -1332,9 +1333,11 @@ test('issue78 and issue79 import_template reports theme fonts and template effec
     const unavailable = await call('import_template', { kind: 'potx', base64: 'UEs=' });
     assert.match(unavailable.template_effects.unavailable, /inspection failed/);
     assert.deepEqual(unavailable.theme_fonts, fonts);
-    // A THMX theme has no slide master transitions to report.
+    // A THMX theme has no slide master transitions to report. What the file has otherwise than the deck shows it is told.
+    warnings = ['THEME_COLORS_APPROXIMATED: synthetic'];
     const theme = await call('import_template', { kind: 'thmx', base64: 'UEs=' });
     assert.equal('template_effects' in theme, false);
+    assert.deepEqual(theme.warnings, warnings);
     const schema = registrations.get('import_template').config.inputSchema;
     assert.equal(schema.safeParse({ kind: 'potx', base64: 'UEs=', options: { strip_transitions: 'yes' } }).success, false);
     assert.equal(registrations.get('inspect_template').config.inputSchema.safeParse({ kind: 'potx', base64: 'UEs=', options: { strip_animations: true } }).success, true);

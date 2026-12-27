@@ -121,7 +121,7 @@ enum Request {
     UpdateParagraphs { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, paragraphs: Vec<crate::rich_text::RichParagraph> },
     EditSelection { document: crate::document::Document, expected_revision: u64, slide_id: String, operation: crate::selection::SelectionOperation, #[serde(default)] clipboard: Option<crate::selection::ElementBundle> },
     ResizeCanvas { document: crate::document::Document, expected_revision: u64, width: u32, height: u32, mode: crate::canvas::ResizeMode },
-    ImportTemplate { id: String, kind: crate::authoring_ops::TemplateKind, base64: String, #[serde(default)] options: Option<crate::templates::TemplateImportOptions> },
+    ImportTemplate { id: String, kind: crate::authoring_ops::TemplateKind, base64: String, #[serde(default)] options: Option<crate::templates::TemplateImportOptions>, #[serde(default)] include_warnings: bool },
     InspectTemplate { kind: crate::authoring_ops::TemplateKind, base64: String, #[serde(default)] options: Option<crate::templates::TemplateImportOptions> },
     InspectMasterSource { kind: crate::master_import::SourceKind, base64: String },
     PreviewMasterImport { document: crate::document::Document, expected_revision: u64, expected_hash: String, input: crate::master_import::MasterImportInput },
@@ -405,7 +405,10 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::UpdateParagraphs { document, expected_revision, slide_id, id, paragraphs } => Ok(serde_json::to_value(crate::authoring_ops::update_paragraphs(&document, expected_revision, &slide_id, &id, paragraphs)?)?),
         Request::EditSelection { document, expected_revision, slide_id, operation, clipboard } => Ok(serde_json::to_value(crate::authoring_ops::edit_selection(&document, expected_revision, &slide_id, &operation, clipboard.as_ref())?)?),
         Request::ResizeCanvas { document, expected_revision, width, height, mode } => Ok(serde_json::to_value(crate::authoring_ops::resize_canvas(&document, expected_revision, width, height, mode)?)?),
-        Request::ImportTemplate { id, kind, base64, options } => Ok(serde_json::to_value(crate::authoring_ops::import_template_with_options(id, kind, decode(&base64)?, options.as_ref())?)?),
+        Request::ImportTemplate { id, kind, base64, options, include_warnings } => {
+            let (document, warnings) = crate::authoring_ops::import_template_with_warnings(id, kind, decode(&base64)?, options.as_ref())?;
+            Ok(if include_warnings { json!({ "document": document, "warnings": warnings }) } else { serde_json::to_value(document)? })
+        }
         Request::InspectTemplate { kind, base64, options } => match kind {
             crate::authoring_ops::TemplateKind::Potx => crate::templates::inspect_potx_with_options(decode(&base64)?, options.as_ref()),
             crate::authoring_ops::TemplateKind::Thmx => Err(Error::Unsupported("template topology inspection requires POTX".into())),

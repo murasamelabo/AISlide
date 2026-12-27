@@ -1571,17 +1571,32 @@ fn read_part_with_map(package: &Package, path: &str, id: String, scale: (f64, f6
 }
 
 /// `second` reads the colors of a theme in every way in which a file can name them. The first reading refuses the file for some of them.
-pub(crate) fn read_theme(package: &Package, path: &str, second: bool) -> Result<Theme> {
+pub(crate) fn read_theme(package: &Package, path: &str, second: bool) -> Result<Theme> { read_theme_telling(package, path, second, &mut Vec::new()) }
+
+/// `read_theme`, which tells in `warnings` which colors the theme has only nearly.
+pub(crate) fn read_theme_telling(package: &Package, path: &str, second: bool, warnings: &mut Vec<String>) -> Result<Theme> {
     let document = parse(package.text(path)?)?;
     let root = document.root_element();
     let elements = child(root, A, "themeElements").ok_or_else(|| Error::Unsupported("theme elements missing".into()))?;
     let scheme = child(elements, A, "clrScheme").ok_or_else(|| Error::Unsupported("theme colors missing".into()))?;
     let mut theme = Theme::default(); theme.name = root.attribute("name").unwrap_or("Imported theme").chars().take(80).collect();
+    let mut nearly = Vec::new();
     for key in crate::design::COLOR_KEYS {
         let entry = child(scheme, A, key).ok_or_else(|| Error::Unsupported("theme color slot missing".into()))?;
-        let rgb = child(entry, A, "srgbClr").and_then(|node| node.attribute("val")).or_else(|| child(entry, A, "sysClr").and_then(|node| node.attribute("lastClr"))).map(str::to_owned)
-            .or_else(|| second.then(|| crate::native_color::Color::read(entry)?.resolve(None)).flatten().map(|paint| paint.value())).ok_or_else(|| Error::Unsupported("theme color representation".into()))?;
+        let system = child(entry, A, "sysClr");
+        let rgb = match child(entry, A, "srgbClr").and_then(|node| node.attribute("val")).or_else(|| system.and_then(|node| node.attribute("lastClr"))) {
+            Some(rgb) => rgb.to_owned(),
+            None => {
+                let paint = second.then(|| crate::native_color::Color::read(entry)?.resolve(None)).flatten().ok_or_else(|| Error::Unsupported("theme color representation".into()))?;
+                if !paint.exact { nearly.push(system.and_then(|node| node.attribute("val")).map_or_else(|| key.to_owned(), |name| format!("{key} is {name}"))); }
+                paint.value()
+            }
+        };
         theme.colors.insert(key.into(), rgb);
+    }
+    if !nearly.is_empty() {
+        let warning = format!("THEME_COLORS_APPROXIMATED: {path} has colors that AISlide shows only nearly ({}). A color of the system without the value that it had is drawn as Windows has it by default, while PowerPoint takes that of the computer; the file keeps its name", nearly.join(", "));
+        if !warnings.contains(&warning) { warnings.push(warning); }
     }
     theme.fonts = crate::theme_fonts::Scheme::read(child(elements, A, "fontScheme")).fonts();
     crate::design::validate_theme(&theme)?; Ok(theme)
@@ -1659,7 +1674,7 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
         let master_id = identity(path, format!("master-{}", masters.len() + 1));
         let theme_targets = relationship_targets(package, path, "theme")?;
         let theme_path = theme_targets.values().next().ok_or_else(|| Error::Unsupported("master theme missing".into()))?;
-        let (current_theme, other) = reading::touching(|| read_theme(package, theme_path, styles.is_some()));
+        let (current_theme, other) = reading::touching(|| read_theme_telling(package, theme_path, styles.is_some(), &mut warnings));
         let current_theme = current_theme?;
         if let Some(styles) = styles.filter(|_| other) { styles.looks.differ(); }
         let (name, background, elements, binding) = read_part(package, path, master_id.clone(), scale, &[], &mut warnings, metadata.as_ref(), canvas, &current_theme, styles)?;

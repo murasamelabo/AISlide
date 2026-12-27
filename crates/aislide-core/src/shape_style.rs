@@ -14,15 +14,16 @@ use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 /// What a file states about shapes and backgrounds and the model does not have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Loss { Pattern, PictureFill, Gradient, LineColor, LineWidth, LineTransparency, Compound, Dash, Arrowhead, Effects, ThreeD, PictureBorder, Recolor, Placeholder, Outline, Warp, Color, BackgroundGradient, BackgroundPicture, BackgroundPattern, BackgroundTransparency }
+pub(crate) enum Loss { Pattern, PictureFill, Gradient, LineColor, LineWidth, LineTransparency, Compound, Dash, Arrowhead, Effects, ThreeD, PictureBorder, Recolor, Placeholder, Outline, Warp, Color, BackgroundGradient, BackgroundPicture, BackgroundPattern, BackgroundTransparency, BackgroundColor }
 
 impl Loss {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Pattern => "pattern fills", Self::PictureFill => "picture fills", Self::Gradient => "gradients with a path or many colors", Self::LineColor => "gradient lines", Self::LineWidth => "line widths",
             Self::LineTransparency => "transparent lines", Self::Compound => "compound lines", Self::Dash => "dash styles", Self::Arrowhead => "arrowheads", Self::Effects => "effects", Self::ThreeD => "3-D formats",
-            Self::PictureBorder => "borders and fills of pictures", Self::Recolor => "recolored pictures", Self::Placeholder => "fills and lines of placeholders", Self::Outline => "shape geometries", Self::Warp => "text warps", Self::Color => "color changes",
+            Self::PictureBorder => "borders and fills of pictures", Self::Recolor => "recolored pictures", Self::Placeholder => "fills and lines of placeholders", Self::Outline => "shape geometries", Self::Warp => "text warps", Self::Color => "changed and system colors",
             Self::BackgroundGradient => "gradients", Self::BackgroundPicture => "pictures", Self::BackgroundPattern => "patterns", Self::BackgroundTransparency => "transparent colors",
+            Self::BackgroundColor => "changed and system colors",
         }
     }
 
@@ -474,16 +475,16 @@ pub(crate) fn background(root: Node<'_, '_>, scheme: &Scheme) -> Option<(String,
         (fill.clone(), Color::read(reference).and_then(|color| color.resolve(None)))
     };
     let named = |paint: Option<Paint>| paint.map_or_else(|| open.clone(), |paint| paint.value());
-    let thin = |paint: Option<&Paint>| paint.is_some_and(|paint| paint.alpha < 1.0).then_some(Loss::BackgroundTransparency);
+    let lost = |paint: Option<&Paint>| paint.and_then(|paint| if paint.alpha < 1.0 { Some(Loss::BackgroundTransparency) } else { (!paint.exact).then_some(Loss::BackgroundColor) });
     Some(match &fill {
         Fill::None => (open, None),
-        Fill::Solid(color) => { let color = color.as_ref().and_then(|color| color.resolve(paint.as_ref())); let lost = thin(color.as_ref()); (named(color), lost) }
+        Fill::Solid(color) => { let color = color.as_ref().and_then(|color| color.resolve(paint.as_ref())); let lost = lost(color.as_ref()); (named(color), lost) }
         Fill::Gradient(blend) => {
             let paints = blend.paints(paint.as_ref());
             // A stop whose color is not known may have any.
             let known = blend.whole && paints.len() == blend.stops.len();
             let even = known && paints.windows(2).all(|pair| pair[0].1.value() == pair[1].1.value() && pair[0].1.alpha == pair[1].1.alpha);
-            (named(blend.mean(paint.as_ref())), if even { thin(paints.first().map(|(_, paint)| paint)) } else { Some(Loss::BackgroundGradient) })
+            (named(blend.mean(paint.as_ref())), if even { lost(paints.first().map(|(_, paint)| paint)) } else { Some(Loss::BackgroundGradient) })
         }
         Fill::Picture { .. } => (fill.surface(paint.as_ref(), &open, &mut BTreeSet::new()).fill, Some(Loss::BackgroundPicture)),
         Fill::Pattern { .. } => (fill.surface(paint.as_ref(), &open, &mut BTreeSet::new()).fill, Some(Loss::BackgroundPattern)),

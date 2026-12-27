@@ -119,6 +119,8 @@ enum Base {
     Reference,
     /// The digits as the file writes them, where it does.
     Rgb(Rgb, Option<String>),
+    /// A color of the system of which the file does not say what it was.
+    Near(Rgb),
 }
 
 /// A color as it is written, for a place that may be read before it is known which colors apply to it, such as the styles of a theme.
@@ -126,7 +128,7 @@ enum Base {
 pub(crate) struct Color { base: Base, changes: Vec<(Change, f64)> }
 
 /// A color as it shows. `name` is the theme color or the digits of the file, until a change makes it another color. `exact` is `false`
-/// where the file changes the color in a way that is not known here.
+/// where the file changes the color in a way that is not known here, or names one that each computer can have another way.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Paint { name: Option<String>, pub rgb: Rgb, pub alpha: f64, pub exact: bool }
 
@@ -148,12 +150,16 @@ impl Color {
         let base = match node.tag_name().name() {
             "schemeClr" => match value? { "phClr" => Base::Reference, slot => Base::Scheme(slot.into()) },
             "srgbClr" => Base::Rgb(unit(digits(value?)?), Some(value?.into())),
-            // The color that the window of the writing application had. Without it, the two that every light window has.
-            "sysClr" => match (node.attribute("lastClr"), value) {
-                (Some(last), _) => Base::Rgb(unit(digits(last)?), Some(last.into())),
-                (None, Some("window")) => Base::Rgb([1.0; 3], None),
-                (None, Some("windowText")) => Base::Rgb([0.0; 3], None),
-                _ => return None,
+            // The color that the system of the writing application had. A file can leave it out and give the name alone. The paper and the ink of a
+            // document are white and black then, as in every program, and any other color is known only nearly.
+            "sysClr" => match node.attribute("lastClr") {
+                Some(last) => Base::Rgb(unit(digits(last)?), Some(last.into())),
+                None => {
+                    let (name, color) = SYSTEM.iter().find(|(name, _)| Some(*name) == value)?;
+                    let [_, red, green, blue] = color.to_be_bytes();
+                    let color = unit([red, green, blue]);
+                    if matches!(*name, "window" | "windowText") { Base::Rgb(color, None) } else { Base::Near(color) }
+                }
             },
             "prstClr" => Base::Rgb(unit(preset(value?)?), None),
             "scrgbClr" => Base::Rgb([share(node, "r")?, share(node, "g")?, share(node, "b")?].map(|value| encoded(value.clamp(0.0, 1.0))), None),
@@ -178,6 +184,7 @@ impl Color {
         let mut paint = match &self.base {
             Base::Reference => reference?.clone(),
             Base::Rgb(value, name) => Paint { name: name.clone(), rgb: *value, alpha: 1.0, exact: true },
+            Base::Near(value) => Paint { name: None, rgb: *value, alpha: 1.0, exact: false },
             Base::Scheme(name) => {
                 Palette::scoped()?;
                 Paint::slot(COLOR_KEYS.iter().find(|key| **key == crate::design::color_slot(name))?)
@@ -291,6 +298,15 @@ const PRESETS: [(&str, u32); 140] = [
     ("wheat", 0xF5DEB3), ("white", 0xFFFFFF), ("whitesmoke", 0xF5F5F5), ("yellow", 0xFFFF00), ("yellowgreen", 0x9ACD32),
 ];
 
+/// The names of `a:sysClr` (ECMA-376 part 1, 20.1.10.58), and the colors that `GetSysColor` answers for them on a Windows 11 on which nobody has
+/// changed them. No document of Microsoft lists these values.
+const SYSTEM: [(&str, u32); 30] = [
+    ("scrollBar", 0xC8C8C8), ("background", 0x000000), ("activeCaption", 0x99B4D1), ("inactiveCaption", 0xBFCDDB), ("menu", 0xF0F0F0), ("window", 0xFFFFFF), ("windowFrame", 0x646464), ("menuText", 0x000000),
+    ("windowText", 0x000000), ("captionText", 0x000000), ("activeBorder", 0xB4B4B4), ("inactiveBorder", 0xF4F7FC), ("appWorkspace", 0xABABAB), ("highlight", 0x0078D7), ("highlightText", 0xFFFFFF), ("btnFace", 0xF0F0F0),
+    ("btnShadow", 0xA0A0A0), ("grayText", 0x6D6D6D), ("btnText", 0x000000), ("inactiveCaptionText", 0x000000), ("btnHighlight", 0xFFFFFF), ("3dDkShadow", 0x696969), ("3dLight", 0xE3E3E3), ("infoText", 0x000000),
+    ("infoBk", 0xFFFFE1), ("hotLight", 0x0066CC), ("gradientActiveCaption", 0xB9D1EA), ("gradientInactiveCaption", 0xD7E4F2), ("menuHighlight", 0x3399FF), ("menuBar", 0xF0F0F0),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,17 +381,25 @@ mod tests {
             ("<a:srgbClr val=\"FF0000\"><a:comp/></a:srgbClr>", "00FFFF"), ("<a:srgbClr val=\"FF0000\"><a:inv/></a:srgbClr>", "00FFFF"), ("<a:srgbClr val=\"FF0000\"><a:gray/></a:srgbClr>", "7F7F7F"),
             ("<a:srgbClr val=\"FF0000\"><a:hueOff val=\"7200000\"/></a:srgbClr>", "00FF00"), ("<a:srgbClr val=\"FF0000\"><a:satOff val=\"-50000\"/></a:srgbClr>", "BF4040"), ("<a:srgbClr val=\"00FF00\"><a:hueMod val=\"50000\"/></a:srgbClr>", "FFFF00"),
         ] { assert_eq!(shown("5B9BD5", xml, None).map(|(value, _)| value).as_deref(), Some(expected), "{xml}"); }
-        for xml in ["<a:srgbClr val=\"12\"/>", "<a:prstClr val=\"nocolor\"/>", "<a:sysClr val=\"btnFace\"/>", ""] { assert_eq!(shown("5B9BD5", xml, None), None, "{xml}"); }
+        for xml in ["<a:srgbClr val=\"12\"/>", "<a:prstClr val=\"nocolor\"/>", "<a:sysClr val=\"nocolor\"/>", "<a:sysClr/>", ""] { assert_eq!(shown("5B9BD5", xml, None), None, "{xml}"); }
         assert!(PRESETS.windows(2).all(|pair| pair[0].0 < pair[1].0));
     }
 
     #[test]
-    fn a_change_that_is_not_known_is_told() {
+    fn a_color_that_is_known_only_nearly_is_told() {
         let (_colors, _map) = (Palette::of(&theme("5B9BD5")).enter(), crate::design::ColorMap::default().enter());
-        for (change, exact) in [("<a:lumMod val=\"75000\"/>", true), ("<a:gamma/>", false)] {
-            let xml = format!("<fill xmlns:a=\"{A}\"><a:schemeClr val=\"accent1\">{change}</a:schemeClr></fill>");
-            assert_eq!(read(crate::pptx::parse(&xml).unwrap().root_element()).unwrap().exact, exact);
+        let nearly = |color: &str| {
+            let xml = format!("<fill xmlns:a=\"{A}\">{color}</fill>");
+            let paint = read(crate::pptx::parse(&xml).unwrap().root_element()).unwrap();
+            (!paint.exact).then(|| paint.value())
+        };
+        assert_eq!([nearly(&scheme("accent1", &[("lumMod", "75000")])), nearly(&scheme("accent1", &[("gamma", "")]))], [None, Some("@accent1".into())]);
+        // A color of the system has the value that the file gives it. Without one, only white paper and black ink are sure.
+        for (name, color) in SYSTEM {
+            assert_eq!(nearly(&format!("<a:sysClr val=\"{name}\"/>")), (!["window", "windowText"].contains(&name)).then(|| format!("{color:06X}")), "{name}");
+            assert_eq!(nearly(&format!("<a:sysClr val=\"{name}\" lastClr=\"010203\"/>")), None, "{name}");
         }
+        assert_eq!(shown("5B9BD5", "<a:sysClr val=\"btnFace\"><a:lumMod val=\"50000\"/></a:sysClr>", None).unwrap().0, "787878");
     }
 
     #[test]

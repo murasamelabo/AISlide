@@ -94,8 +94,9 @@ The file keeps what the model does not have. A warning of each kind names it onc
 | --- | --- |
 | `TEXT_STYLE_APPROXIMATED` | The text styles named [above](#inherited-text-styles) |
 | `SHAPE_STYLE_APPROXIMATED` | Pattern and picture fills (a picture is drawn in the color of its style, in the middle of the two colors that it is recolored with, or in the gray `757575`); gradients along a path or with more than 16 colors; gradient, transparent, compound and very wide lines; other dashes and arrowheads; effects and 3-D formats; borders of pictures and recolored pictures; fills and lines of placeholders; outlines that the model lacks, drawn with the nearest one, or not at all around a text, and adjustments that are formulas; text warps |
-| `BACKGROUND_APPROXIMATED` | Gradients, pictures (as in shapes) and patterns behind a page, and colors that are not opaque, which are drawn as if they were. Contrast is checked against the one color that is drawn |
+| `BACKGROUND_APPROXIMATED` | Gradients, pictures (as in shapes) and patterns behind a page, and colors that are not opaque, which are drawn as if they were, or that are known only nearly. Contrast is checked against the one color that is drawn |
 | `PAGE_SIZE_APPROXIMATED` | A page that had to be scaled: texts and lines keep their size, so they look larger or smaller than they are |
+| `THEME_COLORS_APPROXIMATED` | Colors of the system (`a:sysClr`) in a theme, one warning for each theme. With the last value that such a color had (`lastClr`) it is shown exactly. Without it, `window` is white and `windowText` black, and any other name has the color that Windows gives it by default, while PowerPoint takes that of the computer. The file keeps the name until the color of the theme is changed. A shape, a text or a background with such a color of its own is in the first three warnings |
 
 These rules follow ECMA-376 and files that PowerPoint wrote. They have not been compared with what PowerPoint draws.
 
@@ -1739,6 +1740,10 @@ layout selection includes its owning masters. Retained samples must use selected
 layouts. Set `include_sample_slides:false` to create one blank slide on the first
 selected layout in source order, including templates with no source slide list.
 Supply the inspected SHA to reject changed source bytes. THMX rejects options.
+With `include_warnings:true` the core answers `{document,warnings}` instead of the document alone: what opening
+the presentation in a POTX said, and the colors of a THMX theme that are shown only nearly
+([`THEME_COLORS_APPROXIMATED`](#inherited-shape-styles-placeholders-and-page)). The SDK keeps them as
+`session.importWarnings`, and MCP `import_template` returns them as `warnings` when there are any.
 `strip_transitions` and `strip_animations` are independent and default to `false`. They remove
 the `p:transition` / `p:timing` elements, including an `mc:AlternateContent` that holds only
 them, from the imported copy of the retained masters, layouts and kept sample slides; the

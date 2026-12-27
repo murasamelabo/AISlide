@@ -308,7 +308,7 @@ fn auxiliary(package: &Package, main: &str, warnings: &mut Vec<String>, second: 
         if let Some(path) = targets.values().next() {
             let themes = relationship_targets(package, path, "theme")?;
             if themes.len() != 1 { warnings.push(format!("{kind} theme unavailable; part retained")); continue; }
-            let theme = crate::native::read_theme(package, themes.values().next().unwrap(), second)?;
+            let theme = crate::native::read_theme_telling(package, themes.values().next().unwrap(), second, warnings)?;
             let (name, background, elements, _) = crate::native::read_part(package, path, kind.into(), scale, &[], warnings, None, (width, height), &theme, None)?;
             *target = Some(crate::model::AuxiliaryMaster { name, background: background.unwrap_or_else(|| "@lt1".into()), elements, theme });
         }

@@ -656,6 +656,55 @@ test('graph feedback SDK malformed optional diagnostics cannot lose a successful
   assert.equal(session.graphDiagnostics.status, 'unavailable');
 });
 
+test('what cannot be read beside the document of an answer does not undo an edit that the core has made', async () => {
+  const first = { id: 'metadata', revision: 0, hash: 'a'.repeat(64), deck: { width: 1280, height: 720, slides: [{ id: 'slide-1', notes: '', elements: [] }] } };
+  const changed = { ...first, revision: 1, hash: 'b'.repeat(64) };
+  let reads = 0;
+  const locked = (value, ...names) => Object.defineProperties({ ...value }, Object.fromEntries(names.map(name => [name, { enumerable: true, get() { reads += 1; throw new Error('Metadata accessor'); } }])));
+  const everything = ['diagnostics', 'render_warnings', 'removed', 'dropped_review', 'text_replace', 'publication', 'warnings', 'issues', 'successors'];
+  const redesigns = ['update_design', 'apply_theme', 'set_master_theme', 'apply_design_preset'];
+  const edits = {
+    transact: [[]], applyOperations: [[]], updateNotes: ['slide-1', 'Synthetic notes'], updateDesign: [{}], applyTheme: [{}], setMasterTheme: ['master', {}], applyDesignPreset: ['trust'], setDesignField: [{}],
+    addObject: ['slide-1', {}], replaceText: [{}], setReferences: [{}], setReadingOrder: ['slide-1', []], updateReport: [{}, { successors: true }], refreshFields: ['2027-01-15'],
+  };
+  for (const [method, input] of Object.entries(edits)) {
+    const session = new DocumentSession(async ({ op }) => (redesigns.includes(op) ? locked({ deck: first.deck }, 'warnings') : locked({ document: changed, receipt: { inverse: [] } }, ...everything)), first);
+    const answer = await session[method](...input);
+    assert.deepEqual([(answer.document ?? answer).revision, session.revision, session.canUndo], [1, 1, true], method);
+    assert.deepEqual([session.renderWarnings.status, session.graphDiagnostics.status, session.removedElements.status, session.droppedReview.status], Array(4).fill('unavailable'), method);
+    assert.deepEqual([session.textReplace, session.referencePublication, session.fieldWarnings], [null, null, []], method);
+  }
+  const replaced = new DocumentSession(async () => ({ document: changed, receipt: { inverse: [] }, text_replace: locked({ replacement_count: 1 }, 'changes'), publication: locked({ supplied: 1, published: 1 }, 'excluded') }), first);
+  await replaced.replaceText({});
+  assert.deepEqual([replaced.revision, replaced.textReplace, replaced.referencePublication], [1, null, null]);
+
+  // What the answer about the new look says is in renderWarnings, unless the edit itself has more to say.
+  const warning = message => ({ code: 'PRESET_TEXT_REDUCED', page_index: 0, element_id: 'title', message });
+  reads = 0;
+  for (const [look, edit, expected] of [
+    [{ warnings: [warning('Smaller')] }, {}, { status: 'complete', warnings: [warning('Smaller')] }],
+    [{ warnings: [warning('Smaller')] }, { render_warnings: [warning('Of the edit')] }, { status: 'complete', warnings: [warning('Of the edit')] }],
+    [{ warnings: [] }, {}, null], [{}, {}, null], [{ warnings: 'invalid' }, {}, { status: 'unavailable', warnings: [] }], [locked({}, 'warnings'), {}, { status: 'unavailable', warnings: [] }],
+  ]) {
+    const session = new DocumentSession(async ({ op }) => (op === 'apply_theme' ? Object.defineProperties({ deck: first.deck }, Object.getOwnPropertyDescriptors(look)) : { document: changed, receipt: { inverse: [] }, ...edit }), first);
+    await session.applyTheme({});
+    assert.deepEqual([session.revision, session.renderWarnings], [1, expected && { revision: 1, hash: changed.hash, ...expected }]);
+  }
+  assert.equal(reads, 0, 'an accessor is not run');
+});
+
+test('a session made from a template keeps what the import said of the file', async () => {
+  const document = { id: 'template', revision: 0, hash: 'a'.repeat(64), deck: { slides: [] } };
+  const calls = [];
+  const client = new AislideClient(async request => { calls.push(request); return { document, warnings: ['THEME_COLORS_APPROXIMATED: synthetic'] }; });
+  const session = await client.importTemplate('template', { kind: 'thmx', base64: 'UEs=' });
+  assert.deepEqual([session.document, session.importWarnings], [document, ['THEME_COLORS_APPROXIMATED: synthetic']]);
+  session.importWarnings.push('Must not leak');
+  assert.equal(session.importWarnings.length, 1);
+  assert.deepEqual(calls.map(({ op, id, kind, include_warnings }) => [op, id, kind, include_warnings]), [['import_template', 'template', 'thmx', true]]);
+  assert.deepEqual(new DocumentSession(async () => {}, document).importWarnings, []);
+});
+
 test('graph feedback SDK createGraph preserves bare default and opt-in envelope', async () => {
   const element = { type: 'group', id: 'graph', children: [] };
   const diagnostics = { status: 'complete', findings: [] };
@@ -1553,6 +1602,8 @@ test('expanded authoring SDK integrates rich, notes, selection, table, images, c
     assert.equal(exported.filename, `template.${kind}`);
     const opened = await client.importTemplate(`template-${kind}`, { kind, base64: exported.base64 });
     assert.equal(opened.revision, 0);
+    // A theme that names every color by its value is shown as it is; a presentation says how it was opened.
+    assert.deepEqual(opened.importWarnings.map((warning) => warning.split('.')[0]), kind === 'thmx' ? [] : ['Opened from standard PPTX XML']);
     const beforeTemplate = session.document;
     if (kind === 'potx') {
       const inspection = await client.inspectTemplate({ kind, base64: exported.base64 }, { capacityProfile: 'standard' });
