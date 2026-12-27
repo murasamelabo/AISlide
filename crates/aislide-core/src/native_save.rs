@@ -2035,9 +2035,14 @@ pub(crate) fn patch_theme(package: &mut Package, path: &str, before: &crate::des
         if before.colors[key] != after.colors[key] {
             let parent = child(scheme, A, key).ok_or_else(|| Error::Unsupported("theme color missing".into()))?;
             let entry = parent.children().find(|node| node.is_element()).ok_or_else(|| Error::Unsupported("theme color missing".into()))?;
-            // `lastClr` of a system color only says what its name stood for when the file was saved: the name counts.
-            let attribute = if entry.has_tag_name((A, "srgbClr")) { "val" } else if entry.has_tag_name((A, "sysClr")) && crate::rich_text::earlier() { "lastClr" } else {
-                edits.push((entry.range(), format!("<a:srgbClr xmlns:a=\"{A}\" val=\"{}\"/>", after.colors[key])));
+            // `lastClr` of a system color only says what its name stood for when the file was saved: the name counts. What the file changes of the old
+            // color (`a:lumMod`) would change the new one too. How opaque it is stays: the deck does not say that.
+            let opacity = |node: &Node<'_, '_>| node.tag_name().namespace() == Some(A) && matches!(node.tag_name().name(), "alpha" | "alphaMod" | "alphaOff");
+            let (earlier, changed) = (crate::rich_text::earlier(), entry.children().any(|node| node.is_element() && !opacity(&node)));
+            let attribute = if entry.has_tag_name((A, "srgbClr")) && (earlier || !changed) { "val" } else if entry.has_tag_name((A, "sysClr")) && earlier { "lastClr" } else {
+                let kept: String = entry.children().filter(opacity).map(|node| &xml[node.range()]).collect();
+                let end = if kept.is_empty() { "/>".to_owned() } else { format!(">{kept}</a:srgbClr>") };
+                edits.push((entry.range(), format!("<a:srgbClr xmlns:a=\"{A}\" val=\"{}\"{end}", after.colors[key])));
                 continue;
             };
             set_attribute(&xml, entry, attribute, &after.colors[key], &mut edits)?;
@@ -2335,7 +2340,7 @@ pub(crate) fn save_masters(package: &mut Package, original: &NativeDeck, deck: &
     if deck.title != original.deck.title { rename_presentation(package, &deck.title)?; }
     crate::native_design::patch_auxiliary(package, original, deck, main)?;
     let topology = crate::native_design::prepare(package, original, deck, main)?;
-    crate::native_design::patch_themes(package, design, &topology.masters)?;
+    crate::native_design::patch_themes(package, design, &topology.masters, !original.first)?;
     let same_page = (deck.width, deck.height) == (original.deck.width, original.deck.height);
     // Where both readings show a file alike, no text of it takes its look from the text styles that AISlide writes. They go along with the page there too.
     let alike = reading == crate::reading::Reading::First && !original.first;

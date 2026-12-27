@@ -1154,6 +1154,41 @@ mod tests {
         }
     }
 
+    /// An earlier version read a color of a theme without what the file changes of it, and left the change with a new color. Neither the old color nor the
+    /// project that it saved so is an edit now, and a new color takes the place of the whole one.
+    #[test]
+    fn a_document_of_an_earlier_version_keeps_the_changed_colors_of_its_theme() {
+        const THEME: &str = "ppt/theme/theme1.xml";
+        let stated = r#"<a:srgbClr val="FF0000"><a:lumMod val="50000"/></a:srgbClr>"#;
+        let bytes = drawn(&boxed(2, "", "rect", "", "", WORDS), &[(THEME, "<a:accent1>", "</a:accent1>", stated)]);
+        let accent = |document: &Document| (document.deck.design.as_ref().unwrap().theme.colors["accent1"].clone(), document.origin.as_ref().unwrap().reading);
+        let (current, older) = (parsed(&open_presentation("before".into(), bytes.clone()).unwrap()["document"]), opened_before(&bytes, |_| {}));
+        assert_eq!([accent(&current), accent(&older)], [("800000".into(), 2), ("FF0000".into(), 1)]);
+        let written = |document: &Document| STANDARD.decode(export_presentation(document).unwrap()["base64"].as_str().unwrap()).unwrap();
+        let slot = |bytes: &[u8]| { let package = crate::package::Package::open(bytes.to_vec()).unwrap(); let xml = package.text(THEME).unwrap(); xml.split_once("<a:accent1>").unwrap().1.split_once("</a:accent1>").unwrap().0.to_owned() };
+        for document in [&current, &older] {
+            verify(document).unwrap();
+            assert_eq!(changed_parts(&bytes, &written(document)).into_iter().filter(|name| !name.starts_with("customXml/")).collect::<Vec<_>>(), Vec::<String>::new());
+            let recolored = |name: &str| {
+                let operations = serde_json::from_value(json!([{"op":"replace","path":format!("/deck/design/theme/colors/{name}"),"value":"123456"}])).unwrap();
+                let edited = transact(document, Transaction { expected_revision: document.revision, expected_hash: document.hash.clone(), operations }).unwrap().document;
+                verify(&edited).unwrap();
+                slot(&written(&edited))
+            };
+            assert_eq!(recolored("accent2"), stated);
+            assert_eq!(recolored("accent1"), format!("<a:srgbClr xmlns:a=\"{}\" val=\"123456\"/>", crate::native::A));
+        }
+        let edited = opened_before(&bytes, |deck| { deck.design.as_mut().unwrap().theme.colors.insert("accent1".into(), "123456".into()); });
+        let before = {
+            let _earlier = crate::rich_text::Earlier::begin();
+            let saved = crate::native::save(bytes.clone(), crate::reading::Reading::WrittenBefore, &edited.deck, &edited.parts).unwrap();
+            with_provenance(saved, &edited, true).unwrap()
+        };
+        assert_eq!(slot(&before), stated.replace("FF0000", "123456"));
+        let checkpoint = Checkpoint { format: "aislide.project".into(), version: 1, pptx_sha256: digest(&before), document: edited.clone() };
+        assert_eq!(open(&STANDARD.encode(&before), checkpoint).unwrap().hash, edited.hash);
+    }
+
     /// Files whose first slide has these shapes, each made of the same export with other parts replaced.
     fn drawn(shapes: &str, parts: &[(&str, &str, &str, &str)]) -> Vec<u8> {
         static EXPORT: std::sync::OnceLock<crate::package::Package> = std::sync::OnceLock::new();

@@ -803,6 +803,45 @@ fn a_system_color_without_its_value_is_shown_nearly() {
     assert!(warnings.len() == 1 && warnings[0].contains(OTHER_THEME), "{warnings:?}");
 }
 
+/// A theme can change a color that it names, as a shape can (ECMA-376 part 1, 20.1.2.3). The color is what comes out of that, and a new one takes the place
+/// of all of it: what was changed of the old color would change the new one too. The deck does not say how opaque a color of the theme is, so that stays.
+#[test]
+fn a_changed_color_of_a_theme_is_shown_as_it_is_and_replaced_with_its_changes() {
+    let slot = |name: &str, color: &str| format!("<a:{name}>{color}</a:{name}>");
+    let shapes = shape(2, "Panel", &(boxed([100, 100, 200, 100]) + &solid("accent1")), "", "") + &shape(3, "Shade", &(boxed([400, 100, 200, 100]) + &solid("accent1 lumMod=50000")), "", "");
+    let theme = |document: &Value| Package::open(saved(document)).unwrap().text(THEME).unwrap().to_owned();
+    let clear = "(accent1 is not opaque)";
+    for (stated, shown, shade, said, still) in [
+        (color("FF0000 lumMod=50000"), "800000", "400000", None, None), (color("FF0000 shade=50000"), "BC0000", "5E0000", None, None), (color("FF0000 lumMod=100000"), "FF0000", "800000", None, None),
+        (r#"<a:sysClr val="btnFace" lastClr="FF0000"><a:lumMod val="50000"/></a:sysClr>"#.into(), "800000", "400000", None, None),
+        (color("FF0000 gamma=1"), "FF0000", "800000", Some("(accent1 has a change that AISlide does not know)"), None),
+        (color("FF0000 alpha=40000"), "FF0000", "800000", Some(clear), Some(clear)), (color("FF0000 alpha=40000 lumMod=50000"), "800000", "400000", Some(clear), Some(clear)),
+        (r#"<a:sysClr val="window"><a:alpha val="40000"/></a:sysClr>"#.into(), "FFFFFF", "808080", Some(clear), Some(clear)),
+    ] {
+        let deck = Deck::new().replace(THEME, &slot("accent1", &color("2F6DB5")), &slot("accent1", &stated)).on(&slide_part(1), &shapes);
+        let result = open_result(&deck.bytes());
+        let document = &result["document"];
+        assert_eq!((&document["deck"]["design"]["theme"]["colors"]["accent1"], look(element(document, 1, "Panel"))[1].as_str(), look(element(document, 1, "Shade"))[1].as_str()), (&json!(shown), Some("@accent1"), Some(shade)), "{stated}");
+        let warnings = named(&result["warnings"], "THEME_COLORS_APPROXIMATED");
+        assert!(warnings.len() == usize::from(said.is_some()) && warnings.iter().all(|warning| warning.contains(THEME) && warning.contains(said.unwrap()) && !warning.contains("system")), "{stated}: {warnings:?}");
+        assert!(kept(document, "unchanged") == deck.bytes(), "{stated}");
+
+        // Another color of the theme leaves this one as the file states it.
+        let recolored = |name: &str| transaction(document, json!([{"op":"replace","path":format!("/deck/design/theme/colors/{name}"),"value":"123456"}]))["document"].clone();
+        let other = theme(&recolored("accent2"));
+        assert!(other.contains(&slot("accent1", &stated)) && other.contains("123456"), "{stated}: {other}");
+        let new = recolored("accent1");
+        let xml = theme(&new);
+        let own = xml.split_once("<a:accent1>").unwrap().1.split_once("</a:accent1>").unwrap().0;
+        let end = if still.is_some() { r#"val="123456"><a:alpha val="40000"/></a:srgbClr>"# } else { r#"val="123456"/>"# };
+        assert!(own.starts_with("<a:srgbClr ") && own.ends_with(end), "{stated}: {own}");
+        let again = open_result(&saved(&new));
+        assert_eq!(again["document"]["deck"]["design"]["theme"]["colors"]["accent1"], "123456", "{stated}");
+        let warnings = named(&again["warnings"], "THEME_COLORS_APPROXIMATED");
+        assert!(warnings.len() == usize::from(still.is_some()) && warnings.iter().all(|warning| warning.contains(still.unwrap())), "{stated}: {warnings:?}");
+    }
+}
+
 /// Only a new background replaces the one of the file.
 #[test]
 fn a_new_background_replaces_the_reference() {

@@ -95,7 +95,7 @@ impl Shown {
         let (Some(old), Some(design)) = (&native.deck.design, &deck.design) else { return Ok(Self::default()) };
         let main = crate::pptx::relationship_targets(&package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
         let topology = crate::native_design::prepare(&mut package, native, deck, &main)?;
-        crate::native_design::patch_themes(&mut package, design, &topology.masters)?;
+        crate::native_design::patch_themes(&mut package, design, &topology.masters, !native.first)?;
         let canvas = (native.deck.width, native.deck.height);
         let scale = crate::native::page_scale(&package, &main, canvas)?;
         let styles = TextStyles::default();

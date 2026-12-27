@@ -1081,7 +1081,7 @@ fn the_masters_of_notes_and_handouts_have_the_colors_of_their_themes_however_the
     let reading = |document: &Document| serde_json::to_value(document).unwrap()["origin"].get("reading").cloned();
     // What earlier versions can read stays theirs.
     assert_eq!(reading(&open(plain.save().unwrap())), None);
-    for (color, shown) in [("<a:scrgbClr r=\"100000\" g=\"0\" b=\"21586\"/>", "FF0080"), ("<a:hslClr hue=\"14400000\" sat=\"100000\" lum=\"50000\"/>", "0000FF"), ("<a:prstClr val=\"red\"/>", "FF0000")] {
+    for (color, shown) in [("<a:scrgbClr r=\"100000\" g=\"0\" b=\"21586\"/>", "FF0080"), ("<a:hslClr hue=\"14400000\" sat=\"100000\" lum=\"50000\"/>", "0000FF"), ("<a:prstClr val=\"red\"/>", "FF0000"), ("<a:srgbClr val=\"FF0000\"><a:lumMod val=\"50000\"/></a:srgbClr>", "800000")] {
         for kind in ["notes", "handout"] {
             for shared in [false, true] {
                 let mut package = Package::open(plain.save().unwrap()).unwrap();

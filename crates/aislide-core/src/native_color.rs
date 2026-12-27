@@ -176,6 +176,9 @@ impl Color {
         Some(Self { base, changes })
     }
 
+    /// Whether this names a color of the system of which the file does not say what it was.
+    pub(crate) fn is_guess(&self) -> bool { matches!(self.base, Base::Near(_)) }
+
     /// Whether this is the color that a shape gives its style, without a change.
     pub(crate) fn is_reference(&self) -> bool { self.base == Base::Reference && self.changes.is_empty() }
 

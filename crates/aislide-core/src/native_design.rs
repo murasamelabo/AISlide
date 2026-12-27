@@ -242,18 +242,19 @@ pub(crate) fn remove_deleted(package: &mut Package, original: &NativeDeck, topol
     Ok(())
 }
 
-pub(crate) fn patch_themes(package: &mut Package, design: &crate::design::Design, masters: &[NativePart]) -> Result<()> {
+/// `second` says which reading of the file the deck is: only what differs from that one is an edit of a theme.
+pub(crate) fn patch_themes(package: &mut Package, design: &crate::design::Design, masters: &[NativePart], second: bool) -> Result<()> {
     for master in masters {
-        patch_owner_theme(package, &master.path, crate::design::master_theme(design, &master.id))?;
+        patch_owner_theme(package, &master.path, crate::design::master_theme(design, &master.id), second)?;
     }
     Ok(())
 }
 
-fn patch_owner_theme(package: &mut Package, path: &str, after: &crate::design::Theme) -> Result<()> {
+fn patch_owner_theme(package: &mut Package, path: &str, after: &crate::design::Theme, second: bool) -> Result<()> {
         let targets = relationship_targets(package, path, "theme")?;
         if targets.len() != 1 { return Err(Error::Unsupported("master requires exactly one native theme".into())); }
         let (id, source) = targets.iter().next().ok_or_else(|| Error::Invalid("master theme missing".into()))?;
-        let before = crate::native::read_theme(package, source, true)?;
+        let before = crate::native::read_theme(package, source, second)?;
         if crate::canonical::bytes(&before)? == crate::canonical::bytes(after)? { return Ok(()); }
         let owner = relations_path(path);
         let mut shared = false;
@@ -336,7 +337,7 @@ pub(crate) fn patch_auxiliary(package: &mut Package, original: &NativeDeck, deck
             let path = targets.values().next().unwrap();
             let (_, _, _, binding) = crate::native::read_part(package, path, kind.into(), (1.0 / scale.0, 1.0 / scale.1), &[], &mut Vec::new(), None, (after.width, after.height), &next.theme, None)?;
             crate::native_save::patch_part(package, &binding, &previous.elements, &next.elements, &next.theme, (previous.name != next.name).then_some(next.name.as_str()), (previous.background != next.background).then_some(Some(next.background.as_str())), scale)?;
-            patch_owner_theme(package, path, &next.theme)?;
+            patch_owner_theme(package, path, &next.theme, !original.first)?;
             binding
         } else {
             if !targets.is_empty() { return Err(Error::Unsupported("unmodeled auxiliary master is preserved".into())); }
