@@ -681,7 +681,7 @@ fn connection_items(graph: &crate::graphs::GraphSpec, form: DescriptionForm) -> 
 
 /// What the description of a sequence says (issue 139): its participants from left to right, then its messages in the order they are
 /// sent, each with its sender, its receiver and its label. A reply is marked, also where a participant replies to itself, and a message of a participant to
-/// itself names that participant once. The legacy form never described a sequence, so it reads as the English form does.
+/// itself names that participant once.
 fn sequence_items(participants: &[crate::parts::SequenceParticipant], messages: &[crate::parts::SequenceMessage], form: DescriptionForm) -> (Vec<String>, Vec<String>) {
     let japanese = form == DescriptionForm::Japanese;
     let name = |id: &str| participants.iter().find(|participant| participant.id == id).map_or_else(|| id.to_owned(), |participant| participant.label.trim().to_owned());

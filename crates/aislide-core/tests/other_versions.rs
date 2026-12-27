@@ -115,6 +115,29 @@ fn the_first_edit_removes_the_record_of_another_version() {
     }
 }
 
+/// PowerPoint gives every Custom XML part a part with its properties. That of the record goes with it, and that of another program's part stays.
+#[test]
+fn the_properties_of_the_record_go_with_it() {
+    let (_, package) = made();
+    let mut parts = Package::open(written_by(&package, &version("1"))).unwrap().parts().clone();
+    let record = parts.keys().find(|path| path.starts_with("customXml/aislide-provenance") && path.ends_with(".xml")).unwrap().trim_start_matches("customXml/").to_owned();
+    const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    parts.insert("customXml/vendor.xml".into(), b"<v:data xmlns:v=\"urn:vendor\"/>".to_vec());
+    for (item, number) in [(record.as_str(), 1), ("vendor.xml", 2)] {
+        parts.insert(format!("customXml/_rels/{item}.rels"), format!("<Relationships xmlns=\"{REL}\"><Relationship Id=\"rId1\" Type=\"{OFFICE}/customXmlProps\" Target=\"itemProps{number}.xml\"/></Relationships>").into_bytes());
+        parts.insert(format!("customXml/itemProps{number}.xml"), b"<ds:datastoreItem xmlns:ds=\"http://schemas.openxmlformats.org/officeDocument/2006/customXml\"/>".to_vec());
+    }
+    let mut insert = |path: &str, end: &str, text: String| { let xml = String::from_utf8(parts[path].clone()).unwrap().replace(end, &format!("{text}{end}")); parts.insert(path.into(), xml.into_bytes()); };
+    insert("ppt/_rels/presentation.xml.rels", "</Relationships>", format!("<Relationship Id=\"rIdVendor\" Type=\"{OFFICE}/customXml\" Target=\"../customXml/vendor.xml\"/>"));
+    insert("[Content_Types].xml", "</Types>", (1..=2).map(|number| format!("<Override PartName=\"/customXml/itemProps{number}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.customXmlProperties+xml\"/>")).collect());
+    let document = opened(&Package::from_parts(parts).unwrap().save().unwrap())["document"].clone();
+    let saved = Package::open(exported(&changed(&document, json!([{"op":"replace","path":"/deck/slides/0/title","value":"Edited"}])))).unwrap();
+    let left: Vec<_> = saved.parts().keys().filter(|path| path.starts_with("customXml/")).cloned().collect();
+    assert_eq!(left.iter().collect::<std::collections::BTreeSet<_>>(), ["customXml/_rels/vendor.xml.rels", "customXml/itemProps2.xml", "customXml/vendor.xml"].map(str::to_owned).iter().collect());
+    assert!(!saved.text("[Content_Types].xml").unwrap().contains("itemProps1.xml"));
+}
+
 #[test]
 fn a_clean_copy_never_has_the_record_of_another_version() {
     let (_, package) = made();
@@ -122,6 +145,7 @@ fn a_clean_copy_never_has_the_record_of_another_version() {
     let found = review::inspect_document(&document).unwrap();
     let custom = found.findings.iter().find(|finding| finding.category == review::InspectionCategory::CustomXml).unwrap();
     assert_eq!((custom.aislide_provenance, custom.managed_parts), (true, 0));
+    assert!(found.limitations.iter().any(|limit| limit.contains("another version of AISlide")));
     for category in [review::InspectionCategory::Comments, review::InspectionCategory::CustomXml] {
         let copy = review::export_clean_copy(&document, &review::CleanCopyOptions { new_document_id: "clean".into(), categories: [category].into(), confirmed: true }).unwrap();
         assert!(copy.warnings.iter().any(|warning| warning.contains("another version of AISlide")), "{:?}", copy.warnings);

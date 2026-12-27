@@ -336,7 +336,13 @@ pub(crate) fn other_versions(package: &Package) -> Result<BTreeSet<String>> {
 
 /// Takes out the records of other versions, which do not say what an edited presentation has, and can hold texts and sources that it no longer shows.
 pub(crate) fn remove_other_versions(package: &mut Package) -> Result<()> {
-    let others = other_versions(package)?;
+    let mut others = other_versions(package)?;
+    if others.is_empty() { return Ok(()); }
+    // PowerPoint gives a Custom XML part another part with its properties, which only the record leads to.
+    let relations = crate::package_use::relationships(package, false)?;
+    let of = |record: bool| relations.iter().filter(|relation| others.contains(&relation.source) == record).filter_map(|relation| relation.target.clone()).collect::<BTreeSet<_>>();
+    let properties: Vec<_> = of(true).difference(&of(false)).cloned().collect();
+    others.extend(properties);
     crate::package_use::remove_parts(package, &others)
 }
 

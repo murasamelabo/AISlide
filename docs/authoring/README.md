@@ -778,8 +778,8 @@ gives them new IDs. `update_part` and `update_graph` are one core step, and it m
   and charts again from the new definition. They carry `generated: true`, which `get_deck` returns and `replace_deck` takes back
   unchanged. A description changed with `replace_deck` or `set_accessibility` is the user's, even one changed back to the core's
   text: the mark goes, and `update_part` keeps that text. The PPTX does not store the mark. Opening a presentation gives it back to
-  each description that is still exactly what the core writes from the part's definition, in any form it has written: the Japanese
-  or the English form of today, or the English form of earlier versions.
+  each description that is still exactly what the core writes from the part's definition, in the Japanese
+  or the English form.
 - The descriptions follow the language of the guided input. `language: "ja"` gives Japanese text
   (`題名。ラベル：利用者、アプリ。つながり：1. 利用者からアプリへ：開く。`); every other language gives the English form
   (`Title. Labels: User; App. Connections: User -> App (open)`). A diagram's connections leave out what has no label: an
@@ -795,8 +795,7 @@ gives them new IDs. `update_part` and `update_graph` are one core step, and it m
   `list/checklist`, `layer/stack`, `tree/org-chart`, `list/code`) say what the figure says instead of listing its labels: who
   reports to whom, which requirement an option meets, when a task starts, ends and what stands of it. `update_part`
   writes a description again in the language of the creation record where the document keeps one (`ledger_notes` `summary` or
-  `none`), and otherwise in the language the description is in. A presentation saved by an earlier version has the English
-  form whatever its language, so without a creation record its descriptions stay English.
+  `none`), and otherwise in the language the description is in.
 - A setting that names a missing element is rejected with the element and the slide, `accessibility target missing: <id> is not an
   element of slide <slide>`; `set_accessibility` with `metadata:null` for that `element_id` removes it.
 - The update is one transaction, so a failed update leaves the document unchanged. In a batch, a `set_accessibility` placed before
