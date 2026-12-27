@@ -486,7 +486,7 @@ fn the_receipt_of_a_changed_report_tells_that_the_slides_were_made_anew() {
     let made = document(&compiled(json!([costs, training]), "trust"), &report(json!([costs, training])));
     let update = |options: Value| run(with(json!({"op":"update_report","document":made,"expected_revision":0,"report":report(json!([background, costs]))}), options));
     let undo = |document: &Value, receipt: &Value| run(json!({"op":"undo_transaction","document":document,"expected_revision":document["revision"],"receipt":receipt}));
-    let checked = |document: &Value, [past, future]: [Vec<&Value>; 2]| execute_request(json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":1,"capacity_profile":"large","document":document,"past":past,"future":future,"history_boundary":null}}));
+    let checked = |document: &Value, [past, future]: [Vec<&Value>; 2]| execute_request(json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":2,"capacity_profile":"large","document":document,"past":past,"future":future,"history_boundary":null}}));
 
     let told = update(json!({"successors": true}));
     let successors = told["successors"].as_object().unwrap();

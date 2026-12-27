@@ -1673,7 +1673,7 @@ register('set_capacity_profile', 'Validate the complete current document and bot
 	await state.setCapacityProfile(profile, { signal }); return { deck_id, capacity_profile: state.capacityProfile, revision: state.revision };
 });
 register('get_session_recovery', 'Read a typed session recovery envelope including plaintext original/source bytes and bounded Undo/Redo receipts. Does not persist files or access the recovery store.', { deck_id: handle }, true, async ({ deck_id }) => getDeck(deck_id).recoveryEnvelope);
-register('recover_session', 'Core-verify a versioned session envelope and both receipt chains, then create a new handle. No arbitrary filesystem access, original mutation or storage consent changes.', { recovery_json: recoveryJson }, false, async ({ recovery_json }, signal) => {
+register('recover_session', 'Core-verify a versioned session envelope and both receipt chains, then create a new handle. An envelope of an earlier version of AISlide is refused (SESSION_FROM_EARLIER_VERSION): open the last saved PPTX with open_pptx instead. No arbitrary filesystem access, original mutation or storage consent changes.', { recovery_json: recoveryJson }, false, async ({ recovery_json }, signal) => {
 	assertDeckCapacity();
 	const state = await client.recoverSession(JSON.parse(recovery_json), { signal });
 	const deck_id = randomUUID(); storeHandle(decks, deck_id, state);

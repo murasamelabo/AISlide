@@ -220,6 +220,7 @@ fn parse_request(mut value: Value, profile: crate::limits::CapacityProfile, canc
         crate::preflight::archive_admission(encoded, profile.limits().archive_bytes)?;
     }
     if let Some(checkpoint) = value.get("checkpoint").filter(|_| value["op"] == "open_project") { crate::document::check_project_version(checkpoint)?; }
+    if let Some(envelope) = value.get("envelope").filter(|_| value["op"] == "verify_session_recovery") { crate::document::check_session_version(envelope)?; }
     if let Some(object) = value.as_object_mut() { object.remove("capacity_profile"); }
     for pointer in ["/document", "/checkpoint/document"] {
         if let Some(document) = value.pointer_mut(pointer).and_then(Value::as_object_mut) {

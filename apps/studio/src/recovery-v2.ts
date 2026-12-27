@@ -4,6 +4,8 @@ import { encodeCoreRequest } from '../../../packages/client/index.mjs'
 import type { CoreTransport, SessionRecovery } from '../../../packages/client/index.mjs'
 
 export const SESSION_RECOVERY_DB = 'aislide.recovery.v2'
+// Where earlier versions kept their copies, in the browser and in the web view of the native app. Nothing reads them; they can only be deleted.
+const EARLIER_RECOVERY_DB = 'aislide.recovery.v1'
 export type SessionRecoveryEntry = { id: string; filename: string; hash: string; revision: number; saved_at: number; byte_length: number; integrity: string }
 type State = { version: 2; enabled: boolean; generation: number; consent_epoch: number; entries: SessionRecoveryEntry[] }
 type Action = { op: 'open' } | { op: 'configure'; enabled: boolean } | { op: 'save'; envelope: SessionRecovery; filename: string } | { op: 'remove'; id: string } | { op: 'clear' }
@@ -24,6 +26,15 @@ function database(): Promise<IDBDatabase> {
       request.result.onversionchange = () => request.result.close()
       resolve(request.result)
     }
+  })
+}
+
+export function deleteEarlierRecovery(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(EARLIER_RECOVERY_DB)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error ?? new Error('Recovery copies of earlier versions could not be deleted.'))
+    request.onblocked = () => reject(new Error('Recovery copies of earlier versions are in use by another window. Close it and delete again.'))
   })
 }
 

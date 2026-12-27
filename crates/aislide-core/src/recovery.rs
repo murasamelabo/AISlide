@@ -1,4 +1,4 @@
-﻿use crate::{document::{SessionRecovery, MAX_RECOVERY_BYTES, verify_session_recovery}, Error, Result};
+﻿use crate::{document::{SessionRecovery, MAX_RECOVERY_BYTES, check_session_version, verify_session_recovery}, Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -25,6 +25,7 @@ pub struct Entry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
+    /// The version of this list and of the consent to it. The copies in the store have one of their own, in their envelope.
     pub version: u32,
     pub enabled: bool,
     pub generation: u64,
@@ -61,7 +62,7 @@ pub fn hash(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 pub fn valid_hash(value: &str) -> bool { value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) }
 
 pub fn validate_state(state: &State) -> Result<()> {
-    if state.version != 2 { return Err(Error::Unsupported("recovery policy v2 consent is required; legacy copies remain unchanged".into())); }
+    if state.version != 2 { return Err(Error::Unsupported("recovery policy version 2 is required".into())); }
     if state.generation > MAX_GENERATION || state.consent_epoch > state.generation || state.entries.len() > MAX_ENTRIES {
         return Err(Error::Limit("recovery generation or entry count".into()));
     }
@@ -93,7 +94,9 @@ pub fn verify_record(entry: &Entry, payload: &str) -> Result<SessionRecovery> {
         return Err(Error::Conflict("recovery payload integrity mismatch".into()));
     }
     if payload.len() > MAX_RECOVERY_BYTES { return Err(Error::Limit("recovery entry exceeds 48 MiB".into())); }
-    let envelope = verify_session_recovery(serde_json::from_value(crate::preflight::json(payload.as_bytes())?)?)?;
+    let envelope = crate::preflight::json(payload.as_bytes())?;
+    check_session_version(&envelope)?;
+    let envelope = verify_session_recovery(serde_json::from_value(envelope)?)?;
     if envelope.document.id != entry.id || envelope.document.hash != entry.hash || envelope.document.revision != entry.revision {
         return Err(Error::Conflict("recovery document identity mismatch".into()));
     }
@@ -114,7 +117,7 @@ pub fn prepare(mut state: State, expected_generation: u64, action: Action, now_m
         }
         Action::Configure { enabled } => { state.enabled = enabled; state.consent_epoch = state.consent_epoch.checked_add(1).ok_or_else(||Error::Limit("recovery consent epoch".into()))?; }
         Action::Save { envelope, filename } => {
-            if !state.enabled { return Err(Error::Conflict("recovery is disabled; explicit v2 consent required".into())); }
+            if !state.enabled { return Err(Error::Conflict("recovery is disabled; explicit consent required".into())); }
             let envelope = verify_session_recovery(envelope)?;
             if state.entries.iter().any(|entry| entry.id == envelope.document.id && entry.revision > envelope.document.revision) {
                 return Err(Error::Conflict("an older session cannot overwrite a newer recovery revision".into()));

@@ -413,9 +413,6 @@ export default function Studio() {
       setImportWarnings([]); changeSlide(0); setStatus('Recovered presentation / Unsaved')
     })
   }
-  function restoreLegacyRecovery(document: AislideDocument, recoveredFilename: string) {
-    restoreRecovery({ format: 'aislide.session', version: 1, capacity_profile: capacityProfile, document, past: [], future: [], history_boundary: null }, recoveredFilename)
-  }
 
   function undo() {
     void run(async () => {
@@ -958,7 +955,7 @@ export default function Studio() {
     <DocumentFonts key={documentState?.id} fonts={deck?.embedded_fonts} />
     {modal === 'fonts' && panelSession && <Modal title="Fonts" onClose={closeModal}><FontPanel session={panelSession} element={element ?? undefined} slideId={slide?.id} onDocument={setDocumentState} onBusy={setBusy} /></Modal>}
     {modal === 'master-import' && panelSession && <Modal title="Master import" busy={busy} onClose={closeModal}><MasterImportPanel key={documentState?.id} session={panelSession} onBusy={setBusy} onCancel={closeModal} onDocument={document => { setDocumentState(document); setStatus('Masters added / Existing slides unchanged'); setModal(null) }} /></Modal>}
-    {modal === 'recovery' && <Modal title="Local recovery" busy={recoveryWorking} onClose={closeModal}><SessionRecoveryPanel enabled={recoveryEnabled} onEnabledChange={changeRecoveryEnabled} onRestore={restoreRecovery} onLegacyRestore={restoreLegacyRecovery} onBusy={setRecoveryWorking} /></Modal>}
+    {modal === 'recovery' && <Modal title="Local recovery" busy={recoveryWorking} onClose={closeModal}><SessionRecoveryPanel enabled={recoveryEnabled} onEnabledChange={changeRecoveryEnabled} onRestore={restoreRecovery} onBusy={setRecoveryWorking} /></Modal>}
     {modal === 'object-tools' && panelSession && slide && element && <Modal title="Advanced object settings" onClose={closeModal}><ObjectToolsPanel session={panelSession} element={element} slideId={slide.id} onDocument={setDocumentState} onBusy={setBusy} /></Modal>}
     {modal === 'review' && panelSession && slide && <Modal title="Review document" onClose={closeModal}><ReviewPanel session={panelSession} slideId={slide.id} selectedId={selected} onDocument={setDocumentState} onBusy={setBusy} onExport={exportPanelBytes} onNavigate={(slideId, id) => { const index = deck?.slides.findIndex((entry) => entry.id === slideId) ?? -1; if (index >= 0) { changeSlide(index); setSelected(id); setModal(null) } }} /></Modal>}
     {modal === 'setup' && panelSession && <Modal title="Document setup" onClose={closeModal}><DocumentSetupPanel session={panelSession} onDocument={setDocumentState} onBusy={setBusy} onExport={exportPanelBytes} onBeforeOpen={() => dirty ? new Promise<boolean>((resolve) => setTemplateDecision(() => resolve)) : Promise.resolve(true)} onReplaceSession={(replacement) => {

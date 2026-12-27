@@ -445,7 +445,7 @@ mod tests {
         let second = change(&first["document"], "Second");
         let undone = crate::execute_request(json!({"op":"undo_transaction","document":second["document"],"expected_revision":2,"receipt":second["receipt"]})).unwrap();
         let save = || serde_json::from_value(json!({"op":"save","filename":"C:\\private\\file.pptx","envelope":{
-            "format":"aislide.session","version":1,"capacity_profile":"large","document":undone["document"],"past":[first["receipt"]],"future":[undone["receipt"]],"history_boundary":null
+            "format":"aislide.session","version":2,"capacity_profile":"large","document":undone["document"],"past":[first["receipt"]],"future":[undone["receipt"]],"history_boundary":null
         }})).unwrap();
         let state = {
             let store = Store::open(&root).unwrap();
@@ -460,6 +460,7 @@ mod tests {
         assert_eq!(crate::document::undo(&loaded.document, loaded.document.revision, loaded.future[0].clone()).unwrap().document.deck.title, "Second");
         assert_eq!(state.entries[0].filename, "file.pptx");
         assert!(restarted.apply(1, save(), 1002, &token).is_err());
+        assert!(restarted.load("durable", state.generation - 1).unwrap_err().to_string().contains("recovery selection changed"));
         token.cancel();
         assert!(restarted.apply(state.generation, Action::Clear, 1003, &token).is_err());
         assert_eq!(restarted.state().unwrap().generation, state.generation);

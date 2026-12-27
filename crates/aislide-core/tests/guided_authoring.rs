@@ -863,7 +863,7 @@ fn guided_ledger_notes_record_is_bounded_hashed_and_recoverable() {
     ])).unwrap()}).unwrap();
     let receipt=changed.receipt.clone().unwrap();
     assert_eq!(changed.document.guided_record.as_ref().unwrap().input.slides[0].headline,original.guided_record.as_ref().unwrap().input.slides[0].headline);
-    document::verify_session_recovery(SessionRecovery{format:"aislide.session".into(),version:1,capacity_profile:original.capacity_profile,document:changed.document.clone(),past:vec![receipt.clone()],future:Vec::new(),history_boundary:None}).unwrap();
+    document::verify_session_recovery(SessionRecovery{format:"aislide.session".into(),version:2,capacity_profile:original.capacity_profile,document:changed.document.clone(),past:vec![receipt.clone()],future:Vec::new(),history_boundary:None}).unwrap();
     let undone=document::undo(&changed.document,changed.document.revision,receipt).unwrap();
     assert_eq!(undone.document.hash,original.hash);
     let mut tampered=original.clone();tampered.guided_record.as_mut().unwrap().input.title="Tampered outside a transaction".into();
