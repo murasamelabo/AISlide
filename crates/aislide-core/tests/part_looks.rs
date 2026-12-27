@@ -63,17 +63,15 @@ fn steps(y: f64) -> Value {
 
 #[test]
 fn the_catalog_names_the_presets_that_follow_the_look() {
+    // Nothing but thin lines and discs in every design, or a table like any other.
+    let alike = ["matrix/labeled", "contrast/labeled", "list/focus", "list-horizontal/focus", "list-enumeration/focus"];
     let mut named = [0; 3];
     for entry in catalog() {
         let (id, spec) = (entry["id"].as_str().unwrap(), &entry["example"]);
-        let earlier = drawn(spec, "edge_line");
         assert_eq!(request(json!({"op":"create_part","id":"part","spec":spec})), drawn(spec, "tint"), "{id}: the look of a deck without a design");
         let marks = ["boxes", "signals", "centered"].map(|mark| entry[mark] == true);
-        // Some have another place for their words only where they have no explanations.
-        let short = unexplained(spec);
-        let earlier_short = drawn(&short, "edge_line");
-        for look in LOOKS { assert_eq!(drawn(spec, look) != earlier || drawn(&short, look) != earlier_short, marks.contains(&true), "{id} {look}"); }
-        assert!(marks != [false, false, true] || LOOKS.iter().all(|look| drawn(spec, look) == drawn(spec, "tint")), "{id}: words stand in the same places in every design");
+        let usual = drawn(spec, "tint");
+        assert_eq!(LOOKS.iter().any(|look| drawn(spec, look) != usual), marks[0] && !alike.contains(&id), "{id}: only boxes look different in another design");
         for (named, mark) in named.iter_mut().zip(marks) { *named += usize::from(mark); }
     }
     assert_eq!(named, [29, 6, 37]);
@@ -81,16 +79,16 @@ fn the_catalog_names_the_presets_that_follow_the_look() {
 
 #[test]
 fn no_box_has_a_strong_line_at_one_of_its_edges() {
-    let mut earlier = 0;
     for entry in catalog().iter().filter(|entry| entry["boxes"] == true) {
         for look in LOOKS {
             for line in lines(&drawn(&entry["example"], look)) {
                 assert!(number(line, "width").min(number(line, "height")) <= 1.0 && line["visual"]["opacity"].as_f64().is_some_and(|opacity| opacity < 0.5), "{} {look}: only thin quiet lines between neighbors: {line}", entry["id"]);
             }
         }
-        earlier += usize::from(!lines(&drawn(&entry["example"], "edge_line")).is_empty());
     }
-    assert!(earlier >= 20, "the check sees the lines of earlier versions: {earlier}");
+    // The check sees such a line.
+    let box_with_a_line = json!({"children":[{"type":"rect","width":300,"height":120},{"type":"rect","width":4,"height":120}]});
+    assert_eq!(lines(&box_with_a_line).len(), 1);
 }
 
 /// Strong lines along the left or the upper edge of a painted box, drawn as areas or as connectors, in `element` and its groups. Up to 2 px it is
@@ -116,16 +114,21 @@ fn edged(element: &Value) -> Vec<String> {
 #[test]
 fn no_part_paints_an_area_with_one_strong_edge() {
     for entry in catalog() { assert_eq!(edged(&drawn(&entry["example"], "tint")), Vec::<String>::new(), "{}", entry["id"]); }
+    // The check sees such an edge at the left of a box, and at its top.
+    for [width, height] in [[4, 120], [300, 4]] {
+        let box_with_an_edge = json!({"children":[{"type":"rect","id":"box","x":20,"y":20,"width":300,"height":120,"fill":"@lt2"},{"type":"rect","id":"edge","x":20,"y":20,"width":width,"height":height,"fill":"@accent1"}]});
+        assert_eq!(edged(&box_with_an_edge), ["\"edge\" along \"box\""]);
+    }
 }
 
 /// A word that is alone in a box stands at the middle of its height, and no box is empty.
 #[test]
 fn words_stand_in_the_middle_of_their_boxes() {
-    let (mut alone, mut earlier) = (0, 0);
+    let mut alone = 0;
     for entry in catalog().iter().filter(|entry| entry["centered"] == true) {
         let id = entry["id"].as_str().unwrap();
-        for (spec, surface) in [(entry["example"].clone(), "tint"), (unexplained(&entry["example"]), "tint"), (entry["example"].clone(), "edge_line")] {
-            let part = drawn(&spec, surface);
+        for spec in [entry["example"].clone(), unexplained(&entry["example"])] {
+            let part = drawn(&spec, "tint");
             let pieces = pieces(&part);
             let texts: Vec<&&Value> = pieces.iter().filter(|piece| piece["type"] == "text" && piece["text"] != "").collect();
             let boxes: Vec<&&Value> = pieces.iter().filter(|piece| ["rect", "shape", "polygon"].contains(&piece["type"].as_str().unwrap()) && number(piece, "width") > 30.0 && number(piece, "height") > 24.0).collect();
@@ -137,19 +140,19 @@ fn words_stand_in_the_middle_of_their_boxes() {
                 let inside: Vec<&&&Value> = texts.iter().filter(|text| holds(holder, text)).collect();
                 // The three areas of a triangle are no boxes, and neither are the two parts of a bar, of which one shows the percentage of both.
                 let area = holder["points"].as_array().is_some_and(|points| points.len() == 3) || entry["category"] == "gantt-chart";
-                if surface == "tint" && holder["fill"] != "@lt1" && holder["fill"] != "none" && !area { assert!(!inside.is_empty(), "{id}: an empty box: {holder}"); }
+                if holder["fill"] != "@lt1" && holder["fill"] != "none" && !area { assert!(!inside.is_empty(), "{id}: an empty box: {holder}"); }
                 // An explanation begins at the top of its box, and so do the names of steps beside each other. The number of a step stands at its top.
                 let [text] = inside[..] else { continue };
                 if ["flow", "step"].contains(&entry["category"].as_str().unwrap()) || boxes.iter().any(|other| number(other, "width") < number(holder, "width") && holds(other, text)) { continue; }
                 let ([_, y, _, h], [_, top, _, height]) = (frame(holder), frame(text));
                 // A number and the name of a line take one line of a frame that is hardly higher. A sheet is slanted, and its words stand near its left end.
                 let middle = if text["format"]["vertical"] == "middle" { top + height / 2.0 } else { top + number(text, "font_size") * 0.6 };
-                let lies = (middle - y - h / 2.0).abs() <= 5.5;
-                if surface == "tint" { alone += 1; assert!(lies, "{id}: {text} in {holder}"); } else { earlier += usize::from(!lies); }
+                alone += 1;
+                assert!((middle - y - h / 2.0).abs() <= 5.5, "{id}: {text} in {holder}");
             }
         }
     }
-    assert!(alone >= 60 && earlier >= 30, "{alone} words alone in a box, {earlier} of them stood higher in earlier versions");
+    assert!(alone >= 60, "{alone} words alone in a box");
 }
 
 /// Lines of Japanese text, whose characters are all as wide as the text is high, so that the test does not depend on installed fonts.
@@ -160,7 +163,7 @@ fn lines_of(text: &Value) -> Vec<String> {
     text["text"].as_str().unwrap().chars().collect::<Vec<_>>().chunks(most).map(|line| line.iter().collect()).collect()
 }
 
-/// The lines in a new diagram end where a reader pauses, wherever the part stands. The text engine alone leaves half a word on the last line.
+/// The lines in a diagram end where a reader pauses, wherever the part stands. The text engine alone leaves half a word on the last line.
 #[test]
 fn lines_in_a_diagram_end_at_a_pause() {
     let names = ["現状の把握", "方針の決定", "試験運用", "全社への展開"];
@@ -234,24 +237,26 @@ fn a_matrix_is_a_table_like_any_other() {
 #[test]
 fn a_look_is_read_with_care() {
     let spec = steps(220.0);
-    for look in [json!({"surface":"striped"}), json!({"surface":"tint","radius":-1}), json!({"surface":"tint","radius":65}), json!({"surface":"tint","shadow":true}), json!({"radius":4})] {
+    for look in [json!({"surface":"striped"}), json!({"surface":"edge_line"}), json!({"surface":"tint","radius":-1}), json!({"surface":"tint","radius":65}), json!({"surface":"tint","shadow":true}), json!({"radius":4})] {
         assert!(execute_request(json!({"op":"create_part","id":"part","spec":spec,"look":look})).is_err(), "{look}");
     }
     assert_eq!(request(json!({"op":"create_part","id":"part","spec":spec,"look":{"surface":"open"}})), drawn(&spec, "open"));
 }
 
-/// Earlier versions drew these parts for one size and scaled them, so that they fitted any frame.
+/// The boxes of a diagram get smaller with their frame. Key figures and cards with icons have a smallest size, which is the same in every look.
 #[test]
-fn a_small_frame_takes_every_part_that_it_took_before() {
-    let mut taken = 0;
+fn a_small_frame_takes_a_part_in_every_look_or_in_none() {
+    let (mut taken, mut refused) = (0, Vec::new());
     for entry in catalog().iter().filter(|entry| entry["boxes"] == true) {
         for [width, height] in [[1200.0, 190.0], [400.0, 430.0], [420.0, 240.0], [320.0, 430.0]] {
             let mut spec = entry["example"].clone();
             spec["layout"] = json!({"x":40,"y":40,"width":width,"height":height,"show_title":false});
-            let made = |surface: &str| execute_request(json!({"op":"create_part","id":"part","spec":spec,"look":{"surface":surface,"radius":0}}));
-            if made("edge_line").is_err() { continue; }
-            for look in LOOKS {
-                let part = made(look).unwrap_or_else(|error| panic!("{} {look} in {width} x {height}: {error}", entry["id"]));
+            let made = LOOKS.map(|look| (look, execute_request(json!({"op":"create_part","id":"part","spec":spec,"look":{"surface":look,"radius":0}}))));
+            let without: Vec<String> = made.iter().filter_map(|(look, part)| part.as_ref().err().map(|error| format!("{look}: {error}"))).collect();
+            assert!(without.is_empty() || without.len() == LOOKS.len(), "{} in {width} x {height}: {without:?}", entry["id"]);
+            if !without.is_empty() { refused.push(entry["id"].as_str().unwrap().to_owned()); continue; }
+            for (look, part) in made {
+                let part = part.unwrap();
                 // It is drawn for this frame: nothing gets wider or flatter.
                 assert!((number(&part, "width") / number(&part, "view_width") - number(&part, "height") / number(&part, "view_height")).abs() < 1e-6, "{} {look} in {width} x {height}", entry["id"]);
                 for piece in pieces(&part) {
@@ -262,7 +267,8 @@ fn a_small_frame_takes_every_part_that_it_took_before() {
             taken += 1;
         }
     }
-    assert!(taken >= 90, "{taken}");
+    assert!(refused.iter().all(|id| ["list-horizontal/icon-cards", "list-horizontal/kpi-cards"].contains(&id.as_str())), "{refused:?}");
+    assert!(taken >= 90, "{taken}, and refused: {refused:?}");
 }
 
 /// A cycle has two to six steps, and its numbers stand at other places in each. None leads out of the part, whatever design and frame it has.
@@ -306,7 +312,7 @@ fn panels(rows: usize, more: [Value; 2]) -> Value {
 
 fn shown<'a>(part: &'a Value, text: &str) -> &'a Value { pieces(part).into_iter().find(|piece| piece["text"].as_str().is_some_and(|shown| shown.starts_with(text))).unwrap_or_else(|| panic!("{text} in {part}")) }
 
-/// Earlier versions drew the panels in one size and in colors of their own, and refused them where the body of a design was narrower.
+/// The body of a slide is narrower in some designs than in others.
 #[test]
 fn two_panels_fit_every_design_and_their_statements_are_pairs() {
     for preset in ["public", "minimal", "stylish", "pop", "dynamic", "trust", "luxury"] {
@@ -470,6 +476,22 @@ fn a_percentage_stands_beside_a_bar_that_is_too_short_for_it() {
         assert_eq!([frame(text)[1], frame(text)[3]], [bar[1], bar[3]], "{}", text["text"]);
         let entry = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["element_id"] == text["id"]).unwrap_or_else(|| panic!("{} in {measured}", text["id"]));
         assert_eq!(entry["lines"], 1, "{}", text["text"]);
+    }
+}
+
+/// PowerPoint draws each label of a chart on one line. A part takes none with a line break, neither when it is new nor when it is updated.
+#[test]
+fn a_chart_part_takes_no_label_with_a_line_break() {
+    let spec = json!({"version":1,"preset":"vertical-bar-graph/balanced","title":"Sales","data":{"kind":"chart","categories":["First half","Second half"],"series":[{"name":"Sales (k)","values":[12,24]}],"x_axis":"Half","y_axis":"Units"},
+        "layout":{"x":72,"y":220,"width":1136,"height":424,"show_title":false}});
+    let document = insert(&presentation("trust"), "sales", &spec);
+    for (name, id) in [("update_part", "sales"), ("insert_part", "new")] {
+        for (field, broken, shown) in [("/data/categories/1", "Second\nhalf", "Second / half"), ("/data/series/0/name", "Sales\n(k)", "Sales / (k)")] {
+            let mut changed = spec.clone();
+            *changed.pointer_mut(field).unwrap() = json!(broken);
+            let refused = execute_request(json!({"op":name,"document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":id,"spec":changed})).unwrap_err().to_string();
+            assert!(refused.contains("must be one line") && refused.contains(shown), "{name}: {refused}");
+        }
     }
 }
 

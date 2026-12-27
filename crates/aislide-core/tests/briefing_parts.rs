@@ -353,7 +353,7 @@ fn briefing_presets_bind_to_their_data_kinds_and_bounded_fields() {
 #[test]
 fn icon_cards_fit_content_and_place_the_message_band_below() {
     // The band has the corners of the cards above it.
-    for (look, shape, fill) in [(json!({"surface":"edge_line"}), "rect", "@lt1"), (json!({"surface":"tint","radius":10}), "roundRect", "@lt2"), (json!({"surface":"outline"}), "rect", "@lt1"), (json!({"surface":"header"}), "rect", "@lt2")] {
+    for (look, shape, fill) in [(json!({"surface":"tint","radius":10}), "roundRect", "@lt2"), (json!({"surface":"outline"}), "rect", "@lt1"), (json!({"surface":"header"}), "rect", "@lt2")] {
         let element = execute_request(json!({"op":"create_part","id":"cards","spec":framed(example("list-horizontal/icon-cards")),"look":look})).unwrap();
         let cards: Vec<_> = children(&element).iter().filter(|child| child["preset"] == shape && child["fill"] == fill).collect();
         assert_eq!(cards.len(), 3, "{look}");

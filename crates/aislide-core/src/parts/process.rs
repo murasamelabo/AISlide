@@ -1,6 +1,6 @@
 ﻿use super::briefing::{colors, field, finished_text_height, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, SMALL};
 use super::business::{darken, figure, finite, items, path_polygon, single};
-use super::{accent, look::{current, PartSurface}, signals::Signals, Drawing, PartData, PartSpec};
+use super::{accent, signals::Signals, Drawing, PartData, PartSpec};
 use crate::{design::Theme, graphs::{GraphSpec, NodeKind}, model::{Element, TextAlign, VerticalAlign}, vector::PathCommand, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -313,12 +313,10 @@ fn sankey(drawing: &mut Drawing, nodes: &[SankeyNode], links: &[SankeyLink], uni
 fn journey(drawing: &mut Drawing, stages: &[String], rows: &[JourneyRow], emotions: &[i8], notes: &[String], emotion_label: &str, highlight: Option<usize>, frame: [f64; 4], theme: &Theme) -> Result<Drawn> {
     let [left, top, width, height] = frame;
     let mut label_width = (width * 0.11).clamp(96.0, 140.0);
-    if current().surface != PartSurface::EdgeLine {
-        // A word of a label stays in one piece where the stages leave it the room. Beside the word are the padding of its box and a gap.
-        let words = rows.iter().map(|row| row.label.as_str()).chain((!emotions.is_empty()).then_some(emotion_label)).flat_map(str::split_whitespace);
-        let most = (width * 0.14).min(width - 120.0 * stages.len() as f64);
-        for word in words { label_width = label_width.max((crate::layout::text_width(word, 14.0, true, &Default::default(), theme)? + 28.0).ceil().min(most)); }
-    }
+    // A word of a label stays in one piece where the stages leave it the room. Beside the word are the padding of its box and a gap.
+    let words = rows.iter().map(|row| row.label.as_str()).chain((!emotions.is_empty()).then_some(emotion_label)).flat_map(str::split_whitespace);
+    let most = (width * 0.14).min(width - 120.0 * stages.len() as f64);
+    for word in words { label_width = label_width.max((crate::layout::text_width(word, 14.0, true, &Default::default(), theme)? + 28.0).ceil().min(most)); }
     let column = (width - label_width) / stages.len() as f64;
     let header = 40.0;
     let curve = 64.0;
@@ -330,8 +328,7 @@ fn journey(drawing: &mut Drawing, stages: &[String], rows: &[JourneyRow], emotio
     let bottom = body_top + row_height * rows.len() as f64 + gap * (rows.len() - 1) as f64;
     let x = |stage: usize| left + label_width + stage as f64 * column;
     // The column that the slide is about is gray, so that only the points of the curve say what is good and what is bad.
-    let column_color = if current().surface == PartSurface::EdgeLine { "@accent2" } else { "@dk2" };
-    if let Some(stage) = highlight { shape(drawing, Fill::solid("rect", &mix(column_color, theme, 0.9)), [x(stage), top + header + 4.0, column, bottom - top - header - 4.0], None); }
+    if let Some(stage) = highlight { shape(drawing, Fill::solid("rect", &mix("@dk2", theme, 0.9)), [x(stage), top + header + 4.0, column, bottom - top - header - 4.0], None); }
     for (index, stage) in stages.iter().enumerate() {
         let fill = if highlight == Some(index) { "@dk1" } else { "@accent1" };
         let preset = if index == 0 { "homePlate" } else { "chevron" };

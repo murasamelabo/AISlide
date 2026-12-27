@@ -474,7 +474,7 @@ export type PartData =
   | { kind: 'diagram'; graph: GraphSpec }
 export type PartLayout = Frame & { show_title?: boolean; fit?: 'stretch' | 'contain' }
 export type PartSpec = { version: 1; preset: string; title: string; subtitle?: string; data: PartData; layout?: PartLayout | null }
-/** `deprecated` marks a preset that keeps working for the documents that have it and is no longer offered; `replacement` is the preset to use instead. `boxes` marks a preset whose boxes look like the cards of the deck's design (`PartLook`), `signals` one that says by a color which values are good and which are bad, and `centered` one whose words stand in the middle of their boxes, unless an earlier version made the part. */
+/** `deprecated` marks a preset that keeps working for the documents that have it and is no longer offered; `replacement` is the preset to use instead. `boxes` marks a preset whose boxes look like the cards of the deck's design (`PartLook`), `signals` one that says by a color which values are good and which are bad, and `centered` one whose words stand in the middle of their boxes. */
 export type PartPreset = { id: string; category: string; category_name: string; name: string; family: 'Charts' | 'Diagrams'; example: PartSpec; recommended?: boolean; specialized?: boolean; boxes?: boolean; signals?: boolean; centered?: boolean; deprecated?: boolean; replacement?: string; use_when?: string; avoid_when?: string; keywords?: string[] }
 /** A part the catalog lists outside its presets: `diagram/custom`, the managed graph, found by what it shows (`keywords`) rather than by a fixed layout. `part_catalog` with a `query` or `preset_id` returns it first. */
 export type RelatedPart = PartPreset & { keywords: string[]; see: string[] }
@@ -491,9 +491,9 @@ export type LayoutSlot = { id: string; kind: LayoutSlotKind; optional?: true; fr
 export type LayoutPatternResolution = { version: 1; pattern: LayoutPattern; canvas: { width: number; height: number }; body: Frame; options: { mirror: boolean; message_band: boolean; lead: boolean; reference_band: boolean; count: number | null; body_size: number }; gaps: Record<'tight' | 'peer' | 'support' | 'contrast', number>; slots: LayoutSlot[]; fits: boolean; issues: string[]; fallback: string | null; part: PartAspectProfile | null }
 /** How guided creation finished the text of a part, so that `update_part` draws a changed specification with the text sizes of the deck. */
 export type PartTextFinish = { kind: 'preset' } | { kind: 'event_talk' } | { kind: 'authored'; body_floor: number; line_spacing: number; paragraph_spacing: number; font_family?: string }
-/** How the boxes of a part look: like the cards of a design (`card.surface` and `card.radius` of `design_tokens`), or with a line along one edge as earlier versions drew them. */
-export type PartLook = { surface: DesignTokens['card']['surface'] | 'edge_line'; radius?: number }
-/** `look` is missing where the preset has no boxes, and where an earlier version drew them: those keep their line along one edge. */
+/** How the boxes of a part look: like the cards of a design (`card.surface` and `card.radius` of `design_tokens`). */
+export type PartLook = { surface: DesignTokens['card']['surface']; radius?: number }
+/** `look` is missing where the preset has none of the marks `boxes`, `signals` and `centered` (`PartPreset`): such a part looks alike in every design. */
 export type PartInstance = { slide_id: string; element_id: string; spec: PartSpec; render_sha256: string; native_sha256?: string | null; stale: boolean; text_finish?: PartTextFinish; text_up_to?: number; look?: PartLook; scaled?: PartScale }
 /** How many times as large as its definition draws it a part is on a page of another size, and the hash of what it looks like there. */
 export type PartScale = { across: number; down: number; render_sha256: string }

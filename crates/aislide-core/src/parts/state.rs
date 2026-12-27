@@ -17,8 +17,7 @@ pub struct PartInstance {
     /// The text size of the composed slide that the part was made for: its own text grows up to that size where the part has room
     /// (`parts::enlarge`), and does so again when the part is updated.
     #[serde(default,skip_serializing_if="Option::is_none")] pub text_up_to:Option<f64>,
-    /// How the boxes of the part look, where its preset has any: like the cards of the design that its deck had. An update keeps that. A part
-    /// with boxes that has none was drawn by an earlier version, with a line in an accent color along one edge of each.
+    /// How the boxes of the part look, where its preset has any: like the cards of the design that its deck had. An update keeps that.
     #[serde(default,skip_serializing_if="Option::is_none")] pub look:Option<PartLook>,
     /// The size of the part where its page has another one than when the part was drawn.
     #[serde(default,skip_serializing_if="Option::is_none")] pub scaled:Option<PartScale>,
@@ -684,9 +683,9 @@ fn change_once(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id:&str
     // A part without a place of its own is drawn for the usual page, and its corners grow with the rest of it.
     let factor=if spec.layout.is_some() {1.0} else {crate::canvas::share((f64::from(deck.width),f64::from(deck.height))).0.max(1.0)};
     let cards=PartLook::on(deck,factor);
-    let look=recorded.map_or(cards,|part|PartLook::kept(&part.spec,part.look,cards));
-    let labels=recorded.map(|part|super::charts::broken(&part.spec)).unwrap_or_default();
-    super::with_look(look,||super::charts::keeping(labels,||change_with_look(deck,parts,slide_id,id,spec,update,text_up_to,look,planned,native_guard)))
+    // A part that looks alike in every design has no look. It takes that of the cards of its slide when it becomes another preset.
+    let look=recorded.and_then(|part|part.look).unwrap_or(cards);
+    super::with_look(look,||change_with_look(deck,parts,slide_id,id,spec,update,text_up_to,look,planned,native_guard))
 }
 
 /// `change_once` inside `with_look`: `look` is the look that all of its drawings have.
@@ -718,8 +717,8 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
             let (_,x,y,width,height)=current.bounds();
             layout.x=x;layout.y=y;layout.width=width;layout.height=height;
         }
-        // Nothing to draw again, unless a text has no room in the typefaces of its slide. A description that an earlier version wrote still gets
-        // the form that is written today, and what the definition declares about its pictures and tables comes back where it was cleared by hand.
+        // Nothing to draw again, unless a text has no room in the typefaces of its slide. A description in another form still gets
+        // the one that is written today, and what the definition declares about its pictures and tables comes back where it was cleared by hand.
         let theme=crate::design::slide_theme(slide,deck.design.as_ref()).unwrap_or(&fallback);
         if crate::canonical::bytes(&effective_spec)?==crate::canonical::bytes(&parts[index].spec)? && crate::layout::first_overflow(std::slice::from_ref(current),theme)?.is_none() {
             let (mut next,mut review)=(current.clone(),slide.review.clone());

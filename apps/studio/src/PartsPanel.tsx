@@ -8,8 +8,6 @@ import './parts.css'
 
 type FieldValue = string | number | boolean | null | FieldValue[] | { [key: string]: FieldValue }
 let previewQueue: Promise<void> = Promise.resolve()
-/** What the boxes of a part look like that an earlier version drew, and which colors its good and bad values have. */
-const earlier: PartLook = { surface: 'edge_line' }
 
 /** A text of a part, which has 240 characters at most in a field. Code, and any other text of several lines, stands in an area: a field of one line would join the lines
  * with the first letter that somebody changes. */
@@ -48,8 +46,7 @@ function Preview({ element, theme }: { element: Element | null; theme?: Theme })
 export function PartsPanel({ catalog, theme, cards, instance, onApply, onBusy }: { catalog: PartCatalog; theme?: Theme; cards?: PartLook; instance?: PartInstance | null; onApply: (spec: PartSpec) => Promise<void>; onBusy: (busy: boolean) => void }) {
   const initial = instance?.spec ?? catalog.presets[0].example
   // A part keeps its look when it is updated.
-  const drawn = instance && catalog.presets.find((preset) => preset.id === instance.spec.preset)
-  const look = instance?.look ?? (drawn?.boxes || drawn?.signals || drawn?.centered ? earlier : cards)
+  const look = instance?.look ?? cards
   const [spec, setSpec] = useState<PartSpec>(structuredClone(initial))
   const [category, setCategory] = useState(initial.preset.split('/')[0])
   const [query, setQuery] = useState('')

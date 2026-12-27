@@ -210,7 +210,7 @@ pub fn profile(spec: &PartSpec) -> Result<AspectProfile> {
     if matches!(spec.data, super::PartData::Interactive { .. }) {
         return Ok(AspectProfile {layout:"native",canvas,sensitivity:Sensitivity::Free,encoding,markers:0,tolerance:None,reasons:vec!["typed interactive view lays out natively; no HTML execution".into()]});
     }
-    if super::briefing::kind(&spec.data).is_some() || super::boxes::native(spec) || matches!(&spec.data, super::PartData::Diagram { graph } if graph.arranged) {
+    if super::briefing::kind(&spec.data).is_some() || super::boxes::sizes_itself(spec) || matches!(&spec.data, super::PartData::Diagram { graph } if graph.arranged) {
         return Ok(AspectProfile { layout: "native", canvas, sensitivity: Sensitivity::Free, encoding, markers: 0, tolerance: None, reasons: vec!["lays out natively inside the frame".into()] });
     }
     let mut natural = spec.clone();

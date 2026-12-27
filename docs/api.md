@@ -1628,9 +1628,9 @@ keeps every tab.
 
 A chart draws each label on one line. An authored chart or chart part whose
 category, series name or axis title has a line break is refused with the path of
-that label. An opened presentation may have such a chart, and so may one that an
-earlier version made: it is drawn with a space, `CHART_LABEL_LINE_BREAK` (warning)
-names the chart and the labels, and an edit may leave them as they are.
+that label, also when a part is updated. An opened presentation may have such a
+chart: it is drawn with a space, `CHART_LABEL_LINE_BREAK` (warning) names the
+chart and the labels, and an edit may leave them as they are.
 
 A table cell that is smaller than its own padding has no room for its text.
 `TEXT_OVERFLOW` names the table and the cells, and the other slides are checked,
@@ -2381,7 +2381,7 @@ It marks with `signals:true` the presets that say by a color which values are go
 
 It marks with `centered:true` the presets in which a word stands at the middle of the height of its box and a name next to what explains it, in which no box stays empty where the entries have no explanations, and in which lines end where a reader pauses, as they do on composed slides: `flow`, `vertical-flow`, `tree`, `correlation`, `radiation`, `venn`, `triangle`, `pyramid`, `puzzle` and `step` in the variants `balanced`, `focus` and `labeled`, `matrix`, `contrast` and `gantt-chart` in `balanced` and `focus`, and `layer/focus`. They look alike in every design. In `gantt-chart/focus` a percentage stands in the larger part of its bar, the one that is done or the one that is left.
 
-`add_part`, `insert_part`, `compose_slide`, recipes and guided creation take the look from the deck. `create_part`, which knows no deck, takes `look:{surface,radius?}`, with a `surface` of `design_tokens` and a `radius` of 0-64px, and draws `{"surface":"tint","radius":10}` without it. The look is stored with the part and read like `text_finish`, and `update_part` keeps it, also when the deck has another preset by then. A part with boxes that has no `look` was drawn by an earlier version (`surface:"edge_line"`): most with a line in an accent color along one edge of each box, `contrast/panels` with colors of its own and text of 18px. A part with `signals:true` that has no `look` has the first two accent colors for good and bad values, and one with `centered:true` has its words higher in their boxes, and boxes also for explanations that it does not have. All of them keep that in every update; insert the part anew to give it the look of the deck. A chart part has no such record: when an update changes one of an earlier version, even only its title, it is drawn like the [charts of this version](authoring/chart-look.md), and may then look different from the charts beside it.
+`add_part`, `insert_part`, `compose_slide`, recipes and guided creation take the look from the deck. `create_part`, which knows no deck, takes `look:{surface,radius?}`, with a `surface` of `design_tokens` and a `radius` of 0-64px, and draws `{"surface":"tint","radius":10}` without it. The look is stored with the part and read like `text_finish`, and `update_part` keeps it, also when the deck has another preset by then. Only a part with one of these three marks has a `look`; all others look alike in every design.
 
 When a slide gets another theme, by `apply_design_preset`, `apply_theme`, `update_design`, `set_master_theme` or a layout of another master, its parts go along and stay current. A color that names a slot of the theme follows by itself. A color that was worked out from the theme, such as a pale tint of the accent color, the words on it or the color of a good value, becomes the one that the part would be drawn with in the new theme. Words, sizes, places and the look of the boxes stay. Only a part with a text that has no room in the new typefaces is drawn again for the frame that it has, as `update_part` does it, and where that does not help either it stays as it is. A part that was changed by hand and figures without a record keep their fixed colors, and so does the picture of an icon, which has the color that it was drawn in.
 

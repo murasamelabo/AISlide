@@ -18,7 +18,7 @@ fn open_list_spec(preset: &str) -> Value {
 #[test]
 fn issue95_set_groups_keep_one_row_pitch_so_the_nth_item_of_every_column_is_on_one_line() {
     let items = |count: usize, prefix: &str| (1..=count).map(|index| format!("{prefix}{index}")).collect::<Vec<_>>();
-    for (preset, surface) in ["list-set/balanced", "list-set/labeled"].into_iter().flat_map(|preset| ["edge_line", "tint", "outline", "open", "header"].map(|surface| (preset, surface))) {
+    for (preset, surface) in ["list-set/balanced", "list-set/labeled"].into_iter().flat_map(|preset| ["tint", "outline", "open", "header"].map(|surface| (preset, surface))) {
         let spec = json!({"version":1,"preset":preset,"title":"Groups","data":{"kind":"groups","groups":[
             {"label":"One","items":items(4, "a")},{"label":"Two","items":items(3, "b")},{"label":"Three","items":items(2, "c")}]}});
         let element = execute_request(json!({"op":"create_part","id":"groups","spec":spec,"look":{"surface":surface}})).unwrap();
@@ -33,13 +33,6 @@ fn issue95_set_groups_keep_one_row_pitch_so_the_nth_item_of_every_column_is_on_o
         assert!((top_of("c2") - top_of("c1") - pitch).abs() < 1e-9, "{preset}");
         assert!(top_of("c2") < top_of("a4"), "{preset}");
     }
-    // Columns with as many items as each other are drawn as before.
-    let even = json!({"version":1,"preset":"list-set/balanced","title":"Groups","data":{"kind":"groups","groups":[
-        {"label":"One","items":items(3, "a")},{"label":"Two","items":items(3, "b")}]}});
-    let element = execute_request(json!({"op":"create_part","id":"groups","spec":even,"look":{"surface":"edge_line"}})).unwrap();
-    let children = element["children"].as_array().unwrap();
-    let top = |text: &str| children.iter().find(|child| child["text"] == text).unwrap()["y"].as_f64().unwrap();
-    assert!((top("a2") - top("a1") - (400.0 - 72.0) / 3.0).abs() < 1e-9, "{}", top("a2") - top("a1"));
 }
 
 #[test]
@@ -140,25 +133,11 @@ fn digest_without_master(saved: &Value) -> String {
 }
 
 #[test]
-fn open_list_additions_preserve_all_nine_legacy_native_exports() {
-    // Numerals take their accent only while it is readable on white. The default palette's fourth accent (2.96:1) falls back to @dk1,
-    // which changes the four presets that number four or more items; the other five are as in their first release.
-    for (preset, expected) in [
-        ("list/balanced", "4cf3b22e37f3c656c73d2816724d8bb34ccc3ee04695cac3476691843be5cdf4"),
-        ("list/focus", "6b6fe06f1e709f2ff8f0190ec50d60f977ce40b7b327844adfea2ccac062f52f"),
-        ("list/labeled", "86b4999dbde1dbe4de0db2ed7de99e63f9326d11bf53c1b484550d03d90ba0ef"),
-        ("list-horizontal/balanced", "d349b69ad994db821d8025315302f31513d9b024682c2adc47d66d2b221209d1"),
-        ("list-horizontal/focus", "e2afbaa6c133eef100e7e689307d915e4fd2f478f9e87e49065e6237b0f5d0f8"),
-        ("list-horizontal/labeled", "ce8d8a712a6d07d7a05da3650855d50cf607137a1fdd56c5859942ef08b7971a"),
-        ("list-enumeration/balanced", "035efc6134e12f56746e5c7fd41b23f196d4f22cfe3674b714507a7dde628f44"),
-        ("list-enumeration/focus", "572ad100d9322886ded06555184134a6c572c14d352a1d5a4f0a6a98e00414ac"),
-        ("list-enumeration/labeled", "4a427ab9fec6d67f6d3522e65fdf582d3212d84ab6547d71c75851ec2d57712b"),
-    ] {
-        // The look of the parts that earlier versions drew. An update keeps it.
-        let rendered = execute_request(json!({"op":"create_part","id":"legacy-list","spec":open_list_spec(preset),"look":{"surface":"edge_line"}})).unwrap();
-        let saved = execute_request(json!({"op":"export","deck":deck(rendered)})).unwrap();
-        assert_eq!(digest_without_master(&saved), expected, "{preset}");
-    }
+fn a_balanced_list_keeps_its_native_export() {
+    // Numerals take their accent only while it is readable on white. The fourth accent of the default palette (2.96:1) falls back to @dk1.
+    let rendered = execute_request(json!({"op":"create_part","id":"legacy-list","spec":open_list_spec("list/balanced")})).unwrap();
+    let saved = execute_request(json!({"op":"export","deck":deck(rendered)})).unwrap();
+    assert_eq!(digest_without_master(&saved), "4cf3b22e37f3c656c73d2816724d8bb34ccc3ee04695cac3476691843be5cdf4");
 }
 
 #[test]
@@ -654,7 +633,7 @@ fn managed_part_master_theme_batch_update_matches_factory() {
 }
 
 #[test]
-fn matrix_corner_label_empty_preserves_legacy_serialization_ids_and_native_bytes() {
+fn an_empty_matrix_corner_label_is_the_same_as_none() {
     use sha2::{Digest, Sha256};
     let mut failures = Vec::new();
     for category in ["matrix", "contrast"] {
@@ -662,29 +641,17 @@ fn matrix_corner_label_empty_preserves_legacy_serialization_ids_and_native_bytes
             let legacy = matrix_spec(category, variant);
             let parsed: aislide_core::parts::PartSpec = serde_json::from_value(legacy.clone()).unwrap();
             assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
-            // The table has another look by now, and the words of the others another place. A part that was made with this one keeps it.
-            let look = json!({"surface":"edge_line"});
-            let original = execute_request(json!({"op":"create_part","id":"legacy-matrix","spec":legacy,"look":look})).unwrap();
+            let original = execute_request(json!({"op":"create_part","id":"legacy-matrix","spec":legacy})).unwrap();
             let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&legacy).unwrap()));
             assert_eq!(original["children"][0]["id"], format!("legacy-matrix-{}-0", &identity[..10]));
             let saved = execute_request(json!({"op":"export","deck":deck(original.clone())})).unwrap();
-            let legacy_sha256 = match (category, variant) {
-                ("matrix", "balanced") => "1ce0105f25b9172ed9eae62901629b459791472d885b2c63f6fa9c56ff8a192e",
-                ("matrix", "focus") => "33d436a1630ab3300ccecb68607103874a2be1ee62ba78224043d90c7f7895c9",
-                ("matrix", "labeled") => "09a8f1abdfcda61145cf89277ceff7ce574bc45cb564846ebecbd6618078088b",
-                ("contrast", "balanced") => "15f83d9e73f8b74685b201fb92214c4ea4063b45ca90c05b5303be432cc514f2",
-                ("contrast", "focus") => "fdfdf30005ef7fe12f3702b17677aabfc44c4588b078ed9dac4ceba2c1fa136f",
-                ("contrast", "labeled") => "70fd7d6b82470808e35ca9de7b941eaf08c3f8d82742ddad96871c2c30b8b7db",
-                _ => unreachable!(),
-            };
-            assert_eq!(digest_without_master(&saved), legacy_sha256, "{category}/{variant}");
             let mut explicit = legacy.clone(); explicit["data"]["corner_label"] = json!("");
             let parsed = match serde_json::from_value::<aislide_core::parts::PartSpec>(explicit.clone()) {
                 Ok(parsed) => parsed,
                 Err(error) => { failures.push(format!("{category}/{variant}: {error}")); continue; }
             };
             assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
-            let blank = execute_request(json!({"op":"create_part","id":"legacy-matrix","spec":explicit,"look":look})).unwrap();
+            let blank = execute_request(json!({"op":"create_part","id":"legacy-matrix","spec":explicit})).unwrap();
             assert_eq!(blank, original);
             assert_eq!(execute_request(json!({"op":"export","deck":deck(blank)})).unwrap()["base64"], saved["base64"]);
             let mut scene = deck(json!({})); scene["slides"][0]["elements"] = json!([]);
@@ -1252,7 +1219,7 @@ fn diagrams_in_narrow_frames_make_a_word_smaller_before_they_divide_it() {
         for [width, height] in [[560, 448], [400, 430]] {
             let mut spec = preset["example"].clone();
             spec["layout"] = json!({"x":40,"y":200,"width":width,"height":height,"show_title":false});
-            let Ok(part) = execute_request(json!({"op":"create_part","id":"narrow","spec":spec,"look":{"surface":"edge_line","radius":0}})) else { continue; };
+            let Ok(part) = execute_request(json!({"op":"create_part","id":"narrow","spec":spec})) else { continue; };
             let texts: Vec<&Value> = part["children"].as_array().unwrap().iter().filter(|child| child["text"].is_string() && child["format"]["paragraphs"].as_array().is_none_or(Vec::is_empty)).collect();
             let words: Vec<(&str, &Value)> = texts.iter().flat_map(|text| text["text"].as_str().unwrap().split_whitespace().filter(|word| word.len() > 1 && word.is_ascii()).map(move |word| (word, *text))).collect();
             if words.is_empty() { continue; }
@@ -1571,12 +1538,11 @@ fn pr21_titleless_waterfall_units_do_not_overlap_value_labels() {
     }
 }
 
-/// The panels as earlier versions drew them, which those of such a version stay when they are updated. `part_looks.rs` tests the present ones.
-fn earlier_panels(spec: Value) -> aislide_core::Result<Value> {
-    execute_request(json!({"op":"create_part","id":"p","spec":spec,"look":{"surface":"edge_line","radius":0}}))
-}
+fn created_panels(spec: Value) -> aislide_core::Result<Value> { execute_request(json!({"op":"create_part","id":"p","spec":spec})) }
 
-/// The frame maps the 1152x424 content area at scale 1.0, so heading bands keep their authored 42px height.
+fn panel_heading<'a>(part: &'a Value, label: &str) -> &'a Value { text_elements(part).into_iter().find(|text| text["text"] == label).unwrap_or_else(|| panic!("heading {label} missing")) }
+
+/// Two panels with one statement each, in a frame without a title.
 fn panel_spec(before_label: &str, after_label: &str, row: &str) -> Value {
     json!({"version":1,"preset":"contrast/panels","title":"panels","layout":{"x":64,"y":144,"width":1152,"height":424,"show_title":false},
         "data":{"kind":"comparison_panels","panels":[
@@ -1584,25 +1550,12 @@ fn panel_spec(before_label: &str, after_label: &str, row: &str) -> Value {
             {"label":after_label,"items":[{"text":row}]}]}})
 }
 
-/// The roundRect heading band of a panel: the shape whose height is 42px on the 512px canvas.
-fn heading_bands(part: &Value) -> Vec<&Value> {
-    part["children"].as_array().unwrap().iter().filter(|child| child["preset"] == "roundRect" && (child["height"].as_f64().unwrap() - 42.0).abs() < 0.5).collect()
-}
-
 #[test]
-fn issue16_long_panel_headings_fit_without_shrinking() {
+fn issue16_panel_headings_with_a_date_fit() {
     for (before, after) in [("Before (until 2026-09-23)", "After (from 2026-09-23)"), ("旧（2026-09-23 より前）", "新（2026-09-23 から）")] {
-        let part = earlier_panels(panel_spec(before, after, "Short row"))
+        let part = created_panels(panel_spec(before, after, "Short row"))
             .unwrap_or_else(|error| panic!("{before}: a heading that fits the panel must not fail: {error}"));
-        for label in [before, after] {
-            let heading = part["children"].as_array().unwrap().iter().find(|child| child["text"] == label).unwrap_or_else(|| panic!("heading {label} missing"));
-            assert_eq!(heading["font_size"], 18.0, "{label} keeps its 18px heading size");
-        }
-        let bands = heading_bands(&part);
-        assert_eq!(bands.len(), 2, "one heading band per panel");
-        for band in bands {
-            assert!(band["width"].as_f64().unwrap() <= 480.0 + 0.5, "the band must stay inside the panel: {band}");
-        }
+        for label in [before, after] { panel_heading(&part, label); }
     }
 }
 
@@ -1611,87 +1564,33 @@ fn issue16_the_issue_report_frame_also_succeeds() {
     // The frame from the report: 1152x512 with the title band removed.
     let mut spec = panel_spec("Before (until 2026-09-23)", "After (from 2026-09-23)", "Short row");
     spec["layout"]["height"] = json!(512);
-    earlier_panels(spec).expect("the reported frame must succeed");
-}
-
-#[test]
-fn issue16_short_panel_headings_keep_their_compact_band() {
-    let part = earlier_panels(panel_spec("Before", "After", "Short row")).unwrap();
-    let bands = heading_bands(&part);
-    assert_eq!(bands.len(), 2);
-    for band in bands { assert!((band["width"].as_f64().unwrap() - 216.0).abs() < 0.5, "a short heading keeps the 216px band: {band}"); }
-}
-
-#[test]
-fn issue16_the_band_grows_with_the_heading() {
-    let width = |label: &str| {
-        let part = earlier_panels(panel_spec(label, label, "Short row")).unwrap();
-        heading_bands(&part)[0]["width"].as_f64().unwrap()
-    };
-    let (short, medium, long) = (width("Before"), width("Before (until 2026-09-23)"), width("Quarterly operating review before"));
-    assert!(short <= medium && medium <= long, "{short} {medium} {long}");
-    assert!(medium > short, "a 25-character heading needs a wider band than a short one");
+    created_panels(spec).expect("the reported frame must succeed");
 }
 
 #[test]
 fn issue16_errors_name_the_panel_and_the_field_that_does_not_fit() {
-    let too_long = "A".repeat(64);
-    let error = earlier_panels(panel_spec(&too_long, "After", "Short row")).unwrap_err().to_string();
-    assert!(error.contains("panels[0].label"), "{error}");
-    assert!(!error.contains("p-"), "no internal element id in the message: {error}");
-    // Five rows leave 67px per row, so a long body cannot keep its fixed 28px size (the unframed part, as in the crowded-panels test).
+    // Five rows leave a long body no room at the 28px that its author asked for.
     let crowded = "Repeated synthetic words. ".repeat(8);
     let rows = |long_at: Option<usize>| -> Vec<Value> { (0..5).map(|row| json!({"text": if Some(row) == long_at { crowded.as_str() } else { "Short row" }})).collect() };
     let spec = |first: Vec<Value>, second: Vec<Value>| json!({"version":1,"preset":"contrast/panels","title":"panels","data":{"kind":"comparison_panels","panels":[
         {"label":"Before","body_size":28,"items":first},{"label":"After","body_size":28,"items":second}]}});
-    for present in [false, true] {
-        let make = |spec: Value| if present { execute_request(json!({"op":"create_part","id":"p","spec":spec})) } else { earlier_panels(spec) };
-        make(spec(rows(None), rows(None))).expect("short rows fit");
-        let error = make(spec(rows(Some(2)), rows(None))).unwrap_err().to_string();
-        assert!(error.contains("panels[0].items[2].text"), "the row, not the heading, is at fault: {error}");
-        assert!(!error.contains("p-"), "{error}");
-        let error = make(spec(rows(None), rows(Some(1)))).unwrap_err().to_string();
-        assert!(error.contains("panels[1].items[1].text"), "{error}");
-        assert!(error.contains("shorten") && error.contains("split"), "the message keeps its recovery advice: {error}");
-    }
+    created_panels(spec(rows(None), rows(None))).expect("short rows fit");
+    let error = created_panels(spec(rows(Some(2)), rows(None))).unwrap_err().to_string();
+    assert!(error.contains("panels[0].items[2].text"), "the row, not the heading, is at fault: {error}");
+    assert!(!error.contains("p-"), "no internal element id in the message: {error}");
+    let error = created_panels(spec(rows(None), rows(Some(1)))).unwrap_err().to_string();
+    assert!(error.contains("panels[1].items[1].text"), "{error}");
+    assert!(error.contains("shorten") && error.contains("split"), "the message keeps its recovery advice: {error}");
 }
 
 #[test]
-fn issue16_heading_band_is_always_inside_the_panel_and_holds_the_text_on_one_line() {
-    // The band is measured, so assert properties rather than character counts that depend on the installed font.
-    let mut previous = 0.0;
-    for label in ["Hi", "Before", "Before (until 2026-09-23)", "Quarterly operating review before", "Quarterly operating review before it", "旧（2026-09-23 より前）"] {
-        let Ok(part) = earlier_panels(panel_spec(label, "After", "Short row")) else { continue };
-        let band = heading_bands(&part)[0]["width"].as_f64().unwrap();
-        assert!((216.0..=480.0).contains(&band), "{label}: the band {band} must stay between 216 and 480px");
-        let text = part["children"].as_array().unwrap().iter().find(|child| child["text"] == label).unwrap();
-        assert!((text["width"].as_f64().unwrap() - (band - 40.0)).abs() < 0.01, "{label}: the text box follows the band");
-        assert_eq!(text["font_size"], 18.0, "{label}");
-        if label.is_ascii() { assert!(band >= previous, "{label}: the band must not shrink as the heading grows ({band} < {previous})"); previous = band; }
-    }
-}
-
-#[test]
-fn issue16_a_heading_that_cannot_fit_is_rejected_at_its_field() {
-    for label in ["A".repeat(64), "あ".repeat(40)] {
-        let error = earlier_panels(panel_spec(&label, "After", "Short row")).unwrap_err().to_string();
-        assert!(error.contains("panels[0].label"), "{error}");
-        assert!(error.contains("shorten"), "{error}");
-        assert!(!error.contains("p-"), "no element id: {error}");
-    }
-
-}
-
-#[test]
-fn pr21_small_panel_frames_report_public_field_in_floor_errors() {
+fn pr21_two_panels_fit_a_small_frame() {
     for (width, height) in [(576, 212), (288, 106)] {
         let mut spec = panel_spec("Before", "After", "Short row");
         spec["layout"]["width"] = json!(width);
         spec["layout"]["height"] = json!(height);
-        let error = earlier_panels(spec).unwrap_err().to_string();
-        assert!(error.contains("panels[0].label"), "{width}x{height}: {error}");
-        assert!(error.contains("12px") && error.contains("shorten"), "{error}");
-        assert!(!error.contains("p-"), "internal identity must not leak in the diagnostic: {error}");
+        let part = created_panels(spec).unwrap_or_else(|error| panic!("{width}x{height}: {error}"));
+        for label in ["Before", "After"] { panel_heading(&part, label); }
     }
 }
 
