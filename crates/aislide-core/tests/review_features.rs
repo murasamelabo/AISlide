@@ -504,8 +504,8 @@ fn clean_copy_requires_explicit_action_and_removes_only_selected_categories() {
     assert_eq!(cleaned.document.id, "new-clean-copy"); assert!(cleaned.document.deck.slides[0].notes.is_empty());
     assert_eq!(cleaned.document.deck.slides[0].review.as_ref().unwrap().comments.len(), 1);
     let old = Package::open(bytes).unwrap(); let new = Package::open(cleaned.bytes).unwrap();
-    for (path, data) in old.parts().iter().filter(|(path, _)| path.starts_with("ppt/comments/") || path.starts_with("ppt/aislide-commentAuthors") || path.starts_with("ppt/theme/")) { assert_eq!(new.part(path).unwrap(), data); }
-    assert!(!new.parts().keys().any(|path| path.starts_with("ppt/notesSlides/")));
+    for (path, data) in old.parts().iter().filter(|(path, _)| path.starts_with("ppt/comments/") || path.starts_with("ppt/aislide-commentAuthors") || path.as_str() == "ppt/theme/theme1.xml") { assert_eq!(new.part(path).unwrap(), data); }
+    assert!(!new.parts().keys().any(|path| ["ppt/notesSlides/", "ppt/notesMasters/"].iter().any(|folder| path.starts_with(folder)) || path == "ppt/theme/theme2.xml"), "the notes went with their master and its theme");
     assert_eq!(serde_json::to_vec(&original).unwrap(), before);
     let cleaned = review::export_clean_copy(&original, &clean_options(&[Comments])).unwrap();
     assert!(!cleaned.document.deck.slides[0].notes.is_empty());

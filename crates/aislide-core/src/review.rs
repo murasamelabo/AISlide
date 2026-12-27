@@ -1,5 +1,6 @@
 ﻿use crate::{Error, Result, model::{Slide, element_list, valid_text}};
 use serde::{Deserialize, Serialize};
+use crate::package_use::{relationships, remove_parts, remove_unused_hyperlinks, Relationship};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -672,54 +673,6 @@ pub struct CleanCopy {
     pub warnings: Vec<String>,
 }
 
-#[derive(Clone)]
-struct Relationship { source: String, part: String, id: String, kind: String, target: Option<String>, external: bool }
-
-fn relationships(package: &crate::package::Package, resolve_internal_targets: bool) -> Result<Vec<Relationship>> {
-    let mut result = Vec::new();
-    for path in package.part_names().into_iter().filter(|path| path.ends_with(".rels")) {
-        let source = if path == "_rels/.rels" { String::new() }
-            else if let Some((folder, name)) = path.rsplit_once("/_rels/") { format!("{folder}/{}", name.trim_end_matches(".rels")) }
-            else if let Some(name) = path.strip_prefix("_rels/") { name.trim_end_matches(".rels").into() }
-            else { return Err(Error::Unsupported("nonstandard OPC relationship path".into())); };
-        let parsed = crate::pptx::parse(package.text(path)?)?;
-        if !parsed.root_element().has_tag_name((crate::native::REL, "Relationships")) { return Err(Error::Invalid("OPC relationships root".into())); }
-        let mut ids = BTreeSet::new();
-        for node in parsed.root_element().children().filter(|node| node.has_tag_name((crate::native::REL, "Relationship"))) {
-            let id = node.attribute("Id").ok_or_else(|| Error::Invalid("OPC relationship ID missing".into()))?;
-            if !ids.insert(id) { return Err(Error::Invalid("duplicate OPC relationship ID".into())); }
-            let raw = node.attribute("Target").ok_or_else(|| Error::Invalid("OPC relationship target missing".into()))?;
-            let target = match node.attribute("TargetMode") {
-                Some("External") => None,
-                Some("Internal") | None if resolve_internal_targets => Some(crate::pptx::resolve(&source, raw)?),
-                Some("Internal") | None => None,
-                _ => return Err(Error::Unsupported("OPC relationship mode".into())),
-            };
-            result.push(Relationship { source: source.clone(), part: path.into(), id: id.into(), kind: node.attribute("Type").unwrap_or("").into(), target, external: node.attribute("TargetMode") == Some("External") });
-        }
-    }
-    Ok(result)
-}
-
-pub(crate) fn remove_unused_hyperlinks(package: &mut crate::package::Package) -> Result<()> {
-    let mut candidates: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
-    for relation in relationships(package, false)? {
-        if !relation.source.is_empty() && relation.external && relation.kind == crate::pptx::relationship_type("hyperlink") {
-            candidates.entry((relation.source, relation.part)).or_default().insert(relation.id);
-        }
-    }
-    for ((source, path), mut ids) in candidates {
-        if !package.part_names().contains(source.as_str()) { continue; }
-        let owner = crate::pptx::parse(package.text(&source)?)?;
-        for attribute in owner.descendants().flat_map(|node| node.attributes()).filter(|attribute| matches!(attribute.namespace(), Some(namespace) if namespace == crate::native::R || namespace == "http://purl.oclc.org/ooxml/officeDocument/relationships")) { ids.remove(attribute.value()); }
-        if ids.is_empty() { continue; }
-        let xml = package.text(&path)?.to_owned(); let parsed = crate::pptx::parse(&xml)?;
-        let edits = parsed.root_element().children().filter(|node| node.has_tag_name((crate::native::REL, "Relationship")) && node.attribute("Id").is_some_and(|id| ids.contains(id))).map(|node| (node.range(), String::new())).collect();
-        package.replace_part(&path, crate::native_save::apply(xml, edits)?)?;
-    }
-    Ok(())
-}
-
 fn content_types(package: &crate::package::Package) -> Result<BTreeMap<String, String>> {
     let parsed = crate::pptx::parse(package.text("[Content_Types].xml")?)?;
     if !parsed.root_element().has_tag_name((CT, "Types")) { return Err(Error::Invalid("[Content_Types].xml: OPC content types root".into())); }
@@ -745,16 +698,6 @@ fn content_types(package: &crate::package::Package) -> Result<BTreeMap<String, S
         if let Some(kind) = kind { result.insert(path.into(), (*kind).into()); }
     }
     Ok(result)
-}
-
-fn reachable(relations: &[Relationship], removed: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut visited = BTreeSet::from([String::new()]); let mut queue = vec![String::new()];
-    while let Some(source) = queue.pop() {
-        for target in relations.iter().filter(|relation| relation.source == source).filter_map(|relation| relation.target.as_ref()).filter(|target| !removed.contains(*target)) {
-            if visited.insert(target.clone()) { queue.push(target.clone()); }
-        }
-    }
-    visited
 }
 
 pub(crate) fn ensure_unprotected(package: &crate::package::Package) -> Result<()> {
@@ -896,6 +839,16 @@ pub fn inspect_document(document: &crate::document::Document) -> Result<Inspecti
     inspect_document_inner(document).map_err(|_| Error::Invalid("document inspection failed validation; no candidate values returned".into()))
 }
 
+/// What a part of the file is for whoever wants to give the file away. `reached` has the parts that the presentation shows or uses.
+fn category_of(path: &str, kind: &str, relations: &[Relationship], reached: &BTreeSet<String>) -> Option<InspectionCategory> {
+    use InspectionCategory::*;
+    if comment_type(kind) { Some(Comments) }
+    else if kind == "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml" { Some(Notes) }
+    else if path.starts_with("customXml/") || relations.iter().any(|relation| relation.kind == format!("{}/customXml", crate::native::R) && relation.target.as_deref() == Some(path)) { Some(CustomXml) }
+    else if path != "[Content_Types].xml" && !path.ends_with(".rels") && !reached.contains(&path.to_ascii_lowercase()) { Some(UnusedMedia) }
+    else { None }
+}
+
 fn inspect_document_inner(document: &crate::document::Document) -> Result<InspectionReport> {
     use InspectionCategory::*;
     use base64::Engine;
@@ -916,7 +869,7 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
     if let Some(origin) = &document.origin { packages.push(("original", crate::origin_cache::Origin::new(base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin encoding".into()))?).package()?)); }
     for (scope, package) in packages {
         candidates.package(&package, if scope == "current" { "current_deck" } else { "embedded_origin" }, scope == "current")?;
-        let relations = relationships(&package, true)?; let reached = reachable(&relations, &BTreeSet::new());
+        let relations = relationships(&package, true)?; let reached = crate::package_use::shown(&package, &relations, &BTreeSet::new())?;
         let provenance = crate::provenance::read(&package)?;
         let provenance_info = provenance.map(|(path, metadata)| {
             let has_source = !metadata.sources.is_empty() || !metadata.bindings.is_empty() || metadata.guided_record.is_some();
@@ -932,11 +885,7 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
                 }
                 continue;
             }
-            let category = if comment_type(&kind) { Some(Comments) }
-                else if kind == "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml" { Some(Notes) }
-                else if relations.iter().any(|relation| relation.kind == format!("{}/customXml", crate::native::R) && relation.target.as_deref() == Some(&path)) || path.starts_with("customXml/") { Some(CustomXml) }
-                else if (kind.starts_with("image/") || path.starts_with("ppt/media/")) && !reached.contains(&path) { Some(UnusedMedia) }
-                else { None };
+            let category = category_of(&path, &kind, &relations, &reached);
             if let Some(category) = category { found.entry(category).or_default().insert(format!("{scope}/{path}")); }
         }
         for (category, parts) in hidden_or_offslide(&package)? { for (path, ids) in parts { for id in ids { found.entry(category).or_default().insert(format!("{scope}/{path}#shape-{id}")); } } }
@@ -951,26 +900,6 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
         }
     }).collect();
     Ok(InspectionReport { findings, candidates: candidates.entries.into_values().collect(), candidate_scan_truncated: candidates.truncated, limitations: ["Candidates require manual review; email, formatted phone and personal-property rules are not proof of personal data or completeness", "Numeric locations and Unicode-scalar offsets are scope-local; matched values and paths are never returned", "Current deck and embedded origin are scanned separately; history and recovery snapshots retain previous content", "The scan is bounded to 8 MiB of text and 4096 candidate locations; no OCR or embedded binary inspection", "Off-slide covers wholly outside, unrotated top-level objects; invisible covers native hidden top-level objects", "External relationships are inspected as metadata only; no targets are fetched or executed"].map(str::to_owned).to_vec(), complete_personal_data_detection: false })
-}
-
-fn remove_parts(package: &mut crate::package::Package, removed: &BTreeSet<String>) -> Result<()> {
-    if removed.is_empty() { return Ok(()); }
-    let mut all = removed.clone();
-    for part in removed { let rels = crate::native::relations_path(part); if package.part_names().contains(rels.as_str()) { all.insert(rels); } }
-    let mut updates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for relation in relationships(package, true)? {
-        if !all.contains(&relation.part) && relation.target.as_ref().is_some_and(|target| all.contains(target)) { updates.entry(relation.part).or_default().insert(relation.id); }
-    }
-    for (path, ids) in updates {
-        let xml = package.text(&path)?.to_owned(); let parsed = crate::pptx::parse(&xml)?;
-        let edits = parsed.root_element().children().filter(|node| node.has_tag_name((crate::native::REL, "Relationship")) && node.attribute("Id").is_some_and(|id| ids.contains(id))).map(|node| (node.range(), String::new())).collect();
-        package.replace_part(&path, crate::native_save::apply(xml, edits)?)?;
-    }
-    let xml = package.text("[Content_Types].xml")?.to_owned(); let parsed = crate::pptx::parse(&xml)?;
-    let edits = parsed.root_element().children().filter(|node| node.has_tag_name((CT, "Override")) && node.attribute("PartName").is_some_and(|path| all.contains(path.trim_start_matches('/')))).map(|node| (node.range(), String::new())).collect();
-    package.replace_part("[Content_Types].xml", crate::native_save::apply(xml, edits)?)?;
-    for path in all { if package.part_names().contains(path.as_str()) { package.remove_part(&path)?; } }
-    Ok(())
 }
 
 fn remove_shapes(package: &mut crate::package::Package, selected: &BTreeSet<InspectionCategory>, document: &crate::document::Document) -> Result<BTreeSet<(String, String)>> {
@@ -1089,12 +1018,14 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
         if let Some(list) = crate::native::child(parsed.root_element(), crate::native::P, "notesMasterIdLst") { package.replace_part(&main, crate::native_save::apply(xml.clone(), vec![(list.range(), String::new())])?)?; }
     }
     if options.categories.contains(&UnusedMedia) {
-        let reached = reachable(&relations, &removed);
-        for (path, kind) in &types { if (kind.starts_with("image/") || path.starts_with("ppt/media/")) && !reached.contains(path) { removed.insert(path.clone()); } }
+        let reached = crate::package_use::shown(&package, &relations, &removed)?;
+        for (path, kind) in &types { if category_of(path, kind, &relations, &reached) == Some(UnusedMedia) { removed.insert(path.clone()); } }
     }
     if options.categories.contains(&Comments) { remove_modern_links(&mut package)?; }
     remove_parts(&mut package, &removed)?;
     remove_unused_hyperlinks(&mut package)?;
+    // The data of the objects, comments and notes that this copy leaves out.
+    crate::package_use::remove_left_behind(&mut package)?;
     let native = crate::native::read(&package)?;
     sanitized.deck = native.deck;
     // The record holds exactly what the clean copy keeps: an unchanged package would otherwise keep definitions that opening left out.

@@ -581,6 +581,7 @@ fn managed_chart_dependency_safe_regeneration_preserves_sources_opaque_parts_and
     let output = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
     for (path, content) in &original_parts {
         if ["ppt/slides/slide1.xml", "ppt/slides/_rels/slide1.xml.rels", "[Content_Types].xml"].contains(&path.as_str()) || path.starts_with("customXml/") { continue; }
+        if ["ppt/charts/", "ppt/embeddings/"].iter().any(|folder| path.starts_with(folder)) { assert!(output.part(path).is_err(), "the old numbers are gone: {path}"); continue; }
         assert_eq!(output.part(path).unwrap(), content, "untouched native part {path}");
     }
     let reopened = execute_request(json!({"op":"open_presentation","id":"safe-updated","base64":saved["base64"]})).unwrap();
