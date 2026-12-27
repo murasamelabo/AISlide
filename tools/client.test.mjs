@@ -1,7 +1,9 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { AislideClient, DocumentSession } from '../packages/client/index.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { AislideClient, DocumentSession, encodeCoreRequest, encodeSizedCoreRequest } from '../packages/client/index.mjs';
 import { requestCore } from './core-client.mjs';
 import { guidedExamples } from './guided-demo.mjs';
 
@@ -2243,4 +2245,137 @@ test('review API source files retain exactly one UTF-8 BOM', async () => {
     assert.notEqual(bytes.subarray(3, 6).toString('hex'), 'efbbbf', `${path}: duplicate BOM`);
     assert.doesNotThrow(() => new TextDecoder('utf-8', { fatal: true }).decode(bytes), `${path}: invalid UTF-8`);
   }
+});
+
+// A session over a transport that answers every change with one more slide, a new hash and a receipt.
+function countingSession(options) {
+  const slide = { id: 'slide-1', title: 'One', background: 'FFFFFF', elements: [], notes: '' };
+  const initial = { version: 1, id: 'getters', revision: 0, hash: 'hash-0', sources: [], bindings: [],
+    deck: { version: 1, title: 'Getters', width: 1280, height: 720, slides: [slide] } };
+  let calls = 0;
+  const transport = async () => {
+    calls += 1;
+    const slides = [slide, ...Array.from({ length: calls }, (_, index) => ({ ...slide, id: `added-${index + 1}` }))];
+    return { document: { ...initial, revision: calls, hash: `hash-${calls}`, deck: { ...initial.deck, slides } },
+      receipt: { document_id: initial.id, after_hash: `hash-${calls}`, inverse: [] } };
+  };
+  return { initial, transport, session: new DocumentSession(transport, initial, options) };
+}
+
+test('a session reads its revision, hash and slide count without copying the document, and its view is its own document', async () => {
+  const { initial, session } = countingSession();
+  assert.equal(session.revision, 0); assert.equal(session.hash, 'hash-0'); assert.equal(session.slideCount, 1);
+  const view = session.view;
+  assert.equal(session.view, view, 'the view is the same object at every read');
+  assert.notEqual(view, initial, 'the session keeps a document of its own, not the one it was made from');
+  assert.deepEqual(view, initial);
+  // document stays the copying getter: a caller may change what it returns.
+  const copy = session.document;
+  assert.notEqual(copy, view); assert.notEqual(session.document, copy); assert.deepEqual(copy, view);
+  copy.deck.title = 'Changed by the caller'; copy.deck.slides.push({ id: 'extra' });
+  assert.equal(session.view.deck.title, 'Getters'); assert.equal(session.slideCount, 1);
+  // A change answers with a copy, and replaces the document of the session: the view read before stays as it was.
+  const changed = await session.transact([]);
+  assert.notEqual(changed, session.view); assert.deepEqual(changed, session.view);
+  assert.equal(session.revision, 1); assert.equal(session.hash, 'hash-1'); assert.equal(session.slideCount, 2);
+  assert.equal(session.hash, session.document.hash); assert.equal(session.slideCount, session.document.deck.slides.length);
+  assert.equal(view.revision, 0); assert.equal(view.hash, 'hash-0'); assert.equal(view.deck.slides.length, 1);
+  const undone = await session.undo();
+  assert.notEqual(undone, session.view); assert.deepEqual(undone, session.view);
+});
+
+test('copyResults: false answers a change with the document of the session instead of a copy', async () => {
+  const { initial, transport, session } = countingSession({ copyResults: false });
+  assert.equal(await session.transact([]), session.view);
+  assert.equal(await session.undo(), session.view);
+  assert.equal(await session.redo(), session.view);
+  assert.equal(await session.setCapacityProfile('standard'), session.view);
+  // The copying getter and the recovery envelope still hand out copies.
+  assert.notEqual(session.document, session.view);
+  assert.notEqual(session.recoveryEnvelope.document, session.view);
+  // A client made with the option passes it to the sessions it makes, and without it they copy.
+  const direct = await new AislideClient(async request => request.op === 'verify_recovery' ? initial : transport(), { copyResults: false }).recoverPresentation(initial);
+  assert.equal(await direct.transact([]), direct.view);
+  const copying = await new AislideClient(async request => request.op === 'verify_recovery' ? initial : transport()).recoverPresentation(initial);
+  assert.notEqual(await copying.transact([]), copying.view);
+});
+
+test('the Undo history keeps the receipts that fit 30 entries and 4 MiB of UTF-8 JSON, as an encoding of the whole history does', async () => {
+  const LIMIT = 4 * 1024 * 1024;
+  const bytes = history => new TextEncoder().encode(JSON.stringify(history)).length;
+  const receipt = (index, value) => ({ document_id: 'history', after_hash: `hash-${index}`, inverse: [{ op: 'replace', path: '/deck/title', value }] });
+  const run = async values => {
+    const initial = { id: 'history', revision: 0, hash: 'initial', deck: { slides: [] } };
+    let calls = 0;
+    const session = new DocumentSession(async () => {
+      calls += 1;
+      return { document: { ...initial, revision: calls, hash: `hash-${calls}` }, receipt: receipt(calls, values[calls - 1]) };
+    }, initial);
+    // What the session did before it added up the sizes: encode the whole history after every change.
+    const expected = [];
+    let limited = false;
+    for (let index = 0; index < values.length; index += 1) {
+      await session.transact([]);
+      expected.push(receipt(index + 1, values[index]));
+      while (expected.length > 30 || bytes(expected) > LIMIT) { expected.shift(); limited = true; }
+      assert.deepEqual(session.recoveryEnvelope.past, expected, `after change ${index + 1}`);
+      assert.equal(session.historyBoundary, limited ? 'history_limit' : null, `after change ${index + 1}`);
+      assert.equal(session.canUndo, expected.length > 0);
+    }
+    return session;
+  };
+  // Characters of one to four UTF-8 bytes, a lone surrogate (six bytes once JSON escapes it), quotes and control characters (escaped),
+  // receipts that fill the size alone, and more than 30 small ones.
+  const values = [
+    'plain', 'é'.repeat(700_000), '界'.repeat(500_000), '😀'.repeat(300_000), '\ud800'.repeat(200_000), '"\n\u0001'.repeat(100_000),
+    'a'.repeat(LIMIT), 'b', 'c'.repeat(LIMIT - 200), 'd', 'e', '界'.repeat(1_400_000), 'f',
+    ...Array.from({ length: 36 }, (_, index) => `small ${index}`), 'g'.repeat(2_000_000), 'h'.repeat(2_000_000), 'i'.repeat(2_000_000),
+  ];
+  await run(values);
+  // The limit to the byte: two receipts whose history is exactly 4 MiB both stay, and one more byte drops the older one.
+  const frame = bytes([receipt(1, ''), receipt(2, '')]);
+  const half = Math.floor((LIMIT - frame) / 2);
+  const exact = await run(['x'.repeat(half), 'y'.repeat(LIMIT - frame - half)]);
+  assert.equal(bytes(exact.recoveryEnvelope.past), LIMIT); assert.equal(exact.recoveryEnvelope.past.length, 2);
+  const over = await run(['x'.repeat(half), 'y'.repeat(LIMIT - frame - half + 1)]);
+  assert.equal(over.recoveryEnvelope.past.length, 1); assert.equal(over.historyBoundary, 'history_limit');
+  // Redo receipts are kept by the same rule.
+  const session = await run(['one', 'two', 'three']);
+  await session.undo(); await session.undo();
+  assert.equal(session.recoveryEnvelope.past.length, 1); assert.equal(session.recoveryEnvelope.future.length, 2);
+});
+
+test('a request is measured in UTF-8 bytes, the same with Buffer and without it', async () => {
+  // One to four bytes a character, and a lone surrogate, which JSON escapes.
+  const text = 'aé界😀\ud800';
+  const request = { op: 'sample', text };
+  const { payload, bytes } = encodeSizedCoreRequest(request);
+  assert.equal(payload, encodeCoreRequest(request));
+  assert.equal(bytes, new TextEncoder().encode(payload).length); assert.equal(bytes, Buffer.byteLength(payload, 'utf8'));
+  assert.ok(bytes > payload.length, 'bytes, not characters');
+  // The limit of the legacy profile, 4 MiB, to the byte.
+  const limit = 4 * 1024 * 1024;
+  const frame = encodeSizedCoreRequest({ op: 'sample', capacity_profile: 'legacy', extra: '' }).bytes;
+  const fits = '界'.repeat(Math.floor((limit - frame) / 3)) + 'a'.repeat((limit - frame) % 3);
+  assert.equal(encodeSizedCoreRequest({ op: 'sample', capacity_profile: 'legacy', extra: fits }).bytes, limit);
+  assert.throws(() => encodeCoreRequest({ op: 'sample', capacity_profile: 'legacy', extra: `${fits}a` }), /capacity byte limit/);
+  // A browser has no Buffer: the package then encodes the text to count it, with the same result.
+  const script = [
+    'delete globalThis.Buffer;',
+    'const { encodeSizedCoreRequest, DocumentSession } = await import(process.argv[1]);',
+    'const limit = 4 * 1024 * 1024;',
+    'const frame = encodeSizedCoreRequest({ op: "sample", capacity_profile: "legacy", extra: "" }).bytes;',
+    'const fits = "界".repeat(Math.floor((limit - frame) / 3)) + "a".repeat((limit - frame) % 3);',
+    'let refused = false;',
+    'try { encodeSizedCoreRequest({ op: "sample", capacity_profile: "legacy", extra: fits + "a" }); } catch { refused = true; }',
+    'let calls = 0;',
+    'const initial = { id: "history", revision: 0, hash: "initial", deck: { slides: [] } };',
+    'const session = new DocumentSession(async () => { calls += 1; return { document: { ...initial, revision: calls, hash: "hash-" + calls },',
+    '  receipt: { document_id: "history", after_hash: "hash-" + calls, inverse: [{ op: "replace", path: "/deck/title", value: calls === 2 ? "界".repeat(1400000) : "before" }] } }; }, initial);',
+    'await session.transact([]); await session.transact([]);',
+    'process.stdout.write(JSON.stringify({ buffer: typeof globalThis.Buffer, bytes: encodeSizedCoreRequest({ op: "sample", text: process.argv[2] }).bytes,',
+    '  exact: encodeSizedCoreRequest({ op: "sample", capacity_profile: "legacy", extra: fits }).bytes, refused, boundary: session.historyBoundary, undo: session.canUndo }));',
+  ].join('\n');
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, new URL('../packages/client/index.mjs', import.meta.url).href, 'aé界😀']);
+  assert.deepEqual(JSON.parse(stdout), { buffer: 'undefined', bytes: encodeSizedCoreRequest({ op: 'sample', text: 'aé界😀' }).bytes, exact: limit, refused: true, boundary: 'history_limit', undo: false });
 });

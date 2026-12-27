@@ -13,7 +13,16 @@ function withProfile(request, profile) {
   return profile === 'large' && request.capacity_profile === undefined ? request : { ...request, capacity_profile: profile };
 }
 
-export function encodeCoreRequest(request) {
+// The UTF-8 length of a text. Node counts it without making the bytes; a browser has no such call and encodes the text to count it.
+const utf8Length = typeof globalThis.Buffer?.byteLength === 'function'
+  ? text => globalThis.Buffer.byteLength(text, 'utf8')
+  : text => new TextEncoder().encode(text).length;
+
+export function encodeCoreRequest(request) { return encodeSizedCoreRequest(request).payload; }
+
+// The encoded request with its UTF-8 length, for a transport that needs both: counting a request of tens of megabytes again takes
+// milliseconds.
+export function encodeSizedCoreRequest(request) {
   const profile = capacityProfile(request?.capacity_profile);
   const limits = CAPACITY_PROFILES[profile];
   let nodes = 0;
@@ -29,19 +38,37 @@ export function encodeCoreRequest(request) {
   };
   visit(request, 0);
   const payload = JSON.stringify(request);
-  if (!payload || new TextEncoder().encode(payload).length > limits.request_bytes) throw new Error('Request exceeds capacity byte limit');
-  return payload;
+  const bytes = payload ? utf8Length(payload) : 0;
+  if (!payload || bytes > limits.request_bytes) throw new Error('Request exceeds capacity byte limit');
+  return { payload, bytes };
+}
+
+// The UTF-8 length of each Undo or Redo receipt as JSON, counted once: a receipt does not change while a session keeps it.
+const receiptBytes = new WeakMap();
+function receiptLength(receipt) {
+  // As an entry of an array, which is how a history holds it: the brackets are not its own.
+  const measure = () => utf8Length(JSON.stringify([receipt])) - 2;
+  if (receipt === null || typeof receipt !== 'object') return measure();
+  let bytes = receiptBytes.get(receipt);
+  if (bytes === undefined) {
+    bytes = measure();
+    receiptBytes.set(receipt, bytes);
+  }
+  return bytes;
 }
 
 export class AislideClient {
   #transport;
   #profile;
+  #copyResults;
+  // copyResults: false makes the sessions of this client answer a change with their own document instead of a copy (DocumentSession).
   constructor(transport, options = {}) {
     if (typeof transport !== 'function') throw new TypeError('A core request transport is required');
     this.#transport = transport;
     this.#profile = capacityProfile(options.capacityProfile);
+    this.#copyResults = options.copyResults !== false;
   }
-  #options(options) { return { ...options, capacityProfile: capacityProfile(options?.capacityProfile === undefined ? this.#profile : options.capacityProfile) }; }
+  #options(options) { return { ...options, capacityProfile: capacityProfile(options?.capacityProfile === undefined ? this.#profile : options.capacityProfile), copyResults: this.#copyResults }; }
   async request(request, options) {
     if (options?.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
     const selected = options?.capacityProfile === undefined ? (request.capacity_profile === undefined ? this.#profile : request.capacity_profile) : options.capacityProfile;
@@ -77,7 +104,7 @@ export class AislideClient {
     return new DocumentSession(this.#transport, await this.verifyRecovery(document, options), this.#options(options));
   }
   verifySessionRecovery(envelope, options) { return this.request({ op: 'verify_session_recovery', envelope, capacity_profile: envelope.capacity_profile }, options); }
-  recoverSession(envelope, options) { return DocumentSession.recover(this.#transport, envelope, options); }
+  recoverSession(envelope, options) { return DocumentSession.recover(this.#transport, envelope, { ...options, copyResults: this.#copyResults }); }
   formatTextElement(input, options) { return this.request({ ...input, op: 'format_text_element' }, options); }
   replaceElementText(input, options) { return this.request({ ...input, op: 'replace_element_text' }, options); }
   setTableCellText(input, options) { return this.request({ ...input, op: 'set_table_cell_text' }, options); }
@@ -167,18 +194,22 @@ export class DocumentSession {
   #referencePublication = null;
   #profile;
   #historyBoundary = null;
+  #copyResults = true;
+  // copyResults: false makes a method that changes the document resolve to the session's own document (see `view`) instead of a copy
+  // of it: for a caller that only reads what comes back, such as a server that reports the new revision and hash.
   constructor(transport, document, options = {}) {
+    this.#copyResults = options.copyResults !== false;
     this.#profile = capacityProfile(options.capacityProfile);
     this.#queueTimeoutMs = Number.isInteger(options.queueTimeoutMs) && options.queueTimeoutMs > 0 ? options.queueTimeoutMs : 0;
     this.#maxQueueSize = Number.isInteger(options.maxQueueSize) && options.maxQueueSize > 0 ? options.maxQueueSize : 32;
     this.#request = (request, requestOptions) => transport(withProfile(request, request.capacity_profile ?? this.#profile), requestOptions);
     this.#document = structuredClone(document);
   }
-  static async recover(transport, envelope, options = {}) {
+  static async recover(transport, envelope, { copyResults, ...options } = {}) {
     const client = new AislideClient(transport);
     const verified = await client.verifySessionRecovery(envelope, options);
     if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
-    const session = new DocumentSession(transport, verified.document, { capacityProfile: verified.capacity_profile });
+    const session = new DocumentSession(transport, verified.document, { capacityProfile: verified.capacity_profile, copyResults });
     session.#past = structuredClone(verified.past);
     session.#future = structuredClone(verified.future);
     session.#historyBoundary = verified.history_boundary;
@@ -186,22 +217,31 @@ export class DocumentSession {
   }
   get capacityProfile() { return this.#profile; }
   get historyBoundary() { return this.#historyBoundary; }
-  get recoveryEnvelope() {
-    return structuredClone({ format: 'aislide.session', version: 1, capacity_profile: this.#profile, document: this.#document,
-      past: this.#past, future: this.#future, history_boundary: this.#historyBoundary });
+  // The envelope over the session's own document and receipts, for a request, which only encodes it.
+  #envelope() {
+    return { format: 'aislide.session', version: 1, capacity_profile: this.#profile, document: this.#document,
+      past: this.#past, future: this.#future, history_boundary: this.#historyBoundary };
   }
+  get recoveryEnvelope() { return structuredClone(this.#envelope()); }
   setCapacityProfile(profile, options = {}) {
     capacityProfile(profile);
     return this.#run(async () => {
-      const envelope = { ...this.recoveryEnvelope, capacity_profile: profile };
+      const envelope = { ...this.#envelope(), capacity_profile: profile };
       await this.#request({ op: 'verify_session_recovery', capacity_profile: profile, envelope }, { signal: options.signal });
       if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
       this.#profile = profile;
-      return this.document;
+      return this.#result();
     }, options);
   }
   get document() { return structuredClone(this.#document); }
+  // The document as the session holds it, not a copy: for a caller that only reads it or hands it on to the core, since a copy of a
+  // deck with pictures takes tens of milliseconds. It must not be changed. It stays as it is when the session moves on: a change
+  // replaces the document of the session and leaves this one alone.
+  get view() { return this.#document; }
+  #result() { return this.#copyResults ? this.document : this.#document; }
   get revision() { return this.#document.revision; }
+  get hash() { return this.#document.hash; }
+  get slideCount() { return this.#document.deck.slides.length; }
   get canUndo() { return this.#past.length > 0; }
   get canRedo() { return this.#future.length > 0; }
   get busy() { return this.#busy; }
@@ -241,11 +281,15 @@ export class DocumentSession {
     return { ...summary, slides: [], slide_id: slide.id, element_count: count, elements, next_offset: limit > 0 && offset + limit < count ? offset + limit : null };
   }
 
+  // A history keeps at most 30 receipts and 4 MiB of JSON: its brackets, its receipts and a comma between each two of them. The size
+  // is added up from the size of each receipt, which is counted once, instead of encoding the whole history at every change.
   #retain(history, receipt) {
     if (!receipt) return;
     history.push(receipt);
-    while (history.length > 30 || new TextEncoder().encode(JSON.stringify(history)).byteLength > 4 * 1024 * 1024) {
-      history.shift();
+    let bytes = 2 + history.length - 1;
+    for (const kept of history) bytes += receiptLength(kept);
+    while (history.length > 30 || bytes > 4 * 1024 * 1024) {
+      bytes -= receiptLength(history.shift()) + (history.length ? 1 : 0);
       this.#historyBoundary = 'history_limit';
     }
   }
@@ -347,7 +391,7 @@ export class DocumentSession {
     this.#referencePublication = publication && [publication.supplied, publication.published, publication.excluded].every(value => Number.isInteger(value) && value >= 0 && value <= 64)
       && publication.supplied === publication.published + publication.excluded
       ? { supplied: publication.supplied, published: publication.published, excluded: publication.excluded } : null;
-    return this.document;
+    return this.#result();
   }
   #part(op, slideId, input, options = {}) {
     return this.#run(async () => {
@@ -548,7 +592,7 @@ export class DocumentSession {
       this.#removedElements = null;
       this.#droppedReview = null;
       this.#textReplace = null;
-      return this.document;
+      return this.#result();
     }, options);
   }
   undo(options) { return this.#restore(this.#past, this.#future, options); }
@@ -705,7 +749,7 @@ function graphDiagnosticsSnapshot(result, document) {
       return copy;
     });
     const normalized = { status, findings };
-    if (new TextEncoder().encode(JSON.stringify(normalized)).byteLength > 32768) throw new Error('Graph diagnostics byte limit');
+    if (utf8Length(JSON.stringify(normalized)) > 32768) throw new Error('Graph diagnostics byte limit');
     return { ...binding, ...normalized };
   } catch { return { ...binding, status: 'unavailable', findings: [] }; }
 }

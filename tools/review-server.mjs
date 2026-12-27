@@ -49,7 +49,7 @@ const PART_BATCH = 4;
 const PART_ID = /^[a-z0-9-]{1,40}\/[a-z0-9-]{1,40}$/;
 // A render failure that another try may not repeat: the core stayed busy, or the request was cancelled or ran out of time.
 const transient = error => error?.name === 'BusyTimeoutError' || error?.name === 'AbortError' || /cancelled|timed out/i.test(error instanceof Error ? error.message : '');
-// The copy of the document that renders and frames come from is let go after this long without use; the frames stay.
+// The document that renders and frames come from is let go after this long without use; the frames stay.
 const SNAPSHOT_IDLE_MS = 30000;
 const DECK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COMMENT_ID = /^c[1-9][0-9]{0,5}$/;
@@ -337,6 +337,12 @@ export function slideFingerprints(deck) {
 	});
 }
 
+// The key of the image of a slide: what the core draws it with and what it shows. REVIEW_PREVIEW is the whole of the options, and the
+// fingerprint covers everything of the document that the core draws the page from (slideFingerprints), so a slide that a change of
+// the deck leaves as it was keeps its image: only the slides that an edit touches are drawn again.
+const PREVIEW_KEY = createHash('sha256').update(JSON.stringify(REVIEW_PREVIEW)).digest('base64url').slice(0, 12);
+const imageKey = fingerprint => `${PREVIEW_KEY}|${fingerprint}`;
+
 function deckLayout(document) {
 	const { deck } = document;
 	const fingerprints = slideFingerprints(deck);
@@ -391,7 +397,8 @@ async function writeReviewFile(directory, name, value) {
 	}
 }
 
-// deck(deck_id) returns { summary(), document() } for an open deck and undefined otherwise; summary() is cheap, document() a copy.
+// deck(deck_id) returns { summary(), document() } for an open deck and undefined otherwise. summary() is cheap; document() may answer with
+// the document of the session itself, which this service reads and never changes.
 // render(document, page_indices, signal) renders pages with REVIEW_PREVIEW through the core; the signal aborts the render when the service
 // closes, and when the deck no longer shows the revision that it draws. close() ends the service with the MCP connection: the page server
 // stops and the renders under way end, so that nothing of the review keeps the process running after its client has gone.
@@ -476,8 +483,10 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		snapshot.cancel.abort();
 		return true;
 	}
-	// The frames and the renders of one revision come from one copy of the document. A new revision drops the images of the old one and
-	// cancels its renders.
+	// The frames and the renders of one revision come from one document. A new revision cancels the renders of the old one and drops the
+	// images of the slides that it no longer shows as they were; the image of a slide that is still the same stays (imageKey). An image
+	// that the core drew smaller than asked is of its revision alone: the core reduces a whole batch when its images do not fit the
+	// output limit, so the size of such an image comes from the slides drawn with it, not from its own.
 	function snapshotOf(review, open, summary) {
 		const key = `${summary.revision}:${summary.hash}`;
 		let snapshot = review.snapshot;
@@ -490,8 +499,9 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			const cancel = new AbortController();
 			snapshot = review.snapshot = { key, document, layout: deckLayout(document), cancel, signal: AbortSignal.any([stopping.signal, cancel.signal]) };
 			review.title = snapshot.layout.title;
+			const shown = new Set(snapshot.layout.slides.map(slide => imageKey(slide.fingerprint)));
 			for (const [cacheKey, image] of review.images) {
-				if (cacheKey.startsWith(`${key}|`)) continue;
+				if (shown.has(cacheKey) && (image.revision === undefined || image.revision === key)) continue;
 				review.images.delete(cacheKey);
 				review.image_bytes -= image.bytes.length;
 			}
@@ -534,9 +544,14 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			return failures;
 		}
 		if (stale(review, snapshot)) return failures;
+		const reduced = result.actual_max_dimension < result.requested_max_dimension;
 		for (const page of result.pages) {
 			const image = result.images[page.image_index];
-			keepImage(review, `${snapshot.key}|${page.page_index}`, { bytes: Buffer.from(image.base64, 'base64'), mime_type: image.mime_type, width: image.width, height: image.height });
+			const key = imageKey(snapshot.layout.slides[page.page_index].fingerprint);
+			// A reduced image does not take the place of one in the size asked for, which another slide that shows the same has left.
+			if (reduced && review.images.has(key) && review.images.get(key).revision === undefined) continue;
+			keepImage(review, key, { bytes: Buffer.from(image.base64, 'base64'), mime_type: image.mime_type,
+				width: image.width, height: image.height, ...(reduced ? { revision: snapshot.key } : {}) });
 		}
 		return failures;
 	}
@@ -547,15 +562,21 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		if (hash !== summary.hash) throw new ReviewError(409, 'The deck has changed; reload its state');
 		if (!Number.isSafeInteger(index) || index < 0 || index >= summary.slide_count) throw new ReviewError(404, 'No such slide');
 		const snapshot = snapshotOf(review, open, summary);
-		const key = `${snapshot.key}|${index}`;
-		if (!review.images.has(key)) {
+		const key = imageKey(snapshot.layout.slides[index].fingerprint);
+		const kept = review.images.get(key);
+		if (kept) {
+			// An image in use is the last to make room for a new one (keepImage drops from the front).
+			review.images.delete(key);
+			review.images.set(key, kept);
+		} else {
 			const start = index - index % PAGE_BATCH;
 			const batch = `${snapshot.key}|${start}`;
 			let rendering = review.renders.get(batch);
 			if (!rendering) {
-				// The pages of the batch that have no image yet: a page that could not be drawn is tried again without the others.
+				// The pages of the batch that have no image yet: a slide that an earlier revision drew as it is now is not drawn again, and a
+				// page that could not be drawn is tried again without the others.
 				const pages = Array.from({ length: Math.min(PAGE_BATCH, summary.slide_count - start) }, (_unused, offset) => start + offset)
-					.filter(page => page === index || !review.images.has(`${snapshot.key}|${page}`));
+					.filter(page => page === index || !review.images.has(imageKey(snapshot.layout.slides[page].fingerprint)));
 				rendering = renderPages(review, snapshot, snapshot.document, pages).finally(() => { review.renders.delete(batch); touch(review, snapshot); });
 				review.renders.set(batch, rendering);
 			}

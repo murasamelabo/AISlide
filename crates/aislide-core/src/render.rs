@@ -44,10 +44,16 @@ use std::{
 use xmlwriter::{Options, XmlWriter};
 
 static FONTS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
+/// What the pictures of one page may take once they are decoded.
+pub(crate) const MAX_PICTURE_BYTES: usize = 32 * 1024 * 1024;
+
 pub struct RenderedSlide {
     pub svg: String,
     pub warnings: Vec<RenderWarning>,
     pub(crate) effects_omitted: bool,
+    /// What the pictures of the page take once they are decoded, and what the layers of its effects take, as their limits count it.
+    pub(crate) picture_bytes: usize,
+    pub(crate) effect_bytes: usize,
     pub(crate) text: Vec<RenderedText>,
     pub(crate) objects: Vec<(String, String)>,
 }
@@ -276,6 +282,7 @@ pub(crate) fn render_with_effect_policy(
     scale: f64,
     policy: EffectPolicy,
 ) -> Result<RenderedSlide> {
+    let _phase = crate::timing::span(crate::timing::Phase::Scene);
     let budget = page_effect_budget(deck, page_index, scale)?;
     let mode = match policy {
         EffectPolicy::Strict => { budget.check(&deck.slides[page_index].id, scale)?; "strict" }
@@ -327,7 +334,7 @@ pub(crate) fn render_with_effect_policy(
             }
         }
     }
-    if characters > 200_000 || points > 100_000 || pixels > 32 * 1024 * 1024 {
+    if characters > 200_000 || points > 100_000 || pixels > MAX_PICTURE_BYTES {
         return Err(Error::Limit(
             "static scene text/geometry/decoded-image budget".into(),
         ));
@@ -394,6 +401,8 @@ pub(crate) fn render_with_effect_policy(
         svg,
         warnings: scene.warnings,
         effects_omitted: omit_effects,
+        picture_bytes: pixels,
+        effect_bytes: if omit_effects { 0 } else { budget.bytes as usize },
         text: scene.text,
         objects: scene.objects,
     })

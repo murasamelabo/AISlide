@@ -135,7 +135,7 @@ pub fn import(
     prefix: &str,
     after: Option<&str>,
 ) -> Result<TransactionResult> {
-    document::verify(document)?;
+    let verified = document::verify(document)?;
     document::verify(source)?;
     if document.revision != expected_revision || document.hash != expected_hash {
         return Err(Error::Conflict("stale slide import document revision or content hash".into()));
@@ -187,8 +187,7 @@ pub fn import(
     used.extend(document.bindings.iter().map(|binding| binding.slide_id.clone()));
     if let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) {
         let bytes = STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("target origin base64".into()))?;
-        let package = crate::package::Package::open(bytes)?;
-        reserve_ids(&crate::native::read(&package)?.deck, &mut used);
+        reserve_ids(&crate::origin_cache::Origin::new(bytes).native()?.1.deck, &mut used);
     }
     let mut deck = document.deck.clone();
     merge_fonts(&mut deck, &source.deck)?;
@@ -264,7 +263,7 @@ pub fn import(
         copied.slide_id = slide_id.clone();
         bindings.push(copied);
     }
-    document::transact(document, Transaction {
+    document::transact_verified(verified, Transaction {
         expected_revision,
         expected_hash: expected_hash.into(),
         operations: serde_json::from_value(json!([

@@ -178,10 +178,28 @@ fn replace_attribute(node: Node<'_, '_>, name: &str, value: String, edits: &mut 
 }
 
 pub fn save_import(bytes: Vec<u8>, deck: &Deck) -> Result<Vec<u8>> {
+    save_import_origin(&crate::origin_cache::Origin::new(bytes), deck).map(std::sync::Arc::unwrap_or_clone)
+}
+
+/// `save_import` for a decoded origin. The deck saved last is remembered with its result (see `origin_cache`): saving is a function of
+/// the file and the deck alone, and a request that verifies a document and then exports it saves the same deck twice.
+pub(crate) fn save_import_origin(origin: &crate::origin_cache::Origin, deck: &Deck) -> Result<std::sync::Arc<Vec<u8>>> {
+    let _phase = crate::timing::span(crate::timing::Phase::Save);
     validate_deck(deck)?;
-    let imported = import_pptx(bytes.clone())?;
-    if crate::canonical::bytes(&imported.deck)? == crate::canonical::bytes(deck)? { return Ok(bytes); }
-    let mut package = Package::open(bytes)?;
+    let deck_bytes = crate::canonical::bytes(deck)?;
+    let deck_sha256 = crate::origin_cache::digest(&deck_bytes);
+    if let Some(saved) = origin.saved(false, &deck_sha256) { return Ok(saved); }
+    let saved = match save_import_changed(origin, deck, &deck_bytes)? { Some(saved) => std::sync::Arc::new(saved), None => std::sync::Arc::clone(origin.bytes()) };
+    origin.remember_saved(false, deck_sha256, &saved);
+    Ok(saved)
+}
+
+/// The file with the deck's changes written into it, or nothing when the deck is the one that the file imports as. `deck_bytes` is the
+/// canonical form of `deck`, which the caller has validated.
+fn save_import_changed(origin: &crate::origin_cache::Origin, deck: &Deck, deck_bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let imported = import_pptx(origin.bytes().to_vec())?;
+    if crate::canonical::bytes(&imported.deck)? == deck_bytes { return Ok(None); }
+    let mut package = origin.package()?;
     if package.parts().keys().any(|path| path.to_ascii_lowercase().starts_with("_xmlsignatures/")) { return Err(Error::Unsupported("editing signed packages".into())); }
     if deck.title != imported.deck.title || deck.slides.len() != imported.deck.slides.len() || crate::canonical::bytes(&deck.design)? != crate::canonical::bytes(&imported.deck.design)? { return Err(Error::Unsupported("imported title, design or slide structure change".into())); }
     let main = relationship_targets(&package, "", "officeDocument")?.values().next().cloned().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
@@ -234,5 +252,5 @@ pub fn save_import(bytes: Vec<u8>, deck: &Deck) -> Result<Vec<u8>> {
         for (range, value) in edits.into_iter().rev() { updated.replace_range(range, &value); }
         parse(&updated)?; package.replace_part(&part, updated.into_bytes())?;
     }
-    package.save()
+    package.save().map(Some)
 }

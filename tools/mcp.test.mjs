@@ -5,14 +5,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ProgressNotificationSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { guidedExamples } from './guided-demo.mjs';
 import { registerHooks } from 'node:module';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID, createHash, randomBytes } from 'node:crypto';
+import { crc32, deflateSync } from 'node:zlib';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { coreLanes } from './core-client.mjs';
+import { coreLanes, requestCore } from './core-client.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -4203,12 +4204,32 @@ test('P1 MCP finalization publishes a traceable new bundle without changing the 
     const conflict = await client.callTool({ name: 'finalize_presentation', arguments: { ...request, name: 'collision', options: { preview: 'none', preflight: false } } });
     assert.equal(conflict.isError, true);
     const failure = metadata(conflict);
-    assert.equal(failure.code, 'BUNDLE_PUBLICATION_FAILED');
+    // A name that is taken has a code of its own and is listed; the other fields are those of every bundle failure.
+    assert.equal(failure.code, 'NAME_TAKEN');
+    assert.deepEqual(failure.existing_filenames, ['collision.manifest.json']);
+    assert.equal(failure.message, 'collision.manifest.json already exists in the output directory; choose another filename. Nothing is overwritten. Multi-file publication is not crash-atomic; partial published files are never deleted.');
     assert.equal(failure.status, 'not_published');
     assert.deepEqual(failure.published_paths, []);
     assert.deepEqual(failure.pending_filenames, ['collision.pptx', 'collision.manifest.json']);
+    assert.equal(failure.multi_file_atomic, false);
+    assert.equal(failure.manifest_filename, 'collision.manifest.json');
+    assert.ok(!conflict.content[0].text.includes(directory.split(/[\\/]/).at(-1)), 'no local path');
     assert.equal(await readFile(join(directory, 'collision.manifest.json'), 'utf8'), 'Unrelated existing manifest');
     assert.equal((await readdir(directory)).length, 7);
+    // The first delivery took both of its names: a second one under the same name lists them.
+    const again = metadata(await client.callTool({ name: 'finalize_presentation', arguments: { ...request, options: { preview: 'none', preflight: false } } }));
+    assert.equal(again.code, 'NAME_TAKEN');
+    assert.ok(again.existing_filenames.length >= 2 && again.existing_filenames.every(filename => filename.startsWith(`${request.name}.`)), JSON.stringify(again.existing_filenames));
+    assert.equal(again.status, 'not_published');
+    // A single file onto a name that is taken: the error names the file and not the directory, and the file stays as it was.
+    const exported = metadata(await call('export_pptx', { deck_id, filename: 'taken.pptx' }));
+    const first = await readFile(exported.path);
+    const refused = await client.callTool({ name: 'export_pptx', arguments: { deck_id, filename: 'taken.pptx' } });
+    assert.equal(refused.isError, true);
+    assert.equal(refused.content[0].text, 'taken.pptx already exists in the output directory; choose another filename');
+    assert.deepEqual(await readFile(exported.path), first);
+    assert.deepEqual((await readdir(directory)).filter(name => name.endsWith('.tmp')), []);
+    assert.equal((await readdir(directory)).length, 8);
     assert.equal((await client.listTools()).tools.find(tool => tool.name === 'finalize_presentation').annotations.readOnlyHint, false);
   } finally { await client.close(); await rm(directory, { recursive: true, force: true }); }
 });
@@ -5141,7 +5162,10 @@ test('MCP static export preflights every output and verifies recovery without re
     const before = await call('get_document', { deck_id: created.deck_id });
     const request = { deck_id: created.deck_id, filename: 'pages.png', options: { format: 'png', page_indices: [1, 0], scale: 0.5 } };
     await writeFile(join(directory, 'pages-page-001.png'), 'existing', { flag: 'wx' });
-    assert.equal((await client.callTool({ name: 'export_static', arguments: request })).isError, true);
+    // A name that is taken is refused by name: the error does not show the output directory.
+    const taken = await client.callTool({ name: 'export_static', arguments: request });
+    assert.equal(taken.isError, true);
+    assert.equal(taken.content[0].text, 'pages-page-001.png already exists in the output directory; choose another filename');
     assert.deepEqual(await readdir(directory), ['pages-page-001.png']);
     const exported = await call('export_static', { ...request, filename: 'new.png' });
     assert.deepEqual(exported.files.map(file => file.page_indices), [[1], [0]]);
@@ -6173,4 +6197,453 @@ test('a guided deck that get_deck returned goes back through replace_deck, and a
   } finally {
     await client.close();
   }
+});
+
+// A PNG of noise, which does not compress: its size is close to three bytes a pixel.
+function noisePng(width, height) {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(type, 4, 'latin1');
+    const check = Buffer.alloc(4);
+    check.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
+    return Buffer.concat([head, data, check]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const rows = randomBytes((width * 3 + 1) * height);
+  for (let row = 0; row < height; row += 1) rows[row * (width * 3 + 1)] = 0;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('an answer above the size of one MCP message is an error that keeps the server and its decks, and binary:"omit" reads a deck with pictures', { timeout: 240000 }, async () => {
+  // The real server over stdio and the real SDK client, which ends the connection when a message is above 10 MiB.
+  const outDir = await mkdtemp(join(tmpdir(), 'aislide-large-answer-'));
+  const client = new Client({ name: 'large-answer-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full', '--output-dir', outDir], stderr: 'pipe', env: coreEnvironment });
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, `${name}: ${JSON.stringify(result.content).slice(0, 600)}`);
+    return JSON.parse(result.content[0].text);
+  };
+  const at = (root, path) => path.slice(1).split('/').reduce((node, key) => node[key], root);
+  try {
+    await client.connect(transport);
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic pictures' });
+    const empty = await call('get_deck_summary', { deck_id });
+    const slide_id = empty.slides[0].id;
+    // Nine pictures of one mebibyte each: a document of more than 12 MiB of JSON.
+    const picture = noisePng(590, 590);
+    assert.ok(picture.length > 1000000 && picture.length <= 1048576, String(picture.length));
+    const ids = Array.from({ length: 9 }, (_, index) => `picture-${index + 1}`);
+    await call('apply_operations', { deck_id, expected_revision: empty.revision, expected_hash: empty.hash, operations: ids.map((id, index) => ({ op: 'add_picture', slide_id, id,
+      base64: picture.toString('base64'), mime_type: 'image/png', alt: `Synthetic noise ${index + 1}`, frame: { x: 40 + index * 130, y: 300, width: 120, height: 120 } })) });
+    const summary = await call('get_deck_summary', { deck_id });
+    for (const name of ['get_document', 'get_deck', 'get_session_recovery']) {
+      const result = await client.callTool({ name, arguments: { deck_id } });
+      assert.equal(result.isError, true, name);
+      const message = result.content[0].text;
+      const stated = new RegExp(`^${name}: the answer is \\d+\\.\\d MiB \\((\\d+) bytes\\), above the 8\\.0 MiB \\(8388608 bytes\\) that one answer may carry\\. Nothing was changed and every deck stays open\\. `).exec(message);
+      assert.ok(stated, message);
+      assert.ok(Number(stated[1]) > 10 * 1048576, 'the answer was above what the client reads');
+      assert.match(message, name === 'get_session_recovery' ? /export_pptx/ : new RegExp(`${name} with binary:"omit"`));
+      assert.ok(Buffer.byteLength(JSON.stringify(result)) < 2048, 'the error is small');
+    }
+    // The server is still there, with the deck as it was.
+    const after = await call('get_deck_summary', { deck_id });
+    assert.equal(after.revision, summary.revision); assert.equal(after.hash, summary.hash);
+    assert.ok((await call('list_decks')).decks.some(deck => deck.deck_id === deck_id));
+
+    // The same document without its base64 values, which omitted.binary lists.
+    const light = await call('get_document', { deck_id, binary: 'omit' });
+    assert.equal(light.revision, summary.revision); assert.equal(light.hash, summary.hash);
+    const elements = light.deck.slides[0].elements;
+    const pictures = elements.filter(element => element.type === 'picture');
+    assert.deepEqual(pictures.map(element => element.id), ids);
+    for (const element of pictures) { assert.equal(element.base64, ''); assert.equal(element.mime_type, 'image/png'); assert.match(element.alt, /^Synthetic noise \d$/); }
+    assert.deepEqual(light.omitted, { binary: pictures.map(element => ({ path: `/deck/slides/0/elements/${elements.indexOf(element)}/base64`, bytes: picture.length })) });
+    const lightDeck = await call('get_deck', { deck_id, binary: 'omit' });
+    assert.deepEqual(lightDeck, { ...light.deck, omitted: { binary: light.omitted.binary.map(entry => ({ ...entry, path: entry.path.slice('/deck'.length) })) } });
+
+    // A deck that fits comes back whole by default, as before. Leaving the binary out changes the base64 values and nothing else,
+    // also for the file that the deck was opened from.
+    const small = await call('create_presentation', { title: 'Synthetic small' });
+    const tiny = noisePng(8, 8);
+    const page = (await call('get_deck_summary', { deck_id: small.deck_id })).slides[0].id;
+    await call('add_picture', { deck_id: small.deck_id, slide_id: page, id: 'tiny', base64: tiny.toString('base64'), mime_type: 'image/png', alt: 'Synthetic tiny' });
+    // A vector picture keeps its SVG source beside the PNG that stands in for it.
+    const vector = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#087F73"/></svg>';
+    await call('add_asset', { deck_id: small.deck_id, expected_revision: 1, slide_id: page, id: 'vector', size: 64, alt: 'Synthetic vector', mime_type: 'image/svg+xml', base64: Buffer.from(vector).toString('base64') });
+    // The id of an element is any text, also the name of a field that carries bytes or a name that JavaScript treats in its own way. The
+    // review of a slide keeps the header rule and the accessibility of an element under its id.
+    const named = await call('get_deck_summary', { deck_id: small.deck_id });
+    const marks = ['base64', 'svg', '__proto__'];
+    await call('apply_operations', { deck_id: small.deck_id, expected_revision: named.revision, expected_hash: named.hash, operations: [
+      { op: 'add_elements', slide_id: page, elements: marks.map((id, index) => ({ type: 'table', id, x: 80, y: 120 + index * 160, width: 400, height: 120, rows: [['Synthetic', 'Value'], ['Row', '1']], font_size: 20 })) },
+      ...marks.map(element_id => ({ op: 'set_table_headers', slide_id: page, element_id, policy: 'first_row' })),
+      ...marks.map(element_id => ({ op: 'set_accessibility', slide_id: page, element_id, metadata: { title: `Synthetic ${element_id}`, description: 'A synthetic table', decorative: false } })),
+    ] });
+    const read = async binary => (await client.callTool({ name: 'get_document', arguments: { deck_id: small.deck_id, binary } })).content[0].text;
+    const complete = JSON.parse(await read('include'));
+    for (const id of marks) {
+      assert.equal(Object.getOwnPropertyDescriptor(complete.deck.slides[0].review.table_headers, id)?.value, 'first_row', id);
+      assert.equal(Object.getOwnPropertyDescriptor(complete.deck.slides[0].review.accessibility, id)?.value.title, `Synthetic ${id}`, id);
+    }
+    const { omitted: left, ...reviewed } = JSON.parse(await read('omit'));
+    assert.deepEqual(left.binary.map(entry => entry.path.replace(/\/\d+/g, '/0')).sort(), ['/deck/slides/0/elements/0/base64', '/deck/slides/0/elements/0/base64', '/deck/slides/0/elements/0/svg']);
+    for (const { path } of left.binary) at(reviewed, path.slice(0, path.lastIndexOf('/')))[path.slice(path.lastIndexOf('/') + 1)] = at(complete, path);
+    assert.equal(JSON.stringify(reviewed), JSON.stringify(complete), 'the texts under those names are as they were');
+    const exported = await call('export_pptx', { deck_id: small.deck_id, filename: 'small.pptx' });
+    const file = await readFile(exported.path);
+    const opened = await call('open_pptx', { base64: file.toString('base64') });
+    const full = await call('get_document', { deck_id: opened.deck_id });
+    assert.deepEqual(Buffer.from(full.origin.base64, 'base64'), file);
+    assert.equal(full.omitted, undefined);
+    assert.deepEqual(await call('get_document', { deck_id: opened.deck_id, binary: 'include' }), full);
+    assert.deepEqual(await call('get_deck', { deck_id: opened.deck_id }), full.deck);
+    const { omitted, ...restored } = await call('get_document', { deck_id: opened.deck_id, binary: 'omit' });
+    assert.ok(omitted.binary.some(entry => entry.path === '/origin/base64' && entry.bytes === file.length), JSON.stringify(omitted));
+    assert.ok(omitted.binary.some(entry => entry.path.startsWith('/deck/slides/0/elements/') && entry.bytes === tiny.length), JSON.stringify(omitted));
+    assert.equal(omitted.binary.filter(entry => /^\/deck\/slides\/0\/elements\/\d+\/svg$/.test(entry.path)).length, 1, JSON.stringify(omitted));
+    for (const { path, bytes } of omitted.binary) {
+      const end = path.lastIndexOf('/');
+      const holder = at(restored, path.slice(0, end));
+      const key = path.slice(end + 1);
+      const value = at(full, path);
+      assert.equal(holder[key], ''); assert.equal(Buffer.from(value, 'base64').length, bytes, path);
+      holder[key] = value;
+    }
+    assert.deepEqual(restored, full);
+    // Recovery takes the whole document, not the one without its bytes.
+    assert.deepEqual(await call('verify_recovery', { document_json: JSON.stringify(full) }), full);
+    assert.equal((await client.callTool({ name: 'verify_recovery', arguments: { document_json: JSON.stringify(restored).replace(full.origin.base64, '') } })).isError, true);
+  } finally {
+    await client.close();
+    await rm(outDir, { recursive: true, force: true });
+  }
+});
+
+test('binary:"omit" leaves out the bytes of a file and no text that an author keeps under the same name', async () => {
+  await feedbackMcpFixture(async ({ registrations, call, fixture }) => {
+    const bytes = text => Buffer.from(text).toString('base64');
+    const icon = alt => ({ base64: bytes(alt), mime_type: 'image/png', alt, decorative: false });
+    const frame = { x: 0, y: 0, width: 80, height: 80 };
+    // Every kind of object that carries bytes, and the maps by element or slide id with the names of their fields as ids. JSON.parse makes
+    // "__proto__" a member like any other, as it is in what the core sends.
+    const synthetic = document => ({ ...document,
+      deck: { ...document.deck,
+        embedded_fonts: [{ family: 'Synthetic', style: 'Regular', base64: bytes('font'), license_acknowledged: false }],
+        design: { theme: { name: 'Synthetic', colors: { dk1: '000000' } }, masters: [{ id: 'master', elements: [{ type: 'picture', id: 'logo', ...frame, base64: bytes('logo'), mime_type: 'image/jpeg', alt: '' }] }], layouts: [] },
+        slides: [{ ...document.deck.slides[0],
+          elements: [{ type: 'group', id: 'group', ...frame, children: [{ type: 'picture', id: 'vector', ...frame, base64: bytes('raster'), svg: bytes('vector'), mime_type: 'image/png', alt: 'base64' }] }],
+          review: JSON.parse(`{"table_headers":{"base64":"first_row","svg":"both","mime_type":"none","sha256":"none","__proto__":"first_column"},
+            "accessibility":{"base64":{"title":"Synthetic","decorative":false},"__proto__":{"title":"Kept","decorative":false},"constructor":{"decorative":true}}}`) }] },
+      references: { page_sha256: { base64: 'a'.repeat(64), sha256: 'b'.repeat(64), svg: 'c'.repeat(64) } },
+      parts: [{ slide_id: 'slide-1', element_id: 'part', spec: { data: { kind: 'nodes', nodes: [{ id: 'base64', label: 'base64', icon: icon('node') }] } } }],
+      origin: { base64: bytes('opened file'), sha256: 'd'.repeat(64), native: true } });
+    fixture.onRequest = request => request.op === 'create_presentation' ? synthetic(fixture.answer(request)) : fixture.answer(request);
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic' });
+    const read = async (name, binary) => {
+      const tool = registrations.get(name);
+      const { content, structuredContent, isError } = await tool.callback(tool.config.inputSchema.parse({ deck_id, binary }), { signal: new AbortController().signal });
+      assert.ok(!isError, content[0].text);
+      // The full profile gives the same answer a second time as an object.
+      assert.equal(JSON.stringify(structuredContent), content[0].text);
+      return content[0].text;
+    };
+    const fields = { get_document: [['/deck/slides/0/elements/0/children/0/base64', 'raster'], ['/deck/slides/0/elements/0/children/0/svg', 'vector'], ['/deck/embedded_fonts/0/base64', 'font'],
+      ['/deck/design/masters/0/elements/0/base64', 'logo'], ['/parts/0/spec/data/nodes/0/icon/base64', 'node'], ['/origin/base64', 'opened file']] };
+    fields.get_deck = fields.get_document.filter(([path]) => path.startsWith('/deck/')).map(([path, text]) => [path.slice('/deck'.length), text]);
+    for (const [name, expected] of Object.entries(fields)) {
+      const whole = await read(name, 'include');
+      const { omitted, ...light } = JSON.parse(await read(name, 'omit'));
+      assert.deepEqual(new Map(omitted.binary.map(entry => [entry.path, entry.bytes])), new Map(expected.map(([path, text]) => [path, text.length])), name);
+      for (const [path, text] of expected) {
+        const keys = path.slice(1).split('/');
+        const holder = keys.slice(0, -1).reduce((node, key) => node[key], light);
+        assert.equal(holder[keys.at(-1)], '', path);
+        holder[keys.at(-1)] = bytes(text);
+      }
+      assert.equal(JSON.stringify(light), whole, `${name}: everything else is as it was`);
+    }
+  });
+});
+
+test('an error that quotes a long part of its request is cut to its beginning, and the server keeps its decks', { timeout: 240000 }, async () => {
+  // The real server over stdio and the real SDK client, which ends the connection when a message is above 10 MiB.
+  const client = new Client({ name: 'large-error-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  try {
+    await client.connect(transport);
+    const created = await client.callTool({ name: 'create_presentation', arguments: { title: 'Synthetic' } });
+    const { deck_id } = JSON.parse(created.content[0].text);
+    const document = JSON.parse((await client.callTool({ name: 'get_document', arguments: { deck_id } })).content[0].text);
+    // 12 MiB of a character that takes two UTF-16 units: with and without one unit before it, one of the two cuts falls in its middle.
+    const long = '\u{1F600}'.repeat(3 * 1048576);
+    const failed = async (name, args) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, true, name.slice(0, 40));
+      assert.equal(result.content.length, 1);
+      return result.content[0].text;
+    };
+    const errors = {
+      // The SDK checks the arguments before a tool runs.
+      'an unknown argument': [await failed('list_fonts', { deck_id, [long]: 1 }), /^MCP error -32602: Input validation error: Invalid arguments for tool list_fonts: [^\u{1F600}]*\u{1F600}{900}/u],
+      'an unknown argument, one unit on': [await failed('list_fonts', { deck_id, [`n${long}`]: 1 }), /^MCP error -32602: Input validation error: Invalid arguments for tool list_fonts: [^\u{1F600}]*n\u{1F600}{900}/u],
+      // The core checks the document that a tool hands on.
+      'an unknown field of a document': [await failed('verify_recovery', { document_json: JSON.stringify({ ...document, [long]: 1 }) }), /^[^\u{1F600}]*unknown field [^\u{1F600}]*\u{1F600}{900}/u],
+      'an unknown tool': [await failed(long, {}), /^MCP error -32602: Tool \u{1F600}{900}/u],
+      // An error of the protocol, which is not the answer of a tool.
+      'an unknown resource': [await client.readResource({ uri: `aislide://${'n'.repeat(11 * 1048576)}` }).then(() => assert.fail('there is no such resource'), error => {
+        assert.equal(error.code, -32602);
+        return error.message;
+      }), /^MCP error -32602: .*Resource aislide:\/\/n{900}/],
+    };
+    for (const [what, [message, beginning]] of Object.entries(errors)) {
+      assert.match(message, beginning, what);
+      const stated = /… \(cut here: the whole error is 1[12]\.\d MiB \((\d+) bytes\), above the 8\.0 MiB \(8388608 bytes\) that one answer may carry\)$/.exec(message);
+      assert.ok(stated && Number(stated[1]) > 10 * 1048576, `${what}: ${message.slice(-300)}`);
+      assert.ok(message.isWellFormed() && Buffer.byteLength(message) < 8192, `${what}: ${Buffer.byteLength(message)} bytes`);
+    }
+    const decks = JSON.parse((await client.callTool({ name: 'list_decks', arguments: {} })).content[0].text).decks;
+    assert.deepEqual(decks.map(deck => deck.deck_id), [deck_id]);
+  } finally {
+    await client.close();
+  }
+});
+
+test('a progress token and a request id come back unchanged up to 1 MiB, and longer ones cost neither the connection nor the decks', { timeout: 240000 }, async () => {
+  // The real server over stdio and the real SDK client, which ends the connection when a message is above 10 MiB.
+  const client = new Client({ name: 'long-identifier-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full'], stderr: 'pipe', env: coreEnvironment });
+  const tokens = [];
+  try {
+    await client.connect(transport);
+    client.setNotificationHandler(ProgressNotificationSchema, ({ params }) => { tokens.push(params.progressToken); });
+    const read = async (name, args, _meta) => {
+      const result = await client.callTool({ name, arguments: args, ...(_meta ? { _meta } : {}) });
+      assert.ok(!result.isError, result.content[0].text.slice(0, 300));
+      return JSON.parse(result.content[0].text);
+    };
+    const titles = async () => (await read('list_decks', {})).decks.map(deck => deck.title);
+    const { deck_id } = await read('create_presentation', { title: 'First' });
+
+    // The size counts as JSON, in which a control character takes six bytes.
+    const longest = 't'.repeat(1048576 - 2);
+    for (const [what, progressToken, notified] of [['1 MiB', longest, true], ['one byte more', `${longest}t`, false], ['escapes', '\u0001'.repeat(200000), false], ['11 MiB', 't'.repeat(11 * 1048576), false]]) {
+      tokens.length = 0;
+      const { pages } = await read('preview_presentation', { deck_id, options: { max_dimension: 160 } }, { progressToken });
+      // A preview of more than five seconds reports more than once.
+      assert.ok(pages.length === 1 && (tokens.length > 0) === notified && tokens.every(token => token === progressToken), `${what}: ${tokens.map(token => token.length)}`);
+    }
+
+    // The client numbers its requests itself. The answer to a request that is sent past it reaches it as one that it does not know.
+    const answer = (id, method, params) => new Promise((done, failed) => {
+      client.onerror = error => done(JSON.parse(error.message.replace(/^Received a response for an unknown message ID: /, '')));
+      client.onclose = () => failed(new Error('The connection was closed'));
+      transport.send({ jsonrpc: '2.0', id, method, params }).catch(failed);
+    });
+    const create = title => ['tools/call', { name: 'create_presentation', arguments: { title } }];
+    const answered = await answer(longest, ...create('Second'));
+    assert.ok(answered.id === longest && !answered.result.isError);
+    for (const [what, id, method, params] of [['one byte more', `${longest}t`, ...create('Third')], ['11 MiB', 't'.repeat(11 * 1048576), ...create('Fourth')], ['no tool', 't'.repeat(11 * 1048576), 'tools/list', {}]]) {
+      const { error, ...rest } = await answer(id, method, params);
+      assert.deepEqual(rest, { jsonrpc: '2.0' }, what);
+      assert.deepEqual(error, { code: -32600, message: `The id of the request is ${((id.length + 2) / 1048576).toFixed(1)} MiB (${id.length + 2} bytes) as JSON, above the 1.0 MiB (1048576 bytes) that an answer can repeat. The request was not carried out, and every deck stays open.` });
+    }
+    assert.deepEqual(await titles(), ['First', 'Second']);
+  } finally {
+    client.onclose = undefined;
+    await client.close();
+  }
+});
+
+test('the limit of an answer holds for every tool to the byte, and the error says when the call was carried out', async () => {
+  await feedbackMcpFixture(async ({ registrations, call, fixture }) => {
+    const invoke = (name, input) => {
+      const tool = registrations.get(name);
+      return tool.callback(tool.config.inputSchema.parse(input), { signal: new AbortController().signal });
+    };
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic' });
+    // A read-only tool that hands on what the core answers.
+    let length = 8 * 1048576;
+    fixture.onRequest = request => request.op === 'list_fonts' ? { fonts: ['x'.repeat(length)] } : fixture.answer(request);
+    const refused = await invoke('list_fonts', { deck_id });
+    assert.equal(refused.isError, true);
+    const stated = /^list_fonts: the answer is 8\.0 MiB \((\d+) bytes\), above the 8\.0 MiB \(8388608 bytes\) that one answer may carry\. Nothing was changed and every deck stays open\. Ask for less in one call: /.exec(refused.content[0].text);
+    assert.ok(stated, refused.content[0].text);
+    // The size that the error states is the size that is compared: an answer of exactly the limit passes, one more byte does not.
+    length -= Number(stated[1]) - 8 * 1048576;
+    const passed = await invoke('list_fonts', { deck_id });
+    assert.ok(!passed.isError, passed.content[0].text.slice(0, 300));
+    assert.equal(Buffer.byteLength(JSON.stringify({ content: passed.content })), 8 * 1048576);
+    length += 1;
+    const over = await invoke('list_fonts', { deck_id });
+    assert.equal(over.isError, true);
+    assert.match(over.content[0].text, /\(8388609 bytes\), above the 8\.0 MiB \(8388608 bytes\)/);
+
+    // A tool that changes the deck has changed it by the time its answer is measured, and the error says so.
+    fixture.onRequest = request => request.op === 'set_reading_order'
+      ? { document: { ...request.document, revision: request.document.revision + 1, hash: 'c'.repeat(64) }, receipt: { inverse: [] }, warnings: ['x'.repeat(8 * 1048576)] }
+      : fixture.answer(request);
+    const changed = await invoke('set_reading_order', { deck_id, expected_revision: 0, slide_id: 'slide-1', order: [] });
+    assert.equal(changed.isError, true);
+    assert.match(changed.content[0].text, /^set_reading_order: the answer is 8\.0 MiB \(\d+ bytes\), above the 8\.0 MiB \(8388608 bytes\) that one answer may carry\. The call itself was carried out and every deck stays open: read the current revision with get_deck_summary or list_decks before any retry\. /);
+    fixture.onRequest = undefined;
+    const summary = await call('get_deck_summary', { deck_id });
+    assert.equal(summary.revision, 1); assert.equal(summary.hash, 'c'.repeat(64));
+
+    // Only the answer of ingest_source names its handle, so the error does too. A caller can give the place of the source back with it: more
+    // sources than the session holds go through here one after another.
+    fixture.onRequest = request => request.op === 'ingest' ? { sha256: 'd'.repeat(64), text: 'x'.repeat(8 * 1048576) } : fixture.answer(request);
+    for (let index = 1; index <= 9; index += 1) {
+      const ingested = await invoke('ingest_source', { name: `synthetic-${index}.txt`, format: 'text', base64: Buffer.from('Synthetic').toString('base64') });
+      assert.equal(ingested.isError, true);
+      const kept = /^ingest_source: the answer is 8\.0 MiB .* The source is kept as source_id ([0-9a-f-]{36})\. Release it with close_source and ingest a file with fewer rows or columns: .* cannot be saved as PPTX, /.exec(ingested.content[0].text);
+      assert.ok(kept, ingested.content[0].text);
+      assert.deepEqual(await call('close_source', { source_id: kept[1] }), { closed: kept[1] });
+    }
+
+    // Where the text alone is above the limit, leaving out the binary does not help. The advice then names a tool that answers with less.
+    fixture.onRequest = request => request.op === 'create_presentation' ? { ...fixture.answer(request), sources: [{ id: 'synthetic', text: 'x'.repeat(8 * 1048576) }] } : fixture.answer(request);
+    const wordy = await call('create_presentation', { title: 'Synthetic text' });
+    fixture.onRequest = undefined;
+    const whole = await invoke('get_document', { deck_id: wordy.deck_id });
+    assert.equal(whole.isError, true);
+    assert.match(whole.content[0].text, / every deck stays open\. Call get_document with binary:"omit" /);
+    const text = await invoke('get_document', { deck_id: wordy.deck_id, binary: 'omit' });
+    assert.equal(text.isError, true);
+    assert.match(text.content[0].text, / every deck stays open\. What is left without the base64 payloads is text\. Call get_deck with binary:"omit" to read the slides without the sources /);
+    assert.equal((await call('get_deck', { deck_id: wordy.deck_id, binary: 'omit' })).title, 'Synthetic text');
+  });
+});
+
+test('after an edit the review page asks the core only for the slides that the edit changed, and each page shows its slide as it is', async () => {
+  await feedbackMcpFixture(async ({ call, calls, fixture }) => {
+    const { request } = await import('node:http');
+    const slide = index => ({ id: `slide-${index + 1}`, title: `Synthetic ${index + 1}`, background: 'FFFFFF', notes: '',
+      elements: [{ type: 'text', id: 'label', x: 40, y: 40, width: 400, height: 80, text: `Synthetic ${index + 1}`, font_size: 24, color: '@dk1', bold: false }] });
+    // The stand-in core draws a slide as the text of what is drawn of it, so an image shows which state of its slide it was made from.
+    const drawn = value => Buffer.from(JSON.stringify([value.elements, value.background]));
+    const at = (root, path) => path.split('/').slice(1).reduce((node, key) => node[key], root);
+    let reduce = false;
+    fixture.onRequest = coreRequest => {
+      if (coreRequest.op === 'create_presentation') {
+        const created = fixture.answer(coreRequest);
+        created.deck.slides = Array.from({ length: 6 }, (_unused, index) => slide(index));
+        return created;
+      }
+      if (coreRequest.op === 'transaction') {
+        // The JSON Patch operations of this test: replace a value, and move a slide.
+        const document = structuredClone(coreRequest.document);
+        for (const operation of coreRequest.transaction.operations) {
+          const parent = at(document, operation.path.slice(0, operation.path.lastIndexOf('/')));
+          const key = operation.path.slice(operation.path.lastIndexOf('/') + 1);
+          if (operation.op === 'replace') parent[key] = operation.value;
+          else parent.splice(Number(key), 0, ...parent.splice(Number(operation.from.slice(operation.from.lastIndexOf('/') + 1)), 1));
+        }
+        document.revision += 1;
+        document.hash = createHash('sha256').update(JSON.stringify(document.deck)).digest('hex');
+        return { document, receipt: { inverse: [{ op: 'replace', path: '/deck', value: coreRequest.document.deck }] } };
+      }
+      if (coreRequest.op === 'undo_transaction') {
+        const deck = coreRequest.receipt.inverse[0].value;
+        return { document: { ...coreRequest.document, deck, revision: coreRequest.document.revision + 1, hash: createHash('sha256').update(JSON.stringify(deck)).digest('hex') },
+          receipt: { inverse: [{ op: 'replace', path: '/deck', value: coreRequest.document.deck }] } };
+      }
+      if (coreRequest.op !== 'preview_presentation') return fixture.answer(coreRequest);
+      const { document, options } = coreRequest;
+      return { revision: document.revision, hash: document.hash, warnings: [], office_visual_parity: false,
+        requested_max_dimension: options.max_dimension, actual_max_dimension: reduce ? options.max_dimension * 3 / 4 : options.max_dimension, quality_reduced: reduce,
+        images: options.page_indices.map(page => ({ base64: drawn(document.deck.slides[page]).toString('base64'), mime_type: 'image/png', width: 1, height: 1 })),
+        pages: options.page_indices.map((page_index, image_index) => ({ page_index, image_index, width: 1, height: 1 })) };
+    };
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic review' });
+    const opened = await call('open_review', { deck_id });
+    const url = new URL(opened.url);
+    const image = (index, hash) => new Promise((done, fail) => {
+      const sent = request({ host: '127.0.0.1', port: url.port, path: `/api/decks/${deck_id}/pages/${index}?hash=${hash}`, agent: false,
+        headers: { Host: url.host, 'X-AISlide-Review-Token': url.hash.slice('#token='.length) } }, response => {
+        const chunks = [];
+        response.on('data', chunk => chunks.push(chunk));
+        response.on('end', () => done({ status: response.statusCode, body: Buffer.concat(chunks) }));
+      });
+      sent.on('error', fail);
+      sent.end();
+    });
+    const previews = () => calls.filter(entry => entry.request.op === 'preview_presentation').map(entry => entry.request.options.page_indices);
+    // Reads every page as the page does after a change, checks each against the slide that the deck has there now, and returns the
+    // pages that the core was asked for meanwhile.
+    const pages = async hash => {
+      const before = previews().length;
+      const { deck } = await call('get_document', { deck_id });
+      for (let index = 0; index < deck.slides.length; index += 1) {
+        const response = await image(index, hash);
+        assert.equal(response.status, 200, `page ${index}`);
+        assert.equal(response.body.toString(), drawn(deck.slides[index]).toString(), `page ${index} shows its slide as it is`);
+      }
+      return previews().slice(before);
+    };
+    const edit = async operations => {
+      const { revision } = await call('get_deck_summary', { deck_id });
+      return (await call('apply_transaction', { deck_id, expected_revision: revision, operations })).hash;
+    };
+    assert.deepEqual(await pages(opened.hash), [[0, 1, 2, 3], [4, 5]], 'every slide is drawn once');
+    assert.deepEqual(await pages(opened.hash), [], 'and not again for the same revision');
+    // An edit of one slide: that slide alone is drawn again.
+    let hash = await edit([{ op: 'replace', path: '/deck/slides/1/elements/0/text', value: 'Synthetic edit' }]);
+    assert.deepEqual(await pages(hash), [[1]]);
+    // An edit of what is not drawn, and slides that change places: nothing is drawn again, and each image follows its slide.
+    hash = await edit([{ op: 'replace', path: '/deck/slides/2/notes', value: 'Synthetic note' }]);
+    assert.deepEqual(await pages(hash), []);
+    hash = await edit([{ op: 'move', from: '/deck/slides/5', path: '/deck/slides/0' }]);
+    assert.deepEqual(await pages(hash), []);
+    // Slides in two batches: one request for each batch, with the changed slides only.
+    hash = await edit([{ op: 'replace', path: '/deck/slides/0/background', value: 'EEEEEE' }, { op: 'replace', path: '/deck/slides/3/background', value: 'DDDDDD' },
+      { op: 'replace', path: '/deck/slides/4/elements/0/text', value: 'Synthetic second edit' }]);
+    assert.deepEqual(await pages(hash), [[0, 3], [4]]);
+    // An undo brings back a slide whose image was dropped when the revision no longer showed it: it is drawn again, alone.
+    await call('undo', { deck_id });
+    hash = (await call('get_deck_summary', { deck_id })).hash;
+    assert.deepEqual(await pages(hash), [[0, 3], [4]]);
+    // An image that the core drew smaller than asked, to fit its batch into the output limit, is of its revision alone: the next
+    // revision draws the slide again, although it is as it was.
+    reduce = true;
+    hash = await edit([{ op: 'replace', path: '/deck/slides/2/elements/0/text', value: 'Synthetic third edit' }]);
+    assert.deepEqual(await pages(hash), [[2]]);
+    reduce = false;
+    hash = await edit([{ op: 'replace', path: '/deck/slides/5/notes', value: 'Synthetic note' }]);
+    assert.deepEqual(await pages(hash), [[2]]);
+    hash = await edit([{ op: 'replace', path: '/deck/slides/5/notes', value: 'Synthetic second note' }]);
+    assert.deepEqual(await pages(hash), []);
+  }, ['--tool-profile', 'full', '--review-mode', 'on']);
+});
+
+test('the counts that the tool descriptions and the documents state are the counts of the core catalogs', async () => {
+  // The catalogs of the real core: a count written into a description or a document goes stale when a pattern or a preset is added.
+  const { patterns } = await requestCore({ op: 'layout_patterns' });
+  const { presets } = await requestCore({ op: 'part_catalog' });
+  const interactive = presets.filter(preset => preset.id.startsWith('interactive/')).length;
+  const categories = new Set(presets.map(preset => preset.category)).size;
+  const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+  // The numbers that a text states where the pattern matches, as digits or as a word up to ten.
+  const stated = (text, pattern, where) => {
+    const match = pattern.exec(text);
+    assert.ok(match, `${where}: the sentence with the count is gone; state the count where this test finds it`);
+    return match.slice(1).map(value => words.includes(value) ? words.indexOf(value) : Number(value));
+  };
+  await feedbackMcpFixture(async ({ registrations }) => {
+    const description = name => registrations.get(name).config.description;
+    assert.deepEqual(stated(description('layout_patterns'), /^Search (\d+) original slide-body layout patterns/, 'layout_patterns'), [patterns.length]);
+    assert.deepEqual(stated(description('part_catalog'), /^Search (\d+) original presets including (\w+) typed interactive prototypes/, 'part_catalog'), [presets.length, interactive]);
+  });
+  const api = (await readFile(resolve('docs/api.md'), 'utf8')).replace(/\r?\n/g, ' ');
+  assert.deepEqual(stated(api, /`layout_patterns` returns (\d+) original slide-body patterns/, 'docs/api.md, layout_patterns'), [patterns.length]);
+  assert.deepEqual(stated(api, /\| `part_catalog` \| None \| Version, (\d+) presets \(including (\w+) interactive prototypes/, 'docs/api.md, the table of tools'), [presets.length, interactive]);
+  assert.deepEqual(stated(api, /Including the (\w+) interactive prototypes, the catalog now has (\d+) entries in (\d+) categories/, 'docs/api.md, the part catalog'), [interactive, presets.length, categories]);
+  assert.deepEqual(stated(api, /(\d+) presets across (\d+) categories/, 'docs/api.md, the interactive presets'), [presets.length, categories]);
+  const authoring = (await readFile(resolve('docs/authoring/README.md'), 'utf8')).replace(/\r?\n/g, ' ');
+  assert.deepEqual(stated(authoring, /not one of the (\d+) presets/, 'docs/authoring/README.md'), [presets.length]);
 });

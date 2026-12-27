@@ -22,14 +22,18 @@ tempfile = "3"
 [profile.dev]
 debug = "line-tables-only"
 
+# The tests spend most of their time in the dependencies (shaping text, rasterizing, compressing, hashing). Lightly optimized
+# dependencies cut the time that the test programs run from 471 to 185 seconds; they are built once and then cached.
 [profile.dev.package."*"]
 debug = 0
+opt-level = 1
 
 # The `aislide` binary that the MCP server, the SDK bridge and the Node tests start, one process per request, is built with
 # this profile into target/dev-opt (`npm run core:build`). Dependencies (fonts, rasterizing, compression, JSON) are fully
 # optimized and the workspace crates lightly, which gives most of the speed of a release build; debug assertions, overflow
-# checks and incremental rebuilds stay as in `dev`. Tests keep `dev`: with these settings the 60+ test binaries took 2.6
-# times as long to build. docs/implementation.md ("Build Profile And Measured Speed") has the measurements.
+# checks and incremental rebuilds stay as in `dev`. Tests keep `dev`, whose workspace crates are not optimized: with these
+# settings the 60+ test binaries took 2.6 times as long to build. docs/implementation.md ("Build Profile And Measured
+# Speed") has the measurements.
 [profile.dev-opt]
 inherits = "dev"
 opt-level = 1

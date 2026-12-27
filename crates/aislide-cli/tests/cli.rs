@@ -13,6 +13,56 @@ fn request_returns_only_json_on_stdout() {
     assert_eq!(value["sections"].as_array().unwrap().len(), 12);
 }
 
+fn request(body: &[u8]) -> std::process::Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aislide"))
+        .arg("request").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // The program reads its whole request before it answers, so the answer cannot fill its pipe while the request is written.
+    child.stdin.take().unwrap().write_all(body).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_large_answer_is_written_whole_and_ends_with_one_line_end() {
+    // A deck of 60 slides answers with about half a megabyte: many times the output buffer, so the answer crosses it.
+    let mut deck = serde_json::to_value(aislide_core::editing::create("large".into(), "Large answer".into()).unwrap().deck).unwrap();
+    let seed = deck["slides"][0].clone();
+    deck["slides"] = (0..60).map(|index| {
+        let mut slide = seed.clone();
+        slide["id"] = format!("slide-{index}").into();
+        slide["notes"] = "Synthetic notes. ".repeat(450).into();
+        slide
+    }).collect();
+    let body = serde_json::to_vec(&serde_json::json!({"op":"new_document","id":"large","deck":deck})).unwrap();
+    let output = request(&body);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stdout.len() > 400_000, "{} bytes", output.stdout.len());
+    let expected = aislide_core::execute_request(serde_json::from_slice(&body).unwrap()).unwrap();
+    let mut bytes = serde_json::to_vec(&expected).unwrap();
+    bytes.push(b'\n');
+    assert!(output.stdout == bytes, "the answer on standard output is not the serialized answer and a line end");
+}
+
+#[test]
+fn a_request_that_asks_gets_its_timing_with_the_phases_around_the_core() {
+    let plain = request(br#"{"op":"sample"}"#);
+    let timed = request(br#"{"op":"sample","timing":true}"#);
+    assert!(plain.status.success() && timed.status.success() && timed.stderr.is_empty());
+    let mut value: serde_json::Value = serde_json::from_slice(&timed.stdout).unwrap();
+    let timing = value.as_object_mut().unwrap().remove("timing").unwrap();
+    // Without its timing, the answer is the answer of the request that did not ask.
+    let mut rest = serde_json::to_vec(&value).unwrap();
+    rest.push(b'\n');
+    assert!(rest == plain.stdout);
+    for phase in ["read", "parse", "check", "serialise", "other"] {
+        assert!(timing["phases"][phase].as_f64().is_some_and(|spent| spent >= 0.0), "{phase}: {timing}");
+    }
+    // The program read the JSON and the core read the request from it: both are `parse`.
+    assert_eq!(timing["counts"]["parse"], 2, "{timing}");
+    let sum: f64 = timing["phases"].as_object().unwrap().values().map(|value| value.as_f64().unwrap()).sum();
+    assert!((sum - timing["total"].as_f64().unwrap()).abs() < 0.02, "{timing}");
+    assert!(!String::from_utf8_lossy(&plain.stdout).contains("timing"));
+}
+
 #[test]
 fn generate_does_not_overwrite_an_existing_destination() {
     let directory = tempfile::tempdir().unwrap();

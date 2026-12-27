@@ -875,7 +875,7 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
     let managed_parts = document.parts.len();
     let stale_parts = document.parts.iter().filter(|part| part.stale).count();
     let mut packages = vec![("current", current_package(document)?)];
-    if let Some(origin) = &document.origin { packages.push(("original", crate::package::Package::open(base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin encoding".into()))?)?)); }
+    if let Some(origin) = &document.origin { packages.push(("original", crate::origin_cache::Origin::new(base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin encoding".into()))?).package()?)); }
     for (scope, package) in packages {
         candidates.package(&package, if scope == "current" { "current_deck" } else { "embedded_origin" }, scope == "current")?;
         let relations = relationships(&package, true)?; let reached = reachable(&relations, &BTreeSet::new());

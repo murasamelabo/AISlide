@@ -12,7 +12,9 @@ pub(crate) const REL: &str = "http://schemas.openxmlformats.org/package/2006/rel
 pub(crate) const CONNECTOR_NS: &str = "urn:aislide:connector:v1";
 const CT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 
+#[derive(Clone)]
 pub(crate) struct NativePart { pub path: String, pub id: String, pub nodes: BTreeMap<String, String> }
+#[derive(Clone)]
 pub(crate) struct NativeDeck { pub deck: Deck, pub slides: Vec<NativePart>, pub masters: Vec<NativePart>, pub layouts: Vec<NativePart>, pub warnings: Vec<String>, pub metadata: Option<crate::provenance::Metadata> }
 
 pub(crate) fn child<'a>(node: Node<'a, '_>, namespace: &str, name: &str) -> Option<Node<'a, 'a>> { node.children().find(|node| node.has_tag_name((namespace, name))) }
@@ -756,7 +758,16 @@ pub(crate) fn read_theme(package: &Package, path: &str) -> Result<Theme> {
     crate::design::validate_theme(&theme)?; Ok(theme)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many packages this thread has read as a deck, and how many decks it has written into one, so that a test can count them.
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn read(package: &Package) -> Result<NativeDeck> {
+    #[cfg(test)]
+    READS.with(|count| count.set(count.get() + 1));
     // As stored: the record names slides and objects here, and opening puts part images back within its own budget.
     let metadata = crate::provenance::read_stored(package)?.map(|(_, value)| value);
     let main = relationship_targets(package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
@@ -882,10 +893,17 @@ fn prepare_clipped_projection_edits(package: &Package, binding: &NativePart, bef
 }
 
 pub(crate) fn save(bytes: Vec<u8>, deck: &Deck) -> Result<Vec<u8>> {
+    save_origin(&crate::origin_cache::Origin::new(bytes), deck).map(std::sync::Arc::unwrap_or_clone)
+}
+
+/// `save` for a decoded origin. The package is opened and read once for a request, and the deck saved last is remembered with its
+/// result (see `origin_cache`): saving is a function of the package and the deck alone.
+pub(crate) fn save_origin(origin: &crate::origin_cache::Origin, deck: &Deck) -> Result<std::sync::Arc<Vec<u8>>> {
+    let _phase = crate::timing::span(crate::timing::Phase::Save);
     validate_deck(deck)?;
-    let mut package = Package::open(bytes.clone())?;
-    let mut original = read(&package)?;
-    crate::native_projection::remember(&bytes, &package, &original)?;
+    let (mut package, read) = origin.native()?;
+    crate::native_projection::remember(origin.sha256(), &package, &read)?;
+    let original = &*read;
     let mut compatible = deck.clone();
     if compatible.auxiliary_design.is_none() { compatible.auxiliary_design = original.deck.auxiliary_design.clone(); }
     // A deck saved before font markers existed has none, and a marker on a slot the file specifies means nothing: compare what an edit changed.
@@ -898,7 +916,15 @@ pub(crate) fn save(bytes: Vec<u8>, deck: &Deck) -> Result<Vec<u8>> {
         // The PPTX does not store `generated` (see `review::ElementAccessibility`), so the mark alone is no edit of the file.
         if let Some(review) = slide.review.as_mut() { for metadata in review.accessibility.values_mut() { metadata.generated = false; } }
     }
-    if crate::canonical::bytes(&original.deck)? == crate::canonical::bytes(&compatible)? { return Ok(bytes); }
+    // Two canonical forms are equal when their digests are; the digest of the deck as read is kept with the origin.
+    let unchanged = origin.native_deck_sha256(original)?;
+    let changed = crate::origin_cache::digest(&crate::canonical::bytes(&compatible)?);
+    if unchanged == changed { return Ok(std::sync::Arc::clone(origin.bytes())); }
+    if let Some(saved) = origin.saved(true, &changed) { return Ok(saved); }
+    #[cfg(test)]
+    WRITES.with(|count| count.set(count.get() + 1));
+    // Writing prepares the deck as read for the edits, so it works on its own copy.
+    let mut original = NativeDeck::clone(original);
     for name in package.part_names().iter().filter(|name|name.starts_with("ppt/slides/") && name.ends_with(".xml")) {
         let xml=parse(package.text(name)?)?;
         if xml.descendants().any(|node|crate::interactive::office::static_fallback(node).is_some()) {
@@ -931,5 +957,7 @@ pub(crate) fn save(bytes: Vec<u8>, deck: &Deck) -> Result<Vec<u8>> {
             prepare_clipped_projection_edits(&package, binding, &mut slide.elements, &candidates, scale, canvas)?;
         }
     }
-    crate::native_save::save(&mut package, &original, &compatible)
+    let saved = std::sync::Arc::new(crate::native_save::save(&mut package, &original, &compatible)?);
+    origin.remember_saved(true, changed, &saved);
+    Ok(saved)
 }

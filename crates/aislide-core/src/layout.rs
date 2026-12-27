@@ -1,11 +1,58 @@
 ﻿use crate::{model::{Deck, Element, Issue, TextFormat, Bullet, validate_deck}, design::Theme, Error, Result};
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Wrap};
 use serde::Serialize;
-use std::{collections::BTreeSet, sync::{Mutex, OnceLock}};
+use std::{cell::RefCell, collections::{BTreeSet, HashMap}, sync::{Mutex, OnceLock}};
 
 static FONTS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
+/// Where the installed fonts of `FONTS` are, which is how a measurement knows that it reads them and not a deck's own fonts.
+static INSTALLED: OnceLock<usize> = OnceLock::new();
 
-#[derive(Serialize)]
+fn lock_installed() -> std::sync::LockResult<std::sync::MutexGuard<'static, FontSystem>> {
+    let fonts = FONTS.get_or_init(|| Mutex::new(crate::fonts::system())).lock();
+    if let Ok(fonts) = &fonts { INSTALLED.get_or_init(|| std::ptr::from_ref::<FontSystem>(fonts) as usize); }
+    fonts
+}
+
+/// What `measure_plain` and `measure_rich` answered on this thread, by everything that they read. A text that is measured again with the
+/// same fonts, size and frame is then not shaped again: creating a guided deck measures about half of its texts more than once (while
+/// fitting them, then for the layout report). Only measurements with the installed fonts are kept. A deck that carries its own fonts is
+/// measured with a font system of its own, and nothing here could tell that one from another deck's.
+struct Remembered { entries: HashMap<String, (Measurement, bool)>, bytes: usize }
+
+/// The keys and answers that one thread keeps; beyond this it starts again from nothing.
+const MAX_REMEMBERED_BYTES: usize = 4 * 1024 * 1024;
+
+thread_local! {
+    static REMEMBERED: RefCell<Remembered> = RefCell::new(Remembered { entries: HashMap::new(), bytes: 0 });
+}
+
+/// The key of a measurement: every input of the two measuring functions but the slide and element names, which they only copy into their
+/// answer. The format and the theme fonts are written out whole, so a field added to either is part of the key without a change here.
+/// `None` for fonts other than the installed ones.
+fn measurement_key(fonts: &FontSystem, rich: bool, text: &str, width: f64, height: f64, size: f64, bold: bool, format: &TextFormat, theme: &Theme) -> Option<String> {
+    #[cfg(test)]
+    if tests::FORGETFUL.with(std::cell::Cell::get) { return None; }
+    if INSTALLED.get() != Some(&(std::ptr::from_ref(fonts) as usize)) { return None; }
+    // The text comes last, so that nothing in it can be read as another part of the key.
+    Some(format!("{}\u{0}{:x}\u{0}{:x}\u{0}{:x}\u{0}{bold}\u{0}{format:?}\u{0}{:?}\u{0}{text}", u8::from(rich), width.to_bits(), height.to_bits(), size.to_bits(), theme.fonts))
+}
+
+fn recall(key: &str, slide: &str, id: &str) -> Option<(Measurement, bool)> {
+    REMEMBERED.with(|remembered| remembered.borrow().entries.get(key).map(|(measurement, orphan)| (Measurement { slide_id: slide.into(), element_id: id.into(), ..measurement.clone() }, *orphan)))
+}
+
+fn remember(key: String, measurement: &Measurement, orphan: bool) {
+    let bytes = key.len() + measurement.requested_family.len() + measurement.fonts.iter().map(|font| font.len() + 24).sum::<usize>() + 160;
+    if bytes > MAX_REMEMBERED_BYTES / 4 { return; }
+    REMEMBERED.with(|remembered| {
+        let mut remembered = remembered.borrow_mut();
+        if remembered.bytes + bytes > MAX_REMEMBERED_BYTES { remembered.entries.clear(); remembered.bytes = 0; }
+        let kept = Measurement { slide_id: String::new(), element_id: String::new(), ..measurement.clone() };
+        if remembered.entries.insert(key, (kept, orphan)).is_none() { remembered.bytes += bytes; }
+    });
+}
+
+#[derive(Clone, Serialize)]
 pub struct Measurement {
     pub slide_id: String, pub element_id: String, pub width: f64, pub height: f64,
     pub measured_width: f32, pub measured_height: f32, pub lines: usize, pub overflow: bool,
@@ -21,6 +68,17 @@ fn measure(fonts: &mut FontSystem, slide: &str, id: &str, text: &str, width: f64
 }
 
 fn measure_plain(fonts: &mut FontSystem, slide: &str, id: &str, text: &str, width: f64, height: f64, size: f64, bold: bool, format: &TextFormat, theme: &Theme) -> (Measurement, bool) {
+    let _phase = crate::timing::span(crate::timing::Phase::Measure);
+    let key = measurement_key(fonts, false, text, width, height, size, bold, format, theme);
+    if let Some(known) = key.as_ref().and_then(|key| recall(key, slide, id)) { return known; }
+    let measured = shape_plain(fonts, slide, id, text, width, height, size, bold, format, theme);
+    if let Some(key) = key { remember(key, &measured.0, measured.1); }
+    measured
+}
+
+fn shape_plain(fonts: &mut FontSystem, slide: &str, id: &str, text: &str, width: f64, height: f64, size: f64, bold: bool, format: &TextFormat, theme: &Theme) -> (Measurement, bool) {
+    #[cfg(test)]
+    tests::SHAPED.with(|shaped| shaped.set(shaped.get() + 1));
     let family = crate::fonts::requested_family(text, format.font_family.as_deref(), theme);
     let available_width = width - if format.bullet == Bullet::None { 0.0 } else { size };
     let mut buffer = Buffer::new(fonts, Metrics::new(size as f32, (size * 1.15) as f32));
@@ -53,13 +111,13 @@ fn measure_plain(fonts: &mut FontSystem, slide: &str, id: &str, text: &str, widt
 }
 
 pub(crate) fn graph_text_metrics(text: &str, width: f64, height: f64, size: f64, bold: bool, theme: &Theme) -> Result<(Measurement, bool)> {
-    let mut fonts = FONTS.get_or_init(|| Mutex::new(crate::fonts::system())).lock().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
+    let mut fonts = lock_installed().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
     if fonts.db().faces().next().is_none() { return Err(Error::Unsupported("installed fonts are required for graph text fitting".into())); }
     Ok(measure_plain(&mut fonts, "graph", "text", text, width, height, size, bold, &TextFormat::default(), theme))
 }
 
 pub(crate) fn graph_rich_metrics(text: &str, width: f64, height: f64, size: f64, bold: bool, format: &TextFormat, theme: &Theme) -> Result<Measurement> {
-    let mut fonts = FONTS.get_or_init(|| Mutex::new(crate::fonts::system())).lock().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
+    let mut fonts = lock_installed().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
     if fonts.db().faces().next().is_none() { return Err(Error::Unsupported("installed fonts are required for graph text fitting".into())); }
     Ok(measure(&mut fonts, "graph", "text", text, width, height, size, bold, format, theme))
 }
@@ -68,7 +126,7 @@ pub(crate) fn graph_rich_metrics(text: &str, width: f64, height: f64, size: f64,
 /// measured: no installed fonts, text that does not validate, or an element without text.
 pub(crate) fn text_extents(deck: &Deck, slide: &crate::model::Slide, elements: &[&Element]) -> Vec<Option<(f64, f64)>> {
     let measured = || -> Option<Vec<Option<(f64, f64)>>> {
-        let mut fonts = FONTS.get_or_init(|| Mutex::new(crate::fonts::system())).lock().ok()?;
+        let mut fonts = lock_installed().ok()?;
         let mut document_fonts = crate::fonts::document_system(&fonts, deck).ok()?;
         let fonts = document_fonts.as_mut().unwrap_or(&mut fonts);
         if fonts.db().faces().next().is_none() { return None; }
@@ -87,7 +145,18 @@ pub(crate) fn text_extents(deck: &Deck, slide: &crate::model::Slide, elements: &
 }
 
 fn measure_rich(fonts: &mut FontSystem, slide: &str, id: &str, text: &str, width: f64, height: f64, size: f64, bold: bool, format: &TextFormat, theme: &Theme) -> Measurement {
+    let _phase = crate::timing::span(crate::timing::Phase::Measure);
+    let key = measurement_key(fonts, true, text, width, height, size, bold, format, theme);
+    if let Some((known, _)) = key.as_ref().and_then(|key| recall(key, slide, id)) { return known; }
+    let measured = shape_rich(fonts, slide, id, text, width, height, size, bold, format, theme);
+    if let Some(key) = key { remember(key, &measured, false); }
+    measured
+}
+
+fn shape_rich(fonts: &mut FontSystem, slide: &str, id: &str, text: &str, width: f64, height: f64, size: f64, bold: bool, format: &TextFormat, theme: &Theme) -> Measurement {
     use crate::rich_text::{RunStyle, Spacing};
+    #[cfg(test)]
+    tests::SHAPED.with(|shaped| shaped.set(shaped.get() + 1));
     let mut measured_width = 0.0f32; let mut measured_height = 0.0f32; let mut lines = 0; let mut missing = 0;
     let mut exhausted_width = false;
     let mut used = BTreeSet::new(); let mut requested = String::new();
@@ -177,8 +246,9 @@ pub(crate) fn measure_visible_layout(deck: &Deck) -> Result<LayoutReport> {
 }
 
 fn measure_layout_scope(deck: &Deck, visible_only: bool) -> Result<LayoutReport> {
+    let _phase = crate::timing::span(crate::timing::Phase::Layout);
     validate_deck(deck)?;
-    let mut fonts = FONTS.get_or_init(|| Mutex::new(crate::fonts::system())).lock().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
+    let mut fonts = lock_installed().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
     let mut document_fonts = crate::fonts::document_system(&fonts, deck)?;
     let fonts = document_fonts.as_mut().unwrap_or(&mut fonts);
     if fonts.db().faces().next().is_none() { return Err(Error::Unsupported("no installed fonts available for measurement".into())); }
@@ -221,7 +291,7 @@ fn measure_layout_scope(deck: &Deck, visible_only: bool) -> Result<LayoutReport>
 }
 
 pub(crate) fn fit_metric_size(text: &str, width: f64, height: f64) -> Result<f64> {
-    let mut fonts = FONTS.get_or_init(|| Mutex::new(crate::fonts::system())).lock().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
+    let mut fonts = lock_installed().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
     if fonts.db().faces().next().is_none() { return Err(Error::Unsupported("installed fonts are required for metric fitting".into())); }
     for size in [56.0, 52.0, 48.0, 44.0, 40.0, 36.0, 32.0, 28.0, 24.0] {
         let measured = measure(&mut fonts, "metric", "value", text, width, height, size, true, &TextFormat::default(), &Theme::default());
@@ -231,7 +301,7 @@ pub(crate) fn fit_metric_size(text: &str, width: f64, height: f64) -> Result<f64
 }
 
 fn installed_fonts() -> Result<std::sync::MutexGuard<'static, FontSystem>> {
-    let fonts = FONTS.get_or_init(|| Mutex::new(crate::fonts::system())).lock().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
+    let fonts = lock_installed().map_err(|_| Error::Invalid("font measurement state unavailable".into()))?;
     if fonts.db().faces().next().is_none() { return Err(Error::Unsupported("installed fonts are required for text fitting".into())); }
     Ok(fonts)
 }
@@ -277,7 +347,7 @@ pub(crate) fn fit_part_text_with_small_annotations(elements: &mut [Element], the
 }
 
 pub(crate) fn fit_part_text_except(elements: &mut [Element], theme: &Theme, small_annotations: &BTreeSet<String>, skip_ids: &BTreeSet<String>) -> Result<()> {
-    let mut fonts=FONTS.get_or_init(||Mutex::new(crate::fonts::system())).lock().map_err(|_|Error::Invalid("font measurement state unavailable".into()))?;
+    let mut fonts=lock_installed().map_err(|_|Error::Invalid("font measurement state unavailable".into()))?;
     if fonts.db().faces().next().is_none() {return Err(Error::Unsupported("installed fonts are required for part fitting".into()));}
     fn fit(fonts:&mut FontSystem,elements:&mut [Element],theme:&Theme,small_annotations:&BTreeSet<String>,skip_ids:&BTreeSet<String>)->Result<()> {
         for element in elements {
@@ -307,6 +377,101 @@ pub(crate) fn fit_part_text_except(elements: &mut [Element], theme: &Theme, smal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Set by a test to measure without what is remembered, as before measurements were remembered.
+        pub(super) static FORGETFUL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// How often a text was shaped.
+        pub(super) static SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn forget() { REMEMBERED.with(|remembered| { let mut remembered = remembered.borrow_mut(); remembered.entries.clear(); remembered.bytes = 0; }); }
+
+    #[test]
+    fn a_text_measured_again_is_not_shaped_again_and_answers_the_same() {
+        let deck = crate::report::compile_report(&crate::report::sample_report()).unwrap().deck;
+        let report = |forgetful: bool| {
+            FORGETFUL.with(|flag| flag.set(forgetful));
+            let report = serde_json::to_string(&measure_layout(&deck).unwrap()).unwrap();
+            FORGETFUL.with(|flag| flag.set(false));
+            report
+        };
+        let shaped = || SHAPED.with(std::cell::Cell::get);
+        forget();
+        let start = shaped();
+        let plain = report(true);
+        let texts = shaped() - start;
+        assert!(texts > 4 && plain.contains("\"measured_width\""), "{texts}");
+        // The first report with the memo shapes every text that is not on the deck twice, the second none; all three are the same bytes.
+        assert_eq!(report(false), plain);
+        let first = shaped() - start - texts;
+        assert!(first > 0 && first <= texts, "{first} {texts}");
+        assert_eq!(report(false), plain);
+        assert_eq!(shaped() - start - texts, first, "a report of texts that were all measured before shaped some again");
+        assert_eq!(report(true), plain);
+        assert_eq!(shaped() - start - texts, first + texts);
+
+        // The names are the caller's, and a frame of another height or width is a measurement of its own.
+        let theme = Theme::default();
+        let measure = |slide: &str, id: &str, text: &str, width: f64, height: f64, size: f64, format: &TextFormat| {
+            let mut fonts = lock_installed().unwrap();
+            serde_json::to_value(super::measure(&mut fonts, slide, id, text, width, height, size, false, format, &theme)).unwrap()
+        };
+        let rich: TextFormat = serde_json::from_value(serde_json::json!({"bullet":"bullet"})).unwrap();
+        for format in [TextFormat::default(), rich] {
+            forget();
+            let before = shaped();
+            let one = measure("a", "one", "Measured twice, shaped once", 200.0, 20.0, 18.0, &format);
+            let two = measure("b", "two", "Measured twice, shaped once", 200.0, 20.0, 18.0, &format);
+            assert_eq!(shaped() - before, 1);
+            assert_eq!((one["slide_id"].as_str(), one["element_id"].as_str(), two["slide_id"].as_str(), two["element_id"].as_str()), (Some("a"), Some("one"), Some("b"), Some("two")));
+            let mut renamed = one.clone();
+            renamed["slide_id"] = "b".into(); renamed["element_id"] = "two".into();
+            assert_eq!(renamed, two);
+            assert_eq!(one["overflow"], true, "{one}");
+            let tall = measure("a", "one", "Measured twice, shaped once", 200.0, 400.0, 18.0, &format);
+            let wide = measure("a", "one", "Measured twice, shaped once", 2000.0, 400.0, 18.0, &format);
+            let large = measure("a", "one", "Measured twice, shaped once", 2000.0, 400.0, 36.0, &format);
+            assert_eq!(shaped() - before, 4);
+            assert_eq!(tall["overflow"], false, "{tall}");
+            assert!(wide["lines"].as_u64() < tall["lines"].as_u64() && large["measured_height"].as_f64() > wide["measured_height"].as_f64(), "{tall} {wide} {large}");
+            FORGETFUL.with(|flag| flag.set(true));
+            let again = [measure("a", "one", "Measured twice, shaped once", 200.0, 20.0, 18.0, &format), measure("a", "one", "Measured twice, shaped once", 200.0, 400.0, 18.0, &format),
+                measure("a", "one", "Measured twice, shaped once", 2000.0, 400.0, 18.0, &format), measure("a", "one", "Measured twice, shaped once", 2000.0, 400.0, 36.0, &format)];
+            FORGETFUL.with(|flag| flag.set(false));
+            assert_eq!(again, [one, tall, wide, large]);
+        }
+    }
+
+    #[test]
+    fn only_the_installed_fonts_are_remembered_and_a_plain_and_a_rich_measurement_are_kept_apart() {
+        let theme = Theme::default();
+        let format = TextFormat::default();
+        let installed = lock_installed().unwrap();
+        let key = |fonts: &FontSystem, rich: bool, text: &str, theme: &Theme| measurement_key(fonts, rich, text, 100.0, 50.0, 18.0, false, &format, theme);
+        let installed: &FontSystem = &installed;
+        let plain = key(installed, false, "text", &theme).expect("the installed fonts are remembered");
+        assert_ne!(Some(&plain), key(installed, true, "text", &theme).as_ref());
+        assert_ne!(Some(&plain), key(installed, false, "text ", &theme).as_ref());
+        let mut other = theme.clone();
+        other.fonts.minor.push_str(" Other");
+        assert_ne!(Some(&plain), key(installed, false, "text", &other).as_ref());
+        // A font system of a deck with its own fonts is another object, wherever it lies.
+        let own = FontSystem::new_with_locale_and_db("en-US".into(), cosmic_text::fontdb::Database::new());
+        assert_eq!(key(&own, false, "text", &theme), None);
+        // What is kept stays within its bound: a full memo starts again.
+        forget();
+        let measurement = Measurement { slide_id: String::new(), element_id: String::new(), width: 1.0, height: 1.0, measured_width: 1.0, measured_height: 1.0, lines: 1, overflow: false, missing_glyphs: 0, requested_family: String::new(), fonts: Vec::new() };
+        let long = "x".repeat(MAX_REMEMBERED_BYTES / 8);
+        for index in 0..20 { remember(format!("{index}{long}"), &measurement, false); }
+        REMEMBERED.with(|remembered| {
+            let remembered = remembered.borrow();
+            assert!(remembered.bytes <= MAX_REMEMBERED_BYTES && (1..8).contains(&remembered.entries.len()), "{} {}", remembered.bytes, remembered.entries.len());
+        });
+        remember("x".repeat(MAX_REMEMBERED_BYTES / 2), &measurement, false);
+        assert!(recall(&"x".repeat(MAX_REMEMBERED_BYTES / 2), "a", "b").is_none(), "one answer may not take most of the room");
+        forget();
+    }
 
     #[test]
     fn part_fitting_respects_explicit_text_padding() {

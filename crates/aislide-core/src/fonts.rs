@@ -66,18 +66,21 @@ fn prepared_system(locale: &str, database: cosmic_text::fontdb::Database) -> cos
 fn installed() -> &'static (String, cosmic_text::fontdb::Database) {
     static INSTALLED: std::sync::OnceLock<(String, cosmic_text::fontdb::Database)> = std::sync::OnceLock::new();
     INSTALLED.get_or_init(|| {
+        let _phase = crate::timing::span(crate::timing::Phase::Fonts);
         let (locale, database) = cosmic_text::FontSystem::new().into_locale_and_db();
         (locale, with_legacy_family_names(database))
     })
 }
 
 pub(crate) fn system() -> cosmic_text::FontSystem {
+    let _phase = crate::timing::span(crate::timing::Phase::Fonts);
     let (locale, database) = installed();
     cosmic_text::FontSystem::new_with_locale_and_db(rendering_locale(locale), database.clone())
 }
 
 pub(crate) fn weight(fonts: &cosmic_text::FontSystem, family: &str, bold: bool, italic: bool) -> cosmic_text::Weight {
     use cosmic_text::{fontdb::Query, Family, Style, Weight};
+    let _phase = crate::timing::span(crate::timing::Phase::Weight);
     let requested = if bold { Weight::BOLD } else { Weight::NORMAL };
     let Some(id) = fonts.db().query(&Query { families: &[Family::Name(family)], weight: requested, style: if italic { Style::Italic } else { Style::Normal }, ..Default::default() }) else { return requested; };
     let legacy = fonts.db().with_face_data(id, |bytes, index| {

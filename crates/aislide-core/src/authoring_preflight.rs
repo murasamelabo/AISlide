@@ -440,7 +440,12 @@ fn transition_message(transition: &crate::template_effects::Transition, source: 
 }
 
 pub fn preflight_presentation(document: &Document, options: &PreflightOptions) -> Result<PreflightReport> {
-	crate::document::verify(document)?;
+	preflight_presentation_verified(crate::document::verify(document)?, options)
+}
+
+/// `preflight_presentation` for a caller that has verified the document itself.
+pub(crate) fn preflight_presentation_verified(document: crate::document::Verified<'_>, options: &PreflightOptions) -> Result<PreflightReport> {
+	let document = document.document();
 	let deck = &document.deck;
 	let selected = options.page_indices.clone().unwrap_or_else(|| (0..deck.slides.len()).collect());
 	if selected.is_empty() || selected.len() > 8 || selected.iter().any(|index| *index >= deck.slides.len()) || selected.iter().collect::<BTreeSet<_>>().len() != selected.len() {

@@ -20,6 +20,12 @@ export type CapacityLimits = Readonly<{ slides: number; elements_per_slide: numb
 export const CAPACITY_PROFILES: Readonly<Record<CapacityProfile, CapacityLimits>>
 export const FONT_LIMITS: Readonly<{ face_bytes: number; total_bytes: number; faces: number }>
 export function encodeCoreRequest(request: unknown): string
+/** The encoded request with its UTF-8 length, which the encoder has counted for the capacity limit. */
+export function encodeSizedCoreRequest(request: unknown): { payload: string; bytes: number }
+/** A value that is read and never changed, to any depth. */
+export type DeepReadonly<T> = T extends (infer Item)[] ? readonly DeepReadonly<Item>[] : T extends object ? { readonly [Key in keyof T]: DeepReadonly<T[Key]> } : T
+/** copyResults: false makes a method that changes the document resolve to the session's own document (DocumentSession.view) instead of a copy; the caller must not change it. */
+export type SessionOptions = Pick<RequestOptions, 'capacityProfile'> & { copyResults?: boolean }
 import type { StaticExportOptions, StaticExport, VerifiedRecoveryDocument, PreviewOptions, PresentationPreview, PreflightOptions, PreflightReport, RevisionEdit, RevisionPreview, DeliveryOptions, PreparedDelivery } from './types'
 export type TransactionOptions = RequestOptions & { expectedRevision?: number }
 export type AuthoringOptions = TransactionOptions & { expectedHash?: string }
@@ -38,7 +44,7 @@ export type ReplaceOptions = TransactionOptions & { sources?: SourceDocument[]; 
 export type CoreTransport = <T>(request: unknown, options?: RequestOptions) => Promise<T>
 export type ObjectInput = { id: string; kind: ObjectKind; preset?: string; rows?: number; columns?: number }
 export class AislideClient {
-  constructor(transport: CoreTransport, options?: Pick<RequestOptions, 'capacityProfile'>)
+  constructor(transport: CoreTransport, options?: SessionOptions)
   request<T>(request: unknown, options?: RequestOptions): Promise<T>
   /** Current core schemas and limits; does not certify Office rendering. */
   authoringCapabilities(options?: RequestOptions): Promise<AuthoringCapabilities>
@@ -115,14 +121,21 @@ export class AislideClient {
   openProject(input: { base64: string; checkpoint: Checkpoint }, options?: RequestOptions): Promise<DocumentSession>
 }
 export class DocumentSession {
-  constructor(transport: CoreTransport, document: AislideDocument, options?: Pick<RequestOptions, 'capacityProfile'>)
-  static recover(transport: CoreTransport, envelope: SessionRecovery, options?: RequestOptions): Promise<DocumentSession>
+  constructor(transport: CoreTransport, document: AislideDocument, options?: SessionOptions)
+  static recover(transport: CoreTransport, envelope: SessionRecovery, options?: RequestOptions & { copyResults?: boolean }): Promise<DocumentSession>
   readonly capacityProfile: CapacityProfile
   readonly recoveryEnvelope: SessionRecovery
   readonly historyBoundary: 'history_limit' | null
   setCapacityProfile(profile: CapacityProfile, options?: RequestOptions): Promise<AislideDocument>
+  /** A copy of the document, which the caller may change. */
   readonly document: AislideDocument
+  /** The document as the session holds it, not a copy: read it or hand it on to the core, never change it. A later change of the session leaves it as it is. */
+  readonly view: DeepReadonly<AislideDocument>
   readonly revision: number
+  /** The content hash of the current document, read without copying the document. */
+  readonly hash: string
+  /** The number of slides of the current document, read without copying the document. */
+  readonly slideCount: number
   readonly canUndo: boolean
   readonly canRedo: boolean
   readonly busy: boolean

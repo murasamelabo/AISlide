@@ -420,10 +420,23 @@ fn apply(
     Ok(index)
 }
 
-pub fn apply_operations(document: &Document, expected_revision: u64, expected_hash: &str, operations: &[Operation]) -> Result<TransactionResult> {
+fn admit(document: &Document, expected_revision: u64, expected_hash: &str, operations: &[Operation]) -> Result<()> {
     if operations.is_empty() || operations.len() > 128 { return Err(Error::Limit("apply_operations requires 1-128 operations".into())); }
     if document.revision != expected_revision || document.hash != expected_hash { return Err(Error::Conflict("stale document revision or content hash".into())); }
-    document::verify(document)?;
+    Ok(())
+}
+
+pub fn apply_operations(document: &Document, expected_revision: u64, expected_hash: &str, operations: &[Operation]) -> Result<TransactionResult> {
+    // A stale or empty request is refused before the document is read in full.
+    admit(document, expected_revision, expected_hash, operations)?;
+    apply_operations_verified(document::verify(document)?, expected_revision, expected_hash, operations)
+}
+
+/// `apply_operations` for a caller that has verified the document itself.
+pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expected_revision: u64, expected_hash: &str, operations: &[Operation]) -> Result<TransactionResult> {
+    let _phase = crate::timing::span(crate::timing::Phase::Edit);
+    let document = verified.document();
+    admit(document, expected_revision, expected_hash, operations)?;
     let mut deck = document.deck.clone();
     let mut parts = document.parts.clone();
     let mut bindings = document.bindings.clone();
@@ -460,7 +473,7 @@ pub fn apply_operations(document: &Document, expected_revision: u64, expected_ha
     } else { changed.into_iter().map(|index| json!({"op":"replace","path":format!("/deck/slides/{index}"),"value":deck.slides[index]})).collect() };
     if metadata_changed { patches.push(json!({"op":"add","path":"/parts","value":parts})); }
     if bindings_changed { patches.push(json!({"op":"add","path":"/bindings","value":bindings})); }
-    let mut result = document::transact(document, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(patches))? })?;
+    let mut result = document::transact_verified(verified, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(patches))? })?;
     result.removed = removals;
     result.dropped_review = dropped_review;
     result.render_warnings = crate::render::validated_authoring_effect_warnings(&result.document.deck, &page_indices)?;

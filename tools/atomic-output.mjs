@@ -44,6 +44,40 @@ export function normalizePlainFilename(value) {
   return value.normalize('NFC');
 }
 
+// A destination that is already there. Nothing is ever overwritten, so the caller has to choose another name. The message names the
+// files and not the directory: the error of the file system (EEXIST: file already exists, link '...' -> '...') shows the local paths
+// of the temporary file and of the output. The code stays EEXIST for a caller that looks at the existing file itself.
+export class NameTakenError extends Error {
+  constructor(filenames, cause) {
+    super(`${filenames.join(', ')} already ${filenames.length === 1 ? 'exists' : 'exist'} in the output directory; choose another ${filenames.length === 1 ? 'filename' : 'name'}`, { cause });
+    this.name = 'NameTakenError';
+    this.code = 'EEXIST';
+    this.filenames = [...filenames];
+  }
+}
+
+// Removes a temporary file. Windows refuses to remove a file that another program, such as a virus scanner, has open for a moment: the
+// removal is tried a few times. A file that stays is an answer and not an error. Its message does not show the directory.
+async function removeTemporary(temporary, io) {
+  for (let attempt = 0; ; attempt += 1) {
+    try { await io.unlink(temporary); return null; }
+    catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      if (attempt >= 4 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) return { message: `Could not remove owned temporary ${basename(temporary)}`, error };
+      await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
+    }
+  }
+}
+
+const removals = async (temporaries, io) => (await Promise.all(temporaries.map((temporary) => removeTemporary(temporary, io)))).filter(Boolean);
+
+// Removes the temporary files of a publication and resolves to a message for each one that stays. It never fails, so that such a file
+// hides neither what was published nor the reason for a failure.
+export async function removeTemporaries(temporaries, io = filesystem) {
+  return (await removals(temporaries, io)).map(({ message }) => message);
+}
+
+// Resolves to what `removeTemporaries` answers: an empty list, or the temporary file that stays beside the published one.
 export async function publishNewFile(temporary, destination, bytes, signal, io = filesystem) {
   const file = await io.open(temporary, 'wx', 0o600);
   try {
@@ -52,17 +86,27 @@ export async function publishNewFile(temporary, destination, bytes, signal, io =
       await file.sync();
     } finally { await file.close(); }
     if (signal?.aborted) throw new Error('Operation cancelled');
-    await io.link(temporary, destination);
-  } finally {
-    await io.unlink(temporary);
+    try { await io.link(temporary, destination); }
+    catch (error) {
+      if (error?.code === 'EEXIST') throw new NameTakenError([basename(destination)], error);
+      throw error;
+    }
+  } catch (error) {
+    await removeTemporaries([temporary], io);
+    throw error;
   }
+  return removeTemporaries([temporary], io);
 }
 
+// A bundle that failed because a name is taken has the code NAME_TAKEN and lists the names in existing_filenames; every other failure
+// keeps BUNDLE_PUBLICATION_FAILED. published_paths says whether anything was published before the failure.
 export class BundlePublicationError extends Error {
   constructor(cause, publishedPaths, pendingFilenames, cleanupErrors) {
-    super('Bundle publication failed. Multi-file publication is not crash-atomic; partial published files are never deleted.', { cause });
+    const taken = cause instanceof NameTakenError ? cause.filenames : null;
+    super(`${taken ? `${cause.message}. Nothing is overwritten.` : 'Bundle publication failed.'} Multi-file publication is not crash-atomic; partial published files are never deleted.`, { cause });
     this.name = 'BundlePublicationError';
-    this.code = 'BUNDLE_PUBLICATION_FAILED';
+    this.code = taken ? 'NAME_TAKEN' : 'BUNDLE_PUBLICATION_FAILED';
+    if (taken) this.existing_filenames = [...taken];
     this.published_paths = [...publishedPaths];
     this.pending_filenames = [...pendingFilenames];
     this.cleanup_errors = [...cleanupErrors];
@@ -119,15 +163,18 @@ export async function publishNewBundle(directory, items, signal, io = filesystem
     }
     if (!entries.at(-1).filename.endsWith('.manifest.json')) throw new Error('The manifest must be the final bundle file');
     await checkDirectory();
-    for (const { destination } of entries) {
+    // Every name that is taken, not the first one only: the caller learns at once what stands in the way of the whole bundle.
+    const taken = [];
+    for (const { filename, destination } of entries) {
       checkCancellation();
       try { await io.lstat(destination); }
       catch (error) {
         if (error?.code === 'ENOENT') continue;
         throw error;
       }
-      throw new Error('Bundle destination already exists');
+      taken.push(filename);
     }
+    if (taken.length) throw new NameTakenError(taken);
     for (const { bytes } of entries) {
       checkCancellation();
       const temporary = join(directory, `.aislide-${randomUUID()}.tmp`);
@@ -151,9 +198,14 @@ export async function publishNewBundle(directory, items, signal, io = filesystem
       }
     }
     await checkDirectory();
-    for (const [index, { destination }] of entries.entries()) {
+    for (const [index, { filename, destination }] of entries.entries()) {
       checkCancellation();
-      await io.link(temporaries[index], destination);
+      // A file that appeared after the check above: the bundle stops here, with what it has published so far.
+      try { await io.link(temporaries[index], destination); }
+      catch (error) {
+        if (error?.code === 'EEXIST') throw new NameTakenError([filename], error);
+        throw error;
+      }
       paths.push(destination);
     }
     checkCancellation();
@@ -161,12 +213,9 @@ export async function publishNewBundle(directory, items, signal, io = filesystem
     failed = true;
     primaryError = error;
   } finally {
-    for (const temporary of temporaries) {
-      try { await io.unlink(temporary); }
-      catch (error) {
-        cleanupErrors.push(`Could not remove owned temporary ${basename(temporary)}`);
-        if (!failed) { failed = true; primaryError = error; }
-      }
+    for (const { message, error } of await removals(temporaries, io)) {
+      cleanupErrors.push(message);
+      if (!failed) { failed = true; primaryError = error; }
     }
   }
   if (!failed && signal?.aborted) { failed = true; primaryError = new Error('Operation cancelled'); }

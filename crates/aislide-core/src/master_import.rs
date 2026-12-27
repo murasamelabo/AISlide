@@ -219,8 +219,8 @@ fn sample_elements(slide: &Slide, master: &Master, layout: &SlideLayout) -> Resu
     Ok(elements)
 }
 
-fn candidate(document: &Document, revision: u64, hash: &str, input: &MasterImportInput) -> Result<(Deck, Vec<String>, Vec<String>, Vec<String>)> {
-    document::verify(document)?;
+fn candidate(document: document::Verified<'_>, revision: u64, hash: &str, input: &MasterImportInput) -> Result<(Deck, Vec<String>, Vec<String>, Vec<String>)> {
+    let document = document.document();
     if document.revision != revision || document.hash != hash { return Err(Error::Conflict("stale master import document".into())); }
     if input.ids.is_empty() || input.ids.len() > 8 || input.ids.iter().collect::<BTreeSet<_>>().len() != input.ids.len() { return Err(Error::Limit("select 1-8 distinct source masters or slides".into())); }
     for id in &input.ids { crate::model::valid_text(id, 80)?; if id.trim().is_empty() { return Err(Error::Invalid("source identity cannot be empty".into())); } }
@@ -274,8 +274,8 @@ fn candidate(document: &Document, revision: u64, hash: &str, input: &MasterImpor
     Ok((deck, master_ids, layout_ids, source_warnings(&source)))
 }
 
-fn transaction(document: &Document, revision: u64, hash: &str, deck: &Deck) -> Result<TransactionResult> {
-    document::transact(document, Transaction { expected_revision: revision, expected_hash: hash.into(), operations: serde_json::from_value(json!([{"op":if document.deck.design.is_some() { "replace" } else { "add" },"path":"/deck/design","value":deck.design}]))? })
+fn transaction(document: document::Verified<'_>, revision: u64, hash: &str, deck: &Deck) -> Result<TransactionResult> {
+    document::transact_verified(document, Transaction { expected_revision: revision, expected_hash: hash.into(), operations: serde_json::from_value(json!([{"op":if document.deck.design.is_some() { "replace" } else { "add" },"path":"/deck/design","value":deck.design}]))? })
 }
 
 fn previews(deck: &Deck, layouts: &[String]) -> Result<Vec<Slide>> {
@@ -292,12 +292,14 @@ fn previews(deck: &Deck, layouts: &[String]) -> Result<Vec<Slide>> {
 }
 
 pub fn preview(document: &Document, revision: u64, hash: &str, input: &MasterImportInput) -> Result<Value> {
+    let document = document::verify(document)?;
     let (deck, masters, layouts, warnings) = candidate(document, revision, hash, input)?;
     let result = transaction(document, revision, hash, &deck)?;
     Ok(json!({"base_revision":revision,"base_hash":hash,"source_sha256":input.source_sha256,"candidate_hash":result.document.hash,"design":deck.design,"master_ids":masters,"layout_ids":layouts,"preview_slides":previews(&deck, &layouts)?,"warnings":warnings,"office_visual_parity":false}))
 }
 
 pub fn import(document: &Document, revision: u64, hash: &str, input: &MasterImportInput, expected_candidate_hash: &str) -> Result<TransactionResult> {
+    let document = document::verify(document)?;
     let (deck, _, _, _) = candidate(document, revision, hash, input)?;
     let result = transaction(document, revision, hash, &deck)?;
     if result.document.hash != expected_candidate_hash { return Err(Error::Conflict("master import preview no longer matches".into())); }

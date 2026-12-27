@@ -436,10 +436,10 @@ pub fn prepare(deck: &Deck, input: &RecipeInput, variant: &str) -> Result<Prepar
 }
 
 fn candidate(document: &crate::document::Document, slide_id: &str, id: &str, input: &RecipeInput, variant: &str) -> Result<(PreparedRecipe, crate::document::TransactionResult)> {
-    crate::document::verify(document)?;
+    let verified = crate::document::verify(document)?;
     let prepared = prepare(&document.deck, input, variant)?;
     let operations = prepared.operations(&document.deck, slide_id, id)?;
-    let result = crate::authoring_batch::apply_operations(document, document.revision, &document.hash, &operations)?;
+    let result = crate::authoring_batch::apply_operations_verified(verified, document.revision, &document.hash, &operations)?;
     Ok((prepared, result))
 }
 

@@ -40,7 +40,7 @@ console.log(restored.revision, restored.document.sources[0].sha256);
 
 The transport is `(request, { signal }?) => Promise<JSON>`. The Node bridge runs the fixed compiled CLI without a shell. Studio supplies its same-origin development HTTP or Tauri IPC transport. An aborted or failed request never commits client state; calls are serialized per session.
 
-`session.document` returns a clone. `transact()` uses RFC 6902 JSON Patch against `{deck, sources, bindings, parts?, report, origin?}`, with explicit revision and hash preconditions in Rust. Operations on a batch are atomic. Undo/Redo receipts also pass through the normal transaction checks; they are not authorization capabilities. History is limited to 30 receipts and an approximate serialized-size cap, and is not persisted in checkpoints.
+`session.document` returns a clone. `session.revision`, `session.hash` and `session.slideCount` read one value without copying the document, and `session.view` is the document as the session holds it, for reading only: a copy of a deck with pictures takes tens of milliseconds. A session made with `copyResults: false` (or by a client made with it) resolves its changing methods to that same document instead of a copy; the caller must not change it. `transact()` uses RFC 6902 JSON Patch against `{deck, sources, bindings, parts?, report, origin?}`, with explicit revision and hash preconditions in Rust. Operations on a batch are atomic. Undo/Redo receipts also pass through the normal transaction checks; they are not authorization capabilities. History is limited to 30 receipts and an approximate serialized-size cap, and is not persisted in checkpoints.
 
 ## Workspace Commands
 

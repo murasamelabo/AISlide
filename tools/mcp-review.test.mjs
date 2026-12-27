@@ -10,7 +10,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { guidedExamples } from './guided-demo.mjs';
-import { DRAWN_SLIDE_FIELDS, REVIEW_ATTACHMENTS, REVIEW_LIMITS, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry, sniffImage, svgText } from './review-server.mjs';
+import { DRAWN_SLIDE_FIELDS, REVIEW_ATTACHMENTS, REVIEW_LIMITS, REVIEW_PREVIEW, createReviewService, reviewText, slideElements, slideFingerprints, slideGeometry, sniffImage, svgText } from './review-server.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 const reviewTools = ['open_review', 'list_review_comments', 'update_review_comments', 'wait_for_review', 'get_review_attachments', 'register_review_attachments'];
@@ -1414,6 +1414,41 @@ test('page images follow the revision of the deck, and a closed deck ends its re
   } finally { await deck.close(); }
 });
 
+test('the image that the page keeps of a slide that an edit left as it was is the image that the core draws of it', { timeout: 120000 }, async () => {
+  const deck = await reviewedDeck({ outputDirectory: false });
+  try {
+    const state = await deck.read('');
+    assert.ok(state.slide_count >= 3);
+    const before = [];
+    for (let index = 0; index < state.slide_count; index += 1) {
+      const response = await deck.api(`/pages/${index}?hash=${state.hash}`);
+      assert.equal(response.status, 200, `page ${index}`);
+      before.push(response.body);
+    }
+    const layout = await deck.read('/layout');
+    await deck.call('apply_operations', { deck_id: deck.deck_id, expected_revision: state.revision, expected_hash: state.hash, operations: [{ op: 'set_rich_text', slide_id: layout.slides[0].id, id: 'headline', paragraphs: [{ runs: [{ text: 'A synthetic headline after review' }] }] }] });
+    const next = await deck.read('');
+    const changed = await deck.read('/layout');
+    assert.notEqual(changed.slides[0].fingerprint, layout.slides[0].fingerprint);
+    // What the core draws of one page of the new revision, alone and with the options of the page.
+    const fresh = async index => {
+      const result = await deck.client.callTool({ name: 'preview_presentation', arguments: { deck_id: deck.deck_id, detail: 'full', options: { page_indices: [index], ...REVIEW_PREVIEW } } });
+      assert.ok(!result.isError, JSON.stringify(result.content).slice(0, 300));
+      return Buffer.from(result.content.find(item => item.type === 'image').data, 'base64');
+    };
+    for (let index = 0; index < state.slide_count; index += 1) {
+      const response = await deck.api(`/pages/${index}?hash=${next.hash}`);
+      assert.equal(response.status, 200, `page ${index}`);
+      // The slides after the first keep their fingerprint and with it their image, which is what a fresh render of the new revision gives.
+      if (index > 0) {
+        assert.equal(changed.slides[index].fingerprint, layout.slides[index].fingerprint, `page ${index}`);
+        assert.ok(response.body.equals(before[index]), `page ${index} keeps its image`);
+      } else assert.ok(!response.body.equals(before[0]), 'the edited slide is drawn again');
+      if (index < 3) assert.ok(response.body.equals(await fresh(index)), `page ${index} is what the core draws now`);
+    }
+  } finally { await deck.close(); }
+});
+
 test('a slide that the core cannot draw leaves the other slides of its batch visible', { timeout: 120000 }, async () => {
   const plain = index => ({ id: `page-${index}`, title: `Synthetic page ${index + 1}`, background: 'FFFFFF', notes: '', elements: [{ type: 'rect', id: `box-${index}`, x: 100, y: 100, width: 300, height: 200, fill: '1976D2' }] });
   // The axis labels of this synthetic chart do not fit its frame: the core refuses to draw its slide, and any batch of pages that holds it.
@@ -1441,8 +1476,9 @@ test('a slide that the core cannot draw leaves the other slides of its batch vis
 });
 
 // A review service without the MCP server, for a synthetic deck of empty slides (one unless the test asks for more) whose renders wait
-// until they are aborted, unless the test gives its own render. change() stands for an edit of the assistant: a new revision and hash.
-// parts, when given, offers part presets as tools/mcp.mjs does.
+// until they are aborted, unless the test gives its own render. change() stands for an edit of the assistant that changes what every
+// slide shows: a new revision and hash, and a new background of each slide, so that no image of the revision before it is kept (an
+// image belongs to what its slide shows, not to the revision). parts, when given, offers part presets as tools/mcp.mjs does.
 function stubReview(render, { slides = 1, parts, outputDirectory, clock } = {}) {
   const summary = { title: 'Synthetic deck', revision: 1, hash: 'a'.repeat(64), width: 1280, height: 720, slide_count: slides };
   const document = { revision: 1, hash: summary.hash, deck: { title: summary.title, width: 1280, height: 720,
@@ -1451,6 +1487,7 @@ function stubReview(render, { slides = 1, parts, outputDirectory, clock } = {}) 
     summary.revision += 1;
     summary.hash = summary.revision.toString(16).padStart(64, '0');
     Object.assign(document, { revision: summary.revision, hash: summary.hash });
+    for (const slide of document.deck.slides) slide.background = summary.revision.toString(16).padStart(6, '0');
   };
   const state = { closed: new Set(), renders: [] };
   const service = createReviewService({
