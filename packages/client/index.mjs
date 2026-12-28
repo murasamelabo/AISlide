@@ -489,7 +489,7 @@ export class DocumentSession {
     return this.#run(async () => {
       this.#expectRevision(options);
       const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(remove === undefined ? {} : { remove }), ...(designPreset === undefined ? {} : { design_preset: designPreset }), ...(successors ? { successors } : {}) }, { signal: options.signal });
-      return { document: this.#accept(result, options), issues: said(result, 'issues'), ...(successors ? { successors: said(result, 'successors') } : {}) };
+      return { document: this.#accept(result, options), issues: said(result, 'issues'), slides: said(result, 'slides'), overwritten: said(result, 'overwritten') ?? [], ...(successors ? { successors: said(result, 'successors') } : {}) };
     }, options);
   }
   refreshFields(referenceDate, options = {}) {

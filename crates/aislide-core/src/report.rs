@@ -1,4 +1,4 @@
-﻿use crate::{graphs::{GraphDirection, GraphEdge, GraphIcon, GraphLayoutGroup, GraphLayoutNode}, model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, valid_text, validate_deck, validate_rows}, parts::{state::PartInstance, PartData}, report_design::line_ids, Error, Result};
+﻿use crate::{graphs::{GraphDirection, GraphEdge, GraphIcon, GraphLayoutGroup, GraphLayoutNode}, model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, element_list, valid_text, validate_deck, validate_rows}, parts::{state::PartInstance, PartData}, report_design::line_ids, Error, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -187,6 +187,9 @@ pub struct CompiledReport {
     /// The definitions of the diagrams in the deck. A document that is made with them can change such a diagram as a whole.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PartInstance>,
+    /// Whether the slides have the plain arrangement only because a text has no room in the changed layouts of the design.
+    #[serde(skip)]
+    pub(crate) cramped: bool,
 }
 
 /// The slides of a new report, and the report itself as its document is to keep it: each section, item and metric has an ID, and the pictures that the slides show
@@ -359,7 +362,7 @@ fn require_fixed(index: usize, section: &Section) -> Result<()> {
 }
 
 /// What a section has that the fixed places of a report without a design have no room for.
-fn beyond_fixed(index: usize, section: &Section) -> Option<String> {
+pub(crate) fn beyond_fixed(index: usize, section: &Section) -> Option<String> {
     let path = format!("report.sections[{index}]");
     Some(if !section.layout.fixed() { format!("{path}.layout: {} section", section.layout.named()) }
         else if !section.items.is_empty() { format!("{path}.items: a list of items") }
@@ -398,8 +401,11 @@ fn notes(report: &ReportInput, section: &Section) -> String {
 /// copied there has no such name.
 pub(crate) fn designed_name<'a>(slide: &str, id: &'a str) -> Option<&'a str> { id.strip_prefix(slide)?.strip_prefix('-').filter(|_| !is_fixed(id)) }
 
+/// Whether a slide was made in a design: what stands in its frame is called after the slide then.
+pub(crate) fn designed(slide: &Slide) -> bool { element_list(&slide.elements).iter().any(|element| designed_name(&slide.id, element.bounds().0).is_some_and(|own| !own.contains('.'))) }
+
 /// Whether an element has one of the names with a hyphen that the fixed layouts give. The ID of a section can be the first word of such a name, as `data` is in `data-table`.
-fn is_fixed(id: &str) -> bool { ["footer-rule", "coral-rule", "data-table", "data-chart", "statement-area"].contains(&id) }
+pub(crate) fn is_fixed(id: &str) -> bool { ["footer-rule", "coral-rule", "data-table", "data-chart", "statement-area"].contains(&id) }
 
 /// A slide of a report before anything is on it. It has the ID of its section, which has one by then (`ids::filled`).
 pub(crate) fn slide(report: &ReportInput, section: &Section) -> Slide {
@@ -429,10 +435,15 @@ pub fn compile_report_with(report: &ReportInput, options: &CompileOptions) -> Re
     }
 }
 
+/// How `compile_like` arranges the slides: as the deck asks for it, in the design of the deck in any case, or as if a text had no room in the layouts of that design, where somebody has
+/// changed these.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arrangement { Own, Designed, Plain }
+
 /// Compiles a report for the pages of a deck that was made from an earlier state of it: in the design that the deck has by now, or in that of
 /// another `preset`, which leaves what was added to the master. Our designs are composed on the usual page, and the slides come from there to the page
 /// of the deck as with `resize_canvas`.
-pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&str>) -> Result<CompiledReport> {
+pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&str>, arrangement: Arrangement) -> Result<CompiledReport> {
     crate::report_pictures::require(report)?;
     let page = (deck.width, deck.height);
     let mut shell = Deck { version: deck.version, title: String::new(), width: deck.width, height: deck.height, slides: Vec::new(), design: deck.design.clone(), embedded_fonts: deck.embedded_fonts.clone(), auxiliary_design: deck.auxiliary_design.clone() };
@@ -447,8 +458,13 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&st
         }
     }
     // With a date, a number or a theme a deck without a design gets the starter design, and its slides stay where they are, on no layout. So do the new ones, unless the
-    // report has got something that has no place there.
-    let starter = shell.design.as_ref().is_some_and(crate::design_presets::is_plain) && deck.slides.iter().any(|slide| slide.layout_id.is_none());
+    // report has got something that has no place there. In a file every slide has a layout, but only those of a design are called after it. A slide that somebody has added says
+    // nothing about the others.
+    let known = |slide: &&Slide| report.sections.iter().any(|section| section.id == slide.id);
+    let any = deck.slides.iter().any(|slide| known(&slide));
+    let ours: Vec<&Slide> = deck.slides.iter().filter(|slide| !any || known(slide)).collect();
+    let some_designed = ours.iter().any(|slide| designed(slide));
+    let starter = arrangement == Arrangement::Own && shell.design.as_ref().is_some_and(crate::design_presets::is_plain) && (ours.iter().any(|slide| slide.layout_id.is_none()) || !some_designed);
     let beyond = report.sections.iter().enumerate().filter(|_| starter).find_map(|(index, section)| beyond_fixed(index, section));
     if shell.design.is_none() || starter && beyond.is_none() {
         let mut compiled = compile_report(report)?;
@@ -463,10 +479,11 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&st
         (compiled.deck.embedded_fonts, compiled.deck.auxiliary_design) = (shell.embedded_fonts, shell.auxiliary_design);
         return Ok(compiled);
     }
+    let plain = arrangement == Arrangement::Plain;
     let mut compiled = match crate::design_presets::composing_page(&shell)? {
-        None => crate::report_design::compile_in(report, shell)?,
+        None => crate::report_design::compile_in(report, shell, plain)?,
         Some((usual, scaled)) => {
-            let mut compiled = crate::report_design::compile_in(report, usual)?;
+            let mut compiled = crate::report_design::compile_in(report, usual, plain)?;
             if scaled {
                 crate::canvas::fit_slides(&mut compiled.deck, page);
                 crate::parts::state::resized(&mut compiled.parts, &compiled.deck, crate::canvas::from_usual(page))?;
@@ -479,8 +496,9 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&st
             compiled
         }
     };
-    if let Some(what) = beyond {
-        compiled.issues.push(Issue { severity: "warning".into(), code: "DESIGN_ARRANGEMENT_PLAIN".into(), message: format!("{what} has no place in a report without a design, so all slides have the plain arrangement now; set design_preset, for example public, minimal or trust, to have that of a preset") });
+    // It is told once: as long as such a slide is there, the deck has both arrangements.
+    if let Some(what) = beyond.filter(|_| !some_designed) {
+        compiled.issues.push(Issue { severity: "warning".into(), code: "DESIGN_ARRANGEMENT_PLAIN".into(), message: format!("{what} has no place in a report without a design, so the slides that are made anew have the plain arrangement; set design_preset, for example public, minimal or trust, to have that of a preset") });
     }
     complete(&mut compiled.deck, deck)?;
     Ok(compiled)
@@ -589,7 +607,7 @@ pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
     }
     let deck = Deck { version: 1, title: report.title.clone(), width: 1280, height: 720, slides, design: None, embedded_fonts: Vec::new(), auxiliary_design: None };
     validate_deck(&deck)?;
-    Ok(CompiledReport { deck, issues, parts: Vec::new() })
+    Ok(CompiledReport { deck, issues, parts: Vec::new(), cramped: false })
 }
 
 /// What stands at the foot of the slide of a section: where its content comes from, or else the title of the report, which has only one line there.

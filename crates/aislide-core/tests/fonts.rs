@@ -201,7 +201,9 @@ fn a_report_that_is_made_anew_keeps_the_fonts_of_its_presentation() {
         let compiled = execute_request(json!({"op":"compile","report":report,"options":options})).unwrap();
         let document = execute_request(json!({"op":"new_document","id":"report","deck":compiled["deck"],"report":report})).unwrap();
         let embedded = execute_request(json!({"op":"embed_font","document":document,"expected_revision":0,"base64":STANDARD.encode(outline_font(0, 0)),"license_acknowledged":true})).unwrap()["document"].clone();
-        let updated = execute_request(json!({"op":"update_report","document":embedded,"expected_revision":1,"report":embedded["report"]})).unwrap();
+        let mut changed = embedded["report"].clone();
+        changed["sections"][0]["title"] = json!("Agreed");
+        let updated = execute_request(json!({"op":"update_report","document":embedded,"expected_revision":1,"report":changed})).unwrap();
         assert!(embedded["deck"]["embedded_fonts"].as_array().is_some_and(|fonts| fonts.len() == 1));
         assert!(updated["document"]["deck"]["embedded_fonts"] == embedded["deck"]["embedded_fonts"], "{options}");
     }

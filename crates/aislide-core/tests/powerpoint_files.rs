@@ -65,7 +65,7 @@ fn with_a_report(file: &[u8]) -> Vec<u8> {
     let field = |name: &str, value: &str| format!("<m:field name=\"{name}\">{value}</m:field>");
     let object = |fields: &[String]| format!("<m:object>{}</m:object>", fields.concat());
     let string = |name: &str, value: &str| field(name, &format!("<m:string>{value}</m:string>"));
-    let sections = [("s10", "Ten"), ("s20", "Twenty")].map(|(id, title)| object(&[string("id", id), string("title", title), string("layout", "statement")])).concat();
+    let sections = [("s10", "Ten"), ("s20", "Twenty")].map(|(id, title)| object(&[string("id", id), string("title", title), string("layout", "statement"), field("body", "<m:array><m:string>One sentence.</m:string></m:array>")])).concat();
     let input = object(&[string("title", "Synthetic"), string("subtitle", ""), string("period", ""), string("source", "Synthetic data"), field("sections", &format!("<m:array>{sections}</m:array>"))]);
     let report = field("report", &object(&[field("version", "<m:number>1</m:number>"), field("input", &input)]));
     let mut package = Package::open(file.to_vec()).unwrap();
@@ -87,6 +87,33 @@ fn a_report_follows_the_slides_that_powerpoint_has_saved() {
         assert!(matches!(&told[..], [warning] if warning.starts_with("REPORT_SECTIONS_REMOVED") && warning.contains("s20 \"Twenty\"") && !warning.contains("s10")), "{told:?}");
         assert!(export(&opened["document"]) == file, "an unedited save gives the bytes of the file back");
         change_the_diagram(&opened);
+    }
+}
+
+#[test]
+fn a_changed_section_changes_its_own_slide_in_a_file_of_powerpoint() {
+    for file in [SAVED, REARRANGED] {
+        let opened = open(&with_a_report(file));
+        let document = &opened["document"];
+        let update = |document: &Value, title: &str| {
+            let mut report = document["report"].clone();
+            report["sections"][0]["title"] = json!(title);
+            run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report}))
+        };
+        let same = update(document, "Ten");
+        assert_eq!((&same["document"]["hash"], &same["slides"]["kept"]), (&document["hash"], &json!(["s10"])));
+        let changed = update(document, "Ten of them");
+        assert_eq!((&changed["slides"]["remade"], changed["slides"]["own"].as_array().unwrap().len()), (&json!(["s10"]), slides(&opened).len() - 1));
+        // The report has never had the diagram that stood there, so its words are named.
+        let lost = changed["overwritten"].as_array().unwrap();
+        assert!(!lost.is_empty() && lost.iter().all(|entry| entry["slide_id"] == "s10") && lost.iter().any(|entry| entry["what"] == "added" && entry["element_id"] == "flow-b0"), "{lost:?}");
+        let bytes = export(&changed["document"]);
+        let [was, now] = [export(document), bytes.clone()].map(|file| Package::open(file).unwrap());
+        let parts = |package: &Package| package.parts().keys().filter(|path| path.starts_with("ppt/slides/slide")).cloned().collect::<Vec<_>>();
+        assert_eq!((parts(&was), parts(&now).iter().filter(|path| was.part(path).unwrap() != now.part(path).unwrap()).count()), (parts(&now), 1));
+        let again = open(&bytes);
+        assert_eq!(again["document"]["deck"]["slides"].as_array().unwrap().len(), slides(&opened).len());
+        assert_eq!(update(&again["document"], "Ten of them")["document"]["hash"], again["document"]["hash"]);
     }
 }
 

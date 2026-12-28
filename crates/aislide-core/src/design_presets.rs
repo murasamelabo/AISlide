@@ -483,12 +483,14 @@ fn is_starter(design: &Design, page: (u32, u32)) -> Result<bool> {
 }
 
 /// Whether this is the design that every new deck starts with, at any size and with any theme, and not somebody's template: one white master
-/// and the four starter layouts with their placeholders. What a user added to it does not matter here.
+/// and the four starter layouts with their placeholders. What a user added to it does not matter here. The file of a deck without a design has only the first of these layouts, the
+/// empty one.
 pub(crate) fn is_plain(design: &Design) -> bool {
     let made = Design::default();
     let holds = |layout: &SlideLayout, template: &Element| layout.elements.iter().any(|element| matches!((element, template), (Element::Text { id, format, .. }, Element::Text { id: other, format: expected, .. }) if id == other && format.placeholder == expected.placeholder));
     matches!(design.masters.as_slice(), [master] if master.id == STARTER && master.background == made.masters[0].background)
-        && made.layouts.iter().all(|template| design.layouts.iter().any(|layout| layout.id == template.id && layout.background == template.background && template.elements.iter().all(|element| holds(layout, element))))
+        && (matches!(design.layouts.as_slice(), [only] if only.is_blank() && only.background == made.layouts[0].background)
+            || made.layouts.iter().all(|template| design.layouts.iter().any(|layout| layout.id == template.id && layout.background == template.background && template.elements.iter().all(|element| holds(layout, element)))))
 }
 
 /// Puts what the user added to a master or layout next to the new templates, and carries over the words of the footer and whether the slide

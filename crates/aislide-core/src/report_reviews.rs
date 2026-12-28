@@ -1,23 +1,44 @@
-﻿//! What people have set on the slides of a report beside the elements, when these slides are made anew: comments, descriptions, the headers of a table and
+﻿//! What people have set on the slides of a report beside the elements, when some of these slides are made anew: comments, descriptions, the headers of a table and
 //! the reading order. A comment stays on its slide and a setting goes with the name of its element (`report_names`), and the caller is told what has no place any more.
-use crate::{document::Document, model::{element_list, Deck, Element, Issue, Slide}, parts::state::{declared_headers, PartInstance}, report::{compile_like, compile_report, designed_name, CompiledReport, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, review::{ElementAccessibility, SlideReview}};
+use crate::{document::Document, model::{element_list, Deck, Element, Issue, Slide}, parts::state::{declared_headers, PartInstance}, report::{beyond_fixed, compile_like, compile_report, designed, is_fixed, Arrangement, CompiledReport, ReportInput, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, report_update::{placeless, Former}, review::{ElementAccessibility, SlideReview}};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The slides of a document as its report makes them, which tells what somebody has changed or drawn there. All designs name the same things alike, but a deck that was made without a design has
-/// other names in the frame, also when it has got one since. There is nothing where no caller has `asked` and nothing is set on a slide or linked to a file, or where the report cannot be compiled any more.
-pub(crate) fn made(document: &Document, asked: bool) -> Option<CompiledReport> {
-    let asks = |slide: &Slide| slide.review.as_ref().is_some_and(|review| !review.accessibility.is_empty() || !review.reading_order.is_empty()) || element_list(&slide.elements).iter().any(|element| matches!(element, Element::Picture { .. }));
-    if !asked && document.bindings.is_empty() && !document.deck.slides.iter().any(asks) { return None; }
+/// other names in the frame, also when it has got one since. There is no slide for a section with a picture that is nowhere any more, and nothing at all where the report cannot be compiled.
+pub(crate) fn made(document: &Document, arrangement: Arrangement) -> Option<CompiledReport> {
     let mut report = document.report.clone()?;
+    let gone = crate::report_pictures::missing(&report, &document.deck).ok()?;
+    report.sections.retain(|section| gone.iter().all(|other| other.id != section.id));
+    if report.sections.is_empty() { return None; }
     crate::report_pictures::restore(&mut report, document).ok()?;
-    let designed = |slide: &Slide| element_list(&slide.elements).iter().any(|element| designed_name(&slide.id, element.bounds().0).is_some_and(|own| !own.contains('.')));
-    if document.deck.slides.iter().any(designed) { return compile_like(&report, &document.deck, None).ok(); }
-    let mut compiled = compile_report(&report).ok()?;
-    // Its slides can have a date, a footer or a number that was switched on for the deck since.
-    let own = std::mem::replace(&mut compiled.deck.design, document.deck.design.clone());
-    let slides = 0..compiled.deck.slides.len();
-    crate::fields::complete(&mut compiled.deck, slides, |_, template| crate::fields::shows(&document.deck, template), true).ok()?;
-    compiled.deck.design = own;
+    drawn(document, &report, arrangement)
+}
+
+/// What a report, which has its pictures itself, makes of the slides that a document has for its sections: each in the arrangement that the slide there has, whatever the other slides
+/// have. A section that has no room at the fixed places has no slide where it would stand at them.
+pub(crate) fn drawn(document: &Document, report: &ReportInput, arrangement: Arrangement) -> Option<CompiledReport> {
+    let ours: Vec<&Slide> = document.deck.slides.iter().filter(|slide| report.sections.iter().any(|section| section.id == slide.id)).collect();
+    let some_designed = ours.iter().any(|slide| designed(slide));
+    // A slide without anything of a frame is as the others are.
+    let framed = |slide: &Slide| slide.elements.iter().map(|element| element.bounds().0).any(|id| is_fixed(id) || ["accent", "field", "period", "title", "footer", "page"].contains(&id));
+    let fixed: BTreeSet<&str> = ours.iter().filter(|slide| !designed(slide) && (!some_designed || framed(slide))).map(|slide| slide.id.as_str()).collect();
+    let at_fixed_places = || {
+        let mut report = report.clone();
+        report.sections.retain(|section| fixed.contains(section.id.as_str()) && beyond_fixed(0, section).is_none());
+        let mut compiled = compile_report(&report).ok()?;
+        // Its slides can have a date, a footer or a number that was switched on for the deck since.
+        let own = std::mem::replace(&mut compiled.deck.design, document.deck.design.clone());
+        let slides = 0..compiled.deck.slides.len();
+        crate::fields::complete(&mut compiled.deck, slides, |_, template| crate::fields::shows(&document.deck, template), true).ok()?;
+        compiled.deck.design = own;
+        Some(compiled)
+    };
+    let others = if fixed.is_empty() { None } else { at_fixed_places() };
+    if !some_designed { return others; }
+    let Ok(mut compiled) = compile_like(report, &document.deck, None, arrangement) else { return others; };
+    compiled.deck.slides.retain(|slide| !fixed.contains(slide.id.as_str()));
+    compiled.parts.retain(|part| !fixed.contains(part.slide_id.as_str()));
+    if let Some(others) = others { compiled.deck.slides.extend(others.deck.slides); }
     Some(compiled)
 }
 
@@ -26,8 +47,11 @@ fn pictures(slide: &Slide) -> BTreeMap<&str, [&str; 2]> {
     element_list(&slide.elements).into_iter().filter_map(|element| match element { Element::Picture { id, alt, base64, .. } => Some((id.as_str(), [alt.as_str(), base64.as_str()])), _ => None }).collect()
 }
 
+/// The slide that the section with this ID has made.
+pub(crate) fn slide_of<'a>(made: Option<&'a CompiledReport>, id: &str) -> Option<&'a Slide> { made?.deck.slides.iter().find(|slide| slide.id == id) }
+
 /// The start of a text on one line.
-fn start(text: &str) -> String {
+pub(crate) fn start(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut start: String = text.chars().take(60).collect();
     if start.len() < text.len() { start.push('…'); }
@@ -35,7 +59,7 @@ fn start(text: &str) -> String {
 }
 
 /// A slide by its number and its title, of which the start is enough. Behind ten others the number has to do.
-fn entitled(index: usize, title: &str, others: usize) -> String {
+pub(crate) fn entitled(index: usize, title: &str, others: usize) -> String {
     let start = start(title);
     if start.is_empty() || others > 9 { format!("slide {}", index + 1) } else { format!("slide {} \"{start}\"", index + 1) }
 }
@@ -44,7 +68,7 @@ fn entitled(index: usize, title: &str, others: usize) -> String {
 fn known_by(before: &str, words: Option<&str>) -> String { words.map(start).filter(|start| !start.is_empty()).map(|start| format!(" ({before}\"{start}\")")).unwrap_or_default() }
 
 /// The first words that an element shows.
-fn shown(element: &Element) -> Option<&str> {
+pub(crate) fn shown(element: &Element) -> Option<&str> {
     let speaks = |text: &&str| !text.trim().is_empty();
     match element {
         Element::Text { text, .. } | Element::Shape { text, .. } => Some(text.as_str()).filter(speaks),
@@ -71,10 +95,10 @@ fn describe(elements: &mut [Element], id: &str, words: &str) {
 #[serde(deny_unknown_fields)]
 pub struct Successor { pub slide_id: String, pub elements: BTreeMap<String, String> }
 
-/// The slide at the place `old` of a document, which looked like `made` when it was made from its section, and the slide at the place `new` that the changed report has for that section.
-fn names<'a>(Document { deck, parts, .. }: &'a Document, made: Option<&'a CompiledReport>, before: &[Section], report: &[Section], compiled: &'a CompiledReport, [old, new]: [usize; 2]) -> Names<'a> {
-    let made = made.and_then(|made| Some(Side::of(made.deck.slides.get(old)?, &before[old], &made.parts)));
-    Names::of(Side::of(&deck.slides[old], &before[old], parts), Side::of(&compiled.deck.slides[new], &report[new], &compiled.parts), made)
+/// The slide of the section `old` of a document, which looked like `made` when it was made from it, and the slide at the place `new` that the changed report has for that section.
+fn names<'a>(slide: &'a Slide, parts: &'a [PartInstance], made: Option<&'a CompiledReport>, before: &[Section], report: &[Section], compiled: &'a CompiledReport, [old, new]: [usize; 2]) -> Names<'a> {
+    let made = made.and_then(|made| Some(Side::of(slide_of(Some(made), &slide.id)?, &before[old], &made.parts)));
+    Names::of(Side::of(slide, &before[old], parts), Side::of(&compiled.deck.slides[new], &report[new], &compiled.parts), made)
 }
 
 /// The slide with this ID, which the section with the same one has made.
@@ -83,37 +107,51 @@ fn side<'a>(deck: &'a Deck, parts: &'a [PartInstance], report: &[Section], id: &
 }
 
 /// Which slide of the document `to` each one of the document `from` is, and where a comment on each of its elements belongs there: over a change of the report, over the undo of one or over its
-/// redo. `made` is the first document as its report makes it. A slide whose section is not there has nothing.
+/// redo. `made` is the first document as its report makes it. What somebody has taken away and the report brings back is what it was. On a slide that was not made anew, and on one that somebody has added, each element is what it was. A slide that is gone has
+/// nothing.
 pub(crate) fn successors(from: &Document, to: &Document, made: Option<&CompiledReport>) -> BTreeMap<String, Option<Successor>> {
     let [before, after] = [from, to].map(|document| document.report.as_ref().map(|report| report.sections.as_slice()).unwrap_or_default());
+    let drawn = |slide: &Slide| serde_json::to_value(placeless(slide).elements).ok();
+    let unchanged = |slide: &Slide| {
+        let next = to.deck.slides.iter().find(|next| next.id == slide.id)?;
+        let own = before.iter().chain(after).all(|section| section.id != slide.id);
+        if !own && drawn(slide) != drawn(next) { return None; }
+        let there: BTreeSet<&str> = element_list(&next.elements).into_iter().map(|element| element.bounds().0).collect();
+        let elements = element_list(&slide.elements).into_iter().map(|element| element.bounds().0.to_owned()).filter(|id| there.contains(id.as_str()));
+        Some(Successor { slide_id: slide.id.clone(), elements: elements.map(|id| (id.clone(), id)).collect() })
+    };
     from.deck.slides.iter().map(|slide| {
         let id = slide.id.as_str();
-        let found = side(&from.deck, &from.parts, before, id).zip(side(&to.deck, &to.parts, after, id)).map(|(was, now)| {
+        let changed = || side(&from.deck, &from.parts, before, id).zip(side(&to.deck, &to.parts, after, id)).map(|(was, now)| {
             let names = Names::of(was, now, made.and_then(|made| side(&made.deck, &made.parts, before, id)));
             let place = |element: &Element| { let id = element.bounds().0; Some((id.to_owned(), names.place_of(id)?.bounds().0.to_owned())) };
-            Successor { slide_id: id.to_owned(), elements: element_list(&slide.elements).into_iter().filter_map(place).collect() }
+            let ids = |slide: &'_ Slide| element_list(&slide.elements).into_iter().map(|element| element.bounds().0.to_owned()).collect::<BTreeSet<String>>();
+            let find = |deck: &Deck| deck.slides.iter().find(|slide| slide.id == id).map(ids).unwrap_or_default();
+            let (here, there) = (ids(slide), find(&to.deck));
+            let back = made.map(|made| find(&made.deck)).unwrap_or_default().into_iter().filter(|id| !here.contains(id) && there.contains(id)).map(|id| (id.clone(), id));
+            Successor { slide_id: id.to_owned(), elements: element_list(&slide.elements).into_iter().filter_map(place).chain(back).collect() }
         });
-        (id.to_owned(), found)
+        (id.to_owned(), unchanged(slide).or_else(changed))
     }).collect()
 }
 
 /// Takes over what people have set on the slides of a document, which were made from the sections `before` and looked like `made` then: it goes to the slides
-/// that were made from `report`, and a warning says what has no place there any more. `slides` tells which one of them each slide is. Where a slide has another
-/// title by now, somebody has to see whether its comments are still about it, so these are named as well.
-pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: &[Section], report: &[Section], compiled: &mut CompiledReport, slides: &[Option<usize>]) {
-    let Document { deck, parts, .. } = document;
+/// that were made from `report`, and a warning says what has no place there any more. `former` tells which one of them the slide of each section is, and `places` where each new one stands
+/// in the presentation. A slide that stays keeps all of it. Where a slide has another title by now, somebody has to see whether its comments are still about it, so these are named as well.
+pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: &[Section], report: &[Section], compiled: &mut CompiledReport, former: &[Former<'_>], places: &[usize]) {
+    let parts = &document.parts;
     let quiet = |slide: &Slide| slide.review.is_none() && pictures(slide).is_empty();
     let nothing = SlideReview::default();
     let (mut gone, mut moved, mut lost) = (Vec::new(), Vec::new(), Vec::new());
-    for (old, slide) in deck.slides.iter().enumerate().filter(|(_, slide)| !quiet(slide)) {
+    for (old, was) in former.iter().enumerate().filter(|(_, was)| !was.stays && !quiet(was.slide)) {
+        let (slide, next) = (was.slide, was.next);
         let review = slide.review.as_ref().unwrap_or(&nothing);
-        let next = slides.get(old).copied().flatten();
-        let names = next.map(|new| names(document, made, before, report, compiled, [old, new]));
+        let names = next.map(|new| names(slide, parts, made, before, report, compiled, [old, new]));
         // Where an element is now, and where it is if what is set on it still holds there.
         let now = |id: &str| Some(names.as_ref()?.next(id)?.0.bounds().0.to_owned());
         let kept = |id: &str, set: &ElementAccessibility| Some(names.as_ref()?.keeps(id, set)?.bounds().0.to_owned());
         let mut own = next.and_then(|new| compiled.deck.slides[new].review.clone()).unwrap_or_default();
-        let place = format!("on slide {}", old + 1);
+        let place = format!("on slide {}", was.at + 1);
         let (mut descriptions, mut order, mut undescribed) = (Vec::new(), Vec::new(), BTreeSet::new());
         let (known, given) = (pictures(slide), next.map(|new| pictures(&compiled.deck.slides[new])).unwrap_or_default());
         let said = |base64: &str| before.get(old).map(|section| stated(section, base64)).unwrap_or_default();
@@ -142,9 +180,9 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
             let (title, comments) = (before.get(old).map_or("", |section| section.title.as_str()), format!("{count} comment{}", if count == 1 { "" } else { "s" }));
             match next.map(|new| (new, report[new].title.as_str())) {
                 // A title with the date or the number of the next report is the same one.
-                Some((new, now)) if other_words(title, now) => moved.push(format!("{comments} from {} to {}", entitled(old, title, moved.len()), entitled(new, now, moved.len()))),
+                Some((new, now)) if other_words(title, now) => moved.push(format!("{comments} from {} to {}", entitled(was.at, title, moved.len()), entitled(places[new], now, moved.len()))),
                 Some(_) => {}
-                None => gone.push(format!("{comments} on {}", entitled(old, title, gone.len()))),
+                None => gone.push(format!("{comments} on {}", entitled(was.at, title, gone.len()))),
             }
         }
         // What the core has written itself it writes again.
@@ -155,7 +193,7 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
             match now(id) { Some(id) => { own.table_headers.insert(id, *headers); } None => lost.push(format!("the headers of the table {id} {place}")) }
         }
         // Whether somebody has marked an element, or taken its mark away. The report has marked some of its pictures itself, and does so again.
-        let as_made = made.and_then(|made| made.deck.slides.get(old));
+        let as_made = slide_of(made, &slide.id);
         let own_marks = as_made.and_then(|slide| slide.review.as_ref()).map(|review| &review.accessibility);
         let marked_by_hand = |id: &str, decorative: bool| match as_made.filter(|slide| element_list(&slide.elements).iter().any(|element| element.bounds().0 == id)) {
             Some(slide) => decorative != slide.review.as_ref().and_then(|review| review.accessibility.get(id)).is_some_and(|given| given.decorative == Some(true)),

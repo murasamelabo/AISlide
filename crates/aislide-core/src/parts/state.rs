@@ -288,6 +288,21 @@ pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&Import
     Ok(())
 }
 
+/// The parts of slides that a changed report has made take the place of what the file has under the same names, whatever somebody has made of that there.
+pub(crate) fn replace_native(document:&Document,compiled:&mut crate::report::CompiledReport)->Result<()> {
+    let crate::report::CompiledReport {deck,parts,..}=compiled;
+    let Some(origin)=document.origin.as_ref().filter(|_|!parts.is_empty()) else {return Ok(());};
+    let (package,native)=crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?).native()?;
+    for part in parts {
+        if !native.slides.iter().any(|slide|slide.id==part.slide_id && slide.nodes.contains_key(&part.element_id)) {continue;}
+        let Some(element)=deck.slides.iter_mut().find(|slide|slide.id==part.slide_id).and_then(|slide|slide.elements.iter_mut().find(|element|element.bounds().0==part.element_id)) else {continue;};
+        explicit_native_padding(element);
+        part.native_sha256=Some(native_hash(&package,&native,&part.slide_id,&part.element_id)?);
+        *part.digest_mut()=render_hash(element)?;
+    }
+    Ok(())
+}
+
 /// The managed parts by the slide and the element that they are in the opened presentation, and whether their XML there still says what
 /// AISlide wrote. `parts` are the records of a document that `refresh` has checked. A slide copy shares the XML, and so the answer, of its source.
 pub(crate) fn native_parts(parts:&[PartInstance],package:&Package,native:&NativeDeck)->std::collections::BTreeMap<(String,String),bool> {

@@ -719,7 +719,7 @@ test('what cannot be read beside the document of an answer does not undo an edit
   const changed = { ...first, revision: 1, hash: 'b'.repeat(64) };
   let reads = 0;
   const locked = (value, ...names) => Object.defineProperties({ ...value }, Object.fromEntries(names.map(name => [name, { enumerable: true, get() { reads += 1; throw new Error('Metadata accessor'); } }])));
-  const everything = ['diagnostics', 'render_warnings', 'removed', 'dropped_review', 'text_replace', 'publication', 'warnings', 'issues', 'successors'];
+  const everything = ['diagnostics', 'render_warnings', 'removed', 'dropped_review', 'text_replace', 'publication', 'warnings', 'issues', 'slides', 'overwritten', 'successors'];
   const redesigns = ['update_design', 'apply_theme', 'set_master_theme', 'apply_design_preset'];
   const edits = {
     transact: [[]], applyOperations: [[]], updateNotes: ['slide-1', 'Synthetic notes'], updateDesign: [{}], applyTheme: [{}], setMasterTheme: ['master', {}], applyDesignPreset: ['trust'], setDesignField: [{}],
@@ -2299,7 +2299,7 @@ test('fractional part geometry remains stable through JSON transport', async () 
   assert.equal((await reopened.session.exportPresentation()).base64, exported.base64);
 });
 
-test('a deck from an outline keeps its report, and a changed report makes its slides anew in the design of the deck', async () => {
+test('a deck from an outline keeps its report, and a changed report makes the slides of its changed sections anew in the design of the deck', async () => {
   const client = new AislideClient(requestCore);
   const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64').toString('base64');
   const report = { title: 'Synthetic plan', subtitle: '', period: 'January 2027', source: 'Synthetic example', sections: [
@@ -2326,6 +2326,7 @@ test('a deck from an outline keeps its report, and a changed report makes its sl
   await assert.rejects(() => session.updateReport(changed, { expectedRevision: 0 }), /Revision conflict/);
   const updated = await session.updateReport(changed, { expectedRevision: 1 });
   assert.deepEqual([session.revision, updated.document.hash, updated.issues.map(({ code }) => code)], [2, session.document.hash, ['FONT_PARITY_UNVERIFIED']]);
+  assert.deepEqual([updated.slides, updated.overwritten], [{ kept: ['s1', 's6'], remade: ['s2'], added: ['s8'], removed: [], own: [] }, []]);
   assert.deepEqual([session.document.deck.slides.length, session.document.deck.design.theme.colors.accent1], [4, '7A2E8C']);
   assert.deepEqual(session.document.parts.map(({ spec, stale }) => [spec.data.events.length, stale]), [[4, false]]);
   assert.ok(session.document.deck.slides[2].elements.some((element) => element.type === 'picture' && element.base64 === pixels));
@@ -2336,7 +2337,20 @@ test('a deck from an outline keeps its report, and a changed report makes its sl
   assert.deepEqual(saved.warnings.map((warning) => warning.split(':')[0]), ['REPORT_IN_FILE']);
   const { session: opened } = await client.openPresentation('outline-opened', saved.base64);
   assert.deepEqual(opened.document.report, before.report);
-  await assert.rejects(() => opened.updateReport(opened.document.report), /REPORT_IN_OPENED_FILE/);
+  // The same report leaves an opened file as it is, and another one changes the slide of its section alone.
+  const same = await opened.updateReport(opened.document.report);
+  assert.deepEqual([same.slides.kept, same.document.hash, opened.revision], [['s1', 's2', 's6'], opened.document.hash, 0]);
+  const cover = opened.document.deck.slides[0].elements.find(({ type, text }) => type === 'text' && text === 'Synthetic plan');
+  await opened.replaceTextContent('s1', { id: cover.id, text: 'A plan by hand' });
+  const later = structuredClone(opened.document.report);
+  later.sections[0].title = 'Synthetic plan, second edition';
+  const others = opened.document.deck.slides.slice(1);
+  const edited = await opened.updateReport(later);
+  assert.deepEqual([edited.slides.remade, edited.overwritten], [['s1'], [{ slide_id: 's1', element_id: cover.id, what: 'text', was: 'A plan by hand' }]]);
+  assert.ok(edited.issues.some(({ code, message }) => code === 'SLIDE_EDITS_REPLACED' && message.includes('slide 1 "Synthetic plan" (text "A plan by hand")')));
+  assert.deepEqual(edited.document.deck.slides.slice(1), others);
+  await opened.undo();
+  await opened.undo();
   assert.deepEqual((await opened.inspectDocument()).findings.filter(({ preselected }) => preselected).map(({ category, report_sections }) => [category, report_sections]), [['definition', 3]]);
   const copy = await opened.exportCleanCopy({ new_document_id: 'outline-copy', confirmed: true });
   assert.equal(copy.document.report, undefined);
@@ -2367,7 +2381,7 @@ test('a changed report tells a caller who asks for it which slide and which elem
   // Neither the request nor the answer has them unasked.
   for (const options of [{}, { designPreset: 'trust' }, { successors: false }]) {
     const updated = await session.updateReport(changed, { ...options, remove });
-    assert.deepEqual([Object.keys(updated).sort(), 'successors' in sent.at(-1)], [['document', 'issues'], false]);
+    assert.deepEqual([Object.keys(updated).sort(), 'successors' in sent.at(-1)], [['document', 'issues', 'overwritten', 'slides'], false]);
     await session.undo();
   }
   const updated = await session.updateReport(changed, { successors: true, remove });

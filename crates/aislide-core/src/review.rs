@@ -247,7 +247,16 @@ pub(crate) fn save_end(package: &mut crate::package::Package, original: &crate::
         let old = before.and_then(|slide| slide.review.as_ref()); let new = slide.review.as_ref();
         crate::comments::write(package, &binding.path, old.map(|review| review.comments.as_slice()).unwrap_or(&[]), new.map(|review| review.comments.as_slice()).unwrap_or(&[]), slide.native_source_id.is_some())?;
         crate::comments::modern::write(package, &binding.path, old.and_then(|review| review.modern_threads.as_deref()), new.and_then(|review| review.modern_threads.as_deref()), slide.native_source_id.is_some())?;
-        write_accessibility(package, binding, old, slide)?;
+        // A shape of another kind was written anew, so it has none of the settings that the former one has in the file.
+        let settings = old.filter(|review| !review.accessibility.is_empty() || !review.table_headers.is_empty()).zip(before).map(|(review, before)| {
+            let kinds = |slide: &Slide| element_list(&slide.elements).into_iter().map(|element| (element.bounds().0.to_owned(), std::mem::discriminant(element))).collect::<BTreeMap<_, _>>();
+            let (was, now) = (kinds(before), kinds(slide));
+            let mut review = review.clone();
+            review.accessibility.retain(|id, _| was.get(id) == now.get(id));
+            review.table_headers.retain(|id, _| was.get(id) == now.get(id));
+            review
+        });
+        write_accessibility(package, binding, settings.as_ref().or(old), slide)?;
     }
     Ok(())
 }
