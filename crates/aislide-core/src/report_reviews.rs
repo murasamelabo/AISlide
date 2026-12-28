@@ -1,7 +1,25 @@
 ﻿//! What people have set on the slides of a report beside the elements, when these slides are made anew: comments, descriptions, the headers of a table and
-//! the reading order. All of it goes to where the changed report has what it is about, and the caller is told what has no such place any more.
-use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::declared_headers, report::{CompiledReport, Section}, report_pictures::stated, report_cards::{Matched, Side}, report_titles::{has_title, other_name, other_words}, review::SlideReview};
-use std::{cell::OnceCell, collections::{BTreeMap, BTreeSet}, iter};
+//! the reading order. A comment stays on its slide and a setting goes with the name of its element (`report_names`), and the caller is told what has no place any more.
+use crate::{document::Document, model::{element_list, Deck, Element, Issue, Slide}, parts::state::{declared_headers, PartInstance}, report::{compile_like, compile_report, designed_name, CompiledReport, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, review::{ElementAccessibility, SlideReview}};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The slides of a document as its report makes them, which tells what somebody has changed or drawn there. All designs name the same things alike, but a deck that was made without a design has
+/// other names in the frame, also when it has got one since. There is nothing where no caller has `asked` and nothing is set on a slide or linked to a file, or where the report cannot be compiled any more.
+pub(crate) fn made(document: &Document, asked: bool) -> Option<CompiledReport> {
+    let asks = |slide: &Slide| slide.review.as_ref().is_some_and(|review| !review.accessibility.is_empty() || !review.reading_order.is_empty()) || element_list(&slide.elements).iter().any(|element| matches!(element, Element::Picture { .. }));
+    if !asked && document.bindings.is_empty() && !document.deck.slides.iter().any(asks) { return None; }
+    let mut report = document.report.clone()?;
+    crate::report_pictures::restore(&mut report, document).ok()?;
+    let designed = |slide: &Slide| element_list(&slide.elements).iter().any(|element| designed_name(&slide.id, element.bounds().0).is_some_and(|own| !own.contains('.')));
+    if document.deck.slides.iter().any(designed) { return compile_like(&report, &document.deck, None).ok(); }
+    let mut compiled = compile_report(&report).ok()?;
+    // Its slides can have a date, a footer or a number that was switched on for the deck since.
+    let own = std::mem::replace(&mut compiled.deck.design, document.deck.design.clone());
+    let slides = 0..compiled.deck.slides.len();
+    crate::fields::complete(&mut compiled.deck, slides, |_, template| crate::fields::shows(&document.deck, template), true).ok()?;
+    compiled.deck.design = own;
+    Some(compiled)
+}
 
 /// The pictures of a slide by their ID, each with its description and its bytes. A description stands in the element itself, and not among the settings.
 fn pictures(slide: &Slide) -> BTreeMap<&str, [&str; 2]> {
@@ -47,40 +65,53 @@ fn describe(elements: &mut [Element], id: &str, words: &str) {
     }
 }
 
-/// A slide and the elements that are on it by now, each by the ID that it had before.
+/// A slide and, by the ID that each element had before, the element where a comment on it belongs now. Several can have come to one, as what stood in a diagram comes to the diagram itself, so
+/// the way back is one of its own.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Successor { pub slide_id: String, pub elements: BTreeMap<String, String> }
 
-/// The same names the other way round: by the ID that each element has now, the one that it had before. No two slides and no two elements become the same one.
-pub(crate) fn backwards<'a>(names: impl IntoIterator<Item = (&'a String, &'a Successor)>) -> BTreeMap<String, Successor> {
-    names.into_iter().map(|(id, now)| (now.slide_id.clone(), Successor { slide_id: id.clone(), elements: now.elements.iter().map(|(id, now)| (now.clone(), id.clone())).collect() })).collect()
+/// The slide at the place `old` of a document, which looked like `made` when it was made from its section, and the slide at the place `new` that the changed report has for that section.
+fn names<'a>(Document { deck, parts, .. }: &'a Document, made: Option<&'a CompiledReport>, before: &[Section], report: &[Section], compiled: &'a CompiledReport, [old, new]: [usize; 2]) -> Names<'a> {
+    let made = made.and_then(|made| Some(Side::of(made.deck.slides.get(old)?, &before[old], &made.parts)));
+    Names::of(Side::of(&deck.slides[old], &before[old], parts), Side::of(&compiled.deck.slides[new], &report[new], &compiled.parts), made)
 }
 
-/// Which slide each one of a document is by now, which was made from the sections `before` and looked like `made` then, and which element each of its elements
-/// is. `slides` tells the first of the two, and a slide that is on none of the new ones has nothing.
-pub(crate) fn successors(Document { deck, parts, .. }: &Document, made: Option<&CompiledReport>, before: &[Section], report: &[Section], compiled: &CompiledReport, slides: &[Option<usize>]) -> BTreeMap<String, Option<Successor>> {
-    deck.slides.iter().enumerate().map(|(old, slide)| {
-        let next = slides.get(old).copied().flatten().zip(before.get(old)).and_then(|(new, section)| Some((new, section, compiled.deck.slides.get(new)?)));
-        let found = next.map(|(new, section, now)| Successor {
-            slide_id: now.id.clone(), elements: Matched::of(Side::of(old, slide, section, parts, made), Side::of(new, now, &report[new], &compiled.parts, None)).successors(),
+/// The slide with this ID, which the section with the same one has made.
+fn side<'a>(deck: &'a Deck, parts: &'a [PartInstance], report: &[Section], id: &str) -> Option<Side<'a>> {
+    Some(Side::of(deck.slides.iter().find(|slide| slide.id == id)?, report.iter().find(|section| section.id == id)?, parts))
+}
+
+/// Which slide of the document `to` each one of the document `from` is, and where a comment on each of its elements belongs there: over a change of the report, over the undo of one or over its
+/// redo. `made` is the first document as its report makes it. A slide whose section is not there has nothing.
+pub(crate) fn successors(from: &Document, to: &Document, made: Option<&CompiledReport>) -> BTreeMap<String, Option<Successor>> {
+    let [before, after] = [from, to].map(|document| document.report.as_ref().map(|report| report.sections.as_slice()).unwrap_or_default());
+    from.deck.slides.iter().map(|slide| {
+        let id = slide.id.as_str();
+        let found = side(&from.deck, &from.parts, before, id).zip(side(&to.deck, &to.parts, after, id)).map(|(was, now)| {
+            let names = Names::of(was, now, made.and_then(|made| side(&made.deck, &made.parts, before, id)));
+            let place = |element: &Element| { let id = element.bounds().0; Some((id.to_owned(), names.place_of(id)?.bounds().0.to_owned())) };
+            Successor { slide_id: id.to_owned(), elements: element_list(&slide.elements).into_iter().filter_map(place).collect() }
         });
-        (slide.id.clone(), found)
+        (id.to_owned(), found)
     }).collect()
 }
 
 /// Takes over what people have set on the slides of a document, which were made from the sections `before` and looked like `made` then: it goes to the slides
 /// that were made from `report`, and a warning says what has no place there any more. `slides` tells which one of them each slide is. Where a slide has another
 /// title by now, somebody has to see whether its comments are still about it, so these are named as well.
-pub(crate) fn carry(Document { deck, parts, .. }: &Document, made: Option<&CompiledReport>, before: &[Section], report: &[Section], compiled: &mut CompiledReport, slides: &[Option<usize>]) {
+pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: &[Section], report: &[Section], compiled: &mut CompiledReport, slides: &[Option<usize>]) {
+    let Document { deck, parts, .. } = document;
     let quiet = |slide: &Slide| slide.review.is_none() && pictures(slide).is_empty();
     let nothing = SlideReview::default();
     let (mut gone, mut moved, mut lost) = (Vec::new(), Vec::new(), Vec::new());
     for (old, slide) in deck.slides.iter().enumerate().filter(|(_, slide)| !quiet(slide)) {
         let review = slide.review.as_ref().unwrap_or(&nothing);
         let next = slides.get(old).copied().flatten();
-        let matched = next.map(|new| Matched::of(Side::of(old, slide, &before[old], parts, made), Side::of(new, &compiled.deck.slides[new], &report[new], &compiled.parts, None)));
-        let now = |id: &str, same: bool| matched.as_ref()?.counterpart(id, same).map(|element| element.bounds().0.to_owned());
+        let names = next.map(|new| names(document, made, before, report, compiled, [old, new]));
+        // Where an element is now, and where it is if what is set on it still holds there.
+        let now = |id: &str| Some(names.as_ref()?.next(id)?.0.bounds().0.to_owned());
+        let kept = |id: &str, set: &ElementAccessibility| Some(names.as_ref()?.keeps(id, set)?.bounds().0.to_owned());
         let mut own = next.and_then(|new| compiled.deck.slides[new].review.clone()).unwrap_or_default();
         let place = format!("on slide {}", old + 1);
         let (mut descriptions, mut order, mut undescribed) = (Vec::new(), Vec::new(), BTreeSet::new());
@@ -95,7 +126,7 @@ pub(crate) fn carry(Document { deck, parts, .. }: &Document, made: Option<&Compi
         let set = |words: &str, said: &BTreeSet<(String, bool)>| said.iter().all(|(alt, _)| alt.trim() != words.trim());
         let own_words = |words: &str, said: &BTreeSet<(String, bool)>| !words.trim().is_empty() && set(words, said);
         for (id, [words, base64]) in &known {
-            match now(id, true).zip(next) {
+            match kept(id, &Default::default()).zip(next) {
                 Some((id, new)) => {
                     let has = given.get(id.as_str()).is_some_and(|[given, _]| given == words);
                     if !has && set(words, &said(base64)) && !reworded(new, &id, base64) { descriptions.push((id, (*words).to_owned())); }
@@ -109,10 +140,9 @@ pub(crate) fn carry(Document { deck, parts, .. }: &Document, made: Option<&Compi
         let count = review.comments.len() + review.modern_threads.as_ref().map_or(0, Vec::len);
         if count > 0 {
             let (title, comments) = (before.get(old).map_or("", |section| section.title.as_str()), format!("{count} comment{}", if count == 1 { "" } else { "s" }));
-            // A title with the date of the next report is the same one. Where a slide with such a title stays, as that of one week among several, it is another one.
-            let both = |now: &str| title.trim() != now.trim() && before.iter().any(|one| !other_words(&one.title, title) && report.iter().any(|other| other.title.trim() == one.title.trim()));
             match next.map(|new| (new, report[new].title.as_str())) {
-                Some((new, now)) if (other_name(title, now) || both(now)) && !has_title(slide, now) => moved.push(format!("{comments} from {} to {}", entitled(old, title, moved.len()), entitled(new, now, moved.len()))),
+                // A title with the date or the number of the next report is the same one.
+                Some((new, now)) if other_words(title, now) => moved.push(format!("{comments} from {} to {}", entitled(old, title, moved.len()), entitled(new, now, moved.len()))),
                 Some(_) => {}
                 None => gone.push(format!("{comments} on {}", entitled(old, title, gone.len()))),
             }
@@ -122,8 +152,7 @@ pub(crate) fn carry(Document { deck, parts, .. }: &Document, made: Option<&Compi
             slide.elements.iter().find(|element| element.bounds().0 == part.element_id).is_some_and(|part| element_list(std::slice::from_ref(part)).iter().any(|element| element.bounds().0 == id))
         }).and_then(|part| declared_headers(&part.spec));
         for (id, headers) in review.table_headers.iter().filter(|(id, headers)| declared(id) != Some(**headers)) {
-            // A slide may have another table that somebody has put there.
-            match now(id, true).or_else(|| now(id, false)) { Some(id) => { own.table_headers.insert(id, *headers); } None => lost.push(format!("the headers of the table {id} {place}")) }
+            match now(id) { Some(id) => { own.table_headers.insert(id, *headers); } None => lost.push(format!("the headers of the table {id} {place}")) }
         }
         // Whether somebody has marked an element, or taken its mark away. The report has marked some of its pictures itself, and does so again.
         let as_made = made.and_then(|made| made.deck.slides.get(old));
@@ -132,49 +161,36 @@ pub(crate) fn carry(Document { deck, parts, .. }: &Document, made: Option<&Compi
             Some(slide) => decorative != slide.review.as_ref().and_then(|review| review.accessibility.get(id)).is_some_and(|given| given.decorative == Some(true)),
             None => decorative && known.get(id).is_none_or(|[_, base64]| { let said = said(base64); !said.is_empty() && said.iter().all(|(alt, decorative)| !decorative && !alt.trim().is_empty()) }),
         };
-        // The words that somebody has given to an element come first, and then the marks of what is known by its card. Any other mark stays at its own place or, if
-        // the mark of another card is there by now, comes to the one that this has left.
-        let (described, marked): (Vec<_>, Vec<_>) = review.accessibility.iter().filter(|(id, metadata)| !metadata.generated && own_marks.and_then(|marks| marks.get(*id)) != Some(*metadata)).partition(|(_, metadata)| metadata.title.is_some() || metadata.description.is_some());
-        let (mut taken, mut left) = (BTreeMap::new(), Vec::new());
-        for (id, metadata) in described.into_iter().chain(marked) {
-            let picture = known.get(id.as_str());
-            match now(id, true).filter(|id| !taken.contains_key(id)).zip(next) {
-                Some((id, new)) if picture.is_some_and(|[_, base64]| reworded(new, &id, base64)) => {}
-                Some((now, _)) => { taken.insert(now.clone(), id); own.accessibility.insert(now, metadata.clone()); }
-                None if picture.is_some_and(|[words, base64]| own_words(words, &said(base64))) || metadata.title.is_some() || metadata.description.is_some() => { undescribed.insert(id); }
-                None => left.push((id, metadata)),
-            }
-        }
-        let apart = OnceCell::new();
-        let card = |id: &str| {
-            let side = match &matched { Some(matched) => Some(&matched.was), None => apart.get_or_init(|| Some(Side::of(old, slide, before.get(old)?, parts, made))).as_ref() };
-            match side.and_then(|side| side.beside(id)) {
-                Some(words) => known_by("beside ", Some(words)),
-                None => known_by("", element_list(&slide.elements).into_iter().find(|element| element.bounds().0 == id).and_then(shown)),
-            }
+        let card = |id: &str| match Side::of(slide, &before[old], parts).beside(id) {
+            Some(words) => known_by("beside ", Some(words)),
+            None => known_by("", element_list(&slide.elements).into_iter().find(|element| element.bounds().0 == id).and_then(shown)),
         };
-        for (id, metadata) in left {
-            let beside = |id: &str| Some(matched.as_ref()?.decoration(id)?.bounds().0.to_owned());
-            let last = iter::successors(beside(id), |place| beside(taken.get(place)?)).take(taken.len() + 1).last();
+        // What still has its name comes first: something else can have come to the same element in another arrangement.
+        let (same, others): (Vec<_>, Vec<_>) = review.accessibility.iter().filter(|(id, metadata)| !metadata.generated && own_marks.and_then(|marks| marks.get(*id)) != Some(*metadata))
+            .partition(|(id, _)| names.as_ref().and_then(|names| names.next(id)).is_some_and(|(_, same)| same));
+        let mut taken = BTreeSet::new();
+        for (id, metadata) in same.into_iter().chain(others) {
+            let picture = known.get(id.as_str());
             let decorative = metadata.decorative == Some(true);
-            if let Some(place) = last.filter(|place| !taken.contains_key(place)) { taken.insert(place.clone(), id); own.accessibility.insert(place, metadata.clone()); }
-            else if marked_by_hand(id, decorative) { lost.push(format!("the mark of {id} as {} decoration {place}{}", if decorative { "a" } else { "no" }, card(id))); }
+            match kept(id, metadata).filter(|id| !taken.contains(id)).zip(next) {
+                Some((id, new)) if picture.is_some_and(|[_, base64]| reworded(new, &id, base64)) => {}
+                Some((now, _)) => { taken.insert(now.clone()); own.accessibility.insert(now, metadata.clone()); }
+                None if picture.is_some_and(|[words, base64]| own_words(words, &said(base64))) || metadata.title.is_some() || metadata.description.is_some() => { undescribed.insert(id); }
+                None => if marked_by_hand(id, decorative) { lost.push(format!("the mark of {id} as {} decoration {place}{}", if decorative { "a" } else { "no" }, card(id))); }
+            }
         }
         let given = |id: &str| review.accessibility.get(id).and_then(|metadata| metadata.description.as_deref().or(metadata.title.as_deref())).or_else(|| known.get(id).map(|[words, _]| *words));
         lost.extend(undescribed.into_iter().map(|id| format!("the description of {id} {place}{}", known_by("", given(id)))));
         // A mark of the report that somebody has taken away stays away.
         let removed = |id: &str| !review.accessibility.contains_key(id) && element_list(&slide.elements).iter().any(|element| element.bounds().0 == id);
         for (id, _) in own_marks.into_iter().flatten().filter(|(id, metadata)| !metadata.generated && removed(id)) {
-            match now(id, true).filter(|now| !taken.contains_key(now)).zip(next) {
+            match kept(id, &Default::default()).filter(|now| !taken.contains(now)).zip(next) {
                 Some((now, new)) => if known.get(id.as_str()).is_none_or(|[_, base64]| !reworded(new, &now, base64)) { own.accessibility.remove(&now); }
                 None => lost.push(format!("the mark of {id} as no decoration {place}{}", card(id))),
             }
         }
         if !review.reading_order.is_empty() {
-            match next.zip(matched.as_ref()).and_then(|(new, matched)| matched.order(&review.reading_order, &compiled.deck.slides[new].elements)) {
-                Some(read) => order = read,
-                None => lost.push(format!("the reading order {place}")),
-            }
+            match &names { Some(names) => order = names.order(&review.reading_order), None => lost.push(format!("the reading order {place}")) }
         }
         let Some(new) = next else { continue; };
         let slide = &mut compiled.deck.slides[new];

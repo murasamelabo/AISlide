@@ -319,7 +319,7 @@ export type ProjectExport = Exported & { checkpoint: Checkpoint; checkpoint_file
 export type PresentationExport = Exported & { layout: LayoutReport | null }
 export type PatchOperation = { op: 'add' | 'remove' | 'replace' | 'move' | 'copy' | 'test'; path: string; value?: unknown; from?: string }
 export type UndoReceipt = { document_id: string; after_hash: string; inverse: PatchOperation[]; /** Set where `update_report` has made all slides anew between the two contents. */ remade?: Remade }
-/** By the ID that each slide had before the step: the slide that it is after it, and its elements by the IDs that they had. What is not there any more is left out. Without `names`, nobody asked `update_report` for the `successors`. */
+/** By the ID that each slide had before the step: the slide that it is after it, and by the IDs of its elements where a comment on each of them belongs there. What is not there any more is left out. Without `names`, nobody asked `update_report` for the `successors`. */
 export type Remade = { names?: Record<string, { slide_id: string; elements: Partial<Record<string, string>> }> }
 
 export type Frame = Omit<Bounds, 'id'>

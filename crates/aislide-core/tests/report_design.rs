@@ -85,13 +85,14 @@ fn every_preset_compiles_the_english_sample_into_pattern_slides() {
         report.sections[0].title = "WWWWWWWWW ".repeat(9).trim().into();
         let error = compile_report_with(&report, &CompileOptions { design_preset: Some(preset.into()) }).unwrap_err().to_string();
         assert!(error.contains(&format!("report.sections[0].title does not fit the {preset} cover title")), "a cover title is never shrunk: {error}");
-        let columns = &deck["slides"][1];
-        assert!(columns["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s2-column-3"), "{preset} three columns use columns/3");
+        // Each line of the body is a card of its own, and the three stand side by side.
+        let cards: Vec<_> = deck["slides"][1]["elements"].as_array().unwrap().iter().filter(|element| element["id"].as_str().unwrap().ends_with(".card")).collect();
+        assert!(cards.len() == 3 && cards.iter().all(|card| card["y"] == cards[0]["y"]), "{preset} three columns use columns/3");
         let metrics = &deck["slides"][2];
-        assert!(metrics["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s3-column-1-value"));
+        assert!(metrics["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s3-i4.value"));
         assert!(metrics["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s3-message"), "{preset} metric commentary sits in the message band");
         let table = &deck["slides"][3];
-        assert!(table["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s7-table" && element["type"] == "table"));
+        assert!(table["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s7-primary" && element["type"] == "table"));
     }
 }
 
@@ -108,8 +109,8 @@ fn every_preset_compiles_a_japanese_report_with_every_layout() {
         assert_eq!(chart["series"][0]["color"], "@accent1", "{preset} charts follow theme accents");
         let process = &deck["slides"][5];
         let ids: Vec<&str> = process["elements"].as_array().unwrap().iter().map(|element| element["id"].as_str().unwrap()).collect();
-        assert!(ids.contains(&"s9-step-4"), "{preset} process keeps four steps");
-        assert!(ids.contains(&"s9-connector-1") || ids.contains(&"s9-marker-1"), "{preset} process draws arrows or numbers");
+        assert_eq!(ids.iter().filter(|id| id.starts_with("s9-") && id.ends_with(".card")).count(), 4, "{preset} process keeps four steps");
+        assert!(ids.iter().any(|id| id.contains(".to.") || id.ends_with(".number")), "{preset} process draws arrows or numbers");
         assert!(output["issues"].as_array().unwrap().iter().any(|issue| issue["code"] == "FONT_PARITY_UNVERIFIED"));
     }
 }
@@ -125,9 +126,11 @@ fn a_table_is_set_densely_only_where_it_has_no_room_as_usual() {
         let output = compiled(&serde_json::from_value(json!({"title":"Open cases","subtitle":"Synthetic","period":"2026","source":"Synthetic","sections":[section]})).unwrap(), "trust");
         let table = elements(&output["deck"]).find(|(_, element)| element["type"] == "table").unwrap().1;
         let named = table["format"]["cells"].as_array().unwrap().iter().filter(|cell| cell["column"] == 0).all(|cell| cell["style"]["text_style"]["bold"] == true);
-        (table["id"].as_str().unwrap().to_owned(), named)
+        assert_eq!(table["id"], "s1-primary");
+        let shared = elements(&output["deck"]).any(|(_, element)| element["id"] == "s1-support");
+        (shared, named)
     };
-    assert_eq!([6, 7, 9].map(look), [("s1-table", true), ("s1-primary", true), ("s1-table", false)].map(|(id, named)| (id.to_owned(), named)));
+    assert_eq!([6, 7, 9].map(look), [(false, true), (true, true), (false, false)]);
 }
 
 #[test]
@@ -154,4 +157,39 @@ fn legacy_compilation_is_unchanged_without_a_preset_and_preset_errors_are_action
     long.sections[6].body = vec!["\u{9577}\u{3044}\u{6587}\u{7ae0}\u{3002}".repeat(48); 4];
     let error = compile_report_with(&long, &CompileOptions { design_preset: Some("luxury".into()) }).unwrap_err().to_string();
     assert!(error.contains("report.sections[6] does not fit the luxury design") && error.contains("text/reading"), "{error}");
+}
+
+/// The names of a report say what an element shows, and those of a composed slide where it stands. The colors that another theme gives to the words do not depend on that.
+#[test]
+fn another_theme_colors_a_report_and_a_composed_slide_alike() {
+    let entries = [("Rent", "It goes up by a tenth."), ("Power", "It stays as it is."), ("Water", "It falls a little.")];
+    let numbers = [("Rent", "800"), ("Power", "270"), ("Water", "90")];
+    let slots = |name: &str, block: &dyn Fn(usize) -> Value| (0..3).map(|at| (format!("{name}-{}", at + 1), block(at))).collect::<serde_json::Map<_, _>>();
+    let card = |at: usize| json!({"kind": "cards", "items": [{"label": entries[at].0, "detail": entries[at].1}]});
+    let number = |at: usize| json!({"kind": "metric", "label": numbers[at].0, "value": numbers[at].1});
+    let items = json!(entries.map(|(label, detail)| json!({"label": label, "detail": detail})));
+    let metrics = json!(numbers.map(|(label, value)| json!({"label": label, "value": value})));
+    // What stands between the title and the foot, without the names.
+    let content = |deck: &Value| deck["slides"][0]["elements"].as_array().unwrap().iter().filter(|element| element["format"]["placeholder"].is_null() && !element["id"].as_str().unwrap().ends_with("-page"))
+        .map(|element| { let mut element = element.clone(); element.as_object_mut().unwrap().remove("id"); element }).collect::<Vec<_>>();
+    for preset in PRESETS {
+        for (section, pattern, slots) in [
+            (json!({"title": "Costs", "layout": "columns", "items": items}), json!({"id": "columns/3"}), slots("column", &card)), (json!({"title": "Costs", "layout": "metrics", "metrics": metrics}), json!({"id": "columns/3"}), slots("column", &number)),
+            (json!({"title": "Costs", "layout": "process", "items": items}), json!({"id": "sequence/steps-h", "count": 3}), slots("step", &card)),
+        ] {
+            let report = compiled(&serde_json::from_value(json!({"title":"Costs","subtitle":"","period":"2026","source":"Synthetic","sections":[section]})).unwrap(), preset)["deck"].clone();
+            let document = execute_request(json!({"op":"create_presentation","id":"costs","title":"Costs","setup":{"design_preset":preset}})).unwrap();
+            let composed = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"compose_slide","slide_id":document["deck"]["slides"][0]["id"],"id":"c","spec":{"title":"Costs","footer":"Costs","pattern":pattern,"slots":slots}}]})).unwrap()["document"]["deck"].clone();
+            assert_eq!(content(&report), content(&composed), "{preset}: {section}");
+            // On a pale accent the numbers and the names of the cards need the ink, and on a dark one they get the accent back.
+            for accents in [["FFE000", "FFD54F"], ["1D3557", "7A1FA2"]] {
+                let turned = |deck: &Value| {
+                    let mut theme = deck["design"]["theme"].clone();
+                    for (name, color) in ["accent1", "accent2"].iter().zip(accents) { theme["colors"][*name] = json!(color); }
+                    execute_request(json!({"op":"apply_theme","deck":deck,"theme":theme})).unwrap()
+                };
+                assert_eq!(content(&turned(&report)), content(&turned(&composed)), "{preset} {accents:?}: {section}");
+            }
+        }
+    }
 }

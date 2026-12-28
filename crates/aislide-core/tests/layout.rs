@@ -60,7 +60,8 @@ fn long_metric_values_are_measured_into_their_fixed_frames() {
     ]);
     let compiled = execute_request(json!({"op":"compile","report":report})).unwrap();
     let measured = execute_request(json!({"op":"measure_layout","deck":compiled["deck"]})).unwrap();
-    assert!(!measured["measurements"].as_array().unwrap().iter().any(|entry| entry["element_id"].as_str().unwrap().starts_with("metric-value") && entry["overflow"] == true));
+    let values: Vec<_> = measured["measurements"].as_array().unwrap().iter().filter(|entry| entry["element_id"].as_str().unwrap().ends_with(".value")).collect();
+    assert!(values.len() >= 4 && values.iter().all(|entry| entry["overflow"] != true), "{values:?}");
 }
 
 fn measure_elements(elements: serde_json::Value) -> serde_json::Value {

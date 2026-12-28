@@ -1,4 +1,4 @@
-﻿use crate::{graphs::{GraphDirection, GraphEdge, GraphIcon, GraphLayoutGroup, GraphLayoutNode}, model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, valid_text, validate_deck, validate_rows}, parts::{state::PartInstance, PartData}, Error, Result};
+﻿use crate::{graphs::{GraphDirection, GraphEdge, GraphIcon, GraphLayoutGroup, GraphLayoutNode}, model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, valid_text, validate_deck, validate_rows}, parts::{state::PartInstance, PartData}, report_design::line_ids, Error, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -394,17 +394,12 @@ fn notes(report: &ReportInput, section: &Section) -> String {
     if given.windows(own.len()).any(|lines| lines == own) { said } else { format!("{said}\n\n{source}") }
 }
 
-/// What the design of a report calls an element of the slide with the ID `slide`, such as `column-1` for `s2-column-1`. An element that somebody has drawn or copied there has no such
-/// name.
+/// What a report calls an element of the slide with the ID `slide`, such as `i3.card` for `s2-i3.card` and, in a design, `title` for `s2-title`. An element that somebody has drawn or
+/// copied there has no such name.
 pub(crate) fn designed_name<'a>(slide: &str, id: &'a str) -> Option<&'a str> { id.strip_prefix(slide)?.strip_prefix('-').filter(|_| !is_fixed(id)) }
 
-/// Whether an element has one of the names with a hyphen that the fixed layouts give. The ID of a section can be the first word of such a name, as `data` is in `data-table`,
-/// but not `metric` (`ids::check_report`).
-fn is_fixed(id: &str) -> bool {
-    const NAMES: [&str; 5] = ["footer-rule", "coral-rule", "data-table", "data-chart", "statement-area"];
-    const COUNTED: [&str; 6] = ["number", "rule", "body", "process-node", "process-text", "process-link"];
-    NAMES.contains(&id) || id.rsplit_once('-').is_some_and(|(name, number)| COUNTED.contains(&name) && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-}
+/// Whether an element has one of the names with a hyphen that the fixed layouts give. The ID of a section can be the first word of such a name, as `data` is in `data-table`.
+fn is_fixed(id: &str) -> bool { ["footer-rule", "coral-rule", "data-table", "data-chart", "statement-area"].contains(&id) }
 
 /// A slide of a report before anything is on it. It has the ID of its section, which has one by then (`ids::filled`).
 pub(crate) fn slide(report: &ReportInput, section: &Section) -> Slide {
@@ -506,6 +501,8 @@ pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
         validate_section(index, section)?;
         require_fixed(index, section)?;
         issues.extend(unused(index, section, false));
+        // What shows a metric or a line of the body is named after it, as in a design.
+        let own = |item: &str, role: &str| format!("{}-{item}.{role}", section.id);
         let footer = foot_line(report, section);
         let mut elements = vec![
             rect("accent", [64.0, 52.0, 40.0, 5.0], TEAL),
@@ -534,11 +531,11 @@ pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
                 for (metric_index, metric) in section.metrics.iter().enumerate() {
                     let left = 64.0 + metric_index as f64 * column;
                     let width = column - GAP - 2.0 * side;
-                    elements.push(ground(&format!("metric-area-{metric_index}"), [left, 246.0, column - GAP, 278.0]));
+                    elements.push(ground(&own(&metric.id, "area"), [left, 246.0, column - GAP, 278.0]));
                     let size = crate::layout::fit_metric_size(&metric.value, width, 106.0)?;
                     // The value stands on the middle of the area and its label below that, so that both have room to grow.
-                    elements.push(placed(&format!("metric-value-{metric_index}"), [left + side, 262.0, width, 120.0], &metric.value, size, true, crate::model::VerticalAlign::Bottom));
-                    elements.push(text(&format!("metric-label-{metric_index}"), [left + side, 392.0, width, 116.0], &metric.label, 23.0, MUTED, false));
+                    elements.push(placed(&own(&metric.id, "value"), [left + side, 262.0, width, 120.0], &metric.value, size, true, crate::model::VerticalAlign::Bottom));
+                    elements.push(text(&own(&metric.id, "label"), [left + side, 392.0, width, 116.0], &metric.label, 23.0, MUTED, false));
                 }
                 elements.push(text("body", [64.0, 548.0, 1152.0, 87.0], &section.body.join("\n"), 20.0, MUTED, false));
             }
@@ -560,11 +557,11 @@ pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
             Layout::Columns => {
                 if section.body.is_empty() { return Err(Error::Invalid("columns layout requires body blocks".into())); }
                 let column = 1152.0 / section.body.len() as f64;
-                for (body_index, body) in section.body.iter().enumerate() {
+                for (body_index, (body, line)) in section.body.iter().zip(line_ids(&section.body)).enumerate() {
                     let left = 64.0 + body_index as f64 * column;
-                    elements.push(text(&format!("number-{body_index}"), [left, 246.0, column - 30.0, 72.0], &format!("{:02}", body_index + 1), 42.0, if body_index % 2 == 0 { TEAL } else { CORAL }, true));
-                    elements.push(rect(&format!("rule-{body_index}"), [left, 337.0, column - 32.0, 2.0], "DDE4E1"));
-                    elements.push(text(&format!("body-{body_index}"), [left, 362.0, column - 40.0, 250.0], body, 25.0, INK, false));
+                    elements.push(text(&own(&line, "number"), [left, 246.0, column - 30.0, 72.0], &format!("{:02}", body_index + 1), 42.0, if body_index % 2 == 0 { TEAL } else { CORAL }, true));
+                    elements.push(rect(&own(&line, "rule"), [left, 337.0, column - 32.0, 2.0], "DDE4E1"));
+                    elements.push(text(&own(&line, "card"), [left, 362.0, column - 40.0, 250.0], body, 25.0, INK, false));
                 }
             }
             Layout::Statement => {
@@ -579,7 +576,16 @@ pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
             Layout::Section | Layout::Agenda | Layout::Quote | Layout::Timeline | Layout::Image | Layout::Diagram | Layout::Closing => {}
         }
         if let Some(title) = elements.iter_mut().find(|element| element.bounds().0 == "title") { crate::line_ends::pause(title, &Default::default())?; }
-        slides.push(Slide { elements, ..slide(report, section) });
+        let mut slide = Slide { elements, ..slide(report, section) };
+        if section.layout == Layout::Process {
+            let lines = line_ids(&section.body);
+            crate::report_names::rename(&mut slide, &|name| {
+                let (what, step) = name.strip_prefix("process-")?.split_once('-')?;
+                let step: usize = step.parse().ok()?;
+                Some(if what == "link" { format!("{}-{}.to.{}", section.id, lines[step], lines[step + 1]) } else { own(&lines[step], what) })
+            });
+        }
+        slides.push(slide);
     }
     let deck = Deck { version: 1, title: report.title.clone(), width: 1280, height: 720, slides, design: None, embedded_fonts: Vec::new(), auxiliary_design: None };
     validate_deck(&deck)?;
@@ -638,4 +644,36 @@ pub fn sample_report() -> ReportInput {
         sections[index].rows = rows.into_iter().map(|row| row.into_iter().map(String::from).collect()).collect();
     }
     ReportInput { title: "Quarterly performance".into(), subtitle: "An evidence-led view of growth, efficiency and the next quarter.".into(), period: "Q3 2026 / DEMO REPORT".into(), source: "AISlide built-in synthetic demonstration data. No external factual claims.".into(), sections }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_element_of_a_report_begins_with_the_id_of_its_slide() {
+        for (slide, id, expected) in [
+            ("s2", "s2-title", Some("title")), ("s2", "s2-i3.card", Some("i3.card")), ("s2", "s2-primary.i3.text", Some("primary.i3.text")), ("s2", "s2-", Some("")), ("s2", "s12-title", None), ("s2", "s02-title", None),
+            ("s2", "s2.title", None), ("s2", "slide-2", None), ("s2", "copy", None), ("s2", "title", None), ("costs-2027", "costs-2027-i3.card", Some("i3.card")), ("costs", "costs-costs-total.value", Some("costs-total.value")),
+            // The ID of a section can be the first word of a name in the fixed layouts.
+            ("data", "data-table", None), ("data", "data-primary", Some("primary")), ("statement", "statement-area", None), ("process", "process", None), ("metric", "metric-i3.label", Some("i3.label")),
+        ] { assert_eq!(designed_name(slide, id), expected, "{slide}: {id}"); }
+    }
+
+    #[test]
+    fn a_fixed_layout_names_what_it_shows_by_metrics_and_lines() {
+        let sections = [
+            Section { metrics: vec![Metric { id: "costs-total".into(), label: "All costs".into(), value: "800".into(), ..Default::default() }, Metric { id: "total".into(), label: "All sales".into(), value: "900".into(), ..Default::default() }], id: "costs".into(), ..Section::new("Costs", Layout::Metrics) },
+            Section { body: vec!["Read".into(), "Sort".into()], id: "way".into(), ..Section::new("The way", Layout::Process) },
+        ];
+        let report = ReportInput { title: "Costs".into(), subtitle: String::new(), period: String::new(), source: "Synthetic".into(), sections: sections.into() };
+        let compiled = compile_report(&report).unwrap();
+        let names = |slide: usize| crate::model::element_list(&compiled.deck.slides[slide].elements).into_iter().map(|element| element.bounds().0.to_owned()).filter(|id| id.contains('.')).collect::<Vec<_>>();
+        assert_eq!(names(0), ["costs-costs-total.area", "costs-costs-total.value", "costs-costs-total.label", "costs-total.area", "costs-total.value", "costs-total.label"]);
+        let [read, sort] = <[String; 2]>::try_from(line_ids(&report.sections[1].body)).unwrap();
+        assert_eq!(names(1), [format!("way-{read}.node"), format!("way-{read}.text"), format!("way-{read}.to.{sort}"), format!("way-{sort}.node"), format!("way-{sort}.text")]);
+        // The arrow leads from one box to the other under their new names.
+        let ends = crate::model::element_list(&compiled.deck.slides[1].elements).into_iter().find_map(|element| match element { Element::Connector { start: Some(start), end: Some(end), .. } => Some([start.element_id.clone(), end.element_id.clone()]), _ => None });
+        assert_eq!(ends, Some([format!("way-{read}.node"), format!("way-{sort}.node")]));
+    }
 }

@@ -10,6 +10,7 @@ use crate::{
     model::{ChartOptions, Deck, Element, Issue, Slide, validate_deck, validate_rows},
     parts::{state::{NativeRegenerationGuard, PartInstance}, AgendaItem, EditorialStep, IconRow, MilestoneEvent, PartData, PartSpec},
     report::{foot_line, slide, unused, CompiledReport, Layout, ReportGraph, ReportImage, ReportInput, ReportItem, Section},
+    report_names::rename,
     rich_text::{RichParagraph, Spacing},
     Error, Result,
 };
@@ -29,11 +30,33 @@ struct Candidate {
     slots: Slots,
     /// The icons of the items have no place in it.
     plain: bool,
+    /// The IDs of the items, the metrics or the lines of the body that have slots of their own, in the order of these.
+    items: Vec<String>,
+}
+
+/// What stands behind the name of a slot in those of the elements that are drawn for it.
+const SUFFIXES: [&str; 10] = ["icon-disc", "icon", "head", "value", "label", "detail", "caption", "surface", "separator", "number"];
+
+/// Which one of the items of a section a slot shows, and what it is of that if there are several for each.
+fn shows<'a>(pattern: &str, slot: &'a str) -> Option<(usize, &'a str)> {
+    let (kind, number) = match slot {
+        "left" | "metric" => return Some((0, "")),
+        "right" => return Some((1, "")),
+        _ => slot.split_once('-')?,
+    };
+    if kind == "cell" {
+        let (row, column) = number.split_once('-')?;
+        let (row, column): (usize, usize) = (row.parse().ok()?, column.parse().ok()?);
+        let columns = if pattern == "grid/3x2" { 3 } else { 2 };
+        return Some((row.checked_sub(1)? * columns + column.checked_sub(1)?, ""));
+    }
+    let role = match kind { "column" | "item" | "insight" | "action" | "metric" | "step" => "", "label" | "detail" => kind, "marker" => "number", _ => return None };
+    Some((number.parse::<usize>().ok()?.checked_sub(1)?, role))
 }
 
 impl Candidate {
     fn new(id: &str, count: Option<usize>, entries: Vec<(String, CompositionBlock)>) -> Self {
-        Self { choice: PatternChoice { id: id.into(), count, mirror: false, message_band: false, lead: false }, slots: entries.into_iter().collect(), plain: false }
+        Self { choice: PatternChoice { id: id.into(), count, mirror: false, message_band: false, lead: false }, slots: entries.into_iter().collect(), plain: false, items: Vec::new() }
     }
 
     /// With the body in the band below the content.
@@ -46,10 +69,29 @@ impl Candidate {
     }
 
     fn plain(mut self) -> Self { self.plain = true; self }
+
+    fn of(mut self, ids: &[String]) -> Self { self.items = ids.to_vec(); self }
+
+    /// What an element is called on the slide of a report (`report_names`) that the composer has named by its slot: by the item that it shows, or by a place that every
+    /// arrangement has. `None` for one that keeps its name.
+    fn called(&self, own: &str) -> Option<String> {
+        let pattern = self.choice.id.as_str();
+        // What leads from one step to the next: an arrow between two cards, or the line between two numbers.
+        if let Some(step) = own.strip_prefix("connector-").or_else(|| own.strip_prefix("line-").filter(|_| pattern == "sequence/steps-v")) {
+            let step: usize = step.parse().ok()?;
+            return Some(format!("{}.to.{}", self.items.get(step.checked_sub(1)?)?, self.items.get(step)?));
+        }
+        let (slot, suffix) = SUFFIXES.iter().find_map(|suffix| Some((own.strip_suffix(suffix)?.strip_suffix('-')?, *suffix))).unwrap_or((own, ""));
+        if let Some((id, role)) = shows(pattern, slot).and_then(|(at, role)| Some((self.items.get(at)?, role))) {
+            return Some(format!("{id}.{}", if !suffix.is_empty() { suffix } else if !role.is_empty() { role } else { "card" }));
+        }
+        let place = match slot { "table" | "chart" | "left" => "primary", "right" => "support", _ => return None };
+        Some(if suffix.is_empty() { place.into() } else { format!("{place}-{suffix}") })
+    }
 }
 
 /// A section as it stands on its slide.
-struct Placed { slide: Slide, parts: Vec<PartInstance>, plain: bool, size: f64 }
+struct Placed<'a> { slide: Slide, parts: Vec<PartInstance>, candidate: &'a Candidate, size: f64 }
 
 fn slot(id: impl Into<String>, block: CompositionBlock) -> (String, CompositionBlock) { (id.into(), block) }
 
@@ -94,17 +136,24 @@ fn heading(entry: &str) -> Option<(&str, &str)> {
     (!label.is_empty() && !detail.is_empty()).then_some((label, detail))
 }
 
-/// The strings of a body as items, where there are several and all of them have a heading. A string has no ID, so its heading gives the item one: with the same heading it is
-/// the same one, wherever it stands and whatever is said below.
-fn named(body: &[String]) -> Option<Vec<ReportItem>> {
-    if body.len() < 2 { return None; }
+/// What the strings of a body are known by, for they have no IDs. With the same heading it is the same one, wherever it stands and whatever is said below. Without one, or
+/// where several have the same, all of its words tell which one it is, and only strings that say the same are told apart by their order.
+pub(crate) fn line_ids(body: &[String]) -> Vec<String> {
+    let headings: Vec<Option<&str>> = body.iter().map(|entry| heading(entry).map(|(label, _)| label)).collect();
     let mut known: BTreeMap<String, usize> = BTreeMap::new();
-    body.iter().map(|entry| heading(entry).map(|(label, detail)| {
-        let id = format!("w{}", &format!("{:x}", Sha256::digest(label))[..8]);
+    body.iter().zip(&headings).map(|(entry, own)| {
+        let words = own.filter(|_| headings.iter().filter(|other| *other == own).count() == 1).unwrap_or(entry.trim());
+        let id = format!("w{}", &format!("{:x}", Sha256::digest(words))[..8]);
         let count = known.entry(id.clone()).or_default();
         *count += 1;
-        ReportItem { id: if *count > 1 { format!("{id}-{count}") } else { id }, label: label.into(), detail: detail.into(), ..Default::default() }
-    })).collect()
+        if *count > 1 { format!("{id}-{count}") } else { id }
+    }).collect()
+}
+
+/// The strings of a body as items, where there are several and all of them have a heading.
+fn named(body: &[String]) -> Option<Vec<ReportItem>> {
+    if body.len() < 2 { return None; }
+    body.iter().zip(line_ids(body)).map(|(entry, id)| heading(entry).map(|(label, detail)| ReportItem { id, label: label.into(), detail: detail.into(), ..Default::default() })).collect()
 }
 
 /// The strings of a body with their headings, if all of them have one, on lines of their own.
@@ -192,6 +241,7 @@ impl Setting<'_> {
         let (body, items) = if steps.is_empty() { (&section.body[..], &section.items[..]) } else { (&[][..], &steps[..]) };
         let spoken = !body.iter().all(|entry| entry.trim().is_empty());
         let cards: Vec<CompositionBlock> = items.iter().map(item_card).collect();
+        let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
         Ok(match section.layout {
             Layout::Cover => Vec::new(),
             Layout::Section => {
@@ -245,11 +295,11 @@ impl Setting<'_> {
                 list.extend(icon_rows(items).filter(|_| !icons));
                 // Five of which some have no explanation, or one that is too long for a list.
                 if items.len() == 5 && !short { list.push(Candidate::new("grid/3x2", None, grid(3, &cards))); }
-                list.into_iter().map(|candidate| candidate.banded(body)).collect()
+                list.into_iter().map(|candidate| candidate.of(&ids).banded(body)).collect()
             }
             Layout::Columns => {
                 if body.is_empty() { return Err(Error::Invalid("columns layout requires body blocks".into())); }
-                let body = &on_lines(body);
+                let (ids, body) = (line_ids(body), &on_lines(body));
                 let cards: Vec<CompositionBlock> = body.iter().map(|entry| card(entry)).collect();
                 let mut list = match body.len() {
                     1 => vec![Candidate::new("text/reading", None, vec![slot("body", reading(body))])],
@@ -261,7 +311,7 @@ impl Setting<'_> {
                     _ => vec![Candidate::new("grid/2x2", None, grid(2, &cards)), Candidate::new("columns/4", None, numbered("column", &cards))],
                 };
                 if body.len() > 2 { list.extend(label_detail(body.iter().map(|entry| entry.split_once('\n')))); }
-                list
+                list.into_iter().map(|candidate| candidate.of(&ids)).collect()
             }
             Layout::Metrics => self.metrics(section, &path)?,
             Layout::Table => {
@@ -284,7 +334,7 @@ impl Setting<'_> {
                     (0, false) => {
                         let [narrow, broad] = beside(reading(body));
                         let mut list = vec![narrow];
-                        if (2..=4).contains(&body.len()) { list.push(below(&on_lines(body).iter().map(|entry| card(entry)).collect::<Vec<_>>())); }
+                        if (2..=4).contains(&body.len()) { list.push(below(&on_lines(body).iter().map(|entry| card(entry)).collect::<Vec<_>>()).of(&line_ids(body))); }
                         list.push(broad);
                         list
                     }
@@ -298,7 +348,7 @@ impl Setting<'_> {
                             Some(chart) if chart.categories.len() > 8 && !chart.kind.is_polar() => [row, column, narrow, broad],
                             _ => [column, row, narrow, broad],
                         };
-                        list.into_iter().flatten().map(|candidate| candidate.banded(body)).collect()
+                        list.into_iter().flatten().map(|candidate| candidate.of(&ids).banded(body)).collect()
                     }
                 }
             }
@@ -310,19 +360,19 @@ impl Setting<'_> {
                 let names: Vec<String> = items.iter().enumerate().map(|(index, item)| format!("{}. {}", index + 1, item.label.trim())).collect();
                 list.extend(label_detail(names.iter().zip(items).map(|(name, item)| Some((name.as_str(), item.detail.as_str())))).map(Candidate::plain));
                 list.extend(rail(items).map(Candidate::plain));
-                list.into_iter().map(|candidate| candidate.banded(body)).collect()
+                list.into_iter().map(|candidate| candidate.of(&ids).banded(body)).collect()
             }
             Layout::Process => {
                 let steps: Vec<CompositionBlock> = body.iter().map(|entry| one_card(CardItem { label: entry.trim().into(), ..Default::default() })).collect();
                 let rows: Vec<CompositionBlock> = body.iter().map(|entry| CompositionBlock::Text { paragraphs: lines(entry.trim()) }).collect();
-                vec![Candidate::new("sequence/steps-h", Some(body.len()), numbered("step", &steps)), Candidate::new("sequence/steps-v", Some(body.len()), numbered("step", &rows))]
+                [("sequence/steps-h", &steps), ("sequence/steps-v", &rows)].map(|(id, blocks)| Candidate::new(id, Some(body.len()), numbered("step", blocks)).of(&line_ids(body))).into()
             }
             Layout::Timeline => {
                 let events = items.iter().enumerate().map(|(index, item)| MilestoneEvent { date: item.date.trim().into(), label: item.label.trim().into(), detail: item.detail.trim().into(), emphasis: section.highlight == Some(index), id: item.id.clone() }).collect();
                 let line = part("flow/milestones", PartData::Milestones { events, spacing: Default::default() });
                 vec![Candidate::new("focus/full", None, vec![slot("primary", line)]).banded(body)]
             }
-            Layout::Image => match &section.image { Some(image) => pictured(section, image, &cards)?, None => Vec::new() },
+            Layout::Image => match &section.image { Some(image) => pictured(section, image, &cards, &ids)?, None => Vec::new() },
             Layout::Diagram => {
                 let block = match (&section.part, &section.graph) {
                     (Some(chosen), _) => match part(&chosen.preset, chosen.data.clone()) {
@@ -342,11 +392,14 @@ impl Setting<'_> {
                 let mut list = vec![divider(section, None)];
                 // Below the title there is room for two lines. More strings than that are points of their own.
                 let points: Vec<CompositionBlock> = on_lines(body).iter().filter(|entry| !entry.trim().is_empty()).map(|entry| card(entry)).collect();
-                if (3..=4).contains(&points.len()) { list.push(Candidate::new("structure/closing", Some(points.len()), with(slot("message", CompositionBlock::Statement { text: section.title.clone() }), numbered("action", &points)))); }
+                if (3..=4).contains(&points.len()) {
+                    let ids = line_ids(&body.iter().filter(|entry| !entry.trim().is_empty()).cloned().collect::<Vec<_>>());
+                    list.push(Candidate::new("structure/closing", Some(points.len()), with(slot("message", CompositionBlock::Statement { text: section.title.clone() }), numbered("action", &points))).of(&ids));
+                }
                 list
             }
             Layout::Closing => {
-                let said = |text: String| Candidate::new("structure/closing", Some(items.len()), with(slot("message", CompositionBlock::Statement { text }), numbered("action", &cards)));
+                let said = |text: String| Candidate::new("structure/closing", Some(items.len()), with(slot("message", CompositionBlock::Statement { text }), numbered("action", &cards))).of(&ids);
                 let mut titled = said(section.title.clone());
                 if !spoken { return Ok(vec![titled]); }
                 // The title stays the sentence of the slide, and the body leads from it to the next steps. A body that is too long for that
@@ -369,12 +422,13 @@ impl Setting<'_> {
     fn metrics(&self, section: &Section, path: &str) -> Result<Vec<Candidate>> {
         if section.metrics.is_empty() { return Err(Error::Invalid("metrics layout requires metrics".into())); }
         let body = &section.body;
+        let ids: Vec<String> = section.metrics.iter().map(|metric| metric.id.clone()).collect();
         let metrics: Vec<CompositionBlock> = section.metrics.iter().map(|metric| CompositionBlock::Metric { value: metric.value.clone(), label: metric.label.clone(), detail: metric.detail.trim().into(), icon: metric.icon.clone() }).collect();
         if section.chart.is_some() {
             if metrics.len() < 2 { return Err(Error::Invalid(format!("{path}.metrics: 2-4 metrics stand above a chart; for one, use a chart section and say it in an item"))); }
-            return Ok(vec![Candidate::new("compound/kpi-chart", Some(metrics.len()), with(slot("chart", chart(section, self.theme)?), numbered("metric", &metrics))).banded(body)]);
+            return Ok(vec![Candidate::new("compound/kpi-chart", Some(metrics.len()), with(slot("chart", chart(section, self.theme)?), numbered("metric", &metrics))).of(&ids).banded(body)]);
         }
-        Ok(match metrics.len() {
+        let list = match metrics.len() {
             1 => match body.len() {
                 0 => return Err(Error::Invalid(format!("{path}.body: a single metric needs a body string with its definition or evidence"))),
                 1 => vec![Candidate::new("split/1-1", None, vec![slot("left", metrics[0].clone()), slot("right", reading(body))])],
@@ -387,7 +441,8 @@ impl Setting<'_> {
             2 => vec![Candidate::new("split/1-1", None, vec![slot("left", metrics[0].clone()), slot("right", metrics[1].clone())]).banded(body)],
             3 => vec![Candidate::new("columns/3", None, numbered("column", &metrics)).banded(body)],
             _ => vec![Candidate::new("grid/2x2", None, grid(2, &metrics)).banded(body), Candidate::new("columns/4", None, numbered("column", &metrics)).banded(body)],
-        })
+        };
+        Ok(list.into_iter().map(|candidate| candidate.of(&ids)).collect())
     }
 
     /// Sets one section on the last slide of the deck, which has nothing on it yet, and says what it had to leave out.
@@ -396,20 +451,21 @@ impl Setting<'_> {
         let chrome = Chrome { title: &section.title, footer: if stands_alone(section) { "" } else { &source }, number: Some((id, index + 1)), layouts: self.layouts };
         let (blank, kept) = (deck.slides[index].clone(), parts.len());
         let mut failure = None;
-        // The first way whose text is large enough, or else the one that has the largest.
-        let mut best: Option<Placed> = None;
         let candidates = self.candidates(section, index)?;
+        // The first way whose text is large enough, or else the one that has the largest.
+        let mut best: Option<Placed<'_>> = None;
         // A table is set densely only where none of them has room for it as usual.
         let densely = candidates.iter().filter(|_| section.layout == Layout::Table).map(|candidate| (candidate, true));
         for (candidate, dense) in candidates.iter().map(|candidate| (candidate, false)).chain(densely) {
             deck.slides[index] = blank.clone();
             parts.truncate(kept);
             let placed = build_with(self.tokens, self.theme, id, &chrome, &candidate.choice, &candidate.slots, dense)
+                .map(|mut built| { for (name, _) in &mut built.parts { if *name == format!("{id}-part") { *name = format!("{id}-primary"); } } built })
                 .and_then(|built| place(deck, parts, index, id, built, self.tokens.layout_id.clone(), self.tokens, self.theme, &mut NativeRegenerationGuard::unbound()));
             match placed {
                 Ok(()) => {
                     let size = smallest(&deck.slides[index].elements, 1.0, false);
-                    if best.as_ref().is_none_or(|best| size > best.size) { best = Some(Placed { slide: deck.slides[index].clone(), parts: parts[kept..].to_vec(), plain: candidate.plain, size }); }
+                    if best.as_ref().is_none_or(|best| size > best.size) { best = Some(Placed { slide: deck.slides[index].clone(), parts: parts[kept..].to_vec(), candidate, size }); }
                     if size >= READABLE { break; }
                 }
                 Err(error) => failure = Some((candidate.choice.id.clone(), error)),
@@ -419,7 +475,9 @@ impl Setting<'_> {
         let Some(best) = best else { return Err(self.refusal(section, index, failure)); };
         deck.slides[index] = best.slide;
         parts.extend(best.parts);
-        let icons = best.plain && section.items.iter().any(|item| item.icon.is_some());
+        // The composer, its messages and the texts beside a diagram go by the slots, so the names of the report come last.
+        rename(&mut deck.slides[index], &|name| Some(format!("{id}-{}", best.candidate.called(name.strip_prefix(id.as_str())?.strip_prefix('-')?)?)));
+        let icons = best.candidate.plain && section.items.iter().any(|item| item.icon.is_some());
         Ok(icons.then(|| Issue { severity: "warning".into(), code: "SECTION_ICONS_LEFT_OUT".into(), message: format!("report.sections[{index}].items: with icons the texts do not fit in the {} design, so the slide shows the items without them; shorten the details to keep the icons", self.preset) }).into_iter().collect())
     }
 
@@ -523,7 +581,7 @@ fn chart(section: &Section, theme: &Theme) -> Result<CompositionBlock> {
 }
 
 /// A picture with what there is to say about it. Its form decides where the words stand.
-fn pictured(section: &Section, image: &ReportImage, cards: &[CompositionBlock]) -> Result<Vec<Candidate>> {
+fn pictured(section: &Section, image: &ReportImage, cards: &[CompositionBlock], ids: &[String]) -> Result<Vec<Candidate>> {
     let info = crate::media::inspect_raster(&image.base64, &image.mime_type)?;
     let ratio = f64::from(info.width) / f64::from(info.height);
     let picture = CompositionBlock::Image { base64: image.base64.clone(), mime_type: image.mime_type.clone(), alt: image.alt.trim().into(), fit: ImageFit::Auto, caption: image.caption.trim().into() };
@@ -541,9 +599,10 @@ fn pictured(section: &Section, image: &ReportImage, cards: &[CompositionBlock]) 
         return Ok(list);
     }
     let mut list = Vec::new();
-    let below = || Candidate::new("stack/2-1", Some(items.len()), with(slot("primary", picture.clone()), numbered("insight", cards)));
+    let below = || Candidate::new("stack/2-1", Some(items.len()), with(slot("primary", picture.clone()), numbered("insight", cards))).of(ids);
     if ratio >= 2.2 && items.len() > 1 { list.push(below()); }
-    if ratio >= 1.2 && (2..=3).contains(&items.len()) { list.push(Candidate::new("compound/main-stack", Some(items.len()), with(slot("primary", picture.clone()), numbered("insight", cards)))); }
+    if ratio >= 1.2 && (2..=3).contains(&items.len()) { list.push(Candidate::new("compound/main-stack", Some(items.len()), with(slot("primary", picture.clone()), numbered("insight", cards))).of(ids)); }
+    // All items are one text here, and the picture can stand on the left.
     list.extend(halves.iter().map(|id| beside(id, &headed_text(items)).plain()));
     Ok(list.into_iter().map(|candidate| candidate.banded(body)).collect())
 }
@@ -553,7 +612,7 @@ fn explained(diagram: CompositionBlock, body: &[String]) -> Vec<Candidate> {
     if body.is_empty() { return vec![Candidate::new("focus/full", None, vec![slot("primary", diagram)])]; }
     let below = Candidate::new("focus/full-band", None, vec![slot("primary", diagram.clone()), slot("message", CompositionBlock::Callout { text: body.join("\n") })]);
     let mut list: Vec<Candidate> = ["split/2-1", "split/3-2"].into_iter().map(|id| Candidate::new(id, None, vec![slot("primary", diagram.clone()), slot("support", reading(body))])).collect();
-    if (2..=4).contains(&body.len()) { list.push(Candidate::new("stack/2-1", Some(body.len()), with(slot("primary", diagram.clone()), numbered("insight", &body.iter().map(|entry| card(entry)).collect::<Vec<_>>())))); }
+    if (2..=4).contains(&body.len()) { list.push(Candidate::new("stack/2-1", Some(body.len()), with(slot("primary", diagram.clone()), numbered("insight", &body.iter().map(|entry| card(entry)).collect::<Vec<_>>()))).of(&line_ids(body))); }
     list.insert(if body.len() == 1 && wide(&body[0]) <= SENTENCE { 0 } else { list.len() }, below);
     list
 }
@@ -625,7 +684,36 @@ mod tests {
         assert!(was.iter().all(|id| id.len() == 9 && id.starts_with('w') && crate::ids::check_id(id)), "{was:?}");
         // Another explanation, another place and another step change nothing, and another heading is another step.
         assert_eq!(ids(&["Try\nthree teams", "Ask: everybody", "Measure: a month"])[..], [was[1].clone(), ids(&["Ask: nobody", "Decide: now"])[0].clone(), was[0].clone()]);
-        // The second one with the same heading has the number of its place among them.
-        assert_eq!(ids(&["Try: one team", "Try: all teams"]), [was[1].clone(), format!("{}-2", was[1])]);
+        // With the same heading all of their words tell them apart, and only the same words count.
+        let twice = ids(&["Try: one team", "Try: all teams", "Decide: in May"]);
+        assert_eq!((ids(&["Try: all teams", "Decide: in June", "Try: one team"]), twice.contains(&was[1])), (vec![twice[1].clone(), was[2].clone(), twice[0].clone()], false));
+        assert_eq!(ids(&["Try: one team"; 2]), [twice[0].clone(), format!("{}-2", twice[0])]);
+        // A line without a heading is known by what it says.
+        let lines = |body: &[&str]| line_ids(&body.iter().map(|entry| (*entry).to_owned()).collect::<Vec<_>>());
+        assert_eq!(lines(&["Rent goes up", "Power: 270"])[..], [lines(&["Rent goes up"])[0].clone(), lines(&["Power: 280"])[0].clone()]);
+        assert_ne!(lines(&["Rent goes up"]), lines(&["Rent goes down"]));
+    }
+
+    #[test]
+    fn a_slot_shows_the_item_at_its_place() {
+        for (pattern, slot, expected) in [
+            ("split/1-1", "left", Some((0, ""))), ("split/1-1", "right", Some((1, ""))), ("focus/kpi-hero", "metric", Some((0, ""))), ("columns/3", "column-1", Some((0, ""))), ("columns/3", "column-10", Some((9, ""))),
+            ("grid/2x2", "cell-2-1", Some((2, ""))), ("grid/3x2", "cell-2-1", Some((3, ""))), ("text/label-detail", "detail-2", Some((1, "detail"))), ("sequence/steps-v", "marker-3", Some((2, "number"))),
+            ("columns/3", "column-0", None), ("columns/3", "column", None), ("columns/3", "column-1-2", None), ("grid/2x2", "cell-2", None), ("focus/full", "primary", None), ("columns/3", "message", None),
+        ] { assert_eq!(shows(pattern, slot), expected, "{pattern} {slot}"); }
+    }
+
+    #[test]
+    fn an_element_is_called_by_the_item_that_it_shows() {
+        let [one, two] = [&["i2".to_owned()][..], &["i2".to_owned(), "i3".to_owned()]];
+        for (pattern, items, own, expected) in [
+            ("columns/3", two, "column-1", Some("i2.card")), ("columns/3", two, "column-2-icon-disc", Some("i3.icon-disc")), ("columns/3", two, "column-2-icon", Some("i3.icon")), ("columns/3", two, "column-3", None),
+            ("text/label-detail", two, "label-1", Some("i2.label")), ("sequence/steps-v", two, "marker-2", Some("i3.number")), ("sequence/steps-h", two, "step-2-number", Some("i3.number")),
+            ("sequence/steps-h", two, "connector-1", Some("i2.to.i3")), ("sequence/steps-h", two, "connector-2", None), ("sequence/steps-v", two, "line-1", Some("i2.to.i3")), ("text/label-detail", two, "line-1", None),
+            // One number with a text beside it, a picture on the left, and what has the same name in every arrangement.
+            ("split/1-1", one, "left-value", Some("i2.value")), ("split/1-1", one, "right", Some("support")), ("split/1-1", &[], "left", Some("primary")), ("split/1-1", &[], "left-caption", Some("primary-caption")),
+            ("compound/kpi-chart", two, "chart", Some("primary")), ("compare/table-full", &[], "table", Some("primary")), ("split/2-1", two, "primary-caption", None), ("columns/3", two, "message", None), ("columns/3", two, "title", None),
+            ("focus/full", two, "primary.i2.text", None), ("focus/full", two, "primary-4f0c2a9b1e-7", None),
+        ] { assert_eq!(Candidate::new(pattern, None, Vec::new()).of(items).called(own).as_deref(), expected, "{pattern} {own}"); }
     }
 }

@@ -89,12 +89,10 @@ pub(crate) fn check_id(id: &str) -> bool {
     id.len() <= MAX_ID && id.starts_with(|first: char| first.is_ascii_lowercase()) && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') && !is_numbered(id, "slide-") && id != "to"
 }
 
-fn invalid(id: &str, what: &str) -> Error { Error::Invalid(format!("ID_INVALID: \"{}\" cannot be the id of {what}; an id must be 1-{MAX_ID} ASCII small letters, digits and hyphens, the first one a letter, but neither slide-1, which is the name of a slide, nor the word to, nor metric for a section", start(id))) }
+fn invalid(id: &str, what: &str) -> Error { Error::Invalid(format!("ID_INVALID: \"{}\" cannot be the id of {what}; an id must be 1-{MAX_ID} ASCII small letters, digits and hyphens, the first one a letter, but neither slide-1, which is the name of a slide, nor the word to", start(id))) }
 
-/// Checks the IDs that a report has. One that has none is taken as it is: the core gives it one when the report is compiled, stored or changed. No section is called `metric`, for
-/// a design would give the texts of its slide names such as `metric-label-1`, which are those of the fixed layouts.
+/// Checks the IDs that a report has. One that has none is taken as it is: the core gives it one when the report is compiled, stored or changed.
 pub(crate) fn check_report(report: &ReportInput) -> Result<()> {
-    if let Some(section) = report.sections.iter().find(|section| section.id == "metric") { return Err(invalid(&section.id, "a section")); }
     let mut known = BTreeSet::new();
     for id in of_report(report) {
         if !check_id(id) { return Err(invalid(id, "a section, an item, a metric or an entry of a part")); }
@@ -221,14 +219,16 @@ pub(crate) fn moved_message(mut moved: Vec<String>, what: &str, advice: &str) ->
 
 fn moved_entries(moved: Vec<String>) -> Option<String> { moved_message(moved, "entry", "leave id out for a new one") }
 
-/// What there is to say where the items, the metrics or the entries of a section have the IDs of others of it in the changed report.
+/// What there is to say where the items, the metrics or the entries of a section, or the nodes, the edges or the groups of its graph have the IDs of others of it in the changed report.
 pub(crate) fn moved_in_report(before: &ReportInput, after: &ReportInput) -> Option<String> {
-    let of = |section: &Section| -> Vec<(String, String)> { entries(section).map(|(id, label)| (id.clone(), label.to_owned())).collect() };
-    let sections = before.sections.iter().filter_map(|section| Some([of(section), of(after.sections.iter().find(|other| other.id == section.id)?)]));
-    moved_entries(sections.flat_map(|lists| {
-        let [was, now] = lists.each_ref().map(|list| list.iter().map(|(id, label)| (id.as_str(), label.as_str())).collect::<Vec<Named<'_>>>());
-        moved(&was, &now)
-    }).collect())
+    fn of(section: &Section) -> [Vec<Named<'_>>; 4] {
+        let graph = || section.graph.iter();
+        [entries(section).map(|(id, label)| (id.as_str(), label)).collect(), graph().flat_map(|graph| &graph.nodes).map(|node| (node.id.as_str(), node.label.as_str())).collect(),
+            graph().flat_map(|graph| &graph.edges).map(|edge| (edge.id.as_str(), edge.label.as_str())).collect(), graph().flat_map(|graph| &graph.groups).map(|group| (group.id.as_str(), group.label.as_str())).collect()]
+    }
+    let sections = before.sections.iter().filter_map(|section| Some((of(section), of(after.sections.iter().find(|other| other.id == section.id)?))));
+    let moved = sections.flat_map(|(was, now)| was.into_iter().zip(now)).flat_map(|(was, now)| moved(&was, &now)).collect();
+    moved_message(moved, "entry", "leave id out for a new one, or in a graph give it one of its own")
 }
 
 /// Checks the names that the author of a new report has given. The numbers are those of the core.
@@ -484,9 +484,8 @@ mod tests {
                 assert!(error.contains(code), "{id}: {error}");
             }
         }
-        // The slide of a section has its ID, and an item or a metric stands on no slide of its own.
-        assert!(check_names(&report(json!([{"id": "metric"}]))).unwrap_err().to_string().contains("ID_INVALID"));
-        for sections in [json!([{"items": [{"id": "metric"}]}]), json!([{"metrics": [{"id": "metric"}]}])] { check_names(&report(sections)).unwrap(); }
+        // What the elements of a slide are called says nothing against an ID.
+        for sections in [json!([{"id": "metric"}]), json!([{"id": "data", "items": [{"id": "title"}]}]), json!([{"metrics": [{"id": "metric"}]}])] { check_names(&report(sections)).unwrap(); }
         // What the core has given comes back with a compiled report.
         check_report(&report(json!([{"id": "s1", "items": [{"id": "i2"}]}]))).unwrap();
         for sections in [json!([{"id": "costs"}, {"id": "costs"}]), json!([{"id": "costs", "items": [{"id": "costs"}]}]), json!([{"items": [{"id": "rent"}]}, {"metrics": [{"id": "rent"}]}])] {
@@ -630,5 +629,14 @@ mod tests {
         check_update(&known, &with("i2:Rent Heat"), &["i3".to_owned()], &gone).unwrap();
         assert!(moved_in_report(&known, &with("i2:Rent i3:Heat")).is_none());
         assert!(moved_in_report(&known, &with("i2:Heat i3:Rent")).unwrap().contains("'Rent' was i2 and is i3"));
+        // The nodes of a graph have names that its author gives. A node and an edge with the same words are two things.
+        let graph = |nodes: &str| {
+            let mut report = report(json!([{"id": "s1", "title": "Costs"}]));
+            let nodes: Vec<Value> = nodes.split(' ').map(|node| { let (id, label) = node.split_once(':').unwrap(); json!({"id": id, "label": label}) }).collect();
+            report.sections[0].graph = Some(serde_json::from_value(json!({"nodes": nodes, "edges": [{"id": "e", "source": "n1", "target": "n2", "label": "Rent"}]})).unwrap());
+            report
+        };
+        assert!(moved_in_report(&graph("n1:Rent n2:Power"), &graph("n1:Heat n2:Power")).is_none());
+        assert!(moved_in_report(&graph("n1:Rent n2:Power"), &graph("n1:People n2:Rent n3:Power")).unwrap().contains("'Rent' was n1 and is n2"));
     }
 }

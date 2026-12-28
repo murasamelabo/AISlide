@@ -59,6 +59,14 @@ fn ids(slide: &Value) -> Vec<String> { elements(slide).iter().map(|element| elem
 /// What a design calls an element of this slide, such as `s5-title`.
 fn slot_id(slide: &Value, name: &str) -> String { format!("{}-{name}", slide["id"].as_str().unwrap()) }
 
+/// The item, the metric or the line of the body that an element shows by its name, such as `i3` for `s1-i3.card` and `s1-primary.i3.text`.
+fn item_of(id: &str) -> Option<&str> { id.rsplit_once('.')?.0.rsplit(['.', '-']).next() }
+
+/// What shows the items of a slide as this, such as each `s1-i3.card`, in the order in which it is drawn.
+fn shown<'a>(slide: &'a Value, role: &str) -> Vec<&'a str> {
+    elements(slide).into_iter().map(|element| element["id"].as_str().unwrap()).filter(|id| id.split('.').count() == 2 && id.ends_with(&format!(".{role}"))).collect()
+}
+
 fn words(slide: &Value) -> String {
     elements(slide).iter().flat_map(|element| [element["text"].as_str().map(String::from), element["rows"].as_array().map(|rows| rows.iter().flat_map(|row| row.as_array().unwrap()).filter_map(|cell| cell.as_str()).collect::<Vec<_>>().join("\n"))]).flatten().collect::<Vec<_>>().join("\n")
 }
@@ -69,7 +77,7 @@ fn document(output: &Value, report: &ReportInput) -> Value {
     execute_request(json!({"op":"new_document","id":"report","deck":output["deck"],"report":report,"parts":output.get("parts").cloned().unwrap_or(json!([]))})).unwrap()
 }
 
-/// An author writes "Access: who may see what" as readily as two lines or an item. All of them give the same slide.
+/// An author writes "Access: who may see what" as readily as two lines or an item. All of them give the same slide, on which an item is called by its ID and a string by its heading.
 #[test]
 fn a_string_with_its_heading_before_a_colon_says_what_an_item_says() {
     let section = |layout: &str, more: Value| with(json!({"title": "A slide", "layout": layout}), more);
@@ -86,7 +94,15 @@ fn a_string_with_its_heading_before_a_colon_says_what_an_item_says() {
     for (layout, entries) in [("columns", vec![["Access", "Who may see what."], ["Search", "It covers the attachments, too: all of them."]]), ("columns", vec![["本文まで探せる", "題名だけでなく、本文も対象にする。"], ["権限を守る", "閲覧できない資料は出さない。"], ["運用が続く", "月二時間の手入れで保てる。"]]),
         ("process", vec![["Measure", "Agree on a base line."], ["Try", "One team for a month."], ["Decide", "Compare the time."]]), ("process", vec![["測定", "基準を決める。"], ["試行", "一部門で試す。"]])] {
         let slides = slides(layout, &entries);
-        for slide in &slides[1..] { assert_eq!(slide["elements"], slides[0]["elements"], "{layout} {entries:?}"); }
+        for slide in &slides[2..] { assert_eq!(slide["elements"], slides[1]["elements"], "{layout} {entries:?}"); }
+        // The same with each of them called by its turn.
+        let counted = |slide: &Value| -> Value {
+            let mut names: Vec<String> = ids(slide).iter().filter(|id| !id.contains(".to.")).filter_map(|id| item_of(id)).map(str::to_owned).collect();
+            names.dedup();
+            assert_eq!(names.len(), entries.len(), "{names:?}");
+            serde_json::from_str(&names.iter().enumerate().fold(slide["elements"].to_string(), |said, (turn, name)| said.replace(name.as_str(), &format!("entry-{turn}")))).unwrap()
+        };
+        assert_eq!(counted(&slides[1]), counted(&slides[0]), "{layout} {entries:?}");
     }
     // A string without a heading among them, a time, an address, half a sentence and a step that is only numbered stay as they are.
     for (layout, body) in [("columns", ["Access: who may see what", "Everything else follows"]), ("columns", ["10：30 開始", "11：30 終了"]), ("columns", ["https://example.com/a", "https://example.com/b"]), ("columns", ["検討したのは、次の案：既存の拡張", "残ったのは、次の案：新しい基盤"]), ("process", ["Step 1: measure", "Step 2: try"])] {
@@ -137,14 +153,13 @@ fn every_layout_has_a_slide_in_every_preset() {
         assert!(words(&slides[1]).contains("Today") && words(&slides[1]).contains("Options"), "{preset}: {}", words(&slides[1]));
         assert!(words(&slides[2]).contains("01") && words(&slides[2]).contains("What gets in the way") && words(&slides[11]).contains("02"), "{preset}");
         for slide in [2, 11, 22] { assert!(!words(&slides[slide]).contains("Search at work"), "{preset}: a page between chapters has no line at its foot"); }
-        has(3, "column-3"); has(3, "message"); has(6, "cell-2-3"); has(7, "step-4");
+        has(3, "message");
+        assert_eq!([3, 6, 7].map(|slide| shown(&slides[slide], "card").len()), [3, 6, 4], "{preset}");
         // Six stages stand below each other, in rows where the type of the design is large.
-        assert!(["step-6", "label-6"].iter().any(|name| ids(&slides[8]).contains(&slot_id(&slides[8], name))), "{preset} {:?}", ids(&slides[8]));
+        assert!(["card", "label"].iter().any(|role| shown(&slides[8], role).len() == 6), "{preset} {:?}", ids(&slides[8]));
         assert!(elements(&slides[3]).iter().filter(|element| element["type"] == "picture").count() == 3, "{preset} shows the icons");
         assert!(words(&slides[9]).contains("9.8 min before"), "{preset}");
-        assert_eq!(element(&slides[10], &slot_id(&slides[10], "chart"))["options"]["style"]["highlight"], json!([3]), "{preset}");
-        let [primary, chart] = ["primary", "chart"].map(|name| slot_id(&slides[13], name));
-        assert_eq!(element(&slides[13], if ids(&slides[13]).contains(&primary) { &primary } else { &chart })["options"]["style"]["highlight"], json!([2]), "{preset}");
+        for (slide, highlight) in [(10, 3), (13, 2)] { assert_eq!(element(&slides[slide], &slot_id(&slides[slide], "primary"))["options"]["style"]["highlight"], json!([highlight]), "{preset}"); }
         assert!(words(&slides[14]).contains("Roll out") && words(&slides[15]).contains("Prototype"), "{preset}");
         assert_eq!(elements(&slides[16]).iter().filter(|element| element["type"] == "picture").count(), 1, "{preset}");
         assert!(words(&slides[21]).contains("by Sep 10") && words(&slides[22]).contains("Questions are welcome"), "{preset}");
@@ -227,28 +242,32 @@ fn start(card: &Value) -> [f64; 2] {
 fn a_few_words_make_a_tile_with_its_picture_in_the_middle() {
     for preset in PRESETS {
         let slide = |section: Value| compiled(json!([section]), preset)["deck"]["slides"][0].clone();
-        for (count, name) in [(2, "left"), (3, "column-1"), (4, "cell-1-1"), (5, "item-1"), (6, "cell-1-1")] {
+        for count in 2..=6 {
             let words = slide(json!({"title": "What counts", "layout": "columns", "items": items(count, "")}));
-            assert_eq!(element(&words, &format!("s1-{name}"))["format"]["alignment"], "center", "{preset} {count}");
+            assert_eq!(element(&words, "s1-i2.card")["format"]["alignment"], "center", "{preset} {count}");
             let slide = slide(json!({"title": "What counts", "layout": "columns", "items": pictured(count, "")}));
-            let (card, disc) = (element(&slide, &format!("s1-{name}")), element(&slide, &format!("s1-{name}-icon-disc")));
+            let (card, disc) = (element(&slide, "s1-i2.card"), element(&slide, "s1-i2.icon-disc"));
             let ([left, top, right, _], [from, above, to, below]) = (edges(card), edges(disc));
             assert!(((left + right) - (from + to)).abs() <= 2.0 && (card["type"] == "text" || top < above) && below <= start(card)[1], "{preset} {count}: {card} {disc}");
         }
         // With an explanation it is a card to read.
-        assert_eq!(element(&slide(json!({"title": "What counts", "layout": "columns", "items": items(3, "One short sentence says why.")})), "s1-column-1")["format"]["alignment"], "left", "{preset}");
+        assert_eq!(element(&slide(json!({"title": "What counts", "layout": "columns", "items": items(3, "One short sentence says why.")})), "s1-i2.card")["format"]["alignment"], "left", "{preset}");
     }
 }
 
 #[test]
 fn five_names_take_the_arrangement_that_has_room_for_them() {
-    let shown = |labels: [&str; 5], preset: &str| ids(&compiled(json!([{"title": "What it is for", "layout": "columns", "items": labels.map(|label| json!({"label": label}))}]), preset)["deck"]["slides"][0]);
-    let holds = |ids: &[String], id: &str| ids.iter().any(|other| other == id);
+    // How many of the tiles stand in each row.
+    let rows = |labels: [&str; 5], preset: &str| {
+        let slide = compiled(json!([{"title": "What it is for", "layout": "columns", "items": labels.map(|label| json!({"label": label}))}]), preset)["deck"]["slides"][0].clone();
+        let mut rows: Vec<(f64, usize)> = Vec::new();
+        for top in shown(&slide, "card").into_iter().map(|id| edges(element(&slide, id))[1]) { match rows.iter_mut().find(|(row, _)| *row == top) { Some((_, count)) => *count += 1, None => rows.push((top, 1)) } }
+        rows.into_iter().map(|(_, count)| count).collect::<Vec<_>>()
+    };
     for preset in PRESETS {
-        assert!(holds(&shown(["Quality", "Time", "Cost", "Safety", "Environment"], preset), "s1-item-5"), "{preset}: one row");
-        assert!(holds(&shown(["Draft documents", "Summarize meetings", "Translate", "Generate ideas", "Write formulas and code"], preset), "s1-cell-2-2"), "{preset}: three above two");
-        let sentences = shown(["Keep data that names a customer out of every tool", "Use the tools of the company", "Check every answer", "Name the source", "Ask the service desk"], preset);
-        assert!(!holds(&sentences, "s1-item-1") && !holds(&sentences, "s1-cell-1-1"), "{preset}: a list {sentences:?}");
+        assert_eq!(rows(["Quality", "Time", "Cost", "Safety", "Environment"], preset), [5], "{preset}: one row");
+        assert_eq!(rows(["Draft documents", "Summarize meetings", "Translate", "Generate ideas", "Write formulas and code"], preset), [3, 2], "{preset}: three above two");
+        assert!(rows(["Keep data that names a customer out of every tool", "Use the tools of the company", "Check every answer", "Name the source", "Ask the service desk"], preset).is_empty(), "{preset}: a list");
     }
 }
 
@@ -260,11 +279,11 @@ fn no_word_of_a_tile_is_divided() {
         for (index, label) in labels.iter().enumerate() {
             for word in label.split(' ') {
                 let mut alone = deck.clone();
-                let step = alone["slides"][0]["elements"].as_array_mut().unwrap().iter_mut().find(|element| element["id"] == format!("s1-step-{}", index + 1)).unwrap();
+                let step = alone["slides"][0]["elements"].as_array_mut().unwrap().iter_mut().find(|element| element["id"] == format!("s1-i{}.card", index + 2)).unwrap();
                 step["text"] = json!(word);
                 for paragraph in step["format"]["paragraphs"].as_array_mut().unwrap() { paragraph["runs"].as_array_mut().unwrap().truncate(1); paragraph["runs"][0]["text"] = json!(word); }
                 let measured = execute_request(json!({"op":"measure_layout","deck":alone})).unwrap();
-                let own = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["element_id"] == format!("s1-step-{}", index + 1)).unwrap();
+                let own = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["element_id"] == format!("s1-i{}.card", index + 2)).unwrap();
                 assert_eq!(own["lines"], 1, "{preset}: {word} of {label:?} {own}");
             }
         }
@@ -348,8 +367,9 @@ fn icons_stay_where_the_cards_have_room_for_them() {
             let output = compiled(json!([section]), preset);
             assert!(codes(&output).is_empty(), "{preset} {:?}", output["issues"]);
             let slide = &output["deck"]["slides"][0];
-            for disc in elements(slide).iter().filter(|element| element["id"].as_str().unwrap().ends_with("-icon-disc")) {
-                let card = element(slide, disc["id"].as_str().unwrap().trim_end_matches("-icon-disc"));
+            assert!(shown(slide, "icon-disc").len() > 3, "{preset}");
+            for id in shown(slide, "icon-disc") {
+                let (disc, card) = (element(slide, id), element(slide, &id.replace(".icon-disc", ".card")));
                 let ([left, top, right, bottom], [from, above, to, below]) = (edges(card), edges(disc));
                 let [across, down] = start(card);
                 assert!(card["type"] == "text" || left < from && to < right && top < above && below < bottom, "{preset}: {disc} leaves {card}");
@@ -377,9 +397,9 @@ fn a_color_of_the_theme_stays_and_any_other_gives_way_to_the_design() {
 fn everything_that_explains_a_single_number_stands_beside_it() {
     let output = compiled(json!([{"title": "Six hours", "layout": "metrics", "metrics": [{"label": "Time saved", "value": "6 h"}], "body": ["An estimate for three searches a day.", "Based on 120 people."]}]), "trust");
     let slide = &output["deck"]["slides"][0];
-    let text = element(slide, "s1-right")["text"].as_str().unwrap();
+    let text = element(slide, "s1-support")["text"].as_str().unwrap();
     assert!(text.contains("three searches a day") && text.contains("120 people"), "{text}");
-    assert_eq!(edges(element(slide, "s1-left"))[1], edges(element(slide, "s1-right"))[1]);
+    assert_eq!(edges(element(slide, "s1-i2.card"))[1], edges(element(slide, "s1-support"))[1]);
 }
 
 #[test]
@@ -407,7 +427,7 @@ fn a_text_that_is_too_long_for_one_form_gets_another() {
     // and at last on a rail with small text.
     let short = compiled(json!([{"title": "Steps", "layout": "process", "items": pictured(3, "One line.")}]), "trust");
     assert!(codes(&short).is_empty() && elements(&short["deck"]["slides"][0]).iter().any(|element| element["type"] == "picture"));
-    for (count, length, id) in [(3, 156, "s1-step-3"), (5, 70, "s1-step-5"), (5, 120, "s1-detail-5"), (6, 120, "s1-detail-6"), (5, 156, "s1-primary")] {
+    for (count, length, id) in [(3, 156, "s1-i4.card"), (5, 70, "s1-i6.card"), (5, 120, "s1-i6.detail"), (6, 120, "s1-i7.detail"), (5, 156, "s1-primary")] {
         let tall = compiled(json!([{"title": "Steps", "layout": "process", "items": pictured(count, &long[..length])}]), "trust");
         let slide = &tall["deck"]["slides"][0];
         assert_eq!(codes(&tall), ["SECTION_ICONS_LEFT_OUT"], "{count} {length}");
@@ -483,7 +503,7 @@ fn a_document_names_the_pictures_of_its_report_and_can_be_made_anew() {
     assert!(request(&plain, 0, &changed).unwrap_err().to_string().contains("was not made from a report"));
 }
 
-/// The elements on the slides that a changed report makes can have the IDs of others. The receipt keeps that beyond the answer, for a session can be recovered: an undo, a redo
+/// The elements on the slides that a changed report makes can have other IDs. The receipt keeps that beyond the answer, for a session can be recovered: an undo, a redo
 /// and the check of a recovered history go by it, and an edit by hand says nothing of the kind.
 #[test]
 fn the_receipt_of_a_changed_report_tells_that_the_slides_were_made_anew() {
@@ -1230,7 +1250,7 @@ fn followed(document: &Value, sections: &Value, design: Option<&str>) -> Value {
 }
 
 /// Whoever keeps something about a deck outside of it, as a review does with its comments, knows the slides and elements by their IDs. After a change of the report a slide has
-/// the same ID, and those of elements can belong to others. A caller that asks is told which slides are still there, and which element each of their elements is.
+/// the same ID, and an element can have another one. A caller that asks is told which slides are still there, and where a comment on each of their elements belongs.
 #[test]
 fn a_caller_can_ask_what_each_slide_and_element_is_by_now() {
     let say = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
@@ -1254,89 +1274,36 @@ fn a_caller_can_ask_what_each_slide_and_element_is_by_now() {
     assert_eq!(output, update(&document, changed));
 }
 
-/// An element is the one that says the same by now, wherever that stands. Where the report has other words for it, it is the one at its place, for somebody may have
-/// asked for just these words. Where nothing tells what it is, it has no successor.
+/// Whatever has changed, a successor is on its slide and shows the same item, by itself or as a part of the text beside a chart or a picture. Where nothing has changed, each element is its own.
 #[test]
-fn the_successor_of_an_element_has_its_words_or_its_place() {
-    let cards = |entries: &[[&str; 2]]| json!({"title": "What we need", "layout": "columns", "items": entries.iter().map(|[label, detail]| item(label, detail)).collect::<Vec<_>>()});
-    let steps = |labels: &[&str]| {
-        let nodes: Vec<Value> = labels.iter().enumerate().map(|(at, label)| json!({"id": format!("n{at}"), "label": label})).collect();
-        let edges: Vec<Value> = (1..labels.len()).map(|at| json!({"id": format!("e{at}"), "source": format!("n{}", at - 1), "target": format!("n{at}")})).collect();
-        json!({"title": "How it goes", "layout": "diagram", "graph": {"nodes": nodes, "edges": edges}})
-    };
-    let numbers = |entries: &[[&str; 2]]| json!({"title": "In numbers", "layout": "diagram", "part": kpis(entries)});
-    let sold = |boxes: &str| json!({"title": "The effect", "layout": "metrics", "metrics": [{"label": "Boxes sold", "value": boxes}, {"label": "Left over", "value": "11%"}]});
-    let hours = |last: &str| json!({"title": "The effect", "layout": "table", "rows": [["Team", "Hours"], ["Sales", "12"], ["Support", last]]});
-    let growth = |last: u32| json!({"title": "The effect", "layout": "chart", "chart": {"kind": "column", "categories": ["Q1", "Q2"], "series": [{"name": "Users", "values": [4, last]}]}});
-    let [storage, names, access, order] = [["Storage", "Files are in many places."], ["Names", "Versions look alike."], ["Access", "Requests take two days."], ["Order", "Nobody clears up."]];
-    let (three, short) = (cards(&[storage, names, access]), ["Titles", "Two of them say the same."]);
-    let same = [["Storage", "Storage"], ["Names", "Names"], ["Access", "Access"]];
-    // An element is called by its first line here, and one without words by the end of its ID.
-    let called = |element: &Value| {
-        let line = element["text"].as_str().and_then(|text| text.lines().next()).filter(|line| !line.is_empty());
-        line.or_else(|| element["id"].as_str()?.rsplit('-').next()).unwrap().to_owned()
-    };
-    for (case, before, after, design, expected) in [
-        ("a card in other words", &three, cards(&[storage, short, access]), None, &[["Storage", "Storage"], ["Names", "Titles"], ["Access", "Access"]][..]),
-        ("cards in another order", &three, cards(&[access, storage, names]), None, &same),
-        ("a card in front of the others", &three, cards(&[order, storage, names, access]), None, &same),
-        ("a new card, and an old one with another explanation", &three, cards(&[order, storage, ["Names", short[1]], access]), None, &same),
-        ("a card less", &three, cards(&[storage, access]), None, &[["Storage", "Storage"], ["Names", ""], ["Access", "Access"]]),
-        ("another design", &three, three.clone(), Some("minimal"), &same),
-        ("another design, another order and other words", &three, cards(&[access, short, storage]), Some("stylish"), &[["Storage", "Storage"], ["Names", "Titles"], ["Access", "Access"]]),
-        ("another number", &sold("640"), sold("652"), None, &[["left", "left"], ["640", "652"], ["Boxes sold", "Boxes sold"], ["right", "right"], ["11%", "11%"], ["Left over", "Left over"]]),
-        // The words of a step tell which one it is. An arrow has none, and it joins two other steps by now.
-        ("steps in another order", &steps(&["Ask", "Check", "Order"]), steps(&["Ask", "Order", "Check"]), None, &[["primary", "primary"], ["e1", ""], ["e2", ""], ["Ask", "Ask"], ["Check", "Check"], ["Order", "Order"]]),
-        ("a step in other words", &steps(&["Ask", "Check", "Order"]), steps(&["Ask", "Approve", "Order"]), None, &[["primary", "primary"], ["e1", "e1"], ["e2", "e2"], ["Ask", "Ask"], ["Check", "Approve"], ["Order", "Order"]]),
-        // The box behind a number has no words either, but it goes with the number.
-        ("numbers of a diagram in another order", &numbers(&[["Sales", "1,200"], ["Costs", "700"]]), numbers(&[["Costs", "700"], ["Sales", "1,200"]]), None,
-            &[["primary", "primary"], ["0", "3"], ["Sales", "Sales"], ["1,200", "1,200"], ["3", "0"], ["Costs", "Costs"], ["700", "700"]]),
-        // The only table and the only chart of a slide are known whatever they show and wherever they stand.
-        ("a table with another value and a message", &hours("18"), with(hours("19"), json!({"body": ["Support takes longer"]})), None, &[["primary", "table"]]),
-        ("a chart with another value beside two numbers", &growth(7), with(sold("640"), json!({"chart": growth(8)["chart"]})), None, &[["primary", "chart"]]),
-        ("a chart with another value in another design", &growth(7), growth(8), Some("dynamic"), &[["primary", "primary"]]),
-    ] {
-        let made = made(before, "trust");
-        let output = followed(&made, &json!([after]), design);
-        let (now, successor) = (&output["document"]["deck"]["slides"][0], &output["successors"]["s1"]);
-        let own = elements(&made["deck"]["slides"][0]).into_iter().filter(|own| !["s1-title", "s1-footer", "s1-page"].contains(&own["id"].as_str().unwrap()));
-        let found: Vec<[String; 2]> = own.map(|own| [called(own), successor["elements"][own["id"].as_str().unwrap()].as_str().map(|id| called(element(now, id))).unwrap_or_default()]).collect();
-        assert_eq!(found, expected, "{case}");
-    }
-}
-
-/// Whatever has changed, a successor is on its slide, and no two elements have the same one. Where nothing has changed, each element is its own.
-#[test]
-fn each_successor_is_on_its_slide_and_there_only_once() {
-    let before = sections();
-    // All slides behind the cover stand in reverse order. The first card of each is the last one by now, and the second one, which is the first, has another name.
-    let mut changed = before.clone();
-    changed.as_array_mut().unwrap()[1..].reverse();
-    for section in changed.as_array_mut().unwrap().iter_mut().filter(|section| section["layout"] != "timeline") {
-        for list in ["items", "metrics"] {
-            if let Some(entries) = section.get_mut(list).and_then(Value::as_array_mut) { entries.rotate_left(1); entries[0]["label"] = json!("Something else"); }
+fn each_successor_is_on_its_slide_and_shows_the_same_item() {
+    for (design, other, turned) in [("trust", None, false), ("minimal", None, true), ("dynamic", Some("public"), true)] {
+        let made = document(&compiled(sections(), design), &report(sections()));
+        let mut after = made["report"]["sections"].clone();
+        // All slides behind the cover stand in reverse order. The first item of each is the last one by now, and the second one, which is the first, has another name.
+        if turned { after.as_array_mut().unwrap()[1..].reverse(); }
+        for section in after.as_array_mut().unwrap().iter_mut().filter(|section| turned && section["layout"] != "timeline") {
+            for list in ["items", "metrics"] {
+                if let Some(entries) = section.get_mut(list).and_then(Value::as_array_mut).filter(|entries| !entries.is_empty()) { entries.rotate_left(1); entries[0]["label"] = json!("Something else"); }
+            }
         }
-    }
-    for (design, other, after) in [("trust", None, &before), ("minimal", None, &changed), ("dynamic", Some("public"), &changed)] {
-        let made = document(&compiled(before.clone(), design), &report(before.clone()));
-        let output = followed(&made, after, other);
+        let output = followed(&made, &after, other);
         let slides = |document: &Value| document["deck"]["slides"].as_array().unwrap().clone();
         let (was, now) = (slides(&made), slides(&output["document"]));
         assert_eq!(output["successors"].as_object().unwrap().len(), was.len(), "{design}");
-        for (index, slide) in was.iter().enumerate() {
+        for slide in &was {
             let next = &output["successors"][slide["id"].as_str().unwrap()];
-            let at = now.iter().position(|slide| slide["id"] == next["slide_id"]).unwrap_or_else(|| panic!("{design}: slide {} is gone", index + 1));
-            assert_eq!(after[at]["title"], before[index]["title"], "{design}");
-            let (own, others, found) = (ids(slide), ids(&now[at]), next["elements"].as_object().unwrap());
-            let mut reached: Vec<&str> = found.values().map(|id| id.as_str().unwrap()).collect();
-            assert!(found.keys().all(|id| own.contains(id)) && reached.iter().all(|id| others.iter().any(|other| other == id)), "{design}: {next}");
-            reached.sort_unstable();
-            reached.dedup();
-            assert_eq!(reached.len(), found.len(), "{design}: {next}");
-            if *after == before { assert!(found.len() == own.len() && found.iter().all(|(id, next)| next == id), "{design}: {next}"); }
-            // As long as the design is the same, everything that has words is known by them or by its place.
-            let worded = elements(slide).into_iter().filter(|own| own["text"].as_str().is_some_and(|text| !text.is_empty()));
-            assert!(other.is_some() || worded.into_iter().all(|own| found.contains_key(own["id"].as_str().unwrap())), "{design}: {next}");
+            let there = now.iter().find(|other| other["id"] == next["slide_id"]).unwrap_or_else(|| panic!("{design}: the slide {} is gone", slide["title"]));
+            assert_eq!((&there["title"], &there["id"]), (&slide["title"], &slide["id"]), "{design}");
+            let (own, others, found) = (ids(slide), ids(there), next["elements"].as_object().unwrap());
+            for (id, next) in found {
+                let next = next.as_str().unwrap();
+                assert!(own.contains(id) && others.iter().any(|other| other == next) && (id.contains(".to.") || item_of(id) == item_of(next) || next == slot_id(slide, "support")), "{design}: {id} is {next}");
+            }
+            if !turned { assert!(found.len() == own.len() && found.iter().all(|(id, next)| next == id), "{design}: {next}"); }
+            // All items are still there, so in the same design everything that says something about one of them is.
+            let mut worded = elements(slide).into_iter().filter(|own| own["text"].as_str().is_some_and(|text| !text.is_empty())).map(|own| own["id"].as_str().unwrap());
+            assert!(other.is_some() || worded.all(|id| item_of(id).is_none() || found.contains_key(id)), "{design}: {next}");
         }
     }
 }
@@ -1947,7 +1914,7 @@ fn the_links_of_a_metric_go_with_its_label() {
     const CITIES: [[&str; 2]; 4] = [["Tokyo", "12"], ["Osaka", "8"], ["Kobe", "8"], ["Nara", "3"]];
     let sections = |metrics: &[[&str; 2]]| json!([{"title": "The cities", "layout": "metrics", "metrics": metrics.iter().map(|[label, value]| json!({"label": label, "value": value})).collect::<Vec<_>>()}]);
     // The labels or the values on the slide, in the order of the report.
-    let texts = |document: &Value, what: &str| elements(&document["deck"]["slides"][0]).into_iter().filter(|element| element["id"].as_str().unwrap().split('-').any(|step| step == what)).cloned().collect::<Vec<_>>();
+    let texts = |document: &Value, what: &str| elements(&document["deck"]["slides"][0]).into_iter().filter(|element| element["id"].as_str().unwrap().ends_with(&format!(".{what}"))).cloned().collect::<Vec<_>>();
     let link = |document: &Value, row: usize, column: usize| json!({"slide_id":"s1","element_id":texts(document, ["label", "value"][column])[row]["id"],"field":"/text","source_id":source["id"],"source_sha256":source["sha256"],
         "locator":locators[row][column],"value":CITIES[row][column],"raw_value":cells[row][column],"transform":"display_scalar"});
     // For each city of the file the place at which its label is linked now, and that of its number.
@@ -2010,9 +1977,8 @@ fn the_links_of_a_metric_go_with_its_label() {
     }
 }
 
-/// A number in a text says nothing without the name of its card, which a design may set as a text of its own, and neither do the author of a quote or a text in a
-/// diagram without the rest. A link goes with all of it to where it stands now, also in another design, and a description with a text of the same lines. Where
-/// something else stands there, they are named as lost.
+/// A design may set the name of an item and what is said about it as one text or as two. A link goes to the line of the item that says the value now, in whatever design, and a description to the
+/// same text of the item, whatever that says. Where the item has no such text, the description is named as lost.
 #[test]
 fn what_is_set_on_a_text_goes_with_its_card() {
     let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
@@ -2027,12 +1993,12 @@ fn what_is_set_on_a_text_goes_with_its_card() {
     let quote = |title: &str, text: &str| json!({"title": title, "layout": "quote", "body": [text, "Osaka"]});
     let other = json!({"title": "Yes", "layout": "statement", "body": ["We start in November."]});
     let mut cases = Vec::new();
-    for (design, layout, more, text) in [("public", "columns", &[][..], "s1-left"), ("dynamic", "columns", &[], "s1-left"), ("dynamic", "process", &[], "s1-step-1"), ("public", "columns", &[("Nara", "3"), ("Otsu", "4"), ("Tsu", "5")], "s1-detail-1")] {
+    for (design, layout, more, text) in [("public", "columns", &[][..], "s1-i2.card"), ("dynamic", "columns", &[], "s1-i2.card"), ("dynamic", "process", &[], "s1-i2.card"), ("public", "columns", &[("Nara", "3"), ("Otsu", "4"), ("Tsu", "5")], "s1-i2.detail")] {
         let cities = |title: &str, first: [&str; 2], number: &str| section(layout, title, &[&[(first[0], "8"), (first[1], number)][..], more].concat());
         let (same, five) = (cities("The cities", ["Osaka", "Kobe"], "8"), [("Tsu", "5"), ("Kobe", "8"), ("Osaka", "8"), ("Nara", "3"), ("Otsu", "4")]);
         cases.push((design, text, "8", same.clone(), vec![
             (design, json!([cities("Some cities", ["Osaka", "Kobe"], "8")]), Some((0, 0))), (design, json!([other, cities("The cities", ["Kobe", "Osaka"], "8")]), Some((1, 1))),
-            (design, json!([cities("The cities", ["Osaka", "Kobe"], "9")]), Some((0, 0))), (design, json!([cities("The cities", ["Kyoto", "Kobe"], "8")]), None),
+            (design, json!([cities("The cities", ["Osaka", "Kobe"], "9")]), Some((0, 0))), (design, json!([cities("The cities", ["Kyoto", "Kobe"], "8")]), Some((0, 0))), (design, json!([section(layout, "The cities", &[&[("Osaka", "9"), ("Kobe", "8")][..], more].concat())]), None),
             ("public", json!([same]), Some((0, 0))), ("dynamic", json!([same]), Some((0, 0))), (design, json!([section(layout, "The cities", &five)]), Some((0, 1))),
         ]));
     }
@@ -2040,12 +2006,12 @@ fn what_is_set_on_a_text_goes_with_its_card() {
     let long = "A longer explanation of this step. It needs two or three lines on the slide and says who does what until when.";
     let steps = |cities: &[(&str, &str)]| section("process", "The steps", &[cities, &[("Nara", long), ("Otsu", long), ("Tsu", long)]].concat());
     let (four, five, six) = (steps(&[("Osaka", "8")]), steps(&[("Kobe", "3"), ("Osaka", "8")]), steps(&[("Kobe", "3"), ("Kyoto", "4"), ("Osaka", "8")]));
-    cases.push(("public", "s1-step-1", "8", four.clone(), vec![("public", json!([five]), Some((0, 0)))]));
-    cases.push(("public", "s1-detail-2", "8", five, vec![("public", json!([six]), Some((0, 0))), ("public", json!([four]), Some((0, 0)))]));
+    cases.push(("public", "s1-i2.card", "8", four.clone(), vec![("public", json!([five]), Some((0, 0)))]));
+    cases.push(("public", "s1-i3.detail", "8", five, vec![("public", json!([six]), Some((0, 0))), ("public", json!([four]), Some((0, 0)))]));
     let events = |cities: [&str; 2]| section("timeline", "The cities", &cities.map(|city| (city, "8")));
     // An event is known by its ID, so its number is the second one when the two change their places.
     cases.push(("public", "s1-primary.", "8", events(["Osaka", "Kobe"]), vec![("public", json!([other, events(["Osaka", "Kobe"])]), Some((1, 0))), ("public", json!([events(["Kobe", "Osaka"])]), Some((0, 1)))]));
-    cases.push(("public", "s1-attribution", "Osaka", quote("A voice", "It works."), vec![("public", json!([quote("What they say", "It works.")]), Some((0, 0))), ("public", json!([quote("A voice", "It is fast.")]), None)]));
+    cases.push(("public", "s1-attribution", "Osaka", quote("A voice", "It works."), vec![("public", json!([quote("What they say", "It works.")]), Some((0, 0))), ("public", json!([quote("A voice", "It is fast.")]), Some((0, 0)))]));
     // The link may be on the line or on the whole text of an element that has no other line.
     let field = |slide: &Value, (id, line): (String, String), word: &str, whole: bool| if whole && element(slide, &id)["text"] == word { (id, "/text".to_owned()) } else { (id, line) };
     for ((design, text, word, before, changes), whole) in cases.iter().flat_map(|case| [(case.clone(), false), (case.clone(), true)]) {
@@ -2064,12 +2030,11 @@ fn what_is_set_on_a_text_goes_with_its_card() {
             let links: Vec<_> = output["document"]["bindings"].as_array().unwrap().iter().map(|link| ["slide_id", "element_id", "field"].map(|name| link[name].as_str().unwrap().to_owned())).map(|[slide, id, field]| (slide, (id, field))).collect();
             assert_eq!(links, expected.clone().into_iter().collect::<Vec<_>>(), "{design} {id}: {other} {sections}");
             assert_eq!(unlinked(&output).starts_with("1 of the 1 values"), expected.is_none(), "{}", output["issues"]);
-            // The words of the text, of which there may be more or fewer in the design by now.
-            let said = |slide: &Value, id: &str| element(slide, id)["text"].clone();
-            let expected = expected.filter(|(slide, (now, _))| said(slides.iter().find(|other| other["id"] == *slide).unwrap(), now) == said(&made["deck"]["slides"][0], &id));
-            let described: Vec<_> = slides.iter().flat_map(|slide| slide["review"]["accessibility"].as_object().into_iter().flatten().filter(|(_, set)| set["description"] == "What Osaka has").map(|(id, _)| (slide["id"].as_str().unwrap().to_owned(), id.clone()))).collect();
-            assert_eq!(described, expected.iter().map(|(slide, (id, _))| (slide.clone(), id.clone())).collect::<Vec<_>>(), "{design} {id}: {other} {sections}");
-            assert_eq!(output["issues"].to_string().contains(&format!("the description of {id} on slide 1")), expected.is_none(), "{}", output["issues"]);
+            // Only an explanation that stands by itself has no text of its own where the whole item is one.
+            let described: Vec<&String> = slides.iter().filter(|slide| slide["id"] == "s1").flat_map(|slide| slide["review"]["accessibility"].as_object().into_iter().flatten()).filter(|(_, set)| set["description"] == "What Osaka has").map(|(id, _)| id).collect();
+            let lost = output["issues"].to_string().contains(&format!("the description of {id} on slide 1"));
+            assert!(described.len() + usize::from(lost) == 1 && (!lost || id.ends_with(".detail") || design == "dynamic"), "{design} {id}: {other} {sections}: {described:?} {}", output["issues"]);
+            assert!(described.iter().all(|now| item_of(now) == item_of(&id) && (item_of(now).is_some() || **now == id)), "{design} {id}: {other} {sections}: {described:?}");
         }
     }
 }
@@ -2083,7 +2048,7 @@ fn linked(section: &Value, design: &str, whole: bool) -> Value {
     let mut places = Vec::new();
     for element in elements(&made["deck"]["slides"][0]) {
         let (id, text) = (element["id"].as_str().unwrap(), element["text"].as_str().unwrap_or_default());
-        let framed = ["title", "footer", "page", "period"].contains(&id.strip_prefix("s1-").unwrap_or(id)) || id.starts_with("s1-marker-") || id.ends_with("-number");
+        let framed = ["title", "footer", "page", "period"].contains(&id.strip_prefix("s1-").unwrap_or(id)) || id.ends_with(".number");
         if text.is_empty() || framed { continue; }
         let lines = element["format"]["paragraphs"].as_array().filter(|lines| !lines.is_empty() && !(whole && lines.len() == 1));
         let Some(lines) = lines else { places.push((id, "/text".to_owned(), text)); continue };
@@ -2152,10 +2117,11 @@ fn a_number_in_a_name_belongs_to_it() {
     for design in ["public", "dynamic"] {
         let before = linked(&ranking(["Berlin", "Hamburg", "Bonn"]), design, false);
         let output = update(&before, json!([ranking(["Hamburg", "Berlin", "Bonn"])]));
-        let third = |found: Vec<[String; 3]>| found.into_iter().filter(|[_, id, _]| id.contains("column-3")).collect::<Vec<_>>();
-        assert_eq!((places(&output["document"]), codes(&output)), (third(places(&before)), vec!["SLIDE_REVIEW_REMOVED", "SOURCE_BINDINGS_REMOVED"]), "{design}");
-        assert!(descriptions(&output["document"]).iter().all(|[id, _]| id.contains("column-3")), "{design}: {:?}", descriptions(&output["document"]));
-        assert!(unlinked(&output).starts_with("4 of the 6 values"), "{}", unlinked(&output));
+        // Each place stays the same one, and two of them have another city by now.
+        let turned: Vec<&Value> = before["bindings"].as_array().unwrap().iter().filter(|link| ["Berlin", "Hamburg"].iter().any(|city| link["value"] == *city)).map(|link| &link["locator"]).collect();
+        let others: Vec<_> = places(&before).into_iter().filter(|[locator, ..]| turned.iter().all(|other| *other != locator)).collect();
+        assert_eq!((places(&output["document"]), descriptions(&output["document"]), codes(&output)), (others, descriptions(&before), vec!["SOURCE_BINDINGS_REMOVED"]), "{design}");
+        assert!(unlinked(&output).starts_with("2 of the 6 values"), "{}", unlinked(&output));
     }
 }
 
@@ -2179,8 +2145,8 @@ fn the_end_of_a_line_is_no_change_of_a_card() {
             (link["value"].clone(), element(slide, id)["text"].as_str().unwrap().split_whitespace().collect::<String>())
         }).collect::<Vec<_>>();
         assert_eq!(words(&output["document"]), words(&before), "{design}");
-        let kept = descriptions(&output["document"]).len();
-        assert_eq!(kept, descriptions(&before).iter().filter(|[id, _]| !element(&before["deck"]["slides"][0], id)["text"].as_str().unwrap().contains("神戸工場")).count(), "{design}");
+        // The third step has other words by now, and it is the same step.
+        assert_eq!(descriptions(&output["document"]).len(), descriptions(&before).len(), "{design}: {}", output["issues"]);
     }
 
     // Here the line has ended at another place before.
@@ -2241,14 +2207,14 @@ fn what_is_set_on_a_text_does_not_depend_on_the_arrangement() {
     // Of two metrics with one name the first one was taken off the slide.
     let section = json!({"title": "The cities", "layout": "metrics", "metrics": [{"label": "Sales", "value": "1280"}, {"label": "Sales", "value": "800"}, {"label": "Costs", "value": "30"}]});
     let before = linked(&section, "public", false);
-    let first: Vec<Value> = elements(&before["deck"]["slides"][0]).iter().filter(|element| element["id"].as_str().unwrap().starts_with("s1-column-1")).map(|element| json!({"op":"remove","id":element["id"]})).collect();
+    let first: Vec<Value> = elements(&before["deck"]["slides"][0]).iter().filter(|element| element["id"].as_str().unwrap().starts_with("s1-i2.")).map(|element| json!({"op":"remove","id":element["id"]})).collect();
     let shorter = run(json!({"op":"edit_elements","document":before,"expected_revision":0,"slide_id":"s1","operations":first}))["document"].clone();
-    let left = |found: Vec<[String; 3]>| found.into_iter().filter(|[_, id, _]| !id.starts_with("s1-column-1")).collect::<Vec<_>>();
+    let left = |found: Vec<[String; 3]>| found.into_iter().filter(|[_, id, _]| !id.starts_with("s1-i2.")).collect::<Vec<_>>();
     assert_eq!(places(&update(&shorter, json!([with(section, json!({"title": "The cities in December"}))]))["document"]), left(places(&before)));
 }
 
-/// An icon belongs to its card. What the report says about it is on the slide anyway, and what somebody has said on the slide goes along with the card as long as that
-/// says the same. An icon that the slide has only once is known by itself.
+/// An icon belongs to its item. What the report says about it is on the slide anyway, and what somebody has said on the slide goes along with the item, whatever else that says, as long as the
+/// icon is the same.
 #[test]
 fn the_description_of_an_icon_goes_with_its_card() {
     let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
@@ -2262,8 +2228,8 @@ fn the_description_of_an_icon_goes_with_its_card() {
     // The city of each card with the description of its icon.
     let shown = |document: &Value| {
         let slide = &document["deck"]["slides"][0];
-        (1..=3).map(|card| {
-            let on: Vec<_> = elements(slide).into_iter().filter(|element| element["id"].as_str().unwrap().starts_with(&format!("s1-column-{card}"))).collect();
+        document["report"]["sections"][0]["items"].as_array().unwrap().iter().map(|item| {
+            let on: Vec<_> = elements(slide).into_iter().filter(|element| item_of(element["id"].as_str().unwrap()) == item["id"].as_str()).collect();
             let city = ["Tokyo", "Osaka", "Kobe", "Kyoto"].into_iter().find(|city| on.iter().any(|element| element["text"].as_str().is_some_and(|text| text.starts_with(city)))).unwrap();
             format!("{city}: {}", on.iter().find(|element| element["type"] == "picture").unwrap()["alt"].as_str().unwrap())
         }).collect::<Vec<_>>()
@@ -2276,7 +2242,8 @@ fn the_description_of_an_icon_goes_with_its_card() {
         assert_eq!((shown(&output["document"]), codes(&output)), (vec!["Osaka: Building in Osaka".to_owned(), "Tokyo: Building in Tokyo".into(), "Kobe: Building in Kobe".into()], Vec::new()), "{design}");
 
         for (own, cities, expected) in [
-            (false, [osaka, tokyo, kobe], Some(1)), (false, [osaka, kobe, ["Tokyo", "14 people"]], None), (false, [["Kyoto", "12 people"], osaka, kobe], None),
+            // Another city can have the id of the first one. Without it the first one is gone.
+            (false, [osaka, tokyo, kobe], Some(1)), (false, [osaka, kobe, ["Tokyo", "14 people"]], Some(2)), (false, [["Kyoto", "12 people"], osaka, kobe], Some(0)), (false, [osaka, kobe, ["Kyoto", "12 people"]], None),
             (true, [osaka, kobe, tokyo], Some(2)), (true, [osaka, kobe, ["Tokyo", "14 people"]], Some(2)),
         ] {
             let before = made(&offices(&[tokyo, osaka, kobe], "", own));
@@ -2310,7 +2277,9 @@ fn the_marks_of_a_report_are_its_own_until_somebody_changes_them() {
         let (before, after) = (ready([forms, training, support], "today"), ready([training, forms, support], "today"));
         let own = document(&compiled(before.clone(), design), &report(before));
         let output = update(&own, after.clone());
-        assert_eq!((marks(&output["document"]["deck"]), codes(&output)), (marks(&compiled(after, design)["deck"]), Vec::new()), "{layout} {design}");
+        // The two cards that have changed their places have kept their ids, and a new report counts them as they stand.
+        let exchanged = |marks: Value| -> Value { serde_json::from_str(&marks.to_string().replace("i2.", "i0.").replace("i3.", "i2.").replace("i0.", "i3.")).unwrap() };
+        assert_eq!((json!(marks(&output["document"]["deck"])), codes(&output)), (exchanged(json!(marks(&compiled(after, design)["deck"]))), Vec::new()), "{layout} {design}");
 
         let second = elements(&own["deck"]["slides"][0]).into_iter().filter(|element| element["type"] == "picture").nth(1).unwrap()["id"].clone();
         for metadata in [json!({"decorative": false}), json!({}), Value::Null, json!({"description": "A form"})] {
@@ -2386,8 +2355,9 @@ fn described(document: &Value, ids: &[impl AsRef<str>]) -> Value {
     edited(document, ids.iter().map(|id| { let id = id.as_ref(); json!({"op":"add","path":format!("/deck/slides/0/review/accessibility/{id}"),"value":{"description":format!("About {id}")}}) }).collect())
 }
 
-/// All words of a diagram can be there again, one behind the other as before, while one of them stands in another cell or on another arrow, or while a bar is longer.
-/// What was set in the diagram is about something else then, so all of it is gone and named. Another title, another look and more space beside a word change nothing.
+/// All words of a diagram can be there again, one behind the other as before, while one of them stands in another cell or while a bar is longer. What was set in the diagram is about something
+/// else then, so all of it is gone and named. In a graph and in a list each entry has a name of its own, so only what is said about the whole is gone. Another title, another design and more
+/// space beside a word change nothing.
 #[test]
 fn a_diagram_is_the_same_only_if_its_boxes_and_arrows_are() {
     let diagram = |preset: &str, data: Value| json!({"title": "The load", "layout": "diagram", "part": {"preset": preset, "data": data}});
@@ -2415,13 +2385,21 @@ fn a_diagram_is_the_same_only_if_its_boxes_and_arrows_are() {
     };
     let moved = [
         (matrix([["800", ""], ["", "270"]]), matrix([["", "800"], ["", "270"]])), (lanes("800", ""), lanes("", "800")), (journey(["800", "", ""]), journey(["", "800", ""])), (plan(1), plan(2)),
-        (graph([["a", "b", "800"], ["b", "c", ""]]), graph([["b", "c", "800"], ["a", "b", ""]])), (graph([["a", "b", "800"], ["b", "c", ""]]), graph([["a", "b", ""], ["b", "c", "800"]])),
     ];
     for (was, now) in &moved {
         let before = set(was);
         let (output, count) = (update(&before, json!([now])), places(&before).len());
         assert_eq!((places(&output["document"]), descriptions(&output["document"]), codes(&output)), (Vec::new(), Vec::new(), vec!["SLIDE_REVIEW_REMOVED", "SOURCE_BINDINGS_REMOVED"]), "{now}");
         assert!(unlinked(&output).starts_with(&format!("{count} of the {count} values")), "{}", unlinked(&output));
+    }
+    // What each link and each description of a graph and a list is on stays there: an arrow with its label leads elsewhere, the label comes to the other arrow, or the list has another accent.
+    let [start, turned, other] = [[["a", "b", "800"], ["b", "c", ""]], [["b", "c", "800"], ["a", "b", ""]], [["a", "b", ""], ["b", "c", "800"]]].map(graph);
+    for (was, now, lost) in [(&start, &turned, &["s1-primary"][..]), (&start, &other, &["s1-primary", "s1-primary.graph-et-e0"]), (&steps(json!({})), &steps(json!({"accent": "B3261E"})), &["s1-primary"])] {
+        let before = set(was);
+        let output = update(&before, json!([now]));
+        let left = |found: Vec<[String; 2]>| found.into_iter().filter(|[id, _]| !lost.contains(&id.as_str())).collect::<Vec<_>>();
+        assert_eq!((descriptions(&output["document"]), unset(&output)), (left(descriptions(&before)), lost.len()), "{now}: {}", output["issues"]);
+        assert_eq!(places(&output["document"]), places(&before).into_iter().filter(|[_, id, _]| !lost.contains(&id.as_str())).collect::<Vec<_>>(), "{now}");
     }
     // An entry of a list has a name of its own, so what is set on it stays when another entry gets the icon of the first one. The icon and the list itself are others.
     let before = set(&offices([0, 1], ""));
@@ -2441,8 +2419,8 @@ fn a_diagram_is_the_same_only_if_its_boxes_and_arrows_are() {
         words.sort();
         (links, words)
     };
-    let mut same: Vec<(Value, Value, &str)> = moved.iter().flat_map(|(was, _)| [(was.clone(), with(was.clone(), json!({"title": "December"})), "public"), (was.clone(), was.clone(), "trust")]).collect();
-    same.extend([(steps(json!({})), steps(json!({"accent": "B3261E"})), "public"), (offices([0, 1], ""), offices([0, 1], " "), "public")]);
+    let mut same: Vec<(Value, Value, &str)> = moved.iter().map(|(was, _)| was).chain([&start]).flat_map(|was| [(was.clone(), with(was.clone(), json!({"title": "December"})), "public"), (was.clone(), was.clone(), "trust")]).collect();
+    same.push((offices([0, 1], ""), offices([0, 1], " "), "public"));
     same.extend([(offices([0, 1], ""), with(offices([0, 1], ""), json!({"title": "December"})), "public"), (offices([0, 1], ""), offices([0, 1], ""), "trust")]);
     for (was, now, design) in &same {
         let before = set(was);
@@ -2458,11 +2436,13 @@ fn a_mark_never_hides_words() {
     let silent = |slide: &Value| -> Vec<String> { elements(slide).into_iter().filter(|element| element["type"] != "table" && element["text"].as_str().unwrap_or_default().is_empty()).map(|element| element["id"].as_str().unwrap().to_owned()).collect() };
     let cities = [["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]];
     let metrics = json!({"title": "Sales", "layout": "metrics", "metrics": cities.map(|[label, value]| json!({"label": label, "value": value}))});
-    let columns = json!({"title": "Sales", "layout": "columns", "items": cities.map(|[label, detail]| item(label, detail))});
+    // The metrics are items by now, each under its id.
+    let entries = [0, 1, 2].map(|at| with(item(cities[at][0], cities[at][1]), json!({"id": format!("i{}", at + 2)})));
+    let columns = json!({"title": "Sales", "layout": "columns", "items": entries});
     let table = json!({"title": "Sales", "layout": "table", "rows": [["City", "Sales"], ["Tokyo", "1280"]]});
     let told = |section: &Value| with(section.clone(), json!({"body": ["Kobe is not counted."]}));
     // Without a design a slide has an empty text for the words below its content.
-    let [text, cards]: [&[&str]; 2] = [&["body"], &["s1-column-1", "s1-column-2", "s1-column-3"]];
+    let [text, cards]: [&[&str]; 2] = [&["body"], &["s1-i2.card", "s1-i3.card", "s1-i4.card"]];
     for (design, was, now, lost) in [("", &table, told(&table), text), ("", &metrics, told(&metrics), text), ("public", &metrics, columns.clone(), cards), ("dynamic", &metrics, columns.clone(), cards)] {
         let options = if design.is_empty() { json!({}) } else { json!({"design_preset": design}) };
         let mut marked = document(&run(json!({"op":"compile","report":report(json!([was])),"options":options})), &report(json!([was])));
@@ -2481,7 +2461,7 @@ fn a_mark_never_hides_words() {
 }
 
 /// Somebody has put a word right on the slide, or a text of their own beside the others. The section says what it said before, so all links are still there, and so
-/// are the descriptions of all other texts. An event has an ID, so its description is there as well.
+/// are the descriptions: each text is the one of its item, whatever somebody has written into it.
 #[test]
 fn what_somebody_has_corrected_on_the_slide_ends_no_link() {
     let cities = [["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]];
@@ -2505,12 +2485,10 @@ fn what_somebody_has_corrected_on_the_slide_ends_no_link() {
         let text = element(slide, id)["text"].as_str().unwrap().replace(word, right);
         let corrected = edited(&before, vec![json!({"op":"replace","path":format!("{path}{field}"),"value":right}), json!({"op":"replace","path":format!("{path}/text"),"value":text})]);
         let output = renamed(&corrected, section);
-        let others = descriptions(&before).into_iter().filter(|[own, _]| own != id || is_entry(own)).collect::<Vec<_>>();
-        let expected = if is_entry(id) { vec![] } else { vec!["SLIDE_REVIEW_REMOVED"] };
-        assert_eq!((places(&output["document"]), descriptions(&output["document"]), codes(&output)), (places(&before), others, expected), "{design} {section}: {}", output["issues"]);
+        assert_eq!((places(&output["document"]), descriptions(&output["document"]), codes(&output)), (places(&before), descriptions(&before), Vec::new()), "{design} {section}: {}", output["issues"]);
     }
-    // A design calls the caption of a picture and the name in a card like this.
-    for (section, design, id) in [(&plan, "public", "s1-primary-caption"), (&columns, "public", "s1-column-2-label"), (&columns, "dynamic", "s1-column-2-label"), (&metrics, "public", "s1-column-2-detail")] {
+    // A design calls the caption of a picture and the name of an item like this.
+    for (section, design, id) in [(&plan, "public", "s1-primary-caption"), (&columns, "public", "s1-i3.label"), (&columns, "dynamic", "s1-i3.label"), (&metrics, "public", "s1-i3.detail")] {
         let before = linked(section, design, false);
         let own = json!({"type":"text","id":id,"x":40.0,"y":600.0,"width":300.0,"height":30.0,"text":"As of June","font_size":14.0,"color":"202426","bold":false});
         let output = renamed(&edited(&before, vec![json!({"op":"add","path":"/deck/slides/0/elements/-","value":own})]), section);
@@ -2519,34 +2497,40 @@ fn what_somebody_has_corrected_on_the_slide_ends_no_link() {
     }
 }
 
-/// A description goes along with its card, and a mark stays at its place. Where both would end on one element, the mark goes with its card as well.
+/// A description and a mark go along with their item, and none of them comes to the item that stands there now. Where two texts have become one, only what was set on one of them stays.
 #[test]
 fn two_settings_never_end_on_one_element() {
     let cities = [["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]];
     let offices = |order: [usize; 3]| json!({"title": "Offices", "layout": "columns", "items": order.map(|at| { let [city, number] = cities[at]; with(item(city, number), json!({"icon": icon(40 + at as u32)})) })});
-    let before = described(&linked(&offices([0, 1, 2]), "public", false), &["s1-column-1-icon-disc"]);
-    let marked = edited(&before, vec![json!({"op":"add","path":"/deck/slides/0/review/accessibility/s1-column-2-icon-disc","value":{"decorative":true}})]);
+    let before = described(&linked(&offices([0, 1, 2]), "public", false), &["s1-i2.icon-disc"]);
+    let marked = edited(&before, vec![json!({"op":"add","path":"/deck/slides/0/review/accessibility/s1-i3.icon-disc","value":{"decorative":true}})]);
     let output = update(&marked, json!([offices([1, 0, 2])]));
     let set = &output["document"]["deck"]["slides"][0]["review"]["accessibility"];
-    let [first, second] = [&set["s1-column-1-icon-disc"], &set["s1-column-2-icon-disc"]];
-    assert_eq!((&first["decorative"], &second["description"], codes(&output)), (&json!(true), &json!("About s1-column-1-icon-disc"), Vec::new()), "{set}");
+    assert_eq!((&set["s1-i2.icon-disc"]["description"], &set["s1-i3.icon-disc"]["decorative"], codes(&output)), (&json!("About s1-i2.icon-disc"), &json!(true), Vec::new()), "{set}");
     assert_eq!((places(&output["document"]).len(), descriptions(&output["document"]).len()), (places(&marked).len(), descriptions(&marked).len()), "{set}");
+
+    // The name of a card and its explanation are one text in the other design.
+    let before = linked(&offices([0, 1, 2]), "dynamic", false);
+    assert!(shown(&before["deck"]["slides"][0], "head").len() == 3 && shown(&before["deck"]["slides"][0], "card").len() == 3);
+    let output = execute_request(json!({"op":"update_report","document":before,"expected_revision":before["revision"],"report":report(json!([offices([0, 1, 2])])),"design_preset":"public"})).unwrap();
+    assert_eq!(descriptions(&output["document"]), ["i2", "i3", "i4"].map(|item| [format!("s1-{item}.card"), format!("About s1-{item}.card")]));
+    assert_eq!((places(&output["document"]).len(), unset(&output)), (places(&before).len(), 3), "{}", output["issues"]);
 }
 
-/// Some designs set metrics without a ground. The disc behind an icon is still the one of its card, wherever this stands.
+/// Some designs set metrics without a ground. The disc behind an icon is still the one of its metric, wherever this stands, and what was said about the ground goes to no text.
 #[test]
 fn what_has_no_words_is_known_by_its_role_on_the_card() {
     let tile = |city: &str, value: &str, size| json!({"label": city, "value": value, "icon": icon(size)});
     let sales = |tiles: [Value; 2]| json!({"title": "Sales", "layout": "metrics", "metrics": tiles});
     let [tokyo, osaka] = [tile("Tokyo", "1280", 40), tile("Osaka", "800", 41)];
-    let before = described(&linked(&sales([tokyo.clone(), osaka.clone()]), "trust", false), &["s1-left", "s1-left-icon-disc"]);
+    let before = described(&linked(&sales([tokyo.clone(), osaka.clone()]), "trust", false), &["s1-i2.card", "s1-i2.icon-disc"]);
     let request = |design: &str| json!({"op":"update_report","document":before,"expected_revision":before["revision"],"report":report(json!([sales([osaka.clone(), tokyo.clone()])])),"design_preset":design});
     for (design, ground) in [("public", true), ("luxury", false)] {
         let output = execute_request(request(design)).unwrap_or_else(|error| panic!("{error}"));
-        let set: Vec<_> = descriptions(&output["document"]).into_iter().filter(|[_, words]| words == "About s1-left" || words == "About s1-left-icon-disc").collect();
-        let expected = [["s1-right", "About s1-left"], ["s1-right-icon-disc", "About s1-left-icon-disc"]].map(|entry| entry.map(str::to_owned));
+        let set: Vec<_> = descriptions(&output["document"]).into_iter().filter(|[_, words]| words == "About s1-i2.card" || words == "About s1-i2.icon-disc").collect();
+        let expected = [["s1-i2.card", "About s1-i2.card"], ["s1-i2.icon-disc", "About s1-i2.icon-disc"]].map(|entry| entry.map(str::to_owned));
         assert_eq!(set, expected[usize::from(!ground)..], "{design}");
-        assert_eq!(output["issues"].to_string().contains("the description of s1-left on slide 1"), !ground, "{design}: {}", output["issues"]);
+        assert_eq!(output["issues"].to_string().contains("the description of s1-i2.card on slide 1"), !ground, "{design}: {}", output["issues"]);
     }
 }
 
@@ -2627,22 +2611,23 @@ fn unset(output: &Value) -> usize {
 /// The words of an element of the first slide.
 fn text(document: &Value, id: &str) -> Value { element(&document["deck"]["slides"][0], id)["text"].clone() }
 
-/// Whether an element has the name of an entry of a list, such as `s1-primary.i2.text`.
-fn is_entry(id: &str) -> bool { id.split('.').count() == 3 }
+/// Whether a description stays on a text that says something else by now: a text of an item is the same one then, but the value of a metric is not.
+fn holds_anyway(id: &str) -> bool { item_of(id).is_some() && !id.ends_with(".value") }
 
-/// Each description that was on a text of `before` is on one with the same words now, or the answer names it as gone. That of an entry of a list is where it was.
+/// Each description that was on a text of `before` is on a text of the same item now or, if it shows none, on one with the same words. Or else the answer names it as gone.
 fn kept_or_named(before: &Value, output: &Value) {
     let (was, now) = (descriptions(before), descriptions(&output["document"]));
     for [id, words] in &now {
         let own = &was.iter().find(|[_, other]| other == words).unwrap()[0];
-        if is_entry(own) { assert_eq!(id, own, "{words}"); } else { assert_eq!(text(&output["document"], id), text(before, own), "{words} is on {id}"); }
+        assert_eq!(item_of(id), item_of(own), "{words}");
+        if !holds_anyway(own) { assert_eq!(text(&output["document"], id), text(before, own), "{words} is on {id}"); }
     }
     assert_eq!(now.len() + unset(output), was.len(), "{}", output["issues"]);
 }
 
 /// Somebody corrects texts on a slide, writes one line more, empties a text or takes a card out. As long as only the title of the report changes, the slide says
-/// again what it said when it was made. So all links that are still there have their places again, whatever stands there by now. Only the texts that somebody has
-/// written lose their descriptions, which are named. An event keeps its own, for it is known by its ID.
+/// again what it said when it was made. So all links that are still there have their places again, whatever stands there by now. The texts of the items keep their descriptions as well. Only a
+/// value that somebody has written loses its own, which is named.
 #[test]
 fn whatever_somebody_has_written_on_a_slide_its_links_are_there_again() {
     let [tokyo, osaka, kobe] = [["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]];
@@ -2653,9 +2638,9 @@ fn whatever_somebody_has_written_on_a_slide_its_links_are_there_again() {
     let name = ("Osaka", "Osaka City");
     for (section, design, lines, gone) in [
         // Of two that say the same the first one is gone. What is set on the second one stays there.
-        (&same_cards, "public", vec![], "s1-column-1"), (&same_cards, "dynamic", vec![], "s1-column-1"), (&same_tiles, "public", vec![], "s1-column-1"),
+        (&same_cards, "public", vec![], "s1-i2."), (&same_cards, "dynamic", vec![], "s1-i2."), (&same_tiles, "public", vec![], "s1-i2."),
         // One is corrected and another one is gone.
-        (&cards, "public", vec![name], "s1-column-3"), (&cards, "dynamic", vec![name], "s1-column-3"), (&tiles, "public", vec![name], "s1-column-3"), (&tiles, "dynamic", vec![name], "s1-column-3"),
+        (&cards, "public", vec![name], "s1-i4."), (&cards, "dynamic", vec![name], "s1-i4."), (&tiles, "public", vec![name], "s1-i4."), (&tiles, "dynamic", vec![name], "s1-i4."),
         (&plan, "public", vec![("Tset", "Test")], "Ship"),
         // Of the three texts of a metric only one is as it was.
         (&tiles, "public", vec![name, ("800", "820")], ""), (&tiles, "dynamic", vec![name, ("800", "820")], ""),
@@ -2666,7 +2651,7 @@ fn whatever_somebody_has_written_on_a_slide_its_links_are_there_again() {
         let written = by_hand(&before, &lines, gone);
         let output = update(&written, json!([with(section.clone(), json!({"title": "Once more"}))]));
         assert_eq!((places(&output["document"]), unlinked(&output)), (places(&written), ""), "{design} {lines:?} {gone}: {section}");
-        let others: Vec<_> = descriptions(&written).into_iter().filter(|[id, _]| is_entry(id) || text(&written, id) == text(&before, id)).collect();
+        let others: Vec<_> = descriptions(&written).into_iter().filter(|[id, _]| holds_anyway(id) || text(&written, id) == text(&before, id)).collect();
         assert_eq!((descriptions(&output["document"]), unset(&output)), (others.clone(), descriptions(&written).len() - others.len()), "{design} {lines:?} {gone}: {section}");
     }
     // The title is no part of what the cards say, and it is as before when only another field changes.
@@ -2681,8 +2666,7 @@ fn whatever_somebody_has_written_on_a_slide_its_links_are_there_again() {
 }
 
 /// Somebody has exchanged two cards on the slide, or only their names. The next slide has them where the report has them, so each value has its own link there, and
-/// has none where the report has only one of the two any more. A text with other words may have got its description before or after that, and nobody can say which of
-/// the two cards it is about. It is gone and named.
+/// has none where the report has only one of the two any more. What is said about a card stays with its item, except for a value that is another one.
 #[test]
 fn the_links_of_two_cards_that_somebody_has_exchanged_stay_with_their_values() {
     let names = vec![("Tokyo", "Osaka"), ("Osaka", "Tokyo")];
@@ -2701,13 +2685,7 @@ fn the_links_of_two_cards_that_somebody_has_exchanged_stay_with_their_values() {
                 assert_eq!((places(&output["document"]), unlinked(&output)), (places(&expected["document"]), unlinked(&expected)), "{layout} {design} {tokyo} {card:?}");
                 outputs.push(output);
             }
-            for output in outputs {
-                for [id, words] in descriptions(&output["document"]) {
-                    let own = words.strip_prefix("About ").unwrap();
-                    assert_eq!(text(&exchanged, own), text(&before, own), "{layout} {design} {tokyo}: {words} is on {id}");
-                }
-                kept_or_named(&exchanged, &output);
-            }
+            for output in outputs { kept_or_named(&exchanged, &output); }
         }
     }
 }
@@ -2722,7 +2700,7 @@ fn a_corrected_card_keeps_its_links_when_the_report_changes() {
         let written = by_hand(&before, &[("Osaka", "Osaka City")], "");
         let output = update(&written, json!([cities(layout, &[tokyo, osaka, ["Kobe", "280"]])]));
         // The third card has another value, which is not from the file. This is not about the name beside it.
-        let others = |document: &Value| places(document).into_iter().filter(|[_, id, _]| !id.starts_with("s1-column-3")).collect::<Vec<_>>();
+        let others = |document: &Value| places(document).into_iter().filter(|[_, id, _]| !id.starts_with("s1-i4.")).collect::<Vec<_>>();
         assert_eq!(others(&output["document"]), others(&before), "{layout} {design}");
         assert!(output["document"]["bindings"].as_array().unwrap().iter().all(|link| link["value"] != "270") && !unlinked(&output).is_empty(), "{layout} {design}: {}", output["issues"]);
         kept_or_named(&written, &output);
@@ -2801,28 +2779,26 @@ fn what_is_set_in_a_diagram_that_somebody_has_changed_is_about_that_one() {
     }
 }
 
-/// Somebody has said about an icon the opposite of what the report says, and the other cards have the same icon. When its card gets another value, the setting may be gone,
-/// but not without a word. On another place the disc behind an icon is still the one of its card, and so is what is set on it.
+/// Somebody has said about an icon the opposite of what the report says, and the other cards have the same icon. When its card gets another value, the setting stays. On another place the disc
+/// behind an icon is still the one of its item, and so is what is set on it.
 #[test]
-fn what_is_set_on_an_icon_goes_with_its_card_or_is_named() {
+fn what_is_set_on_an_icon_goes_with_its_item() {
     let offices = |cards: [(&str, &str, Value); 3]| json!({"title": "Offices", "layout": "columns", "items": cards.map(|(city, number, icon)| with(item(city, number), json!({"icon": icon})))});
     for design in ["public", "dynamic"] {
         for (first, decorative) in [(icon(40), false), (with(icon(40), json!({"alt": "Our main office", "decorative": false})), true)] {
             let section = |number: &str| offices([("Tokyo", number, first.clone()), ("Osaka", "800", icon(40)), ("Kobe", "270", icon(40))]);
-            let output = update(&setting(&made(&section("1280"), design), "s1-column-1-icon", json!({"decorative": decorative})), json!([section("1290")]));
-            let kept = output["document"]["deck"]["slides"][0]["review"]["accessibility"]["s1-column-1-icon"]["decorative"] == decorative;
-            let named = output["issues"].as_array().unwrap().iter().any(|issue| issue["code"] == "SLIDE_REVIEW_REMOVED" && issue["message"].as_str().unwrap().contains(" s1-column-1-icon "));
-            assert!(kept != named, "{design} {decorative}: kept {kept}, {}", output["issues"]);
+            let output = update(&setting(&made(&section("1280"), design), "s1-i2.icon", json!({"decorative": decorative})), json!([section("1290")]));
+            assert_eq!((&output["document"]["deck"]["slides"][0]["review"]["accessibility"]["s1-i2.icon"]["decorative"], codes(&output)), (&json!(decorative), Vec::new()), "{design} {decorative}");
         }
 
         let section = |order: [usize; 3]| offices(order.map(|at| { let (city, number) = [("Tokyo", "1280"), ("Osaka", "800"), ("Kobe", "270")][at]; (city, number, icon(40 + at as u32)) }));
-        let disc = |at: usize| format!("s1-column-{}-icon-disc", at + 1);
+        let disc = |at: usize| format!("s1-i{}.icon-disc", at + 2);
         let settings = [json!({"description": "Where we started"}), json!({"decorative": true}), json!({"decorative": true})];
         let set = settings.iter().enumerate().fold(made(&section([0, 1, 2]), design), |document, (at, metadata)| setting(&document, &disc(at), metadata.clone()));
         for order in [[1, 2, 0], [2, 0, 1]] {
             let output = update(&set, json!([section(order)]));
             let found = [0, 1, 2].map(|at| output["document"]["deck"]["slides"][0]["review"]["accessibility"][disc(at)].clone());
-            assert_eq!((found, codes(&output)), (order.map(|at| settings[at].clone()), Vec::new()), "{design} {order:?}");
+            assert_eq!((found, codes(&output)), (settings.clone(), Vec::new()), "{design} {order:?}");
         }
     }
 }
@@ -2834,9 +2810,9 @@ fn the_other_steps_of_a_process_keep_what_is_set_on_them() {
     let steps = |names: &[&str]| json!({"title": "The plan", "layout": "process", "body": names});
     let before = made(&steps(&["Plan", "Build", "Ship"]), "");
     // Descriptions of the texts, or marks on all that the steps are made of.
-    for (kind, marked) in [("process-text-", false), ("process-", true)] {
+    for (kind, marked) in [(".text", false), (".", true)] {
         let metadata = |id: &str| if marked { json!({"decorative": true}) } else { json!({"description": format!("About {id}")}) };
-        let all: Vec<String> = ids(&before["deck"]["slides"][0]).into_iter().filter(|id| id.starts_with(kind)).collect();
+        let all: Vec<String> = ids(&before["deck"]["slides"][0]).into_iter().filter(|id| id.contains(kind)).collect();
         let set = all.iter().fold(before.clone(), |document, id| setting(&document, id, metadata(id)));
         for names in [&["Plan", "Build", "Ship", "Learn"][..], &["Plan", "Build"]] {
             let output = update(&set, json!([steps(names)]));
@@ -2921,7 +2897,7 @@ fn the_links_of_a_copy_do_not_go_to_the_table_of_the_report() {
 
 /// Somebody writes the number of a card once more below it and links this line to the same cell. The next slide has the number once, so this link is gone and named,
 /// and the one of the report stays. Where somebody has written a line in front of the others, each link is at its own words again, also when the slides have got a
-/// design that divides the cards in another way. There a number that stands twice on a card loses its links, for nobody can say which one is meant.
+/// design that divides the cards in another way.
 #[test]
 fn a_line_that_somebody_has_added_does_not_take_the_place_of_another_one() {
     let section = cities("columns", &[["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]]);
@@ -2935,23 +2911,22 @@ fn a_line_that_somebody_has_added_does_not_take_the_place_of_another_one() {
         let line: usize = own["field"].as_str().unwrap().split('/').nth(3).unwrap().parse().unwrap();
         let below = with(own.clone(), json!({"field": format!("/format/paragraphs/{}/runs/0/text", line + 1)}));
         let output = again(&edited(&by_hand(&before, &[("800", "800\n800")], ""), vec![json!({"op":"add","path":"/bindings/-","value":below})]));
-        let left: Vec<_> = expected.iter().filter(|[locator, ..]| from == to || own["locator"] != locator.as_str()).cloned().collect();
-        assert_eq!(places(&output["document"]), left, "{from} {to}");
-        assert!(unlinked(&output).starts_with(&format!("{} of the 7 values", 7 - left.len())), "{from} {to}: {}", output["issues"]);
+        assert_eq!(places(&output["document"]), expected, "{from} {to}");
+        assert!(unlinked(&output).starts_with("1 of the 7 values"), "{from} {to}: {}", output["issues"]);
     }
 }
 
 /// Somebody puts another design on the slides and corrects a word in a diagram. The next slide draws the diagram in this design, where its parts have other names. All
-/// links are at their values again, and each text that nobody has written keeps its description. That of the corrected text is gone and named, unless it is an entry with an
-/// ID, and so is that of the diagram itself, which stays only where nothing was corrected.
+/// links are at their values again, and each text that nobody has written keeps its description, as does the diagram itself. That of the corrected text is gone and named, unless it is an entry
+/// with an ID.
 #[test]
 fn a_corrected_diagram_keeps_its_links_in_another_design() {
     let entries = [["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]];
     let weeks: Vec<Value> = entries.iter().enumerate().map(|(at, [label, detail])| with(item(label, detail), json!({"date": format!("Week {}", at + 1)}))).collect();
     let plan = json!({"title": "The cities", "layout": "timeline", "items": weeks});
     let diagram = json!({"title": "The cities", "layout": "diagram", "part": kpis(&entries)});
-    for (section, group) in [(plan, "s1-primary"), (cities("agenda", &entries), "s1-part"), (diagram, "s1-primary")] {
-        let drawn = described(&linked(&section, "public", false), &[group]);
+    for section in [plan, cities("agenda", &entries), diagram] {
+        let drawn = described(&linked(&section, "public", false), &["s1-primary"]);
         for design in ["trust", "dynamic"] {
             let (before, expected) = (redesigned(&drawn, design), places(&linked(&section, design, false)));
             for lines in [&[("Kobe", "Kobe City")][..], &[]] {
@@ -2960,7 +2935,7 @@ fn a_corrected_diagram_keeps_its_links_in_another_design() {
                 assert_eq!((places(&output["document"]), unlinked(&output)), (expected.clone(), ""), "{design} {lines:?}: {section}");
                 let kept: Vec<String> = descriptions(&output["document"]).into_iter().map(|[_, words]| words).collect();
                 for [id, words] in descriptions(&written) {
-                    let same = if id == group { lines.is_empty() } else { is_entry(&id) || text(&written, &id) == text(&before, &id) };
+                    let same = holds_anyway(&id) || text(&written, &id) == text(&before, &id);
                     assert_eq!(kept.contains(&words), same, "{design} {lines:?} {words}: {section}");
                 }
                 kept_or_named(&written, &output);
@@ -3020,6 +2995,22 @@ fn a_corrected_card_keeps_its_links_in_another_design() {
     }
 }
 
+/// Two lines of a card say the same. Somebody writes both anew and puts another line between them, so nobody can say which link is about which line, and both are named. Where the card has as many lines
+/// as before, each link is at its own line again.
+#[test]
+fn a_link_does_not_come_to_another_line_that_says_the_same() {
+    let section = cities("columns", &[["Osaka", "12 %\n12 %"], ["Kobe", "9 %\n8 %"]]);
+    for design in ["public", "dynamic"] {
+        let before = linked(&section, design, false);
+        for (line, lost) in [("13 %", 0), ("13 %\nmore", 2)] {
+            let output = update(&by_hand(&before, &[("12 %", line)], ""), json!([with(section.clone(), json!({"title": "Once more"}))]));
+            let expected: Vec<_> = places(&before).into_iter().filter(|[cell, ..]| lost == 0 || !["record:3/column:1", "record:4/column:1"].contains(&cell.as_str())).collect();
+            assert_eq!(places(&output["document"]), expected, "{design} {line}: {}", output["issues"]);
+            assert_eq!(unlinked(&output).starts_with("2 of the 6 values"), lost == 2, "{design} {line}: {}", output["issues"]);
+        }
+    }
+}
+
 /// Long steps have their numbers in front of their names. The report exchanges the first two. Every description goes along with its step: that of the explanation, and
 /// that of the name, which has another number in front of it now.
 #[test]
@@ -3028,25 +3019,24 @@ fn the_description_of_a_name_goes_along_when_its_step_gets_another_number() {
     let [tokyo, osaka] = [["Tokyo", "1280"], ["Osaka", "800"]];
     let steps = |first: [[&str; 2]; 2]| cities("process", &[&first[..], &[["Kobe", long], ["Nara", long], ["Otsu", long]]].concat());
     for design in ["public", "dynamic"] {
-        let texts = ["s1-detail-1", "s1-detail-2", "s1-label-1", "s1-label-2"];
+        let texts = ["s1-i2.detail", "s1-i3.detail", "s1-i2.label", "s1-i3.label"];
         let before = texts.iter().fold(made(&steps([tokyo, osaka]), design), |document, id| setting(&document, id, json!({"description": format!("About {id}")})));
         assert_eq!(texts.map(|id| text(&before, id)), ["1280", "800", "1. Tokyo", "2. Osaka"], "{design}");
         let output = update(&before, json!([steps([osaka, tokyo])]));
-        assert_eq!(texts.map(|id| text(&output["document"], id)), ["800", "1280", "1. Osaka", "2. Tokyo"], "{design}");
-        let expected = [["s1-detail-1", "About s1-detail-2"], ["s1-detail-2", "About s1-detail-1"], ["s1-label-1", "About s1-label-2"], ["s1-label-2", "About s1-label-1"]];
-        assert_eq!((descriptions(&output["document"]), codes(&output)), (expected.map(|entry| entry.map(String::from)).to_vec(), Vec::new()), "{design}: {}", output["issues"]);
+        assert_eq!(texts.map(|id| text(&output["document"], id)), ["1280", "800", "2. Tokyo", "1. Osaka"], "{design}");
+        assert_eq!((descriptions(&output["document"]), codes(&output)), (descriptions(&before), Vec::new()), "{design}: {}", output["issues"]);
     }
 }
 
-/// The diagram of an agenda gets another place and another name as soon as the slide has a message.
+/// The diagram of an agenda gets another place as soon as the slide has a message.
 #[test]
 fn an_agenda_that_gets_a_message_keeps_the_description_of_its_diagram() {
     let agenda = json!({"title": "Today", "layout": "agenda", "items": [item("Search", "How it works"), item("Costs", "What it takes")]});
     let set = |document: &Value| { let mut words: Vec<String> = descriptions(document).into_iter().map(|[_, words]| words).collect(); words.sort(); (places(document).len(), words) };
     for design in ["public", "trust"] {
-        let before = described(&linked(&agenda, design, false), &["s1-part"]);
+        let before = described(&linked(&agenda, design, false), &["s1-primary"]);
         let output = update(&before, json!([with(agenda.clone(), json!({"body": ["We stop at noon."]}))]));
-        assert!(descriptions(&output["document"]).contains(&["s1-primary".to_owned(), "About s1-part".to_owned()]), "{design}: {}", output["issues"]);
+        assert!(descriptions(&output["document"]).contains(&["s1-primary".to_owned(), "About s1-primary".to_owned()]), "{design}: {}", output["issues"]);
         assert_eq!((set(&output["document"]), codes(&output)), (set(&before), Vec::new()), "{design}");
     }
 }
@@ -3139,7 +3129,7 @@ fn a_closing_slide_has_room_for_four_points() {
             let slide = &output["deck"]["slides"][0];
             assert!(codes(&output).is_empty() && found(&output).is_empty(), "{preset} {count}: {:?} {:?}", output["issues"], found(&output));
             for point in &points[..count] { assert!(words(slide).replace('\n', " ").contains(point), "{preset} {count}: {}", words(slide)); }
-            assert_eq!(ids(slide).iter().filter(|id| id.starts_with("s1-action-") && id.len() == "s1-action-1".len()).count(), if count > 2 { count } else { 0 }, "{preset} {count}: {:?}", ids(slide));
+            assert_eq!(shown(slide, "card").len(), if count > 2 { count } else { 0 }, "{preset} {count}: {:?}", ids(slide));
         }
     }
     // A divider has the two lines and no more, and says so.
@@ -3274,11 +3264,11 @@ fn a_refusal_says_what_is_wrong_and_where() {
     }
 }
 
-/// An arrow between two steps is about these two, so its description goes along with them. Where one of them does not follow the other any more, or has another name, it is
+/// An arrow between two steps is about these two, so its description goes along with them, also where one of them has another name. Where one of them does not follow the other any more, it is
 /// gone and named.
 #[test]
 fn the_description_of_an_arrow_goes_with_the_two_steps_beside_it() {
-    let arrows = |document: &Value| -> Vec<String> { ids(&document["deck"]["slides"][0]).into_iter().filter(|id| id.starts_with("s1-connector-") || id.starts_with("process-link-")).collect() };
+    let arrows = |document: &Value| -> Vec<String> { ids(&document["deck"]["slides"][0]).into_iter().filter(|id| id.contains(".to.")).collect() };
     let start = ["Tokyo", "Osaka", "Kobe"];
     for design in ["public", "luxury", ""] {
         let steps = |names: &[&str], detail: &str| if design.is_empty() { json!({"title": "The way", "layout": "process", "body": names}) } else { cities("process", &names.iter().map(|name| [*name, detail]).collect::<Vec<_>>()) };
@@ -3290,7 +3280,10 @@ fn the_description_of_an_arrow_goes_with_the_two_steps_beside_it() {
         for (names, detail) in other.into_iter().map(|names| (names, "1280")).chain([(&start[..], "1290")]) {
             let output = update(&set, json!([steps(names, detail)]));
             let ways: Vec<String> = (0..start.len() - 1).map(|at| about(&start, at)).collect();
-            let left: Vec<[String; 2]> = arrows(&output["document"]).into_iter().enumerate().map(|(at, id)| [id, about(names, at)]).filter(|[_, way]| ways.contains(way)).collect();
+            // Where nothing else tells which item it is, the helper gives Nara the id of the step whose place it has. A line of the body has no id.
+            let known = if !design.is_empty() && names == ["Tokyo", "Nara", "Kobe"] { &start[..] } else { names };
+            let mut left: Vec<[String; 2]> = arrows(&output["document"]).into_iter().enumerate().map(|(at, id)| [id, about(known, at)]).filter(|[_, way]| ways.contains(way)).collect();
+            left.sort();
             assert_eq!((descriptions(&output["document"]), unset(&output)), (left.clone(), ways.len() - left.len()), "{design} {names:?}: {}", output["issues"]);
         }
     }
@@ -3304,39 +3297,46 @@ fn the_description_of_a_line_goes_with_the_two_steps_beside_it() {
     let about = |names: &[&str], at: usize| format!("From {} to {}", names[at], names[at + 1]);
     for design in ["trust", "minimal"] {
         let before = made(&steps(&start), design);
-        let lines = |document: &Value| -> Vec<String> { ids(&document["deck"]["slides"][0]).into_iter().filter(|id| id.starts_with("s1-line-")).collect() };
+        let lines = |document: &Value| -> Vec<String> { ids(&document["deck"]["slides"][0]).into_iter().filter(|id| id.contains(".to.")).collect() };
         assert_eq!(lines(&before).len(), 4, "{design}: {:?}", ids(&before["deck"]["slides"][0]));
         let set = lines(&before).iter().enumerate().fold(before.clone(), |document, (at, id)| setting(&document, id, json!({"description": about(&start, at)})));
         for names in [&["Gifu", "Tokyo", "Osaka", "Kobe", "Nara", "Akita"][..], &["Tokyo", "Gifu", "Osaka", "Kobe", "Nara", "Akita"], &["Osaka", "Tokyo", "Kobe", "Nara", "Akita"], &["Tokyo", "Osaka", "Gifu", "Nara", "Akita"], &["Osaka", "Kobe", "Nara", "Akita", "Gifu"]] {
             let output = update(&set, json!([steps(names)]));
             let ways: Vec<String> = (0..start.len() - 1).map(|at| about(&start, at)).collect();
-            let left: Vec<[String; 2]> = lines(&output["document"]).into_iter().enumerate().map(|(at, id)| [id, about(names, at)]).filter(|[_, way]| ways.contains(way)).collect();
+            // Gifu has the id of Kobe where it has its place.
+            let known = if names == ["Tokyo", "Osaka", "Gifu", "Nara", "Akita"] { &start[..] } else { names };
+            let mut left: Vec<[String; 2]> = lines(&output["document"]).into_iter().enumerate().map(|(at, id)| [id, about(known, at)]).filter(|[_, way]| ways.contains(way)).collect();
+            left.sort();
             assert_eq!((descriptions(&output["document"]), unset(&output)), (left.clone(), ways.len() - left.len()), "{design} {names:?}: {}", output["issues"]);
         }
     }
 }
 
-/// The thin line above a text of a slide without a design is a part of that text, so its description goes along with it, or is gone and named as well.
+/// The thin line above a text of a slide without a design is a part of that text, so its description goes along with it, or is gone and named as well. A line of the body has no ID, so it is
+/// known by what it says.
 #[test]
 fn the_description_of_the_line_above_a_text_goes_with_the_text() {
     let slide = |names: &[&str]| json!({"title": "The cities", "layout": "columns", "body": names});
-    let document = ["body-0", "rule-0", "body-1", "rule-1"].iter().fold(made(&slide(&["Tokyo", "Osaka"]), ""), |document, id| setting(&document, id, json!({"description": format!("About {id}")})));
-    let said = |id: &str, about: &str| [id.to_owned(), format!("About {about}")];
-    for (names, expected) in [
-        (&["Kobe", "Tokyo", "Osaka"][..], vec![said("body-1", "body-0"), said("body-2", "body-1"), said("rule-1", "rule-0"), said("rule-2", "rule-1")]),
-        (&["Osaka", "Kobe"], vec![said("body-0", "body-1"), said("rule-0", "rule-1")]), (&["Osaka", "Tokyo"], vec![said("body-0", "body-1"), said("body-1", "body-0"), said("rule-0", "rule-1"), said("rule-1", "rule-0")]),
-    ] {
+    let plain = made(&slide(&["Tokyo", "Osaka"]), "");
+    let own = [shown(&plain["deck"]["slides"][0], "card"), shown(&plain["deck"]["slides"][0], "rule")].concat();
+    assert_eq!(own.len(), 4, "{own:?}");
+    let document = own.iter().fold(plain.clone(), |document, id| setting(&document, id, json!({"description": format!("About {id}")})));
+    for (names, count) in [(&["Kobe", "Tokyo", "Osaka"][..], 4), (&["Osaka", "Kobe"], 2), (&["Osaka", "Tokyo"], 4)] {
         let output = update(&document, json!([slide(names)]));
-        assert_eq!((descriptions(&output["document"]), unset(&output)), (expected.clone(), 4 - expected.len()), "{names:?}: {}", output["issues"]);
+        let left = descriptions(&output["document"]);
+        assert!(left.iter().all(|[id, words]| *words == format!("About {id}") && descriptions(&document).contains(&[id.clone(), words.clone()])), "{names:?}: {left:?}");
+        // The text of each of them is the city that it was.
+        for [id, _] in left.iter().filter(|[id, _]| id.ends_with(".card")) { assert_eq!(text(&output["document"], id), text(&document, id), "{names:?}"); }
+        assert_eq!((left.len(), unset(&output)), (count, 4 - count), "{names:?}: {}", output["issues"]);
     }
 }
 
-/// The number of a step is called otherwise where the steps stand in rows, and so is the title of the last slide where steps follow it. A description stays with them.
+/// The number of a step stands on its card or in a row of its own, and the title of the last slide is called otherwise where steps follow it. A description stays with them.
 #[test]
 fn the_description_of_a_number_and_of_a_title_stays_in_another_form() {
     let steps = |count: usize| cities("process", &["Tokyo", "Osaka", "Kobe", "Nara", "Akita"].map(|name| [name, "1280"])[..count]);
     let (sentence, next) = (json!({"title": "Next steps", "layout": "closing", "body": ["We need the budget in June"]}), json!({"title": "Next steps", "layout": "closing", "items": items(2, "Choose two.")}));
-    for ([before, own], [after, other]) in [([steps(4), json!("s1-step-2-number")], [steps(5), json!("s1-marker-2")]), ([sentence, json!("s1-title")], [next, json!("s1-message")])] {
+    for ([before, own], [after, other]) in [([steps(4), json!("s1-i3.number")], [steps(5), json!("s1-i3.number")]), ([sentence, json!("s1-title")], [next, json!("s1-message")])] {
         for ([before, own], [after, other]) in [([&before, &own], [&after, &other]), ([&after, &other], [&before, &own])] {
             let output = update(&setting(&made(before, "trust"), own.as_str().unwrap(), json!({"description": "What stands here"})), json!([after]));
             assert_eq!((descriptions(&output["document"]), unset(&output)), (vec![[other.as_str().unwrap().to_owned(), "What stands here".to_owned()]], 0), "{own}: {}", output["issues"]);
@@ -3376,7 +3376,7 @@ fn a_mark_that_is_gone_is_named_with_the_words_of_its_element() {
         json!({"title": "Sales", "layout": "diagram", "part": {"preset": "matrix/swot", "data": {"kind": "swot", "panels": panels}}})
     };
     for (was, now, id, words) in [
-        (cities("columns", &[["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]]), cities("columns", &[["Tokyo", "1280"], ["Nara", "90"], ["Kobe", "270"]]), "s1-column-2", "Osaka 800"),
+        (cities("columns", &[["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]]), cities("columns", &[["Tokyo", "1280"], ["Nara", "90"], ["Kobe", "270"]]), "s1-i3.card", "Osaka 800"),
         (table("Tokyo"), table("Osaka"), "s1-primary", "City"), (chart(1280), chart(1290), "s1-primary", "Yearly sales"), (swot("Strong"), swot("Good"), "s1-primary", "Strong"),
     ] {
         let output = update(&setting(&made(&was, "public"), id, json!({"decorative": true})), json!([now]));
@@ -3531,27 +3531,21 @@ fn comments_stay_with_the_section_whatever_is_written_on_its_slide() {
     }
 }
 
-/// Another number that is a name is another title. The date of the next report is none, unless both dates are there.
+/// Another number or another date makes no other title, and so it is with a number that is a name, for the slide is the one of its section. Other words do.
 #[test]
-fn comments_on_a_slide_with_another_number_are_named() {
-    let say = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
-    let (seats, fence) = ("Seats for forty, with a projector.", "Forty volunteers paint the fence behind the school.");
-    let week = |number: u32, people: [&str; 4]| json!({"title": format!("Week {number}"), "layout": "table", "rows": [["Day", "Early", "Late"], ["Monday", people[0], people[1]], ["Thursday", people[2], people[3]]]});
-    let (first, second) = (["Anna", "Ben", "Carl", "Dora"], ["Emil", "Fay", "Gus", "Hana"]);
-    for (old, places, new, moved) in [
-        (json!([say("Hall 2", seats)]), &[0][..], json!([say("Hall 3", seats)]), &["1 comment from slide 1 \"Hall 2\" to slide 1 \"Hall 3\""][..]),
-        (json!([say("第1工場", seats)]), &[0], json!([say("第2工場", seats)]), &["1 comment from slide 1 \"第1工場\" to slide 1 \"第2工場\""]),
-        (json!([say("Report of week 24", fence)]), &[0], json!([say("Report of week 25", fence)]), &[]),
-        (json!([week(24, first), week(25, second)]), &[1, 0], json!([week(25, second), week(26, first)]), &["1 comment from slide 1 \"Week 24\" to slide 2 \"Week 26\""]),
+fn only_other_words_in_a_title_are_named() {
+    let say = |title: &str| json!([{"title": title, "layout": "statement", "body": ["Forty volunteers paint the fence behind the school."]}]);
+    for (old, new, moved) in [
+        ("Hall 2", "Hall 3", None), ("第1工場", "第2工場", None), ("Report of week 24", "Report of week 25", None), ("Hall 2", "Room 2", Some("1 comment from slide 1 \"Hall 2\" to slide 1 \"Room 2\"")),
     ] {
-        let own = commented(&old);
-        let output = update(&own, placed(&own, &places.iter().copied().map(Some).collect::<Vec<_>>(), new.clone()));
-        assert_eq!((named(&output, "SLIDE_REVIEW_MOVED"), named(&output, "SLIDE_REVIEW_REMOVED")), (moved.iter().map(|text| (*text).to_owned()).collect(), Vec::new()), "{old} {new}");
+        let own = commented(&say(old));
+        let output = update(&own, placed(&own, &[Some(0)], say(new)));
+        assert_eq!((named(&output, "SLIDE_REVIEW_MOVED"), named(&output, "SLIDE_REVIEW_REMOVED")), (moved.into_iter().map(str::to_owned).collect(), Vec::new()), "{old} {new}");
     }
 }
 
 /// Somebody has set the order in which the cards of a slide are read. When the report has them in another order, each card is still read where it was read before. Where the
-/// order was that of the report, it is that of the changed report.
+/// order was that of the report, it is that of the changed report. A new card is read behind what is drawn before it.
 #[test]
 fn a_reading_order_goes_with_the_cards() {
     let card = |name: &str| json!({"label": name, "detail": format!("{name} is paid every month")});
@@ -3582,8 +3576,8 @@ fn a_reading_order_goes_with_the_cards() {
             // Only one card was put elsewhere, and the report has changed the order of the two others or of all three.
             (["Power", "Rent", "Staff"], ["Staff", "Rent", "Power"], ["Power", "Rent", "Staff"]), (["Staff", "Rent", "Power"], ["Power", "Staff", "Rent"], ["Staff", "Rent", "Power"]),
             (["Rent", "Power", "Staff"], ["Staff", "Rent", "Power"], ["Rent", "Power", "Staff"]),
-            // A new card takes the turn of the one that is gone, wherever it stands.
-            (["Power", "Rent", "Staff"], ["Visitors", "Staff", "Power"], ["Power", "Visitors", "Staff"]), (["Rent", "Power", "Staff"], ["Staff", "Visitors", "Rent"], ["Rent", "Visitors", "Staff"]),
+            // The helper gives the new card the id of the one whose place it has, but a line of the body has none. Behind the card of the staff it is a new one in both.
+            (["Power", "Rent", "Staff"], ["Visitors", "Staff", "Power"], if design.is_empty() { ["Visitors", "Power", "Staff"] } else { ["Power", "Visitors", "Staff"] }), (["Rent", "Power", "Staff"], ["Staff", "Visitors", "Rent"], ["Rent", "Staff", "Visitors"]),
             (["Rent", "Staff", "Power"], ["Visitors", "Rent", "Staff"], ["Visitors", "Rent", "Staff"]),
         ] {
             let set = execute_request(json!({"op":"set_reading_order","document":made,"expected_revision":made["revision"],"slide_id":"s1","order":order(read)})).unwrap()["document"].clone();
@@ -3593,8 +3587,24 @@ fn a_reading_order_goes_with_the_cards() {
     }
 }
 
-/// The number of a step stands where it stood, whatever the step says by now. So where a card is read in another turn than its place tells, it is read with the number that
-/// it has now, and not with the one that it had.
+/// Somebody has all values of a slide read before all labels. In both the metrics are in the order of the report, and the same report again leaves that as it is.
+#[test]
+fn a_reading_order_by_values_and_labels_stays() {
+    for design in ["trust", "public", ""] {
+        let section = json!({"title": "The cities", "layout": "metrics", "metrics": [{"label": "Tokyo", "value": "1280"}, {"label": "Osaka", "value": "800"}]});
+        let made = made(&section, design);
+        let mut order: Vec<&str> = made["deck"]["slides"][0]["elements"].as_array().unwrap().iter().map(|element| element["id"].as_str().unwrap()).collect();
+        order.sort_by_key(|id| [".value", ".label"].iter().position(|role| id.ends_with(role)).map_or(0, |at| at + 1));
+        assert!(order.iter().filter(|id| id.ends_with(".value")).count() == 2 && order.last().unwrap().ends_with("i3.label"), "{design}: {order:?}");
+        let set = execute_request(json!({"op":"set_reading_order","document":made,"expected_revision":made["revision"],"slide_id":"s1","order":order})).unwrap()["document"].clone();
+        for changed in [section.clone(), with(section, json!({"title": "Two cities"}))] {
+            let output = update(&set, json!([changed]));
+            assert_eq!((&output["document"]["deck"]["slides"][0]["review"]["reading_order"], codes(&output)), (&json!(order), Vec::new()), "{design}");
+        }
+    }
+}
+
+/// The number of a step belongs to it. So where a card is read in another turn than its place tells, it is read with its number.
 #[test]
 fn a_reading_order_keeps_the_numbers_with_their_cards() {
     let says = [("Rent", "The hall is paid every month"), ("Staff", "Five people work in two shifts"), ("Power", "The cranes need most of it"), ("Visitors", "Most guests come from Norway")];
@@ -3603,18 +3613,22 @@ fn a_reading_order_keeps_the_numbers_with_their_cards() {
         let section = |names: &[&str]| if design.is_empty() { json!({"title": "Costs of the harbor", "layout": "columns", "body": names.iter().map(|name| sentence(name)).collect::<Vec<_>>()}) }
             else { json!({"title": "Costs of the harbor", "layout": "process", "items": names.iter().map(|name| json!({"label": name, "detail": sentence(name)})).collect::<Vec<_>>()}) };
         let made = made(&section(&["Rent", "Staff", "Power"]), design);
-        // Which step an element belongs to, by its ID: `body-0` and `number-0`, or `s1-step-1`, `s1-step-1-head` and `s1-step-1-number`.
-        let step = |id: &str| -> Option<usize> {
-            let own = if design.is_empty() { id.strip_prefix("body-").or_else(|| id.strip_prefix("number-"))? } else { id.strip_prefix("s1-step-")? };
-            own.split('-').next()?.parse::<usize>().ok().map(|number| number - usize::from(!design.is_empty()))
+        // What each item is about, by its ID.
+        let subjects = |document: &Value| -> std::collections::BTreeMap<String, &'static str> {
+            let about = |element: &Value| { let text = element["text"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" "); says.iter().find(|(_, sentence)| text.contains(sentence)).map(|(name, _)| *name) };
+            elements(&document["deck"]["slides"][0]).into_iter().filter_map(|element| Some((item_of(element["id"].as_str()?)?.to_owned(), about(element)?))).collect()
         };
+        let own = subjects(&made);
+        assert_eq!(own.len(), 3, "{design}: {own:?}");
+        let step = |id: &str| -> Option<usize> { let name = own.get(item_of(id)?)?; ["Rent", "Staff", "Power"].iter().position(|other| other == name) };
         let ids: Vec<&str> = made["deck"]["slides"][0]["elements"].as_array().unwrap().iter().map(|element| element["id"].as_str().unwrap()).collect();
-        for (read, changed, expected) in [([2, 0, 1], ["Power", "Staff", "Rent"], ["Power", "Rent", "Staff"]), ([0, 2, 1], ["Staff", "Rent", "Power"], ["Rent", "Power", "Staff"]), ([1, 0, 2], ["Staff", "Visitors", "Rent"], ["Staff", "Rent", "Visitors"])] {
+        for (read, changed, expected) in [([2, 0, 1], ["Power", "Staff", "Rent"], ["Power", "Rent", "Staff"]), ([0, 2, 1], ["Staff", "Rent", "Power"], ["Rent", "Power", "Staff"]), ([1, 0, 2], ["Staff", "Visitors", "Rent"], ["Staff", "Visitors", "Rent"])] {
             let mut order = ids.clone();
             order.sort_by_key(|id| step(id).map(|own| read.iter().position(|other| *other == own)));
             let set = execute_request(json!({"op":"set_reading_order","document":made,"expected_revision":made["revision"],"slide_id":"s1","order":order})).unwrap()["document"].clone();
             let output = update(&set, json!([section(&changed)]));
-            let mut turns: Vec<&str> = output["document"]["deck"]["slides"][0]["review"]["reading_order"].as_array().unwrap().iter().filter_map(|id| step(id.as_str().unwrap())).map(|step| changed[step]).collect();
+            let now = subjects(&output["document"]);
+            let mut turns: Vec<&str> = output["document"]["deck"]["slides"][0]["review"]["reading_order"].as_array().unwrap().iter().filter_map(|id| now.get(item_of(id.as_str().unwrap())?).copied()).collect();
             turns.dedup();
             assert_eq!((turns, codes(&output)), (expected.to_vec(), Vec::new()), "{design}: {read:?} and then {changed:?}");
         }
@@ -3745,7 +3759,7 @@ fn the_description_of_a_line_stays_when_the_steps_become_a_diagram() {
     let long = "This explanation goes on for a while because the matter has several sides, and each of them deserves a clause of its own before the reader moves on to another.";
     let steps = |detail: &str| { let items = ["Measure", "Try", "Compare", "Decide", "Report"].map(|name| item(name, detail)); json!({"title": "Steps", "layout": "process", "items": items}) };
     let before = made(&steps("One line."), "trust");
-    let lines = |document: &Value| ids(&document["deck"]["slides"][0]).into_iter().filter(|id| id.starts_with("s1-line-") || id.starts_with("s1-connector-") || id.contains(".to.")).collect::<Vec<_>>();
+    let lines = |document: &Value| ids(&document["deck"]["slides"][0]).into_iter().filter(|id| id.contains(".to.")).collect::<Vec<_>>();
     assert_eq!(lines(&before).len(), 4, "{:?}", ids(&before["deck"]["slides"][0]));
     let set = lines(&before).iter().enumerate().fold(before.clone(), |document, (at, id)| setting(&document, id, json!({"description": format!("Way {at}")})));
     let ways = |document: &Value| lines(document).into_iter().enumerate().map(|(at, id)| [id, format!("Way {at}")]).collect::<Vec<_>>();
@@ -3771,4 +3785,193 @@ fn the_description_of_a_message_goes_with_its_words() {
     let output = update(&set, json!([rows("Make", "Three teams are needed.")]));
     assert_eq!((descriptions(&output["document"]), codes(&output)), (vec![[row, "The second step".to_owned()]], vec!["SLIDE_REVIEW_REMOVED"]), "{}", output["issues"]);
     assert_eq!(unset(&output), 1);
+}
+
+/// Each item, each metric and each line of the body that has a place of its own gives its name to what shows it, in every design and without one. No name tells the place any more.
+#[test]
+fn what_shows_an_item_is_called_by_it_in_every_design() {
+    const PLACES: [&str; 16] = ["column", "cell", "left", "right", "item", "insight", "action", "step", "label", "detail", "marker", "connector", "table", "chart", "part", "metric"];
+    let says = ["Plan: name a team", "Build: take one office", "Check: ask the users", "Decide: in May"];
+    let body = |layout: &str, count: usize| json!({"title": "What we do", "layout": layout, "body": &says[..count]});
+    let fixed = json!([body("columns", 3), body("process", 4), {"title": "The effect", "layout": "metrics", "metrics": [{"label": "Users", "value": "1,280"}, {"label": "Found", "value": "87%"}]}]);
+    let lines = json!([body("columns", 2), body("columns", 3), body("columns", 4), body("process", 3), body("closing", 4)]);
+    let all = |design: &str| if design.is_empty() { vec![fixed.clone()] } else { vec![sections(), lines.clone()] };
+    for (design, sections) in PRESETS.iter().chain([&""]).flat_map(|design| all(design).into_iter().map(move |sections| (*design, sections))) {
+        let options = if design.is_empty() { json!({}) } else { json!({"design_preset": design}) };
+        let output = execute_request(json!({"op":"compile","report":report(sections),"options":options})).unwrap_or_else(|error| panic!("{design}: {error}"));
+        for (section, slide) in output["report"]["sections"].as_array().unwrap().iter().zip(output["deck"]["slides"].as_array().unwrap()) {
+            let (id, names) = (slide["id"].as_str().unwrap(), ids(slide));
+            assert!(names.iter().filter_map(|name| name.strip_prefix(id)?.strip_prefix('-')).all(|own| !PLACES.contains(&own.split(['-', '.']).next().unwrap()) || item_of(&format!("{id}-{own}")).is_some()), "{design}: {names:?}");
+            let entries = ["items", "metrics"].iter().flat_map(|list| section[*list].as_array().into_iter().flatten());
+            // The findings beside a chart or a picture can be one text.
+            let shared = names.iter().any(|name| *name == format!("{id}-support"));
+            for entry in entries { assert!(shared || names.iter().any(|name| item_of(name) == entry["id"].as_str()), "{design}: {entry} is not among {names:?}"); }
+            if section["items"].is_null() && ["columns", "process"].contains(&section["layout"].as_str().unwrap()) {
+                assert_eq!(shown(slide, if design.is_empty() && section["layout"] == "process" { "text" } else { "card" }).len(), section["body"].as_array().unwrap().len(), "{design}: {names:?}");
+            }
+        }
+    }
+}
+
+/// An item keeps what is set on it at another place, in other words and beside a new one. What leads from one step to the next stays with these two, however it is drawn. A value that is another
+/// one is not what was described.
+#[test]
+fn what_is_set_on_an_item_stays_with_it() {
+    let [tokyo, osaka, kobe] = [["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]];
+    for design in ["public", "dynamic"] {
+        let set = setting(&made(&cities("columns", &[tokyo, osaka, kobe]), design), "s1-i3.card", json!({"description": "Where we started"}));
+        let section = json!({"id": "s1", "title": "The offices", "layout": "columns", "items": [with(item("Kobe City", "280"), json!({"id": "i4"})), with(item("Osaka City", "820"), json!({"id": "i3"})), item("Nara", "90")]});
+        let output = sent(&set, json!([section]), json!(["i2"])).unwrap();
+        assert_eq!((descriptions(&output["document"]), codes(&output)), (vec![["s1-i3.card".to_owned(), "Where we started".to_owned()]], Vec::new()), "{design}");
+        assert!(text(&output["document"], "s1-i3.card").as_str().unwrap().contains("820"), "{design}");
+    }
+    let steps = |count: usize| cities("process", &[tokyo, osaka, kobe, ["Nara", "90"], ["Otsu", "30"]][..count]);
+    let set = ["s1-i4.card", "s1-i3.to.i4"].iter().fold(made(&steps(4), "trust"), |document, id| setting(&document, id, json!({"description": format!("About {id}")})));
+    let output = update(&set, json!([steps(5)]));
+    assert_eq!((descriptions(&output["document"]), codes(&output)), (descriptions(&set), Vec::new()));
+    let sales = |value: &str| json!({"title": "Sales", "layout": "metrics", "metrics": [{"label": "Growth", "value": value}, {"label": "Orders", "value": "640"}]});
+    for design in ["trust", "dynamic", ""] {
+        let set = ["s1-i2.value", "s1-i2.label"].iter().fold(made(&sales("12%"), design), |document, id| setting(&document, id, json!({"description": format!("About {id}")})));
+        let output = update(&set, json!([sales("8%")]));
+        assert_eq!((descriptions(&output["document"]), unset(&output)), (vec![["s1-i2.label".to_owned(), "About s1-i2.label".to_owned()]], 1), "{design}");
+        assert!(output["issues"].to_string().contains("the description of s1-i2.value on slide 1"), "{design}: {}", output["issues"]);
+    }
+}
+
+/// Beside a tall picture all items are one text. A comment on one of them belongs to that text, and a link stays where the item still has its value, but does not go to another item that has it.
+/// The description of one card does not fit the whole text, so it is named.
+#[test]
+fn what_is_set_on_an_item_that_shares_a_text_is_kept_or_named() {
+    let page = |width: u32, height: u32, values: [&str; 2]| json!({"title": "The offices", "layout": "image", "image": with(picture(width, height), json!({"alt": "A map"})), "items": [item("Tokyo", values[0]), item("Osaka", values[1])]});
+    let before = linked(&page(320, 180, ["800", "270"]), "trust", false);
+    assert_eq!(places(&before).iter().map(|[_, id, _]| id.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(), ["s1-i2.card", "s1-i3.card"]);
+    for (values, left) in [(["800", "270"], vec!["270", "800", "Osaka", "Tokyo"]), (["900", "800"], vec!["Osaka", "Tokyo"])] {
+        let output = followed(&before, &json!([page(180, 320, values)]), None);
+        for id in ["s1-i2.card", "s1-i3.card"] { assert_eq!(output["successors"]["s1"]["elements"][id], "s1-support", "{values:?}: {id}"); }
+        let bindings = output["document"]["bindings"].as_array().unwrap();
+        let mut found: Vec<&str> = bindings.iter().map(|link| link["value"].as_str().unwrap()).collect();
+        found.sort_unstable();
+        assert_eq!((found, unset(&output)), (left, 2), "{values:?}: {}", output["issues"]);
+        assert!(bindings.iter().all(|link| link["element_id"] == "s1-support" && link["stale"] == false), "{values:?}: {bindings:?}");
+    }
+}
+
+/// A line of the body is known by its heading. When the first one is gone, the second is still the second. With another heading it is another one, and nothing of it goes to a neighbour, also where
+/// two have the same heading.
+#[test]
+fn a_line_of_the_body_is_known_by_its_heading() {
+    let page = |body: &[&str]| json!({"title": "Costs", "layout": "columns", "body": body});
+    let set = |body: &[&str], at: usize| { let made = made(&page(body), "trust"); let id = shown(&made["deck"]["slides"][0], "card")[at].to_owned(); setting(&made, &id, json!({"description": format!("About {id}")})) };
+    let three = ["Rent: it goes up", "Power: it stays", "Water: it falls"];
+    let twice = ["Note: the rent goes up", "Note: the power stays", "Water: it falls"];
+    for (body, at, next, kept) in [
+        (three, 1, &["Power: it goes up", "Water: it falls"][..], true), (three, 1, &["Water: it falls", "Rent: it goes up", "Power: it stays"], true), (three, 1, &["Rent: it goes up", "Heat: it stays", "Water: it falls"], false),
+        (twice, 0, &["Note: the power stays", "Water: it falls"], false), (twice, 1, &["Water: it falls", "Note: the power stays", "Note: the rent goes up"], true),
+    ] {
+        let before = set(&body, at);
+        let output = update(&before, json!([page(next)]));
+        assert_eq!((descriptions(&output["document"]), unset(&output)), (if kept { descriptions(&before) } else { Vec::new() }, usize::from(!kept)), "{next:?}: {}", output["issues"]);
+    }
+}
+
+/// The author of a report can call an item as a place on the slide or as a part of another name. The places stay what they are, also when somebody puts another design on the slides.
+#[test]
+fn an_item_can_be_called_as_a_place_on_the_slide_is() {
+    let named = |id: &str, label: &str| with(item(label, "One short sentence."), json!({"id": id}));
+    let section = json!({"title": "What we pay", "layout": "columns", "items": [named("title", "Rent"), named("decision", "Power"), named("costs", "Water"), named("costs-surface", "Heat")], "body": ["All of it by month"]});
+    for (from, to) in [("public", "trust"), ("dynamic", "luxury"), ("trust", "pop")] {
+        let made = made(&section, from);
+        let turned = redesigned(&made, to);
+        for document in [&made, &turned] {
+            let slide = &document["deck"]["slides"][0];
+            assert_eq!((&text(document, "s1-title"), &element(slide, "s1-title")["format"]["placeholder"]["kind"]), (&json!("What we pay"), &json!("title")), "{from} {to}");
+            assert!(text(document, "s1-message").as_str().unwrap().contains("All of it by month") && shown(slide, "card").len() == 4, "{from} {to}: {:?}", ids(slide));
+        }
+        let output = update(&turned, json!([section]));
+        assert!(codes(&output).is_empty(), "{from} {to}: {}", output["issues"]);
+    }
+}
+
+/// Without a design the table of a section has a name of its own, which can begin with the ID of the section. With a design it is the content of its slide, and all that belongs to it goes along.
+/// A picture in its place is nothing of the kind.
+#[test]
+fn the_table_of_a_section_called_data_is_known_in_a_design() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let section = json!({"id": "data", "title": "Sales", "layout": "table", "rows": [["City", "Sales"], ["Tokyo", "1280"]]});
+    let source = run(json!({"op":"ingest","input":{"name":"sales.csv","format":"csv","base64":STANDARD.encode("City,Sales\nTokyo,1280\n")}}));
+    let table = &source["tables"][0];
+    let compiled = run(json!({"op":"compile","report":report(json!([section]))}));
+    let binding = json!({"slide_id":"data","element_id":"data-table","field":"/rows/1/1","source_id":source["id"],"source_sha256":source["sha256"],"locator":table["locators"][0][1],"value":"1280","raw_value":table["rows"][0][1],"transform":"display_scalar"});
+    let linked = run(json!({"op":"new_document","id":"sales","deck":compiled["deck"],"sources":[source],"bindings":[binding],"report":compiled["report"]}));
+    let headed = run(json!({"op":"set_table_headers","document":linked,"expected_revision":0,"slide_id":"data","element_id":"data-table","policy":"both"}))["document"].clone();
+    let set = run(json!({"op":"set_accessibility","document":headed,"expected_revision":1,"slide_id":"data","element_id":"data-table","metadata":{"description":"What we have sold"}}))["document"].clone();
+    let output = run(json!({"op":"update_report","document":set,"expected_revision":2,"report":report(json!([section])),"design_preset":"trust"}));
+    let designed = &output["document"];
+    assert_eq!((descriptions(designed), &designed["deck"]["slides"][0]["review"]["table_headers"], codes(&output)), (vec![["data-primary".to_owned(), "What we have sold".to_owned()]], &json!({"data-primary": "both"}), Vec::new()));
+    assert_eq!([&designed["bindings"][0]["element_id"], &designed["bindings"][0]["field"]], ["data-primary", "/rows/1/1"]);
+
+    let photo = json!({"id": "data", "title": "Sales", "layout": "image", "image": with(picture(320, 180), json!({"alt": "A shop"}))});
+    let output = run(json!({"op":"update_report","document":designed,"expected_revision":3,"report":report(json!([photo]))}));
+    assert_eq!((element(&output["document"]["deck"]["slides"][0], "data-primary")["alt"].as_str(), unset(&output)), (Some("A shop"), 1), "{}", output["issues"]);
+    assert!(output["issues"].to_string().contains("the description of data-primary on slide 1"), "{}", output["issues"]);
+}
+
+/// A diagram of the catalog that draws no list has no IDs for what is in it. With a message below it everything stays. As soon as another number in it is corrected, nothing tells what is still the
+/// same, so all that is set in it is named, and so is what is said about the whole.
+#[test]
+fn what_is_set_in_a_diagram_without_ids_stays_with_its_definition() {
+    let slide = |costs: &str, body: Value| with(json!({"title": "The effect", "layout": "diagram", "part": kpis(&[["Sales", "1,200"], ["Costs", costs]])}), body);
+    let before = described(&linked(&slide("700", json!({})), "trust", false), &["s1-primary"]);
+    let values = |document: &Value| { let mut values: Vec<String> = document["bindings"].as_array().unwrap().iter().map(|link| link["value"].as_str().unwrap().to_owned()).collect(); values.sort(); values };
+    let words = |document: &Value| { let mut words: Vec<String> = descriptions(document).into_iter().map(|[_, words]| words).collect(); words.sort(); words };
+    let output = update(&before, json!([slide("700", json!({"body": ["Both are better than planned"]}))]));
+    assert_eq!((values(&output["document"]), words(&output["document"]), codes(&output)), (values(&before), words(&before), Vec::new()));
+    let output = update(&before, json!([slide("720", json!({}))]));
+    assert_eq!((values(&output["document"]), words(&output["document"]), unset(&output)), (Vec::new(), Vec::new(), words(&before).len()), "{}", output["issues"]);
+}
+
+/// Whoever numbers the nodes of a graph anew hears that what was said about one of them is on another one now.
+#[test]
+fn nodes_with_the_names_of_others_are_named() {
+    let graph = |nodes: &[[&str; 2]]| json!({"title": "The way", "layout": "diagram", "graph": {"nodes": nodes.iter().map(|[id, label]| json!({"id": id, "label": label})).collect::<Vec<_>>(), "edges": [{"id": "e1", "source": "n1", "target": "n2"}]}});
+    let set = setting(&made(&graph(&[["n1", "Documents"], ["n2", "Index"]]), "trust"), "s1-primary.graph-n-n1", json!({"description": "Where all begins"}));
+    let output = update(&set, json!([graph(&[["n1", "People"], ["n2", "Documents"], ["n3", "Index"]])]));
+    assert_eq!((descriptions(&output["document"]), codes(&output)), (descriptions(&set), vec!["REPORT_ENTRY_IDS_MOVED"]));
+    assert!(output["issues"].to_string().contains("'Documents' was n1 and is n2"), "{}", output["issues"]);
+    assert!(codes(&update(&set, json!([graph(&[["n1", "Files"], ["n2", "Index"], ["n3", "People"]])]))).is_empty());
+}
+
+/// A copy and a text that somebody has named like something of a list are not in the report. What is set on them is gone with them and named, and the original keeps its own.
+#[test]
+fn what_is_set_on_a_copy_goes_with_it() {
+    let agenda = json!({"title": "Today", "layout": "agenda", "items": [item("Search", "How it works"), item("Costs", "What it takes")]});
+    let set = setting(&made(&agenda, "trust"), "s1-primary.i2.text", json!({"description": "The first hour"}));
+    let copied = execute_request(json!({"op":"edit_elements","document":set,"expected_revision":set["revision"],"slide_id":"s1","operations":[{"op":"duplicate","id":"s1-primary","new_id":"copy"}]})).unwrap()["document"].clone();
+    let note = json!({"type":"text","id":"note.title","x":40.0,"y":600.0,"width":300.0,"height":30.0,"text":"Today","font_size":14.0,"color":"202426","bold":false});
+    let noted = described(&edited(&copied, vec![json!({"op":"add","path":"/deck/slides/0/elements/-","value":note})]), &["note.title"]);
+    assert_eq!(descriptions(&noted).into_iter().map(|[id, _]| id).collect::<Vec<_>>(), ["copy.i2.text", "note.title", "s1-primary.i2.text"]);
+    let output = update(&noted, json!([with(agenda, json!({"source": "Another survey"}))]));
+    assert_eq!((descriptions(&output["document"]), unset(&output)), (vec![["s1-primary.i2.text".to_owned(), "The first hour".to_owned()]], 2), "{}", output["issues"]);
+}
+
+/// What a diagram without ids says is known in another design by its turn among the texts. Each design draws grounds and lines of its own, but the texts of one definition stand in one order. A
+/// message below can leave a text with fewer lines.
+#[test]
+fn every_design_draws_the_texts_of_a_diagram_in_the_same_order() {
+    let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
+    let mut compared = 0;
+    for preset in catalog["presets"].as_array().unwrap() {
+        let section = json!({"title": "The plan", "layout": "diagram", "part": {"preset": preset["id"], "data": preset["example"]["data"]}});
+        let texts = |design: &str| -> Option<Vec<String>> {
+            let slide = compile(json!([section]), design).ok()?["deck"]["slides"][0].clone();
+            let inside = json!({"elements": element(&slide, "s1-primary")["children"]});
+            Some(elements(&inside).into_iter().filter(|own| own["type"] == "text").map(|own| own["text"].as_str().unwrap().split_whitespace().collect()).collect())
+        };
+        let Some(own) = texts("public") else { continue };
+        for design in ["minimal", "dynamic"] {
+            let others = texts(design).unwrap();
+            if own.len() == others.len() { assert_eq!(others, own, "{} in {design}", preset["id"]); compared += 1; }
+        }
+    }
+    assert!(compared > 40, "{compared}");
 }
