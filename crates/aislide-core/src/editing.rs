@@ -49,7 +49,8 @@ pub fn elements(document: &Document, expected_revision: u64, slide_id: &str, ope
                 let part = parts.iter().find(|part| part.slide_id == slide_id && &part.element_id == id).cloned();
                 if part.as_ref().is_some_and(|part| part.edited()) { return Err(Error::Conflict(format!("stale part metadata cannot be duplicated (slide_id={slide_id}, element_id={id}); call detach_part to remove only metadata (native shapes remain), or insert a new managed part"))); }
                 if part.is_none() { crate::native_save::check_duplicate(document, slide_id, source)?; }
-                let mapping: std::collections::BTreeMap<_, _> = element_list(&[source.clone()]).iter().enumerate().map(|(index, element)| (element.bounds().0.to_owned(), if index == 0 { new_id.clone() } else { format!("{new_id}-{index}") })).collect();
+                let named = |index: usize, own: &str| if index == 0 { new_id.clone() } else { crate::graphs::copied_name(id, new_id, own).unwrap_or_else(|| format!("{new_id}-{index}")) };
+                let mapping: std::collections::BTreeMap<_, _> = element_list(&[source.clone()]).iter().enumerate().map(|(index, element)| (element.bounds().0.to_owned(), named(index, element.bounds().0))).collect();
                 fn rename(value: &mut serde_json::Value, mapping: &std::collections::BTreeMap<String, String>) {
                     if let Some(id) = value.get_mut("id") { if let Some(next) = id.as_str().and_then(|id| mapping.get(id)) { *id = json!(next); } }
                     for field in ["start", "end"] { if let Some(id) = value.get_mut(field).and_then(|connection| connection.get_mut("element_id")) { if let Some(next) = id.as_str().and_then(|id| mapping.get(id)) { *id = json!(next); } } }

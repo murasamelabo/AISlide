@@ -754,15 +754,23 @@ feedback, not a new independently reproduced visual or accessibility qualificati
 
 ### Accessibility Of Managed Parts
 
-The children of a managed part are named after its definition (`part-…-ni-b`), so drawing the part again with a changed definition
-gives them new IDs. `update_part` and `update_graph` are one core step, and it moves the review state with the children:
+Settings are kept under the IDs of the elements. `update_part` and `update_graph` are one core step, and what it keeps depends on how
+the part names its children:
 
-- **Diagrams** (`diagram/custom`): a child whose role and node, edge or group is still drawn keeps its `set_accessibility`
-  settings under its new ID. A picture also keeps a description set with `set_accessibility` (it lives in the picture's `alt`)
-  unless the definition's own `alt` changed. Settings of removed nodes, edges and groups are dropped; a renamed node is a
-  different node, so nothing is guessed across a rename. The root's settings, other parts and loose elements keep theirs, and a
-  part never inherits from another part that has the same node names.
-- **Other parts** name their children by drawing order, so nothing can be matched: settings on children that are gone are
+- **Diagrams** (`diagram/custom`) name them after the part and the IDs of the nodes, edges and groups, as in `flow.graph-n-client`
+  (`n` node, `ni` its icon, `e` edge, `et` its label, `eb` its number, `g` group, `gi` its icon). Other words,
+  sizes, places or another `layout` leave these names as they are, so settings, review comments and links stay. A picture also keeps
+  a description set with `set_accessibility` (it lives in the picture's `alt`) unless the definition's own `alt` changed. Settings of
+  removed nodes, edges and groups are dropped and reported in `dropped_review`.
+- **An ID stands for one node, edge or group.** Keep it when you change the words, and give a new entry an ID of its own. Numbering
+  the nodes anew (`n1`, `n2`, …) after one was added in front leaves everything on another node; the update then warns with
+  `GRAPH_IDS_RENUMBERED` where a label has the ID of another entry. An entry with another ID is a different one, so nothing is guessed.
+- A copy made with `edit_elements` (`duplicate`) or `edit_selection` (`paste`) has names under its own ID. A diagram that was detached and
+  ungrouped leaves its names on the slide, so another diagram there needs another ID.
+- A diagram in a deck that has a digest in these names (`part-…-ni-b`) gets the names above when it is updated. The settings of its
+  children are dropped and reported at that update; make them again.
+- **Other parts**, also `flow/swimlane` and the architecture presets, have a digest of the definition in the names of their children, so
+  a changed definition gives them new IDs and nothing can be matched: settings on children that are gone are
   dropped (the update no longer fails because of them), and pictures declare `decorative` in the definition instead.
 - A description on a picture is not a manual edit: it does not make the part stale.
 - `decorative: true` on an icon or image of a definition (a node or group icon, and the icons and images of the presets that take
@@ -798,7 +806,7 @@ gives them new IDs. `update_part` and `update_graph` are one core step, and it m
 - A setting that names a missing element is rejected with the element and the slide, `accessibility target missing: <id> is not an
   element of slide <slide>`; `set_accessibility` with `metadata:null` for that `element_id` removes it.
 - The update is one transaction, so a failed update leaves the document unchanged. In a batch, a `set_accessibility` placed before
-  the update applies before it, and one placed after it addresses the new IDs.
+  the update applies before it, and one placed after it addresses the elements that the update has drawn.
 
 ### Managed Batch MCP Acceptance
 

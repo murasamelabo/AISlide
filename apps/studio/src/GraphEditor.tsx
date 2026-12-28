@@ -327,8 +327,7 @@ export function GraphEditor({ catalog, initial, theme, layout, editing, onApply,
     selection.current = selection.current.filter((id) => [...next.nodes, ...next.edges ?? [], ...next.groups ?? []].some((entry) => entry.id === id))
     setSelected(selection.current)
     const nativeChildren = rendered?.type === 'group' ? placedChildren(rendered.children) : []
-    const nativeHash = rendered && nativeChildren[0]?.id.slice(rendered.id.length + 1).split('-')[0]
-    const nativePrefix = rendered && nativeHash ? `${rendered.id}-${nativeHash}` : undefined
+    const nativePrefix = rendered && `${rendered.id}.graph`
     const maxHeight = next.show_title === false ? 512 : 424
     const groups = next.groups ?? []
     const ordered = [...groups].sort((left, right) => groupAncestors(groups, left.parent).length - groupAncestors(groups, right.parent).length)

@@ -109,13 +109,20 @@ pub fn apply(deck: &Deck, slide_id: &str, operation: &SelectionOperation, clipbo
         let mut used: BTreeSet<String> = deck.slides.iter().flat_map(|slide| element_list(&slide.elements)).map(|element| element.bounds().0.to_owned()).collect();
         used.extend(element_list(&bundle.elements).iter().map(|element| element.bounds().0.to_owned()));
         let mut serial = 1usize;
-        for element in element_list(&copied) {
-            let next = loop {
-                let next = format!("{id_prefix}-{serial}");
-                serial = serial.checked_add(1).ok_or_else(|| Error::Limit("clipboard IDs exhausted".into()))?;
-                if used.insert(next.clone()) { break next; }
-            };
-            effects.id_map.insert(element.bounds().0.into(), next);
+        for root in &copied {
+            let mut copy: Option<String> = None;
+            for element in element_list(std::slice::from_ref(root)) {
+                let drawn = copy.as_deref().and_then(|copy| crate::graphs::copied_name(root.bounds().0, copy, element.bounds().0)).filter(|name| used.insert(name.clone()));
+                let next = if let Some(name) = drawn { name } else {
+                    loop {
+                        let next = format!("{id_prefix}-{serial}");
+                        serial = serial.checked_add(1).ok_or_else(|| Error::Limit("clipboard IDs exhausted".into()))?;
+                        if used.insert(next.clone()) { break next; }
+                    }
+                };
+                copy.get_or_insert_with(|| next.clone());
+                effects.id_map.insert(element.bounds().0.into(), next);
+            }
         }
         remap(&mut copied, &effects.id_map)?;
         for element in &mut copied { translate(element, *dx, *dy)?; }

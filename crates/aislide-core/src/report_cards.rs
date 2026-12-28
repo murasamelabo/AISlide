@@ -39,9 +39,10 @@ pub(crate) fn made(document: &Document, asked: bool) -> Option<CompiledReport> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Place<'a> { Card(&'a str, Vec<usize>), Diagram(&'a str), Named(&'a str), Frame(&'static str, &'a str) }
 
-/// The name of the diagram that an element is in, and what it is called there. The digest of the definition stands between them, as in `s2-primary-4f0c2a9b1e-7`, or a word if
-/// there is something to click, as in `s2-primary-interactive-text-7`.
+/// The name of the diagram that an element is in, and what it is called there. In a graph that is what its author calls it, as in `s2-primary.graph-n-client`. In a preset the
+/// digest of the definition stands between them, as in `s2-primary-4f0c2a9b1e-7`, or a word if there is something to click, as in `s2-primary-interactive-text-7`.
 fn in_diagram(id: &str) -> Option<(&str, &str)> {
+    if let Some(found) = crate::graphs::named(id) { return Some(found); }
     let mut from = 0;
     for step in id.split('-') {
         let until = from + step.len();
@@ -340,7 +341,7 @@ impl<'a> Side<'a> {
         let ids: BTreeMap<&str, &Element> = elements.iter().map(|element| (element.bounds().0, *element)).collect();
         let mut cards: Vec<Card<'a>> = views(index, slide, section, parts).into_iter().map(|(place, view)| {
             let shared = |first: &View<'a>| view.parts.iter().any(|part| first.part(part.element.bounds().0).is_some());
-            // The elements of a diagram have other IDs in another design, and also as soon as its definition is another one.
+            // The elements of a diagram can have other IDs in another design, and those of a preset have them as soon as its definition is another one.
             let elsewhere = |first: &View<'a>| first.parts.iter().any(|part| ids.contains_key(part.element.bounds().0));
             let again = |first: &View<'a>| shared(first) || !elsewhere(first) && first.drawn.as_ref().zip(view.drawn.as_ref()).is_some_and(|(first, own)| first.told == own.told);
             let diagram = matches!(place, Place::Diagram(_));
@@ -1115,8 +1116,15 @@ impl<'a> Matched<'a> {
         let made: BTreeMap<&str, &'a Element> = element_list(&was.first.unwrap_or(was.drawing).0.elements).into_iter().map(|element| (element.bounds().0, element)).collect();
         let mut own = Found::default();
         let named = |element: &Element| made.get(element.bounds().0).copied().filter(|first| kindred(element, first));
+        // The names in a graph stay when somebody corrects its definition, but by then one of them can be that of another entry.
+        let graphs = |(slide, parts): Drawing<'a>| -> BTreeMap<&'a str, Vec<u8>> {
+            parts.iter().filter(|part| part.slide_id == slide.id && matches!(part.spec.data, PartData::Diagram { .. })).filter_map(|part| Some((part.element_id.as_str(), crate::canonical::bytes(&part.spec).ok()?))).collect()
+        };
+        let first = was.first.map(graphs).unwrap_or_default();
+        let redefined: BTreeSet<&str> = graphs(was.drawing).into_iter().filter(|(id, spec)| first.get(id).is_some_and(|first| first != spec)).map(|(id, _)| id).collect();
+        let corrected = |id: &str| crate::graphs::named(id).is_some_and(|(graph, _)| redefined.contains(graph));
         // With another design by hand an ID can belong to another element, and somebody may have written the words of one element into another one. So the ID alone comes last.
-        for element in &was.elements { if let Some(first) = named(element).filter(|first| words(element) == words(first)) { own.link(element, first); } }
+        for element in &was.elements { if let Some(first) = named(element).filter(|first| !corrected(first.bounds().0) && words(element) == words(first)) { own.link(element, first); } }
         let (all, mut direct) = (|_: &str| true, BTreeMap::new());
         if let Some(first) = was.first.filter(|_| own.next.len() < was.elements.len()) {
             // Elements whose words somebody has exchanged go along with them, whatever they are, if the changed slide still has these words: also the number and the name of
@@ -1129,13 +1137,13 @@ impl<'a> Matched<'a> {
             let (before, after) = (said(&element_list(&first.0.elements)), said(&now.elements));
             let mut exchanged: BTreeMap<&str, (&'a Element, &'a Element)> = said(&was.elements).into_iter().filter(|(words, _)| !words.is_empty() && after.contains_key(words)).filter_map(|(words, element)| {
                 let (element, other) = (element?, (*before.get(&words)?)?);
-                named(element).filter(|first| first.bounds().0 != other.bounds().0 && kindred(element, other)).map(|_| (element.bounds().0, (element, other)))
+                named(element).filter(|first| !corrected(first.bounds().0) && first.bounds().0 != other.bounds().0 && kindred(element, other)).map(|_| (element.bounds().0, (element, other)))
             }).collect();
             while let Some(id) = exchanged.iter().find(|(_, (_, other))| was.element(other.bounds().0).is_some() && !exchanged.contains_key(other.bounds().0)).map(|(id, _)| *id) { exchanged.remove(id); }
             for (element, other) in exchanged.into_values() { own.link(element, other); }
             let groups = was.elements.iter().filter_map(|element| match element { Element::Group { id, children, .. } if own.next.contains_key(id.as_str()) => Some(element_list(children)), _ => None });
             let inside: BTreeSet<&str> = groups.flatten().map(|child| child.bounds().0).collect();
-            // The elements of a diagram have other IDs as soon as somebody has corrected it.
+            // What a corrected diagram consists of is known by its words: a preset has given it other IDs.
             let redrawn = |id: &str| in_diagram(id).is_some_and(|(name, _)| inside.contains(id) || made.contains_key(name));
             // A deck that got another design by hand has the elements of the one before.
             let prefix = format!("s{}-", was.index + 1);
@@ -1145,7 +1153,7 @@ impl<'a> Matched<'a> {
                 let after = Sheet::of(was, first, &|id| sure || in_diagram(id).is_some(), &|id| !own.taken.contains(id));
                 own.follow(&before, &after, &str::to_owned, sure);
             }
-            if was.elements.iter().any(|element| redrawn(element.bounds().0) && !made.contains_key(element.bounds().0)) { direct = self.direct(&redrawn); }
+            if was.elements.iter().map(|element| element.bounds().0).any(|id| redrawn(id) && (corrected(id) || !made.contains_key(id))) { direct = self.direct(&redrawn); }
         }
         for element in &was.elements { if let Some(first) = named(element) { own.link(element, first); } }
         let (mut before, after) = (Sheet::of(was, was.first.unwrap_or(was.drawing), &all, &all), Sheet::of(now, now.drawing, &all, &all));
@@ -1169,8 +1177,10 @@ impl<'a> Matched<'a> {
         let (was, now) = (&self.was, &self.now);
         let (all, drawn, renamed) = (|_: &str| true, |id: &str| in_diagram(id).is_some(), |id: &str| renumbered(id, was.index, now.index));
         let [own, others] = [(was, redrawn), (now, &drawn as &dyn Fn(&str) -> bool)].map(|(side, part)| side.elements.iter().copied().filter(|element| part(element.bounds().0)).collect::<Vec<_>>());
-        // The same definition gives the same elements with the same IDs.
-        let same = |(own, other): (&&'a Element, &&'a Element)| renamed(own.bounds().0) == other.bounds().0 && kindred(own, other) && words(own) == words(other);
+        // The same definition gives the same elements with the same IDs. An arrow in a graph can have its ID and other ends by now, and what is said about it is about these two.
+        let ends = |element: &'a Element| match element { Element::Connector { start, end, .. } => [start, end].map(|end| end.as_ref().map(|end| end.element_id.as_str())), _ => [None; 2] };
+        let joined = |own: &'a Element, other: &'a Element| ends(own).into_iter().zip(ends(other)).all(|(own, other)| own.map(&renamed).as_deref() == other);
+        let same = |(&own, &other): (&&'a Element, &&'a Element)| renamed(own.bounds().0) == other.bounds().0 && kindred(own, other) && words(own) == words(other) && joined(own, other);
         if own.len() == others.len() && own.iter().zip(&others).all(same) { return own.iter().zip(&others).map(|(own, other)| (own.bounds().0, other.bounds().0)).collect(); }
         let mut found = Found::default();
         found.follow(&Sheet::of(was, was.drawing, redrawn, &all), &Sheet::of(now, now.drawing, &drawn, &all), &renamed, true);
@@ -1194,6 +1204,8 @@ mod tests {
             ("s2-primary-interactive-text-7", (Place::Diagram("s2-primary"), 7)), ("s2-primary-interactive", (Place::Named("s2-primary-interactive"), 0)),
             // The names of the nodes of a diagram are up to its author.
             ("part-0123456789abcdef01234567-4f0c2a9b1e-n-title", (Place::Diagram("part-0123456789abcdef01234567"), 0)), ("s2-primary-4f0c2a9b1e-e-number", (Place::Diagram("s2-primary"), 0)),
+            ("s2-primary.graph-n-title", (Place::Diagram("s2-primary"), 0)), ("s2-primary.graph-subtitle", (Place::Diagram("s2-primary"), 0)), ("a.graph-b.graph-et-4f0c2a9b1e-7", (Place::Diagram("a.graph-b"), 0)),
+            ("s2-primary.graph-x-client", (Place::Named("s2-primary.graph-x-client"), 0)), (".graph-n-client", (Place::Named(".graph-n-client"), 0)),
             ("s2-title", (Place::Frame("title", "s2-title"), 0)), ("title", (Place::Frame("title", "title"), 0)), ("s2-marker-2", (Place::Frame("number", "s2-marker-2"), 0)),
             ("number-0", (Place::Frame("number", "number-0"), 0)), ("s2-step-1-number", (Place::Frame("number", "s2-step-1-number"), 0)),
             // Copies, what stands on another slide and everything that somebody has named.

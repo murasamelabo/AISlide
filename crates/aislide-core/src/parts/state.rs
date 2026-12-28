@@ -391,9 +391,9 @@ fn picture_alt_mut<'a>(element: &'a mut Element, id: &str) -> Option<&'a mut Str
     }
 }
 
-/// What an update of a part does with the review state kept under the IDs of its children. A managed diagram names its children from
-/// its own spec, so a child whose role and entity (the node, edge or group it belongs to) are still drawn keeps its accessibility
-/// settings under its new ID, and a picture keeps a description set with `set_accessibility` unless the definition's own `alt` changed.
+/// What an update of a part does with the review state kept under the IDs of its children. A child that is still drawn under its ID keeps
+/// its accessibility settings, as each piece of a managed diagram does whose node, edge or group is still there. There a picture also keeps
+/// a description set with `set_accessibility` unless the definition's own `alt` changed.
 /// Tables drawn in the same slot of a same-kind part carry over their `table_headers` policy under the new table ID. Settings of
 /// children or tables that are gone are dropped and returned so the caller can disclose them. Of the descriptions of the root group and
 /// charts, only those marked `generated` are written again from the new definition; the others are the user's and are kept.
@@ -453,29 +453,18 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: us
     }
 
     let (old_kinds, new_kinds) = (kinds(previous), kinds(next));
-    let (old_names, new_names) = (crate::graphs::managed_names(root, old), crate::graphs::managed_names(root, new));
-    // The same role and entity under the new prefix, when it is drawn again as the same kind of element.
-    let target = |id: &str| -> Option<String> {
-        let (role, entity) = old_names.as_ref()?.classify(id)?;
-        let target = new_names.as_ref()?.id(role, &entity);
-        (new_kinds.get(&target)? == old_kinds.get(id)?).then_some(target)
-    };
-    let gone: Vec<(String, Option<String>)> = review_ref.accessibility.keys().filter(|key| old_kinds.contains_key(*key) && !new_kinds.contains_key(*key)).map(|key| (key.clone(), target(key))).collect();
-    for (from, to) in gone {
-        let Some(metadata) = review_ref.accessibility.remove(&from) else { continue; };
-        if let Some(to) = to {
-            review_ref.accessibility.insert(to, metadata);
+    let gone: Vec<String> = review_ref.accessibility.keys().filter(|key| old_kinds.get(*key).is_some_and(|kind| new_kinds.get(*key) != Some(kind))).cloned().collect();
+    for element_id in gone {
+        review_ref.accessibility.remove(&element_id);
+        let reason = if old_charts.contains(&element_id) {
+            "chart element is not drawn in the updated part"
         } else {
-            let reason = if old_charts.contains(&from) {
-                "chart element is not drawn in the updated part"
-            } else {
-                "target child element is not drawn in the updated part"
-            };
-            dropped.push(crate::document::DroppedReview {
-                slide_id: slide_id.into(), part_id: root.into(), element_id: from, kind: "accessibility".into(),
-                reason: reason.into(),
-            });
-        }
+            "target child element is not drawn in the updated part"
+        };
+        dropped.push(crate::document::DroppedReview {
+            slide_id: slide_id.into(), part_id: root.into(), element_id, kind: "accessibility".into(),
+            reason: reason.into(),
+        });
     }
     let (old_tables, new_tables) = (table_ids(previous), table_ids(next));
     if std::mem::discriminant(&old.data) == std::mem::discriminant(&new.data) && old_tables.len() == new_tables.len() {
@@ -495,21 +484,18 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: us
             reason: "table is not drawn in the updated part".into(),
         });
     }
-    if let (Some(old_names), Some(new_names)) = (&old_names, &new_names) {
-        let (old_icons, new_icons) = (crate::graphs::diagram_icons(old), crate::graphs::diagram_icons(new));
-        for (role, entity, old_icon) in &old_icons {
-            let Some((_, _, new_icon)) = new_icons.iter().find(|(new_role, new_entity, _)| new_role == role && new_entity == entity) else { continue; };
-            let (old_id, new_id) = (old_names.id(role, entity), new_names.id(role, entity));
-            // A description set with set_accessibility lives in the picture's own alt, which drawing the part again would reset.
-            if let Some(Element::Picture { alt, .. }) = crate::model::element_list(std::slice::from_ref(previous)).into_iter().find(|element| element.bounds().0 == old_id) {
-                if *alt != old_icon.alt && new_icon.alt == old_icon.alt { if let Some(target) = picture_alt_mut(next, &new_id) { *target = alt.clone(); } }
-            }
-            // The definition no longer declares the picture decorative, so the decoration it recorded goes.
-            if old_icon.decorative && !new_icon.decorative {
-                if let Some(entry) = review_ref.accessibility.get_mut(&new_id) {
-                    entry.decorative = None;
-                    if *entry == crate::review::ElementAccessibility::default() { review_ref.accessibility.remove(&new_id); }
-                }
+    let new_icons: BTreeMap<_, _> = crate::graphs::diagram_icons(root, new).into_iter().collect();
+    for (id, old_icon) in crate::graphs::diagram_icons(root, old) {
+        let Some(new_icon) = new_icons.get(&id) else { continue; };
+        // A description set with set_accessibility lives in the picture's own alt, which drawing the part again would reset.
+        if let Some(Element::Picture { alt, .. }) = crate::model::element_list(std::slice::from_ref(previous)).into_iter().find(|element| element.bounds().0 == id) {
+            if *alt != old_icon.alt && new_icon.alt == old_icon.alt { if let Some(target) = picture_alt_mut(next, &id) { *target = alt.clone(); } }
+        }
+        // The definition no longer declares the picture decorative, so the decoration it recorded goes.
+        if old_icon.decorative && !new_icon.decorative {
+            if let Some(entry) = review_ref.accessibility.get_mut(&id) {
+                entry.decorative = None;
+                if *entry == crate::review::ElementAccessibility::default() { review_ref.accessibility.remove(&id); }
             }
         }
     }
@@ -766,10 +752,13 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
             if !overflows.is_empty() { return Err(super::PartFailure::Overflow(super::part_overflow_details(&effective_spec.preset, overflows, &locations))); }
         }
         let current=slide.elements.iter_mut().find(|element|element.bounds().0==id).ok_or_else(||Error::Conflict("part element missing".into()))?;
-        // The children are drawn again under new IDs: settings made for them follow, or go with the children that are gone.
+        // Settings made for the children stay with those that are drawn again, and go with the others.
         let (d, w) = rehome_review(&mut slide.review,page_index,slide_id,id,&parts[index].spec,&effective_spec,current,&mut element,native_guard.record_language);
         dropped = d;
         warnings = w;
+        if let (super::PartData::Diagram {graph:before},super::PartData::Diagram {graph:after})=(&parts[index].spec.data,&effective_spec.data) {
+            warnings.extend(crate::graphs::renumbered(before,after).map(|message|crate::export_static::RenderWarning::on_slide("GRAPH_IDS_RENUMBERED",page_index,id,message)));
+        }
         declare_decoration(&mut slide.review,&declared);
         declare_table_headers(&mut slide.review,&effective_spec,&element);
         *current=element.clone();

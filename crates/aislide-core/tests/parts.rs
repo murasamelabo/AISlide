@@ -998,7 +998,7 @@ fn bounded_custom_graph_layout_handles_both_original_title_modes() {
     assert_eq!(connector["start"]["element_id"], node["id"]);
     let mut shifted = spec.clone(); shifted["layout"]["x"] = json!(30);
     let shifted = execute_request(json!({"op":"create_part","id":"graph-frame","spec":shifted})).unwrap();
-    assert_ne!(shifted["children"][0]["id"], element["children"][0]["id"]);
+    assert_eq!(shifted["children"][0]["id"], element["children"][0]["id"]);
     graph["show_title"] = json!(false);
     graph["nodes"][0]["y"] = json!(0);
     graph["nodes"][1]["y"] = json!(400);

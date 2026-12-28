@@ -11,6 +11,8 @@ struct PartResources<'a> {
     /// The elements of the managed parts, and whether the XML of the part still says what AISlide wrote (`parts::state::native_parts`). It holds
     /// nothing that the model does not know then, so a part that is drawn again gets its text and its coordinate space written anew.
     managed: BTreeMap<String, bool>,
+    /// The IDs of all that stands in such a part whose XML is still what AISlide wrote. It keeps its ID when it is drawn again, also in another form.
+    drawn: BTreeSet<String>,
     /// For the texts that take a part of their style from the layout and the master, `None` in the masters of the notes and the handouts, which have
     /// neither above them.
     texts: Option<crate::native_text::Surroundings<'a>>,
@@ -1350,12 +1352,23 @@ fn patch_element(xml: &str, node: Node<'_, '_>, old: &Element, new: &Element, id
     let whole = around.filter(|_| !same_place(old, new)).and_then(|around| crate::native::as_in_file(around.package, around.path, node, old, (1.0 / scale.0, 1.0 / scale.1), around.styles));
     let old = whole.as_ref().unwrap_or(old);
     let exchanged = crate::design_presets::exchanged(&binding.id, old, new);
-    if !exchanged && std::mem::discriminant(old) != std::mem::discriminant(new) { return Err(Error::Unsupported("native shape type replacement".into())); }
+    let another = std::mem::discriminant(old) != std::mem::discriminant(new);
+    // An object of a managed part that has another form or another way by now. Nothing of its XML is unknown, so all of it is written anew.
+    let rerouted = match (old, new) {
+        (Element::Connector { routing: before, .. }, Element::Connector { routing: after, .. }) => !equal(before, after)? && ![before, after].iter().all(|route| route.as_ref().is_some_and(|route| route.custom)) && !crate::native_look::same_path(old, new),
+        _ => false,
+    };
+    let anew = (another || rerouted) && resources.drawn.contains(new.bounds().0);
+    if another && !exchanged && !anew { return Err(Error::Unsupported("native shape type replacement".into())); }
     // An earlier reading writes the cells of a table where they stand, as long as there are as many of them.
     let resized = matches!((old, new), (Element::Table { rows, .. }, Element::Table { rows: next, .. }) if [rows.len(), rows[0].len()] != [next.len(), next[0].len()]);
     let places = if texts.is_some_and(|around| around.styled || resized) { Places::of(node, old, new) } else { Places::Still };
     let generated = crate::kept_look::keep(node, remap_resources(scaled_element(new, ids, theme, scale)?, &resources.mapping)?, &places)?;
     if exchanged { edits.push((node.range(), generated)); return Ok(()); }
+    if anew {
+        edits.push((node.range(), match node.parent() { Some(group) => in_group(generated, new, group, scale)?, None => generated }));
+        return Ok(());
+    }
     // A line may be written as a whole.
     let generated = match node.parent().filter(|_| matches!(new, Element::Connector { .. })) { Some(group) => in_group(generated, new, group, scale)?, None => generated };
     // Earlier exports kept custom routes in p:cxnSp, which PowerPoint cannot open; an edited route is rewritten as the marked freeform.
@@ -1967,7 +1980,8 @@ fn patch_part_with(package: &mut Package, binding: &NativePart, before: &[Elemen
     let _palette = crate::native_color::Palette::enter_opt(texts.as_ref().filter(|texts| texts.reading == crate::reading::Reading::Second).map(|texts| texts.styles.looks.palette(package, &binding.path, theme)));
     let mapping = resource_changes(package, binding, before, after, &ids)?;
     let texts = texts.map(|texts| crate::native_text::Surroundings { styles: texts.styles, package: &*package, path: &binding.path, scale, page: texts.page, styled: texts.reading == crate::reading::Reading::Second, moved: texts.moved, templates: texts.templates });
-    let resources = PartResources { mapping, hyperlinks: crate::native::hyperlink_targets(package, &binding.path)?, managed, texts };
+    let drawn = before.iter().filter(|element| managed.get(element.bounds().0) == Some(&true)).flat_map(|element| crate::model::element_list(std::slice::from_ref(element))).map(|element| element.bounds().0.to_owned()).collect();
+    let resources = PartResources { mapping, hyperlinks: crate::native::hyperlink_targets(package, &binding.path)?, managed, drawn, texts };
     let mut edits = Vec::new();
     if let Some(name) = name { set_attribute(&xml, common, "name", name, &mut edits)?; }
     if let Some(background) = background {

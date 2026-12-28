@@ -93,6 +93,9 @@ impl PartFit {
 
 fn show_part_title() -> bool { true }
 
+/// Counted up when the engine draws the same graph in another way.
+const RENDER_LAYOUT_VERSION: u32 = 3;
+
 pub(crate) const TITLE_BAND_MESSAGE: &str = "part show_title:true requires a nonempty part title; set a title or show_title:false";
 
 /// Whether the layout reserves a title band that the blank title leaves empty. A diagram draws the band only while its own `show_title` allows it,
@@ -515,8 +518,8 @@ pub(crate) fn fixed_typography(spec: &PartSpec, floor: f64) -> bool {
 
 pub(crate) fn fixed_annotation_ids(id: &str, spec: &PartSpec, element: &Element) -> Result<BTreeSet<String>> {
     if let PartData::Diagram { graph } = &spec.data {
-        let (graph_id, graph, _) = graph_context(id, spec, graph)?;
-        return crate::graphs::fixed_annotation_ids(&graph_id, &graph);
+        let (prefix, graph, _) = graph_context(id, spec, graph)?;
+        return Ok(crate::graphs::fixed_annotation_ids(&prefix, &graph));
     }
     let PartData::StepCards { steps, step_label, .. } = &spec.data else { return Ok(BTreeSet::new()); };
     let label = if step_label.is_empty() { "STEP" } else { step_label };
@@ -533,8 +536,8 @@ pub(crate) fn fixed_annotation_ids(id: &str, spec: &PartSpec, element: &Element)
 /// each size. Empty for any other part.
 pub(crate) fn managed_annotations(id: &str, spec: &PartSpec) -> Result<Vec<crate::graphs::ManagedAnnotation>> {
     let PartData::Diagram { graph } = &spec.data else { return Ok(Vec::new()); };
-    let (graph_id, graph, _) = graph_context(id, spec, graph)?;
-    crate::graphs::managed_annotations(&graph_id, &graph)
+    let (prefix, graph, _) = graph_context(id, spec, graph)?;
+    Ok(crate::graphs::managed_annotations(&prefix, &graph))
 }
 
 /// What the alternative text of a part says after its title where the preset has more to say than a list of its labels; empty otherwise.
@@ -545,7 +548,7 @@ pub(crate) fn is_date(value: &str) -> bool { dates::Day::parse(value).or_else(||
 
 pub fn create(id: &str, spec: &PartSpec) -> Result<Element> { create_with_theme(id, spec, &crate::design::Theme::default()) }
 
-/// The name under which a diagram is drawn, the diagram as it is drawn, and the size of the canvas that its layout maps to the frame of the
+/// What the names of a drawn diagram start with, the diagram as it is drawn, and the size of the canvas that its layout maps to the frame of the
 /// part. An arranged diagram is drawn in pixels of the slide, so its canvas is what it fills there.
 pub(crate) fn graph_render_context(id: &str, spec: &PartSpec) -> Result<(String, crate::graphs::GraphSpec, [f64; 2])> {
     let PartData::Diagram { graph } = &spec.data else { return Err(Error::Invalid("graph context requires diagram data".into())); };
@@ -556,7 +559,7 @@ pub(crate) fn graph_render_context(id: &str, spec: &PartSpec) -> Result<(String,
 pub(crate) fn graph_title_band_removed(graph: &crate::graphs::GraphSpec, layout: &PartLayout) -> bool { graph.show_title && !layout.show_title }
 
 fn graph_context(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec) -> Result<(String, crate::graphs::GraphSpec, [f64; 2])> {
-    let Some(layout) = &spec.layout else { return Ok((id.into(), graph.clone(), [1152.0, 512.0])); };
+    let Some(layout) = &spec.layout else { return Ok((graph_prefix(id, spec, graph)?, graph.clone(), [1152.0, 512.0])); };
     let mut rendered_graph = graph.clone();
     rendered_graph.show_title = graph.show_title && layout.show_title;
     let content_height = if graph_title_band_removed(graph, layout) {
@@ -572,9 +575,17 @@ fn graph_context(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec) ->
         rendered_graph = rendered_graph.on_slide(scale);
         canvas = [canvas[0] * scale[0], canvas[1] * scale[1]];
     }
+    Ok((graph_prefix(id, spec, &rendered_graph)?, rendered_graph, canvas))
+}
+
+/// What the names of all that the graph of a part draws start with. A diagram has the names of `graphs::name_prefix`. A preset that the engine draws, whose
+/// spec has its lanes, flows and links by number, has a digest of its spec and of the graph as it is drawn in them.
+fn graph_prefix(id: &str, spec: &PartSpec, drawn: &crate::graphs::GraphSpec) -> Result<String> {
+    if matches!(spec.data, PartData::Diagram { .. }) { return Ok(crate::graphs::name_prefix(id)); }
     use sha2::{Digest, Sha256};
-    let identity = format!("{:x}", Sha256::digest(crate::canonical::bytes(&(id, spec))?));
-    Ok((format!("part-{}", &identity[..24]), rendered_graph, canvas))
+    let digest = |bytes: Vec<u8>, length: usize| format!("{:x}", Sha256::digest(bytes))[..length].to_owned();
+    let root = if spec.layout.is_some() { format!("part-{}", digest(crate::canonical::bytes(&(id, spec))?, 24)) } else { id.into() };
+    Ok(format!("{root}-{}", digest(crate::canonical::bytes(&(RENDER_LAYOUT_VERSION, drawn))?, 10)))
 }
 
 /// Takes the icons, the labels and the numbers of a diagram along where its drawing was stretched as a whole and its small circles and squares kept their form.
@@ -583,9 +594,10 @@ pub(crate) fn settle_fitted(id: &str, spec: &PartSpec, element: &mut Element, ke
     if kept.places.is_empty() { return Ok(()); }
     let graph = match &spec.data { PartData::Diagram { graph } => Some(graph.clone()), _ => process::graph(spec, theme)? };
     let (Some(graph), Element::Group { view_width, view_height, children, .. }) = (graph, element) else { return Ok(()); };
-    let (id, graph, _) = graph_context(id, spec, &graph)?;
-    crate::graphs::settle_icons(&id, &graph, children, &kept.places)?;
-    crate::graphs::settle_annotations(&id, &graph, children, [*view_width, *view_height], &kept.lines)
+    let (prefix, graph, _) = graph_context(id, spec, &graph)?;
+    crate::graphs::settle_icons(&prefix, &graph, children, &kept.places);
+    crate::graphs::settle_annotations(&prefix, &graph, children, [*view_width, *view_height], &kept.lines);
+    Ok(())
 }
 
 pub fn create_with_theme(id: &str, spec: &PartSpec, theme: &crate::design::Theme) -> Result<Element> {
@@ -660,15 +672,14 @@ pub(crate) fn create_located(id: &str, spec: &PartSpec, theme: &crate::design::T
 fn graph_part(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec, theme: &crate::design::Theme, diagram_pointers: bool) -> std::result::Result<(Element, TextLocations), PartFailure> {
     // A diagram names its nodes itself. A preset that the engine draws names the texts of its own spec, where it has names for them (the
     // steps, lanes and flow labels of a swimlane).
+    let (prefix, rendered_graph, canvas) = graph_context(id, spec, graph)?;
     let Some(layout) = &spec.layout else {
-        let (element, located) = crate::graphs::create_detailed(id, graph, theme, diagram_pointers)?;
-        let locations = if diagram_pointers { located } else { process::locations(spec, &crate::graphs::render_prefix(id, graph)?) };
-        return Ok((element, locations));
+        let (element, located) = crate::graphs::create_detailed(id, &prefix, &rendered_graph, theme, diagram_pointers)?;
+        return Ok((element, if diagram_pointers { located } else { process::locations(spec, &prefix) }));
     };
-    let (graph_id, rendered_graph, canvas) = graph_context(id, spec, graph)?;
     let content_height = canvas[1];
-    let small_annotations = crate::graphs::small_annotation_ids(&graph_id, &rendered_graph)?;
-    let locations = if diagram_pointers { crate::graphs::node_locations(&graph_id, &rendered_graph)? } else { process::locations(spec, &crate::graphs::render_prefix(&graph_id, &rendered_graph)?) };
+    let small_annotations = crate::graphs::small_annotation_ids(&prefix, &rendered_graph);
+    let locations = if diagram_pointers { crate::graphs::node_locations(&prefix, &rendered_graph) } else { process::locations(spec, &prefix) };
     let (raw_h, raw_v) = (layout.width / canvas[0], layout.height / content_height);
     let (scale_x, scale_y) = if layout.fit == PartFit::Contain { let scale = raw_h.min(raw_v); (scale, scale) } else { (raw_h, raw_v) };
     // An arranged diagram is drawn at its size on the slide, and its text only shrinks where a later layout leaves it less room.
@@ -676,50 +687,49 @@ fn graph_part(id: &str, spec: &PartSpec, graph: &crate::graphs::GraphSpec, theme
     let enlarged = arranged || scale_x > 1.0 + 1e-6 || scale_y > 1.0 + 1e-6;
     let vertical_compressed = scale_y + 1e-6 < 1.0;
     let mut result = if arranged {
-        crate::graphs::draw(&graph_id, &rendered_graph, theme, canvas)
-            .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?
+        crate::graphs::draw(id, &prefix, &rendered_graph, theme, canvas)
+            .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&prefix, error)))?
     } else if enlarged {
-        crate::graphs::create_with_label_boxes_unfitted(&graph_id, &rendered_graph, theme)
-            .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?
+        crate::graphs::create_with_label_boxes_unfitted(id, &prefix, &rendered_graph, theme)
+            .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&prefix, error)))?
     } else {
-        crate::graphs::create_with_label_boxes_fitted(&graph_id, &rendered_graph, theme, diagram_pointers)?
+        crate::graphs::create_with_label_boxes_fitted(id, &prefix, &rendered_graph, theme, diagram_pointers)?
     };
-    if let Element::Group { id: root_id, .. } = &mut result { *root_id = id.into(); }
     let moved = adopt_layout_geometry(&mut result, layout, 0.0, content_height)
-        .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
+        .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&prefix, error)))?;
     if let Element::Group { children, .. } = &mut result {
         if !arranged {
-            crate::graphs::settle_markers(&graph_id, &rendered_graph, children, [scale_x, scale_y], theme)?;
-            crate::graphs::settle_annotations(&graph_id, &rendered_graph, children, [layout.width, layout.height], &moved)?;
+            crate::graphs::settle_markers(&prefix, &rendered_graph, children, [scale_x, scale_y], theme)?;
+            crate::graphs::settle_annotations(&prefix, &rendered_graph, children, [layout.width, layout.height], &moved);
         }
         if enlarged && !vertical_compressed {
-            crate::graphs::finish_fitted_graph(&graph_id, &rendered_graph, children, theme, diagram_pointers)?;
+            crate::graphs::finish_fitted_graph(&prefix, &rendered_graph, children, theme, diagram_pointers)?;
         } else {
             if enlarged {
-                crate::graphs::prepare_widened_compressed_nodes(&graph_id, &rendered_graph, children, theme, diagram_pointers, scale_y)?;
+                crate::graphs::prepare_widened_compressed_nodes(&prefix, &rendered_graph, children, theme, diagram_pointers, scale_y)?;
             }
-            let skip = crate::graphs::reflow_post_layout_nodes(&graph_id, &rendered_graph, children, theme, diagram_pointers, scale_y)?;
+            let skip = crate::graphs::reflow_post_layout_nodes(&prefix, &rendered_graph, children, theme, diagram_pointers, scale_y)?;
             if let Some(misfit) = crate::layout::fit_part_text_except(children, theme, &small_annotations, &skip)? {
-                return Err(PartFailure::Overflow(vec![crate::graphs::text_misfit(&graph_id, &rendered_graph, &misfit, diagram_pointers)?]));
+                return Err(PartFailure::Overflow(vec![crate::graphs::text_misfit(&prefix, &rendered_graph, &misfit, diagram_pointers)]));
             }
-            crate::graphs::fit_node_labels(&graph_id, &rendered_graph, children, theme)
-                .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
-            crate::graphs::cap_detail_fonts(&graph_id, &rendered_graph, children)
-                .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
-            crate::graphs::fit_detail_widows(&graph_id, &rendered_graph, children, theme)
-                .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
-            crate::graphs::validate_label_overlaps(&graph_id, &rendered_graph, children)
-                .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
+            crate::graphs::fit_node_labels(&prefix, &rendered_graph, children, theme)
+                .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&prefix, error)))?;
+            crate::graphs::cap_detail_fonts(&prefix, &rendered_graph, children)
+                .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&prefix, error)))?;
+            crate::graphs::fit_detail_widows(&prefix, &rendered_graph, children, theme)
+                .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&prefix, error)))?;
+            crate::graphs::validate_label_overlaps(&prefix, &rendered_graph, children)
+                .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&prefix, error)))?;
         }
         check_minimum_layout_text(children, &small_annotations)
-            .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
+            .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&prefix, error)))?;
     }
     if let Some(overflow) = layout_overflow(&result, theme)? {
         return Err(PartFailure::Error(Error::Invalid(frame_clipping_message(&overflow, &locations))));
     }
     if let Element::Group { children, .. } = &mut result {
-        crate::graphs::embed_text(&graph_id, &rendered_graph, children, theme)
-            .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&graph_id, &rendered_graph, error)))?;
+        crate::graphs::embed_text(&prefix, &rendered_graph, children, theme)
+            .map_err(|error| PartFailure::Error(crate::graphs::public_label_error(&prefix, error)))?;
     }
     // The edit checks the place on its page.
     validate_elements(std::slice::from_ref(&result), (4096.0, 4096.0), 0, &mut BTreeSet::new(), &mut 0, &mut 0)?;

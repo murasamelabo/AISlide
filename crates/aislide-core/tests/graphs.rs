@@ -1541,7 +1541,7 @@ fn cloud_graph() -> Value {
 fn cloud_graph_icon_presentation_and_nested_boundaries() {
     use sha2::{Digest, Sha256};
     let legacy = execute_request(json!({"op":"create_graph","id":"legacy","spec":graph()})).unwrap();
-    assert_eq!(format!("{:x}", Sha256::digest(serde_json::to_vec(&legacy).unwrap())), "49aeffe4dfb70a63961e00a45ff50b2ac6222908639168f849a3381b5720b600");
+    assert_eq!(format!("{:x}", Sha256::digest(serde_json::to_vec(&legacy).unwrap())), "50ea7f5d63f239f4d9abd412fffd988484b7908d2ccedad768a4470c979a9cb7");
     let spec = cloud_graph();
     let element = execute_request(json!({"op":"create_graph","id":"cloud-test","spec":spec})).unwrap();
     let children = element["children"].as_array().unwrap();
@@ -2065,6 +2065,116 @@ fn element_commands_duplicate_managed_graphs_and_remove_attached_edges_atomicall
     assert_eq!(removed["document"]["parts"].as_array().unwrap().len(), 1);
     let undone = execute_request(json!({"op":"undo_transaction","document":removed["document"],"expected_revision":3,"receipt":removed["receipt"]})).unwrap();
     assert_eq!(undone["document"]["hash"], duplicated["document"]["hash"]);
+}
+
+/// The copy of a diagram has names of its own, as if it had been drawn under its ID, so an update of either finds what somebody has set in it.
+#[test]
+fn a_copied_diagram_keeps_what_is_set_in_it_when_it_changes() {
+    let document = execute_request(json!({"op":"create_presentation","id":"copied-graph","title":"Objects"})).unwrap();
+    let document = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":graph()})).unwrap()["document"].clone();
+    let select = |operation: Value, clipboard: &Value| execute_request(json!({"op":"edit_selection","document":document,"expected_revision":1,"slide_id":"slide-1","operation":operation,"clipboard":clipboard})).unwrap();
+    let mut clipboard = select(json!({"op":"copy","ids":["flow"],"format":"keep_source_formatting"}), &Value::Null)["clipboard"].clone();
+    let paste = |prefix: &str, clipboard: &Value| select(json!({"op":"paste","id_prefix":prefix,"dx":0,"dy":0}), clipboard)["transaction"]["document"].clone();
+    let duplicated = execute_request(json!({"op":"edit_elements","document":document,"expected_revision":1,"slide_id":"slide-1","operations":[{"op":"duplicate","id":"flow","new_id":"flow2"}]})).unwrap()["document"].clone();
+    let copy = |document: &Value| document["deck"]["slides"][0]["elements"].as_array().unwrap().last().unwrap().clone();
+    let names = |group: &Value| group["children"].as_array().unwrap().iter().map(|child| child["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    for (id, document) in [("flow2", duplicated), ("pasted-1", paste("pasted", &clipboard))] {
+        let (drawn, client) = (copy(&document), format!("{id}.graph-n-client"));
+        let mut spec = graph();
+        assert_eq!(drawn["id"], id);
+        assert_eq!(names(&drawn), names(&execute_request(json!({"op":"create_graph","id":id,"spec":spec})).unwrap()));
+        assert_eq!(graph_child(&drawn, "-e-request")["start"]["element_id"], client);
+
+        spec["nodes"][0]["label"] = json!("Browser");
+        let updated = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":2,"expected_hash":document["hash"],"operations":[
+            {"op":"set_accessibility","slide_id":"slide-1","element_id":client,"metadata":{"title":"Entry point"}},
+            {"op":"update_graph","slide_id":"slide-1","id":id,"spec":spec}
+        ]})).unwrap();
+        assert!(updated.get("dropped_review").is_none(), "{id}: {}", updated["dropped_review"]);
+        assert_eq!(graph_child(&copy(&updated["document"]), "-n-client")["text"], "Browser", "{id}");
+        assert_eq!(names(&copy(&updated["document"])), names(&drawn));
+        let mut expected = json!({}); expected[client.as_str()] = json!({"title":"Entry point"});
+        assert_eq!(updated["document"]["deck"]["slides"][0]["review"]["accessibility"], expected);
+    }
+    // What comes from elsewhere is no managed diagram, and none can have an ID as long as this one, so the names in the copy are counted.
+    let long = "p".repeat(60);
+    clipboard.as_object_mut().unwrap().remove("source_document");
+    let pasted = copy(&paste(&long, &clipboard));
+    assert_eq!(names(&pasted), (2..names(&pasted).len() + 2).map(|number| format!("{long}-{number}")).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_longest_ids_of_a_part_and_of_its_nodes_fit_in_the_names() {
+    let (root, node, edge) = ("r".repeat(40), "n".repeat(24), "e".repeat(24));
+    let mut spec = graph();
+    spec["nodes"][0]["id"] = json!(node); spec["nodes"][0]["icon"] = node_icon("#007a4d");
+    spec["edges"][0]["id"] = json!(edge); spec["edges"][0]["source"] = json!(node); spec["edges"][0]["badge"] = json!({"number":1});
+    let part = json!({"version":1,"preset":"diagram/custom","title":"Service topology","subtitle":"Synthetic example","data":{"kind":"diagram","graph":spec},"layout":{"x":64,"y":100,"width":1152,"height":512,"show_title":true}});
+    for request in [json!({"op":"create_graph","id":root,"spec":spec}), json!({"op":"create_part","id":root,"spec":part})] {
+        let element = execute_request(request).unwrap();
+        for name in [format!("{root}.graph-ni-{node}"), format!("{root}.graph-eb-{edge}")] { assert_eq!(graph_child(&element, &name)["id"], name); }
+        assert!(element["children"].as_array().unwrap().iter().all(|child| child["id"].as_str().unwrap().len() <= 80));
+        execute_request(json!({"op":"new_document","id":"longest","deck":deck(element)})).unwrap();
+    }
+}
+
+/// Whoever numbers the nodes or the edges anew leaves every comment, description and link on another one.
+#[test]
+fn an_update_that_gives_the_entries_other_ids_says_so() {
+    let spec = |nodes: &[(&str, &str)]| json!({"version":1,"title":"Search","show_title":false,"edges":[],
+        "nodes":nodes.iter().enumerate().map(|(index, (id, label))| json!({"id":id,"label":label,"x":40 + 260 * index,"y":120,"width":200,"height":80})).collect::<Vec<_>>()});
+    let document = execute_request(json!({"op":"create_presentation","id":"renumbered","title":"Search"})).unwrap();
+    let document = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":spec(&[("n1", "Documents"), ("n2", "Index")])})).unwrap()["document"].clone();
+    let update = |document: &Value, spec: Value| {
+        let updated = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"update_graph","slide_id":"slide-1","id":"flow","spec":spec}]})).unwrap();
+        let warnings = updated["render_warnings"].as_array().into_iter().flatten().filter(|warning| warning["code"] == "GRAPH_IDS_RENUMBERED").cloned().collect::<Vec<_>>();
+        (updated["document"].clone(), warnings)
+    };
+    let warnings = |nodes: &[(&str, &str)]| update(&document, spec(nodes)).1;
+    let found = warnings(&[("n1", "People"), ("n2", "Documents"), ("n3", "Index")]);
+    assert!(found.len() == 1 && found[0]["element_id"] == "flow" && found[0]["page_index"] == 0, "{found:?}");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains("'Documents' was n1 and is n2") && message.contains("'Index' was n2 and is n3") && !message.contains("People"), "{message}");
+    // Other words, a new node in front, a node that is gone, a new ID in place of an old one, and a label that says nothing about which node it is.
+    for nodes in [&[("n1", "Files"), ("n2", "Index")][..], &[("n0", "People"), ("n1", "Documents"), ("n2", "Index")], &[("n2", "Index")], &[("docs", "Documents"), ("n2", "Index")], &[("n1", "Index"), ("n2", "Index")]] {
+        assert_eq!(warnings(nodes), Vec::<Value>::new(), "{nodes:?}");
+    }
+    let joined = |edges: &[(&str, &str, [&str; 2])]| {
+        let mut spec = spec(&[("n1", "Documents"), ("n2", "Index"), ("n3", "Answers")]);
+        spec["edges"] = edges.iter().map(|(id, label, [source, target])| json!({"id":id,"label":label,"source":source,"target":target})).collect();
+        spec
+    };
+    let (document, found) = update(&document, joined(&[("e1", "feeds", ["n1", "n2"]), ("e2", "gives", ["n2", "n3"])]));
+    assert_eq!(found, Vec::<Value>::new());
+    let (_, found) = update(&document, joined(&[("e1", "asks", ["n3", "n2"]), ("e2", "feeds", ["n1", "n2"]), ("e3", "gives", ["n2", "n3"])]));
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains("'feeds' was e1 and is e2") && message.contains("'gives' was e2 and is e3") && !message.contains("asks"), "{message}");
+    let (_, found) = update(&document, joined(&[("e0", "asks", ["n3", "n2"]), ("e1", "feeds", ["n1", "n2"]), ("e2", "returns", ["n2", "n3"])]));
+    assert_eq!(found, Vec::<Value>::new());
+}
+
+/// What a diagram has left on the slide keeps its names, so another diagram there needs an ID of its own.
+#[test]
+fn a_diagram_that_was_taken_apart_leaves_its_names_in_use() {
+    let document = execute_request(json!({"op":"create_presentation","id":"apart","title":"Objects"})).unwrap();
+    let document = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":graph()})).unwrap()["document"].clone();
+    let document = execute_request(json!({"op":"detach_part","document":document,"expected_revision":1,"slide_id":"slide-1","id":"flow"})).unwrap()["document"].clone();
+    let document = execute_request(json!({"op":"edit_selection","document":document,"expected_revision":2,"slide_id":"slide-1","operation":{"op":"ungroup","ids":["flow"]}})).unwrap()["transaction"]["document"].clone();
+    let insert = |id: &str| execute_request(json!({"op":"insert_graph","document":document,"expected_revision":3,"slide_id":"slide-1","id":id,"spec":graph()}));
+    let error = insert("flow").unwrap_err().to_string();
+    assert!(error.contains("duplicate element ID"), "{error}");
+    insert("flow2").unwrap();
+}
+
+#[test]
+fn the_diagnostics_of_a_diagram_name_it_and_its_elements() {
+    let created = execute_request(json!({"op":"create_graph","id":"flow","spec":boundary_feedback_graph(),"include_diagnostics":true})).unwrap();
+    let findings = created["diagnostics"]["findings"].as_array().unwrap();
+    assert!(!findings.is_empty() && findings.iter().all(|finding| finding["graph_id"] == "flow"), "{findings:?}");
+    let known = created["element"]["children"].as_array().unwrap();
+    for id in findings.iter().flat_map(|finding| finding["element_ids"].as_array().unwrap()) {
+        assert!(id.as_str().unwrap().starts_with("flow.graph-") && known.iter().any(|child| child["id"] == *id), "{id}");
+    }
 }
 
 #[test]
