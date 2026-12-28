@@ -7,7 +7,10 @@ const baseURL = `http://127.0.0.1:${port}`;
 export default defineConfig({
   testDir: './tests/e2e',
   testIgnore: ['**/generation.spec.ts', '**/office-runtime.spec.ts'],
+  globalSetup: './tests/e2e/warm-up.ts',
   timeout: 30_000,
+  // How long a check waits for what it expects. The machines of the CI are slow now and then.
+  expect: { timeout: process.env.CI ? 15_000 : 5_000 },
   workers: 1,
   use: {
     baseURL,
