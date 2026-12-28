@@ -4,6 +4,7 @@ export default defineConfig({
   testDir: './tests/e2e',
   testMatch: '**/generation.spec.ts',
   timeout: 30_000,
+  expect: { timeout: process.env.CI ? 15_000 : 5_000 },
   workers: 1,
   use: {
     baseURL: 'http://127.0.0.1:4176',
