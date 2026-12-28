@@ -87,19 +87,6 @@ fn switching_layouts_detaches_obsolete_placeholders_and_preserves_their_content(
 }
 
 #[test]
-fn imported_new_style_and_design_fields_are_never_silently_ignored() {
-    let exported = execute_request(json!({"op":"export","deck":scene()})).unwrap();
-    let imported = execute_request(json!({"op":"import_pptx","base64":exported["base64"]})).unwrap();
-    let deck = imported["deck"].clone();
-    let mut formatted = deck.clone(); formatted["slides"][0]["elements"][0]["format"] = json!({"italic":true});
-    assert!(execute_request(json!({"op":"save_import","base64":exported["base64"],"deck":formatted})).is_err());
-    let mut designed = deck.clone(); designed["design"] = execute_request(json!({"op":"design_defaults"})).unwrap();
-    assert!(execute_request(json!({"op":"save_import","base64":exported["base64"],"deck":designed})).is_err());
-    let mut hidden = deck; hidden["slides"][0]["hide_master_graphics"] = json!(true);
-    assert!(execute_request(json!({"op":"save_import","base64":exported["base64"],"deck":hidden})).is_err());
-}
-
-#[test]
 fn template_elements_cannot_claim_slide_only_inheritance() {
     for owner in ["masters", "layouts"] {
         let mut deck = scene();

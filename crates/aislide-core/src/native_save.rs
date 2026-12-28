@@ -34,7 +34,7 @@ struct PartTexts<'a> { reading: crate::reading::Reading, styles: &'a crate::text
 fn equal(left: &impl serde::Serialize, right: &impl serde::Serialize) -> Result<bool> { Ok(crate::canonical::bytes(left)? == crate::canonical::bytes(right)?) }
 
 pub(crate) fn check_duplicate(document: &crate::document::Document, slide_id: &str, element: &Element) -> Result<()> {
-    let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) else { return Ok(()) };
+    let Some(origin) = &document.origin else { return Ok(()) };
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?;
     let package = Package::open(crate::native::save(bytes, crate::reading::Reading::of(origin), &document.deck, &document.parts)?)?;

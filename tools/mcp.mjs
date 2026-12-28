@@ -1143,7 +1143,7 @@ function expandAssetReferences(input, name, rootMime, budget) {
 			const asset = assets.get(value.asset_id);
 			const { asset_id: _assetId, ...fields } = value;
 			if (fields.base64 !== undefined) throw new Error('Supply base64 or asset_id, not both');
-			const expectedFormat = root && (['open_pptx', 'import_pptx', 'inspect_pptx_fonts', 'open_project'].includes(name) ? 'pptx' : name === 'ingest_source' ? fields.format : ['import_template', 'inspect_template', 'inspect_master_source'].includes(name) ? fields.kind : undefined);
+			const expectedFormat = root && (['open_pptx', 'inspect_pptx_fonts', 'open_project'].includes(name) ? 'pptx' : name === 'ingest_source' ? fields.format : ['import_template', 'inspect_template', 'inspect_master_source'].includes(name) ? fields.kind : undefined);
 			if (expectedFormat && asset.format !== expectedFormat) throw new Error('Asset format does not match the requested input');
 			if (root && ['inspect_font', 'embed_font'].includes(name) && !['ttf', 'otf'].includes(asset.format)) throw new Error('Expected a registered TTF/OTF asset');
 			if (fields.mime_type !== undefined && fields.mime_type !== asset.mime_type) throw new Error('Asset MIME type mismatch');
@@ -1476,7 +1476,7 @@ function managedProgress(name, readOnly, extra) {
 }
 
 function register(name, description, inputSchema, readOnly, action, lenientShape) {
-	const selectsProfile = ['create_presentation', 'compile_report', 'open_pptx', 'import_pptx', 'open_project', 'import_template', 'inspect_template', 'inspect_master_source', 'create_guided_presentation', 'verify_recovery', 'recover_presentation'].includes(name);
+	const selectsProfile = ['create_presentation', 'compile_report', 'open_pptx', 'open_project', 'import_template', 'inspect_template', 'inspect_master_source', 'create_guided_presentation', 'verify_recovery', 'recover_presentation'].includes(name);
 	const selectsPages = ['preview_presentation', 'preflight_presentation', 'finalize_presentation'].includes(name);
 	if (selectsPages) description += ' Select pages with options.page_indices, e.g. options:{page_indices:[0]}; page_indices is not a top-level argument.';
 	const objectOf = shape => z.object({ ...shape, ...(selectsProfile ? { capacity_profile: capacityProfileSchema.optional() } : {}) }, {
@@ -2529,12 +2529,7 @@ register('get_document', 'Read the revisioned document, source hashes and field 
 register('open_pptx', 'Open one standard unencrypted Open XML PPTX without a checkpoint. Current native XML is authoritative; embedded provenance is optional. Unknown parts are preserved and unsupported edits fail. Encrypted/protected OLE containers and legacy .ppt are rejected without removing protection.', { base64: archiveBase64 }, false, async ({ base64 }, signal, options) => {
 	assertDeckCapacity();
 	const id = randomUUID(); const opened = await client.openPresentation(id, base64, options); storeHandle(decks, id, opened.session);
-	return { deck_id: id, revision: 0, slides: opened.session.slideCount, format: opened.format, warnings: opened.warnings, objects: opened.objects };
-});
-register('import_pptx', 'Open a caller-provided PPTX for approximate native preview and strictly limited non-destructive edits. Preserves original package bytes, including opaque parts. Unsupported content is not executed or fetched. Original byte identity is preserved on no-op export.', { base64: archiveBase64 }, false, async ({ base64 }, signal, options) => {
-	assertDeckCapacity();
-	const id = randomUUID(); const imported = await client.importPresentation(id, base64, options); storeHandle(decks, id, imported.session);
-	return { deck_id: id, revision: 0, slides: imported.session.slideCount, warnings: imported.warnings, objects: imported.objects };
+	return { deck_id: id, revision: 0, slides: opened.session.slideCount, format: opened.format, warnings: opened.warnings };
 });
 register('measure_layout', 'Measure text and table cells with installed fonts and cosmic-text. Reports overflow, missing glyphs and fallback fonts. This is not Office parity and does not measure charts or images.', { deck_id: handle }, true, async ({ deck_id }, signal) => requestCore({ op: 'measure_layout', capacity_profile: getDeck(deck_id).capacityProfile, deck: getDeck(deck_id).view.deck }, { signal }));
 register('update_text', 'Set a text element without re-layout. The geometry stays fixed; validate visual fit separately. Optional expected_revision protects against stale edits.', { deck_id: handle, slide_id: shortText, element_id: shortText, text: z.string().max(4000), expected_revision: z.number().int().min(0).optional() }, false, async ({ deck_id, slide_id, element_id, text, expected_revision }, signal) => {

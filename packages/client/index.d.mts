@@ -1,4 +1,4 @@
-﻿import type { AislideDocument, Checkpoint, DataMapping, DataReport, Deck, Design, Element, ImportedObject, ObjectCatalog, ObjectKind, PatchOperation, PresentationExport, ProjectExport, Report, SourceBinding, SourceDocument, SourceInput, Theme } from './types'
+﻿import type { AislideDocument, Checkpoint, DataMapping, DataReport, Deck, Design, Element, ObjectCatalog, ObjectKind, PatchOperation, PresentationExport, ProjectExport, Report, SourceBinding, SourceDocument, SourceInput, Theme } from './types'
 import type { PartCatalog, PartSpec, GraphCatalog, GraphIcon, GraphSpec, GraphOperation, GraphCreation, GraphDiagnosticsSnapshot, SlideOperation, ElementOperation, AssetInput, DesignPreset } from './types'
 import type { AuthoringProfile, BestPracticeGuide, BestPracticeProfiles, GuidedInput, GuidedReview } from './types'
 import type { ProposalGuide, ProposalBrief, ProposalSelection, PresentationProposal, PresentationPlan, ProposalAlignment } from './types'
@@ -119,8 +119,7 @@ export class AislideClient {
   createObject(input: ObjectInput, options?: RequestOptions): Promise<Element>
   createAsset(input: AssetInput, options?: RequestOptions): Promise<Element>
   createPresentation(id: string, title?: string, options?: RequestOptions & { setup?: import('./types').PresentationSetup }): Promise<DocumentSession>
-  openPresentation(id: string, base64: string, options?: RequestOptions): Promise<{ session: DocumentSession; warnings: string[]; objects: ImportedObject[]; format: 'open_xml_pptx' }>
-  importPresentation(id: string, base64: string, options?: RequestOptions): Promise<{ session: DocumentSession; warnings: string[]; objects: ImportedObject[] }>
+  openPresentation(id: string, base64: string, options?: RequestOptions): Promise<{ session: DocumentSession; warnings: string[]; format: 'open_xml_pptx' }>
   /** `parts` are the diagram definitions of a compiled report, so that its diagrams can be changed as a whole. */
   createDocument(input: { id: string; deck: Deck; sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null; parts?: import('./types').PartInstance[] }, options?: RequestOptions): Promise<DocumentSession>
   openProject(input: { base64: string; checkpoint: Checkpoint }, options?: RequestOptions): Promise<DocumentSession>

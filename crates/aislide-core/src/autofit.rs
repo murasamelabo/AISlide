@@ -141,7 +141,7 @@ pub(crate) fn refit(origin: Option<&ImportedOrigin>, before: &Deck, after: &mut 
     }
     if changed.is_empty() { return Ok(()); }
     let texts: Vec<_> = changed.iter().map(|(_, _, now, _)| (now.slide, now.element.bounds().0)).collect();
-    let otherwise = match origin.filter(|origin| origin.native) { Some(origin) => crate::text_styles::set_otherwise(origin, &texts)?, None => vec![false; texts.len()] };
+    let otherwise = match origin { Some(origin) => crate::text_styles::set_otherwise(origin, &texts)?, None => vec![false; texts.len()] };
     let scales: Vec<_> = changed.into_iter().zip(otherwise).filter(|(_, otherwise)| !otherwise).map(|((index, was, now, fit), _)| (index, now.element.bounds().0.to_owned(), next(was, now, fit))).collect();
     for (index, id, fit) in scales {
         crate::text_styles::visit(&mut after.slides[index].elements, &mut |element| {

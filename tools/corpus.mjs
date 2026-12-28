@@ -52,9 +52,9 @@ for (const name of spec.files) {
       break;
     }
     try {
-      const preview = await requestCore({ op: 'import_pptx', base64 });
-      result.preview = 'approximate'; result.preview_warnings = preview.warnings;
-      result.preview_objects = preview.deck.slides.reduce((count, slide) => count + slide.elements.length, 0);
+      const preview = await requestCore({ op: 'open_presentation', id: 'corpus', base64 });
+      result.preview = 'opened'; result.preview_warnings = preview.warnings;
+      result.preview_objects = preview.document.deck.slides.reduce((count, slide) => count + slide.elements.length, 0);
     } catch (error) { result.preview = 'rejected'; result.preview_reason = error.message; }
   } catch (error) { result.error = error.message; }
   results.push(result);
@@ -62,5 +62,5 @@ for (const name of spec.files) {
 }
 const report = { checked_at: new Date().toISOString(), repository: spec.repository, revision: spec.revision, license_url: spec.license_url, notice_url: spec.notice_url, scope: 'Package preservation and bounded preview, not Office visual parity or unrestricted redistribution rights', results };
 await writeFile(join(directory, 'results.json'), JSON.stringify(report, null, 2));
-console.log(JSON.stringify({ total: results.length, noop_passed: results.filter((entry) => entry.noop).length, patched: results.filter((entry) => entry.patch === 'passed').length, previewed: results.filter((entry) => entry.preview === 'approximate').length, report: join(directory, 'results.json') }));
+console.log(JSON.stringify({ total: results.length, noop_passed: results.filter((entry) => entry.noop).length, patched: results.filter((entry) => entry.patch === 'passed').length, previewed: results.filter((entry) => entry.preview === 'opened').length, report: join(directory, 'results.json') }));
 if (results.some((result) => !result.noop || result.error)) process.exitCode = 1;

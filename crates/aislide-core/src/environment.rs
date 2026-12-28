@@ -256,7 +256,7 @@ fn each(deck: &mut Deck, run: &mut impl FnMut(Place, &mut dyn FnMut(&mut dyn FnM
 
 impl Tied {
     pub(crate) fn of(origin: &ImportedOrigin, deck: &mut Deck) -> Result<Option<Self>> {
-        if !origin.native || Reading::of(origin) != Reading::Second { return Ok(None); }
+        if Reading::of(origin) != Reading::Second { return Ok(None); }
         let Some(theme) = deck.design.as_ref().map(|design| design.theme.colors.clone()) else { return Ok(None) };
         let mut found: BTreeMap<Place, Vec<String>> = BTreeMap::new();
         each(deck, &mut |place, visit| {

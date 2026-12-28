@@ -3359,7 +3359,6 @@ test('issue72 every deck-creating tool reports the same open-deck limit and how 
       compile_report: { report },
       compile_data_report: { source_id: randomUUID(), mapping },
       open_pptx: { base64: 'UEs=' },
-      import_pptx: { base64: 'UEs=' },
       import_template: { kind: 'potx', base64: 'UEs=' },
       open_project: { base64: 'UEs=', checkpoint },
       recover_presentation: { document_json: '{}' },

@@ -96,7 +96,7 @@ impl<'a> NativeRegenerationGuard<'a> {
     }
 
     /// The guard of a deck with the file that it was opened from, for a caller that has no document.
-    pub(crate) fn of(origin: Option<&'a ImportedOrigin>) -> Self { Self { origin: origin.filter(|origin| origin.native), measured: origin.is_none(), ..Self::unbound() } }
+    pub(crate) fn of(origin: Option<&'a ImportedOrigin>) -> Self { Self { origin, measured: origin.is_none(), ..Self::unbound() } }
 
     /// The guard of a deck that is made from nothing: there is no file behind it whose content could be lost.
     pub(crate) fn unbound() -> Self {
@@ -262,7 +262,7 @@ pub(crate) fn restore_generated_accessibility(deck: &mut Deck, parts: &[PartInst
 /// `decoded` receives the origin when it was decoded here, for the caller that goes on to check the same origin.
 pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&ImportedOrigin>,decoded:&mut Option<crate::origin_cache::Origin>)->Result<()> {
     validate_instances(parts)?;
-    let original=if !parts.is_empty() {origin.filter(|origin|origin.native).map(|origin|->Result<_>{let opened=crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?);let original=opened.native()?;*decoded=Some(opened);Ok(original)}).transpose()?} else {None};
+    let original=if !parts.is_empty() {origin.map(|origin|->Result<_>{let opened=crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?);let original=opened.native()?;*decoded=Some(opened);Ok(original)}).transpose()?} else {None};
     for part in parts {
         super::validate_spec(&part.spec)?;
         let element=deck.slides.iter().find(|slide|slide.id==part.slide_id).and_then(|slide|slide.elements.iter().find(|element|element.bounds().0==part.element_id));
@@ -292,7 +292,7 @@ pub fn detach(document:&Document,expected_revision:u64,slide_id:&str,id:&str)->R
     crate::model::valid_text(slide_id,80)?;crate::model::valid_text(id,40)?;
     let index=document.parts.iter().position(|part|part.slide_id==slide_id && part.element_id==id)
         .ok_or_else(||Error::Invalid(format!("managed part not found (slide_id={slide_id}, element_id={id})")))?;
-    if let Some(origin)=document.origin.as_ref().filter(|origin|origin.native) {
+    if let Some(origin)=&document.origin {
         let package=crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?).package()?;
         crate::review::ensure_metadata_detach(&package)?;
     }

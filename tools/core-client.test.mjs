@@ -37,7 +37,6 @@ test('document work and read-only rendering receive finite size-aware time budge
   for (const op of ['transaction', 'apply_operations', 'measure_layout', 'preflight_presentation']) assert.equal(coreTimeout({ op, document }, 3653348), 80000, op);
   assert.equal(coreTimeout({ op: 'apply_operations', document, operations: [{ op: 'add_graph' }] }), 80000);
   assert.equal(coreTimeout({ op: 'open_presentation' }, 1461087), 60000);
-  assert.equal(coreTimeout({ op: 'import_document' }, 1048576), 60000);
   assert.equal(coreTimeout({ op: 'preview_presentation', document, options: { page_indices: [0] } }), 80000);
   assert.equal(coreTimeout({ op: 'preview_presentation', document, options: { page_indices: [0,1,2,3,4,5,6,7] } }), 95000);
   assert.equal(coreTimeout({ op: 'preview_presentation', options: { page_indices: [0] } }), 60000);
@@ -61,7 +60,6 @@ test('timeout diagnostics separate elapsed time limits and read-only outcomes', 
   const opened = bridge.coreTimeoutMessage({ op: 'open_presentation' }, 60000, 62500);
   assert.match(opened, /62\.5 seconds elapsed.*limit 60 seconds/);
   assert.match(opened, /no presentation was opened/);
-  assert.match(bridge.coreTimeoutMessage({ op: 'import_document' }, 60000, 62500), /no presentation was opened/);
   const changed = bridge.coreTimeoutMessage({ op: 'transaction' }, 80000, 81350);
   assert.match(changed, /81\.4 seconds elapsed.*limit 80 seconds.*session was not committed/);
   for (const op of ['measure_layout', 'preflight_presentation', 'preview_slide_revision', 'prepare_delivery', 'validate']) assert.match(bridge.coreTimeoutMessage({ op }, 80000, 80000), /no document changes/);

@@ -104,7 +104,7 @@ pub(crate) enum Cause {
 /// more in a text than AISlide can write anew, a save refuses another look for it, and with it the whole change. Such a text keeps the look that
 /// it has, and a warning names it. With `told` the warnings also name whatever else has no room for one of its texts any more.
 pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[PartInstance], told: bool, cause: Cause, change: impl FnOnce(Deck) -> Result<(Deck, Vec<RenderWarning>)>) -> Result<(Deck, Vec<RenderWarning>)> {
-    let native = origin.is_some_and(|origin| origin.native);
+    crate::document::check_origin(origin)?;
     let change = |mut deck: Deck| -> Result<(Deck, Vec<RenderWarning>)> {
         let texts = told.then(|| texts(&mut deck));
         let titles = join(&mut deck)?;
@@ -114,7 +114,7 @@ pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[Par
         let (mut deck, mut warnings) = change(deck)?;
         if let Some(tied) = &tied { tied.keep(&mut deck)?; }
         divide(&mut deck, &titles)?;
-        accents::settle(&previous, &mut deck, native);
+        accents::settle(&previous, &mut deck, origin.is_some());
         let found = loose::settle(&loose, &previous, &mut deck, &warnings)?;
         warnings.extend(found);
         crate::composition_table::follow(&tables, &mut deck);
@@ -132,7 +132,7 @@ pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[Par
         warnings.truncate(WARNINGS);
         Ok((deck, warnings))
     };
-    let Some(origin) = origin.filter(|origin| origin.native) else { return change(deck); };
+    let Some(origin) = origin else { return change(deck); };
     // A text that follows its layout has no look of its own that a save would write, but a field can leave the place that its layout gives it
     // (`fields::step_aside_from`). A table can have other columns and another ink in its header.
     let mut texts: BTreeMap<(String, String), Element> = deck.slides.iter().flat_map(|slide| slide.elements.iter()

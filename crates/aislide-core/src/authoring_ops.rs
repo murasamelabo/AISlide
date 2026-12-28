@@ -104,7 +104,6 @@ pub fn refresh_fields_with_options(document: &Document, expected_revision: u64, 
     let deck = crate::fields::refresh_with_options(&document.deck, reference_date, reference_time, locale)?;
     if let Some(origin) = &document.origin {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        if !origin.native { return Err(Error::Unsupported("field refresh requires an authored or native document".into())); }
         let bytes = STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("invalid imported origin base64".into()))?;
         let candidate = crate::native::save(bytes, crate::reading::Reading::of(origin), &deck, &document.parts)?;
         if crate::fields::refresh_native_with_options(candidate.clone(), reference_date, reference_time, locale)? != candidate {
@@ -201,7 +200,7 @@ pub fn replace_font(document: &Document, expected_revision: u64, from: &str, to:
 /// Puts the texts of an opened file back as they were for which a save refuses what `next` makes of them, because PowerPoint has given them something that
 /// AISlide cannot write anew. Answers each with its page, its ID and where it stands.
 fn keep_refused(document: &Document, next: &mut Deck) -> Result<Vec<(usize, String, Owner)>> {
-    let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) else { return Ok(Vec::new()); };
+    let Some(origin) = &document.origin else { return Ok(Vec::new()); };
     let file = crate::preflight::decode_origin(&origin.base64, crate::limits::LARGE.archive_bytes, None)?;
     // Whatever else is wrong with the edit is for the edit itself to say.
     let (_, refused) = crate::native_save::with_refused_texts(|| crate::native::save_origin(&file, crate::reading::Reading::of(origin), next, &document.parts));
@@ -257,7 +256,6 @@ pub use crate::proofing::FormatSnapshot;
 pub fn copy_format(document: &Document, slide_id: &str, id: &str, paragraph_index: usize, run_index: usize) -> Result<FormatSnapshot> {
     document::verify(document)?;
     // Only what the answer says is copied. Whatever else PowerPoint gave the object stays with it.
-    if document.origin.as_ref().is_some_and(|origin| !origin.native) { return Err(Error::Unsupported("structural clipboard is unavailable for approximate imported documents".into())); }
     let (slide, element) = document.deck.slides.iter().find(|slide| slide.id == slide_id)
         .and_then(|slide| slide.elements.iter().find(|element| element.bounds().0 == id).map(|element| (slide, element)))
         .ok_or_else(|| Error::Invalid("format source not found".into()))?;
@@ -485,7 +483,6 @@ pub struct SelectionTransaction {
 }
 
 fn check_copy(document: &Document, slide_id: &str, ids: &[String]) -> Result<()> {
-    if document.origin.as_ref().is_some_and(|origin| !origin.native) { return Err(Error::Unsupported("structural clipboard is unavailable for approximate imported documents".into())); }
     let slide = document.deck.slides.iter().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("clipboard source slide not found".into()))?;
     for id in ids {
         let element = slide.elements.iter().find(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid(format!("clipboard source element not found: {id}")))?;
@@ -517,7 +514,7 @@ pub fn combine_shapes(document: &Document, expected_revision: u64, slide_id: &st
 
 fn commit_selection(verified: Verified<'_>, expected_revision: u64, slide_id: &str, operation: &SelectionOperation, clipboard: Option<&ElementBundle>, mut result: crate::selection::SelectionResult) -> Result<SelectionTransaction> {
     let document = verified.document();
-    if let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) {
+    if let Some(origin) = &document.origin {
         use base64::Engine;
         let (_, native) = crate::origin_cache::Origin::new(base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?).native()?;
         let slide = result.deck.slides.iter().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("selection slide missing".into()))?;
@@ -571,7 +568,7 @@ fn commit_selection(verified: Verified<'_>, expected_revision: u64, slide_id: &s
     let transaction = document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([
         {"op":"replace","path":"/deck","value":result.deck}, {"op":"add","path":"/parts","value":parts}, {"op":"replace","path":"/bindings","value":bindings}
     ]))? })?;
-    if matches!(operation, SelectionOperation::Group { .. } | SelectionOperation::Ungroup { .. }) && document.origin.as_ref().is_some_and(|origin| origin.native) {
+    if matches!(operation, SelectionOperation::Group { .. } | SelectionOperation::Ungroup { .. }) && document.origin.is_some() {
         result.effects.raw_native_preserved = true;
         result.effects.warnings.push("Native group/ungroup moved original child XML with adjusted transforms; only affected managed roots were detached. Unsupported group content or cross-container references reject the whole transaction.".into());
     }

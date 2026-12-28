@@ -153,9 +153,6 @@ enum Request {
     Validate { deck: Deck },
     MeasureLayout { deck: Deck },
     Inspect { base64: String },
-    ImportPptx { base64: String },
-    ImportDocument { id: String, base64: String },
-    SaveImport { base64: String, deck: Deck },
     Roundtrip { base64: String },
     PackageManifest { base64: String },
     PatchText { base64: String, part: String, shape_id: String, run_index: usize, expected: String, text: String },
@@ -483,9 +480,6 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
             Ok(json!({"structurally_valid":true,"slides":deck.slides.len(),"deck":deck,"warnings":["Only structure and geometry were checked. Text fit and PowerPoint visual parity require separate validation."]}))
         }
         Request::Inspect { base64 } => Ok(serde_json::to_value(inspect_pptx(decode(&base64)?)?)?),
-        Request::ImportPptx { base64 } => Ok(serde_json::to_value(crate::import::import_pptx_with_profile(decode(&base64)?, profile)?)?),
-        Request::ImportDocument { id, base64 } => crate::document::import_document_with_profile(id, decode(&base64)?, profile),
-        Request::SaveImport { base64, mut deck } => { crate::chart_style::color_deck(&mut deck); encoded(crate::import::save_import(decode(&base64)?, &deck)?) }
         Request::Roundtrip { base64 } => {
             let bytes = decode(&base64)?;
             inspect_pptx(bytes.clone())?;

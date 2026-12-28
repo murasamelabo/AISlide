@@ -36,8 +36,8 @@ struct Entry {
 }
 
 /// The presentation that saving a deck into the origin gave: `deck_sha256` is the digest of the canonical form of that deck as the save
-/// compares it, and `native` tells which of the two ways of saving it was.
-struct Saved { native: bool, deck_sha256: String, bytes: Arc<Vec<u8>> }
+/// compares it.
+struct Saved { deck_sha256: String, bytes: Arc<Vec<u8>> }
 
 thread_local! {
     static CACHE: RefCell<Option<Entry>> = const { RefCell::new(None) };
@@ -155,13 +155,13 @@ impl Origin {
     }
 
     /// The presentation that the deck with this canonical digest was saved as, when it was the last one saved into this origin.
-    pub(crate) fn saved(&self, native: bool, deck_sha256: &str) -> Option<Arc<Vec<u8>>> {
-        self.kept(|entry| entry.saved.as_ref().filter(|saved| saved.native == native && saved.deck_sha256 == deck_sha256).map(|saved| Arc::clone(&saved.bytes)))
+    pub(crate) fn saved(&self, deck_sha256: &str) -> Option<Arc<Vec<u8>>> {
+        self.kept(|entry| entry.saved.as_ref().filter(|saved| saved.deck_sha256 == deck_sha256).map(|saved| Arc::clone(&saved.bytes)))
     }
 
-    pub(crate) fn remember_saved(&self, native: bool, deck_sha256: String, bytes: &Arc<Vec<u8>>) {
+    pub(crate) fn remember_saved(&self, deck_sha256: String, bytes: &Arc<Vec<u8>>) {
         if bytes.len() > MAX_SAVED_BYTES { return; }
-        self.keep(|entry| entry.saved = Some(Saved { native, deck_sha256, bytes: Arc::clone(bytes) }));
+        self.keep(|entry| entry.saved = Some(Saved { deck_sha256, bytes: Arc::clone(bytes) }));
     }
 }
 
@@ -373,22 +373,5 @@ mod tests {
         assert!(kept.changed_parts().is_empty());
         assert_eq!(kept.part(&name).unwrap(), Package::open(bytes.clone()).unwrap().part(&name).unwrap());
         assert_eq!(kept.save().unwrap(), bytes);
-    }
-
-    #[test]
-    fn the_older_import_remembers_the_deck_it_saved_last() {
-        let opened = opened("origin-import");
-        let imported = execute_request(json!({"op":"import_document","id":"imported","base64":opened["origin"]["base64"]})).unwrap()["document"].clone();
-        assert!(imported["origin"]["base64"].is_string() && imported["origin"]["native"] != true);
-        for request in [json!({"op":"verify_recovery","document":imported}), json!({"op":"export_presentation","document":imported}), notes(&imported, "A note"),
-            json!({"op":"save_import","base64":imported["origin"]["base64"],"deck":imported["deck"]})] {
-            assert_eq!(answer(&request, true), answer(&request, false), "{}", request["op"]);
-        }
-        let document = parsed(&imported);
-        let origin = Origin::new(STANDARD.decode(&document.origin.as_ref().unwrap().base64).unwrap());
-        let _request = keeping();
-        let first = crate::import::save_import_origin(&origin, &document.deck).unwrap();
-        let (second, [archives, _, _]) = counted(|| crate::import::save_import_origin(&origin, &document.deck).unwrap());
-        assert!(Arc::ptr_eq(&first, &second) && archives == 0);
     }
 }
