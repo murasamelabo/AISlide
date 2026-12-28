@@ -166,7 +166,7 @@ fn exported_package(document: &document::Document) -> Package {
 }
 
 fn assert_editable(document: &document::Document) {
-    let added = editing::slides(document, document.revision, &[editing::SlideOperation::Insert { id:"added".into(), after:None, title:"Added".into(), layout_id:document.deck.slides[0].layout_id.clone() }]).unwrap().document;
+    let added = editing::slides(document, document.revision, &[editing::SlideOperation::Insert { id:Some("added".into()), after:None, title:"Added".into(), layout_id:document.deck.slides[0].layout_id.clone() }]).unwrap().document;
     let removed = editing::slides(&added, added.revision, &[editing::SlideOperation::Remove { slide_id:"added".into() }]).unwrap().document;
     assert_eq!(removed.deck.slides.len(), document.deck.slides.len());
     exported_package(&removed);
@@ -341,7 +341,7 @@ fn explicit_section_strip_preserves_unknown_siblings() {
     assert!(xml.contains("<v:keep xmlns:v=\"urn:vendor\" value=\"exact &amp; opaque\"/>"));
     assert_editable(&imported);
     let default = templates::load_potx("default".into(), bytes.clone()).unwrap();
-    let error = editing::slides(&default, 0, &[editing::SlideOperation::Insert { id:"blocked".into(), after:None, title:"Blocked".into(), layout_id:None }]).err().unwrap().to_string();
+    let error = editing::slides(&default, 0, &[editing::SlideOperation::Insert { id:Some("blocked".into()), after:None, title:"Blocked".into(), layout_id:None }]).err().unwrap().to_string();
     assert!(error.contains("sections/custom"), "{error}");
     let default_bytes = templates::export_potx(&default).unwrap();
     assert_eq!(Package::open(default_bytes).unwrap().part("ppt/presentation.xml").unwrap(), Package::open(bytes).unwrap().part("ppt/presentation.xml").unwrap());
@@ -489,7 +489,7 @@ fn samples_sections_and_custom_shows_cannot_be_silently_reassigned_or_dangled() 
     options.include_sample_slides = true;
     let imported = templates::load_potx_with_options("kept-shows".into(), bytes, &options).unwrap();
     assert!(exported_package(&imported).text("ppt/presentation.xml").unwrap().contains(&shows));
-    let error = editing::slides(&imported, 0, &[editing::SlideOperation::Insert { id:"blocked".into(), after:None, title:"Blocked".into(), layout_id:None }]).err().unwrap().to_string();
+    let error = editing::slides(&imported, 0, &[editing::SlideOperation::Insert { id:Some("blocked".into()), after:None, title:"Blocked".into(), layout_id:None }]).err().unwrap().to_string();
     assert!(error.contains("sections/custom"), "{error}");
 }
 

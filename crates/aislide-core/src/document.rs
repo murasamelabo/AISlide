@@ -14,6 +14,8 @@ pub struct Document {
     #[serde(default, skip_serializing)]
     pub capacity_profile: crate::limits::CapacityProfile,
     pub version: u32, pub id: String, pub revision: u64, pub hash: String,
+    #[serde(default, skip_serializing_if = "crate::ids::Ids::is_empty")]
+    pub ids: crate::ids::Ids,
     #[serde(deserialize_with = "crate::chart_style::finished")]
     pub deck: Deck, pub sources: Vec<SourceDocument>, pub bindings: Vec<SourceBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,7 +178,7 @@ fn content_ref(document: &Document) -> ContentRef<'_> {
 /// The content of a document with part records and source bindings that are not its own (see `seal_content`).
 fn content_with<'a>(document: &'a Document, parts: &'a [crate::parts::state::PartInstance], bindings: &'a [SourceBinding]) -> ContentRef<'a> {
     // Every field is named, so that a field added to `Document` has to be placed here.
-    let Document { capacity_profile: _, version: _, id: _, revision: _, hash: _, deck, sources, bindings: _, references, parts: _, report, guided_record, origin } = document;
+    let Document { capacity_profile: _, version: _, id: _, revision: _, hash: _, ids: _, deck, sources, bindings: _, references, parts: _, report, guided_record, origin } = document;
     ContentRef { deck, sources, bindings, references, parts, report, guided_record, origin }
 }
 
@@ -185,6 +187,8 @@ fn content_with<'a>(document: &'a Document, parts: &'a [crate::parts::state::Par
 #[derive(Serialize)]
 struct DocumentRef<'a> {
     version: u32, id: &'a str, revision: u64, hash: &'a str,
+    #[serde(skip_serializing_if = "crate::ids::Ids::is_empty")]
+    ids: &'a crate::ids::Ids,
     deck: &'a Deck, sources: &'a [SourceDocument], bindings: &'a [SourceBinding],
     #[serde(skip_serializing_if = "Option::is_none")]
     references: &'a Option<crate::references::ReferenceState>,
@@ -200,8 +204,8 @@ struct DocumentRef<'a> {
 
 fn sealed_form<'a>(document: &'a Document, hash: &'a str, parts: &'a [crate::parts::state::PartInstance], bindings: &'a [SourceBinding]) -> DocumentRef<'a> {
     // Every field is named, so that a field added to `Document` has to be placed here.
-    let Document { capacity_profile: _, version, id, revision, hash: _, deck, sources, bindings: _, references, parts: _, report, guided_record, origin } = document;
-    DocumentRef { version: *version, id, revision: *revision, hash, deck, sources, bindings, references, parts, report, guided_record, origin }
+    let Document { capacity_profile: _, version, id, revision, hash: _, ids, deck, sources, bindings: _, references, parts: _, report, guided_record, origin } = document;
+    DocumentRef { version: *version, id, revision: *revision, hash, ids, deck, sources, bindings, references, parts, report, guided_record, origin }
 }
 
 #[cfg(test)]
@@ -254,6 +258,7 @@ fn seal_content(document: &Document, parts: &mut [crate::parts::state::PartInsta
     check_origin(document.origin.as_ref())?;
     valid_text(&document.id, 80)?;
     if document.version != 1 || document.id.is_empty() || document.revision > MAX_REVISION || document.sources.len() > 8 || bindings.len() > 4096 { return Err(Error::Invalid("document version, identity, revision or resource count is invalid".into())); }
+    document.ids.check()?;
     let allow_existing_over = document.origin.is_some();
     match admission {
         Admission::New => {
@@ -372,7 +377,7 @@ pub fn create_with_profile(id: String, deck: Deck, sources: Vec<SourceDocument>,
 pub fn create_with_parts(id: String, mut deck: Deck, parts: Vec<crate::parts::state::PartInstance>, sources: Vec<SourceDocument>, bindings: Vec<SourceBinding>, mut report: Option<ReportInput>, capacity_profile: crate::limits::CapacityProfile) -> Result<Document> {
     crate::chart_style::complete_deck(&mut deck);
     if let Some(report) = &mut report { crate::report_pictures::name(report, &deck)?; }
-    let mut document = Document { capacity_profile, version: 1, id, revision: 0, hash: String::new(), deck, sources, bindings, references: None, parts, report, guided_record: None, origin: None };
+    let mut document = Document { capacity_profile, version: 1, id, revision: 0, hash: String::new(), ids: Default::default(), deck, sources, bindings, references: None, parts, report, guided_record: None, origin: None };
     seal(&mut document)?; Ok(document)
 }
 
@@ -395,8 +400,7 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
     // Each slide is taken for the one of its section, and all of them are replaced. A transaction may have changed the
     // sections of the report alone, and a caller may have given a report to other slides.
-    let made = |report: &ReportInput| authored(document).cloned().eq((0..report.sections.len()).map(crate::report::slide_id));
-    let Some(before) = document.report.as_ref().filter(|report| document.origin.is_none() && made(report)) else {
+    let Some(before) = document.report.as_ref().filter(|report| document.origin.is_none() && made_from(document, report)) else {
         return Err(Error::Invalid("this presentation was not made from a report, or its slides were added, moved or removed since, or the sections of its report alone, which ends the link between them; compile the report as a new presentation".into()));
     };
     // Its entries name slides by an ID that belongs to another section as soon as one is added in front of it.
@@ -483,7 +487,7 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
         let budget = crate::provenance::opening_budget(capacity_profile, &imported.deck, metadata, opened.bytes().len())?;
         crate::provenance::restore_media(metadata, &package, budget)?;
     }
-    let (sources, bindings, parts, references, guided_record) = metadata.map(|metadata| (metadata.sources, metadata.bindings, metadata.parts, metadata.references, metadata.guided_record)).unwrap_or_default();
+    let (ids, sources, bindings, parts, references, guided_record) = metadata.map(|metadata| (metadata.ids, metadata.sources, metadata.bindings, metadata.parts, metadata.references, metadata.guided_record)).unwrap_or_default();
     let mut parts = crate::parts::state::imported_parts(parts, &mut imported.warnings)?;
     if imported.differs || wanted == Reading::First {
         let other = if imported.differs { Reading::First } else { Reading::Second };
@@ -493,7 +497,7 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
     crate::parts::state::restore_generated_accessibility(&mut imported.deck, &parts);
     let budget = crate::preflight::check_deck(&imported.deck, capacity_profile, true)?;
     imported.warnings.extend(budget.warnings);
-    let mut document = Document { capacity_profile, version: 1, id: id.to_owned(), revision: 0, hash: String::new(), deck: imported.deck, sources, bindings, references, parts, report: None, guided_record,
+    let mut document = Document { capacity_profile, version: 1, id: id.to_owned(), revision: 0, hash: String::new(), ids, deck: imported.deck, sources, bindings, references, parts, report: None, guided_record,
         origin: Some(ImportedOrigin { base64: STANDARD.encode(opened.bytes().as_slice()), sha256: opened.sha256().to_owned(), native: true, reading }) };
     seal(&mut document)?;
     Ok(json!({"document":document,"warnings":imported.warnings,"format":"open_xml_pptx"}))
@@ -529,6 +533,7 @@ pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction,
         let (resized, set) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
         let result = commit(document, &transaction, |document, next| {
             crate::model::measurable(&next.deck)?;
+            refuse_gone(document, next)?;
             settle(document, next);
             let deck = &mut next.deck;
             let second = document.origin.as_ref().filter(|origin| !crate::reading::is_first(&origin.reading));
@@ -573,6 +578,21 @@ fn authored(document: &Document) -> impl Iterator<Item = &String> {
     document.deck.slides.iter().map(|slide| &slide.id).filter(|id| document.references.as_ref().is_none_or(|references| !references.slides.contains(id)))
 }
 
+/// Whether the slides of a document are those that its report, or this one in its place, makes.
+fn made_from(document: &Document, report: &ReportInput) -> bool {
+    authored(document).cloned().eq((0..report.sections.len()).map(crate::report::slide_id))
+}
+
+/// Refuses a slide with the ID of a removed one. The slides of a report have the IDs of their places, and a report that loses a section and gets another one
+/// makes these again. That is so only while the document has the slides of its report: one that lost this link does not get it back with these IDs.
+/// An undo and a redo do not come here: they bring back the slides themselves.
+fn refuse_gone(document: &Document, next: &Document) -> Result<()> {
+    let linked = |document: &Document| document.report.as_ref().is_some_and(|report| made_from(document, report));
+    if linked(document) && linked(next) { return Ok(()); }
+    let before: BTreeSet<_> = document.deck.slides.iter().map(|slide| &slide.id).collect();
+    authored(next).filter(|id| !before.contains(id)).try_for_each(|id| document.ids.refuse(id))
+}
+
 /// Applies the operations, lets `settle` complete the edited document, checks and seals it. An undo settles nothing: the receipt of the edit before it only
 /// fits a state that comes back exactly as it was.
 fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce(&Document, &mut Document) -> Result<()>) -> Result<TransactionResult> {
@@ -595,7 +615,7 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
         }
     }
     let next: Content = serde_json::from_value(working)?;
-    let mut updated = Document { capacity_profile: document.capacity_profile, version: document.version, id: document.id.clone(), revision: document.revision, hash: String::new(), deck: next.deck, sources: next.sources, bindings: next.bindings, references: next.references, parts: next.parts, report: next.report, guided_record: next.guided_record, origin: next.origin };
+    let mut updated = Document { capacity_profile: document.capacity_profile, version: document.version, id: document.id.clone(), revision: document.revision, hash: String::new(), ids: document.ids.clone(), deck: next.deck, sources: next.sources, bindings: next.bindings, references: next.references, parts: next.parts, report: next.report, guided_record: next.guided_record, origin: next.origin };
     if crate::canonical::bytes(&document.origin)? != crate::canonical::bytes(&updated.origin)? { return Err(Error::Unsupported("import origin cannot be attached, detached or replaced inside an edit transaction".into())); }
     updated.parts.retain(|part| {
         let contains = |deck: &Deck| deck.slides.iter().any(|slide| slide.id == part.slide_id && slide.elements.iter().any(|element| element.bounds().0 == part.element_id));
@@ -610,6 +630,7 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
     crate::guided::sync_slide_titles(&document.deck, &mut updated.deck);
     settle(document, &mut updated)?;
     crate::references::refresh(&mut updated)?;
+    updated.ids.follow(authored(document), &updated.deck);
     seal_with_previous(&mut updated, Some(&document.deck))?;
     if updated.hash == document.hash { return Ok(TransactionResult { document: document.clone(), receipt: None, changes: Vec::new(), diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None }); }
     updated.revision = document.revision.checked_add(1).filter(|revision| *revision <= MAX_REVISION).ok_or_else(|| Error::Limit("document revision exhausted".into()))?;

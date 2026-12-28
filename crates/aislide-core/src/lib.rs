@@ -3,6 +3,7 @@
 pub mod package;
 mod package_use;
 pub mod limits;
+pub mod ids;
 pub mod preflight;
 pub mod model;
 pub mod fonts;

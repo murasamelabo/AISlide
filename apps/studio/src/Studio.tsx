@@ -444,6 +444,19 @@ export default function Studio() {
     setDocumentState(await session.current.replaceDeck(next, options))
     setStatus('Unsaved changes')
   }
+  // A report gives its slides the IDs of their places. Where the document has removed slides with these IDs, and its own report no longer says its slides, the
+  // core refuses them, and the report becomes a new document.
+  async function applyReport(next: Deck, options: Pick<ReplaceOptions, 'sources' | 'bindings' | 'report'>, label: string) {
+    const done = () => { changeSlide(0); setStatus(label); setModal(null) }
+    const retired = documentState?.ids?.retired ?? []
+    if (report || !next.slides.some((entry) => retired.includes(entry.id))) { await apply(next, options); done(); return }
+    const start = async () => {
+      session.current = await client.createDocument({ id: crypto.randomUUID(), deck: next, ...options }, { capacityProfile }); setDocumentState(session.current.document)
+      setSavedHash(null); setFilename('report.pptx'); done()
+    }
+    if (dirty) setPendingReplacement(() => start)
+    else await start()
+  }
   // Another look for the whole deck, in one or more steps. The status bar says on which slides it has less room for a text, or a text keeps the look of the file.
   async function redesign(...steps: { op: string; [field: string]: unknown }[]) {
     if (!deck) throw new Error('No document is open')
@@ -980,12 +993,7 @@ export default function Studio() {
     }}><label className="field">{nameDialog.kind === 'save' ? 'PPTX filename' : nameDialog.kind === 'slide' ? 'Slide title' : 'Presentation title'}<input autoFocus aria-label={nameDialog.kind === 'save' ? 'PPTX filename' : nameDialog.kind === 'slide' ? 'Slide title' : 'Presentation title'} value={nameDialog.value} required maxLength={nameDialog.kind === 'save' ? 180 : 120} disabled={busy} onChange={(event) => setNameDialog({ ...nameDialog, value: event.target.value })} /></label>{error && <p role="alert" className="error">{error}</p>}<div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={() => setNameDialog(null)}>Cancel</button><button type="submit" className="primary" disabled={busy}>{nameDialog.kind === 'save' ? 'Save PPTX' : 'Apply'}</button></div></form></Modal>}
 
     {modal === 'generate' && provider && <Modal title="Generate report" onClose={closeModal}>
-      <GenerationPanel provider={provider} designs={designChoices} onBusy={setBusy} onApply={(draft) => void run(async () => {
-        await apply(draft.compiled.deck, { report: draft.report, sources: [], bindings: [] })
-        changeSlide(0)
-        setStatus('AI draft / Content unverified')
-        setModal(null)
-      })} />
+      <GenerationPanel provider={provider} designs={designChoices} onBusy={setBusy} onApply={(draft) => void run(() => applyReport(draft.compiled.deck, { report: draft.report, sources: [], bindings: [] }, 'AI draft / Content unverified'))} />
       {error && <p role="alert" className="error modal-error">{error}</p>}
     </Modal>}
 
@@ -1015,9 +1023,9 @@ export default function Studio() {
 
     {modal === 'sources' && <Modal title="Sources" onClose={closeModal}>
       <SourcePanel sources={documentState?.sources ?? []} onBusy={setBusy} onApply={async (result, source) => {
-        if (hasOrigin) { const next = await client.createDocument({ id: crypto.randomUUID(), deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings }, { capacityProfile }); session.current = next; setDocumentState(next.document) }
-        else await apply(result.compiled.deck, { report: result.report, sources: [source], bindings: result.bindings })
-        changeSlide(0); setStatus('Source-bound report / Data not independently verified'); setModal(null)
+        const label = 'Source-bound report / Data not independently verified'
+        if (hasOrigin) { const next = await client.createDocument({ id: crypto.randomUUID(), deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings }, { capacityProfile }); session.current = next; setDocumentState(next.document); changeSlide(0); setStatus(label); setModal(null) }
+        else await applyReport(result.compiled.deck, { report: result.report, sources: [source], bindings: result.bindings }, label)
       }} onAttach={async (source) => {
         if (!deck) return
         await apply(deck, { sources: [...(documentState?.sources ?? []).filter((entry) => entry.id !== source.id), source] })

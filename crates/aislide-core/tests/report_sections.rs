@@ -598,7 +598,7 @@ fn a_report_can_be_made_anew_in_another_design() {
     assert_eq!((&designed["slides"], &designed["design"]), (&small(&document(&compiled(plain["report"]["sections"].clone(), "trust"), &report(plain["report"]["sections"].clone())))["deck"]["slides"], &expected["design"]));
     let edit = |operations: Value| run(json!({"op":"edit_slides","document":made,"expected_revision":0,"operations":operations})).unwrap()["document"].clone();
     for operations in [
-        json!([{"op":"insert","id":"extra","title":"Extra"}]), json!([{"op":"remove","slide_id":"slide-2"}, {"op":"insert","id":"slide-2","title":"Own"}]), json!([{"op":"rename","slide_id":"slide-1","title":"Own"}, {"op":"move","slide_id":"slide-2","index":0}]),
+        json!([{"op":"insert","id":"extra","title":"Extra"}]), json!([{"op":"remove","slide_id":"slide-2"}, {"op":"insert","id":"own","title":"Own"}]), json!([{"op":"rename","slide_id":"slide-1","title":"Own"}, {"op":"move","slide_id":"slide-2","index":0}]),
     ] {
         let changed = edit(operations);
         assert!(changed["report"].is_null() && update(&changed, None).unwrap_err().contains("or its slides were added, moved or removed since"));

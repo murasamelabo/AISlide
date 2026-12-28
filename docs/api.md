@@ -119,7 +119,7 @@ OLE containers, which include encrypted/protected Office files and legacy `.ppt`
 
 ### Records of Other Versions
 
-A presentation that AISlide saves has a record in its Custom XML (`customXml/aislide-provenanceN.xml`): the definitions of its parts, its sources and their bindings, its managed references, and the input that it was made from. The number at the end of its namespace is the version of the record, `urn:aislide:provenance:2` now. Version 1 is what every AISlide saved until December 2026.
+A presentation that AISlide saves has a record in its Custom XML (`customXml/aislide-provenanceN.xml`): the definitions of its parts, its sources and their bindings, its managed references, the input that it was made from, and the [IDs of removed slides](#ids-of-removed-slides). The number at the end of its namespace is the version of the record, `urn:aislide:provenance:2` now. Version 1 is what every AISlide saved until December 2026.
 
 A record of another version is not read, whatever it has. The presentation opens like any other one, with the warning `PROVENANCE_FROM_OTHER_VERSION`:
 
@@ -1876,7 +1876,8 @@ imports 1-128 distinct existing source slide IDs in selection order into a
 same-canvas target, after an existing target slide or at the end when `after`
 is omitted/null. `source` is a verified document whose `origin` must be absent
 (`None` in Rust). The prefix is 1-24 ASCII letters, digits, underscores or
-hyphens; generated slide/master/layout IDs avoid target collisions. Target
+hyphens; generated slide/master/layout IDs avoid target collisions, and a
+slide does not get the [ID of a removed one](#ids-of-removed-slides). Target
 capacity and the eight-master/32-layout totals still apply. The transaction
 produces one Undo receipt and does not change the source document.
 
@@ -1921,11 +1922,26 @@ guards, which can reject otherwise valid authored additions.
 
 Slide operations, in a batch of 1-128:
 
-- `{op:"insert",id,after?,title,layout_id?}` inserts after the specified slide, or appends when omitted. An omitted layout produces a blank slide; an explicit layout creates its placeholders and fills every title placeholder with `title`. An empty title clears the placeholder's sample text. The other placeholders keep the sample text of a layout that was made in AISlide, and `preflight_presentation` reports it as `SAMPLE_TEXT` until it is replaced. On a layout that came from a file they are empty: its words are a prompt, which PowerPoint shows only while the slide is edited. On the layouts of an opened file, a new slide shows a date, a footer and a slide number only where the slide before it does, or at the start the slide behind it.
-- `{op:"duplicate",slide_id,id}` creates a copy immediately after its source. Part metadata and source bindings follow the new slide ID; the metadata of a part that was changed by hand blocks duplication with the offending slide/element and `detach_part` recovery guidance.
+- `{op:"insert",id?,after?,title,layout_id?}` inserts after the specified slide, or appends when omitted. An omitted layout produces a blank slide; an explicit layout creates its placeholders and fills every title placeholder with `title`. An empty title clears the placeholder's sample text. The other placeholders keep the sample text of a layout that was made in AISlide, and `preflight_presentation` reports it as `SAMPLE_TEXT` until it is replaced. On a layout that came from a file they are empty: its words are a prompt, which PowerPoint shows only while the slide is edited. On the layouts of an opened file, a new slide shows a date, a footer and a slide number only where the slide before it does, or at the start the slide behind it.
+- `{op:"duplicate",slide_id,id?}` creates a copy immediately after its source. Part metadata and source bindings follow the new slide ID; the metadata of a part that was changed by hand blocks duplication with the offending slide/element and `detach_part` recovery guidance.
 - `{op:"remove",slide_id}` removes the slide and its part/binding records; the last remaining slide cannot be removed.
 - `{op:"move",slide_id,index}` moves to a zero-based index in the final list.
 - `{op:"rename",slide_id,title}` changes its displayed title (`slide.title`, exported as `p:cSld/@name` in PPTX and shown in `get_deck_summary`), not the contents of text boxes. On guided slides (`layout_id: "guided-content"`), text edits to the `headline` element automatically synchronize `slide.title` unless `slide.title` is explicitly renamed in the same transaction; on ordinary slides or legacy documents where `slide.title` was not updated, use `edit_slides` `rename` (`preflight_presentation` reports guided mismatches as `SLIDE_TITLE_MISMATCH`, info). A call that only renames keeps the link of the slides to their [report](authoring/report-sections.md), which the other operations end.
+
+A slide that is inserted or copied without an `id` gets a new one, `s<number>`, with a number above that of every slide that the deck has or had. MCP `edit_slides` names such slides in `added_slide_ids`, in the order of the deck, and `import_slides` names all slides that it has added.
+
+#### IDs of Removed Slides
+
+What is said about a slide elsewhere, such as a review comment, names it by its ID. So the ID of a removed slide goes to no other slide of the document: an edit that gives it to one is refused with `SLIDE_ID_RETIRED`, whether it is a slide operation, also after the removal in the same call, or a transaction that adds the slide or replaces the deck. Only an undo or a redo brings the slide back, with its ID. The slides of an import that was undone count as removed.
+
+`document.ids` has these IDs, `{last,retired?}`. `last` is the highest number of a removed slide with an ID like `s12` or `i12`, and all these IDs up to it are refused, also those that no slide had. `retired` lists the others. It keeps the 1,024 newest, so only a name older than these can come again. The field is absent while no slide has been removed. It stands beside the revision: the hash of the document does not cover it, and an undo does not take it back. It is saved with the document in a PPTX, a project file and a session; a clean copy, a template and a document made from a template start without it. A slide that another program has added to a saved PPTX does not get the ID of a removed one either.
+
+These cases are not covered:
+
+- A transaction that removes a slide and adds one with the same ID in one step replaces the slide in its place, as one that gives two slides each other's IDs does.
+- `update_report` gives the slides of a report the IDs of their places (`slide-1`, `slide-2`, …), also where the report was longer before. `successors` tells which slide each one is by now. A transaction that gives such a presentation another report together with its slides may do the same. Once the slides are no longer those of the report, as after `edit_slides` has removed one, it is refused.
+- The pages that `set_references` adds have IDs of their own, which come again.
+- An opened PPTX whose edits were all undone is saved as it was, without the IDs that these edits used up.
 
 Slides are limited to 1-256 under the default `large` capacity profile, 1-128 under explicit `standard`, or 1-32 under `legacy`. The request-local provenance limit is 296 identities across profiles; complete-document and XML budgets still apply. Native insertion creates only the added slide/resources and relationships; existing slide bytes remain untouched when their content is unchanged. Native duplication preserves opaque slide XML and independently copies mutable resources such as chart XML and embedded workbooks. It may share immutable images and design resources. Slides carrying modern comments cannot be duplicated. A bounded origin-relative `native_source_id` is used internally for in-session copies; callers should use `edit_slides`, not set it directly.
 

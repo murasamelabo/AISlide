@@ -5,8 +5,9 @@ use serde_json::json;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SlideOperation {
-    Insert { id: String, #[serde(default)] after: Option<String>, title: String, #[serde(default)] layout_id: Option<String> },
-    Duplicate { slide_id: String, id: String },
+    /// Without an `id`, the slide gets one that no slide of the deck has or had. It is the same for a copy.
+    Insert { #[serde(default)] id: Option<String>, #[serde(default)] after: Option<String>, title: String, #[serde(default)] layout_id: Option<String> },
+    Duplicate { slide_id: String, #[serde(default)] id: Option<String> },
     Remove { slide_id: String },
     Move { slide_id: String, index: usize },
     Rename { slide_id: String, title: String },
@@ -77,6 +78,15 @@ fn identity(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// The ID of a slide that is added to `deck`: the one that the caller gives, or a new one.
+fn new_slide_id(id: Option<&str>, deck: &Deck, ids: &crate::ids::Ids) -> Result<String> {
+    let Some(id) = id else { return ids.mint(deck); };
+    identity(id)?;
+    if deck.slides.iter().any(|slide| slide.id == id) { return Err(Error::Conflict("slide ID already exists".into())); }
+    ids.refuse(id)?;
+    Ok(id.to_owned())
+}
+
 fn blank(id: String, title: String, layout_id: Option<String>) -> Slide {
     Slide { id, title, background: "@lt1".into(), elements: Vec::new(), notes: String::new(), notes_paragraphs: Vec::new(), layout_id, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None }
 }
@@ -118,12 +128,13 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
     let mut deck = document.deck.clone();
     let mut parts = document.parts.clone();
     let mut bindings = document.bindings.clone();
+    // What an operation removes is gone for those after it.
+    let mut ids = document.ids.clone();
     for operation in operations {
         let locate = |id: &str| deck.slides.iter().position(|slide| slide.id == id).ok_or_else(|| Error::Invalid("slide not found".into()));
         match operation {
             SlideOperation::Insert { id, after, title, layout_id } => {
-                identity(id)?; valid_text(title, 200)?;
-                if deck.slides.iter().any(|slide| &slide.id == id) { return Err(Error::Conflict("slide ID already exists".into())); }
+                let id = &new_slide_id(id.as_deref(), &deck, &ids)?; valid_text(title, 200)?;
                 let index = after.as_deref().map(locate).transpose()?.map_or(deck.slides.len(), |index| index + 1);
                 let layout = layout_id.clone().or_else(|| deck.design.as_ref().and_then(|design| design.layouts.iter().filter(|layout| layout.is_blank()).min_by_key(|layout| usize::from(layout.id != "preset-blank" || layout.master_id != "preset-master")).or_else(|| design.open_layout()).map(|layout| layout.id.clone())));
                 deck.slides.insert(index, blank(id.clone(), title.clone(), layout.clone()));
@@ -137,8 +148,7 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
                 }
             }
             SlideOperation::Duplicate { slide_id, id } => {
-                identity(id)?;
-                if deck.slides.iter().any(|slide| &slide.id == id) { return Err(Error::Conflict("slide ID already exists".into())); }
+                let id = &new_slide_id(id.as_deref(), &deck, &ids)?;
                 let index = locate(slide_id)?;
                 let mut copied = deck.slides[index].clone(); copied.id = id.clone();
                 if let Some(origin) = &document.origin {
@@ -157,6 +167,7 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
                 let index = locate(slide_id)?;
                 if deck.slides.len() == 1 { return Err(Error::Invalid("a presentation must retain at least one slide".into())); }
                 deck.slides.remove(index); parts.retain(|part| &part.slide_id != slide_id); bindings.retain(|binding| &binding.slide_id != slide_id);
+                ids.retire(slide_id);
             }
             SlideOperation::Move { slide_id, index } => {
                 let current = locate(slide_id)?;
@@ -174,7 +185,7 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
         if !document.deck.slides.iter().any(|before| before.id == slide.id) { crate::fields::number_slide(&mut slide.elements, index + 1); }
     }
     let mut changes = vec![json!({"op":"replace","path":"/deck","value":deck}), json!({"op":"add","path":"/parts","value":parts}), json!({"op":"replace","path":"/bindings","value":bindings})];
-    // All but another name can leave slides that the report has not made, also under the ID of one that it has.
+    // All but another name can leave slides that the report has not made.
     if !operations.iter().all(|operation| matches!(operation, SlideOperation::Rename { .. })) { changes.push(json!({"op":"add","path":"/report","value":null})); }
     crate::document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(serde_json::Value::Array(changes))? })
 }

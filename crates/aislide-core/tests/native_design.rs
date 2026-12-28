@@ -410,7 +410,7 @@ fn issue23_read_only_projection_does_not_block_whole_slide_removal() {
     let bytes = package.save().unwrap();
     let original = open(bytes.clone());
     let source_id = original.deck.slides[0].id.clone();
-    let added = editing::slides(&original, original.revision, &[SlideOperation::Insert { id: "survivor".into(), after: None, title: "Surviving slide".into(), layout_id: None }]).unwrap();
+    let added = editing::slides(&original, original.revision, &[SlideOperation::Insert { id: Some("survivor".into()), after: None, title: "Surviving slide".into(), layout_id: None }]).unwrap();
     let before = save(&added.document);
     let removed = editing::slides(&added.document, added.document.revision, &[SlideOperation::Remove { slide_id: source_id }]).unwrap();
     assert_eq!(removed.document.deck.slides.len(), 1);
