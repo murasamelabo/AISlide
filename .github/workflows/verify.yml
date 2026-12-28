@@ -69,6 +69,8 @@ jobs:
         run: npm run test:icons
       - name: Build headless CLI
         run: npm run core:build -- --locked
+      - name: Draw once without a time limit
+        run: node tools/warm-core.mjs
       - name: Test strict and Office histogram validation
         run: node --test tools/validate-openxml.test.mjs
       - name: Test bridge and atomic output
@@ -119,6 +121,8 @@ jobs:
           cache: browser
       - name: Build headless CLI
         run: npm run core:build -- --locked
+      - name: Draw once without a time limit
+        run: node tools/warm-core.mjs
       - name: Test editor in Edge
         id: editor_e2e
         run: npm run test:e2e -- --shard=${{ matrix.part }}/2

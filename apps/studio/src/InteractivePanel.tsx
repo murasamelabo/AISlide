@@ -98,8 +98,8 @@ export function InteractivePanel({ presets, instance, theme, onApply, onBusy }: 
         {visible.map((item, index) => <button key={item.id} className="secondary" disabled={busy} aria-pressed={item.id === state.selected_id} onClick={() => setState({ ...state, selected_id: item.id })}>{input.template === 'timeline' ? `${index + 1}. ` : ''}{item.label}</button>)}
         {input.template === 'timeline' && <button className="secondary" disabled={busy || visible.at(-1)?.id === state.selected_id} onClick={() => { const i = visible.findIndex(item => item.id === state.selected_id); if (i < visible.length - 1) setState({ ...state, selected_id: visible[i + 1].id }) }}>Next stage</button>}
       </div>
-      <p role="status" aria-live="polite">{active ? `Selected: ${selected?.label ?? ''}` : 'Rendering interactive view'}</p>
-      <div ref={host} className="interactive-preview" aria-label="Interactive view preview" aria-busy={!active} style={{ aspectRatio: render ? `${render.result.element.width} / ${render.result.element.height}` : '1152 / 512' }}>
+      <p role="status" aria-live="polite">{active ? `Selected: ${selected?.label ?? ''}` : error ? 'The view could not be rendered' : 'Rendering interactive view'}</p>
+      <div ref={host} className="interactive-preview" aria-label="Interactive view preview" aria-busy={!active && !error} style={{ aspectRatio: render ? `${render.result.element.width} / ${render.result.element.height}` : '1152 / 512' }}>
         {render && <div style={{ width: render.result.element.width, height: render.result.element.height, transform: `scale(${previewWidth / render.result.element.width})`, transformOrigin: 'top left' }}><Content element={render.result.element} theme={theme} /></div>}
       </div>
       <p className="interactive-source">Source: {input.source}</p>

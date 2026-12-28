@@ -66,6 +66,24 @@ test('PowerPoint content export is explicit and downloads separate playback and 
   expect(unzipSync(await readFile(staticPath))['ppt/webextensions/webextension1.xml']).toBeUndefined();
 });
 
+test('a preview that the core refuses is not said to be under way', async ({ page }) => {
+  let refused = true;
+  await page.route('**/api/core', async route => {
+    if (refused && route.request().postDataJSON().op === 'preview_interactive') await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Core operation timed out' }) });
+    else await route.continue();
+  });
+  await page.goto('/');
+  await expect(page.locator('.thumbnail')).toHaveCount(1, { timeout: 20_000 });
+  await page.getByRole('button', { name: 'Interactive part', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Interactive part', exact: true });
+  await expect(dialog.getByRole('alert')).toHaveText('Core operation timed out');
+  await expect(dialog.getByRole('status')).toHaveText('The view could not be rendered');
+  refused = false;
+  await dialog.getByRole('button', { name: 'Reset preview', exact: true }).click();
+  await expect(dialog.getByRole('status')).toHaveText('Selected: Identity');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+});
+
 test('pending previews prevent conflicting document actions and reattach after JSON validation', async ({ page }) => {
   test.setTimeout(120_000);
   let release = () => {};
