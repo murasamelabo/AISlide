@@ -4,7 +4,7 @@ import { AislideClient, type DocumentSession } from '../../../packages/client/in
 import type { AislideDocument, Element, ChartKind, ChartSeries, ChartOptions, AxisOptions, TableOperation, TableCellStyle, VisualStyle, PathCommand, Gradient, ImageEditParams } from './types'
 import { core } from './api'
 import { Tool } from './Tool'
-import { canHighlight, fittedErrors, fittedTrend, freeAccent, refitLook, seriesColor } from './chart-render'
+import { canHighlight, fittedErrors, fittedHighlight, fittedTrend, freeAccent, seriesColor } from './chart-render'
 import { usePanelTask } from './DocumentSetupPanel'
 import { shapeAdjustments } from './preset-shapes'
 import type { SegmentedImage } from './types'
@@ -71,7 +71,7 @@ function ObjectToolsForm({ session, element, slideId, onDocument, onBusy, onRelo
   const apply: ApplyElement = (input) => task.run(async (active) => {
     const given = typeof input === 'function' ? await input() : input
     if (!active()) return
-    const next = given.type === 'chart' && element.type === 'chart' ? refitLook(given, element) : given
+    const next = given.type === 'chart' ? fittedHighlight(given) : given
     if (next.type === 'chart') {
       const statistical = next.kind === 'histogram' || next.kind === 'box_whisker'
       if ((next.kind !== 'histogram' && !next.categories.length) || next.categories.length > 32 || !next.series.length || next.series.length > 6) throw new Error('Chart category or series count is invalid.')
@@ -176,7 +176,7 @@ function TypedChartTools({ element, apply }: { element: ChartElement; apply: App
     setDraft({ ...draft, categories: draft.categories.filter((_, position) => position !== index), series: [{ ...draft.series[0], values: draft.series[0].values.filter((_, position) => position !== index) }], options: { ...draft.options, ...(hierarchy ? { hierarchy: { ...hierarchy, paths: hierarchy.paths.filter((_, position) => position !== index) } } : {}) } })
   }
   return <details open><summary>Chart</summary>
-    <label>Chart kind<select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as ChartKind, options: { ...draft.options, hierarchy: hierarchy ? { ...hierarchy, parent_labels: event.target.value === 'sunburst' ? undefined : hierarchy.parent_labels } : undefined } })}>{chartKinds.map((kind) => <option key={kind} value={kind} disabled={kind !== draft.kind && !(hierarchy && ['treemap', 'sunburst'].includes(kind))}>{labelOf(kind)}</option>)}</select></label>
+    <label>Chart kind<select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as ChartKind })}>{chartKinds.map((kind) => <option key={kind} value={kind} disabled={kind !== draft.kind && !(hierarchy && ['treemap', 'sunburst'].includes(kind))}>{labelOf(kind)}</option>)}</select></label>
     <label>Series name<input aria-label="Series 1 name" maxLength={80} value={draft.series[0].name} onChange={(event) => patchSeries({ name: event.target.value })} /></label>
     <PanelColor label="Series color" value={seriesColor(draft.series[0])} onChange={(color) => patchSeries({ color })} />
     <label>Legend position<select value={draft.options?.legend ?? ''} onChange={(event) => patchOptions({ legend: (event.target.value || null) as ChartOptions['legend'] })}><option value="">Default</option>{['bottom', 'top', 'left', 'right', 'top_right', 'hidden'].map((value) => <option key={value} value={value}>{labelOf(value)}</option>)}</select></label>
@@ -229,7 +229,7 @@ function ClassicChartTools({ element, apply }: { element: ChartElement; apply: A
     setDraft({ ...draft, ...(totals || style?.highlight ? { options: { ...draft.options, ...(totals ? { waterfall_totals: shifted(totals) } : {}), ...(style?.highlight ? { style: { ...style, highlight: shifted(style.highlight) } } : {}) } } : {}), categories: without(draft.categories), series: draft.series.map((item) => ({ ...item, values: without(item.values), ...(item.bubble_sizes ? { bubble_sizes: without(item.bubble_sizes) } : {}), ...(item.error_bars?.kind === 'custom' ? { error_bars: { ...item.error_bars, plus: item.error_bars.plus && without(item.error_bars.plus), minus: item.error_bars.minus && without(item.error_bars.minus) } } : {}) })) })
   }
   return <details open><summary>Chart</summary>
-    <label>Chart kind<select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as ChartKind, ...(draft.options?.waterfall_totals && event.target.value !== 'waterfall' ? { options: { ...draft.options, waterfall_totals: undefined } } : {}) })}>{chartKinds.map((kind) => <option key={kind} value={kind} disabled={typedChart(kind)}>{labelOf(kind)}</option>)}</select></label>
+    <label>Chart kind<select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as ChartKind })}>{chartKinds.map((kind) => <option key={kind} value={kind} disabled={typedChart(kind)}>{labelOf(kind)}</option>)}</select></label>
     {draft.kind === 'waterfall' && <fieldset><legend>Total steps</legend>
       <PanelCheck label="All steps are changes" checked={draft.options?.waterfall_totals?.length === 0} onChange={(checked) => options({ waterfall_totals: checked ? [] : undefined })} />
       {draft.categories.map((_, index) => <PanelCheck key={index} label={`Step ${index + 1} is total`} checked={draft.options?.waterfall_totals?.includes(index) ?? false} onChange={(checked) => options({ waterfall_totals: checked ? [...(draft.options?.waterfall_totals ?? []), index].sort((left, right) => left - right) : (draft.options?.waterfall_totals ?? []).filter((position) => position !== index) })} />)}

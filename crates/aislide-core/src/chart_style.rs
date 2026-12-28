@@ -470,9 +470,7 @@ pub(crate) fn settle(kind: ChartKind, categories: &[String], series: &[ChartSeri
     let Some(style) = options.style.as_mut() else { return Ok(()); };
     if let Some(lost) = fit(kind, categories.len(), series.len(), style) { tell(format!("{lost}. The file stays as it is until the chart is edited")); }
     for (_, labels) in &mut groups { if let Some(labels) = labels {
-        let ends = (kind.is_bar() || kind.is_polar()) && !automatic_label_position(kind);
-        let fits = match labels.position { Some(LabelPosition::BestFit) => ends && kind.is_polar(), Some(LabelPosition::InsideEnd) => ends, Some(LabelPosition::OutsideEnd) => ends && !stacked(kind) && !kind.is_3d(), _ => true };
-        if !fits { labels.position = None; }
+        if labels.position.is_some_and(|position| !takes_label_position(kind, position)) { labels.position = None; }
         labels.show_percent &= kind.is_polar();
     } }
     let written: Vec<_> = groups.iter_mut().map(|(_, labels)| labels.as_mut().and_then(|labels| labels.number_format.take())).collect();
@@ -830,6 +828,13 @@ fn choose(kind: ChartKind, categories: &[String], series: &[ChartSeries], option
     if options.legend.is_none() && names_below(kind, categories, series, options, size, beside) { options.legend = Some(LegendPosition::Bottom); }
 }
 
+/// Whether a chart has the labels that the look chooses for it, and a value axis that is hidden for them. `follow` takes back both.
+pub(crate) fn own_labels(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &ChartOptions) -> bool {
+    let hidden = AxisOptions { label_position: Some(AxisLabelPosition::Hidden), ..Default::default() };
+    let labels = direct_labels(kind, categories, series);
+    labels.is_some() && options.data_labels == labels && (kind.is_polar() || options.primary_axis == hidden)
+}
+
 /// What the look has chosen by itself in a chart, taken before an edit. A setting that differs from the look's own choice is the author's. `told` is no
 /// such choice: it says that the labels tell the values and the value axis is hidden, whoever arranged it.
 pub(crate) struct Chosen { kind: ChartKind, labels: Option<DataLabels>, direct: bool, ordered: bool, below: bool, told: bool, size: [f64; 2], beside: bool, usual: Usual }
@@ -844,8 +849,7 @@ fn usual(kind: ChartKind, categories: &[String], series: &[ChartSeries], options
 impl Chosen {
     pub fn of(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &ChartOptions, size: [f64; 2]) -> Self {
         let labels = direct_labels(kind, categories, series);
-        let hidden = AxisOptions { label_position: Some(AxisLabelPosition::Hidden), ..Default::default() };
-        let direct = labels.is_some() && options.data_labels == labels && (kind.is_polar() || options.primary_axis == hidden);
+        let direct = own_labels(kind, categories, series, options);
         let told = options.style.is_some() && options.primary_axis.label_position == Some(AxisLabelPosition::Hidden) && shows_values(options);
         let (below, beside) = (kind.is_polar() && options.legend == Some(LegendPosition::Bottom), kind.is_polar() && options.legend.is_none());
         Self { kind, labels, direct, ordered: options.category_axis.reverse.is_on() == kind.is_horizontal(), below, told, size, beside, usual: usual(kind, categories, series, options, size, beside) }
@@ -879,7 +883,7 @@ impl Drop for Asked { fn drop(&mut self) { ASKED.take(); } }
 
 /// Lets the look choose again after an edit of what its choices hang on: the kind of the chart, whether its values are shares of a whole, and how many
 /// categories it has. Without this a labelled column chart could not become a pie, a stack could call its values percentages that are none, and thirty
-/// bars would write their numbers over each other. Settings of the author stay.
+/// bars would write their numbers over each other. Settings of the author stay, except those that `chart_kind::Former::turn` has taken before.
 pub(crate) fn follow(before: &Chosen, kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &mut ChartOptions, size: [f64; 2]) {
     let turned = before.kind != kind;
     if options.style.is_none() || kind.is_extended() || categories.is_empty() || series.is_empty() { return; }
@@ -1074,6 +1078,7 @@ pub(crate) fn settle_deck(document: &crate::document::Document, deck: &mut Deck)
                     let told = !before.is_horizontal() && options.category_axis.reverse.told() == Some(false);
                     if asked.is_none() && !told && options.style.is_some() { turn(&chosen, kind, options); }
                     repair(&chosen, kind, categories, series, options, size);
+                    if told { options.category_axis.reverse = false.into(); }
                     if asked != Some(true) { reveal(&chosen, options); }
                 }
                 // Such a color belongs to the page as it is now, and so does one that nobody has chosen: that of a copy or of a chart from raw data.

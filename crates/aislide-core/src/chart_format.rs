@@ -77,6 +77,22 @@ pub(crate) fn automatic_label_position(kind: ChartKind) -> bool {
     matches!(kind, ChartKind::Doughnut | ChartKind::Area | ChartKind::Radar | ChartKind::RadarFilled | ChartKind::Column3d | ChartKind::Bar3d)
 }
 
+/// Whether the labels of a chart of this kind can stand at this place. The middle of the marks is one in every kind.
+pub(crate) fn takes_label_position(kind: ChartKind, position: LabelPosition) -> bool {
+    let ends = (kind.is_bar() || kind.is_polar()) && !automatic_label_position(kind);
+    match position {
+        LabelPosition::Center => true,
+        LabelPosition::BestFit => ends && kind.is_polar(),
+        LabelPosition::InsideEnd => ends,
+        LabelPosition::OutsideEnd => ends && !crate::chart_style::stacked(kind) && !kind.is_3d(),
+    }
+}
+
+/// Whether the series of a chart of this kind can have trendlines and error bars.
+pub(crate) fn takes_trendline(kind: ChartKind) -> bool {
+    matches!(kind, ChartKind::Column | ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Scatter | ChartKind::Bubble | ChartKind::Combo)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DataLabels {
@@ -245,7 +261,7 @@ pub fn catalog() -> Vec<serde_json::Value> {
             let limits = if matches!(kind, ChartKind::Histogram | ChartKind::BoxWhisker) { serde_json::json!({"categories":if *kind == ChartKind::Histogram {0} else {32},"series":1,"samples":4096}) } else if matches!(kind, ChartKind::Treemap | ChartKind::Sunburst) { serde_json::json!({"categories":32,"series":1,"path_depth":4}) } else { serde_json::json!({"categories":32,"series":1}) };
             return serde_json::json!({"id":kind,"native":true,"create":true,"read":true,"edit":true,"axis_options":false,"secondary_axis":false,"data_labels":false,"trendlines":false,"error_bars":false,"bubble_sizes":false,"derived":false,"office_validated":false,"limits":limits,"limitations":["Native chartEx requires Office 2016+; no older-Office fallback is emitted",contract,"Only default axes, optional legend placement, and text_size, text_color and gridlines in options.style, with fall_color for a waterfall; static rendering uses AISlide approximations with explicit warnings","Imported edits require representable chart XML and an unchanged synchronized workbook; cross-namespace conversion requires a new chart","Fixture-specific Office results are documented in docs/authoring/chart-ex.md; no general visual parity"]});
         }
-        let statistics = matches!(kind, ChartKind::Column | ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Scatter | ChartKind::Bubble | ChartKind::Combo);
+        let statistics = takes_trendline(*kind);
         let mut limitations = vec!["Editing imported chart data/options requires representable chart XML and an unchanged synchronized embedded workbook", "Office visual validation is not implied by native OOXML support"];
         if automatic_label_position(*kind) || *kind == ChartKind::Combo { limitations.push("Doughnut, area, radar and 3D bar groups require Office automatic label placement; explicit center is retained as AISlide intent, not native position parity"); }
         serde_json::json!({"id":kind,"native":true,"create":true,"read":true,"edit":true,"axis_options":!kind.is_polar(),"secondary_axis":*kind==ChartKind::Combo,"data_labels":true,"trendlines":statistics,"error_bars":statistics,"bubble_sizes":*kind==ChartKind::Bubble,"derived":false,"office_validated":false,"limits":{"categories":32,"series":6},"limitations":limitations})
@@ -472,12 +488,17 @@ pub fn validate(kind: ChartKind, categories: &[String], series: &[ChartSeries], 
     if options.category_axis.log_base.is_some() && categories.iter().any(|value| value.parse::<f64>().map_or(true, |value| value <= 0.0)) { return Err(invalid("log X axis requires positive coordinates")); }
     if kind.is_percent() && (options.primary_axis.log_base.is_some() || options.primary_axis.min.is_some_and(|value| value < 0.0) || options.primary_axis.max.is_some_and(|value| value > 1.0)) { return Err(invalid("percentage axis bounds must stay within 0..1 without logarithms")); }
     if let Some(labels) = &options.data_labels {
-        if labels.position.is_some_and(|position| position != LabelPosition::Center) && (automatic_label_position(kind) || series.iter().any(|entry| entry.kind.is_some_and(automatic_label_position))) { return Err(invalid("this chart family requires automatic native labels; only center authoring intent can be retained")); }
+        if let Some(position) = labels.position.filter(|position| !takes_label_position(kind, *position)) {
+            let automatic = automatic_label_position(kind) || series.iter().any(|entry| entry.kind.is_some_and(automatic_label_position));
+            return Err(invalid(match position {
+                _ if automatic => "this chart family requires automatic native labels; only center authoring intent can be retained",
+                LabelPosition::BestFit => "best_fit label position requires pie/doughnut",
+                LabelPosition::OutsideEnd if kind.is_bar() || kind.is_polar() => "outside_end labels are unsupported for stacked and 3D charts",
+                _ => "end labels require bars or pie/doughnut",
+            }));
+        }
         if labels.show_percent && !kind.is_polar() { return Err(invalid("native percentage labels require pie/doughnut; stacks use percentage axes")); }
         if let Some(format) = &labels.number_format { valid_text(format, 128)?; if format.is_empty() { return Err(invalid("empty label number format")); } }
-        if matches!(labels.position, Some(LabelPosition::BestFit)) && !kind.is_polar() { return Err(invalid("best_fit label position requires pie/doughnut")); }
-        if matches!(labels.position, Some(LabelPosition::InsideEnd | LabelPosition::OutsideEnd)) && !(kind.is_bar() || kind.is_polar()) { return Err(invalid("end labels require bars or pie/doughnut")); }
-        if labels.position == Some(LabelPosition::OutsideEnd) && (kind.is_percent() || matches!(kind, ChartKind::StackedBar | ChartKind::StackedColumn) || kind.is_3d()) { return Err(invalid("outside_end labels are unsupported for stacked and 3D charts")); }
     }
     for entry in series {
         let actual = entry.kind.unwrap_or(kind);
@@ -486,7 +507,7 @@ pub fn validate(kind: ChartKind, categories: &[String], series: &[ChartSeries], 
         if kind == ChartKind::Bubble {
             if entry.bubble_sizes.as_ref().is_none_or(|sizes| sizes.len() != categories.len() || sizes.iter().any(|value| !bounded(*value) || *value < 0.0)) { return Err(invalid("bubble sizes must match categories and be finite nonnegative values <=1e15")); }
         } else if entry.bubble_sizes.is_some() { return Err(invalid("bubble_sizes requires bubble chart")); }
-        if (entry.trendline.is_some() || entry.error_bars.is_some()) && !matches!(actual, ChartKind::Column | ChartKind::Bar | ChartKind::Line | ChartKind::Area | ChartKind::Scatter | ChartKind::Bubble) { return Err(invalid("trendlines/error bars require unstacked 2D cartesian series")); }
+        if (entry.trendline.is_some() || entry.error_bars.is_some()) && !takes_trendline(actual) { return Err(invalid("trendlines/error bars require unstacked 2D cartesian series")); }
         if let Some(trend) = &entry.trendline {
             if entry.values.len() < 2 || [trend.intercept, trend.forward, trend.backward].into_iter().flatten().any(|value| !bounded(value)) || [trend.forward, trend.backward].into_iter().flatten().any(|value| value < 0.0) { return Err(invalid("trendline requires two points and finite bounded coefficients/nonnegative forecasts")); }
             if trend.kind == TrendlineKind::Polynomial {

@@ -977,7 +977,8 @@ fn the_look_chooses_again_when_the_kind_or_the_data_of_a_chart_changes() {
     let labelled = update(&bars, json!({"kind":"line","options":{"data_labels":{"show_value":true},"category_axis":{"reverse":true}}})).unwrap();
     assert_eq!(state(&labelled), (true, false, false, true));
     assert_eq!(state(&update(&labelled, json!({"kind":"area"})).unwrap()), (true, false, false, true), "settings of the author stay");
-    assert!(update(&labelled, json!({"kind":"pie"})).unwrap_err().contains("no axes"), "even where the new kind refuses them");
+    assert_eq!(state(&update(&labelled, json!({"kind":"pie"})).unwrap()), (true, false, false, false), "but not where the new kind cannot have them");
+    assert!(update(&labelled, json!({"kind":"pie","options":{"category_axis":{"reverse":true}}})).unwrap_err().contains("no axes"), "a call that asks for them is refused");
     let reset = update(&bars, json!({"options":{},"replace_options":true})).unwrap();
     assert_eq!((state(&reset), &style(first(&reset))["text_size"]), ((false, false, false, true), &style(first(&bars))["text_size"]));
 
@@ -1237,6 +1238,150 @@ fn the_order_of_bars_goes_with_them_in_a_raw_edit_too() {
     assert!(reversed(&edit(&bars, json!({"kind":"line","options":{"category_axis":{"reverse":true}}}))));
     let mut below = first(&line).clone(); below["kind"] = json!("bar"); below["options"]["category_axis"] = json!({"reverse":false});
     assert!(!reversed(&replace(&line, "/deck/slides/0/elements/0", below)), "an edit that says it gets it");
+}
+
+/// The settings of a chart without its look, and without the parts of its labels that are off.
+fn settings(chart: &Value) -> Value {
+    let Some(mut fields) = chart["options"].as_object().cloned() else { return json!({}); };
+    fields.remove("style");
+    if let Some(labels) = fields.get_mut("data_labels").and_then(Value::as_object_mut) { labels.retain(|_, shown| *shown != json!(false)); }
+    Value::Object(fields)
+}
+
+/// What the first series of a chart has besides its name, its color and its values.
+fn extras(chart: &Value) -> Vec<&str> {
+    let mut names: Vec<_> = chart["series"][0].as_object().unwrap().keys().map(String::as_str).filter(|name| !["name", "color", "values"].contains(name)).collect();
+    names.sort_unstable(); names
+}
+
+/// The settings that the one notice of an answer names, none without a notice.
+fn left_out(answer: &Value) -> Vec<String> {
+    let notices: Vec<_> = answer["render_warnings"].as_array().into_iter().flatten().filter(|warning| warning["code"] == "CHART_SETTINGS_LEFT_OUT").collect();
+    assert!(notices.len() < 2, "{notices:?}");
+    let Some(notice) = notices.first() else { return Vec::new(); };
+    assert_eq!((&notice["element_id"], &notice["page_index"]), (&json!("chart"), &json!(0)));
+    let mut names: Vec<_> = notice["message"].as_str().unwrap().rsplit_once(": ").unwrap().1.split(", ").map(str::to_owned).collect();
+    names.sort_unstable(); names
+}
+
+/// A chart whose first series has these fields too.
+fn fitted(mut chart: Value, fields: Value) -> Value { chart["series"][0].as_object_mut().unwrap().extend(fields.as_object().unwrap().clone()); chart }
+
+const FIRST: &str = "/deck/slides/0/elements/0";
+
+#[test]
+fn a_chart_of_another_kind_leaves_behind_what_that_kind_does_not_have() {
+    let trend = json!({"trendline":{"kind":"linear"}});
+    let measured = |direction: &str| json!({"trendline":{"kind":"linear"},"error_bars":{"kind":"fixed_value","value":1,"direction":direction}});
+    let own = json!({"primary_axis":{"label_position":"hidden"},"data_labels":{"show_value":true}});
+    let paths = json!([["North","Q1"],["North","Q2"],["South","Q3"],["South","Q4"]]);
+    let tree = |options: Value| with(single("treemap"), "options", options);
+    // A chart, its new kind, the settings and the first series that it has then, and what the notice of `update_chart` names.
+    let cases = [
+        // A pie has no axes.
+        (with(single("bar"), "options", json!({"category_axis":{"reverse":false},"primary_axis":{"min":0},"legend":"right"})), "doughnut", json!({"legend":"right"}), vec![], vec!["category_axis.reverse", "primary_axis.min"]),
+        (fitted(with(single("line"), "options", json!({"primary_axis":{"max":50},"data_labels":{"show_value":true,"position":"center"}})), measured("y")), "pie",
+            json!({"data_labels":{"show_value":true,"position":"center"}}), vec![], vec!["primary_axis.max", "series[0].error_bars", "series[0].trendline"]),
+        // The look takes back the labels and the hidden axis that it has chosen itself, and no notice names them. Those of other charts are of the author.
+        (with(single("column"), "options", own.clone()), "pie", json!({"data_labels":{"show_percent":true}}), vec![], vec![]),
+        (with(single("pie"), "options", json!({"data_labels":{"show_percent":true}})), "column", own.clone(), vec![], vec![]),
+        (with(single("line"), "options", own.clone()), "pie", json!({"data_labels":{"show_value":true}}), vec![], vec!["primary_axis.label_position"]),
+        (fitted(with(single("column"), "options", own.clone()), trend.clone()), "pie", json!({"data_labels":{"show_value":true}}), vec![], vec!["primary_axis.label_position", "series[0].trendline"]),
+        // Only a slice has a share of the whole, and each kind has its own places for its labels.
+        (with(single("pie"), "options", json!({"data_labels":{"show_percent":true,"show_value":true,"number_format":"0.0%","position":"best_fit"}})), "column",
+            json!({"data_labels":{"show_value":true}}), vec![], vec!["data_labels.number_format", "data_labels.position", "data_labels.show_percent"]),
+        (with(single("pie"), "options", json!({"data_labels":{"show_percent":true,"show_value":true,"number_format":"#,##0","position":"outside_end"}})), "bar",
+            json!({"category_axis":{"reverse":true},"data_labels":{"show_value":true,"number_format":"#,##0","position":"outside_end"}}), vec![], vec!["data_labels.show_percent"]),
+        (with(single("pie"), "options", json!({"data_labels":{"show_percent":true,"show_category_name":true},"legend":"right"})), "line", json!({"data_labels":{"show_category_name":true},"legend":"right"}), vec![], vec!["data_labels.show_percent"]),
+        (with(single("doughnut"), "options", json!({"data_labels":{"show_percent":true,"number_format":"0.0%"},"legend":"top"})), "area", json!({"legend":"top"}), vec![], vec!["data_labels"]),
+        (with(single("pie"), "options", json!({"data_labels":{"show_percent":true,"position":"outside_end"}})), "doughnut", json!({"data_labels":{"show_percent":true}}), vec![], vec!["data_labels.position"]),
+        (with(chart("column"), "options", json!({"data_labels":{"show_value":true,"position":"outside_end"}})), "stacked_column", json!({"data_labels":{"show_value":true}}), vec![], vec!["data_labels.position"]),
+        (with(chart("column"), "options", json!({"data_labels":{"show_value":true,"position":"center"}})), "area", json!({"data_labels":{"show_value":true,"position":"center"}}), vec![], vec![]),
+        // The axis of a stack of shares ends at 100 %, and that of amounts does not.
+        (with(chart("column"), "options", json!({"primary_axis":{"min":0,"max":200,"number_format":"#,##0","label_position":"low"}})), "percent_stacked_column",
+            json!({"primary_axis":{"label_position":"low"}}), vec![], vec!["primary_axis.max", "primary_axis.min", "primary_axis.number_format"]),
+        (with(chart("percent_stacked_column"), "options", json!({"primary_axis":{"max":1,"number_format":"0%"}})), "stacked_column", json!({}), vec![], vec!["primary_axis.max", "primary_axis.number_format"]),
+        // A funnel has neither axes nor labels nor a title that somebody can set.
+        (with(single("column"), "options", json!({"primary_axis":{"label_position":"hidden"},"data_labels":{"show_value":true},"legend":"top","style":{"series_title":false}})), "funnel", json!({"legend":"top"}), vec![], vec!["style.series_title"]),
+        // The axis below points counts. The one below columns names them, and it still runs the way that somebody has set.
+        (fitted(with(chart("scatter"), "options", json!({"category_axis":{"min":0,"max":10,"major_unit":2,"minor_unit":1,"reverse":true,"number_format":"0.0"},"primary_axis":{"max":40}})), measured("x")), "column",
+            json!({"category_axis":{"reverse":true,"number_format":"0.0"},"primary_axis":{"max":40.0}}), vec!["trendline"],
+            vec!["category_axis.major_unit", "category_axis.max", "category_axis.min", "category_axis.minor_unit", "series[0].error_bars"]),
+        (fitted(with(chart("bubble"), "options", json!({"category_axis":{"log_base":10,"label_position":"low"}})), measured("y")), "line",
+            json!({"category_axis":{"label_position":"low"}}), vec!["error_bars", "trendline"], vec!["category_axis.log_base", "series[0].bubble_sizes", "series[1].bubble_sizes"]),
+        (with(chart("bubble"), "options", json!({"category_axis":{"min":0,"max":10}})), "scatter", json!({"category_axis":{"min":0.0,"max":10.0}}), vec![], vec!["series[0].bubble_sizes", "series[1].bubble_sizes"]),
+        // Without the lines of a combination nothing stands on the second axis.
+        (fitted(with(chart("combo"), "options", json!({"primary_axis":{"max":50},"secondary_axis":{"min":0}})), trend.clone()), "column",
+            json!({"primary_axis":{"max":50.0}}), vec!["trendline"], vec!["secondary_axis.min", "series[0].kind", "series[1].axis", "series[1].kind"]),
+        // The data of a family stay behind, and those that two kinds share go along.
+        (with(single("waterfall"), "options", json!({"waterfall_totals":[0, 3],"legend":"top"})), "column", json!({"legend":"top"}), vec![], vec!["waterfall_totals"]),
+        (tree(json!({"hierarchy":{"paths":paths,"parent_labels":"banner"}})), "sunburst", json!({"hierarchy":{"paths":paths}}), vec![], vec!["hierarchy.parent_labels"]),
+        (tree(json!({"hierarchy":{"paths":paths},"legend":"right"})), "pie", json!({"legend":"right"}), vec![], vec!["hierarchy"]),
+    ];
+    for (start, kind, expected, series, named) in cases {
+        let (name, document) = (format!("{} to {kind}: {}", start["kind"], start["options"]), add(&new_deck(None), json!([start])));
+        let answer = update(&document, "chart", json!({"kind":kind})).unwrap_or_else(|error| panic!("{name}: {error}"));
+        for (route, turned) in [("update_chart", &answer["document"]), ("a raw edit", &replace(&document, &format!("{FIRST}/kind"), json!(kind)))] {
+            assert_eq!((settings(first(turned)), extras(first(turned))), (expected.clone(), series.clone()), "{name}, {route}");
+        }
+        assert_eq!(left_out(&answer), named, "{name}");
+        // Every other kind that needs no data of its own takes the chart as well.
+        for kind in ["bar", "area", "percent_stacked_column", "column3d", "radar", "pie", "funnel"] {
+            if start["kind"] == kind || start["series"].as_array().unwrap().len() > 1 && ["pie", "funnel"].contains(&kind) { continue; }
+            update(&document, "chart", json!({"kind":kind})).unwrap_or_else(|error| panic!("{name}, then {kind}: {error}"));
+            assert_eq!(first(&replace(&document, &format!("{FIRST}/kind"), json!(kind)))["kind"], kind, "{name}");
+        }
+    }
+}
+
+#[test]
+fn what_somebody_gives_with_another_kind_is_meant_for_it() {
+    let shares = add(&new_deck(None), json!([with(chart("percent_stacked_column"), "options", json!({"primary_axis":{"min":0.2,"max":1,"number_format":"0%"}}))]));
+    let given = json!({"primary_axis":{"min":0.2,"max":500,"number_format":"#,##0"}});
+    let answer = update(&shares, "chart", json!({"kind":"column","options":given})).unwrap();
+    assert_eq!((settings(first(&answer["document"])), left_out(&answer)), (json!({"primary_axis":{"min":0.2,"max":500.0,"number_format":"#,##0"}}), Vec::new()), "the call says all of it");
+    // A document that somebody has written does not tell a limit that was given again from one that was left there.
+    let mut amounts = first(&shares).clone(); amounts["kind"] = json!("column"); amounts["options"]["primary_axis"] = given["primary_axis"].clone();
+    assert_eq!(settings(first(&replace(&shares, FIRST, amounts))), json!({"primary_axis":{"max":500.0,"number_format":"#,##0"}}));
+
+    // A call that names what the new kind cannot have is refused, and one that replaces the old settings needs no word about them.
+    let line = add(&new_deck(None), json!([fitted(with(single("line"), "options", json!({"primary_axis":{"max":50}})), json!({"trendline":{"kind":"linear"}}))]));
+    let entry = |fields: Value| json!([fitted(single("column"), fields)["series"][0]]);
+    for (fields, reason) in [
+        (json!({"kind":"pie","options":{"primary_axis":{"max":40}}}), "no axes"), (json!({"kind":"pie","series":entry(json!({"trendline":{"kind":"linear"}}))}), "unstacked 2D"),
+        (json!({"kind":"column","series":entry(json!({"bubble_sizes":[1, 2, 3, 4]}))}), "requires bubble"), (json!({"kind":"column","series":entry(json!({"kind":"line"}))}), "requires combo"),
+        (json!({"kind":"funnel","options":{"data_labels":{"show_value":true}}}), "data labels"), (json!({"kind":"funnel","options":{"style":{"series_title":true}}}), "series_title"),
+    ] {
+        let error = update(&line, "chart", fields.clone()).unwrap_err(); assert!(error.contains(reason), "{fields}: {error}");
+    }
+    let answer = update(&line, "chart", json!({"kind":"pie","series":entry(json!({})),"options":{"legend":"right"},"replace_options":true})).unwrap();
+    assert_eq!((settings(first(&answer["document"])), left_out(&answer)), (json!({"legend":"right"}), Vec::new()));
+    let answer = update(&add(&new_deck(None), json!([with(chart("combo"), "options", json!({"secondary_axis":{"min":0}}))])), "chart", json!({"kind":"pie","series":entry(json!({}))})).unwrap();
+    assert_eq!(left_out(&answer), ["secondary_axis.min"], "the call gives the series anew");
+    let untitled = add(&new_deck(None), json!([with(single("column"), "options", json!({"style":{"series_title":false}}))]));
+    for fields in [json!({"kind":"funnel","replace_options":true}), json!({"kind":"funnel","replace_options":true,"options":{"legend":"bottom"}})] {
+        assert_eq!(left_out(&update(&untitled, "chart", fields.clone()).unwrap()), ["style.series_title"], "{fields}: the look stays when the options are replaced");
+    }
+
+    // Bars that somebody wants to begin at the bottom do so, also where the look has to choose their labels again.
+    for start in [chart("combo"), with(single("pie"), "options", json!({"data_labels":{"show_percent":true}}))] {
+        let document = add(&new_deck(None), json!([start])); let mut bars = first(&document).clone(); bars["kind"] = json!("bar"); bars["options"]["category_axis"] = json!({"reverse":false});
+        assert_eq!(first(&replace(&document, FIRST, bars))["options"]["category_axis"], json!({"reverse":false}), "{}", start["kind"]);
+    }
+}
+
+#[test]
+fn a_chart_without_a_look_or_in_a_group_becomes_another_kind_too() {
+    let round = add(&new_deck(None), json!([single("pie")]));
+    let plain = replace(&round, &format!("{FIRST}/options"), json!({"data_labels":{"show_percent":true}}));
+    let answer = update(&plain, "chart", json!({"kind":"column"})).unwrap();
+    assert_eq!((settings(first(&answer["document"])), left_out(&answer)), (json!({}), vec!["data_labels".to_owned()]), "nobody chooses other labels for it");
+    assert_eq!(settings(first(&replace(&plain, &format!("{FIRST}/kind"), json!("column")))), json!({}));
+
+    let grouped = group(&add(&new_deck(None), json!([chart("combo"), words()])), json!(["chart", "words"]));
+    let place = grouped["deck"]["slides"][0]["elements"][0]["children"].as_array().unwrap().iter().position(|child| child["type"] == "chart").unwrap();
+    let columns = replace(&grouped, &format!("{FIRST}/children/{place}/kind"), json!("column"));
+    assert_eq!((first(&columns)["kind"].as_str(), extras(first(&columns))), (Some("column"), Vec::new()));
 }
 
 #[test]

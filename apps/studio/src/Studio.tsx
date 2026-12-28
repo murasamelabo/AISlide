@@ -42,7 +42,6 @@ import { visualOf } from './visual-render'
 import type { ElementBundle, SelectionOperation, SelectionEditResult, CombineShapesInput } from './types'
 import type { FormatSnapshot, Issue, TableOperation } from './types'
 import { chartNames, fieldStep } from './design'
-import { refitLook } from './chart-render'
 import { PreviewsLater } from './preview-queue'
 import { IssueList } from './IssueList'
 import { reportNotes } from './report-notes'
@@ -167,7 +166,7 @@ function Properties({ element, theme, busy, width, height, onApply, onReplaceIma
       } else if (draft.type === 'chart') {
         const data = JSON.parse(chartData)
         if (!Array.isArray(data?.categories) || !Array.isArray(data.series)) throw new SyntaxError('categories or series missing')
-        await onApply(element.type === 'chart' ? refitLook({ ...draft, categories: data.categories, series: data.series }, element) : draft)
+        await onApply({ ...draft, categories: data.categories, series: data.series })
       } else await onApply(draft.type === 'table' ? { ...draft, rows: JSON.parse(rows) } : draft)
     } catch (reason) { setError(reason instanceof SyntaxError ? 'Data must be valid JSON with the required fields' : reason instanceof Error ? reason.message : String(reason)) }
     finally { submitting.current = false }
