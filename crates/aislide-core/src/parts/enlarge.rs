@@ -185,7 +185,7 @@ fn redrawn(id: &str, spec: &PartSpec, layout: &PartLayout, theme: &Theme, known:
         if end_lines(&mut element, theme, 1.0)? > known.poor || !ordered(&texts(usual), &texts(&element), factor) { return Ok(None); }
     }
     take_names(usual, &mut element);
-    resize_canvas(&mut element, layout.width, layout.height)?;
+    resize_canvas(&mut element, layout.width, layout.height);
     if let Element::Group { width, height, .. } = &mut element { *width = layout.width; *height = layout.height; }
     Ok((super::layout_overflow(&element, theme)?.is_none() && known.clear.kept_by(&Clearance::of(&element, theme, map(spec))?)).then_some(element))
 }

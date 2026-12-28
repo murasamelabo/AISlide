@@ -101,6 +101,9 @@ pub(super) fn below_title<'s, S>(spec: &PartSpec, sizes: &'s [S]) -> &'s [S] {
 /// What a message about text that does not fit ends with: the setting that decides the size where authoring raises it.
 pub(super) const LOWER: &str = "where authoring raises the text size, lower authoring.body_font_min";
 
+/// The size of the first words of a paragraph, which its bullet has as well.
+fn own_size(paragraph: &RichParagraph) -> f64 { paragraph.runs.first().and_then(|run| run.style.font_size).unwrap_or(16.0) }
+
 impl<'a> Fit<'a> {
     pub(super) fn new(theme: &'a Theme) -> Self {
         let hint = super::text_hint();
@@ -111,6 +114,9 @@ impl<'a> Fit<'a> {
 
     /// `size` as it ends up: the fit scales text by the smaller factor before the caller raises it to its floor.
     pub(super) fn size(&self, size: f64) -> f64 { self.hint.map_or(size, |hint| hint.floor.max(size * self.scale[0].min(self.scale[1]))) }
+
+    /// The factor for the indents of a text of `size` (`guided::settle_indents`).
+    fn indented(&self, size: f64) -> f64 { crate::rich_text::indent_factor(size, self.size(size), self.scale[0].min(self.scale[1])) }
 
     /// `value` px of the finished slide as a height and as a width on the canvas.
     pub(super) fn tall(&self, value: f64) -> f64 { value / self.scale[1] }
@@ -139,6 +145,9 @@ impl<'a> Fit<'a> {
         let percent = |share: f64| Some(Spacing::Percent((share * 100_000.0).round() as u32));
         let last = paragraphs.len().saturating_sub(1);
         for (index, paragraph) in paragraphs.iter_mut().enumerate() {
+            let indented = self.indented(own_size(paragraph));
+            crate::rich_text::scale_indents(paragraph, indented);
+            crate::rich_text::scale_distances(paragraph, self.scale[0].min(self.scale[1]));
             for run in &mut paragraph.runs { run.style.font_size = run.style.font_size.map(|size| self.size(size)); }
             paragraph.line_spacing = Some(hint.line_spacing);
             paragraph.space_after = percent(if index == last { 0.0 } else { hint.paragraph_spacing });
@@ -177,7 +186,7 @@ impl<'a> Fit<'a> {
         let mut known: HashMap<(char, u64, bool), f64> = HashMap::new();
         let mut output = Vec::new();
         for paragraph in paragraphs {
-            let own = paragraph.runs.first().and_then(|run| run.style.font_size).unwrap_or(16.0);
+            let own = own_size(paragraph);
             let (mut text, mut advances, mut tallest) = (String::new(), Vec::new(), 1.0_f64);
             for run in &paragraph.runs {
                 let (size, bold) = (self.size(run.style.font_size.unwrap_or(own)), run.style.bold.unwrap_or(false));
@@ -195,7 +204,7 @@ impl<'a> Fit<'a> {
                 text.push_str(&run.text);
                 tallest = tallest.max(size / self.scale[0]);
             }
-            output.push(super::lines::Paragraph::new(&text, advances, tallest, f64::from(paragraph.margin_left.unwrap_or(0)) / 9525.0));
+            output.push(super::lines::Paragraph::new(&text, advances, tallest, f64::from(paragraph.margin_left.unwrap_or(0)) / 9525.0 * self.indented(own) / self.scale[0]));
         }
         Ok(output)
     }
@@ -311,6 +320,26 @@ impl<'a> Fit<'a> {
             missing_glyphs: false,
             measured: Some((heights[0] * self.scale[1]).ceil() as u32),
             available: Some((heights[1] * self.scale[1]).floor().max(0.0) as u32),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The room of a text is measured with the indent that it ends up with: smaller with the text, as it was where the floor gives the text its size back, and
+    /// larger in a part that gets larger.
+    #[test]
+    fn an_indent_is_measured_as_it_is_finished() {
+        let theme = Theme::default();
+        let bullets = super::super::briefing::Rich::default().bullet("Words", 16.0, "@dk1", 300).finish();
+        for (scale, floor, size, indent) in [(0.8, 12.0, 12.8, 137_160), (0.8, 14.0, 14.0, 150_019), (0.8, 24.0, 24.0, 171_450), (1.5, 12.0, 24.0, 257_175), (1.5, 40.0, 40.0, 257_175)] {
+            let hint = TextHint { floor, line_spacing: Spacing::Percent(115_000), paragraph_spacing: 0.0, horizontal: scale, vertical: scale };
+            let finished = crate::parts::with_text_hint(Some(hint), || Fit::new(&theme).finished(&bullets));
+            let found = finished[0].runs[0].style.font_size.unwrap();
+            assert!((found - size).abs() < 1e-9, "{scale} {floor}: {found}");
+            assert_eq!((finished[0].margin_left, finished[0].indent), (Some(indent), Some(-indent)), "{scale} {floor}");
         }
     }
 }

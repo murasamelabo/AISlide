@@ -792,6 +792,28 @@ fn a_part_is_drawn_for_the_region_of_its_layout_where_a_text_needs_it() {
     }
 }
 
+/// The distance of a bullet from its words gets smaller with the text in a part that is fitted into the region of its layout, and an update leaves it so.
+#[test]
+fn the_indent_of_a_part_gets_smaller_with_its_text() {
+    let bullets = |part: &Value| -> Vec<[f64; 3]> {
+        part["children"].as_array().unwrap().iter().flat_map(|child| child["format"]["paragraphs"].as_array().into_iter().flatten()).filter(|paragraph| paragraph["bullet"] == "bullet")
+            .map(|paragraph| [number(paragraph, "margin_left"), number(paragraph, "indent"), number(&paragraph["runs"][0]["style"], "font_size")]).collect()
+    };
+    let spec = example("matrix/swot");
+    let usual = bullets(&request(json!({"op":"create_part","id":"part","spec":spec})));
+    assert!(usual.len() >= 4 && usual.iter().all(|[margin, indent, _]| [*margin, *indent] == [171450.0, -171450.0]), "{usual:?}");
+    let (document, _) = with_region(&resized(&created(json!({"design_preset":"trust"})), [1920, 1080]));
+    let made = inserted(&document, &spec);
+    assert!(made["parts"][0]["spec"]["layout"].is_null(), "drawn for the usual page: {}", made["parts"][0]["spec"]);
+    let factor = number(drawing(&made, 0), "width") / 1152.0;
+    assert!(factor < 0.95, "{factor}");
+    for (name, document) in [("made", &made), ("changed", &renamed(&made, 0).unwrap())] {
+        let found = bullets(drawing(document, 0));
+        assert_eq!(found.len(), usual.len(), "{name}");
+        for (now, usual) in found.iter().zip(&usual) { for (now, usual) in now.iter().zip(usual) { assert!((now - usual * factor).abs() < 0.51, "{name}: {now} for {usual} at {factor}"); } }
+    }
+}
+
 /// The slides, the layouts and the masters of a deck with what they show of this kind: its frame and the size of its text.
 fn shown(deck: &Value, kind: &str) -> Vec<Value> {
     [&deck["slides"], &deck["design"]["layouts"], &deck["design"]["masters"]].into_iter().flat_map(|owners| owners.as_array().unwrap())
