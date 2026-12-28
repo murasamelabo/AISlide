@@ -863,7 +863,7 @@ fn guided_ledger_notes_record_is_bounded_hashed_and_recoverable() {
     ])).unwrap()}).unwrap();
     let receipt=changed.receipt.clone().unwrap();
     assert_eq!(changed.document.guided_record.as_ref().unwrap().input.slides[0].headline,original.guided_record.as_ref().unwrap().input.slides[0].headline);
-    document::verify_session_recovery(SessionRecovery{format:"aislide.session".into(),version:2,capacity_profile:original.capacity_profile,document:changed.document.clone(),past:vec![receipt.clone()],future:Vec::new(),history_boundary:None}).unwrap();
+    document::verify_session_recovery(SessionRecovery{format:"aislide.session".into(),version:3,capacity_profile:original.capacity_profile,document:changed.document.clone(),past:vec![receipt.clone()],future:Vec::new(),history_boundary:None}).unwrap();
     let undone=document::undo(&changed.document,changed.document.revision,receipt).unwrap();
     assert_eq!(undone.document.hash,original.hash);
     let mut tampered=original.clone();tampered.guided_record.as_mut().unwrap().input.title="Tampered outside a transaction".into();
@@ -1992,9 +1992,9 @@ fn invalid_aislide_owned_custom_xml_is_still_rejected() {
     let plain=plain_pptx();
     let oversized=|namespace:&str|format!("<m:provenance xmlns:m=\"{namespace}\"><m:null/>{}</m:provenance>"," ".repeat(2*1024*1024)).into_bytes();
     for (path,xml,message) in [
-        ("customXml/item1.xml",oversized("urn:aislide:provenance:2"),"2 MiB"),
-        ("customXml/item1.xml",oversized("urn:aislide:provenance:&#50;"),"2 MiB"),
-        ("customXml/item1.xml",oversized("&#x75;rn:aislide:provenance:2"),"2 MiB"),
+        ("customXml/item1.xml",oversized("urn:aislide:provenance:3"),"2 MiB"),
+        ("customXml/item1.xml",oversized("urn:aislide:provenance:&#51;"),"2 MiB"),
+        ("customXml/item1.xml",oversized("&#x75;rn:aislide:provenance:3"),"2 MiB"),
         ("customXml/aislide-provenance1.xml",b"not xml".to_vec(),""),
     ] {
         let bytes=with_custom_xml(plain.clone(),path,xml);
@@ -2015,9 +2015,9 @@ fn aislide_namespace_written_with_character_references_is_still_restored() {
     let mut parts=Package::open(bytes).unwrap().parts().clone();
     let path=parts.keys().find(|path|path.starts_with("customXml/aislide-provenance")).unwrap().clone();
     let original=String::from_utf8(parts[&path].clone()).unwrap();
-    let declaration="xmlns:m=\"urn:aislide:provenance:2\"";
+    let declaration="xmlns:m=\"urn:aislide:provenance:3\"";
     assert!(original.contains(declaration),"{original:.200}");
-    for spelling in ["urn:aislide:provenance:&#50;","urn:aislide:provenance:&#x32;","&#x75;rn&#58;aislide:provenance:2"] {
+    for spelling in ["urn:aislide:provenance:&#51;","urn:aislide:provenance:&#x33;","&#x75;rn&#58;aislide:provenance:3"] {
         parts.insert(path.clone(),original.replacen(declaration,&format!("xmlns:m=\"{spelling}\""),1).into_bytes());
         let opened=document::open_presentation("namespace-reference".into(),Package::from_parts(parts.clone()).unwrap().save().unwrap()).unwrap()["document"].clone();
         for field in ["guided_record","parts","references"] {assert_eq!(opened[field],expected[field],"{spelling}: {field}");}

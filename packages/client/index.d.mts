@@ -16,7 +16,7 @@ import type { DictionaryImport, ProofingDictionary, ProofTextInput, ProofResult,
 import type { TextAssistInput, TextAssistance, ApplyTextAssistInput, SegmentedImage, SegmentationStatus, ProviderStatus } from './types'
 export type RequestOptions = { signal?: AbortSignal; capacityProfile?: CapacityProfile }
 export type CapacityProfile = 'legacy' | 'standard' | 'large'
-export type SessionRecovery = { format: 'aislide.session'; version: 2; capacity_profile: CapacityProfile; document: AislideDocument; past: import('./types').UndoReceipt[]; future: import('./types').UndoReceipt[]; history_boundary: 'history_limit' | null }
+export type SessionRecovery = { format: 'aislide.session'; version: 3; capacity_profile: CapacityProfile; document: AislideDocument; past: import('./types').UndoReceipt[]; future: import('./types').UndoReceipt[]; history_boundary: 'history_limit' | null }
 export type CapacityLimits = Readonly<{ slides: number; elements_per_slide: number; elements_total: number; group_depth: number; document_bytes: number; request_bytes: number; archive_bytes: number; image_encoded_bytes: number; unique_images: number; raster_work_bytes: number; json_nodes: number; json_depth: number }>
 export const CAPACITY_PROFILES: Readonly<Record<CapacityProfile, CapacityLimits>>
 export const FONT_LIMITS: Readonly<{ face_bytes: number; total_bytes: number; faces: number }>

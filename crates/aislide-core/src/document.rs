@@ -487,6 +487,7 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
     let reading = if imported.differs { crate::reading::CURRENT } else { crate::reading::first() };
     let mut metadata = imported.metadata.take();
     if let Some(metadata) = metadata.as_mut() {
+        imported.warnings.extend(metadata.settle(&imported.deck.slides.iter().map(|slide| slide.id.clone()).collect()));
         // Part images come back only within what the profile leaves of the complete document (issue 123): a definition past it leaves
         // management below, rather than the presentation failing to open.
         let budget = crate::provenance::opening_budget(capacity_profile, &imported.deck, metadata, opened.bytes().len())?;
@@ -759,12 +760,12 @@ fn export_internal(document: Verified<'_>, checkpoint: bool) -> Result<Value> {
 const PROJECT_FORMAT: &str = "aislide.project";
 /// The version of the project files that are written and opened. It goes up when a document of the version before can no longer be read or means
 /// something else. That the writer makes other bytes of a document is no reason: a project is bound to its file by the hash of it.
-const PROJECT_VERSION: u32 = 2;
+const PROJECT_VERSION: u32 = 3;
 
 const SESSION_FORMAT: &str = "aislide.session";
 /// The version of the copies of unsaved work. It goes up for the same reasons as the one of the project files. The list of the copies has a version of
 /// its own (`recovery::State`), which stays: a copy of another version is still in the list and can be discarded there.
-const SESSION_VERSION: u32 = 2;
+const SESSION_VERSION: u32 = 3;
 
 /// Refuses what is not of version `current` of `format`. `none` begins the answer to something else; `earlier` and `later` say what another version is, and
 /// what to do with it. It takes the JSON as it came, since the document of another version may have fields that this one does not know, and an

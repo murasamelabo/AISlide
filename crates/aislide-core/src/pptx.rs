@@ -843,6 +843,36 @@ pub(crate) fn slide_paths(package: &Package) -> Result<Vec<String>> {
     Ok(paths)
 }
 
+/// The numbers of masters and layouts begin here. Those of slides are lower.
+pub(crate) const FIRST_DESIGN_NUMBER: u32 = 2147483648;
+
+/// The number that the presentation gives each of its slides, masters and layouts, by the path of the part. Another program writes the parts under
+/// other paths and keeps the numbers. A number that stands twice, that is missing or that is not one for this kind of part names nothing, and
+/// neither does a part that is listed twice.
+pub(crate) fn numbers(package: &Package) -> Result<BTreeMap<String, u32>> {
+    let main = relationship_targets(package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("missing presentation".into()))?;
+    let listed = |source: &str, item: &str, kind: &str| -> Result<Vec<(String, Option<u32>)>> {
+        let document = parse(package.text(source)?)?;
+        let targets = relationship_targets(package, source, kind)?;
+        let list = format!("{item}Lst");
+        let number = |value: &str| value.parse::<u32>().ok().filter(|number| (*number < FIRST_DESIGN_NUMBER) == (kind == "slide"));
+        let rows = document.root_element().children().filter(|node| node.has_tag_name((P, list.as_str()))).flat_map(|list| list.children())
+            .filter(|node| node.has_tag_name((P, item)))
+            .filter_map(|node| Some((targets.get(node.attribute((R, "id"))?)?.clone(), node.attribute("id").and_then(number)))).collect();
+        Ok(rows)
+    };
+    let masters = listed(&main, "sldMasterId", "slideMaster")?;
+    let mut rows = listed(&main, "sldId", "slide")?;
+    for (master, _) in &masters { rows.extend(listed(master, "sldLayoutId", "slideLayout")?); }
+    rows.extend(masters);
+    let (mut paths, mut taken): (BTreeMap<&str, usize>, BTreeMap<u32, usize>) = Default::default();
+    for (path, number) in &rows {
+        *paths.entry(path.as_str()).or_default() += 1;
+        if let Some(number) = number { *taken.entry(*number).or_default() += 1; }
+    }
+    Ok(rows.iter().filter_map(|(path, number)| number.filter(|number| taken[number] == 1 && paths[path.as_str()] == 1).map(|number| (path.clone(), number))).collect())
+}
+
 fn shapes<'a, 'input>(document: &'a roxmltree::Document<'input>) -> Vec<roxmltree::Node<'a, 'input>> {
     document.root_element().children().filter(|node| node.has_tag_name((P, "cSld")))
         .flat_map(|node| node.children().filter(|child| child.has_tag_name((P, "spTree"))))

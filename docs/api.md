@@ -57,11 +57,11 @@ SDK: `client.openPresentation(id, base64)` returns a session and warnings; `sess
 
 ### Project Files
 
-`export_project` returns a PPTX and a checkpoint, `{format:"aislide.project",version:2,pptx_sha256,document}`, which is saved beside it as `.aislide.json`. The checkpoint has the whole document, so `open_project` gives back what the PPTX does not have, for example the outline of a report (`report`). It opens with exactly the PPTX that was saved with it, by its SHA-256, and the document has to pass every check of a document. It does not matter whether this version would write the same bytes: a project goes on opening when the PPTX writer changes.
+`export_project` returns a PPTX and a checkpoint, `{format:"aislide.project",version:3,pptx_sha256,document}`, which is saved beside it as `.aislide.json`. The checkpoint has the whole document, so `open_project` gives back what the PPTX does not have, for example the outline of a report (`report`). It opens with exactly the PPTX that was saved with it, by its SHA-256, and the document has to pass every check of a document. It does not matter whether this version would write the same bytes: a project goes on opening when the PPTX writer changes.
 
 The version of the project goes up when a document of the version before can no longer be read. Projects of another version are refused before anything else in them is read:
 
-- `PROJECT_FROM_EARLIER_VERSION`: an earlier version of AISlide saved it. There is no conversion. Open the `.pptx` that was saved with it (`open_presentation`, MCP `open_pptx`): it opens like any other presentation. Version 1 is what every AISlide saved until December 2026.
+- `PROJECT_FROM_EARLIER_VERSION`: an earlier version of AISlide saved it. There is no conversion. Open the `.pptx` that was saved with it (`open_presentation`, MCP `open_pptx`): it opens like any other presentation. Versions 1 and 2 are earlier ones.
 - `PROJECT_FROM_LATER_VERSION`: a later version saved it.
 
 SDK: `session.exportProject()` and `client.openProject({base64,checkpoint})`. MCP: `export_project` and `open_project`.
@@ -119,7 +119,7 @@ OLE containers, which include encrypted/protected Office files and legacy `.ppt`
 
 ### Records of Other Versions
 
-A presentation that AISlide saves has a record in its Custom XML (`customXml/aislide-provenanceN.xml`): the definitions of its parts, its sources and their bindings, its managed references, the input that it was made from, and the [IDs of removed slides](#ids-of-removed-slides). The number at the end of its namespace is the version of the record, `urn:aislide:provenance:2` now. Version 1 is what every AISlide saved until December 2026.
+A presentation that AISlide saves has a record in its Custom XML (`customXml/aislide-provenanceN.xml`): the definitions of its parts, its sources and their bindings, its managed references, the input that it was made from, and the [IDs of removed slides](#ids-of-removed-slides). The number at the end of its namespace is the version of the record, `urn:aislide:provenance:3` now. Versions 1 and 2 are earlier ones.
 
 A record of another version is not read, whatever it has. The presentation opens like any other one, with the warning `PROVENANCE_FROM_OTHER_VERSION`:
 
@@ -129,6 +129,24 @@ A record of another version is not read, whatever it has. The presentation opens
 - Slides, masters and layouts can have other IDs than in the version that saved it, as in a file of PowerPoint (`master-1`, `layout-1`). The design preset of the deck is then not known: `design_tokens` answers for a design of someone else, and `apply_design_preset` adds its master and layouts beside the ones of the slides.
 
 An unchanged save gives the bytes of the file back. The first edit removes that record, and so do `export_clean_copy`, whatever its categories, and an import of the file as a template. It could otherwise go on holding texts and sources that the slides no longer show. An edit of the sources or references alone leaves the slides as they are: `export_presentation` then writes the new record in place of that one, and the PPTX of `export_project` keeps the bytes of the file, because the checkpoint beside it has the new ones.
+
+### Presentations Edited in PowerPoint
+
+The record names each slide, master and layout by the number that the presentation gives it (`p:sldId`, `p:sldMasterId` and `p:sldLayoutId` with their `id`). PowerPoint keeps these numbers when it saves, while it names the files in the package by the places of the slides. So slides that were moved there keep their IDs, those of their elements, their sources and references, and the definitions of their managed parts. Masters and layouts keep their IDs too.
+
+PowerPoint writes the XML of shapes anew when it saves, also on slides that nobody touched. A managed part whose XML is not the one that AISlide wrote counts as changed by hand (`stale`): its definition stays in the document, `update_part` and `update_graph` refuse it, and `edit_slides` copies its slide only after `detach_part`.
+
+A program can give the number of a deleted slide to another one. A slide with the number that the record names is still the same one in these cases; masters and layouts follow the same rule:
+
+- The record and the file have a creation ID for it (`p14:creationId`, which PowerPoint writes), and the two are equal.
+- Only one of them has a creation ID that no other slide has. At least one shape has the number and the name that the record has for it, or both have no shapes, and no other slide of the record fits better.
+- Neither has such a creation ID, and at least one shape fits, or none fits another slide of the record.
+
+Identical slides cannot be told apart by their shapes. Where one was deleted and a copy of the other one has its number, the copy counts as the deleted slide, unless creation IDs tell them apart.
+
+Every other slide, such as one that was added or copied in PowerPoint, gets an ID by its place (`slide-3`), which is none that the record names, and the names of its shapes in the file as element IDs. So does a slide whose number is missing or stands twice in the file. The diagrams on a copy are groups of shapes: `update_part` and `update_graph` do not know them. AISlide gives a new slide, master or layout a number that the record does not name.
+
+A slide that is in the record and not in the file counts as [removed](#ids-of-removed-slides). Its parts and its source bindings leave the document, and the sources stay. Where a page of the managed references is gone, `references` is absent. The numbers and notes that these references had on other slides, and their pages that are left, are ordinary content then: delete them before `set_references` puts new ones there. The warning `SLIDES_REMOVED_ELSEWHERE` names the parts, the slides with source bindings and the page. The creation record (`guided_record`) stays as it is. An unchanged save gives the bytes of the file back, and the record of an edited one has only what the document has.
 
 ### Stored Part Metadata
 
@@ -286,9 +304,9 @@ SDK: `session.exportStatic(options?, requestOptions?)` is read-only, serialized 
 
 MCP: `export_static({deck_id, filename, options})` requires explicit format and an exact matching `.pdf`, `.png` or `.jpg` extension. It publishes only beneath the operator-approved output directory using the existing exclusive-file publisher. Multiple images append `-page-NNN` to the requested basename; one file keeps the requested name. Every final name is checked before publication. Racing failures can leave a partial bundle: confirmed published paths are reported and public paths are never deleted. `verify_recovery({document_json})` and `recover_presentation({document_json})` take a document alone: the first checks it, the second opens it with an empty history. `get_session_recovery` / `recover_session({recovery_json})` exchange a versioned document/profile/receipt envelope, up to 48 MiB UTF-8 and subject to the selected profile and separate history bounds. None accesses local recovery storage.
 
-The envelope is `{format:"aislide.session",version:2,capacity_profile,document,past,future,history_boundary}`. Its version goes up for the same reason as the one of a [project](#project-files), and an envelope of another version is refused before anything else in it is read, by `recover_session`, `client.recoverSession()` and Restore in Studio:
+The envelope is `{format:"aislide.session",version:3,capacity_profile,document,past,future,history_boundary}`. Its version goes up for the same reason as the one of a [project](#project-files), and an envelope of another version is refused before anything else in it is read, by `recover_session`, `client.recoverSession()` and Restore in Studio:
 
-- `SESSION_FROM_EARLIER_VERSION`: an earlier version of AISlide saved the copy. There is no conversion. Open the `.pptx` that was saved last, if there is one, or open the copy with the version that saved it. Version 1 is what every AISlide saved until December 2026.
+- `SESSION_FROM_EARLIER_VERSION`: an earlier version of AISlide saved the copy. There is no conversion. Open the `.pptx` that was saved last, if there is one, or open the copy with the version that saved it. Versions 1 and 2 are earlier ones.
 - `SESSION_FROM_LATER_VERSION`: a later version saved it.
 
 Studio's Export PDF and images panel supports current/all pages, individual downloads and sequential Download all images. It uses the existing `downloadBytes`; native saves retain `createNew:true`. Prepare never opens a window or prints. Prepare print exports at most 32 opaque PNG pages at 96 dpi into an owned React portal under the same document body, using only local PNG blob images and explicit paper size. Print media CSS hides the application only while printing. There is no iframe; CSP `frame-src 'none'` is unchanged. Only a subsequent Open print dialog click calls the owning window's `window.print()`. The system dialog controls confirmation/cancellation; no printer selection, silent job, arbitrary file/shell IPC or Office automation is exposed to SDK/MCP. Direct print is raster, not the searchable PDF; use a PDF viewer for vector output. Changing options/unmounting revokes preview URLs. On 2026-09-19, native UI Automation verified the owned PID/command marker, localized Print/Cancel controls and beforeprint/afterprint, then selected Cancel only. No job was submitted; physical printing remains unverified. Evidence: `.artifacts/g35-directprint-20260919/native-print-proof.json`.
@@ -1952,7 +1970,7 @@ What is said about a slide elsewhere, such as a review comment, names it by its 
 
 The same holds for the ids of the sections, items and metrics of a report.
 
-`document.ids` has these IDs, `{last,retired?}`. `last` is the highest number of a removed one with an ID like `s12` or `i12`, and all these IDs up to it are refused, also those that no slide had. `retired` lists the others. It keeps the 1,024 newest, so only a name older than these can come again. The field is absent while nothing has been removed. It stands beside the revision: the hash of the document does not cover it, and an undo does not take it back. It is saved with the document in a PPTX, a project file and a session; a clean copy, a template and a document made from a template start without it. A slide that another program has added to a saved PPTX does not get the ID of a removed one either.
+`document.ids` has these IDs, `{last,retired?}`. `last` is the highest number of a removed one with an ID like `s12` or `i12`, and all these IDs up to it are refused, also those that no slide had. `retired` lists the others. It keeps the 1,024 newest, so only a name older than these can come again. The field is absent while nothing has been removed. It stands beside the revision: the hash of the document does not cover it, and an undo does not take it back. It is saved with the document in a PPTX, a project file and a session; a clean copy, a template and a document made from a template start without it. A slide that another program has added to a saved PPTX does not get the ID of a removed one either, and a slide that it has deleted counts as [removed](#presentations-edited-in-powerpoint). A template is a new document: what belongs to such a slide leaves it without a warning.
 
 These cases are not covered:
 
