@@ -1276,6 +1276,22 @@ const background = statement('Background', 'The old tool ends in June.');
 const training = statement('Training', 'Two short lessons show the new form.');
 const [north, south, east, west] = [['North', 'Opens in May with twelve desks'], ['South', 'Moves to a quieter street'], ['East', 'Gets a second meeting room'], ['West', 'Closes at the end of the year']];
 const outline = sections => ({ title: 'Synthetic plan', subtitle: 'Synthetic example', period: 'January 2027', source: 'Synthetic example', sections: [{ title: 'Synthetic plan', layout: 'cover' }, ...sections] });
+// The deck with these sections, as an assistant sends them that goes on with the report of the deck: a section or an item with the same title or
+// label keeps its ID, and what is not there any more is named.
+async function changeReport(call, deck_id, sections) {
+  const { revision, report: before } = await call('get_document', { deck_id, binary: 'omit' });
+  const kept = new Set();
+  const named = (entries, old, name) => entries.map(entry => {
+    const id = entry.id ?? old.find(own => own[name] === entry[name] && !kept.has(own.id))?.id;
+    if (id) kept.add(id);
+    return id ? { ...entry, id } : entry;
+  });
+  const report = outline(sections);
+  report.sections = named(report.sections, before.sections, 'title').map(section => (section.items
+    ? { ...section, items: named(section.items, before.sections.find(({ id }) => id === section.id)?.items ?? [], 'label') } : section));
+  const remove = before.sections.flatMap(section => [section, ...(section.items ?? [])]).map(({ id }) => id).filter(id => !kept.has(id));
+  return call('compile_report', { deck_id, expected_revision: revision, report, remove });
+}
 async function outlinedDeck(sections, options) {
   const deck = await reviewedDeck({ outputDirectory: false, create: session => session.call('compile_report', { report: outline(sections), design_preset: 'trust' }), ...options });
   const { deck_id, call } = deck;
@@ -1283,7 +1299,7 @@ async function outlinedDeck(sections, options) {
   const listed = async filter => (await call('list_review_comments', { deck_id, status: 'all', ...filter })).comments;
   return {
     ...deck, listed,
-    rebuild: async (...changed) => call('compile_report', { deck_id, expected_revision: (await summary()).revision, report: outline(changed) }),
+    rebuild: (...changed) => changeReport(call, deck_id, changed),
     edit: async (...operations) => { const { revision, hash } = await summary(); return call('apply_operations', { deck_id, expected_revision: revision, expected_hash: hash, operations }); },
     undo: () => call('undo', { deck_id }),
     redo: () => call('redo', { deck_id }),
@@ -1407,8 +1423,8 @@ test('a comment on what a changed report leaves out names nothing in its place, 
 test('a review opened after a rebuild follows its comments back over it, and what is drawn by hand between two rebuilds keeps its comment until the next', { timeout: 120000 }, async () => {
   const offices = cards('Offices', north, south);
   const deck = await outlinedDeck([], { create: async session => {
-    const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, offices]), design_preset: 'trust' });
-    await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([background, costs, offices]) });
+    const { deck_id } = await session.call('compile_report', { report: outline([costs, offices]), design_preset: 'trust' });
+    await changeReport(session.call, deck_id, [background, costs, offices]);
     return { deck_id };
   } });
   try {
@@ -1475,14 +1491,14 @@ test('when a changed report gives slides that the deck had before, a comment is 
     const without = [costs, others];
     await deck.edit({ op: 'set_rich_text', slide_id, id: card, paragraphs: west.map(text => ({ runs: [{ text }] })) });
     await deck.rebuild(...without);
-    const tried = await hash();
     assert.deepEqual(await deck.places(), [['Offices', 'West Closes at the end of the year']]);
     await deck.undo();
     await deck.undo();
     await deck.comment({ slide_id, element_id: card, text: 'Synthetic request' });
     assert.deepEqual([await hash(), await deck.places()], [first, [onNorth, onNorth]]);
+    // The two offices that are new get other IDs this time, so the content is not the one from before the undo.
     await deck.rebuild(...without);
-    assert.deepEqual([await hash(), await deck.places()], [tried, [['Offices', null], ['Offices', null]]]);
+    assert.deepEqual(await deck.places(), [['Offices', null], ['Offices', null]]);
 
     // From another report, this one takes the comments along that were made meanwhile.
     await deck.undo();
@@ -1491,31 +1507,31 @@ test('when a changed report gives slides that the deck had before, a comment is 
     await deck.comment({ slide_id: lessons.id, text: 'Synthetic request' });
     await deck.comment({ slide_id: offices.id, element_id: labelled(offices, 'West').id, text: 'Synthetic request' });
     await deck.rebuild(...without);
-    assert.deepEqual([await hash(), await deck.places()], [tried, [['Offices', null], ['Offices', null], [null, null], ['Offices', 'West Closes at the end of the year']]]);
+    assert.deepEqual(await deck.places(), [['Offices', null], ['Offices', null], [null, null], ['Offices', 'West Closes at the end of the year']]);
   } finally { await deck.close(); }
 });
 
-test('a report that the deck had before takes a comment there by the shorter way, and brings back what somebody took away', { timeout: 120000 }, async () => {
+test('a comment goes with the section that has the ID, whatever it says by then, and a report brings back what somebody took away', { timeout: 120000 }, async () => {
   const licenses = 'Each user pays a monthly price for the editor.';
   const support = 'A partner answers calls from museums on weekdays and trains two colleagues in the spring.';
   const say = (title, ...body) => ({ title, layout: 'statement', body });
+  // The assistant that makes the deck has given this section a name of its own.
+  const spent = (title, ...body) => ({ ...say(title, ...body), id: 'money' });
   const offices = cards('Offices', north, south, east);
-  const [first, both, apart] = [[say('Costs', licenses), offices], [say('Costs', licenses, support), offices], [say('Licenses', licenses), say('Support', support), offices]];
+  const [first, both, apart] = [[spent('Costs', licenses), offices], [spent('Costs', licenses, support), offices], [say('Licenses', licenses), spent('Support', support), offices]];
   const deck = await outlinedDeck(first);
   try {
     const [, money, places] = (await deck.read('/layout')).slides;
     await deck.comment({ slide_id: money.id, text: 'Synthetic request' });
-    // Another text comes to the slide, and then each of the two has a slide of its own. Of the slide with both, the longer one is the greater part.
+    // Another text comes to the slide, and then each of the two has a slide of its own. The words of the user are on the new one.
     await deck.rebuild(...both);
     await deck.rebuild(...apart);
     assert.deepEqual(await deck.places(), [['Support', null]]);
-    // From the slide that the comment is on, the same report leads straight to the text that the user saw.
     await deck.rebuild(...first);
     assert.deepEqual(await deck.places(), [['Costs', null]]);
     await deck.rebuild(...apart);
-    assert.deepEqual(await deck.places(), [['Licenses', null]]);
-    // The deck had these slides twice, and the comment is where it was each time.
-    for (const [step, title] of [['undo', 'Costs'], ['undo', 'Support'], ['undo', 'Costs'], ['redo', 'Support'], ['redo', 'Costs'], ['redo', 'Licenses']]) {
+    assert.deepEqual(await deck.places(), [['Support', null]]);
+    for (const [step, title] of [['undo', 'Costs'], ['undo', 'Support'], ['undo', 'Costs'], ['redo', 'Support'], ['redo', 'Costs'], ['redo', 'Support']]) {
       await deck[step]();
       assert.deepEqual(await deck.places(), [[title, null]], step);
     }
@@ -1551,8 +1567,8 @@ const recovered = async (session, deck_id, { names = true } = {}) => {
 test('an undo over a rebuild from before a session was recovered takes the comments with it, or leaves them on nothing without its names', { timeout: 240000 }, async () => {
   for (const names of [true, false]) {
     const deck = await outlinedDeck([], { create: async session => {
-      const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, background, training]), design_preset: 'trust' });
-      await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([background, training, costs]) });
+      const { deck_id } = await session.call('compile_report', { report: outline([costs, background, training]), design_preset: 'trust' });
+      await changeReport(session.call, deck_id, [background, training, costs]);
       return recovered(session, deck_id, { names });
     } });
     try {
@@ -1586,7 +1602,7 @@ test('the same report again replaces what was edited by hand, and an undo in a r
       const says = (index, { text, format }) => ({ op: 'replace', path: `/deck/slides/${at}/elements/${index}`, value: { ...slides[at].elements[index], text, format } });
       const { revision } = await session.call('get_deck_summary', { deck_id });
       await session.call('apply_transaction', { deck_id, expected_revision: revision, operations: [says(first, slides[at].elements[second]), says(second, slides[at].elements[first])] });
-      await session.call('compile_report', { deck_id, expected_revision: revision + 1, report: outline([costs, offices, training]) });
+      await changeReport(session.call, deck_id, [costs, offices, training]);
       return recover ? recovered(session, deck_id, recover) : made;
     } });
     try {
@@ -1612,8 +1628,8 @@ test('an undo over a rebuild from before a session was recovered does not take t
     for (const name of ['old', 'new']) await writeFile(join(folder, `${name}.png`), pngImage(160, 90, true));
     const deck = await outlinedDeck([], { args: ['--asset-dir', folder], create: async session => {
       const form = async name => ({ title: 'The form', layout: 'image', image: { asset_id: (await session.call('register_asset', { path: `${name}.png` })).asset_id, alt: 'The first page of the form' }, body: ['It has four fields.'] });
-      const { deck_id, revision } = await session.call('compile_report', { report: outline([costs, await form('old')]), design_preset: 'trust' });
-      await session.call('compile_report', { deck_id, expected_revision: revision, report: outline([costs, await form('new')]) });
+      const { deck_id } = await session.call('compile_report', { report: outline([costs, await form('old')]), design_preset: 'trust' });
+      await changeReport(session.call, deck_id, [costs, await form('new')]);
       return recovered(session, deck_id, { names: false });
     } });
     try {
@@ -1686,9 +1702,9 @@ test('the undo and the redo of an edit by hand leave the comments where they are
   try {
     const patch = async (...operations) => { const { revision } = await deck.call('get_deck_summary', { deck_id }); await deck.call('apply_transaction', { deck_id, expected_revision: revision, operations }); };
     const { report, deck: { slides: shown } } = await deck.call('get_document', { deck_id });
-    const section = `/report/sections/${report.sections.findIndex(({ title }) => title === 'Background')}`;
+    const section = report.sections.findIndex(({ title }) => title === 'Background');
     const slide = shown.findIndex(({ title }) => title === 'Costs');
-    await patch({ op: 'replace', path: section, value: { title: 'Offices', layout: 'statement', body: ['Synthetic example'] } });
+    await patch({ op: 'replace', path: '/report/subtitle', value: 'Another subtitle' });
     const [, paid, added] = (await deck.read('/layout')).slides;
     const [licenses, tool] = [labelled(paid, 'Licenses'), labelled(added, 'The old tool')];
     await deck.comment({ slide_id: added.id, text: 'Synthetic request' });
@@ -1701,7 +1717,7 @@ test('the undo and the redo of an edit by hand leave the comments where they are
       assert.deepEqual(await deck.places(), places, step);
     }
     // One step with a new section and without the text on the slide about the costs. A comment that is made after it stays on this slide.
-    await patch({ op: 'replace', path: section, value: { title: 'Rooms', layout: 'statement', body: ['Synthetic example'] } }, { op: 'remove', path: `/deck/slides/${slide}/elements/0` });
+    await patch({ op: 'replace', path: `/report/sections/${section}`, value: { id: report.sections[section].id, title: 'Rooms', layout: 'statement', body: ['Synthetic example'] } }, { op: 'remove', path: `/deck/slides/${slide}/elements/0` });
     await deck.comment({ slide_id: added.id, element_id: tool.id, text: 'Synthetic request' });
     await deck.comment({ slide_id: paid.id, text: 'Synthetic request' });
     await deck.undo();

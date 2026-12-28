@@ -23,6 +23,10 @@ pub struct ReportInput {
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Section {
+    /// What the section is known by in a changed report, whatever it says and wherever it stands then (`ids`). Without one it is new.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(skip)]
+    pub id: String,
     #[schemars(length(max = 100))]
     pub title: String,
     pub layout: Layout,
@@ -65,13 +69,16 @@ pub struct Section {
 impl Section {
     /// A section with nothing but its title.
     pub fn new(title: impl Into<String>, layout: Layout) -> Self {
-        Self { title: title.into(), layout, body: Vec::new(), metrics: Vec::new(), rows: Vec::new(), chart: None, items: Vec::new(), highlight: None, part: None, graph: None, image: None, source: String::new(), notes: String::new() }
+        Self { id: String::new(), title: title.into(), layout, body: Vec::new(), metrics: Vec::new(), rows: Vec::new(), chart: None, items: Vec::new(), highlight: None, part: None, graph: None, image: None, source: String::new(), notes: String::new() }
     }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportItem {
+    /// As that of a section. No two sections, items and metrics of a report have the same.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
@@ -159,6 +166,10 @@ impl Layout {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Metric {
+    /// As that of an item.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(skip)]
+    pub id: String,
     pub label: String, pub value: String,
     /// What the number is compared with, or what it counts.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -177,6 +188,11 @@ pub struct CompiledReport {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PartInstance>,
 }
+
+/// The slides of a new report, and the report itself as its document is to keep it: each section, item and metric has an ID, and the pictures that the slides show
+/// are named by their hash (`report_pictures`).
+#[derive(Debug, Serialize)]
+pub struct NewReport { #[serde(flatten)] pub compiled: CompiledReport, pub report: ReportInput }
 
 /// Compilation options. Without a design preset the fixed legacy report layout is produced.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -317,6 +333,7 @@ fn validate_visual(path: &str, section: &Section) -> Result<()> {
 /// Checks a report that a document keeps. A slide of a design takes more than the fixed layouts do, so compiling is no check of it.
 pub(crate) fn validate(report: &ReportInput) -> Result<()> {
     validate_header(report)?;
+    crate::ids::check_report(report)?;
     for (index, section) in report.sections.iter().enumerate() {
         validate_section(index, section)?;
         match section.layout {
@@ -387,6 +404,15 @@ pub(crate) fn slide(report: &ReportInput, section: &Section, index: usize) -> Sl
 
 pub(crate) fn font_parity_issue() -> Issue {
     Issue { severity: "warning".into(), code: "FONT_PARITY_UNVERIFIED".into(), message: "PowerPoint text wrapping depends on installed fonts. Native Office parity has not been established.".into() }
+}
+
+/// Compiles a report that belongs to no document yet, and gives it its IDs.
+pub fn compile_new(mut report: ReportInput, options: &CompileOptions) -> Result<NewReport> {
+    let compiled = compile_report_with(&report, options)?;
+    crate::ids::check_names(&report)?;
+    crate::ids::Ids::default().fill(&mut report, Some(&compiled.deck))?;
+    crate::report_pictures::name(&mut report, &compiled.deck)?;
+    Ok(NewReport { compiled, report })
 }
 
 /// Compiles with options; without a design preset this is exactly `compile_report`.

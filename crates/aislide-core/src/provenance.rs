@@ -158,7 +158,7 @@ pub(crate) fn opening_budget(profile: crate::limits::CapacityProfile, deck: &cra
     use crate::preflight::serialized_bytes;
     let stored = serialized_bytes(deck, usize::MAX, "deck")? + serialized_bytes(&metadata.sources, usize::MAX, "sources")? + serialized_bytes(&metadata.bindings, usize::MAX, "bindings")?
         + serialized_bytes(&metadata.references, usize::MAX, "references")? + serialized_bytes(&metadata.parts, usize::MAX, "parts")? + serialized_bytes(&metadata.guided_record, usize::MAX, "guided creation record")?
-        + serialized_bytes(&metadata.ids, usize::MAX, "removed slide IDs")?;
+        + serialized_bytes(&metadata.ids, usize::MAX, "removed IDs")?;
     let marks = deck.slides.iter().filter_map(|slide| slide.review.as_ref()).map(|review| review.accessibility.len()).sum::<usize>() * ",\"generated\":true".len();
     let reserve = 4096 + marks + metadata.parts.len() + metadata.bindings.len();
     Ok(profile.limits().document_bytes.saturating_sub(stored + archive_bytes.div_ceil(3) * 4 + reserve).min(MAX_RESTORED_BASE64))

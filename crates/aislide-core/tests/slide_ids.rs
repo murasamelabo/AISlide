@@ -182,12 +182,23 @@ fn a_report_gets_shorter_and_longer_again() {
     };
     let compiled = serde_json::to_value(compile_report_with(&report(3), &CompileOptions { design_preset: Some("trust".into()) }).unwrap()).unwrap();
     let made = run(json!({"op":"new_document","id":"report","deck":compiled["deck"],"report":report(3),"parts":compiled.get("parts").cloned().unwrap_or(json!([]))})).unwrap();
-    let update = |document: &Value, count: usize| run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report(count)})).unwrap()["document"].clone();
-    let short = update(&made, 2);
-    assert_eq!((ids(&short), &short["ids"]), (vec!["slide-1", "slide-2"], &json!({"last":0,"retired":["slide-3"]})));
+    let update = |document: &Value, sections: &[Value], remove: Value| {
+        let mut report = document["report"].clone();
+        report["sections"] = json!(sections);
+        run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report,"remove":remove})).unwrap()["document"].clone()
+    };
+    let sections = made["report"]["sections"].as_array().unwrap();
+    let named = |document: &Value| document["report"]["sections"].as_array().unwrap().iter().map(|section| section["id"].clone()).collect::<Vec<_>>();
+    assert_eq!(named(&made), ["s1", "s5", "s9"]);
+    let short = update(&made, &sections[..2], json!(["s9"]));
+    assert_eq!((ids(&short), &short["ids"]), (vec!["slide-1", "slide-2"], &json!({"last":12,"retired":["slide-3"]})));
     refused(edit(&short, json!([{"op":"insert","id":"slide-3","title":"Own"}])), "slide-3");
-    let long = update(&short, 3);
-    assert_eq!((ids(&long), long.get("ids")), (vec!["slide-1", "slide-2", "slide-3"], None));
+    // The section is a new one, though its slide has the name that goes by the place.
+    let long = update(&short, &[&sections[..2], &[serde_json::to_value(&report(3).sections[2]).unwrap()]].concat(), json!([]));
+    assert_eq!((ids(&long), &long["ids"], named(&long)), (vec!["slide-1", "slide-2", "slide-3"], &json!({"last":12}), vec![json!("s1"), json!("s5"), json!("s13")]));
+    // The slides that are added by hand end the link to the report, and get none of its ids.
+    let own = edited(&long, json!([{"op":"insert","title":"Own"}]));
+    assert!(ids(&own).contains(&"s17") && own["report"].is_null(), "{:?}", ids(&own));
 
     // A client can bring the slides together with their report. It is the same while the presentation has the slides of its report, and only then.
     let bring = |document: &Value| transact(document, json!([{"op":"replace","path":"/deck","value":made["deck"]}, {"op":"add","path":"/report","value":made["report"]}]));

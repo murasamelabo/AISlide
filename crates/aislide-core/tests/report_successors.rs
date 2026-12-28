@@ -1,10 +1,12 @@
 ﻿//! What each element of a slide is by now, after a change of the report has made the slides anew. Whoever keeps something about the elements outside of the
 //! presentation, as a review does with its comments, finds them again that way. At a wrong place a comment is worse than one that is named as gone, so an element
 //! has no successor where nothing tells what it has become.
-use aislide_core::execute_request;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use report_ids::execute_request;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+
+mod report_ids;
 
 fn run(request: Value) -> Value { execute_request(request).unwrap_or_else(|error| panic!("{error}")) }
 
@@ -1002,32 +1004,6 @@ fn what_stands_in_a_diagram_with_something_to_click_goes_with_its_entry() {
             }
             assert!(followed >= 5, "{template}, {case}: {followed}");
         }
-    }
-}
-
-/// The slides of a long table go with their rows. Where a row comes or goes in front, most of them stay on their slides, though all of these begin with another one.
-#[test]
-fn a_slide_of_a_long_table_goes_with_most_of_its_rows() {
-    const OWNERS: [[&str; 2]; 19] = [["high", "Kato"], ["medium", "Ito"], ["low", "Abe"], ["high", "Kato"], ["low", "Ito"], ["high", "Ono"], ["low", "Mori"], ["low", "Ono"], ["medium", "Goto"],
-        ["high", "Ito"], ["medium", "Kato"], ["low", "Ito"], ["medium", "Sato"], ["low", "Abe"], ["high", "Mori"], ["medium", "Ono"], ["low", "Sato"], ["medium", "Kato"], ["high", "Mori"]];
-    let tickets = |all: std::ops::Range<usize>| {
-        let rows: Vec<Value> = all.map(|at| json!([format!("T-{}", 101 + at), OWNERS[at][0], OWNERS[at][1]])).collect();
-        let slides = rows.chunks(6).enumerate().map(|(page, rows)| {
-            let rows = std::iter::once(json!(["Ticket", "Priority", "Owner"])).chain(rows.iter().cloned()).collect::<Vec<_>>();
-            json!({"title": format!("Open tickets / {}", page + 1), "layout": "table", "rows": rows})
-        });
-        with(report(&json!({})), json!({"sections": slides.collect::<Vec<_>>()}))
-    };
-    for (case, before, after, expected) in [
-        ("the first one is closed", 0..14, 1..14, [Some(0), Some(1), Some(2)]), ("the first two are closed", 0..16, 2..16, [Some(0), Some(1), Some(2)]),
-        ("two more in front", 2..16, 0..16, [Some(0), Some(1), Some(2)]), ("a whole slide more in front", 6..19, 0..19, [Some(1), Some(2), Some(3)]),
-    ] {
-        let (before, after) = (tickets(before), tickets(after));
-        let compiled = run(json!({"op": "compile", "report": before, "options": {"design_preset": "trust"}}));
-        let document = run(json!({"op": "new_document", "id": "report", "deck": compiled["deck"], "report": before}));
-        let output = run(json!({"op": "update_report", "document": document, "expected_revision": document["revision"], "report": after, "successors": true}));
-        let place = |slide: &str| output["document"]["deck"]["slides"].as_array().unwrap().iter().position(|next| next["id"] == output["successors"][slide]["slide_id"]);
-        assert_eq!(["slide-1", "slide-2", "slide-3"].map(place), expected, "{case}");
     }
 }
 

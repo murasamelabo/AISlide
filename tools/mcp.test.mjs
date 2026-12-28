@@ -1782,12 +1782,13 @@ test('semantic authoring MCP forwards pattern compositions, design tokens and pr
     assert.equal(generate.safeParse({ prompt: 'Synthetic', slide_count: 3, design_preset: 'trust', language: 'ja' }).success, true);
     for (const invalid of [{ design_preset: 'unknown' }, { language: 'fr' }]) assert.equal(generate.safeParse({ prompt: 'Synthetic', slide_count: 3, ...invalid }).success, false, JSON.stringify(invalid));
     fixture.onRequest = request => {
-      if (request.op === 'compile') return { deck: { version: 1, title: 'Synthetic', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Synthetic', background: 'FFFFFF', elements: [], notes: '' }] }, issues: [] };
+      if (request.op === 'compile') return { deck: { version: 1, title: 'Synthetic', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Synthetic', background: 'FFFFFF', elements: [], notes: '' }] }, issues: [], report: { ...request.report, sections: request.report.sections.map(section => ({ id: 's1', ...section })) } };
       if (request.op === 'new_document') return { version: 1, id: request.id, revision: 0, hash: 'c'.repeat(64), sources: [], bindings: [], parts: [], deck: request.deck };
       return { ready: true, op: request.op };
     };
     const report = { title: 'Synthetic', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Statement', layout: 'statement', body: ['Synthetic'] }] };
-    await call('compile_report', { report, design_preset: 'minimal' });
+    assert.deepEqual((await call('compile_report', { report, design_preset: 'minimal' })).sections, [{ id: 's1' }]);
+    assert.equal(calls.filter(entry => entry.request.op === 'new_document').at(-1).request.report.sections[0].id, 's1', 'the document gets the report that the core answers with');
     assert.deepEqual(calls.filter(entry => entry.request.op === 'compile').at(-1).request.options, { design_preset: 'minimal' });
     await call('compile_report', { report });
     assert.equal('options' in calls.filter(entry => entry.request.op === 'compile').at(-1).request, false, 'the fixed layout sends no options');

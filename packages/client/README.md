@@ -404,11 +404,15 @@ const report = {
     { title: 'One portal replaces three ways to ask', layout: 'columns', items: [{ label: 'One form', detail: 'It asks only for what the approver needs.' }, { label: 'One queue', detail: 'Everybody sees the state of a request.' }] },
   ],
 };
-const { deck, issues, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
-const outline = await client.createDocument({ id: 'plan', deck, report, parts });
-report.sections[1].items.push({ label: 'One owner', detail: 'The service desk answers for the time it takes.' });
-const { issues: remarks } = await outline.updateReport(report, { expectedRevision: outline.revision });
+const compiled = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
+const outline = await client.createDocument({ id: 'plan', deck: compiled.deck, report: compiled.report, parts: compiled.parts });
+const changed = outline.document.report;
+const [first] = changed.sections[1].items.splice(0, 1);
+changed.sections[1].items.push({ label: 'One owner', detail: 'The service desk answers for the time it takes.' });
+const { issues } = await outline.updateReport(changed, { expectedRevision: outline.revision, remove: [first.id] });
 ```
+
+`compile` answers with the report in which each section, item and metric has an `id`: `s<n>` or `i<n>`, or the name that you gave it (lower-case letters, digits and hyphens). Change the report that the session keeps and send it with these IDs: they tell which slide, comment and link belongs to which section, whatever it says and wherever it stands. An entry without `id` is new. Each ID that the report does not have any more is named in `remove`, else nothing is changed and the error lists the IDs with their titles.
 
 Everything edited on the slides since is replaced, in one step that `undo` takes back. In a report from `dataReport` a value stays linked to its cell as long as the changed report has it; `issues` tells how many links are gone. The IDs of slides and elements name their places, so they belong to others after a slide was put in front or two changed places: `updateReport(report, { successors: true })` also answers `successors`, with `{ slide_id, elements }` for the ID of each former slide, the ID that the slide about the same has now and those of its elements by their former ones, or null where no slide is about it any more. An element that is gone is not among them. After an `undo` or a `redo` over such a change, in a recovered session too, `session.remade` has `names` in the same form, without the slides that are gone, or is `{}` if nobody asked for the successors; after every other step it is null. `parts` keeps the diagrams of the report editable as diagrams. The [layouts and their fields](../../docs/authoring/report-sections.md) are the same as in MCP; icons and pictures are given as data.
 

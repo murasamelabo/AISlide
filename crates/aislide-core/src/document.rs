@@ -376,7 +376,10 @@ pub fn create_with_profile(id: String, deck: Deck, sources: Vec<SourceDocument>,
 /// `create_with_profile` for a deck with diagrams whose definitions are known, such as a compiled report.
 pub fn create_with_parts(id: String, mut deck: Deck, parts: Vec<crate::parts::state::PartInstance>, sources: Vec<SourceDocument>, bindings: Vec<SourceBinding>, mut report: Option<ReportInput>, capacity_profile: crate::limits::CapacityProfile) -> Result<Document> {
     crate::chart_style::complete_deck(&mut deck);
-    if let Some(report) = &mut report { crate::report_pictures::name(report, &deck)?; }
+    if let Some(report) = &mut report {
+        crate::report_pictures::name(report, &deck)?;
+        crate::ids::Ids::default().fill(report, Some(&deck))?;
+    }
     let mut document = Document { capacity_profile, version: 1, id, revision: 0, hash: String::new(), ids: Default::default(), deck, sources, bindings, references: None, parts, report, guided_record: None, origin: None };
     seal(&mut document)?; Ok(document)
 }
@@ -393,32 +396,31 @@ pub struct ReportUpdate {
 }
 
 /// Makes the slides of a document anew from a changed report, in the design that the document has by now or in that of another preset.
-/// Everything that was edited on the slides since is replaced, in one step that can be undone. The links to the cells of source files go with their values
-/// (`report_sources`), and comments and settings with what they are about (`report_reviews`).
-pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, design_preset: Option<&str>, successors: bool) -> Result<ReportUpdate> {
+/// Everything that was edited on the slides since is replaced, in one step that can be undone. Each section, item and metric is known by its ID: the changed
+/// report has it, or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they
+/// are about (`report_reviews`).
+pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], design_preset: Option<&str>, successors: bool) -> Result<ReportUpdate> {
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
-    // Each slide is taken for the one of its section, and all of them are replaced. A transaction may have changed the
-    // sections of the report alone, and a caller may have given a report to other slides.
+    // Each slide is the one of its section, and all of them are replaced. A caller may have given a report to other slides.
     let Some(before) = document.report.as_ref().filter(|report| document.origin.is_none() && made_from(document, report)) else {
-        return Err(Error::Invalid("this presentation was not made from a report, or its slides were added, moved or removed since, or the sections of its report alone, which ends the link between them; compile the report as a new presentation".into()));
+        return Err(Error::Invalid("this presentation was not made from a report, or its slides were added, moved or removed since, which ends the link between them; compile the report as a new presentation, without the ids that it has got here".into()));
     };
     // Its entries name slides by an ID that belongs to another section as soon as one is added in front of it.
     if document.references.is_some() {
         return Err(Error::Conflict("the references of this presentation name slides that are made anew; clear them with set_references and entries: [], update the report, and set them again".into()));
     }
+    // The report of a session that was saved without IDs gets the same ones each time, so a caller can send those that a refusal names.
+    let mut before = before.clone();
+    document.ids.fill(&mut before, Some(&document.deck))?;
+    crate::ids::check_update(&before, &report, remove, &document.ids)?;
+    document.ids.without_report(Some(&before)).fill(&mut report, Some(&document.deck))?;
     crate::report_pictures::restore(&mut report, document)?;
     let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset)?;
     crate::report_pictures::name(&mut report, &compiled.deck)?;
-    let mut made = crate::report_cards::made(document, successors);
-    let [mut before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
-    let asked = std::cell::OnceCell::new();
-    let drawn = || made.as_ref().or_else(|| asked.get_or_init(|| crate::report_cards::made(document, true)).as_ref()).map(|made| made.deck.slides.as_slice());
-    for (index, section) in crate::report_slides::astray(&document.deck.slides, &before.sections, &after.sections, drawn) {
-        before.to_mut().sections[index] = section;
-        if let Some(slide) = made.as_mut().and_then(|made| made.deck.slides.get_mut(index)) { (slide.elements, slide.review) = (Vec::new(), None); }
-    }
-    let slides = crate::report_slides::slides(&before.sections, &after.sections, &crate::report_slides::retitled(&document.deck.slides, &before.sections));
+    let made = crate::report_cards::made(document, successors);
+    let [before, after] = [crate::report_pictures::by_name(&before)?, crate::report_pictures::by_name(&report)?];
+    let slides: Vec<Option<usize>> = before.sections.iter().map(|section| after.sections.iter().position(|other| other.id == section.id)).collect();
     let successors = successors.then(|| crate::report_reviews::successors(document, made.as_ref(), &before.sections, &after.sections, &compiled, &slides));
     crate::report_reviews::carry(document, made.as_ref(), &before.sections, &after.sections, &mut compiled, &slides);
     let bindings = crate::report_sources::carry(document, made.as_ref(), &before, &after, &mut compiled, &slides)?;
@@ -428,6 +430,9 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
         change("/bindings", serde_json::to_value(&bindings)?),
     ]))?;
     let mut transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations })?;
+    // The report of an older session has not had its IDs in the document yet.
+    let updated = &mut transaction.document;
+    updated.ids.follow(crate::ids::of_report(&before), (&updated.deck, updated.report.as_ref()));
     // The history of a session outlives the caller who gets the successors, for the session can be recovered.
     if let Some(receipt) = &mut transaction.receipt {
         receipt.remade = Some(Remade { names: successors.as_ref().map(|names| backwards(names.iter().filter_map(|(id, now)| Some((id, now.as_ref()?))))) });
@@ -505,7 +510,30 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
 
 /// An edit by somebody who writes into the document itself (`complete_writing`).
 pub fn transact(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
-    transact_settled(verify(document)?, transaction, complete_writing)
+    let result = transact_settled(verify(document)?, transaction, complete_writing)?;
+    changed_together(document, &result.document)?;
+    Ok(result)
+}
+
+/// Refuses an edit by somebody who writes into the document itself that changes the sections of the report and leaves the slides as they are: a slide is the one
+/// of the section at its place. That goes for each place alone, too: an edit of one slide does not make another section that of a slide which stays as it was.
+pub(crate) fn changed_together(document: &Document, next: &Document) -> Result<()> {
+    let (Some(before), Some(after)) = (&document.report, &next.report) else { return Ok(()); };
+    if serde_json::to_value(&before.sections)? == serde_json::to_value(&after.sections)? { return Ok(()); }
+    let (was, now) = (serde_json::to_value(&document.deck.slides)?, serde_json::to_value(&next.deck.slides)?);
+    let mut alone = was == now;
+    if !alone && made_from(next, after) {
+        let stays = |place: usize| {
+            let id = crate::report::slide_id(place);
+            let [was, now] = [&was, &now].map(|slides| slides.as_array().into_iter().flatten().find(|slide| slide["id"] == id));
+            was == now
+        };
+        for (place, (before, after)) in before.sections.iter().zip(&after.sections).enumerate() {
+            alone = alone || crate::ids::is_another(after, before)? && stays(place);
+        }
+    }
+    if !alone { return Ok(()); }
+    Err(Error::Conflict("REPORT_SECTIONS_ALONE: this changes the sections of the report and not the slides that were made from them; update_report (compile_report with deck_id) changes both together".into()))
 }
 
 /// What goes with the words of somebody who writes into the document itself. They may write all the rows of a table anew without a word about its cells
@@ -541,6 +569,7 @@ fn settled(document: Verified<'_>, transaction: Transaction, settle: impl Fn(&Do
         let result = commit(document, &transaction, |document, next| {
             crate::model::measurable(&next.deck)?;
             refuse_gone(document, next)?;
+            adopt_report(document, next)?;
             settle(document, next);
             let deck = &mut next.deck;
             let second = document.origin.as_ref().filter(|origin| !crate::reading::is_first(&origin.reading));
@@ -596,8 +625,16 @@ fn made_from(document: &Document, report: &ReportInput) -> bool {
 fn refuse_gone(document: &Document, next: &Document) -> Result<()> {
     let linked = |document: &Document| document.report.as_ref().is_some_and(|report| made_from(document, report));
     if linked(document) && linked(next) { return Ok(()); }
-    let before: BTreeSet<_> = document.deck.slides.iter().map(|slide| &slide.id).collect();
-    authored(next).filter(|id| !before.contains(id)).try_for_each(|id| document.ids.refuse(id))
+    let (before, ids): (BTreeSet<_>, _) = (document.deck.slides.iter().map(|slide| &slide.id).collect(), document.ids.without_report(document.report.as_ref()));
+    authored(next).filter(|id| !before.contains(id)).try_for_each(|id| ids.refuse(id))
+}
+
+/// Gives the IDs that are missing to a report whose sections an edit has changed or brought, and new ones for those that are gone (`ids`).
+fn adopt_report(document: &Document, next: &mut Document) -> Result<()> {
+    let Some(report) = &mut next.report else { return Ok(()); };
+    let before = document.report.as_ref();
+    if let Some(before) = before { if serde_json::to_value(&before.sections)? == serde_json::to_value(&report.sections)? { return Ok(()); } }
+    document.ids.adopt(report, before, &next.deck)
 }
 
 /// Applies the operations, lets `settle` complete the edited document, checks and seals it. An undo settles nothing: the receipt of the edit before it only
@@ -637,7 +674,7 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
     crate::guided::sync_slide_titles(&document.deck, &mut updated.deck);
     settle(document, &mut updated)?;
     crate::references::refresh(&mut updated)?;
-    updated.ids.follow(authored(document), &updated.deck);
+    updated.ids.follow(authored(document).chain(document.report.iter().flat_map(crate::ids::of_report)), (&updated.deck, updated.report.as_ref()));
     seal_with_previous(&mut updated, Some(&document.deck))?;
     if updated.hash == document.hash { return Ok(TransactionResult { document: document.clone(), receipt: None, changes: Vec::new(), diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None }); }
     updated.revision = document.revision.checked_add(1).filter(|revision| *revision <= MAX_REVISION).ok_or_else(|| Error::Limit("document revision exhausted".into()))?;
@@ -824,6 +861,24 @@ mod tests {
         let slide = created["deck"]["slides"][0]["id"].clone();
         let changed = execute_request(json!({"op":"apply_operations","document":created,"expected_revision":0,"expected_hash":created["hash"],"operations":[{"op":"add_part","slide_id":slide,"id":"steps","spec":part_spec()}]})).unwrap();
         parsed(&changed["document"])
+    }
+
+    /// The report of a session can be older than the IDs of its sections. A refusal names those that it gets, and the next request can send them.
+    #[test]
+    fn a_report_without_ids_gets_the_same_ones_each_time() {
+        let (costs, team) = (json!({"title":"Costs","layout":"statement","body":["The rent has gone up."]}), json!({"title":"Team","layout":"statement","body":["Five people work on it."]}));
+        let report = |sections: Value| json!({"title":"Synthetic","subtitle":"","period":"2026","source":"Synthetic example","sections":sections});
+        let compiled = execute_request(json!({"op":"compile","report":report(json!([costs, team]))})).unwrap();
+        let mut document = parsed(&execute_request(json!({"op":"new_document","id":"older","deck":compiled["deck"],"report":compiled["report"]})).unwrap());
+        document.report.as_mut().unwrap().sections.iter_mut().for_each(|section| section.id.clear());
+        seal(&mut document).unwrap();
+        let update = |sections: Value, remove: Value| execute_request(json!({"op":"update_report","document":document,"expected_revision":0,"report":report(sections),"remove":remove}));
+        let error = update(json!([team]), json!([])).unwrap_err().to_string();
+        assert!(error.contains("IDS_MISSING") && error.contains("s1 \"Costs\"; s2 \"Team\""), "{error}");
+        let mut own = team.clone();
+        own["id"] = json!("s2");
+        let output = update(json!([own]), json!(["s1"])).unwrap();
+        assert_eq!((&output["document"]["report"]["sections"][0]["id"], &output["document"]["ids"]["last"]), (&json!("s2"), &json!(1)));
     }
 
     /// The managed deck (without its sources) saved as a PPTX and opened again, so that the document carries the file as its origin.

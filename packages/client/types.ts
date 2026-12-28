@@ -265,8 +265,8 @@ export type FontInspection = { fonts: FontInfo[]; office_verified: false }
 export type NativeFontInspection = { fonts: { family: string; style: FontStyle; sha256: string | null; byte_length: number; info: FontInfo | null; status: string }[]; office_verified: false }
 export type EmbedFontInput = { base64: string; license_acknowledged: boolean }
 export type Deck = { version: 1; title: string; width: number; height: number; slides: Slide[]; design?: Design | null; auxiliary_design?: AuxiliaryDesign | null; embedded_fonts?: EmbeddedFont[] }
-export type ReportItem = { label: string; detail?: string; /** Timeline (2027-04, 2027-04-01 or a short text), agenda and closing only. */ date?: string; icon?: GraphIcon | null }
-export type ReportMetric = { label: string; value: string; detail?: string; icon?: GraphIcon | null }
+export type ReportItem = { /** `i<n>`, or a name of its own; without one the item is new. */ id?: string; label: string; detail?: string; /** Timeline (2027-04, 2027-04-01 or a short text), agenda and closing only. */ date?: string; icon?: GraphIcon | null }
+export type ReportMetric = { /** As that of an item. */ id?: string; label: string; value: string; detail?: string; icon?: GraphIcon | null }
 /** Boxes and arrows without coordinates, arranged along the arrows for the room on the slide. */
 export type ReportGraph = Pick<GraphLayoutInput, 'nodes' | 'edges' | 'groups' | 'direction' | 'columns'>
 export type ReportImage = { base64: string; mime_type: 'image/png' | 'image/jpeg'; alt: string; caption?: string }
@@ -277,6 +277,8 @@ export type FixedLayout = 'cover' | 'metrics' | 'table' | 'columns' | 'statement
  * `image` and the detail and icon of a metric need a design preset.
  */
 export type Section = {
+  /** `s<n>`, or a name of its own, by which a changed report has the section again; without one it is new. */
+  id?: string
   title: string; layout: FixedLayout | 'section' | 'agenda' | 'quote' | 'timeline' | 'image' | 'diagram' | 'closing'
   body?: string[]; metrics?: ReportMetric[]; rows?: string[][]; chart?: ChartData
   /** Cards, steps, dated events, chapters, findings or next steps; `body` is then the message below them. */
@@ -293,7 +295,7 @@ export type Section = {
 }
 export type Report = { title: string; subtitle: string; period: string; source: string; sections: Section[] }
 export type Issue = { code: string; severity: string; message: string }
-export type Compiled = { deck: Deck; issues: Issue[]; /** The definitions of the diagrams, for `createDocument`. */ parts?: PartInstance[] }
+export type Compiled = { deck: Deck; issues: Issue[]; /** The definitions of the diagrams, for `createDocument`. */ parts?: PartInstance[]; /** What `compile` answers with: the report with the IDs of its sections, items and metrics, for `createDocument`. */ report?: Report }
 export type Exported = { base64: string; filename: string }
 export type ProviderStatus = { configured: boolean; endpoint: string | null; model: string | null; remote: boolean; timeout_seconds: number; message: string }
 export type GeneratedReport = { report: Report; compiled: Compiled; provenance: { mode: 'model'; model: string; remote: boolean; source_sha256: string; elapsed_ms: number; verified: false; attempts: number } }
@@ -307,7 +309,7 @@ export type SourceDocument = { version: 1; id: string; name: string; format: Sou
 export type SourceBinding = { slide_id: string; element_id: string; field: string; source_id: string; source_sha256: string; locator: string; value: Scalar; raw_value: Scalar; transform: 'strict_numeric' | 'display_scalar'; stale: boolean }
 export type DataMapping = { title: string; period: string; table_index: number; category_column: number; value_columns: number[]; row_start: number; row_count: number; chart_kind: ChartData['kind'] }
 export type DataReport = { report: Report; compiled: Compiled; bindings: SourceBinding[] }
-export type AislideDocument = { version: 1; id: string; revision: number; hash: string; /** The IDs of removed slides, which no other slide gets: `s1` to `s<last>`, `i1` to `i<last>` and those in `retired`. */ ids?: { last: number; retired?: string[] }; deck: Deck; sources: SourceDocument[]; bindings: SourceBinding[]; references?: ReferenceState; parts?: PartInstance[]; report?: Report | null; guided_record?: GuidedRecord | null; /** `reading` tells how the original file was read. `2`: texts, shapes and backgrounds have what they take from the theme and the master. It is absent for a document of an earlier version, and for a file that both ways read the same. */ origin?: { base64: string; sha256: string; native: true; reading?: number } }
+export type AislideDocument = { version: 1; id: string; revision: number; hash: string; /** The IDs of removed slides, sections, items and metrics, which no other one gets: `s1` to `s<last>`, `i1` to `i<last>` and those in `retired`. */ ids?: { last: number; retired?: string[] }; deck: Deck; sources: SourceDocument[]; bindings: SourceBinding[]; references?: ReferenceState; parts?: PartInstance[]; report?: Report | null; guided_record?: GuidedRecord | null; /** `reading` tells how the original file was read. `2`: texts, shapes and backgrounds have what they take from the theme and the master. It is absent for a document of an earlier version, and for a file that both ways read the same. */ origin?: { base64: string; sha256: string; native: true; reading?: number } }
 export type LayoutReport = { engine: string; office_parity_verified: false; measurements: { slide_id: string; element_id: string; measured_height: number; height: number; overflow: boolean; missing_glyphs: number; fonts: string[] }[]; fonts: string[]; issues: Issue[] }
 export type Checkpoint = { format: 'aislide.project'; version: 2; pptx_sha256: string; document: AislideDocument }
 export type ProjectExport = Exported & { checkpoint: Checkpoint; checkpoint_filename: string }

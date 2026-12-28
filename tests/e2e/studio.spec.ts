@@ -63,6 +63,7 @@ test('what the slides do not show of a report is said beside it', async ({ page 
   await expect(notes).toContainText('report.sections[1].metrics is not on the slide');
   await expect(notes.getByRole('listitem')).toHaveCount(1);
   await expect(page.getByRole('button', { name: /^Slide 2: Changed in the report/, includeHidden: true })).toHaveCount(1);
+  await expect(field, 'the field has the report as it is kept, with the ID of what was new').toHaveValue(/"id": "i\d+",\s+"label": "Orders"/);
   await dialog.screenshot({ path: '.artifacts/report-notes.png' });
   delete report.sections[1].metrics;
   await field.fill(JSON.stringify(report));
