@@ -364,12 +364,20 @@ fn follow(element: &mut Element, corner: [f64; 2], scale: [f64; 2]) -> Result<()
     transform(element, [before_x, before_y], [corner[0] + x, corner[1] + y], [scale[1], scale[0]])
 }
 
-/// Moves and stretches the frame of an element, and nothing in it but the tracks of a table, which add up to its frame.
-pub(crate) fn put(element: &mut Element, scale: [f64; 2]) {
-    let place = crate::model::placed(element, (scale[0], scale[1]));
+/// Gives an element another frame, and changes nothing in it but the tracks of a table, which add up to its frame. In a deck that was `opened`, the insets of
+/// a shape stay those of the file (`keep_insets`).
+pub(crate) fn set_frame(element: &mut Element, frame: [f64; 4], opened: bool) {
+    let before = (opened && matches!(element, Element::Shape { .. })).then(|| element.clone());
     let (_, x, y, width, height) = geometry_mut(element);
-    [*x, *y, *width, *height] = place;
+    [*x, *y, *width, *height] = frame;
     if let Element::Table { width, height, format, .. } = element { format.follow_frame(*width, *height); }
+    if let Some(before) = &before { keep_insets(before, element); }
+}
+
+/// `set_frame` with the frame that an element gets where the page or the group that it is in is stretched by `scale`.
+pub(crate) fn put(element: &mut Element, scale: [f64; 2], opened: bool) {
+    let place = crate::model::placed(element, (scale[0], scale[1]));
+    set_frame(element, place, opened);
 }
 
 /// What the content of a group does when an edit gives the group another size.
@@ -381,18 +389,19 @@ pub(crate) enum Resizing {
     Stretched,
 }
 
-/// Gives a group the size of its frame within itself, and everything in it the frame that it has on the page then. In a deck that was opened, the
-/// insets stay those of the file.
-fn stretch(group: &mut Element, opened: bool) {
-    let Element::Group { width, height, view_width, view_height, children, .. } = group else { return };
+/// Gives a group the size of its frame within itself, and everything in it the frame that it has on the page then. Texts and lines stay as they are. `place`
+/// gives each element its frame (`put`), and gets the two factors of the group that it is in. A group in it that keeps its size keeps what it has, too.
+pub(crate) fn stretch(group: &mut Element, place: &mut dyn FnMut(&mut Element, [f64; 2]) -> Result<()>) -> Result<()> {
+    let size = |element: &Element| { let (_, _, _, width, height) = element.bounds(); [width, height] };
+    let Element::Group { width, height, view_width, view_height, children, .. } = group else { return Ok(()) };
     let scale = [*width / *view_width, *height / *view_height];
     (*view_width, *view_height) = (*width, *height);
     for child in children {
-        let before = (opened && matches!(child, Element::Shape { .. })).then(|| child.clone());
-        put(child, scale);
-        if let Some(before) = &before { keep_insets(before, child); }
-        stretch(child, opened);
+        let before = size(child);
+        place(child, scale)?;
+        if size(child) != before { stretch(child, place)?; }
     }
+    Ok(())
 }
 
 /// Keeps the insets that the file has for the text of a shape whose frame or form was changed (`before`). PowerPoint measures them from the text
@@ -450,7 +459,10 @@ fn settle_page<'a>(before: impl Iterator<Item = &'a Element>, mut waiting: Vec<&
         let resized = uneven(element).is_some_and(|now| match before.get(element.bounds().0) { Some(was) => was[2..] == now[2..] && was[..2] != now[..2] || opened && *was != now, None => opened });
         if resized {
             found.set(true);
-            match resizing { Resizing::Scaled => transform(element, [0.0, 0.0], [0.0, 0.0], [1.0, 1.0])?, Resizing::Stretched => stretch(element, opened) }
+            match resizing {
+                Resizing::Scaled => transform(element, [0.0, 0.0], [0.0, 0.0], [1.0, 1.0])?,
+                Resizing::Stretched => stretch(element, &mut |child: &mut Element, scale| { put(child, scale, opened); Ok(()) })?,
+            }
         } else if let Element::Group { children, .. } = element { waiting.extend(children); }
     }
     Ok(())

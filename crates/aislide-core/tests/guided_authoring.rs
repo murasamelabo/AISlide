@@ -3022,6 +3022,32 @@ fn issue144_guided_shift_rows_keep_the_padding_floor_after_the_part_is_fitted() 
     check(&updated["document"], "after update_part");
 }
 
+/// The indents of a part get smaller with its text when guided creation fits it to the slide, and by no more than the text does: a text that the body floor
+/// brings back to its old size, or beyond it, keeps them.
+#[test]
+fn an_indent_follows_the_text_size_that_the_body_floor_leaves() {
+    let bullets = |part: &Value| -> Vec<[f64; 3]> {
+        part["children"].as_array().unwrap().iter().flat_map(|child| child["format"]["paragraphs"].as_array().into_iter().flatten()).filter(|paragraph| paragraph["bullet"] == "bullet")
+            .map(|paragraph| [&paragraph["margin_left"], &paragraph["indent"], &paragraph["runs"][0]["style"]["font_size"]].map(|value| value.as_f64().unwrap())).collect()
+    };
+    // The points of a roadmap are drawn at 16px. Those of a SWOT have at most 22px, and at least a size that stays above 12px here.
+    for (preset, floor, drawn) in [("flow/roadmap", 12.0, Some(16.0)), ("flow/roadmap", 15.0, Some(16.0)), ("flow/roadmap", 16.0, Some(16.0)), ("matrix/swot", 12.0, None), ("matrix/swot", 24.0, None)] {
+        let mut input = catalog_brief(preset);
+        input["authoring"] = json!({"body_font_min":floor});
+        let created = execute_request(json!({"op":"create_guided_presentation","id":"indents","input":input})).unwrap_or_else(|error| panic!("{preset} {floor}: {error}"));
+        let part = &created["document"]["deck"]["slides"][0]["elements"][4];
+        let fit = (part["width"].as_f64().unwrap() / 1152.0).min(part["height"].as_f64().unwrap() / 512.0);
+        assert!(fit < 15.0 / 16.0, "{preset} {floor}: the part gets smaller: {fit}");
+        let factor = match drawn { Some(size) => fit.max(floor / size), None if floor == 24.0 => 1.0, None => fit };
+        let found = bullets(part);
+        assert!(found.len() >= 4, "{preset} {floor}: {found:?}");
+        for [margin, indent, size] in found {
+            assert_eq!([margin, indent], [(171450.0 * factor).round(), -(171450.0 * factor).round()], "{preset} {floor}: {size}px");
+            if let Some(drawn) = drawn { assert!((size - drawn * factor).abs() < 1e-6, "{preset} {floor}: {size}px"); } else { assert!(if floor == 24.0 { size == floor } else { size > floor }, "{preset} {floor}: {size}px"); }
+        }
+    }
+}
+
 // Catalog examples that guided creation rejects in a context because their text does not fit the slide at that context's sizes ("does
 // not fit on the finished slide"), so there is no slide to check. That is not about padding: the examples are written for the 1152x512
 // part canvas at the preset's own sizes, and a 24px floor is more than small-label diagrams and dense cards hold on a slide. The chart

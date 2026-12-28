@@ -866,7 +866,29 @@ fn typed_batch_group_resize_respects_descendant_locks_and_visibility() {
         deck["slides"][0]["elements"][9]["children"][0]["children"][0]["visual"] = json!({flag:true});
         let before = execute_request(json!({"op":"new_document","id":"locked-child","deck":deck})).unwrap();
         reject_atomic(&before, json!({"op":"set_frame","slide_id":"slide-1","id":"group","frame":{"x":40,"y":40,"width":300,"height":150}}), "unlock and show");
+        // Another place changes nothing in the group.
+        let moved = execute_request(request(&before, json!([{"op":"set_frame","slide_id":"slide-1","id":"group","frame":{"x":100,"y":80,"width":600,"height":300}}]))).unwrap();
+        assert_eq!((&element(&moved["document"], "group")["x"], &element(&moved["document"], "group")["children"]), (&json!(100.0), &element(&before, "group")["children"]), "{flag}");
     }
+}
+
+/// A group that is larger than it is within itself is drawn so. Where another frame leaves the size of such a group in it as it is, it keeps what it has.
+#[test]
+fn typed_batch_frame_leaves_a_group_alone_that_keeps_its_size() {
+    let text = json!({"type":"text","id":"words","x":20,"y":20,"width":120,"height":40,"text":"Words","font_size":24,"color":"@dk1","bold":false});
+    let inner = json!({"type":"group","id":"inner","x":10,"y":10,"width":80,"height":40,"view_width":160,"view_height":80,"children":[text]});
+    let group = json!({"type":"group","id":"outer","x":40,"y":40,"width":400,"height":200,"view_width":200,"view_height":100,"children":[inner]});
+    let mut deck = original()["deck"].clone();
+    deck["slides"][0]["elements"].as_array_mut().unwrap().push(group);
+    let before = execute_request(json!({"op":"new_document","id":"uneven","deck":deck})).unwrap();
+    let framed = |width: f64, height: f64| element(&execute_request(request(&before, json!([{"op":"set_frame","slide_id":"slide-1","id":"outer","frame":{"x":60,"y":50,"width":width,"height":height}}]))).unwrap()["document"], "outer").clone();
+    let same = framed(200.0, 100.0);
+    assert_eq!((&same["view_width"], &same["children"]), (&json!(200.0), &element(&before, "outer")["children"]));
+    // With another size it takes that within itself as well, and its text keeps its own.
+    let wider = &framed(400.0, 100.0)["children"][0];
+    assert_eq!(["x", "width", "height", "view_width", "view_height"].map(|field| wider[field].as_f64().unwrap()), [20.0, 160.0, 40.0, 160.0, 40.0]);
+    let words = &wider["children"][0];
+    assert_eq!(["x", "y", "width", "height", "font_size"].map(|field| words[field].as_f64().unwrap()), [20.0, 10.0, 120.0, 20.0, 24.0]);
 }
 
 #[test]
