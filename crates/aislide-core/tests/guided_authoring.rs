@@ -1811,7 +1811,7 @@ fn guided_record_is_inspected_and_removed_by_explicit_clean_copy() {
         let reopened=execute_request(json!({"op":"open_presentation","id":"record-inspection-native","base64":exported["base64"]})).unwrap();
         let native=execute_request(json!({"op":"inspect_document","document":reopened["document"]})).unwrap();
         assert!(found(&native,"current_deck") && found(&native,"embedded_origin"),"{native}");
-        for category in ["sources","notes"] {
+        for category in ["definition","notes"] {
             let clean=execute_request(json!({"op":"export_clean_copy","document":document,"options":{"new_document_id":"record-clean","categories":[category],"confirmed":true}})).unwrap();
             assert!(clean["document"].get("guided_record").is_none(),"{category}");
             let opened=execute_request(json!({"op":"open_presentation","id":"record-clean-reopened","base64":clean["base64"]})).unwrap();

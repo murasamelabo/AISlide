@@ -75,11 +75,13 @@ fn entries(section: &Section) -> impl Iterator<Item = (&String, &str)> {
     section.items.iter().map(|item| (&item.id, item.label.as_str())).chain(section.metrics.iter().map(|metric| (&metric.id, metric.label.as_str()))).chain(drawn)
 }
 
-/// The IDs that a report has, each section before its items, its metrics and the entries of its part.
-pub(crate) fn of_report(report: &ReportInput) -> impl Iterator<Item = &String> {
-    report.sections.iter().flat_map(|section| once(&section.id).chain(entries(section).map(|(id, _)| id))).filter(|id| !id.is_empty())
-}
+/// The IDs that a report has.
+pub(crate) fn of_report(report: &ReportInput) -> impl Iterator<Item = &String> { of_sections(&report.sections) }
 
+/// The IDs of these sections, each before those of its items, its metrics and the entries of its part.
+pub(crate) fn of_sections(sections: &[Section]) -> impl Iterator<Item = &String> {
+    sections.iter().flat_map(|section| once(&section.id).chain(entries(section).map(|(id, _)| id))).filter(|id| !id.is_empty())
+}
 
 /// Whether a section, an item, a metric or an entry of a part can have this ID. It stands in the names of what is drawn (`parts::entries`), where `to` is a word between
 /// two of them.
@@ -254,6 +256,11 @@ pub(crate) type Named<'a> = (&'a str, &'a str);
 
 fn named((id, title): &Named<'_>) -> String { format!("{id} \"{}\"", start(title)) }
 
+/// Sections for a message, without what they have. There can be hundreds of them, so only the first ones come with their titles.
+pub(crate) fn titled(sections: &[Section]) -> String {
+    sections.iter().enumerate().map(|(at, section)| if at < 8 { named(&(section.id.as_str(), section.title.as_str())) } else { section.id.clone() }).collect::<Vec<_>>().join(", ")
+}
+
 /// The sections of a report for a message, each with its items and metrics behind it: `s1 "Costs" (i2 "Rent", i3 "Power")`.
 fn listed<'a>(sections: impl Iterator<Item = (Option<Named<'a>>, Vec<Named<'a>>)>) -> String {
     sections.filter(|(section, entries)| section.is_some() || !entries.is_empty()).map(|(section, entries)| {
@@ -333,7 +340,7 @@ impl Ids {
         Ok(format!("s{}", top + 1))
     }
 
-    /// The same record once `report` is gone as well. A slide that is added ends the link to the report, so it gets none of the IDs that this has.
+    /// The same record with the IDs of `report` as well. A slide that is added is none of its sections, so it gets none of the IDs that this has.
     pub(crate) fn without_report(&self, report: Option<&ReportInput>) -> Self {
         let mut ids = self.clone();
         report.into_iter().flat_map(of_report).for_each(|id| ids.retire(id));

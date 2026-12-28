@@ -2331,6 +2331,15 @@ test('a deck from an outline keeps its report, and a changed report makes its sl
   assert.ok(session.document.deck.slides[2].elements.some((element) => element.type === 'picture' && element.base64 === pixels));
   await session.undo();
   assert.deepEqual([session.document.deck, session.document.report, session.document.parts], [before.deck, before.report, before.parts]);
+  // The saved file has the report, and a copy to give away does not.
+  const saved = await session.exportPresentation();
+  assert.deepEqual(saved.warnings.map((warning) => warning.split(':')[0]), ['REPORT_IN_FILE']);
+  const { session: opened } = await client.openPresentation('outline-opened', saved.base64);
+  assert.deepEqual(opened.document.report, before.report);
+  await assert.rejects(() => opened.updateReport(opened.document.report), /REPORT_IN_OPENED_FILE/);
+  assert.deepEqual((await opened.inspectDocument()).findings.filter(({ preselected }) => preselected).map(({ category, report_sections }) => [category, report_sections]), [['definition', 3]]);
+  const copy = await opened.exportCleanCopy({ new_document_id: 'outline-copy', confirmed: true });
+  assert.equal(copy.document.report, undefined);
   // What the report has no more is named, else nothing changes.
   const shorter = structuredClone(changed);
   shorter.sections[1].items.shift();

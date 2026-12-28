@@ -149,6 +149,9 @@ pub fn prepare_delivery(document: &Document, expected_revision: u64, expected_ha
         "privacy":{"pptx_includes_notes":true,"pptx_may_include_sources_and_bindings":true,"separate_notes_requested":options.notes,"separate_source_report_requested":options.source_report},
         "limitations":["A completed delivery is not a visual, accessibility or factual approval", "Static rendering and diagnostic scope are the recorded selected pages, not necessarily the complete PPTX", "No Office application, model inference, source URL fetch or freshness verification", "No files are published by core preparation; hosts must publish exclusively and write this manifest last", "Multiple files are not crash-atomic; a manifest identifies hashes, not a cryptographic signature"]});
     if document.guided_record.is_some() {manifest["privacy"]["pptx_includes_guided_record"]=json!(true);}
+    let said = presentation["warnings"].as_array().cloned().unwrap_or_default();
+    if said.iter().any(|note| note.as_str().is_some_and(|note| note.starts_with(crate::report_record::IN_FILE))) { manifest["privacy"]["pptx_includes_report"] = json!(true); }
+    if let Some(limitations) = manifest["limitations"].as_array_mut() { limitations.extend(said); }
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)?.len();
     if manifest_bytes > bundle.remaining { return Err(Error::Limit("delivery manifest exceeds combined output byte budget".into())); }
     let result = PreparedDelivery { revision: document.revision, hash: document.hash.clone(), files: bundle.files, manifest };

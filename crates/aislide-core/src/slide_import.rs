@@ -269,7 +269,6 @@ pub fn import(
             {"op":"add", "path":"/parts", "value":parts},
             {"op":"replace", "path":"/sources", "value":sources},
             {"op":"replace", "path":"/bindings", "value":bindings},
-            {"op":"add", "path":"/report", "value":null},
         ]))?,
     })
 }

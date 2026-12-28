@@ -2088,7 +2088,8 @@ pub(crate) fn patch_theme(package: &mut Package, path: &str, before: &crate::des
     package.replace_part(path, apply(xml, edits)?)
 }
 
-fn rename_presentation(package: &mut Package, title: &str) -> Result<()> {
+/// Writes the title into the properties of the file, and answers whether these have one.
+pub(crate) fn rename_presentation(package: &mut Package, title: &str) -> Result<bool> {
     let paths: Vec<_> = package.parts().keys().filter(|path| path.starts_with("docProps/") && path.ends_with(".xml")).cloned().collect();
     for path in paths {
         let xml = package.text(&path)?.to_owned(); let parsed = parse(&xml)?;
@@ -2097,10 +2098,11 @@ fn rename_presentation(package: &mut Package, title: &str) -> Result<()> {
             let mut edits = Vec::new(); let mut written = false;
             for text in node.children().filter(|child| child.is_text()) { edits.push((text.range(), if written { String::new() } else { written = true; quick_xml::escape::escape(title).into_owned() })); }
             if !written { insert_child(&xml, node, &quick_xml::escape::escape(title), None, &mut edits)?; }
-            return package.replace_part(&path, apply(xml, edits)?);
+            package.replace_part(&path, apply(xml, edits)?)?;
+            return Ok(true);
         }
     }
-    Err(Error::Unsupported("native title metadata is missing".into()))
+    Ok(false)
 }
 
 fn unused_notes_path(package: &Package, stem: &str) -> Result<String> {
@@ -2333,7 +2335,7 @@ pub(crate) fn save_masters(package: &mut Package, original: &NativeDeck, deck: &
     let size = child(presentation.root_element(), P, "sldSz").ok_or_else(|| Error::Invalid("slide size missing".into()))?;
     let scale = (size.attribute("cx").and_then(|value| value.parse::<f64>().ok()).unwrap_or(12192000.0) / f64::from(original.deck.width), size.attribute("cy").and_then(|value| value.parse::<f64>().ok()).unwrap_or(6858000.0) / f64::from(original.deck.height));
     if deck.width != original.deck.width || deck.height != original.deck.height { crate::canvas::write_page(package, main, deck.width, deck.height, scale)?; }
-    if deck.title != original.deck.title { rename_presentation(package, &deck.title)?; }
+    if deck.title != original.deck.title && !rename_presentation(package, &deck.title)? { return Err(Error::Unsupported("native title metadata is missing".into())); }
     crate::native_design::patch_auxiliary(package, original, deck, main)?;
     let topology = crate::native_design::prepare(package, original, deck, main)?;
     crate::native_design::patch_themes(package, design, &topology.masters, !original.first)?;

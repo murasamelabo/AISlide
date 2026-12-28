@@ -1261,7 +1261,7 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
     if operations.is_empty() {return Ok(Some(document.into_document()));}
     let document=crate::document::transact_verified(document.verified(),crate::document::Transaction{expected_revision:document.verified().revision,expected_hash:document.verified().hash.clone(),operations:serde_json::from_value(json!(operations))?})?.document;
     if document.guided_record.is_some() {
-        crate::provenance::attach(crate::pptx::export_pptx(&document.deck)?,&document).map_err(|error|match error {
+        crate::provenance::attach(crate::pptx::export_pptx(&document.deck)?,&document,&mut Vec::new()).map_err(|error|match error {
             Error::Limit(message)=>Error::Limit(format!("guided creation record and native metadata exceed provenance XML limits after XML escaping ({message}); shorten ledger/evidence text or use ledger_notes full")),
             error=>error,
         })?;

@@ -215,6 +215,14 @@ thread_local! {
     pub(crate) static OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// How many bytes a part takes in a saved package.
+pub(crate) fn packed(part: &[u8]) -> Result<usize> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer.start_file("part", options())?;
+    writer.write_all(part)?;
+    Ok(writer.finish()?.into_inner().len())
+}
+
 fn options() -> SimpleFileOptions {
     SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)

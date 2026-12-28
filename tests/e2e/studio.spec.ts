@@ -16,6 +16,7 @@ test('edit, undo and export a real twelve-slide deck', async ({ page }) => {
   const download = await pending;
   expect(download.suggestedFilename()).toBe('sample-report.pptx');
   await download.saveAs('.artifacts/report.pptx');
+  await expect(page.getByText(/^PPTX export completed \/ The file has the report data\./)).toBeVisible();
   await page.screenshot({ path: '.artifacts/studio-desktop.png', fullPage: true });
 });
 

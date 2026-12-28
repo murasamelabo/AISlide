@@ -60,6 +60,36 @@ fn slides_that_were_rearranged_in_powerpoint_are_the_same_ones() {
     change_the_diagram(&opened);
 }
 
+/// The file with a report in its record: a section for the slide with the diagram, and one for a slide that is not there.
+fn with_a_report(file: &[u8]) -> Vec<u8> {
+    let field = |name: &str, value: &str| format!("<m:field name=\"{name}\">{value}</m:field>");
+    let object = |fields: &[String]| format!("<m:object>{}</m:object>", fields.concat());
+    let string = |name: &str, value: &str| field(name, &format!("<m:string>{value}</m:string>"));
+    let sections = [("s10", "Ten"), ("s20", "Twenty")].map(|(id, title)| object(&[string("id", id), string("title", title), string("layout", "statement")])).concat();
+    let input = object(&[string("title", "Synthetic"), string("subtitle", ""), string("period", ""), string("source", "Synthetic data"), field("sections", &format!("<m:array>{sections}</m:array>"))]);
+    let report = field("report", &object(&[field("version", "<m:number>1</m:number>"), field("input", &input)]));
+    let mut package = Package::open(file.to_vec()).unwrap();
+    let path = "customXml/item1.xml";
+    let mut xml = package.text(path).unwrap().to_owned();
+    xml.insert_str(xml.rfind("</m:object>").unwrap(), &report);
+    package.replace_part(path, xml.into_bytes()).unwrap();
+    package.save().unwrap()
+}
+
+#[test]
+fn a_report_follows_the_slides_that_powerpoint_has_saved() {
+    for file in [SAVED, REARRANGED] {
+        let file = with_a_report(file);
+        let opened = open(&file);
+        let sections: Vec<_> = opened["document"]["report"]["sections"].as_array().unwrap().iter().map(|section| section["id"].as_str().unwrap()).collect();
+        assert_eq!((sections, &opened["document"]["ids"]["last"]), (vec!["s10"], &json!(20)));
+        let told: Vec<_> = opened["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|warning| warning.starts_with("REPORT_")).collect();
+        assert!(matches!(&told[..], [warning] if warning.starts_with("REPORT_SECTIONS_REMOVED") && warning.contains("s20 \"Twenty\"") && !warning.contains("s10")), "{told:?}");
+        assert!(export(&opened["document"]) == file, "an unedited save gives the bytes of the file back");
+        change_the_diagram(&opened);
+    }
+}
+
 #[test]
 fn the_files_name_nobody() {
     for file in [SAVED, REARRANGED] {

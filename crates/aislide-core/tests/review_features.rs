@@ -519,7 +519,7 @@ fn sourced() -> Document {
 }
 
 #[test]
-fn custom_xml_cleanup_preserves_unselected_sources_and_bindings() {
+fn the_record_goes_without_the_custom_xml_of_others_and_that_takes_it_along() {
     use review::InspectionCategory::*;
     let source = sourced(); let source_bytes = save(&source);
     let mut parts = Package::open(source_bytes).unwrap().parts().clone();
@@ -529,13 +529,14 @@ fn custom_xml_cleanup_preserves_unselected_sources_and_bindings() {
     assert!(!inspection.contains("SYNTHETIC_PRIVATE_SENTINEL"));
     assert!(!inspection.contains("Private synthetic notes"));
     assert!(!inspection.contains("Synthetic local reviewer"));
-    let cleaned = review::export_clean_copy(&original, &clean_options(&[CustomXml])).unwrap();
-    assert_eq!(serde_json::to_value(&cleaned.document.sources).unwrap(), serde_json::to_value(&original.sources).unwrap());
-    assert_eq!(serde_json::to_value(&cleaned.document.bindings).unwrap(), serde_json::to_value(&original.bindings).unwrap());
-    assert!(Package::open(cleaned.bytes).unwrap().part("customXml/vendor.xml").is_err());
-    let cleaned = review::export_clean_copy(&original, &clean_options(&[Sources])).unwrap();
-    assert!(cleaned.document.sources.is_empty()); assert!(cleaned.document.bindings.is_empty());
-    assert!(Package::open(cleaned.bytes).unwrap().part("customXml/vendor.xml").is_ok());
+    for (category, vendor) in [(Definition, true), (CustomXml, false)] {
+        let cleaned = review::export_clean_copy(&original, &clean_options(&[category])).unwrap();
+        assert!(cleaned.document.sources.is_empty()); assert!(cleaned.document.bindings.is_empty());
+        let package = Package::open(cleaned.bytes).unwrap();
+        assert_eq!(package.parts().keys().filter(|path| path.starts_with("customXml/")).collect::<Vec<_>>(), if vendor { vec!["customXml/vendor.xml"] } else { vec![] }, "{category:?}");
+    }
+    let kept = review::export_clean_copy(&original, &clean_options(&[Comments])).unwrap().document;
+    assert_eq!(serde_json::to_value((&kept.sources, &kept.bindings)).unwrap(), serde_json::to_value((&original.sources, &original.bindings)).unwrap());
     assert_eq!(original.sources.len(), 1); assert_eq!(original.bindings.len(), 1);
 }
 
@@ -882,7 +883,7 @@ fn signed_and_labelled_packages_refuse_clean_copy_and_field_refresh() {
         let mut parts = Package::open(pptx::export_pptx(&deck()).unwrap()).unwrap().parts().clone();
         parts.insert(path.into(), b"<sentinel xmlns='urn:synthetic-protection'/>".to_vec());
         let bytes = Package::from_parts(parts).unwrap().save().unwrap(); let original = open(&bytes);
-        assert!(review::export_clean_copy(&original, &clean_options(&[Comments, Notes, CustomXml, Sources])).is_err());
+        assert!(review::export_clean_copy(&original, &clean_options(&[Comments, Notes, CustomXml, Definition])).is_err());
         assert!(fields::refresh_native(bytes.clone(), "2026-09-17").is_err());
         assert_eq!(save(&original), bytes);
     }
@@ -907,14 +908,14 @@ fn native_field_refresh_changes_only_supported_caches() {
 }
 
 #[test]
-fn removing_source_bound_hidden_content_requires_sources_selection() {
+fn removing_source_bound_hidden_content_requires_definition_selection() {
     use review::InspectionCategory::*;
     let source = sourced(); let mut value = serde_json::to_value(&source.deck).unwrap();
     value["slides"][0]["elements"][0]["visual"] = json!({"hidden":true});
     let source = transact(&source, serde_json::from_value(value).unwrap()); let source = open(&save(&source));
     let snapshot = serde_json::to_vec(&source).unwrap();
     assert!(review::export_clean_copy(&source, &clean_options(&[Invisible])).is_err());
-    let cleaned = review::export_clean_copy(&source, &clean_options(&[Invisible, Sources])).unwrap();
+    let cleaned = review::export_clean_copy(&source, &clean_options(&[Invisible, Definition])).unwrap();
     assert!(cleaned.document.sources.is_empty()); assert!(cleaned.document.bindings.is_empty());
     assert!(cleaned.document.deck.slides[0].elements.iter().all(|element| element.bounds().0 != "title"));
     assert_eq!(serde_json::to_vec(&source).unwrap(), snapshot);
@@ -1152,14 +1153,15 @@ fn issue105_clean_copy_detaches_stale_part_specs_and_custom_xml_removes_provenan
     let before = review::inspect_document(&working).unwrap();
     let before_json = serde_json::to_string(&before).unwrap();
     assert!(!before_json.contains("旧い見出し") && !before_json.contains("legacy-owner@example.com"), "inspection never leaks content");
-    let custom_finding = before.findings.iter().find(|finding| finding.category == CustomXml).unwrap();
-    assert!(custom_finding.aislide_provenance);
-    assert_eq!((custom_finding.managed_parts, custom_finding.stale_parts), (2, 1));
+    let definition = before.findings.iter().find(|finding| finding.category == Definition).unwrap();
+    assert!(definition.aislide_provenance);
+    assert_eq!((definition.managed_parts, definition.stale_parts), (2, 1));
+    assert_eq!(before.findings.iter().filter(|finding| finding.preselected).map(|finding| finding.category).collect::<Vec<_>>(), [Definition]);
     assert!(before.candidates.iter().any(|candidate| candidate.rule == "email_candidate" && candidate.surface == "part_metadata"), "{before:?}");
 
-    // Selecting custom_xml (+ sources) removes AISlide provenance completely; neither stale nor healthy part specs remain in the archive.
+    // Selecting custom_xml removes AISlide provenance completely; neither stale nor healthy part specs remain in the archive.
     let no_custom = review::export_clean_copy(&working, &review::CleanCopyOptions {
-        new_document_id: "issue105-no-custom".into(), categories: [Sources, CustomXml].into_iter().collect(), confirmed: true,
+        new_document_id: "issue105-no-custom".into(), categories: [CustomXml].into_iter().collect(), confirmed: true,
     }).unwrap();
     assert!(no_custom.warnings.iter().any(|warning| warning.contains("AISlide provenance metadata was removed") && warning.contains("update_part")), "{:?}", no_custom.warnings);
     let archive = Package::open(no_custom.bytes.clone()).unwrap();
@@ -1170,8 +1172,8 @@ fn issue105_clean_copy_detaches_stale_part_specs_and_custom_xml_removes_provenan
     }
     assert!(archive.text("ppt/slides/slide1.xml").unwrap().contains("新しい見出し（合成）"));
     assert!(no_custom.document.parts.is_empty());
-    let clean_custom = no_custom.inspection.findings.iter().find(|finding| finding.category == CustomXml).unwrap();
-    assert_eq!((clean_custom.count, clean_custom.aislide_provenance, clean_custom.managed_parts, clean_custom.stale_parts), (0, false, 0, 0));
+    let left = no_custom.inspection.findings.iter().find(|finding| finding.category == Definition).unwrap();
+    assert_eq!((left.count, left.aislide_provenance, left.managed_parts, left.stale_parts), (0, false, 0, 0));
     assert!(no_custom.inspection.candidates.is_empty(), "{:?}", no_custom.inspection.candidates);
     // Visible slide elements remain editable as native elements even after provenance removal.
     let reopened = serde_json::to_value(&no_custom.document).unwrap();
@@ -1191,8 +1193,8 @@ fn issue105_clean_copy_detaches_stale_part_specs_and_custom_xml_removes_provenan
         let text = String::from_utf8_lossy(bytes);
         assert!(!text.contains("旧い見出し") && !text.contains("legacy-owner@example.com"), "stale spec text must not survive in clean copy");
     }
-    let kept_custom = notes_only.inspection.findings.iter().find(|finding| finding.category == CustomXml).unwrap();
-    assert_eq!((kept_custom.aislide_provenance, kept_custom.managed_parts, kept_custom.stale_parts), (true, 1, 0));
+    let kept = notes_only.inspection.findings.iter().find(|finding| finding.category == Definition).unwrap();
+    assert_eq!((kept.aislide_provenance, kept.managed_parts, kept.stale_parts), (true, 1, 0));
     let mut updated_healthy = part_two;
     updated_healthy["title"] = json!("更新した健全な見出し");
     assert!(aislide_core::execute_request(json!({"op":"update_part","document":notes_only.document,"expected_revision":0,"slide_id":"slide-1","id":"healthy-part","spec":updated_healthy})).is_ok());
@@ -1203,10 +1205,10 @@ fn issue105_clean_copy_detaches_stale_part_specs_and_custom_xml_removes_provenan
     ).unwrap();
     let detached = aislide_core::execute_request(json!({"op":"detach_part","document":reopened_working,"expected_revision":0,"slide_id":"slide-1","id":"stale-part"})).unwrap();
     let after_detach = review::inspect_document(&serde_json::from_value(detached["document"].clone()).unwrap()).unwrap();
-    let after_detach_custom = after_detach.findings.iter().find(|finding| finding.category == CustomXml).unwrap();
-    assert_eq!((after_detach_custom.managed_parts, after_detach_custom.stale_parts), (1, 0), "{after_detach_custom:?}");
+    let after_detach = after_detach.findings.iter().find(|finding| finding.category == Definition).unwrap();
+    assert_eq!((after_detach.managed_parts, after_detach.stale_parts), (1, 0), "{after_detach:?}");
 
-    // Guided `summary` deck with a manually edited (stale) part: `custom_xml.count >= 1` matches `aislide_provenance: true`,
+    // Guided `summary` deck with a manually edited (stale) part: `definition.count >= 1` matches `aislide_provenance: true`,
     // and cleaning either `comments` or `custom_xml` strips the pre-edit `PartSpec` from `guided_record` as well.
     let guided_input = json!({
         "version":1,"profile_id":"technical-explainer","language":"ja","title":"要約デッキ","audience":"開発者","purpose":"点検の確認","governing_message":"合成データで確認する",
@@ -1224,14 +1226,17 @@ fn issue105_clean_copy_detaches_stale_part_specs_and_custom_xml_removes_provenan
     let guided_edited = aislide_core::execute_request(json!({"op":"replace_text_content","document":guided_created["document"],"expected_revision":guided_created["document"]["revision"],"slide_id":"gs1","id":guided_text_id,"text":"新サブタイトル"})).unwrap();
     let guided_doc: Document = serde_json::from_value(guided_edited["document"].clone()).unwrap();
     let guided_inspected = review::inspect_document(&guided_doc).unwrap();
-    let guided_custom = guided_inspected.findings.iter().find(|f| f.category == CustomXml).unwrap();
-    assert!(guided_custom.count >= 1 && guided_custom.aislide_provenance && guided_custom.stale_parts == 1, "{guided_custom:?}");
-    for categories in [vec![Comments], vec![CustomXml]] {
+    let guided = guided_inspected.findings.iter().find(|finding| finding.category == Definition).unwrap();
+    assert!(guided.count >= 1 && guided.aislide_provenance && guided.stale_parts == 1, "{guided:?}");
+    // The description of the part has the former subtitle too.
+    assert!(serde_json::to_string(&guided_doc.deck.slides[0].review).unwrap().contains("旧サブタイトル"));
+    for categories in [vec![Comments], vec![CustomXml], vec![Definition]] {
         let cleaned_guided = review::export_clean_copy(&guided_doc, &review::CleanCopyOptions {
             new_document_id: "issue105-guided-clean".into(), categories: categories.into_iter().collect(), confirmed: true,
         }).unwrap();
+        assert!(cleaned_guided.warnings.iter().any(|warning| warning.contains("gs1/guided-part-1") && warning.contains("set_accessibility")), "{:?}", cleaned_guided.warnings);
         let zip = Package::open(cleaned_guided.bytes).unwrap();
-        for (name, bytes) in zip.parts().iter().filter(|(name, _)| name.starts_with("customXml/")) {
+        for (name, bytes) in zip.parts().iter().filter(|(name, _)| name.starts_with("customXml/") || name.starts_with("ppt/slides/")) {
             assert!(!String::from_utf8_lossy(bytes).contains("旧サブタイトル"), "pre-edit spec text leaked in {name}");
         }
     }
@@ -1269,6 +1274,9 @@ fn issue115_clean_copy_custom_xml_only_preserves_classification_label_parts() {
     assert!(out_pkg.text("_rels/.rels").unwrap().contains("rIdSyntheticLabel"));
     assert!(!out_pkg.parts().keys().any(|p| p.starts_with("customXml/")));
     assert!(clean.document.references.is_none());
+    // So does the choice of its own metadata, which is what a copy to give away is without.
+    let clean = review::export_clean_copy(&labelled_doc, &clean_options(&[Definition])).unwrap();
+    assert_eq!(Package::open(clean.bytes).unwrap().part(label_path).unwrap(), label_bytes);
 
     // Selecting Notes on the same labelled package is still rejected.
     assert!(review::export_clean_copy(&labelled_doc, &clean_options(&[Notes])).is_err());

@@ -143,10 +143,10 @@ fn a_clean_copy_never_has_the_record_of_another_version() {
     let (_, package) = made();
     let document: Document = serde_json::from_value(opened(&written_by(&package, &version("1")))["document"].clone()).unwrap();
     let found = review::inspect_document(&document).unwrap();
-    let custom = found.findings.iter().find(|finding| finding.category == review::InspectionCategory::CustomXml).unwrap();
-    assert_eq!((custom.aislide_provenance, custom.managed_parts), (true, 0));
+    let definition = found.findings.iter().find(|finding| finding.category == review::InspectionCategory::Definition).unwrap();
+    assert_eq!((definition.aislide_provenance, definition.managed_parts), (true, 0));
     assert!(found.limitations.iter().any(|limit| limit.contains("another version of AISlide")));
-    for category in [review::InspectionCategory::Comments, review::InspectionCategory::CustomXml] {
+    for category in [review::InspectionCategory::Comments, review::InspectionCategory::Definition, review::InspectionCategory::CustomXml] {
         let copy = review::export_clean_copy(&document, &review::CleanCopyOptions { new_document_id: "clean".into(), categories: [category].into(), confirmed: true }).unwrap();
         assert!(copy.warnings.iter().any(|warning| warning.contains("another version of AISlide")), "{:?}", copy.warnings);
         let copy = Package::open(copy.bytes).unwrap();

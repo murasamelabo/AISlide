@@ -129,8 +129,7 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
     let mut deck = document.deck.clone();
     let mut parts = document.parts.clone();
     let mut bindings = document.bindings.clone();
-    // What an operation removes is gone for those after it.
-    // Whatever adds a slide takes the report away, and what is said about its parts goes to no slide.
+    // What an operation removes is gone for those after it. A slide that is added is none of the report, and what is said about its sections and items goes to no slide.
     let mut ids = document.ids.without_report(document.report.as_ref());
     for operation in operations {
         let locate = |id: &str| deck.slides.iter().position(|slide| slide.id == id).ok_or_else(|| Error::Invalid("slide not found".into()));
@@ -186,8 +185,6 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
     for (index, slide) in deck.slides.iter_mut().enumerate() {
         if !document.deck.slides.iter().any(|before| before.id == slide.id) { crate::fields::number_slide(&mut slide.elements, index + 1); }
     }
-    let mut changes = vec![json!({"op":"replace","path":"/deck","value":deck}), json!({"op":"add","path":"/parts","value":parts}), json!({"op":"replace","path":"/bindings","value":bindings})];
-    // All but another name can leave slides that the report has not made.
-    if !operations.iter().all(|operation| matches!(operation, SlideOperation::Rename { .. })) { changes.push(json!({"op":"add","path":"/report","value":null})); }
+    let changes = vec![json!({"op":"replace","path":"/deck","value":deck}), json!({"op":"add","path":"/parts","value":parts}), json!({"op":"replace","path":"/bindings","value":bindings})];
     crate::document::transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(serde_json::Value::Array(changes))? })
 }

@@ -613,7 +613,8 @@ export default function Studio() {
     const result = await session.current.exportPresentation()
     const saved = await downloadPresentation(document, { ...result, filename: clean }, session.current.capacityProfile)
     if (session.current.document.id !== document.id || session.current.document.hash !== document.hash) throw new Error('The document changed during saving; newer edits remain unsaved')
-    if (saved) { setSavedHash(document.hash); setFilename(clean); setStatus('PPTX export completed') } else setStatus('Save cancelled')
+    const notes = (result.warnings ?? []).map((warning) => /^REPORT_IN_FILE(?!.*(?:for want of room|have no slide|does not have))/.test(warning) ? 'The file has the report data. Review document > Inspection makes a copy without it' : warning)
+    if (saved) { setSavedHash(document.hash); setFilename(clean); setStatus(['PPTX export completed', ...notes].join(' / ')) } else setStatus('Save cancelled')
     return saved
   }
   function slidesCommand(operations: SlideOperation[], focus?: string) {

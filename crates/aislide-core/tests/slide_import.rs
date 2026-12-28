@@ -515,6 +515,17 @@ fn regular_comments_remain_slide_local_and_modern_reviews_fail_closed() {
     assert!(serde_json::from_value::<Document>(unknown).is_err());
 }
 
+/// The slides that come in are none of the report, which stays with its own.
+#[test]
+fn an_import_leaves_the_target_its_report() {
+    let compiled = aislide_core::report::compile_report(&aislide_core::report::sample_report()).unwrap();
+    let target = document::create("target".into(), compiled.deck, Vec::new(), Vec::new(), Some(aislide_core::report::sample_report())).unwrap();
+    let result = import_all(&target, &authored("source", 1)).unwrap();
+    assert_eq!(result.document.deck.slides.len(), target.deck.slides.len() + 1);
+    assert_eq!(to_value(&result.document.report).unwrap(), to_value(&target.report).unwrap());
+}
+
+/// None of the slides here is one of the report.
 #[test]
 fn altered_slide_list_clears_target_report_and_undo_restores_it() {
     let report = aislide_core::report::sample_report();

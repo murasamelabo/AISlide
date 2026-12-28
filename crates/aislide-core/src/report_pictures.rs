@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
 
 /// The room that a document keeps for what sealing and the next small edits add, before its report may hold a picture that no slide shows.
-const RESERVE: usize = 64 * 1024;
+pub(crate) const RESERVE: usize = 64 * 1024;
 
 fn pictures(deck: &Deck) -> BTreeSet<&str> {
     deck.slides.iter().flat_map(|slide| element_list(&slide.elements)).filter_map(|element| match element { Element::Picture { base64, .. } => Some(base64.as_str()), _ => None }).collect()
@@ -35,6 +35,39 @@ fn naming<'a>(report: &'a ReportInput, which: impl Fn(&str) -> bool) -> Result<C
         if let Some(name) = base64.and_then(name_of) { image.insert("base64".into(), name.into()); named = true; }
     });
     Ok(if named { Cow::Owned(serde_json::from_value(value)?) } else { Cow::Borrowed(report) })
+}
+
+/// Names the largest pictures that a serialized report holds until it is `over` bytes shorter, and answers how many it has named.
+pub(crate) fn name_largest(report: &mut Value, mut over: usize) -> usize {
+    let mut places: BTreeMap<String, usize> = BTreeMap::new();
+    visit_images(report, &mut |image| if let Some(base64) = image.get("base64").and_then(Value::as_str).filter(|base64| !base64.starts_with(MEDIA_REFERENCE)) { *places.entry(base64.to_owned()).or_default() += 1; });
+    let mut largest: Vec<_> = places.into_iter().collect();
+    largest.sort_by_key(|(base64, _)| std::cmp::Reverse(base64.len()));
+    let mut names = BTreeMap::new();
+    for (base64, count) in largest {
+        if over == 0 { break; }
+        let Some(name) = name_of(&base64) else { continue; };
+        over = over.saturating_sub(count * base64.len().saturating_sub(name.len()));
+        names.insert(base64, name);
+    }
+    visit_images(report, &mut |image| {
+        let name = image.get("base64").and_then(Value::as_str).and_then(|base64| names.get(base64)).cloned();
+        if let Some(name) = name { image.insert("base64".into(), name.into()); }
+    });
+    names.len()
+}
+
+/// The sections that name a picture which neither a slide of `deck` shows nor the report holds.
+pub(crate) fn missing(report: &ReportInput, deck: &Deck) -> Result<Vec<Section>> {
+    let [held, named] = told(&mut serde_json::to_value(report)?);
+    if named.is_empty() { return Ok(Vec::new()); }
+    let known: BTreeSet<String> = pictures(deck).into_iter().chain(held.iter().map(String::as_str)).filter_map(sha256).collect();
+    let mut sections = Vec::new();
+    for section in &report.sections {
+        let [_, named] = told(&mut serde_json::to_value(section)?);
+        if !named.is_subset(&known) { sections.push(section.clone()); }
+    }
+    Ok(sections)
 }
 
 /// Names the pictures of the report that a slide of `deck` shows. One that no slide shows stays as it is.
