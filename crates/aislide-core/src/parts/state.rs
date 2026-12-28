@@ -177,20 +177,16 @@ pub(crate) fn render_matches(element:&Element,stored:&str)->bool {
     render_hash(element).is_ok_and(|hash|hash==stored)
 }
 
+/// The digest of what the file says about the element of a part, its charts and pictures included (`xml_meaning`). A save in PowerPoint without an edit
+/// leaves it as it is.
 pub(crate) fn native_hash(package:&Package,native:&NativeDeck,slide_id:&str,element_id:&str)->Result<String> {
     let part=native.slides.iter().find(|part|part.id==slide_id).ok_or_else(||Error::Conflict("part slide missing".into()))?;
     let numeric=part.nodes.get(element_id).ok_or_else(||Error::Conflict("part native identity missing".into()))?;
-    let xml=package.text(&part.path)?;let parsed=crate::pptx::parse(xml)?;
+    let parsed=crate::pptx::parse(package.text(&part.path)?)?;
     let node=parsed.descendants().find(|node|is_shape(*node) && properties(*node).and_then(|node|node.attribute("id"))==Some(numeric)).ok_or_else(||Error::Conflict("part native shape missing".into()))?;
-    let mut digest=Sha256::new();digest.update(&xml.as_bytes()[node.range()]);
-    for (kind,namespace,tag,attribute) in [("chart",crate::native::C,"chart","id"),("image",crate::native::A,"blip","embed")] {
-        let targets=crate::pptx::relationship_targets(package,&part.path,kind)?;
-        for reference in node.descendants().filter(|node|node.has_tag_name((namespace,tag))).filter_map(|node|node.attribute((crate::native::R,attribute))) {
-            let path=targets.get(reference).ok_or_else(||Error::Conflict("part resource missing".into()))?;digest.update(path.as_bytes());digest.update(package.part(path)?);
-            if kind=="chart" {for workbook in crate::pptx::relationship_targets(package,path,"package")?.values() {digest.update(workbook.as_bytes());digest.update(package.part(workbook)?);}}
-        }
-    }
-    Ok(format!("{:x}",digest.finalize()))
+    let _colors=crate::native::enter_part_color_map(package,&part.path);
+    let said=crate::xml_meaning::meaning(node,&|id|crate::xml_meaning::target(package,&part.path,id))?;
+    Ok(format!("{:x}",Sha256::digest(crate::canonical::bytes(&said)?)))
 }
 
 fn validate_instances(parts:&[PartInstance])->Result<()> {
@@ -277,7 +273,7 @@ pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&Import
     Ok(())
 }
 
-/// The managed parts by the slide and the element that they are in the opened presentation, and whether their XML there is still byte for byte what
+/// The managed parts by the slide and the element that they are in the opened presentation, and whether their XML there still says what
 /// AISlide wrote. `parts` are the records of a document that `refresh` has checked. A slide copy shares the XML, and so the answer, of its source.
 pub(crate) fn native_parts(parts:&[PartInstance],package:&Package,native:&NativeDeck)->std::collections::BTreeMap<(String,String),bool> {
     // `refresh` marks a part stale for a changed file, and also for a drawing that was edited since the file was opened.

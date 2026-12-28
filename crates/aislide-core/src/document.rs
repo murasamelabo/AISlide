@@ -480,7 +480,6 @@ fn open_within(id: &str, opened: &crate::origin_cache::Origin, capacity_profile:
 }
 
 fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: crate::limits::CapacityProfile, wanted: crate::reading::Reading) -> Result<Value> {
-    use crate::reading::Reading;
     // Sealing the document below reads the same file: it is opened and read once (see `origin_cache`).
     let (package, read) = opened.native_for(wanted)?;
     let mut imported = crate::native::NativeDeck::clone(&read);
@@ -495,10 +494,7 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
     }
     let (ids, sources, bindings, parts, references, guided_record) = metadata.map(|metadata| (metadata.ids, metadata.sources, metadata.bindings, metadata.parts, metadata.references, metadata.guided_record)).unwrap_or_default();
     let mut parts = crate::parts::state::imported_parts(parts, &mut imported.warnings)?;
-    if imported.differs || wanted == Reading::First {
-        let other = if imported.differs { Reading::First } else { Reading::Second };
-        crate::provenance::renew_parts(&mut parts, &imported.deck, || opened.native_for(other).ok().map(|(_, other)| other))?;
-    }
+    crate::provenance::renew_parts(&mut parts, &package, &imported)?;
     let guided_record = crate::guided::imported_record(guided_record, &mut imported.warnings);
     crate::parts::state::restore_generated_accessibility(&mut imported.deck, &parts);
     let budget = crate::preflight::check_deck(&imported.deck, capacity_profile, true)?;

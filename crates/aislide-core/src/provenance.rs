@@ -513,18 +513,16 @@ pub(crate) fn attach_exact(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8
     attach_record(bytes, document, false)
 }
 
-/// A part record has the digest of the drawing as it was read back when the file was saved. A file can be read otherwise when it opens again: a large one opens
-/// in the first reading (`reading`), which takes a rectangle with a line and without words for a text, so that such a part would count as changed by hand. Where
-/// the drawing is still the recorded one, the record gets the digest of what this reading makes of it. `other` reads the file as the reading does that `deck` is not of.
-pub(crate) fn renew_parts(parts: &mut [crate::parts::state::PartInstance], deck: &crate::model::Deck, other: impl FnOnce() -> Option<std::sync::Arc<crate::native::NativeDeck>>) -> Result<()> {
-    use crate::parts::state::{PartInstance, render_hash, render_matches};
-    fn drawing<'a>(deck: &'a crate::model::Deck, part: &PartInstance) -> Option<&'a crate::model::Element> {
-        deck.slides.iter().find(|slide| slide.id == part.slide_id)?.elements.iter().find(|element| element.bounds().0 == part.element_id)
-    }
-    let mut others: Vec<_> = parts.iter_mut().filter_map(|part| drawing(deck, part).filter(|now| !render_matches(now, part.digest())).map(|now| (part, now))).collect();
-    let Some(other) = (!others.is_empty()).then(other).flatten() else { return Ok(()); };
-    for (part, now) in &mut others {
-        if drawing(&other.deck, part).is_some_and(|before| render_matches(before, part.digest())) { *part.digest_mut() = render_hash(now)?; }
+/// A part record has the digest of the drawing as it was read back when the file was saved. The same file can be read otherwise when it opens again: a large
+/// one opens in the first reading (`reading`), which takes a rectangle with a line and without words for a text, and PowerPoint writes in its own way what
+/// nobody has edited. Where the XML of a part still says what the record has the digest of, nobody has changed the part, and the record gets the digest of
+/// what `native` makes of it.
+pub(crate) fn renew_parts(parts: &mut [crate::parts::state::PartInstance], package: &Package, native: &crate::native::NativeDeck) -> Result<()> {
+    use crate::parts::state::{native_hash, render_hash, render_matches};
+    for part in parts {
+        let Some(now) = native.deck.slides.iter().find(|slide| slide.id == part.slide_id).and_then(|slide| slide.elements.iter().find(|element| element.bounds().0 == part.element_id)) else { continue; };
+        if render_matches(now, part.digest()) || part.native_sha256.is_none() { continue; }
+        if native_hash(package, native, &part.slide_id, &part.element_id).ok() == part.native_sha256 { *part.digest_mut() = render_hash(now)?; }
     }
     Ok(())
 }
@@ -558,7 +556,11 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
             let element=native_slide.elements.iter().find(|element|element.bounds().0==part.element_id).ok_or_else(||Error::Invalid("exported part cannot be reopened".into()))?;
             *part.digest_mut()=crate::parts::state::render_hash(element)?;
             part.native_sha256=Some(crate::parts::state::native_hash(&package,&native,&native_slide.id,&part.element_id)?);
-        } else if let Some(old)=existing.as_ref().and_then(|(_,metadata)|metadata.parts.iter().find(|old|old.slide_id==part.slide_id && old.element_id==part.element_id)) {part.stale=old.stale;}
+        } else if let Some(old)=existing.as_ref().and_then(|(_,metadata)|metadata.parts.iter().find(|old|old.slide_id==part.slide_id && old.element_id==part.element_id)) {
+            part.stale=old.stale;
+            // The digest of the file is that of what the former definition drew. Beside another definition it would vouch for a drawing that this one never made.
+            if crate::canonical::bytes(&old.spec)?!=crate::canonical::bytes(&part.spec)? {part.native_sha256=None;}
+        }
     }
     let references = document.references.as_ref().map(|state| crate::references::exported_state(state, &document.deck, &native.deck)).transpose()?;
     let metadata = Metadata { sources: document.sources.clone(), bindings: document.bindings.clone(), identities, parts, references, guided_record: document.guided_record.clone(), ids: document.ids.clone() };
@@ -572,7 +574,7 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
             let budget = opening_budget(document.capacity_profile, &native.deck, &readable, bytes.len())?;
             restore_media(&mut readable, &package, budget)?;
             readable.parts = crate::parts::state::imported_parts(readable.parts, &mut Vec::new())?;
-            if native.differs { renew_parts(&mut readable.parts, &native.deck, || crate::native::read_first(&package).ok().map(std::sync::Arc::new))?; }
+            renew_parts(&mut readable.parts, &package, &native)?;
             readable.guided_record = crate::guided::imported_record(readable.guided_record, &mut Vec::new());
             readable.ids = metadata.ids.clone();
             // Another program changes the names of shapes and adds creation IDs. That is no edit of the document.
@@ -604,7 +606,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A file can have the digest of a part as the first reading read it back, which takes the empty frame around a screenshot for a text. The part stays a managed one, and a save without an edit leaves the file as it is.
+    /// A file can have the digest of a part as the first reading read it back, which takes the empty frame around a screenshot for a text. The part stays a managed one, whatever the reading of the record was, as long as the XML is what the record says, and a save without an edit leaves the file as it is.
     #[test]
     fn a_part_that_the_first_reading_recorded_stays_managed() {
         let run = |request: Value| crate::execute_request(request).unwrap();
@@ -617,11 +619,13 @@ mod tests {
         let mut package = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
         let [before, now] = [crate::native::read_first(&package), crate::native::read(&package)].map(|native| crate::parts::state::render_hash(native.unwrap().deck.slides[0].elements.last().unwrap()).unwrap());
         assert_ne!(before, now);
-        let (path, _) = read_stored(&package).unwrap().unwrap();
+        let (path, stored) = read_stored(&package).unwrap().unwrap();
+        let native = stored.parts[0].native_sha256.clone().unwrap();
         let record = package.text(&path).unwrap().to_owned();
-        for (recorded, stale) in [(&before, false), (&now, false), (&"0".repeat(64), true)] {
-            assert!(record.contains(&now));
-            package.replace_part(&path, record.replace(&now, recorded).into_bytes()).unwrap();
+        let other = "0".repeat(64);
+        for (from, to, stale) in [(&now, &before, false), (&now, &now, false), (&now, &other, false), (&native, &other, true)] {
+            assert!(record.contains(from));
+            package.replace_part(&path, record.replace(from, to).into_bytes()).unwrap();
             let bytes = STANDARD.encode(package.save().unwrap());
             let opened = run(json!({"op":"open_presentation","id":"again","base64":bytes}))["document"].clone();
             assert_eq!((&opened["origin"]["reading"], &opened["parts"][0]["stale"]), (&json!(2), &json!(stale)));
