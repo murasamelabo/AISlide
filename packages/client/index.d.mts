@@ -1,4 +1,4 @@
-﻿import type { AislideDocument, Checkpoint, DataMapping, DataReport, Deck, Design, Element, ObjectCatalog, ObjectKind, PatchOperation, PresentationExport, ProjectExport, Report, SourceBinding, SourceDocument, SourceInput, Theme } from './types'
+﻿import type { AislideDocument, DataMapping, DataReport, Deck, Design, Element, ObjectCatalog, ObjectKind, PatchOperation, PresentationExport, Report, SourceBinding, SourceDocument, SourceInput, Theme } from './types'
 import type { Master, Slide, SlideLayout } from './types'
 import type { PartCatalog, PartSpec, GraphCatalog, GraphIcon, GraphSpec, GraphOperation, GraphCreation, GraphDiagnosticsSnapshot, SlideOperation, ElementOperation, AssetInput, DesignPreset } from './types'
 import type { AuthoringProfile, BestPracticeGuide, BestPracticeProfiles, GuidedInput, GuidedReview } from './types'
@@ -132,7 +132,6 @@ export class AislideClient {
   openPresentation(id: string, base64: string, options?: RequestOptions): Promise<{ session: DocumentSession; warnings: string[]; format: 'open_xml_pptx' }>
   /** `parts` are the diagram definitions of a compiled report, so that its diagrams can be changed as a whole. */
   createDocument(input: { id: string; deck: Deck; sources?: SourceDocument[]; bindings?: SourceBinding[]; report?: Report | null; parts?: import('./types').PartInstance[] }, options?: RequestOptions): Promise<DocumentSession>
-  openProject(input: { base64: string; checkpoint: Checkpoint }, options?: RequestOptions): Promise<DocumentSession>
 }
 export class DocumentSession {
   constructor(transport: CoreTransport, document: AislideDocument, options?: SessionOptions)
@@ -269,7 +268,6 @@ export class DocumentSession {
   applyGraph(slideId: string, input: { id: string; operations: GraphOperation[] }, options?: TransactionOptions): Promise<AislideDocument>
   undo(options?: RequestOptions): Promise<AislideDocument>
   redo(options?: RequestOptions): Promise<AislideDocument>
-  exportProject(options?: RequestOptions): Promise<ProjectExport>
   exportPresentation(options?: RequestOptions): Promise<PresentationExport>
   exportPowerpointInteractive(input: import('./types').PowerpointInteractiveOptions, options?: RequestOptions): Promise<import('./types').PowerpointInteractiveExport>
   exportCopilotInteractive(input: { acknowledged_experimental: true; javascript_labs?: import('./types').JavascriptLabSelection[] }, options?: RequestOptions): Promise<import('./types').CopilotInteractiveExport>

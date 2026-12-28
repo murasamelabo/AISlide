@@ -1,4 +1,5 @@
 ﻿import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { requestCore } from './core-client.mjs';
@@ -48,9 +49,8 @@ deck.slides.at(-1).elements.find((element) => element.id === 'body').text = 'The
 const measurements = await requestCore({ op: 'measure_layout', deck });
 assert.deepEqual(measurements.issues.filter((issue) => issue.severity === 'error'), []);
 const document = await requestCore({ op: 'new_document', id: `authoring-${Date.now()}`, deck });
-const exported = await requestCore({ op: 'export_project', document });
+const exported = Buffer.from((await requestCore({ op: 'export_presentation', document })).base64, 'base64');
 await mkdir(directory, { recursive: true });
-await writeFile(join(directory, 'authoring.pptx'), Buffer.from(exported.base64, 'base64'), { flag: 'wx' });
-await writeFile(join(directory, 'authoring.aislide.json'), JSON.stringify(exported.checkpoint, null, 2), { flag: 'wx' });
+await writeFile(join(directory, 'authoring.pptx'), exported, { flag: 'wx' });
 await writeFile(join(directory, 'layout.json'), JSON.stringify(measurements, null, 2), { flag: 'wx' });
-console.log(JSON.stringify({ directory, slides: deck.slides.length, shapes: catalog.shapes.length, charts: catalog.charts.length, masters: design.masters.length, layouts: design.layouts.length, sha256: exported.checkpoint.pptx_sha256 }));
+console.log(JSON.stringify({ directory, slides: deck.slides.length, shapes: catalog.shapes.length, charts: catalog.charts.length, masters: design.masters.length, layouts: design.layouts.length, sha256: createHash('sha256').update(exported).digest('hex') }));

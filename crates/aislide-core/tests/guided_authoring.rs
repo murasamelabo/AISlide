@@ -848,16 +848,21 @@ fn guided_ledger_notes_budgets_remain_independent_and_reject_invalid_modes() {
     assert!(created["document"]["deck"]["slides"][0]["notes"].as_str().unwrap().contains("作成根拠の要約"));
 }
 
+/// The document as it comes back from a copy of unsaved work.
+fn from_session_copy(document:&aislide_core::document::Document)->aislide_core::document::Document {
+    let envelope=json!({"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null});
+    serde_json::from_value(execute_request(json!({"op":"verify_session_recovery","envelope":envelope})).unwrap()["document"].clone()).unwrap()
+}
+
 #[test]
 fn guided_ledger_notes_record_is_bounded_hashed_and_recoverable() {
     use aislide_core::document::{self,Document,SessionRecovery,Transaction};
     let mut input=authoring_brief("status-report");input["authoring"]=json!({"ledger_notes":"none"});
     let created=execute_request(json!({"op":"create_guided_presentation","id":"record-lifecycle","input":input})).unwrap();
     let original:Document=serde_json::from_value(created["document"].clone()).unwrap();
-    let checkpoint=document::export(&original).unwrap();
-    let restored=document::open(checkpoint["base64"].as_str().unwrap(),serde_json::from_value(checkpoint["checkpoint"].clone()).unwrap()).unwrap();
-    assert_eq!(restored.hash,original.hash);
-    let reopened=document::open_presentation("checkpoint-native".into(),base64::Engine::decode(&base64::engine::general_purpose::STANDARD,checkpoint["base64"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(from_session_copy(&original).hash,original.hash);
+    let saved=document::export_presentation(&original).unwrap();
+    let reopened=document::open_presentation("record-native".into(),base64::Engine::decode(&base64::engine::general_purpose::STANDARD,saved["base64"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(reopened["document"]["guided_record"],created["document"]["guided_record"]);
     let changed=document::transact(&original,Transaction{expected_revision:original.revision,expected_hash:original.hash.clone(),operations:serde_json::from_value(json!([
         {"op":"replace","path":"/deck/slides/0/notes","value":"Later human explanation"},
@@ -1862,8 +1867,7 @@ fn guided_record_edits_are_structural_and_do_not_rerun_creation_checks() {
     let exported=execute_request(json!({"op":"export_presentation","document":changed})).unwrap();
     let reopened=execute_request(json!({"op":"open_presentation","id":"record-structure-reopened","base64":exported["base64"]})).unwrap();
     assert_eq!(reopened["document"]["guided_record"]["input"]["slides"][0]["support"],json!([]));
-    let checkpoint=document::export(&changed).unwrap();
-    assert_eq!(document::open(checkpoint["base64"].as_str().unwrap(),serde_json::from_value(checkpoint["checkpoint"].clone()).unwrap()).unwrap().hash,changed.hash);
+    assert_eq!(from_session_copy(&changed).hash,changed.hash);
 }
 
 #[test]
@@ -1914,15 +1918,11 @@ fn guided_record_preserves_carriage_returns_and_attribute_whitespace_exactly() {
     let exported=execute_request(json!({"op":"export_presentation","document":changed})).unwrap();
     let reopened=execute_request(json!({"op":"open_presentation","id":"record-newlines-reopened","base64":exported["base64"]})).unwrap();
     assert_eq!(reopened["document"]["guided_record"],record);
-    let checkpoint=document::export(&changed).unwrap();
-    let restored=document::open(checkpoint["base64"].as_str().unwrap(),serde_json::from_value(checkpoint["checkpoint"].clone()).unwrap()).unwrap();
-    assert_eq!(restored.hash,changed.hash);
-    let native=execute_request(json!({"op":"open_presentation","id":"record-newlines-checkpoint","base64":checkpoint["base64"]})).unwrap();
-    assert_eq!(native["document"]["guided_record"],record);
+    assert_eq!(from_session_copy(&changed).hash,changed.hash);
 }
 
 #[test]
-fn guided_record_removed_from_native_document_stays_removed_in_project_export() {
+fn guided_record_removed_from_native_document_stays_removed_in_the_file_and_in_a_session_copy() {
     use aislide_core::document::{self,Document,Transaction};
     let mut input=authoring_brief("status-report");input["authoring"]=json!({"ledger_notes":"none"});
     let created=execute_request(json!({"op":"create_guided_presentation","id":"record-removal","input":input})).unwrap();
@@ -1932,15 +1932,12 @@ fn guided_record_removed_from_native_document_stays_removed_in_project_export() 
     assert!(native.guided_record.is_some() && native.origin.is_some());
     let removed=document::transact(&native,Transaction{expected_revision:native.revision,expected_hash:native.hash.clone(),operations:serde_json::from_value(json!([{"op":"remove","path":"/guided_record"}])).unwrap()}).unwrap().document;
     let presentation=document::export_presentation(&removed).unwrap();
-    let project=document::export(&removed).unwrap();
-    for (label,base64) in [("presentation",&presentation["base64"]),("project",&project["base64"])] {
-        let reopened=execute_request(json!({"op":"open_presentation","id":"record-removal-reopened","base64":base64})).unwrap();
-        assert!(reopened["document"].get("guided_record").is_none(),"{label}");
-    }
-    let restored=document::open(project["base64"].as_str().unwrap(),serde_json::from_value(project["checkpoint"].clone()).unwrap()).unwrap();
+    let reopened=execute_request(json!({"op":"open_presentation","id":"record-removal-reopened","base64":presentation["base64"]})).unwrap();
+    assert!(reopened["document"].get("guided_record").is_none());
+    let restored=from_session_copy(&removed);
     assert_eq!(restored.hash,removed.hash);
     assert!(restored.guided_record.is_none());
-    let unchanged=document::export(&native).unwrap();
+    let unchanged=document::export_presentation(&native).unwrap();
     let reopened=execute_request(json!({"op":"open_presentation","id":"record-removal-unchanged","base64":unchanged["base64"]})).unwrap();
     assert_eq!(reopened["document"]["guided_record"],opened["document"]["guided_record"]);
 }
@@ -1964,7 +1961,7 @@ fn with_custom_xml(bytes:Vec<u8>,path:&str,xml:Vec<u8>)->Vec<u8> {
 }
 
 #[test]
-fn unrelated_custom_xml_stays_opaque_for_project_export_and_native_open() {
+fn unrelated_custom_xml_stays_opaque_when_saved_and_opened() {
     use aislide_core::{document::{self,Document},package::Package};
     use base64::{Engine,engine::general_purpose::STANDARD};
     let plain=plain_pptx();
@@ -1972,10 +1969,9 @@ fn unrelated_custom_xml_stays_opaque_for_project_export_and_native_open() {
     let bytes=with_custom_xml(plain,"customXml/vendor1.xml",vendor.clone());
     let imported:Document=serde_json::from_value(document::open_presentation("vendor-plain".into(),bytes).unwrap()["document"].clone()).unwrap();
     assert!(imported.guided_record.is_none());
-    let project=document::export(&imported).unwrap();
-    let restored=document::open(project["base64"].as_str().unwrap(),serde_json::from_value(project["checkpoint"].clone()).unwrap()).unwrap();
-    assert_eq!(restored.hash,imported.hash);
-    assert_eq!(Package::open(STANDARD.decode(project["base64"].as_str().unwrap()).unwrap()).unwrap().part("customXml/vendor1.xml").unwrap(),vendor.as_slice());
+    assert_eq!(from_session_copy(&imported).hash,imported.hash);
+    let saved=document::export_presentation(&imported).unwrap();
+    assert_eq!(Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap().part("customXml/vendor1.xml").unwrap(),vendor.as_slice());
 
     let mut input=authoring_brief("status-report");input["authoring"]=json!({"ledger_notes":"none"});
     let created=execute_request(json!({"op":"create_guided_presentation","id":"vendor-record","input":input})).unwrap();
@@ -1983,9 +1979,9 @@ fn unrelated_custom_xml_stays_opaque_for_project_export_and_native_open() {
     let opened=document::open_presentation("vendor-native".into(),with_custom_xml(exported,"customXml/vendor1.xml",vendor.clone())).unwrap();
     assert_eq!(opened["document"]["guided_record"],created["document"]["guided_record"]);
     let native:Document=serde_json::from_value(opened["document"].clone()).unwrap();
-    let project=document::export(&native).unwrap();
-    assert_eq!(document::open(project["base64"].as_str().unwrap(),serde_json::from_value(project["checkpoint"].clone()).unwrap()).unwrap().hash,native.hash);
-    assert_eq!(Package::open(STANDARD.decode(project["base64"].as_str().unwrap()).unwrap()).unwrap().part("customXml/vendor1.xml").unwrap(),vendor.as_slice());
+    assert_eq!(from_session_copy(&native).hash,native.hash);
+    let saved=document::export_presentation(&native).unwrap();
+    assert_eq!(Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap().part("customXml/vendor1.xml").unwrap(),vendor.as_slice());
 }
 
 #[test]

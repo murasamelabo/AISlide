@@ -112,7 +112,7 @@ test('editor controls have no serious automated accessibility violations', async
   expect(results.violations.filter((violation) => ['serious', 'critical'].includes(violation.impact ?? ''))).toEqual([]);
 });
 
-test('a standard PPTX restores its own title without a scene checkpoint', async ({ page }) => {
+test('a standard PPTX restores its own title', async ({ page }) => {
   await openSample(page);
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
   const headers = { Origin: new URL(page.url()).origin };

@@ -1000,7 +1000,7 @@ fn review31_hanging_bullets_reserve_continuation_margin_before_export() {
             let checked = execute_request(json!({"op":"preflight_presentation","document":document})).unwrap();
             assert!(checked["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "TEXT_OVERFLOW"));
             let error = execute_request(json!({"op":"export_presentation","document":document})).unwrap_err().to_string();
-            assert!(error.contains("project export blocked by TEXT_OVERFLOW"), "{error}");
+            assert!(error.contains("export blocked by TEXT_OVERFLOW"), "{error}");
         }
     }
 }
@@ -1058,7 +1058,7 @@ fn review31_exhausted_continuation_width_is_overflow_even_for_small_runs() {
         assert_eq!(measured["measurements"][0]["overflow"], true, "{measured}");
         let document = execute_request(json!({"op":"new_document","id":"exhausted-continuation","deck":deck(input)})).unwrap();
         let error = execute_request(json!({"op":"export_presentation","document":document})).unwrap_err().to_string();
-        assert!(error.contains("project export blocked by TEXT_OVERFLOW"), "{error}");
+        assert!(error.contains("export blocked by TEXT_OVERFLOW"), "{error}");
     }
 }
 

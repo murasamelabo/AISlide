@@ -2433,12 +2433,11 @@ test('a report with many photos can be changed and undone', async () => {
   assert.deepEqual([session.canRedo, session.historyBoundary], [false, null]);
 });
 
-test('one PPTX opens, edits and saves without a checkpoint file', async () => {
+test('one PPTX opens, edits and saves', async () => {
   const client = new AislideClient(requestCore);
   const compiled = await client.request({ op: 'compile', report: await client.request({ op: 'sample' }) });
   const session = await client.createDocument({ id: 'single-pptx-client', deck: compiled.deck });
   const exported = await session.exportPresentation();
-  assert.equal(exported.checkpoint, undefined);
   const opened = await client.openPresentation('single-pptx-reopened', exported.base64);
   assert.equal(opened.session.document.deck.slides.length, 12);
   assert.equal(opened.session.document.origin.native, true);
@@ -2471,12 +2470,14 @@ test('authoring APIs share revision guards, theme inheritance and undo', async (
   assert.equal(session.revision, 4);
   await session.undo();
   assert.equal(session.document.deck.design.theme.colors.accent1, design.theme.colors.accent1);
-  const exported = await session.exportProject();
-  assert.equal((await client.openProject(exported)).document.hash, session.document.hash);
-  await assert.rejects(() => client.openProject({ ...exported, checkpoint: { ...exported.checkpoint, version: 1 } }), /PROJECT_FROM_EARLIER_VERSION.*open the \.pptx/);
+  assert.equal((await client.recoverSession(session.recoveryEnvelope)).document.hash, session.document.hash);
+  const exported = await session.exportPresentation();
+  const reopened = (await client.openPresentation('authoring-api-reopened', exported.base64)).session.document.deck;
+  assert.equal(reopened.design.theme.colors.accent1, design.theme.colors.accent1);
+  assert.equal(reopened.slides[0].elements.at(-1).preset, 'ellipse');
 });
 
-test('portable client ingests, edits, undoes and restores a source-bound project without a GUI', async () => {
+test('portable client ingests, edits, undoes and restores a source-bound presentation without a GUI', async () => {
   const client = new AislideClient(requestCore);
   const source = await client.ingest({ format: 'csv', name: 'fixture.csv', base64: Buffer.from('Quarter,Value\nQ1,-2\nQ2,0\nQ3,12\n').toString('base64') });
   const result = await client.dataReport(source, { title: 'Provided values', period: 'Fixture', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 3, chart_kind: 'column' });
@@ -2493,11 +2494,12 @@ test('portable client ingests, edits, undoes and restores a source-bound project
   assert.equal(session.document.deck.slides[3].elements[index].x, 64);
   await session.redo();
   assert.equal(session.document.deck.slides[3].elements[index].x, 80);
-  const bundle = await session.exportProject();
-  assert.equal(Buffer.from(bundle.base64, 'base64').subarray(0, 2).toString(), 'PK');
-  const restored = await client.openProject(bundle);
-  assert.deepEqual(restored.document, session.document);
-  assert.equal(restored.document.sources[0].sha256, source.sha256);
+  assert.deepEqual((await client.recoverSession(session.recoveryEnvelope)).document, session.document);
+  const exported = await session.exportPresentation();
+  assert.equal(Buffer.from(exported.base64, 'base64').subarray(0, 2).toString(), 'PK');
+  const reopened = (await client.openPresentation('client-fixture-reopened', exported.base64)).session.document;
+  for (const field of ['sources', 'bindings', 'report']) assert.deepEqual(reopened[field], session.document[field], field);
+  assert.equal(reopened.sources[0].sha256, source.sha256);
   const controller = new AbortController(); controller.abort();
   const before = session.document;
   await assert.rejects(() => session.transact([{ op: 'replace', path: '/deck/title', value: 'Cancelled' }], { signal: controller.signal }));

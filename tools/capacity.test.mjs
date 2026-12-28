@@ -95,7 +95,6 @@ test('G38 real CLI SDK lifecycle measures 64 and 128 synthetic slides', { timeou
     assert.equal(session.document.hash, original.hash);
     await session.redo(); await session.undo();
     const exported = await measure('export_ms', () => session.exportPresentation());
-    assert.equal(exported.checkpoint, undefined);
     const reopened = await measure('open_ms', () => client.openPresentation(`g38-open-${count}`, exported.base64));
     assert.equal(reopened.session.document.deck.slides.length, count);
     await measure('native_edit_ms', () => reopened.session.transact([{ op: 'replace', path: '/deck/slides/0/elements/2/text', value: 'Synthetic edit' }]));

@@ -788,7 +788,6 @@ test('native WebView authoring and generation use shared edits, inheritance and 
   assert.equal(cancelled.acknowledged, true, 'Immediate native cancellation must reach its request');
   assert.match(cancelled.result, /cancelled/i);
   await expect(page.getByRole('button', { name: 'Open PPTX', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Open project', exact: true })).toHaveCount(0);
   const standalone = await page.evaluate(async () => {
     const request = (request) => window.__TAURI_INTERNALS__.invoke('core_request', { operationId: crypto.randomUUID(), request });
     const report = await request({ op: 'sample' });
@@ -796,9 +795,8 @@ test('native WebView authoring and generation use shared edits, inheritance and 
     compiled.deck.title = 'Native single-file PPTX';
     const document = await request({ op: 'new_document', id: 'native-single-file', deck: compiled.deck });
     const exported = await request({ op: 'export_presentation', document });
-    return { base64: exported.base64, hasCheckpoint: 'checkpoint' in exported };
+    return { base64: exported.base64 };
   });
-  assert.equal(standalone.hasCheckpoint, false);
   await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'native-single-file.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from(standalone.base64, 'base64') });
   await page.getByRole('dialog', { name: 'Unsaved changes', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
   await expect(page.locator('.document-name strong')).toHaveText('Native single-file PPTX');
@@ -812,7 +810,6 @@ test('native WebView authoring and generation use shared edits, inheritance and 
   await expect(page.locator('.canvas-workspace .slide-text').filter({ hasText: 'Quarterly performance' })).toBeVisible();
   await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'protected.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) });
   await expect(page.getByRole('alert')).toContainText('encrypted');
-  await expect(page.getByRole('alert')).not.toContainText('checkpoint');
   await expect(page.locator('.document-name strong')).toHaveText('Native single-file PPTX');
   await page.screenshot({ path: join(root, '.artifacts/single-pptx-native.png') });
   await page.getByRole('button', { name: 'Dismiss error', exact: true }).click();

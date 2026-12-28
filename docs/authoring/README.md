@@ -1233,7 +1233,7 @@ limit at export. Record storage does not consume the note budget.
 except duplicated `speaker_notes`. Its `input.slides` holds the original
 per-slide ledger, including support and numeric declarations; `input.evidence`
 holds all declared evidence. It participates in document hashing, transactions,
-Undo, recovery, and checkpoint save/open. Native PPTX save/open retains it in
+Undo and recovery. Native PPTX save/open retains it in
 `customXml/aislide-provenanceN.xml` (`urn:aislide:provenance:3`). Retrieve it via
 MCP `get_document({deck_id})` or SDK `session.document.guided_record` after creation
 or reopening. It is a creation snapshot, not continuously synchronized or proof
@@ -1248,8 +1248,8 @@ provenance XML and rejects it unless it reproduces the metadata exactly, so a
 saved PPTX stays reopenable. CR, CRLF and whitespace in object keys are written
 as character references and roundtrip unchanged. These structural checks do not
 rerun content rules, so later rule changes do not make saved files unopenable.
-Removing `/guided_record` by transaction also removes it from both
-`export_presentation` and `export_project` PPTX output, including documents
+Removing `/guided_record` by transaction also removes it from the PPTX that
+`export_presentation` writes, including documents
 opened from a PPTX that carried a record; this reflects current state and does
 not erase earlier files or history. Only Custom XML whose root element uses the
 AISlide provenance namespace (compared after XML character-reference decoding,

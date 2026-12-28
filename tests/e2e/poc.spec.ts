@@ -137,9 +137,7 @@ test('protected PPTX gives an explicit format error and keeps the current docume
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
   await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'protected.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) });
   await expect(page.getByRole('alert')).toContainText('encrypted');
-  await expect(page.getByRole('alert')).not.toContainText('checkpoint');
   await expect(page.locator('.document-name strong')).toHaveText('Quarterly performance');
-  await expect(page.getByRole('button', { name: 'Open project', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Save scene JSON', exact: true })).toHaveCount(0);
 });
 

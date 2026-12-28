@@ -3671,8 +3671,9 @@ fn the_bars_of_a_report_run_as_it_says() {
         for (options, expected) in [(json!({}), true), (json!({"category_axis": {"reverse": true}}), true), (json!({"category_axis": {"reverse": false}}), false), (json!({"category_axis": {"reverse": false, "label_position": "low"}}), false)] {
             let document = made(&bars(options.clone()), design);
             assert_eq!(document["report"]["sections"][0]["chart"].get("options").cloned().unwrap_or(json!({})), options, "{design}");
-            let saved = execute_request(json!({"op":"export_project","document":document})).unwrap();
-            let opened = execute_request(json!({"op":"open_project","base64":saved["base64"],"checkpoint":saved["checkpoint"]})).unwrap();
+            let saved = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+            let opened = execute_request(json!({"op":"open_presentation","id":"opened","base64":saved["base64"]})).unwrap()["document"].clone();
+            assert_eq!(opened["report"]["sections"][0]["chart"], document["report"]["sections"][0]["chart"], "{design}: {options}");
             let again = execute_request(json!({"op":"update_report","document":opened,"expected_revision":opened["revision"],"report":opened["report"]})).unwrap()["document"].clone();
             assert_eq!([&document, &opened, &again].map(turned), [expected; 3], "{design}: {options}");
         }

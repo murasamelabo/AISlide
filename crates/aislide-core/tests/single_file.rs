@@ -535,7 +535,6 @@ fn pptx_alone_restores_native_theme_layout_text_shapes_and_notes() {
     assert_eq!(restored["slides"][0]["notes"], deck["slides"][0]["notes"]);
     let saved = execute_request(json!({"op":"export_presentation","document":opened["document"]})).unwrap();
     assert_eq!(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap(), bytes);
-    assert!(saved.get("checkpoint").is_none());
 }
 
 #[test]
@@ -565,34 +564,31 @@ fn unknown_package_parts_survive_supported_single_file_edits() {
 }
 
 #[test]
-fn an_opened_document_keeps_its_origin_in_transactions_and_projects() {
+fn an_opened_document_keeps_its_origin_in_transactions_and_session_copies() {
     let mut parts = Package::open(exported(authored())).unwrap().parts().clone();
     parts.insert("ppt/opaque/vendor.bin".into(), vec![0, 17, 254, 255]);
     let bytes = Package::from_parts(parts).unwrap().save().unwrap();
     let document = execute_request(json!({"op":"open_presentation","id":"origin","base64":STANDARD.encode(&bytes)})).unwrap()["document"].clone();
-    let project = execute_request(json!({"op":"export_project","document":document})).unwrap();
-    assert_eq!(STANDARD.decode(project["base64"].as_str().unwrap()).unwrap(), bytes);
+    let saved = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
+    assert_eq!(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap(), bytes);
     let detached = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"remove","path":"/origin"}]}})).unwrap_err().to_string();
     assert!(detached.contains("import origin cannot be attached, detached or replaced"), "{detached}");
-    let restored = execute_request(json!({"op":"open_project","base64":project["base64"],"checkpoint":project["checkpoint"]})).unwrap();
-    assert_eq!(restored, document);
+    let restored = execute_request(json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null}})).unwrap();
+    assert_eq!(restored["document"], document);
 }
 
 /// Earlier versions had a second reader of PPTX files. Its documents say `native:false`, or nothing.
 #[test]
 fn a_document_of_the_reader_of_earlier_versions_is_refused_and_told_the_way_out() {
     let document = execute_request(json!({"op":"open_presentation","id":"earlier","base64":STANDARD.encode(exported(authored()))})).unwrap()["document"].clone();
-    let project = execute_request(json!({"op":"export_project","document":document})).unwrap();
     let requests = |document: &Value| {
-        let mut checkpoint = project["checkpoint"].clone();
-        checkpoint["document"] = document.clone();
         let (deck, origin) = (&document["deck"], &document["origin"]);
         let design = &deck["design"];
         [
             json!({"op":"verify_recovery","document":document}),
             json!({"op":"export_presentation","document":document}),
             json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck/title","value":"Another title"}]}}),
-            json!({"op":"open_project","base64":project["base64"],"checkpoint":checkpoint}),
+            json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null}}),
             json!({"op":"apply_design_preset","deck":deck,"origin":origin,"preset_id":"trust"}),
             json!({"op":"update_design","deck":deck,"origin":origin,"design":design}),
             json!({"op":"apply_theme","deck":deck,"origin":origin,"theme":design["theme"]}),
@@ -612,11 +608,10 @@ fn a_document_of_the_reader_of_earlier_versions_is_refused_and_told_the_way_out(
 }
 
 #[test]
-fn protected_or_legacy_containers_are_identified_before_zip_or_checkpoint_errors() {
+fn protected_or_legacy_containers_are_identified_before_zip_errors() {
     let bytes = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0];
     let error = execute_request(json!({"op":"open_presentation","id":"protected","base64":STANDARD.encode(bytes)})).unwrap_err().to_string();
     assert!(error.contains("encrypted") && error.contains("legacy"), "{error}");
-    assert!(!error.contains("checkpoint"), "{error}");
 }
 
 #[test]
@@ -698,7 +693,6 @@ fn sources_and_bindings_travel_inside_pptx_without_an_embedded_deck_snapshot() {
     let report = execute_request(json!({"op":"data_report","source":source,"mapping":{"title":"Source-bound single file","period":"Synthetic fixture","table_index":0,"category_column":0,"value_columns":[1],"row_start":0,"row_count":2,"chart_kind":"column"}})).unwrap();
     let document = execute_request(json!({"op":"new_document","id":"sources","deck":report["compiled"]["deck"],"sources":[source],"bindings":report["bindings"]})).unwrap();
     let saved = execute_request(json!({"op":"export_presentation","document":document})).unwrap();
-    assert!(saved.get("checkpoint").is_none());
     let package = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
     let metadata: Vec<_> = package.parts().iter().filter(|(name, _)| name.starts_with("customXml/") && name.ends_with(".xml")).collect();
     assert!(!metadata.is_empty());
@@ -708,7 +702,7 @@ fn sources_and_bindings_travel_inside_pptx_without_an_embedded_deck_snapshot() {
     assert_eq!(opened["document"]["bindings"].as_array().unwrap().len(), report["bindings"].as_array().unwrap().len());
     assert!(opened["document"]["bindings"].as_array().unwrap().iter().all(|binding| binding["stale"] == false));
     let reexported = execute_request(json!({"op":"export_presentation","document":opened["document"]})).unwrap();
-    assert!(reexported["base64"] == saved["base64"], "unmodified single-file project must remain byte-identical");
+    assert!(reexported["base64"] == saved["base64"], "an unmodified single file must remain byte-identical");
 }
 
 #[test]

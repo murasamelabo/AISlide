@@ -2,13 +2,13 @@
 
 This private, transport-independent client is shared by Studio and MCP. Rust owns schemas, layouts, transactions, validation, and PPTX behavior; the client only manages transport and bounded session history. It is not published to npm.
 
-The normal file workflow is `client.openPresentation(id, pptxBase64)` and `session.exportPresentation()`. It uses one standard PPTX and retains the report, the sources and their bindings internally; `warnings` of the export say that the report is in the file, and `session.exportCleanCopy({ new_document_id, confirmed: true })` makes a copy to give away without them. Current native XML is always authoritative. `openProject()` / `exportProject()` below also keep the whole document in a [project file](../../docs/api.md#project-files) and are not required for normal editing.
+The normal file workflow is `client.openPresentation(id, pptxBase64)` and `session.exportPresentation()`. It uses one standard PPTX and retains the report, the sources and their bindings internally; `warnings` of the export say that the report is in the file, and `session.exportCleanCopy({ new_document_id, confirmed: true })` makes a copy to give away without them. Current native XML is always authoritative.
 
 ```js
 const opened = await client.openPresentation('document-id', pptxBase64);
 const session = opened.session;
 const exported = await session.exportPresentation();
-// exported.base64 is one .pptx; there is no external checkpoint.
+// exported.base64 is one .pptx, and all that has to be kept.
 ```
 
 ```js
@@ -33,14 +33,14 @@ await session.transact([
   { op: 'replace', path: '/deck/slides/0/background', value: 'EDF3F0' },
 ], { expectedRevision: session.revision });
 await session.undo();
-const exported = await session.exportProject();
-const restored = await client.openProject(exported);
+const exported = await session.exportPresentation();
+const { session: restored } = await client.openPresentation('restored', exported.base64);
 console.log(restored.revision, restored.document.sources[0].sha256);
 ```
 
 The transport is `(request, { signal }?) => Promise<JSON>`. The Node bridge runs the fixed compiled CLI without a shell. Studio supplies its same-origin development HTTP or Tauri IPC transport. An aborted or failed request never commits client state; calls are serialized per session.
 
-`session.document` returns a clone. `session.revision`, `session.hash` and `session.slideCount` read one value without copying the document, and `session.view` is the document as the session holds it, for reading only: a copy of a deck with pictures takes tens of milliseconds. A session made with `copyResults: false` (or by a client made with it) resolves its changing methods to that same document instead of a copy; the caller must not change it. `transact()` uses RFC 6902 JSON Patch against `{deck, sources, bindings, parts?, report, origin?}`, with explicit revision and hash preconditions in Rust. Operations on a batch are atomic. Undo/Redo receipts also pass through the normal transaction checks; they are not authorization capabilities. History is limited to 30 receipts and an approximate serialized-size cap, and is not persisted in checkpoints.
+`session.document` returns a clone. `session.revision`, `session.hash` and `session.slideCount` read one value without copying the document, and `session.view` is the document as the session holds it, for reading only: a copy of a deck with pictures takes tens of milliseconds. A session made with `copyResults: false` (or by a client made with it) resolves its changing methods to that same document instead of a copy; the caller must not change it. `transact()` uses RFC 6902 JSON Patch against `{deck, sources, bindings, parts?, report, origin?}`, with explicit revision and hash preconditions in Rust. Operations on a batch are atomic. Undo/Redo receipts also pass through the normal transaction checks; they are not authorization capabilities. History is limited to 30 receipts and an approximate serialized-size cap, and is not saved in the PPTX.
 
 ## Workspace Commands
 
@@ -420,8 +420,8 @@ A slide whose section says the same stays as it is, with everything that was edi
 
 `client.authoringCapabilities()` and `client.designCapabilities()` expose operation limits and supported subsets. The object catalog has 24 chart kinds: 18 classic and six chartEx; see the [chartEx guide](../../docs/authoring/chart-ex.md) for the histogram Office/schema compatibility exception. The `color` of a chart series is optional: without it the core takes the next theme accent. New charts get a designed look in `options.style`, which the resulting document contains; see [the look of new charts](../../docs/authoring/chart-look.md). Full method signatures and payloads are in [index.d.mts](index.d.mts) and [types.ts](types.ts), including search/replacement, selection, image/table/vector editing, bounded Boolean operations, review and comments. See [capability discovery](../../docs/api.md#capability-discovery), [local proofing](../../docs/authoring/proofing-format-painter.md), [document fonts](../../docs/authoring/fonts.md) and [master fields and themes](../../docs/authoring/master-fields-themes.md) for scoped contracts rather than assuming general Office parity.
 
-`exportProject()` rejects stale source bindings and measured text errors in newly authored documents. It returns PPTX base64 and a hash-bound checkpoint, but does not itself write to disk. The native application and MCP use create-new publication. Browser downloads can require permission for multiple files.
+`exportPresentation()` rejects stale source bindings and measured text errors in newly authored documents. It returns PPTX base64, but does not itself write to disk. The native application and MCP use create-new publication.
 
 `openPresentation(id, base64)` returns a session that keeps the original archive, and the warnings of the reader. Edits that the file cannot take fail before state commits. An opened document cannot detach or change its origin within a transaction; create a new document for authoring.
 
-Sources and checkpoints can contain private input data. Store them with the same care as the source presentation. Unkeyed SHA-256 hashes prove neither identity nor factual truth. `openProject()` opens a project with exactly the PPTX that was saved with it, and only one of the current project version. For a project of an earlier version, open its PPTX with `openPresentation()`.
+A saved PPTX and a recovery envelope can contain private input data. Store them with the same care as the sources. Unkeyed SHA-256 hashes prove neither identity nor factual truth.
