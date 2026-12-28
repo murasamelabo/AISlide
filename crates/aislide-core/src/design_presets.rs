@@ -102,7 +102,7 @@ pub(crate) fn recognize_edited(design: &Design) -> Option<(Geometry, &SlideLayou
     let own = |id: &str| design.layouts.iter().find(|layout| layout.id == id && layout.master_id == "preset-master");
     let holds = |element: &Element, template: &Element| match (element, template) {
         (Element::Text { width, height, font_size, format, .. }, Element::Text { format: offered, .. }) => format.placeholder == offered.placeholder
-            && (offered.placeholder.as_ref().is_some_and(|placeholder| placeholder.index == crate::preset_stages::NUMERAL) || *width >= 8.0 * font_size && *height >= 1.15 * font_size),
+            && (offered.placeholder.as_ref().is_some_and(|placeholder| placeholder.index == crate::preset_stages::NUMERAL) || *width >= 8.0 * font_size && *height >= crate::rich_text::open_line(*font_size)),
         _ => false,
     };
     let filled = |template: &Element| matches!(template, Element::Text { format, .. } if format.placeholder.is_some()) && crate::fields::special(template).is_none();

@@ -671,7 +671,7 @@ pub(crate) fn read_native(table: roxmltree::Node<'_, '_>, width: f64, height: f6
                 for paragraph in &mut paragraphs {
                     if paragraph.alignment == Some(crate::model::TextAlign::Left) { paragraph.alignment = None; }
                     if paragraph.bullet == Some(crate::model::Bullet::None) { paragraph.bullet = None; }
-                    if paragraph.line_spacing == Some(crate::rich_text::Spacing::Percent(115000)) { paragraph.line_spacing = None; }
+                    if paragraph.line_spacing == Some(crate::rich_text::OPEN) { paragraph.line_spacing = None; }
                     for run in &mut paragraph.runs { run.style = style_difference(run.style.clone(),&base); }
                 }
                 let simple = paragraphs.iter().all(|paragraph| paragraph.runs.len() == 1 && {

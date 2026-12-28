@@ -1623,7 +1623,7 @@ mod chart_styled;
 pub(crate) use chart_styled::NOTICE as STYLED_CHART_NOTICE;
 
 fn chart_text_extent(fonts: &mut FontSystem, text: &str, size: f64, family: &str) -> f64 {
-    let mut buffer = Buffer::new(fonts, Metrics::new(size as f32, size as f32 * 1.15));
+    let mut buffer = Buffer::new(fonts, Metrics::new(size as f32, crate::rich_text::open_line(size) as f32));
     buffer.set_size(None, None);
     buffer.set_text(text, &Attrs::new().family(Family::Name(family)), Shaping::Advanced, None);
     buffer.shape_until_scroll(fonts, false);

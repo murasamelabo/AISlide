@@ -14,8 +14,6 @@ use extended::{Form, Marks};
 /// What the preview of a styled chart cannot promise. Preflight sums these notices up.
 pub(crate) const NOTICE: &str = "The chart preview draws the sizes, gaps and label places of the file; Office chooses its own axis steps, line breaks and plot size (exported PPTX retains editable native OOXML charts; do not replace with hand-drawn shapes)";
 
-/// Height of a line of text in text sizes, as `Scene::text` sets it.
-const LINE: f64 = 1.15;
 /// Pixels of one point, the unit of line widths and marker sizes in the file.
 const POINT: f64 = 96.0 / 72.0;
 /// Names above or below a plot take at most this many lines before some of them are left out.
@@ -131,7 +129,8 @@ impl<'a> Board<'a, '_, '_> {
     /// The number formats of the labels on the first and on the second axis.
     fn formats(look: Look<'_>) -> [Option<String>; 2] { [ChartAxis::Primary, ChartAxis::Secondary].map(|axis| look.label_format(axis)) }
 
-    fn line(&self) -> f64 { self.size * LINE }
+    /// Height of a line of text, as `Scene::text` sets it.
+    fn line(&self) -> f64 { crate::rich_text::open_line(self.size) }
 
     /// The pieces of a text that cannot be parted, by their first byte, with their widths. Every try of a layout measures the same names.
     fn clusters(&mut self, text: &str, bold: bool) -> Rc<[(usize, f64)]> {

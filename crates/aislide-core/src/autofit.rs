@@ -11,7 +11,8 @@ const WHOLE: u32 = 100_000;
 /// PowerPoint shrinks a text in steps of 7.5% and stops at a quarter of its size.
 const STEP: u32 = 7_500;
 const SMALLEST: u32 = 25_000;
-/// How much higher than here PowerPoint may set the lines of a text.
+/// How much higher than here PowerPoint may set the lines of a text. This covers that a percentage counts in lines of about 1.2 times the text
+/// size there and in `rich_text::SINGLE` here, and leaves a little for other differences.
 const LINES: f64 = 1.25;
 
 /// In thousandths of a percent, as the file has them.

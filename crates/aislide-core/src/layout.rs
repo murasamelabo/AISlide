@@ -99,7 +99,7 @@ fn shape_plain(fonts: &mut FontSystem, slide: &str, id: &str, text: &str, width:
     tests::SHAPED.with(|shaped| shaped.set(shaped.get() + 1));
     let family = crate::fonts::requested_family(text, format.font_family.as_deref(), theme);
     let available_width = width - if format.bullet == Bullet::None { 0.0 } else { size };
-    let mut buffer = Buffer::new(fonts, Metrics::new(size as f32, (size * 1.15) as f32));
+    let mut buffer = Buffer::new(fonts, Metrics::new(size as f32, crate::rich_text::open_line(size) as f32));
     buffer.set_size(Some(available_width.max(1.0) as f32), None);
     buffer.set_wrap(Wrap::WordOrGlyph);
     buffer.set_text(text, &Attrs::new().family(Family::Name(family)).weight(crate::fonts::weight(fonts, family, bold, format.italic)).style(if format.italic { Style::Italic } else { Style::Normal }), Shaping::Advanced, None);

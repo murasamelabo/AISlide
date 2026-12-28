@@ -266,7 +266,7 @@ pub(crate) fn follow_layout(elements: &mut [Element], layout: &SlideLayout, rewr
         for paragraph in &mut format.paragraphs {
             if paragraph.alignment == Some(format.alignment) { paragraph.alignment = None; }
             if paragraph.bullet == Some(format.bullet) { paragraph.bullet = None; }
-            if paragraph.line_spacing == Some(crate::rich_text::Spacing::Percent(115000)) { paragraph.line_spacing = None; }
+            if paragraph.line_spacing == Some(crate::rich_text::OPEN) { paragraph.line_spacing = None; }
             for run in &mut paragraph.runs { run.style.drop_frame_style(&frame); }
         }
         if crate::canonical::bytes(&own)? == crate::canonical::bytes(&inherit(&own, template))? && rewritable(&own) { *element = own; }

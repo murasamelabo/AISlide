@@ -10,7 +10,7 @@ use crate::{
     graphs::GraphIcon,
     layout_patterns::{heights::{level, Need}, PlacedSlot},
     model::{Element, TextAlign, TextPadding, VerticalAlign},
-    rich_text::{plain_text, RichParagraph, Spacing},
+    rich_text::{open_line, plain_text, RichParagraph, Spacing},
     visual::VisualStyle,
     Error, Result,
 };
@@ -136,7 +136,7 @@ fn value_sizes(values: &[&str], found: &[f64], large: f64) -> Vec<f64> {
 }
 
 /// Height of the frame of a value, which is one line high.
-pub(crate) fn value_height(size: f64) -> f64 { (size * 1.15 + 2.0).ceil() }
+pub(crate) fn value_height(size: f64) -> f64 { (open_line(size) + 2.0).ceil() }
 
 /// The number that a label brings along: `STEP 2`, `2. Test`, `②`.
 fn numbered(label: &str) -> Option<usize> {
@@ -770,9 +770,9 @@ impl Page<'_> {
         // No words of a slide may be larger than 400 px.
         let (smallest, largest) = (self.size(), largest.min(HERO * self.vertical().max(1.0)).min(400.0));
         // One line, whatever the digits: a value on two lines is read as two values.
-        let mut size = if height >= smallest * 1.15 && width > smallest { largest } else { 0.0 };
+        let mut size = if height >= open_line(smallest) && width > smallest { largest } else { 0.0 };
         while size >= smallest - 1e-9 {
-            if !crate::layout::graph_rich_metrics(value, width, height.min(size * 1.15 + 1.0), size, true, &text_format(self.value_words(value, size), self.value_look(size)), self.theme)?.overflow { return Ok(size); }
+            if !crate::layout::graph_rich_metrics(value, width, height.min(open_line(size) + 1.0), size, true, &text_format(self.value_words(value, size), self.value_look(size)), self.theme)?.overflow { return Ok(size); }
             size -= 2.0;
         }
         Err(Error::Invalid(format!("metric value in {}-{} does not fit at {smallest}px with its label; use a larger slot, fewer metrics or a shorter label", self.id, slot.id)))

@@ -70,7 +70,7 @@ impl Body {
         let ([across, down], even) = if contained { ([1.0, 1.0], scale[0].min(scale[1]).min(1.0)) } else { (scale, 1.0) };
         let hint = text_hint();
         let [across, down] = hint.map_or([across, down], |hint| [across * hint.horizontal, down * hint.vertical]);
-        Self { theme, across, down, even, text: hint.map_or(1.0, |hint| hint.horizontal.min(hint.vertical)), floor: hint.map_or(0.0, |hint| hint.floor), line: hint.map_or(0.0, |hint| hint.line_spacing + hint.paragraph_spacing).max(1.35), width: CANVAS[0] * across, height: (CANVAS[1] - TITLE_BAND) * down, edge: EDGE[usize::from(layout.is_some_and(|layout| !layout.show_title))] }
+        Self { theme, across, down, even, text: hint.map_or(1.0, |hint| hint.horizontal.min(hint.vertical)), floor: hint.map_or(0.0, |hint| hint.floor), line: hint.map_or(0.0, |hint| crate::rich_text::line_height(1.0, Some(hint.line_spacing), 0.0) + hint.paragraph_spacing).max(1.35), width: CANVAS[0] * across, height: (CANVAS[1] - TITLE_BAND) * down, edge: EDGE[usize::from(layout.is_some_and(|layout| !layout.show_title))] }
     }
 
     fn point(&self, [x, y]: [f64; 2]) -> [f64; 2] { [x / self.across, TITLE_BAND + y / self.down] }

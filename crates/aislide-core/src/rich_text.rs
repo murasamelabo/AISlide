@@ -137,15 +137,31 @@ pub(crate) fn scale_measures(paragraph: &mut RichParagraph, factor: f64) {
     }
 }
 
-/// The largest size of a paragraph and the height of its lines. `reduction` is what a spacing in percent loses in a text that PowerPoint
-/// shrank to fit its frame (`autofit`).
+/// What a line spacing of 100% is, as a multiple of the text size.
+pub(crate) const SINGLE: f64 = 1.0;
+
+/// The line spacing of a text that states none, in 1/1000 percent.
+pub(crate) const OPEN_PERCENT: u32 = 115_000;
+pub(crate) const OPEN: Spacing = Spacing::Percent(OPEN_PERCENT);
+
+/// The height of one line of text of `size`: a percentage counts in single lines (`SINGLE`), and a text that states nothing has the spacing
+/// `OPEN`. No line is lower than its text, before `reduction`: what a spacing in percent loses in a text that PowerPoint shrank to fit its frame
+/// (`autofit`). The layout, the drawing of lines and the estimates use this. The area of a highlight (`render`) and the reserve for the texts of a
+/// graph (`graphs::LINE_RESERVE`) have factors of their own; Studio has the same rule in `design.ts`.
+pub(crate) fn line_height(size: f64, spacing: Option<Spacing>, reduction: f64) -> f64 {
+    match spacing.unwrap_or(OPEN) {
+        Spacing::Percent(value) => (size * SINGLE * value as f64 / 100000.0).max(size) - size * SINGLE * reduction,
+        Spacing::Points(value) => (value as f64 / 75.0).max(size),
+    }
+}
+
+/// The height of one line of text of `size` that states no spacing. With a number of lines in place of the size it is their height in text sizes.
+pub(crate) fn open_line(size: f64) -> f64 { size * line_height(1.0, None, 0.0) }
+
+/// The largest size of a paragraph and the height of its lines (`line_height`).
 pub(crate) fn paragraph_metrics(styles: &[RunStyle], fallback: f64, spacing: Option<Spacing>, reduction: f64) -> (f64, f64) {
     let maximum = styles.iter().filter_map(|style| style.font_size).reduce(f64::max).unwrap_or(fallback);
-    let height = match spacing.unwrap_or(Spacing::Percent(115000)) {
-        Spacing::Percent(value) => (maximum * value as f64 / 100000.0).max(maximum) - maximum * reduction,
-        Spacing::Points(value) => (value as f64 / 75.0).max(maximum),
-    };
-    (maximum, height)
+    (maximum, line_height(maximum, spacing, reduction))
 }
 
 std::thread_local! { static EARLIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -702,4 +718,53 @@ pub fn replace_text_content_with_warnings(mut element: Element, replacement: Str
     result.push(paragraph); format.paragraphs = result; *text = replacement;
     validate_element(&element)?;
     Ok((element, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_height_counts_percent_in_single_lines() {
+        for size in [8.0, 12.5, 24.0, 33.3, 120.0] {
+            assert_eq!(line_height(size, None, 0.0), line_height(size, Some(OPEN), 0.0), "{size}: an open spacing");
+            assert_eq!(line_height(size, Some(Spacing::Percent(200_000)), 0.0), size * SINGLE * 2.0, "{size}: two single lines");
+        }
+        assert_eq!(line_height(24.0, None, 0.0), 24.0 * 115_000.0 / 100_000.0);
+        assert_eq!(line_height(24.0, Some(Spacing::Percent(130_000)), 0.0), 24.0 * 130_000.0 / 100_000.0);
+        assert_eq!(line_height(24.0, Some(Spacing::Percent(90_000)), 0.0), 24.0, "no line is lower than its text");
+    }
+
+    #[test]
+    fn line_height_takes_points_as_they_are_and_a_reduction_from_percent_only() {
+        assert_eq!(line_height(24.0, Some(Spacing::Points(3000)), 0.0), 40.0);
+        assert_eq!(line_height(24.0, Some(Spacing::Points(3000)), 0.2), 40.0, "an exact spacing loses nothing");
+        assert_eq!(line_height(24.0, Some(Spacing::Points(750)), 0.0), 24.0, "no line is lower than its text");
+        assert_eq!(line_height(24.0, Some(Spacing::Percent(150_000)), 0.25), 30.0);
+        assert_eq!(line_height(24.0, Some(Spacing::Percent(100_000)), 0.25), 18.0, "the reduction comes after the least height");
+    }
+
+    /// A place that estimates a line and the layout that measures it must not differ by a rounding.
+    #[test]
+    fn an_open_line_is_as_high_as_the_layout_sets_it() {
+        for size in 8..=400 {
+            let size = f64::from(size);
+            assert_eq!(open_line(size) as f32, paragraph_metrics(&[], size, None, 0.0).1 as f32, "{size}");
+            assert_eq!(open_line(size).ceil(), line_height(size, None, 0.0).ceil(), "{size}");
+        }
+        assert_eq!(open_line(1.0), 1.15);
+        let measured = crate::layout::text_height("One", 400.0, 24.0, false, &TextFormat::default(), &crate::design::Theme::default()).unwrap();
+        assert_eq!(measured as f32, open_line(24.0) as f32, "plain text is laid out like that");
+        assert_eq!(paragraph_metrics(&[RunStyle { font_size: Some(30.0), ..Default::default() }, RunStyle::default()], 16.0, None, 0.0), (30.0, line_height(30.0, None, 0.0)), "the largest run decides");
+    }
+
+    /// Studio and the playback of interactive parts cannot ask the core for the height of a line.
+    #[test]
+    fn studio_and_the_playback_have_the_line_height_of_the_core() {
+        let studio = include_str!("../../../apps/studio/src/design.ts");
+        assert!(studio.lines().any(|line| line == format!("const SINGLE_LINE = {SINGLE}, OPEN_SPACING = {OPEN_PERCENT}")), "apps/studio/src/design.ts");
+        let playback = include_str!("../../../apps/office-content/runtime.css");
+        let rules: Vec<_> = playback.split(".aislide-interactive__text {").skip(1).filter_map(|rule| rule.split('}').next()).collect();
+        assert!(rules.iter().any(|rule| rule.contains(&format!("line-height: {};", open_line(1.0)))), "apps/office-content/runtime.css: {rules:?}");
+    }
 }

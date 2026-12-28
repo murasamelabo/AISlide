@@ -9,13 +9,13 @@ use crate::{
     line_ends::on_lines,
     model::{Bullet, Element, TextAlign, TextFormat, TextPadding, VerticalAlign},
     parts::lines::{self, Paragraph},
-    rich_text::{plain_text, RichParagraph, Spacing},
+    rich_text::{plain_text, RichParagraph, Spacing, SINGLE},
     Result,
 };
 use std::collections::HashMap;
 
 /// A distance of lines as a multiple of the text size. No other place of the composer turns one into a `Spacing`.
-pub(crate) fn times(multiple: f64) -> Spacing { Spacing::Percent((multiple * 100_000.0).round() as u32) }
+pub(crate) fn times(multiple: f64) -> Spacing { Spacing::Percent((multiple / SINGLE * 100_000.0).round() as u32) }
 
 /// A space above or below a paragraph.
 pub(crate) fn pixels(value: f64) -> Spacing { Spacing::Points((value * 75.0).round() as u32) }

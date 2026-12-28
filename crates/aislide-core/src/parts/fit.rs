@@ -1,6 +1,6 @@
 ﻿use super::briefing::label;
 use super::{PartOverflow, PartSpec, TextHint};
-use crate::{design::Theme, model::{Element, TextFormat}, rich_text::{RichParagraph, Spacing}, Error, Result};
+use crate::{design::Theme, model::{Element, TextFormat}, rich_text::{line_height, RichParagraph, Spacing}, Error, Result};
 use std::collections::HashMap;
 
 /// The sizes at which the text of a native preset ends up, and the room that text takes there. A caller that raises and spaces the text of
@@ -140,7 +140,7 @@ impl<'a> Fit<'a> {
         let last = paragraphs.len().saturating_sub(1);
         for (index, paragraph) in paragraphs.iter_mut().enumerate() {
             for run in &mut paragraph.runs { run.style.font_size = run.style.font_size.map(|size| self.size(size)); }
-            paragraph.line_spacing = percent(hint.line_spacing);
+            paragraph.line_spacing = Some(hint.line_spacing);
             paragraph.space_after = percent(if index == last { 0.0 } else { hint.paragraph_spacing });
         }
         paragraphs
@@ -149,16 +149,16 @@ impl<'a> Fit<'a> {
     /// The height that `paragraphs` take on lines `width` wide, measured as the layout check measures them. A pixel of slack keeps the
     /// check's rounding off the frame. A part is checked as it is drawn and again when it is finished, so the text has room both times.
     pub(super) fn height(&self, paragraphs: &[RichParagraph], width: f64) -> Result<f64> {
-        let measure = |paragraphs: Vec<RichParagraph>, width: f64, line_spacing: f64| -> Result<f64> {
+        let measure = |paragraphs: Vec<RichParagraph>, width: f64, spaced: Option<Spacing>| -> Result<f64> {
             let Some((size, bold)) = paragraphs.first().and_then(|paragraph| paragraph.runs.first()).map(|run| (run.style.font_size.unwrap_or(16.0), run.style.bold.unwrap_or(false))) else { return Ok(0.0); };
             let plain = crate::rich_text::plain_text(&paragraphs);
             let format = TextFormat { font_family: Some("@minor".into()), paragraphs, ..TextFormat::default() };
             // A caller that spaces the text gives its frame at least one line of that spacing; a lower frame would grow over what follows it.
-            Ok(crate::layout::text_height(&plain, width, size, bold, &format, self.theme)?.max(size * line_spacing) + 1.0)
+            Ok(crate::layout::text_height(&plain, width, size, bold, &format, self.theme)?.max(spaced.map_or(0.0, |spacing| size * line_height(1.0, Some(spacing), 0.0))) + 1.0)
         };
-        let drawn = measure(paragraphs.to_vec(), width, 0.0)?;
+        let drawn = measure(paragraphs.to_vec(), width, None)?;
         let Some(hint) = self.hint else { return Ok(round(drawn)); };
-        Ok(round(drawn.max(measure(self.finished(paragraphs), width * self.scale[0], hint.line_spacing)? / self.scale[1])))
+        Ok(round(drawn.max(measure(self.finished(paragraphs), width * self.scale[0], Some(hint.line_spacing))? / self.scale[1])))
     }
 
     /// The height of one line of text at `size`.

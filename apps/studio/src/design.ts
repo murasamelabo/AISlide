@@ -1,5 +1,5 @@
 ﻿import type { CSSProperties } from 'react'
-import type { ChartKind, Element, RunStyle, TextFormat, Theme } from './types'
+import type { ChartKind, Element, RichSpacing, RunStyle, TextFormat, Theme } from './types'
 import { shapeTextInsets, type Insets } from './preset-shapes'
 
 const defaultColors: Record<string, string> = { dk1: '202525', lt1: 'FFFFFF', dk2: '586563', lt2: 'EDF3F0', accent1: '087F73', accent2: 'CF5847', accent3: '416CA5', accent4: 'C68B19', accent5: '677C54', accent6: '9A506B', hlink: '0066CC', folHlink: '734C8C' }
@@ -22,6 +22,24 @@ export function fontFamily(family?: string | null, theme?: Theme): string {
 /** What the sizes of a text are drawn with: PowerPoint shrank it to fit its frame (`autofit` in the core). */
 export function fontScale(format?: TextFormat | null): number {
   return (format?.autofit?.font_scale ?? 100000) / 100000
+}
+
+/** What a line spacing of 100% is, as a multiple of the text size, and the spacing of a text that states none, in 1/1000 percent. The core has the same (`rich_text::SINGLE` and `OPEN`). */
+const SINGLE_LINE = 1, OPEN_SPACING = 115000
+
+function percentLine(percent: number, reduction = 0): number {
+  return Math.max(SINGLE_LINE * percent / 100000, 1) - SINGLE_LINE * reduction
+}
+
+/** The height of a line of text that states no spacing, as a multiple of its size. The style sheets have it as `--open-line`. */
+export const OPEN_LINE = percentLine(OPEN_SPACING)
+document.documentElement.style.setProperty('--open-line', String(OPEN_LINE))
+
+/** The height of the lines of a paragraph, as the core gives it (`rich_text::line_height`): never less than the text, unless PowerPoint took a part of it to fit the text into its frame. Undefined where the style sheets give it. */
+export function lineHeight(value: RichSpacing | null | undefined, format?: TextFormat | null): number | string | undefined {
+  if (value?.kind === 'points') return `max(${value.value / 75}px, 1em)`
+  const reduction = (format?.autofit?.line_reduction ?? 0) / 100000
+  return value || reduction ? percentLine(value?.value ?? OPEN_SPACING, reduction) : undefined
 }
 
 /** The step of a field for a number. One from a presentation of PowerPoint, or that the form of a shape gives, is seldom on it, and the browser would not take the form then. */

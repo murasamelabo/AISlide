@@ -838,7 +838,7 @@ pub(crate) fn drop_repeated(element: &mut crate::model::Element) {
     for paragraph in &mut format.paragraphs {
         if paragraph.alignment == Some(format.alignment) { paragraph.alignment = None; }
         if paragraph.bullet == Some(format.bullet) { paragraph.bullet = None; }
-        if paragraph.line_spacing == Some(crate::rich_text::Spacing::Percent(115000)) { paragraph.line_spacing = None; }
+        if paragraph.line_spacing == Some(crate::rich_text::OPEN) { paragraph.line_spacing = None; }
         for run in &mut paragraph.runs { run.style.drop_frame_style(&frame); }
     }
 }
@@ -891,7 +891,7 @@ const LONGER: f64 = 1.25;
 fn strip(field: &crate::model::Element, [x, y, width, height]: [f64; 4]) -> [f64; 4] {
     use crate::model::{Element, VerticalAlign};
     let Element::Text { font_size, format, .. } = field else { return [x, y, width, height]; };
-    let ([left, top, across, tall], line) = (format.padded(width, height), font_size * 1.15);
+    let ([left, top, across, tall], line) = (format.padded(width, height), crate::rich_text::open_line(*font_size));
     let from = match format.vertical { VerticalAlign::Top => 0.0, VerticalAlign::Middle => (tall - line) / 2.0, VerticalAlign::Bottom => tall - line };
     [x + left, y + top + from + line * 0.15, across, line * 0.75]
 }
@@ -1040,7 +1040,7 @@ fn line_end(others: &[&crate::model::Element], date: &crate::model::Element, pla
     lines.sort_by_key(|line| (!met(line), special(line).is_none()));
     lines.into_iter().find_map(|line| {
         let [left, top, across, tall] = behind(line, theme, page)?;
-        let high = tall.max(font_size * 1.15);
+        let high = tall.max(crate::rich_text::open_line(*font_size));
         let mut date = date.clone();
         if let (Element::Text { format, .. }, Element::Text { format: own, .. }) = (&mut date, line) { (format.alignment, format.vertical) = (TextAlign::Right, own.vertical); }
         let row = [left, top + (tall - high) / 2.0, across, high];

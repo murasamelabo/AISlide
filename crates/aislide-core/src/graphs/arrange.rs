@@ -5,9 +5,9 @@ use super::{
     layers::{self, Kind, Layers, Net, Plan, Way},
     places::{self, Places, Rails, Room},
     routes::{self, Block, Field, Path, Side},
-    GraphDetailFit, GraphDirection, GraphLabelFit, GraphLabelPlacement, GraphLabelSide, GraphNode, GraphPresentation, GraphSpec, GraphTextAlign, NodeKind, Port, Route, HEIGHT, MIN_HEIGHT, MIN_WIDTH, WIDTH,
+    GraphDetailFit, GraphDirection, GraphLabelFit, GraphLabelPlacement, GraphLabelSide, GraphNode, GraphPresentation, GraphSpec, GraphTextAlign, NodeKind, Port, Route, HEIGHT, LINE_RESERVE, MIN_HEIGHT, MIN_WIDTH, WIDTH,
 };
-use crate::{design::Theme, model::TextFormat, parts::lines::{self, Paragraph}, Error, Result};
+use crate::{design::Theme, model::TextFormat, parts::lines::{self, Paragraph}, rich_text::open_line, Error, Result};
 use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc};
 
 /// Where a diagram is going to stand.
@@ -48,8 +48,6 @@ const LEAST: f64 = 12.0;
 /// The least width that a label may say.
 const LABEL: f64 = 16.0;
 const SIZES: [f64; 15] = [28.0, 26.0, 24.0, 22.0, 21.0, 20.0, 19.0, 18.0, 17.0, 16.0, 15.0, 14.0, 13.0, 12.5, LEAST];
-/// The height of a line, as a multiple of the size of its text.
-const LINE: f64 = 1.15;
 /// From this height on the text of a box has to keep eight pixels above and below it, see `GRAPH_NODE_PADDING`. In a flat box seven are enough.
 const HIGH: f64 = 60.0;
 
@@ -210,9 +208,9 @@ impl Shape {
     /// How far below the top of its box the middle of an icon is, which is where an arrow points at it.
     fn heart(&self, size: [f64; 2], text: f64) -> f64 {
         let [heading, detail] = self.sizes(text);
-        let below = if self.detail.is_empty() { heading * 2.5 } else {
+        let below = if self.detail.is_empty() { heading * 2.0 * LINE_RESERVE } else {
             let room = self.room(size[0]);
-            let tall = |paragraphs: &[Paragraph], text: f64| (paragraphs.len() as f64 * 1.25).max(paragraphs.iter().map(|paragraph| lines::taken(paragraph, room / text).0).sum::<usize>() as f64 * LINE) * text;
+            let tall = |paragraphs: &[Paragraph], text: f64| (paragraphs.len() as f64 * LINE_RESERVE).max(open_line(paragraphs.iter().map(|paragraph| lines::taken(paragraph, room / text).0).sum::<usize>() as f64)) * text;
             tall(&self.label, heading) + 8.0 + tall(&self.detail, detail)
         };
         (4.0 + (size[1] * 0.55).min(size[1] - 16.0 - below).clamp(24.0, 96.0) / 2.0).round()
@@ -251,21 +249,21 @@ impl Shape {
         };
         if self.kind == NodeKind::Diamond && !self.picture && self.detail.is_empty() {
             let one = label(width * RHOMBUS - 1.0);
-            if one.lines <= 1 { return (LINE * heading / (1.0 - RHOMBUS) + 1.0, one); }
+            if one.lines <= 1 { return (open_line(heading) / (1.0 - RHOMBUS) + 1.0, one); }
         }
         let label = label(room);
-        let mut content = label.lines.max(1) as f64 * LINE * heading;
+        let mut content = open_line(label.lines.max(1) as f64) * heading;
         let mut sum = label;
         if !self.detail.is_empty() {
             let below: usize = self.detail.iter().map(|paragraph| lines::taken(paragraph, room / detail).0).sum();
-            content = (content + 8.0 + below as f64 * LINE * detail).max(38.0);
+            content = (content + 8.0 + open_line(below as f64) * detail).max(38.0);
             // A detail is running text: two lines of it are as good as one, and after that two count like one of the label.
             let torn = self.detail.iter().any(|paragraph| lines::divided(paragraph, room / detail).is_none());
             sum = Set { lines: label.lines + below.saturating_sub(2) / 2, harm: if torn { TORN } else { label.harm }, ..label };
         }
         let height = if self.picture {
             let icon = (heading * 2.4).clamp(36.0, 72.0);
-            if self.detail.is_empty() && label.lines <= 2 { (heading * 2.5 + 16.0 + icon).max(icon / 0.55) } else if self.detail.is_empty() { content + 112.0 } else { (content + 18.0 + icon).max(icon / 0.55) }
+            if self.detail.is_empty() && label.lines <= 2 { (heading * 2.0 * LINE_RESERVE + 16.0 + icon).max(icon / 0.55) } else if self.detail.is_empty() { content + 112.0 } else { (content + 18.0 + icon).max(icon / 0.55) }
         } else {
             match self.kind {
                 NodeKind::Diamond => content / 0.52,
@@ -439,7 +437,7 @@ impl<'a> Task<'a> {
             }
         }
         let lines = set(paragraphs, width + 0.01).lines;
-        Some([(width * size * 1.01 + 8.0).ceil(), (lines as f64 * LINE * size + 4.0).ceil()])
+        Some([(width * size * 1.01 + 8.0).ceil(), (open_line(lines as f64) * size + 4.0).ceil()])
     }
 
     fn header_text(&self, frame: usize, text: f64) -> f64 { self.frames[frame].text.unwrap_or((text * 0.8).clamp(LEAST, 18.0).round()) }
@@ -450,7 +448,7 @@ impl<'a> Task<'a> {
         let padding = if known.given[0] { (known.padding + 0.1).ceil() } else { (text * 0.75).clamp(9.0, 18.0).round() };
         // The text needs this height by `validate`, which counts in units of the canvas. Below a header four more pixels stay free, so one that
         // is given is not made higher for the rounding: it would grow each time that the diagram is arranged.
-        let header = if known.given[1] { known.header - 0.1 } else { (self.header_text(frame, text) * 1.25 + 12.5) * self.scale.y.max(1.0) + 0.1 };
+        let header = if known.given[1] { known.header - 0.1 } else { (self.header_text(frame, text) * LINE_RESERVE + 12.5) * self.scale.y.max(1.0) + 0.1 };
         [padding, header.ceil()]
     }
 

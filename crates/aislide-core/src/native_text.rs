@@ -6,7 +6,7 @@
 //! model does not have, such as kerning, capitals or an adjusted color, stays with the paragraphs and runs that have it, and a link or a
 //! strike-through stays with its words (`text_origins`).
 
-use crate::{autofit::Autofit, design::ColorMap, model::{Element, TextAlign, VerticalAlign}, native::{A, P, R, child}, native_save::{encode_scheme_colors, insert_child, set_attribute, start_end, xml_value_with_hyperlinks}, package::Package, pptx::parse, rich_text::{RunStyle, Spacing, TabAlign}, text_origins::{self, Origin}, text_styles::{self, Characters, Frame, Inherited, Level, Look, Marker, Paragraph, Parents, TextStyles}, Error, Result};
+use crate::{autofit::Autofit, design::ColorMap, model::{Element, TextAlign, VerticalAlign}, native::{A, P, R, child}, native_save::{encode_scheme_colors, insert_child, set_attribute, start_end, xml_value_with_hyperlinks}, package::Package, pptx::parse, rich_text::{RunStyle, Spacing, TabAlign, OPEN}, text_origins::{self, Origin}, text_styles::{self, Characters, Frame, Inherited, Level, Look, Marker, Paragraph, Parents, TextStyles}, Error, Result};
 use roxmltree::Node;
 use std::{collections::BTreeMap, ops::Range};
 
@@ -250,10 +250,10 @@ impl Writer<'_> {
         if !self.kept(same, was.line == want.line, own.line.is_some(), before.line == inherited.line) {
             match want.line {
                 Some(line) if shown.line != Some(line) => changes.children.push((&["lnSpc"], (self.states || own.line.is_none() || inherited.line != Some(line)).then(|| self.spacing("lnSpc", line)))),
-                // The model draws a line spacing that nobody states as 115%.
-                None if shown.line.is_some_and(|line| line != Spacing::Percent(115000)) => {
-                    let above = inherited.line.is_some_and(|line| line != Spacing::Percent(115000));
-                    changes.children.push((&["lnSpc"], above.then(|| self.spacing("lnSpc", Spacing::Percent(115000)))));
+                // The model draws a line spacing that nobody states as `OPEN`.
+                None if shown.line.is_some_and(|line| line != OPEN) => {
+                    let above = inherited.line.is_some_and(|line| line != OPEN);
+                    changes.children.push((&["lnSpc"], above.then(|| self.spacing("lnSpc", OPEN))));
                 }
                 _ => {}
             }
