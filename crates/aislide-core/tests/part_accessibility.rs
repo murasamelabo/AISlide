@@ -29,9 +29,11 @@ fn part(graph: Value) -> Value {
 
 fn new_document() -> Value { execute_request(json!({"op":"create_presentation","id":"issue80","title":"Synthetic"})).unwrap() }
 
-fn apply(document: &Value, operations: Value) -> Value {
-    execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations})).unwrap()["document"].clone()
+fn answer(document: &Value, operations: Value) -> Value {
+    execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations})).unwrap()
 }
+
+fn apply(document: &Value, operations: Value) -> Value { answer(document, operations)["document"].clone() }
 
 fn apply_error(document: &Value, operations: Value) -> String {
     execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations})).unwrap_err().to_string()
@@ -79,19 +81,18 @@ fn issue80_update_part_keeps_the_settings_of_the_children_it_draws_again() {
     let document = apply(&document, json!([set(&before, json!({"decorative":true})), set("g", json!({"title":"Topology","description":"The client calls the API"}))]));
     assert!(findings(&document, "group_alt_missing").is_empty() && findings(&document, "image_alt_missing").is_empty());
 
-    // Changing one edge label draws every child again under a new ID. The update used to fail with "accessibility target missing".
+    // Changing one edge label draws every child again, each under its ID.
     let updated = apply(&document, json!([update("g", definition("HTTP"))]));
     let after = id_of(&icon_of(&updated, "b"));
-    assert_ne!(after, before, "the children are named after the definition");
+    assert_eq!(after, before, "the children are named after the part and the IDs of its diagram");
     assert_eq!(review(&updated)[&after]["decorative"], true);
-    assert!(review(&updated).get(&before).is_none(), "the setting for the old ID is gone: {}", review(&updated));
     assert_eq!(review(&updated)["g"], json!({"title":"Topology","description":"The client calls the API"}), "the root keeps its settings");
     assert!(findings(&updated, "group_alt_missing").is_empty() && findings(&updated, "image_alt_missing").is_empty());
 
     // update_graph is the same step.
     let through_graph = apply(&updated, json!([{"op":"update_graph","slide_id":"slide-1","id":"g","spec":graph("HTTP/2", &[("b", asset("", false, "#008080"))])}]));
     let third = id_of(&icon_of(&through_graph, "b"));
-    assert_ne!(third, after);
+    assert_eq!(third, after);
     assert_eq!(review(&through_graph)[&third]["decorative"], true);
     assert_eq!(review(&through_graph).as_object().unwrap().len(), 2);
 }
@@ -104,12 +105,16 @@ fn issue80_a_node_that_goes_takes_its_settings_with_it_and_nothing_moves_to_anot
     let document = apply(&document, json!([set(&b, json!({"decorative":true})), set(&c, json!({"title":"Database"}))]));
 
     // b stays, c is removed and d is new: only b's setting survives, and d does not inherit c's.
-    let removed = apply(&document, json!([update("g", definition(&[("b", asset("", false, "#008080")), ("d", asset("", false, "#800080"))]))]));
-    let (new_b, new_d) = (id_of(&icon_of(&removed, "b")), id_of(&icon_of(&removed, "d")));
-    assert_eq!(review(&removed).as_object().unwrap().keys().cloned().collect::<Vec<_>>(), [new_b.clone()], "{}", review(&removed));
-    assert_eq!(review(&removed)[&new_b]["decorative"], true);
-    assert!(review(&removed).get(&new_d).is_none());
-    let missing = findings(&removed, "image_alt_missing");
+    let output = answer(&document, json!([update("g", definition(&[("b", asset("", false, "#008080")), ("d", asset("", false, "#800080"))]))]));
+    let dropped = output["dropped_review"].as_array().unwrap_or_else(|| panic!("the setting of c is not reported: {output}"));
+    assert!(dropped.len() == 1 && dropped[0]["element_id"] == json!(c) && dropped[0]["part_id"] == "g" && dropped[0]["kind"] == "accessibility", "{dropped:?}");
+    let removed = &output["document"];
+    let (new_b, new_d) = (id_of(&icon_of(removed, "b")), id_of(&icon_of(removed, "d")));
+    assert_eq!(new_b, b);
+    assert_eq!(review(removed).as_object().unwrap().keys().cloned().collect::<Vec<_>>(), [new_b.clone()], "{}", review(removed));
+    assert_eq!(review(removed)[&new_b]["decorative"], true);
+    assert!(review(removed).get(&new_d).is_none());
+    let missing = findings(removed, "image_alt_missing");
     assert_eq!(missing.len(), 1, "{missing:?}");
     assert_eq!(missing[0]["element_id"], json!(new_d));
 
@@ -117,6 +122,55 @@ fn issue80_a_node_that_goes_takes_its_settings_with_it_and_nothing_moves_to_anot
     let renamed = apply(&document, json!([update("g", definition(&[("b2", asset("", false, "#008080")), ("c", asset("", false, "#800080"))]))]));
     assert!(review(&renamed).get(id_of(&icon_of(&renamed, "b2"))).is_none());
     assert_eq!(review(&renamed)[id_of(&icon_of(&renamed, "c"))]["title"], "Database");
+}
+
+/// The names in a diagram come from the part and from the IDs of its nodes and edges, so what somebody has set stays on the same thing whatever that says and wherever it stands.
+#[test]
+fn the_names_in_a_diagram_stay_while_words_sizes_and_places_change() {
+    let names = |document: &Value| {
+        let mut found = Vec::new();
+        for kind in ["shape", "connector", "picture", "text"] { collect(&document["deck"]["slides"][0]["elements"], kind, &mut found); }
+        found.into_iter().map(id_of).collect::<std::collections::BTreeSet<_>>()
+    };
+    let mut spec = part(graph("calls", &[("b", asset("", false, "#008080")), ("c", asset("", false, "#800080"))]));
+    let document = apply(&new_document(), json!([add("g", spec.clone()), set("g.graph-n-b", json!({"title":"Entry point"}))]));
+    let before = names(&document);
+    for name in ["g.graph-n-a", "g.graph-n-b", "g.graph-ni-c", "g.graph-e-e0", "g.graph-et-e0"] { assert!(before.contains(name), "{name} is missing: {before:?}"); }
+
+    let nodes = &mut spec["data"]["graph"]["nodes"];
+    nodes[1]["label"] = json!("Sign-in"); nodes[1]["width"] = json!(180); nodes[2]["y"] = json!(280); nodes[2]["fill"] = json!("@lt2");
+    spec["layout"]["width"] = json!(1100);
+    let output = answer(&document, json!([update("g", spec)]));
+    assert_eq!(names(&output["document"]), before);
+    assert_eq!(review(&output["document"]), &json!({"g.graph-n-b":{"title":"Entry point"}}));
+    assert!(output.get("dropped_review").is_none(), "{}", output["dropped_review"]);
+}
+
+/// A swimlane has its lanes by number. Its elements have other names as soon as its definition is another one, so a setting never moves from a lane that is gone to the one
+/// that has its number now.
+#[test]
+fn a_lane_that_goes_leaves_its_settings_to_no_other_lane() {
+    let swimlane = |lanes: &[&str]| {
+        let steps: Vec<_> = lanes.iter().enumerate().map(|(lane, name)| json!({"id":format!("s-{}", name.to_lowercase()),"label":format!("{name} step"),"lane":lane})).collect();
+        let flows: Vec<_> = steps.windows(2).map(|pair| json!({"from":pair[0]["id"],"to":pair[1]["id"]})).collect();
+        json!({"version":1,"preset":"flow/swimlane","title":"Orders","subtitle":"","data":{"kind":"swimlane","lanes":lanes,"steps":steps,"flows":flows}})
+    };
+    let shapes = |document: &Value| {
+        let mut found = Vec::new();
+        collect(&document["deck"]["slides"][0]["elements"], "shape", &mut found);
+        found.into_iter().map(id_of).collect::<Vec<_>>()
+    };
+    let document = apply(&new_document(), json!([add("orders", swimlane(&["Customer", "Sales", "Billing"]))]));
+    let ids = shapes(&document);
+    assert!(ids.iter().all(|id| id.starts_with("orders-") && !id.contains(".graph-")), "{ids:?}");
+    let named = |suffix: &str| ids.iter().find(|id| id.ends_with(suffix)).unwrap_or_else(|| panic!("{suffix} is missing: {ids:?}")).clone();
+    let own = [named("-n-lane-label-0"), named("-n-s-billing")];
+    let document = apply(&document, json!([set(&own[0], json!({"title":"The customer"})), set(&own[1], json!({"title":"The invoice"}))]));
+    let output = answer(&document, json!([update("orders", swimlane(&["Sales", "Billing"]))]));
+    assert!(shapes(&output["document"]).iter().all(|id| !ids.contains(id)));
+    assert!(review(&output["document"]).as_object().is_none_or(|entries| entries.is_empty()), "{}", review(&output["document"]));
+    let dropped: Vec<_> = output["dropped_review"].as_array().unwrap().iter().map(|entry| entry["element_id"].as_str().unwrap()).collect();
+    assert!(dropped.len() == 2 && own.iter().all(|id| dropped.contains(&id.as_str())), "{dropped:?}");
 }
 
 #[test]
@@ -140,8 +194,8 @@ fn issue80_other_parts_and_loose_elements_keep_their_settings_and_never_mix() {
     assert_eq!(review(&updated).as_object().unwrap().len(), 3, "{}", review(&updated));
     let decorative: Vec<_> = review(&updated).as_object().unwrap().iter().filter(|(_, value)| value["decorative"] == true).map(|(key, _)| key.clone()).collect();
     assert_eq!(decorative.len(), 1);
-    assert_ne!(decorative[0], first);
-    assert!(decorative[0].starts_with("first-") || decorative[0].starts_with("part-"), "the decoration moved to the first part's icon: {decorative:?}");
+    assert_eq!(decorative[0], first);
+    assert!(decorative[0].starts_with("first.graph-"), "the decoration stays with the first part's icon: {decorative:?}");
     assert_ne!(decorative[0], second);
 }
 

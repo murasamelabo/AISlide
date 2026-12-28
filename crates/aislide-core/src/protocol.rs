@@ -266,7 +266,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
             let theme = theme.unwrap_or_default();
             let (element, shrinks) = crate::graphs::with_detail_shrinks(|| crate::graphs::create(&id, &spec, &theme));
             let element = element?;
-            if include_diagnostics { Ok(serde_json::json!({"diagnostics":crate::graphs::diagnostics(&id, &spec, &element, &theme, &shrinks, 1.0),"element":element})) }
+            if include_diagnostics { Ok(serde_json::json!({"diagnostics":crate::graphs::diagnostics(&id, &crate::graphs::name_prefix(&id), &spec, &element, &theme, &shrinks, 1.0),"element":element})) }
             else { Ok(serde_json::to_value(element)?) }
         },
         Request::InsertGraph { document, expected_revision, slide_id, id, spec } => Ok(serde_json::to_value(crate::graphs::change(&document, expected_revision, &slide_id, &id, &spec, false)?)?),

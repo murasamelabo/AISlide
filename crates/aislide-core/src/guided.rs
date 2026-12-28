@@ -1174,8 +1174,8 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
             // had to break, a card without its padding. An edit of the diagram returns these as its diagnostics; here nothing else would
             // say so before a preview (issue 141).
             if matches!(spec.data,crate::parts::PartData::Diagram{..}) {
-                let (render_id,graph,_)=crate::parts::graph_render_context(&element_id,spec)?;
-                for finding in crate::graphs::diagnostics(&render_id,&graph,&element,&design.theme,&[],crate::graphs::text_scale(spec,&element)).findings {
+                let (prefix,graph,_)=crate::parts::graph_render_context(&element_id,spec)?;
+                for finding in crate::graphs::diagnostics(&element_id,&prefix,&graph,&element,&design.theme,&[],crate::graphs::text_scale(spec,&element)).findings {
                     let Some(code)=crate::graphs::author_code(&finding) else {continue;};
                     notices.push(Diagnostic{preset:Some(spec.preset.clone()),path:crate::graphs::author_pointer(&graph,&finding).map(|pointer|format!("/data/graph{pointer}")),..Diagnostic::new(code,&slide.id,crate::graphs::author_message(&element_id,&finding))});
                 }

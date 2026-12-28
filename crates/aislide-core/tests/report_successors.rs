@@ -425,6 +425,20 @@ fn an_element_is_known_after_an_edit_by_hand() {
     let more = edited(&document, json!({"op": "apply_graph", "id": document["parts"][0]["element_id"], "operations": [{"op": "put_node", "node": {"id": "d", "label": "Archive", "x": 400, "y": 260}}]}));
     expect("a box more", &more, &changed(&more, &flow, None), &[["(group primary)", "(group primary)"], ["Documents", "Documents"], ["Index", "Index"], ["Answers", "Answers"], ["Archive", ""], ["(connector ab)", "(connector ab)"], ["(connector bc)", "(connector bc)"]]);
 
+    // Another word for a box in the editor, and in the report a box more in front. The one with another word is the same one by its ID.
+    let spec: Value = serde_json::from_str(&document["parts"][0]["spec"].to_string().replace("\"Index\"", "\"Guide\"")).unwrap();
+    let other = edited(&document, json!({"op": "update_part", "id": document["parts"][0]["element_id"], "spec": spec}));
+    assert_eq!(of(&document, "Index"), of(&other, "Guide"));
+    let mut front = flow.clone();
+    front["graph"]["nodes"].as_array_mut().unwrap().insert(0, json!({"id": "z", "label": "People"}));
+    front["graph"]["edges"].as_array_mut().unwrap().insert(0, json!({"id": "za", "source": "z", "target": "a"}));
+    expect("another word in a graph", &other, &changed(&other, &front, None), &[["(group primary)", "(group primary)"], ["Documents", "Documents"], ["Guide", "Index"], ["Answers", "Answers"]]);
+
+    // The same other word in the report, where each of the two arrows has the ID of the other one. An arrow is the one between the same two boxes.
+    let mut turned: Value = serde_json::from_str(&flow.to_string().replace("\"Index\"", "\"Guide\"")).unwrap();
+    turned["graph"]["edges"] = json!([{"id": "ab", "source": "b", "target": "c"}, {"id": "bc", "source": "a", "target": "b"}]);
+    expect("arrows with other ends", &other, &changed(&other, &turned, None), &[["Documents", "Documents"], ["Guide", "Guide"], ["Answers", "Answers"], ["(connector ab)", "(connector bc)"], ["(connector bc)", "(connector ab)"]]);
+
     // Other words for an item in its place, and in the report one more in front.
     let document = made(&named(&[storage, names, access], "agenda"), Some("trust"));
     let corrected = write(&document, &of(&document, "Names"), "Names\nAll versions look alike");

@@ -462,7 +462,7 @@ fn roomy<'a>(names: impl Iterator<Item = &'a str>, size: f64, finish: super::Tex
 }
 
 /// Where the texts of a swimlane are in its spec, by the ID of the element in which the diagram engine draws each. `prefix` is the
-/// engine's for this drawing (`graphs::render_prefix`). The other presets that the engine draws name nothing here.
+/// one of this drawing (`graph_prefix`). The other presets that the engine draws name nothing here.
 pub(super) fn locations(spec: &PartSpec, prefix: &str) -> super::TextLocations {
     let PartData::Swimlane { lanes, steps, flows } = &spec.data else { return super::TextLocations::new(); };
     let entry = |element: String, place: String, pointer: String| (element, super::TextLocation { place, pointer });

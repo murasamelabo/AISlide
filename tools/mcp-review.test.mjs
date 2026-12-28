@@ -1264,6 +1264,30 @@ test('a commented element is read where it is now: a group made since names it, 
   } finally { await deck.close(); }
 });
 
+test('a comment on a node of a diagram stays on that node when apply_graph and update_graph draw the diagram again', { timeout: 120000 }, async () => {
+  const node = (id, label, x) => ({ id, label, x, y: 160, width: 200, height: 80 });
+  const spec = { version: 1, title: 'Search', show_title: false, nodes: [node('docs', 'Documents', 40), node('index', 'Index', 400)], edges: [{ id: 'feed', source: 'docs', target: 'index', source_port: 'right', target_port: 'left' }] };
+  const deck = await reviewedDeck({ outputDirectory: false, create: async session => {
+    const { deck_id } = await session.call('create_presentation', { title: 'Synthetic diagram deck' });
+    await session.call('add_graph', { deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'flow', spec });
+    return { deck_id };
+  } });
+  try {
+    const element_id = 'flow.graph-n-index';
+    const created = await deck.comment({ slide_id: 'slide-1', element_id, text: 'Synthetic request' });
+    assert.deepEqual(created.element_path, ['flow', element_id]);
+    const read = async () => (await deck.call('list_review_comments', { deck_id: deck.deck_id })).comments[0].element;
+    const before = await read();
+    const change = async (tool, input) => deck.call(tool, { deck_id: deck.deck_id, expected_revision: (await deck.read('')).revision, slide_id: 'slide-1', id: 'flow', ...input });
+    await change('apply_graph', { operations: [{ op: 'put_node', node: node('index', 'Search index', 440) }, { op: 'put_node', node: node('people', 'People', 800) }] });
+    const moved = await read();
+    assert.deepEqual([moved.path, moved.exists], [['flow', element_id], true]);
+    assert.ok(moved.frame.x > before.frame.x, `${JSON.stringify(before.frame)} -> ${JSON.stringify(moved.frame)}`);
+    await change('update_graph', { spec: { ...spec, nodes: [spec.nodes[0]], edges: [] } });
+    assert.equal((await read()).exists, false);
+  } finally { await deck.close(); }
+});
+
 // Sections of a synthetic report, and the deck that compile_report makes of some of them behind a cover, with its review page open. The slides
 // are slide-1, slide-2 and so on by their places, and their elements s2-title or s2-column-1. Once rebuild has made all slides anew from other
 // sections, these IDs belong to others.
