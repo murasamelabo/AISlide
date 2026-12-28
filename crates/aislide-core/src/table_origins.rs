@@ -33,7 +33,7 @@ impl Places {
     /// `shape` is the frame of the table in the file, and `old` and `new` are the table before and after the edit.
     pub(crate) fn of(shape: Node<'_, '_>, old: &Element, new: &Element) -> Self {
         fn cells<'a>(rows: &'a [Vec<String>], format: &TableFormat) -> Vec<Vec<Cell<'a>>> {
-            rows.iter().enumerate().map(|(row, texts)| texts.iter().enumerate().map(|(column, text)| (text.as_str(), format.cell_style(row, column))).collect()).collect()
+            rows.iter().enumerate().map(|(row, texts)| texts.iter().enumerate().map(|(column, text)| (text.as_str(), format.cell_style(row, column).without_single_lines())).collect()).collect()
         }
         let (Element::Table { rows, format, .. }, Element::Table { rows: next_rows, format: next_format, .. }) = (old, new) else { return Self::Still };
         let Some(table) = shape.descendants().find(|node| node.has_tag_name((A, "tbl"))) else { return Self::Still };

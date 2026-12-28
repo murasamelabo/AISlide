@@ -1009,6 +1009,26 @@ fn rich_notes_single_property_formats_survive_native_reopen() {
     }
 }
 
+/// Notes of another program say nothing about the distance of their lines. An edit of their words, and a new paragraph behind them, leave it so.
+#[test]
+fn rich_notes_without_a_line_spacing_get_none_with_other_words() {
+    let path = "ppt/notesSlides/notesSlide1.xml";
+    let mut package = Package::open(exported(authored())).unwrap();
+    let mut xml = package.text(path).unwrap().to_owned();
+    let body = roxmltree::Document::parse(&xml).unwrap().descendants().find(|node| node.tag_name().name() == "txBody").unwrap().range();
+    xml.replace_range(body, "<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\" b=\"1\"/><a:t>Mixed</a:t></a:r><a:r><a:rPr lang=\"en-US\" i=\"1\"/><a:t> styles</a:t></a:r></a:p></p:txBody>");
+    package.replace_part(path, xml.into_bytes()).unwrap();
+    let opened = execute_request(json!({"op":"open_presentation","id":"open-notes","base64":STANDARD.encode(package.save().unwrap())})).unwrap()["document"].clone();
+    let mut paragraphs = opened["deck"]["slides"][0]["notes_paragraphs"].clone();
+    paragraphs[0]["runs"][0]["text"] = json!("Other");
+    paragraphs.as_array_mut().unwrap().push(json!({"runs":[{"text":"One more"}]}));
+    let changed = execute_request(json!({"op":"update_rich_notes","document":opened,"expected_revision":0,"slide_id":"slide-1","paragraphs":paragraphs})).unwrap();
+    let saved = execute_request(json!({"op":"export_presentation","document":changed["document"]})).unwrap();
+    let package = Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let xml = package.text(path).unwrap();
+    assert!(xml.contains("Other") && xml.contains("One more") && !xml.contains("lnSpc"), "{xml}");
+}
+
 #[test]
 fn rich_notes_single_run_font_and_color_remain_editable_after_native_reopen() {
     let mut deck = authored();

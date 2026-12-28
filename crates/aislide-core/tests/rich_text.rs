@@ -737,6 +737,128 @@ fn rich_rendering_uses_actual_run_sizes_not_larger_frame_defaults() {
     assert!(!preview["warnings"].as_array().unwrap().iter().any(|warning| warning["code"] == "TEXT_OVERFLOW"), "{preview}");
 }
 
+/// A percentage counts in single lines of 1.2 times the text size: two lines of 24px at 115% need 66.24px, and not 55.2px.
+#[test]
+fn issue169_two_lines_at_115_overflow_55px() {
+    for (height, overflow) in [(55.2, true), (66.24, false)] {
+        let mut input = text_element();
+        input["text"] = json!("One\nTwo");
+        input["height"] = json!(height);
+        let lines = ["One", "Two"].map(|text| json!({"line_spacing":{"kind":"percent","value":115000},"runs":[{"text":text}]}));
+        input["format"] = json!({"paragraphs":lines});
+        let measured = execute_request(json!({"op":"measure_layout","deck":deck(input.clone())})).unwrap();
+        assert!((measured["measurements"][0]["measured_height"].as_f64().unwrap() - 66.24).abs() < 0.01, "{measured}");
+        assert_eq!(measured["measurements"][0]["overflow"], overflow, "{measured}");
+        let preview = execute_request(json!({"op":"render_element_preview","element":input})).unwrap();
+        assert_eq!(preview["warnings"].as_array().unwrap().iter().any(|warning| warning["code"] == "TEXT_OVERFLOW"), overflow, "{preview}");
+    }
+}
+
+/// The file of a text without a line spacing says the one that stands for it. When it is opened again, the text says the same or nothing, and has the same lines.
+#[test]
+fn a_text_without_a_line_spacing_says_it_in_its_file_and_keeps_its_lines() {
+    let mut rich = text_element();
+    rich["id"] = json!("text-2");
+    rich["format"] = json!({"paragraphs":[{"runs":[{"text":rich["text"],"style":{"bold":true}}]}]});
+    for input in [text_element(), rich] {
+        let bytes = export_deck(deck(input.clone()));
+        let xml = Package::open(bytes.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+        assert_eq!((xml.matches("<a:spcPct ").count(), xml.contains("<a:lnSpc><a:spcPct val=\"95833\"/></a:lnSpc>")), (xml.matches("<a:spcPct val=\"95833\"/>").count(), true), "{xml}");
+        let document = open(&bytes);
+        let heights: Vec<f64> = [&deck(input), &document["deck"]].into_iter().map(|deck| execute_request(json!({"op":"measure_layout","deck":deck})).unwrap()["measurements"][0]["measured_height"].as_f64().unwrap()).collect();
+        assert!(heights.iter().all(|height| (height - 27.6).abs() < 0.001) && heights[0] == heights[1], "{heights:?}");
+        let read = &document["deck"]["slides"][0]["elements"][0]["format"]["paragraphs"][0]["line_spacing"];
+        assert!(read.is_null() || *read == json!({"kind":"percent","value":95833}), "{read}");
+        assert_eq!(export_document(&document), bytes);
+    }
+}
+
+/// Somebody has added a text to a deck of AISlide in PowerPoint. It says nothing about its lines, which are single ones, and other words leave it so.
+#[test]
+fn a_text_that_somebody_added_in_powerpoint_keeps_its_lines_without_a_word_about_them() {
+    let bytes = body_fixture("<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang='en-US'/><a:t>Lorem ipsum</a:t></a:r></a:p></p:txBody>");
+    let document = open(&bytes);
+    let height = |document: &Value| execute_request(json!({"op":"measure_layout","deck":document["deck"]})).unwrap()["measurements"][0]["measured_height"].as_f64().unwrap();
+    assert!((height(&document) - 28.8).abs() < 0.001, "{}", height(&document));
+    assert_eq!(export_document(&document), bytes);
+    let operation = |operation: Value| execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[operation]}})).unwrap()["document"].clone();
+    let replaced = execute_request(json!({"op":"update_paragraphs","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":"text-1","paragraphs":[{"runs":[{"text":"Other words"}]}]})).unwrap()["document"].clone();
+    for changed in [operation(json!({"op":"replace","path":"/deck/slides/0/elements/0/text","value":"Other words"})), replaced] {
+        let saved = export_document(&changed);
+        let xml = Package::open(saved.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+        assert!(xml.contains("Other words") && !xml.contains("lnSpc"), "{xml}");
+        for document in [&changed, &open(&saved)] { assert!((height(document) - 28.8).abs() < 0.001, "{}", height(document)); }
+    }
+}
+
+/// PowerPoint leaves a text box without words with no more than a size. The words that come into it have single lines, and the file says nothing about them.
+#[test]
+fn words_in_an_empty_text_box_have_single_lines_without_a_word_about_them() {
+    let bytes = body_fixture("<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang='en-US' sz='1800'/></a:p></p:txBody>");
+    let document = open(&bytes);
+    assert_eq!(export_document(&document), bytes);
+    let typed = json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck/slides/0/elements/0/text","value":"Hello"}]}});
+    let replaced = json!({"op":"update_paragraphs","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":"text-1","paragraphs":[{"runs":[{"text":"Hello"}]}]});
+    for request in [typed, replaced] {
+        let changed = execute_request(request).unwrap()["document"].clone();
+        let saved = export_document(&changed);
+        let xml = Package::open(saved.clone()).unwrap().text("ppt/slides/slide1.xml").unwrap().to_owned();
+        assert!(xml.contains("Hello") && !xml.contains("lnSpc"), "{xml}");
+        for document in [&changed, &open(&saved)] {
+            let measured = execute_request(json!({"op":"measure_layout","deck":document["deck"]})).unwrap();
+            assert!((measured["measurements"][0]["measured_height"].as_f64().unwrap() - 28.8).abs() < 0.001, "{measured}");
+        }
+    }
+}
+
+/// PowerPoint has fitted a text of AISlide into its frame. It leaves its line spacing open as before, and keeps the distance of its lines with other words.
+#[test]
+fn a_text_of_aislide_that_powerpoint_fits_stays_open() {
+    let path = "ppt/slides/slide1.xml";
+    let mut package = Package::open(export_deck(deck(text_element()))).unwrap();
+    let xml = package.text(path).unwrap().replace("<a:noAutofit/>", "<a:normAutofit/>");
+    assert!(xml.contains("<a:normAutofit/>"), "{xml}");
+    package.replace_part(path, xml.into_bytes()).unwrap();
+    let document = open(&package.save().unwrap());
+    let changed = execute_request(json!({"op":"update_paragraphs","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":"text-1","paragraphs":[{"runs":[{"text":"Other words"}]}]})).unwrap()["document"].clone();
+    let saved = export_document(&changed);
+    let xml = Package::open(saved.clone()).unwrap().text(path).unwrap().to_owned();
+    assert_eq!((xml.matches("<a:lnSpc>").count(), xml.matches("<a:spcPct val=\"95833\"/>").count()), (1, 1), "{xml}");
+    for document in [&document, &changed, &open(&saved)] {
+        assert!(document["deck"]["slides"][0]["elements"][0]["format"]["paragraphs"][0]["line_spacing"].is_null());
+        let measured = execute_request(json!({"op":"measure_layout","deck":document["deck"]})).unwrap();
+        assert!((measured["measurements"][0]["measured_height"].as_f64().unwrap() - 27.6).abs() < 0.001, "{measured}");
+    }
+}
+
+/// A file can state another distance where AISlide writes the one of an open text. Its texts have that distance, and without an edit it is saved as it was.
+#[test]
+fn a_file_with_another_distance_in_place_of_the_open_one_keeps_it() {
+    let mut own = text_element();
+    own["height"] = json!(200);
+    let mut source = deck(own);
+    source["slides"][0]["notes"] = json!("Say this");
+    source["slides"][0]["elements"].as_array_mut().unwrap().push(json!({"type":"table","id":"table-1","x":40,"y":300,"width":600,"height":200,"rows":[["One","Two"],["Three","Four"]],"font_size":20}));
+    let mut package = Package::open(export_deck(source)).unwrap();
+    let written = package.parts().keys().filter(|name| name.starts_with("ppt/slides/slide") || name.starts_with("ppt/notesSlides/notesSlide")).cloned().collect::<Vec<_>>();
+    assert_eq!(written.len(), 2, "{written:?}");
+    for name in written {
+        let xml = package.text(&name).unwrap().replace("<a:lnSpc><a:spcPct val=\"95833\"/></a:lnSpc>", "<a:lnSpc><a:spcPct val=\"115000\"/></a:lnSpc>");
+        assert!(xml.contains("115000") && !xml.contains("95833"), "{name}");
+        package.replace_part(&name, xml.into_bytes()).unwrap();
+    }
+    let bytes = package.save().unwrap();
+    let document = open(&bytes);
+    let slide = &document["deck"]["slides"][0];
+    let cells = slide["elements"][1]["format"]["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 4);
+    for format in cells.iter().map(|cell| &cell["style"]["text_format"]).chain([&slide["elements"][0]["format"]]) { assert_eq!(format["paragraphs"][0]["line_spacing"], json!({"kind":"percent","value":115000})); }
+    assert_eq!((&slide["elements"][1]["rows"], &slide["notes"]), (&json!([["One","Two"],["Three","Four"]]), &json!("Say this")));
+    let measured = execute_request(json!({"op":"measure_layout","deck":document["deck"]})).unwrap();
+    assert!((measured["measurements"][0]["measured_height"].as_f64().unwrap() - 33.12).abs() < 0.01, "{measured}");
+    assert_eq!(export_document(&document), bytes);
+}
+
 #[test]
 fn rich_bullet_markers_use_the_same_line_height_in_measurement_and_rendering() {
     // The bullet is as large as its text, whatever the size of the text element: only the larger one is higher than the element.

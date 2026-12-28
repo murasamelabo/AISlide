@@ -34,14 +34,14 @@ export function fontScale(format?: TextFormat | null): number {
 }
 
 /** What a line spacing of 100% is, as a multiple of the text size, and the spacing of a text that states none, in 1/1000 percent. The core has the same (`rich_text::SINGLE` and `OPEN`). */
-const SINGLE_LINE = 1, OPEN_SPACING = 115000
+const SINGLE_LINE = 1.2, OPEN_SPACING = 95833
+
+/** The height of a line of text that states no spacing, as a multiple of its size. `OPEN_SPACING` stands for exactly this. The style sheets have it as `--open-line`. */
+export const OPEN_LINE = 1.15
 
 function percentLine(percent: number, reduction = 0): number {
-  return Math.max(SINGLE_LINE * percent / 100000, 1) - SINGLE_LINE * reduction
+  return (percent === OPEN_SPACING ? OPEN_LINE : Math.max(SINGLE_LINE * percent / 100000, 1)) - SINGLE_LINE * reduction
 }
-
-/** The height of a line of text that states no spacing, as a multiple of its size. The style sheets have it as `--open-line`. */
-export const OPEN_LINE = percentLine(OPEN_SPACING)
 document.documentElement.style.setProperty('--open-line', String(OPEN_LINE))
 
 /** The height of the lines of a paragraph, as the core gives it (`rich_text::line_height`): never less than the text, unless PowerPoint took a part of it to fit the text into its frame. Undefined where the style sheets give it. */

@@ -858,6 +858,22 @@ fn as_written<'a>(element: &'a Element, node: Node<'_, '_>) -> std::borrow::Cow<
     written
 }
 
+/// A paragraph that AISlide has written for `old`, or for a new one behind it, without the line spacing that nobody has asked for: `spacing` is what AISlide
+/// writes for one that the file leaves open.
+pub(crate) fn without_spacing(paragraph: String, old: Node<'_, '_>, spacing: crate::rich_text::Spacing) -> Result<String> {
+    let own = child(old, A, "pPr");
+    let level = own.and_then(|node| node.attribute("lvl")).and_then(|level| level.parse::<u8>().ok()).unwrap_or(0).min(8);
+    let list = old.parent().and_then(|body| child(body, A, "lstStyle")).and_then(|list| child(list, A, &format!("lvl{}pPr", level + 1)));
+    if own.into_iter().chain(list).any(|node| child(node, A, "lnSpc").is_some()) { return Ok(paragraph); }
+    let range = {
+        let parsed = parse(&paragraph)?;
+        child(parsed.root_element(), A, "pPr").filter(|node| crate::text_styles::level(*node).line == Some(spacing)).and_then(|node| child(node, A, "lnSpc")).map(|node| node.range())
+    };
+    let mut paragraph = paragraph;
+    if let Some(range) = range { paragraph.replace_range(range, ""); }
+    Ok(paragraph)
+}
+
 fn replace_rich_paragraphs(xml: &str, body: Node<'_, '_>, generated: &str, next_body: Node<'_, '_>, unchanged: &[bool], hyperlinks: &BTreeMap<String, String>, edits: &mut Edits) -> Result<()> {
     validate_rich_style(body, hyperlinks)?;
     crate::native::read_rich_paragraphs(body, &crate::rich_text::RunStyle::default(), &crate::model::TextFormat::default())?;
@@ -1196,7 +1212,10 @@ fn table_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, 
     let change_cell = |[row, column]: [usize; 2], [next_row, next_column]: [usize; 2], edits: &mut Edits| -> Result<()> {
         let (cell, previous_cell, next_cell) = (actual_cells[row][column], expected_cells[row][column], generated_cells[next_row][next_column]);
         let (before, after) = (&rows[row][column], &next_rows[next_row][next_column]);
-        let old_style = format.cell_style(row, column); let style = next_format.cell_style(next_row, next_column);
+        let (old_style, style) = (format.cell_style(row, column), next_format.cell_style(next_row, next_column));
+        // Lines that are single ones before and after the edit need no word about it. The rest of the look counts.
+        let respaced = old_style.is_single() != style.is_single();
+        let (old_style, style) = (old_style.without_single_lines(), style.without_single_lines());
         let body = child(cell, A, "txBody").ok_or_else(|| Error::Unsupported("table cell text missing".into()))?;
         let rich = [&old_style.text_format,&style.text_format].iter().any(|format| format.as_ref().is_some_and(|format| !format.paragraphs.is_empty()));
         let default_color_changed = crate::table_format::effective_default_color(row, old_style.fill.as_deref(), Some(theme))
@@ -1204,7 +1223,7 @@ fn table_changes(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'_, 
             && style.text_style.as_ref().and_then(|s| s.color.as_ref()).is_none()
             && style.text_format.as_ref().is_none_or(|f| f.paragraphs.is_empty());
         // The words of the first row are bold.
-        let style_changed = old_style.text_style != style.text_style || old_style.text_format != style.text_format || font_size != next_size || default_color_changed || (row == 0) != (next_row == 0);
+        let style_changed = old_style.text_style != style.text_style || old_style.text_format != style.text_format || respaced || font_size != next_size || default_color_changed || (row == 0) != (next_row == 0);
         if style_changed || (before != after && rich) {
             let refusal = match validate_rich_style(body, &resources.hyperlinks) {
                 Err(error) => Some(format!("slide_id {}, element {}, cell ({row}, {column}): {error}", binding.id, new_bounds.0)),
@@ -2237,6 +2256,9 @@ fn patch_notes(package: &mut Package, main: &str, slide_path: &str, slide: &crat
             let next_body = parsed.descendants().find(|node| node.has_tag_name((P, "txBody"))).ok_or_else(|| Error::Invalid("generated rich notes missing".into()))?;
             let originals: Vec<_> = body.children().filter(|node| node.has_tag_name((A, "p"))).collect();
             let next: Vec<_> = next_body.children().filter(|node| node.has_tag_name((A, "p"))).collect();
+            // A paragraph of which neither the file nor the edit says how far its lines are apart stays so.
+            let open = |index: usize| slide.notes_paragraphs.get(index).is_some_and(|paragraph| paragraph.line_spacing.is_none());
+            let written = |paragraph: String, index: usize, old: Option<&Node<'_, '_>>| match old.filter(|_| open(index)) { Some(old) => without_spacing(paragraph, *old, crate::rich_text::OPEN), None => Ok(paragraph) };
             for (index, paragraph) in originals.iter().enumerate() {
                 if previous.get(index) == slide.notes_paragraphs.get(index) { continue; }
                 if let (Some(previous), Some(next)) = (previous.get(index), slide.notes_paragraphs.get(index)) {
@@ -2250,12 +2272,12 @@ fn patch_notes(package: &mut Package, main: &str, slide_path: &str, slide: &crat
                         let range = child(parsed.root_element(), A, "endParaRPr").map(|node| node.range());
                         if let Some(range) = range { replacement.replace_range(range, &crate::native_design::isolated_row(&xml, end)?); }
                     }
-                    replacement
+                    written(replacement, index, Some(paragraph))?
                 } else { String::new() };
                 edits.push((paragraph.range(), replacement));
             }
             if next.len() > originals.len() {
-                let added: String = next[originals.len()..].iter().map(|node| fragment(template, *node)).collect();
+                let added = next.iter().enumerate().skip(originals.len()).map(|(index, node)| written(fragment(template, *node), index, originals.last())).collect::<Result<String>>()?;
                 if let Some(last) = originals.last() { let position = last.range().end; edits.push((position..position, added)); }
                 else { insert_child(&xml, body, &added, None, &mut edits)?; }
             }

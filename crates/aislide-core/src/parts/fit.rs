@@ -63,7 +63,7 @@ pub(super) fn largest<S: Copy, P>(sizes: &[S], plan: impl Fn(S) -> Result<(P, Ne
         // Where the sizes begin again with a larger one, another arrangement of the figure follows, which is worse than the first that fits.
         if found.is_some() && !(least..=before).contains(&need.size) { break; }
         before = need.size;
-        // PowerPoint sets lines a little further apart than the preview: a frame that is full to the pixel here overflows there.
+        // A typeface can need a little more room than the measure here: a frame that is full to the pixel would overflow in PowerPoint.
         let air = if index + 1 == sizes.len() { 1.0 } else { 1.06 };
         if need.refusals.is_empty() && need.height * air <= need.available + 0.01 {
             if found.is_none() { least = least_size(need.size); }
@@ -335,7 +335,7 @@ mod tests {
         let theme = Theme::default();
         let bullets = super::super::briefing::Rich::default().bullet("Words", 16.0, "@dk1", 300).finish();
         for (scale, floor, size, indent) in [(0.8, 12.0, 12.8, 137_160), (0.8, 14.0, 14.0, 150_019), (0.8, 24.0, 24.0, 171_450), (1.5, 12.0, 24.0, 257_175), (1.5, 40.0, 40.0, 257_175)] {
-            let hint = TextHint { floor, line_spacing: Spacing::Percent(115_000), paragraph_spacing: 0.0, horizontal: scale, vertical: scale };
+            let hint = TextHint { floor, line_spacing: crate::rich_text::OPEN, paragraph_spacing: 0.0, horizontal: scale, vertical: scale };
             let finished = crate::parts::with_text_hint(Some(hint), || Fit::new(&theme).finished(&bullets));
             let found = finished[0].runs[0].style.font_size.unwrap();
             assert!((found - size).abs() < 1e-9, "{scale} {floor}: {found}");

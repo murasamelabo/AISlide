@@ -140,9 +140,9 @@ fn check_master(source: &Source, id: &str) -> Result<()> {
 fn check_body_size(source: &Source, part: &NativePart, layouts: &[(usize, &SlideLayout)]) -> Result<()> {
     use crate::native::{child, P};
     let xml = crate::pptx::parse(source.package.text(&part.path)?)?;
-    let own = child(xml.root_element(), P, "txStyles").and_then(|styles| child(styles, P, "bodyStyle")).and_then(crate::text_styles::own_body_size);
+    let own = child(xml.root_element(), P, "txStyles").and_then(|styles| child(styles, P, "bodyStyle")).and_then(crate::text_styles::own_body);
     let most = crate::pptx::body_size(layouts);
-    let Some(size) = own.filter(|size| *size != most) else { return Ok(()) };
+    let Some((size, _)) = own.filter(|(size, _)| *size != most) else { return Ok(()) };
     let points = |size: u32| f64::from(size) / 100.0;
     Err(Error::Unsupported(format!("source master text styles cannot be preserved by editable master import: body text has {} pt on the master and {} pt on most of its layouts; give both the same size in the source", points(size), points(most))))
 }

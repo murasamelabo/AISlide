@@ -67,8 +67,8 @@ pub enum TextFinish {
     Authored(AuthoredText),
 }
 
-/// The typography settings of a guided input for the text of its body, resolved for the profile. Both spacings are thousandths of a percent of
-/// the text size, as in a rich paragraph.
+/// The typography settings of a guided input for the text of its body, resolved for the profile. Both spacings are thousandths of a percent as in a
+/// rich paragraph: that of the lines counts in single lines, and that of the paragraphs in text sizes.
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthoredText {
@@ -198,7 +198,7 @@ fn validate_instances(parts:&[PartInstance])->Result<()> {
         if !identities.insert((&part.slide_id,&part.element_id)) || !digest(&part.render_sha256) {return Err(Error::Invalid("part metadata identity/hash".into()));}
         if let Some(TextFinish::Authored(text))=&part.text_finish {
             // What the typography settings of a guided input can resolve to, with the bounds that a rich paragraph puts on a font family.
-            if !(12.0..=40.0).contains(&text.body_floor) || !(100_000..=200_000).contains(&text.line_spacing) || text.paragraph_spacing>200_000 {return Err(Error::Invalid("part metadata text sizes".into()));}
+            if !(12.0..=40.0).contains(&text.body_floor) || !(90_000..=200_000).contains(&text.line_spacing) || text.paragraph_spacing>200_000 {return Err(Error::Invalid("part metadata text sizes".into()));}
             crate::rich_text::RunStyle {font_family:text.font_family.clone(),..Default::default()}.validate()?;
         }
         if part.text_up_to.is_some_and(|size|!(8.0..=120.0).contains(&size)) {return Err(Error::Invalid("part metadata text sizes".into()));}

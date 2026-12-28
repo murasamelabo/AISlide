@@ -1173,7 +1173,7 @@ Omitting `authoring` retains the previous layout and typography. Supplying `{}` 
 | `body_font_min` | 12-40 | Reading 16, projection 24 |
 | `headline_font_size` | 28-64 | Reading 34, projection 40 |
 | `density` | `comfortable`, `compact` | Comfortable; changes body margins and paragraph spacing |
-| `spacing` | `standard`, `relaxed` | Standard; changes body gap and text line spacing |
+| `spacing` | `standard`, `relaxed` | Standard; changes body gap and text line spacing (1.15 or 1.3 times the text size) |
 | `font_family` | Explicit nonempty family, at most 100 characters | Existing Yu Gothic theme |
 | `headline_style` | `sentence`, `keyword` | Sentence; keyword waives Japanese consulting headline length and adjacent sentence-form variation only |
 | `slide_limit` | Integer 32-128 | 32; actual slide count must be 1 through the selected ceiling |

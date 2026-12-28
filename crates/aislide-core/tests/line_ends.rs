@@ -122,6 +122,27 @@ fn line_breaks_that_somebody_typed_or_took_out_stay() {
     }
 }
 
+/// The two lines of a title have no line spacing of their own. They have none in the opened file either, and other words keep the distance.
+#[test]
+fn the_lines_of_a_title_keep_their_distance_in_its_file_and_with_other_words() {
+    let height = |document: &Value| request(json!({"op":"measure_layout","deck":document["deck"]}))["measurements"].as_array().unwrap().iter().find(|entry| entry["element_id"] == "c-title").unwrap()["measured_height"].as_f64().unwrap();
+    let single = |document: &Value| {
+        let package = Package::open(STANDARD.decode(file(document)).unwrap()).unwrap();
+        package.parts().keys().filter(|name| name.starts_with("ppt/slides/slide")).map(|name| package.text(name).unwrap().matches("<a:lnSpc><a:spcPct val=\"100000\"/>").count()).sum::<usize>()
+    };
+    let made = deck("trust", &[("page", columns(&JAPANESE.concat()))]);
+    let own = height(&made);
+    for document in both(&made) {
+        assert!((height(&document) - own).abs() < 0.01, "{} and {own}", height(&document));
+        assert!(element(&document, "page", "c-title")["format"]["paragraphs"].as_array().unwrap().iter().all(|line| line["line_spacing"].is_null()));
+        for continued in [true, false] {
+            let edited = written(&document, "page", "c-title", json!([{"runs":[{"text":"問い合わせ対応を一つの窓口に"}]},{"runs":[{"text":"まとめると、回答までの時間が半分になる"}],"continued":continued}]));
+            for edited in both(&edited) { assert!((height(&edited) - own).abs() < 0.01, "{continued}: {} and {own}", height(&edited)); }
+            assert_eq!(single(&edited), single(&document), "{continued}");
+        }
+    }
+}
+
 /// A sentence on three lines at the size of a statement in the design "trust".
 fn statement() -> Value {
     json!({"title":"目指す状態","pattern":{"id":"focus/statement"},"slots":{"statement":{"kind":"statement","text":"利用者が答えに早くたどり着けるようにし、担当者が考える時間を取り戻す"}}})

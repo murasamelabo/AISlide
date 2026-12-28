@@ -33,7 +33,7 @@ fn every_preset_resolves_its_own_frames_spacing_and_type_scale() {
         let scale = tokens.type_scale;
         assert!(scale.display > scale.title && scale.metric > scale.title && scale.title > scale.statement && scale.statement > scale.body && scale.body >= scale.caption && scale.caption >= scale.minimum, "{preset} scale {scale:?}");
         assert_eq!(scale.minimum, 16.0);
-        assert_eq!(scale.line_spacing, 115);
+        assert_eq!(scale.line_spacing, 95.833);
         let gaps = tokens.gaps;
         assert!(gaps.tight <= gaps.peer && gaps.peer <= gaps.contrast && gaps.support <= gaps.contrast, "{preset} gaps {gaps:?}");
         for gap in [gaps.tight, gaps.peer, gaps.support, gaps.contrast] { assert_eq!(gap % 8.0, 0.0, "{preset} gaps stay on the 8px grid"); }

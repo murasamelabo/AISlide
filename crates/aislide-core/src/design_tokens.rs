@@ -116,8 +116,8 @@ pub fn emphasis_layout_at(tokens: &DesignTokens, outer: Frame, spec: &EmphasisSp
 }
 
 pub const VERSION: u32 = 1;
-/// Line spacing used by composed text, in percent of a single line; East Asian text keeps the same value for Office parity.
-pub(crate) const LINE_SPACING: u32 = crate::rich_text::OPEN_PERCENT / 1000;
+/// The line spacing of a text that states none, in percent of a single line, as `line_spacing` counts it: 1.15 times the text size, whatever the script is.
+pub(crate) const LINE_SPACING: f64 = crate::rich_text::OPEN_PERCENT as f64 / 1000.0;
 /// Matches the default visual preflight floor.
 pub(crate) const MINIMUM_SIZE: f64 = 16.0;
 /// The size of the text of a slide on the usual page without one of our designs.
@@ -169,7 +169,7 @@ pub struct TypeScale {
     pub display: f64, pub title: f64, pub statement: f64, pub metric: f64, pub body: f64,
     /// Larger sizes for the text of a slide with so little on it that it would look empty at `body`, from small to large.
     pub steps: [f64; 2],
-    pub caption: f64, pub minimum: f64, pub line_spacing: u32,
+    pub caption: f64, pub minimum: f64, pub line_spacing: f64,
 }
 
 /// Approximate character budgets for one script at the title size.

@@ -250,7 +250,7 @@ impl Writer<'_> {
         if !self.kept(same, was.line == want.line, own.line.is_some(), before.line == inherited.line) {
             match want.line {
                 Some(line) if shown.line != Some(line) => changes.children.push((&["lnSpc"], (self.states || own.line.is_none() || inherited.line != Some(line)).then(|| self.spacing("lnSpc", line)))),
-                // The model draws a line spacing that nobody states as `OPEN`.
+                // An open line spacing of the model is `OPEN`, and where nobody states one the file has single lines.
                 None if shown.line.is_some_and(|line| line != OPEN) => {
                     let above = inherited.line.is_some_and(|line| line != OPEN);
                     changes.children.push((&["lnSpc"], above.then(|| self.spacing("lnSpc", OPEN))));
@@ -626,8 +626,8 @@ pub(crate) fn scale_levels(package: &mut Package, path: &str, factor: f64, ours:
     let mut edits = Edits::new();
     if own {
         let body = styles.and_then(|styles| child(styles, P, "bodyStyle")).filter(|body| [("a", A), ("p", P)].iter().all(|(prefix, namespace)| body.lookup_namespace_uri(Some(*prefix)) == Some(*namespace)));
-        if let Some((body, size)) = body.and_then(|body| Some((body, text_styles::own_body_size(body)?))) {
-            let next = crate::pptx::body_style((f64::from(size) * factor).round().clamp(100.0, 400_000.0) as u32);
+        if let Some((body, (size, lines))) = body.and_then(|body| Some((body, text_styles::own_body(body)?))) {
+            let next = crate::pptx::body_style((f64::from(size) * factor).round().clamp(100.0, 400_000.0) as u32, lines);
             if let Some(style) = child(parse(&next)?.root_element(), P, "bodyStyle") { edits.push((body.range(), next[style.range()].to_owned())); }
         }
     } else if !ours {

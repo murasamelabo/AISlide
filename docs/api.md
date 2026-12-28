@@ -757,9 +757,10 @@ Image rights and improvement in model output quality are not verified.
 `design_tokens:{deck}` returns frames (`title`, `body`, `footer`,
 `full_page`), `gaps` (tight/peer/support/contrast on the 8px grid), a
 `type_scale` (display, title, statement, metric, body, `steps` with two larger
-body sizes for slides with little text, caption, minimum 16px,
-115% line spacing of titles), per-script budgets (`latin`/`east_asian`: language, average
-advance in em, comfortable reading measure, characters per title line and
+body sizes for slides with little text, caption, minimum 16px and
+`line_spacing`, the percentage that sets lines as far apart as those of a text
+without one: 95.833, see [Authoring Model](#authoring-model)), per-script
+budgets (`latin`/`east_asian`: language, average advance in em, comfortable reading measure, characters per title line and
 title lines), theme color roles, the card style, the layout composed slides
 use and whether master graphics stay visible. An unmodified design preset on
 a 1280x720 canvas yields `source:"preset:<id>"` with that preset's margins,
@@ -2425,7 +2426,7 @@ unchanged. Focus/KPI magnitude formatting remains separate.
 
 `Document.parts` is optional when empty. An instance contains `slide_id`, `element_id`, `spec`, `render_sha256`, optional `native_sha256`, `stale`, for a part that guided creation made `text_finish`, for a part whose text may grow to the size of the text around it `text_up_to`, for a part whose preset has one of the marks `boxes`, `signals` and `centered` ([Parts With Boxes](#parts-with-boxes)) `look`, and for a part that came to a page of another size with its slide ([Page Size](#page-size)) `scaled`: how many times as wide (`across`) and as high (`down`) as its definition draws it it is there, and the hash of what it looks like there. Hashes cover rendered children and original native group/resources, including chart workbooks. Root-only movement/resizing in Studio is allowed; mismatched manual/native edits mark the part stale and block semantic update. Missing fingerprints on existing native roots also mark stale. There is no automatic regeneration and no cryptographic authentication. The native hash is of what the XML says, so a save in PowerPoint without an edit does not mark a part stale: `crates/aislide-core/src/xml_meaning.rs` lists what PowerPoint writes in its own way. Anything else marks it stale, also XML that AISlide does not know. This has limits. A change of only the theme colors, or of only the labels of a chart group whose series all have labels of their own, does not mark a part stale. Of the charts, only a column chart without highlighted categories is checked against a file that PowerPoint saved; another one can be stale after such a save. Ordinary native objects remain available even without metadata.
 
-`text_finish` is what `update_part` needs to draw a part of a guided deck again as creation finished it: `{kind:"preset"}` or `{kind:"event_talk"}` for an input without typography settings, and `{kind:"authored",body_floor,line_spacing,paragraph_spacing,font_family?}` for one with them. A changed specification is drawn at the text sizes, line spacing and box padding of the deck; text that does not fit at its smallest size is refused in the words of creation, not drawn smaller. This works the same after saving and reopening, and does not depend on `authoring.ledger_notes`. A part without the field is drawn at the sizes of its preset.
+`text_finish` is what `update_part` needs to draw a part of a guided deck again as creation finished it: `{kind:"preset"}` or `{kind:"event_talk"}` for an input without typography settings, and `{kind:"authored",body_floor,line_spacing,paragraph_spacing,font_family?}` for one with them. The two spacings are those of its paragraphs in 1/1000 percent: `line_spacing` is `95833` with the standard spacing and `108333` with the relaxed one. A changed specification is drawn at the text sizes, line spacing and box padding of the deck; text that does not fit at its smallest size is refused in the words of creation, not drawn smaller. This works the same after saving and reopening, and does not depend on `authoring.ledger_notes`. A part without the field is drawn at the sizes of its preset.
 
 `text_up_to` is the body size of the slide in pixels. The part is drawn with its text up to that size where it has room for it ([How A Content Slide Is Set](#how-a-content-slide-is-set)), by `compose_slide` and by every later `update_part`. It is stored and read like `text_finish`. `add_part` and `insert_part` give it to a new part with a `spec.layout`: the `type_scale.body` of [`design_tokens`](#design-tokens), so that a part in a large frame is as easy to read as the text beside it. They do so for no part with boxes, which choose their size for the frame, and for no diagram, whose nodes have the sizes that you give them. A part without the field, such as one that an earlier version made or one without a `layout`, has the text sizes of its preset in every update.
 
@@ -2952,8 +2953,21 @@ Paragraph numbers use OOXML units, unlike the canvas's pixel coordinates:
 | Property | Unit | Example |
 | --- | --- | --- |
 | `line_spacing`, `space_before`, `space_after` with `kind:"points"` | 1/100 pt | `{kind:"points",value:1200}` = 12 pt |
-| The same properties with `kind:"percent"` | 1/1000 percent | `{kind:"percent",value:100000}` = 100%; `120000` = 120% |
+| The same properties with `kind:"percent"` | 1/1000 percent, of a single line for `line_spacing` and of the text size for the spaces | `{kind:"percent",value:100000}` = 100%; `120000` = 120% |
 | `margin_left`, `indent`, `tabs[].position` | English Metric Units (EMU) | 9525 = 1 px; 12700 = 1 pt; 228600 = 0.25 inch |
+
+A single line is 1.2 times the text size, whatever the typeface is: at 24 px,
+`line_spacing` 100% sets the lines 28.8 px apart and 90% 25.92 px. A text without
+`line_spacing` has lines 1.15 text sizes apart (27.6 px). Its file says 95.833%,
+and when that is opened, the deck has `95833` or no `line_spacing`: both mean the
+same. No line is lower than its text. For lines a certain multiple of the text
+size apart, divide it by 1.2: `116666` gives 1.4. In an opened presentation, a
+text for which neither its paragraph nor its layout, its master or the defaults
+state a line spacing has single lines, so the deck says `100000`. The same goes
+for a table cell whose paragraphs state none; what the defaults of its file say is
+not read. An edit of something else leaves the file without a word about it: such
+a cell keeps its `100000` when its style is replaced or cleared, unless the new one
+has `text_format.paragraphs`.
 
 For a 0.25-inch hanging indent, use `margin_left:228600, indent:-228600`.
 These units and wire shapes apply to the SDK, MCP rich-text tools and rich notes;

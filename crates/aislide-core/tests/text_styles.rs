@@ -46,6 +46,9 @@ const TITLE: Option<[i64; 4]> = Some([838_200, 365_125, 10_515_600, 1_325_563]);
 const BODY: Option<[i64; 4]> = Some([838_200, 1_825_625, 10_515_600, 4_351_338]);
 const SAMPLE: &str = r#"<a:p><a:pPr lvl="0"/><a:r><a:rPr lang="en-US"/><a:t>Click to edit text</a:t></a:r></a:p><a:p><a:pPr lvl="1"/><a:r><a:rPr lang="en-US"/><a:t>Second level</a:t></a:r></a:p>"#;
 
+/// How far the lines of the title and the content are apart, in text sizes: 90 % of a single line, which is 1.2 times the text size.
+const LINE: f64 = 0.9 * 1.2;
+
 fn body_text() -> String { [paragraph(0, "First level"), paragraph(1, "Second level"), paragraph(2, "Third level"), paragraph(0, "First again")].concat() }
 
 impl Default for Deck {
@@ -188,7 +191,7 @@ fn placeholders_take_their_look_from_the_text_styles_of_the_master() {
     // The text element itself has the style of the first level, and a text follows its layout.
     assert_eq!((&text(document, "Title")["font_size"], &text(document, "Content")["font_size"]), (&json!(points(44.0)), &json!(points(28.0))));
     for id in ["Title", "Content"] { assert_eq!(text(document, id)["format"]["inherit_layout"], true, "{id}"); }
-    let note = Shown { size: points(18.0), color: "@dk1".into(), bold: false, italic: false, font: "@minor".into(), alignment: "left".into(), bullet: "none".into(), character: String::new(), margin: 0, indent: 0, line: Value::Null, before: Value::Null, after: Value::Null };
+    let note = Shown { size: points(18.0), color: "@dk1".into(), bold: false, italic: false, font: "@minor".into(), alignment: "left".into(), bullet: "none".into(), character: String::new(), margin: 0, indent: 0, line: percent(100_000), before: Value::Null, after: Value::Null };
     assert_eq!(shown(text(document, "Note")), [note]);
     // The layouts and the masters show the same: a template is read by the same code.
     let layout = layout(document, LAYOUT);
@@ -220,13 +223,52 @@ fn measures_previews_and_checks_use_the_inherited_size() {
     };
     let (title, preview, report) = checks(&small(4400));
     assert_eq!(title["overflow"], true, "{title}");
-    assert!((title["measured_height"].as_f64().unwrap() - points(44.0)).abs() < 1.0, "{title}");
+    assert!((title["measured_height"].as_f64().unwrap() - points(44.0) * LINE).abs() < 1.0, "{title}");
     assert!(preview.contains(&"TEXT_OVERFLOW".into()) && report.contains(&"TEXT_OVERFLOW".into()), "{preview:?} {report:?}");
     let (title, preview, report) = checks(&small(1800));
     assert_eq!(title["overflow"], false, "{title}");
     assert!(!preview.contains(&"TEXT_OVERFLOW".into()) && !report.contains(&"TEXT_OVERFLOW".into()), "{preview:?} {report:?}");
     let (_, _, report) = checks(&small(800));
     assert!(report.contains(&"SMALL_TEXT".into()), "{report:?}");
+}
+
+/// A text for which nobody states a line spacing has single lines, as PowerPoint shows it, and one that states it has what it says. Other words change nothing
+/// of that in the file.
+#[test]
+fn a_file_says_how_far_lines_are_apart_or_they_are_single_ones() {
+    for (stated, height) in [(None, 28.8), (Some(90_000), 25.92), (Some(95_833), 27.6), (Some(115_000), 33.12)] {
+        let spacing = stated.map(|value| format!(r#"<a:pPr><a:lnSpc><a:spcPct val="{value}"/></a:lnSpc></a:pPr>"#)).unwrap_or_default();
+        let mut deck = Deck::default();
+        deck.slide = deck.slide.replace(&paragraph(0, "A text box"), &format!("<a:p>{spacing}{}</a:p>", run("A text box")));
+        let document = deck.open();
+        // A paragraph that says no line spacing in the deck has the one that stands for it.
+        let line = shown(text(&document, "Note"))[0].line.clone();
+        assert_eq!(if line.is_null() { percent(95_833) } else { line }, percent(stated.unwrap_or(100_000)));
+        let measured = execute_request(json!({"op":"measure_layout","deck":document["deck"]})).unwrap();
+        let note = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["slide_id"] == "slide-3" && entry["element_id"] == "Note").unwrap();
+        assert!((note["measured_height"].as_f64().unwrap() - height).abs() < 0.01, "18 pt are 24 px, {stated:?}: {note}");
+        assert_eq!(saved(&document), deck.bytes());
+        let typed = request(&document, json!({"op":"replace_text_content","slide_id":"slide-3","id":"Note","text":"Other words"})).unwrap()["document"].clone();
+        let bytes = saved(&typed);
+        assert_eq!(body(&bytes, SLIDE, "Note"), bare(&format!("<a:p>{spacing}{}</a:p>", run("Other words").replace(r#" dirty="0""#, ""))), "{stated:?}");
+        assert_eq!(shown(text(&opened(&bytes), "Note")), shown(text(&typed, "Note")), "{stated:?}");
+    }
+}
+
+/// A line feed within a run makes two lines of one paragraph. They are single ones as well where nobody states a line spacing, whether the text looks as it
+/// says itself or takes its color from the master.
+#[test]
+fn a_line_feed_within_a_run_leaves_single_lines() {
+    for color in ["tx1", "accent2"] {
+        let mut deck = Deck { other_style: other_style().replace(r#"<a:schemeClr val="tx1"/>"#, &format!(r#"<a:schemeClr val="{color}"/>"#)), ..Default::default() };
+        deck.slide = deck.slide.replace("A text box", "One\ntwo");
+        let document = deck.open();
+        assert_eq!(text(&document, "Note")["text"], "One\ntwo");
+        let measured = execute_request(json!({"op":"measure_layout","deck":document["deck"]})).unwrap();
+        let note = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["slide_id"] == "slide-3" && entry["element_id"] == "Note").unwrap();
+        assert!((note["measured_height"].as_f64().unwrap() - 57.6).abs() < 0.01, "{color}: {note}");
+        assert_eq!(saved(&document), deck.bytes(), "{color}");
+    }
 }
 
 /// The values that one place of the chain states in the next test: every place has its own.
@@ -249,7 +291,7 @@ impl Stated {
     }
 
     fn shown(&self, number: usize) -> Shown {
-        Shown { size: points(f64::from(self.size - 100 * (number as u32 - 1)) / 100.0), color: self.color.into(), bold: self.bold == 1, italic: false, font: "@minor".into(), alignment: match self.alignment { "l" => "left", "ctr" => "center", "r" => "right", _ => "justify" }.into(), bullet: "bullet".into(), character: self.character.into(), margin: self.margin * number as i64, indent: -50_000, line: Value::Null, before: json!({"kind":"points","value":self.before}), after: Value::Null }
+        Shown { size: points(f64::from(self.size - 100 * (number as u32 - 1)) / 100.0), color: self.color.into(), bold: self.bold == 1, italic: false, font: "@minor".into(), alignment: match self.alignment { "l" => "left", "ctr" => "center", "r" => "right", _ => "justify" }.into(), bullet: "bullet".into(), character: self.character.into(), margin: self.margin * number as i64, indent: -50_000, line: percent(100_000), before: json!({"kind":"points","value":self.before}), after: Value::Null }
     }
 }
 
@@ -763,7 +805,7 @@ fn a_list_goes_on_behind_a_line_break() {
     };
     // The break adds a line and no space before it.
     let line = height(&document) - height(&deck(&[&["One"], &["Two"], &["Three"]]).open());
-    assert!((line - points(28.0)).abs() < 0.5, "{line}");
+    assert!((line - points(28.0) * LINE).abs() < 0.5, "{line}");
     let lines = |document: &Value| shown(text(document, "Content")).into_iter().map(|line| (line.bullet, line.margin, line.indent)).collect::<Vec<_>>();
     let (number, below) = (("numbered".to_owned(), 514_350, -514_350), ("none".to_owned(), 514_350, 0));
     assert_eq!(lines(&document), [number.clone(), number.clone(), below.clone(), number.clone()]);
@@ -856,7 +898,7 @@ fn a_page_number_goes_to_a_layout_without_one() {
         let after = number(&opened(&saved(&moved)));
         assert!(after["format"]["placeholder"].is_null(), "{layout}");
         assert_eq!(place(&after), place(&before), "{layout}");
-        assert_eq!(shown(&after), shown(&before).into_iter().map(|line| Shown { line: percent(115_000), ..line }).collect::<Vec<_>>(), "{layout}");
+        assert_eq!(shown(&after), shown(&before).into_iter().map(|line| Shown { line: percent(95_833), ..line }).collect::<Vec<_>>(), "{layout}");
         assert_eq!(after["format"]["paragraphs"][0]["runs"][0]["field"], before["format"]["paragraphs"][0]["runs"][0]["field"], "{layout}");
     }
 }
@@ -893,8 +935,8 @@ fn agrees(document: &Value, step: &str) -> Vec<u8> {
         assert_eq!(left.len(), right.len(), "{step}: {part}");
         for (left, right) in left.iter().zip(&right) {
             let id = &left["id"];
-            // An open line spacing is 115 % in the model, and the file says so.
-            let looks = |element: &Value| shown(element).into_iter().map(|line| Shown { line: if line.line.is_null() { percent(115_000) } else { line.line.clone() }, ..line }).collect::<Vec<_>>();
+            // An open line spacing is 95.833 % in the model, and the file says so.
+            let looks = |element: &Value| shown(element).into_iter().map(|line| Shown { line: if line.line.is_null() { percent(95_833) } else { line.line.clone() }, ..line }).collect::<Vec<_>>();
             assert_eq!(looks(left), looks(right), "{step}: {part}, {id}");
             assert_eq!(place(left), place(right), "{step}: {part}, {id}");
             for key in ["vertical", "padding", "hyperlink", "placeholder"] { assert_eq!(left["format"][key], right["format"][key], "{step}: {part}, {id}, {key}"); }
@@ -1116,8 +1158,8 @@ fn a_text_that_powerpoint_shrank_is_drawn_and_checked_with_its_scale() {
     // nothing stands above it.
     let spacing = points(20.0);
     let sizes = points(28.0 + 24.0 + 20.0 + 28.0);
-    assert!((height(&whole) - spacing - sizes).abs() < 2.0, "{}", height(&whole));
-    assert!((height(&document) - spacing - sizes * 0.4 * 0.8).abs() < 2.0, "{}", height(&document));
+    assert!((height(&whole) - spacing - sizes * LINE).abs() < 2.0, "{}", height(&whole));
+    assert!((height(&document) - spacing - sizes * 0.4 * (LINE - 0.2 * 1.2)).abs() < 2.0, "{}", height(&document));
     let options = json!({"page_indices":[index(&document)]});
     let small = |document: &Value| execute_request(json!({"op":"preflight_presentation","document":document,"options":options})).unwrap()["findings"].as_array().unwrap().iter().filter(|finding| finding["code"] == "SMALL_TEXT").map(|finding| finding["message"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     assert!(small(&document).iter().any(|message| message.contains("10.7px")), "{:?}", small(&document));
@@ -1462,7 +1504,7 @@ fn a_bullet_has_the_style_of_the_text_it_stands_before() {
     let measured = execute_request(json!({"op":"measure_layout","deck":document["deck"]})).unwrap();
     let height = measured["measurements"].as_array().unwrap().iter().find(|entry| entry["slide_id"] == "slide-3" && entry["element_id"] == "Content").unwrap()["measured_height"].as_f64().unwrap();
     // Both lines, and 10 pt between them. Those before the first one are not shown.
-    assert!((height - points(12.0 + 28.0 + 10.0)).abs() < 1.0, "{height}");
+    assert!((height - points(12.0 + 28.0) * LINE - points(10.0)).abs() < 1.0, "{height}");
     assert_eq!(saved(&document), deck.bytes());
 }
 
@@ -1503,7 +1545,7 @@ fn a_managed_part_stays_managed_in_a_deck_from_elsewhere() {
     let again = opened(&bytes);
     assert_eq!((again["parts"].as_array().unwrap().len(), &again["parts"][0]["stale"]), (1, &json!(false)));
     // The file states the line spacing that the model leaves open.
-    let looks = |element: &Value| { let mut looks = shown(element); for look in &mut looks { if look.line.is_null() { look.line = percent(115000); } } looks };
+    let looks = |element: &Value| { let mut looks = shown(element); for look in &mut looks { if look.line.is_null() { look.line = percent(95_833); } } looks };
     let part = |document: &Value| { let slide = slide(document); slide["elements"][position(slide, "part")]["children"].as_array().unwrap().iter().filter(|child| child["text"].is_string()).map(|child| (child["text"].clone(), looks(child))).collect::<Vec<_>>() };
     assert_eq!(part(&again), part(&added));
     assert_eq!(saved(&again), bytes);

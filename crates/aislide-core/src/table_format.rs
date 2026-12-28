@@ -1,4 +1,4 @@
-﻿use crate::{model::{Bullet, Element, TextAlign, TextFormat, VerticalAlign, validate_rows, valid_color}, rich_text::{RichParagraph, RunStyle}, Error, Result};
+﻿use crate::{model::{Bullet, Element, TextAlign, TextFormat, VerticalAlign, validate_rows, valid_color}, rich_text::{plain_text, RichParagraph, RichRun, RunStyle, OPEN, UNSTATED}, Error, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,6 +342,21 @@ impl TableFormat {
         self.cells.iter().find(|cell| cell.row == row && cell.column == column).map(|cell| cell.style.clone()).unwrap_or_default()
     }
 
+    /// Gives a cell this look and no other. The cells stay in their order.
+    fn set_cell(&mut self, row: usize, column: usize, style: CellStyle) {
+        self.cells.retain(|cell| (cell.row, cell.column) != (row, column));
+        if style != CellStyle::default() { self.cells.push(CellFormat { row, column, style }); }
+        self.cells.sort_by_key(|cell| (cell.row, cell.column));
+    }
+
+    /// `CellStyle::following` for all cells of a table whose format was replaced. `before` are those that it had.
+    fn follow_lines(&mut self, before: &[CellFormat], rows: &[Vec<String>]) {
+        for cell in before.iter().filter(|cell| cell.style.is_single()) {
+            let style = self.cell_style(cell.row, cell.column).following(&cell.style, &rows[cell.row][cell.column]);
+            self.set_cell(cell.row, cell.column, style);
+        }
+    }
+
     pub(crate) fn merge_at(&self, row: usize, column: usize) -> Option<&MergeRegion> { self.merges.iter().find(|region| region.contains(row,column)) }
 }
 
@@ -359,19 +374,19 @@ pub fn update_format(mut element: Element, update: TableFormatPatch) -> Result<E
         if let Some(value) = update.merges { format.merges = value; }
         if let Some(entries) = update.cells {
             if entries.is_empty() {
-                format.cells.clear();
+                let before = std::mem::take(&mut format.cells);
+                format.follow_lines(&before, rows);
             } else {
                 let mut seen = std::collections::BTreeSet::new();
                 for entry in entries {
                     if entry.row >= rows.len() || entry.column >= rows[0].len() || !seen.insert((entry.row, entry.column)) {
                         return Err(Error::Invalid("cell style index outside grid or duplicated".into()));
                     }
-                    let mut merged = format.cell_style(entry.row, entry.column);
+                    let before = format.cell_style(entry.row, entry.column);
+                    let mut merged = before.clone();
                     entry.style.apply_to(&mut merged);
-                    format.cells.retain(|cell| (cell.row, cell.column) != (entry.row, entry.column));
-                    if merged != CellStyle::default() { format.cells.push(CellFormat { row: entry.row, column: entry.column, style: merged }); }
+                    format.set_cell(entry.row, entry.column, merged.following(&before, &rows[entry.row][entry.column]));
                 }
-                format.cells.sort_by_key(|cell| (cell.row, cell.column));
             }
         }
     }
@@ -380,7 +395,10 @@ pub fn update_format(mut element: Element, update: TableFormatPatch) -> Result<E
 
 pub fn replace_format(mut element: Element, replacement: TableFormat) -> Result<Element> {
     validate_element(&element)?;
-    if let Element::Table { format, .. } = &mut element { *format = replacement; }
+    let Element::Table { format, .. } = &mut element else { unreachable!() };
+    let before = std::mem::replace(format, replacement);
+    validate_element(&element)?;
+    if let Element::Table { format, rows, .. } = &mut element { format.follow_lines(&before.cells, rows); }
     validate_element(&element)?; Ok(element)
 }
 
@@ -388,11 +406,10 @@ pub fn patch_cell_style(mut element: Element, row: usize, column: usize, patch: 
     validate_element(&element)?;
     if let Element::Table { format, rows, .. } = &mut element {
         if row >= rows.len() || column >= rows[0].len() { return Err(Error::Invalid("cell index outside grid".into())); }
-        let mut merged = format.cell_style(row, column);
+        let before = format.cell_style(row, column);
+        let mut merged = before.clone();
         patch.apply_to(&mut merged);
-        format.cells.retain(|cell| (cell.row, cell.column) != (row, column));
-        if merged != CellStyle::default() { format.cells.push(CellFormat { row, column, style: merged }); }
-        format.cells.sort_by_key(|cell| (cell.row, cell.column));
+        format.set_cell(row, column, merged.following(&before, &rows[row][column]));
     }
     validate_element(&element)?; Ok(element)
 }
@@ -464,9 +481,8 @@ pub fn set_cell_style(mut element: Element, row: usize, column: usize, style: Ce
     validate_element(&element)?;
     if let Element::Table { format, rows, .. } = &mut element {
         if row >= rows.len() || column >= rows[0].len() { return Err(Error::Invalid("cell index outside grid".into())); }
-        format.cells.retain(|cell| (cell.row,cell.column) != (row,column));
-        if style != CellStyle::default() { format.cells.push(CellFormat { row,column,style }); }
-        format.cells.sort_by_key(|cell| (cell.row,cell.column));
+        let style = style.following(&format.cell_style(row, column), &rows[row][column]);
+        format.set_cell(row, column, style);
     }
     validate_element(&element)?; Ok(element)
 }
@@ -563,7 +579,32 @@ pub(crate) fn cell_text(rows: &[Vec<String>], size: f64, format: &TableFormat, [
     Element::Text { id: String::new(), x: 0.0, y: 0.0, width: 1.0, height: 1.0, format: style.text(&text), text, font_size: size, color, bold: row == 0, visual: None }
 }
 
+/// The paragraphs of a cell with these words that say no more than that its lines are single ones, as PowerPoint sets those of a cell without a line spacing.
+fn single_lines(text: &str) -> Vec<RichParagraph> {
+    text.split('\n').map(|line| RichParagraph { runs: vec![RichRun { text: line.into(), ..Default::default() }], line_spacing: Some(UNSTATED), ..Default::default() }).collect()
+}
+
 impl CellStyle {
+    /// Whether the paragraphs of the cell are `single_lines`.
+    pub(crate) fn is_single(&self) -> bool {
+        self.text_format.as_ref().is_some_and(|format| !format.paragraphs.is_empty() && format.paragraphs == single_lines(&plain_text(&format.paragraphs)))
+    }
+
+    /// The look of the cell without `single_lines`, for whoever compares looks: they have the words of the cell in them.
+    pub(crate) fn without_single_lines(mut self) -> Self {
+        if self.is_single() {
+            if let Some(format) = &mut self.text_format { format.paragraphs.clear(); }
+            self.text_format = self.text_format.filter(|format| !format.is_default());
+        }
+        self
+    }
+
+    /// This look for the cell with these words that had the look `before`: where its lines were single ones and it gets no paragraphs, they still are.
+    pub(crate) fn following(mut self, before: &Self, text: &str) -> Self {
+        if before.is_single() && self.text_format.as_ref().is_none_or(|format| format.paragraphs.is_empty()) { self.text_format.get_or_insert_with(Default::default).paragraphs = single_lines(text); }
+        self
+    }
+
     /// What another cell may take from this one: the look, without the words and without what belongs to single words.
     fn look(mut self) -> Self {
         if let Some(format) = &mut self.text_format {
@@ -666,21 +707,25 @@ pub(crate) fn read_native(table: roxmltree::Node<'_, '_>, width: f64, height: f6
         }
         if let Some(body) = child(*cell,A,"txBody") {
             let base = RunStyle::frame(size, default_color(row), row == 0, &TextFormat::default());
+            // A line that says nothing about its distance is a single one. Where no line of the cell does, that alone makes the cell no rich one.
+            let unstated = !body.descendants().any(|node| node.has_tag_name((A,"lnSpc")));
+            let lines = || Some(TextFormat { paragraphs:single_lines(&rows[row][column]),..Default::default() }).filter(|format| crate::rich_text::validate_paragraphs(&format.paragraphs).is_ok());
             if let Ok(mut paragraphs) = crate::native::read_rich_paragraphs(body,&base,&TextFormat::default()) {
                 for paragraph in &mut paragraphs {
                     if paragraph.alignment == Some(crate::model::TextAlign::Left) { paragraph.alignment = None; }
                     if paragraph.bullet == Some(crate::model::Bullet::None) { paragraph.bullet = None; }
-                    if paragraph.line_spacing == Some(crate::rich_text::OPEN) { paragraph.line_spacing = None; }
+                    paragraph.line_spacing = Some(paragraph.line_spacing.unwrap_or(UNSTATED)).filter(|spacing| *spacing != OPEN);
                     for run in &mut paragraph.runs { run.style = style_difference(run.style.clone(),&base); }
                 }
                 let simple = paragraphs.iter().all(|paragraph| paragraph.runs.len() == 1 && {
-                    let mut properties = paragraph.clone(); properties.runs.clear(); properties == crate::rich_text::RichParagraph::default()
+                    let mut properties = paragraph.clone(); properties.runs.clear(); if unstated { properties.line_spacing = None; } properties == crate::rich_text::RichParagraph::default()
                 });
                 let first = paragraphs.first().and_then(|paragraph| paragraph.runs.first()).map(|run| run.style.clone()).unwrap_or_default();
                 if simple && paragraphs.iter().all(|paragraph| paragraph.runs[0].style == first) {
                     if first != RunStyle::default() { style.text_style = Some(first); }
+                    if unstated { style.text_format = lines(); }
                 } else if !paragraphs.is_empty() { style.text_format = Some(TextFormat { paragraphs,..Default::default() }); }
-            }
+            } else if unstated { style.text_format = lines(); }
         }
         if style != CellStyle::default() { format.cells.push(CellFormat {row,column,style}); }
     }
@@ -717,12 +762,15 @@ pub(crate) fn patch_paragraphs(xml: &str, body: roxmltree::Node<'_, '_>, generat
                 let range = child(parsed.root_element(),A,"endParaRPr").map(|node| node.range());
                 if let Some(range) = range { replacement.replace_range(range,&native_fragment(xml,end)?); }
             }
-            replacement
+            crate::native_save::without_spacing(replacement,*paragraph,UNSTATED)?
         } else { String::new() };
         edits.push((paragraph.range(),replacement));
     }
     if next.len() > original.len() {
-        let added = next[original.len()..].iter().map(|node| native_fragment(generated,*node)).collect::<Result<Vec<_>>>()?.concat();
+        let added = next[original.len()..].iter().map(|node| {
+            let added = native_fragment(generated,*node)?;
+            match original.last() { Some(last) => crate::native_save::without_spacing(added,*last,UNSTATED), None => Ok(added) }
+        }).collect::<Result<Vec<_>>>()?.concat();
         crate::native_save::insert_child(xml,body,&added,None,edits)?;
     }
     Ok(())
