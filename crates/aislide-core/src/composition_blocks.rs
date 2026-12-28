@@ -12,7 +12,7 @@ use crate::{
     layout_patterns::{heights::Need, Frame, PlacedSlot, LEAD_BAND, MESSAGE_BAND},
     model::{Crop, Element, TextAlign, TextFormat, TextPadding, VerticalAlign, valid_text, validate_rows},
     parts::PartSpec,
-    rich_text::{plain_text, RichParagraph},
+    rich_text::{open_line, plain_text, RichParagraph},
     vector::PathCommand,
     visual::{ShapeAdjustment, VisualStyle},
     Error, Result,
@@ -683,7 +683,7 @@ impl<'a> Page<'a> {
                 // The composer moves an attribution into its slot where the pattern has one.
                 let source = if attribution.trim().is_empty() || slot.id == "quote" { "" } else { attribution };
                 let indent = (QUOTATION * self.vertical()).round();
-                let height = if source.is_empty() { 0.0 } else { (scale.caption * 1.15 * 2.0 + 4.0).ceil() };
+                let height = if source.is_empty() { 0.0 } else { (open_line(scale.caption) * 2.0 + 4.0).ceil() };
                 let (paragraphs, look) = (lines(value), Look { size: scale.statement, major: true, vertical: VerticalAlign::Middle, ..self.look() });
                 let above = ((frame[3] - height - f64::from(measure(&paragraphs, frame[2] - indent, look, self.theme)?.measured_height)) / 2.0).max(0.0);
                 elements.push(quotation_mark(format!("{id}-mark"), [frame[0], frame[1] + above + look.size * 0.2], self.vertical(), colors.accent));

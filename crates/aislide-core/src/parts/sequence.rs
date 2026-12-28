@@ -66,7 +66,7 @@ pub(super) fn validate(participants: &[SequenceParticipant], messages: &[Sequenc
 fn paragraphs(value: &str, size: f64, bold: bool, finish: Option<TextHint>) -> Vec<crate::rich_text::RichParagraph> {
     let mut paragraphs = label(value, size, "@dk1", bold);
     if let Some(finish) = finish {
-        for paragraph in &mut paragraphs { paragraph.line_spacing = Some(crate::rich_text::Spacing::Percent((finish.line_spacing * 100_000.0).round() as u32)); }
+        for paragraph in &mut paragraphs { paragraph.line_spacing = Some(finish.line_spacing); }
     }
     paragraphs
 }
@@ -122,7 +122,7 @@ fn plan(participants: &[SequenceParticipant], messages: &[SequenceMessage], widt
     if finish.is_some() && scale[0] != scale[1] && super::aspect::about_square(box_width, box_height) { box_height = round(box_height.max(super::aspect::taller_than_square(box_width))); }
     let size = raised(LABEL_SIZE);
     // A caller that spaces the text gives a text frame at least one line of that spacing; the frame is drawn with it so that it does not grow over its arrow.
-    let mut line = finish.map_or(0.0, |finish| size * finish.line_spacing);
+    let mut line = finish.map_or(0.0, |finish| size * crate::rich_text::line_height(1.0, Some(finish.line_spacing), 0.0));
     for message in messages { line = line.max(measured(&message.label, size, false, 4096.0, finish, theme)?); }
     // A pixel of slack keeps the check's rounding off the frame.
     let label_height = round((line + 1.0) / scale[1]);

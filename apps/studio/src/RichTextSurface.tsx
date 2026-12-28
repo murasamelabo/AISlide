@@ -1,7 +1,7 @@
 ﻿import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Element, ElementPreview, RichParagraph, RichRun, RichSpacing, RunStyle, TextFormat, Theme, TextWarp } from './types'
-import { fontScale, runStyle } from './design'
+import { fontScale, lineHeight, runStyle } from './design'
 import { placeTabs, tabStops } from './tab-stops'
 import type { TabStop } from './tab-stops'
 import { core } from './api'
@@ -81,13 +81,6 @@ function WarpedText({ text, format, size, theme, warp, baseStyle }: { text: stri
 function spacing(value: RichSpacing | null | undefined, size: number): number | string | undefined {
   if (!value) return undefined
   return value.kind === 'points' ? `${value.value / 75}px` : size * value.value / 100000
-}
-
-/** The height of the lines of a paragraph, as the core gives it (`rich_text::paragraph_metrics`): never less than the text, unless PowerPoint took a part of it to fit the text into its frame. */
-function lineHeight(value: RichSpacing | null | undefined, format?: TextFormat | null): number | string | undefined {
-  if (value?.kind === 'points') return `max(${value.value / 75}px, 1em)`
-  const reduction = (format?.autofit?.line_reduction ?? 0) / 100000
-  return value || reduction ? Math.max((value?.value ?? 115000) / 100000, 1) - reduction : undefined
 }
 
 function ordinal(value: number, kind: RichParagraph['numbering']): string {

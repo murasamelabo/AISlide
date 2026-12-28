@@ -116,8 +116,8 @@ pub fn emphasis_layout_at(tokens: &DesignTokens, outer: Frame, spec: &EmphasisSp
 }
 
 pub const VERSION: u32 = 1;
-/// Line spacing used by composed text; East Asian text keeps the same value for Office parity.
-pub(crate) const LINE_SPACING: u32 = 115;
+/// Line spacing used by composed text, in percent of a single line; East Asian text keeps the same value for Office parity.
+pub(crate) const LINE_SPACING: u32 = crate::rich_text::OPEN_PERCENT / 1000;
 /// Matches the default visual preflight floor.
 pub(crate) const MINIMUM_SIZE: f64 = 16.0;
 /// The size of the text of a slide on the usual page without one of our designs.
@@ -217,7 +217,7 @@ fn grid(value: f64, minimum: f64, maximum: f64) -> f64 { ((value / 8.0).round() 
 fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame { Frame { x, y, width, height } }
 
 fn scripts(title: Frame, size: f64) -> Scripts {
-    let lines = ((title.height / (size * 1.15)).floor() as u32).max(1);
+    let lines = ((title.height / crate::rich_text::open_line(size)).floor() as u32).max(1);
     let script = |language, advance_em: f64, reading_measure| Script { language, advance_em, reading_measure, title_line: (title.width / (size * advance_em)).floor() as u32, title_lines: lines };
     Scripts { latin: script("en-US", 0.55, 70), east_asian: script("ja-JP", 1.0, 40) }
 }
@@ -240,7 +240,7 @@ pub(crate) fn spread(canvas: Canvas) -> f64 {
 }
 
 /// The height that a frame needs for a line of this size.
-fn line(size: f64) -> f64 { (size * f64::from(LINE_SPACING) / 200.0).ceil() * 2.0 }
+fn line(size: f64) -> f64 { (crate::rich_text::open_line(size) / 2.0).ceil() * 2.0 }
 
 /// Height of the title without one of our designs on this page.
 pub(crate) fn plain_title((width, height): (u32, u32)) -> f64 { (PLAIN_TITLE * spread(Canvas { width, height })).round() }

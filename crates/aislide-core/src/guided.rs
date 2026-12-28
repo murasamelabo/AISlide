@@ -124,6 +124,12 @@ struct ResolvedAuthoring<'a> {
 }
 
 impl ResolvedAuthoring<'_> {
+    /// The height of one line of text of `size`.
+    fn line(&self,size:f64)->f64 {crate::rich_text::line_height(size,Some(crate::rich_text::Spacing::Percent(self.line_spacing)),0.0)}
+
+    /// The height of two paragraphs of one line each.
+    fn two_lines(&self,size:f64)->f64 {size*(2.0*self.line(100000.0)+self.paragraph_spacing as f64)/100000.0}
+
     /// The settings for body text, which the parts of the deck keep so that `update_part` can finish them the same way.
     fn body_text(&self) -> AuthoredText {
         AuthoredText {body_floor:self.body_floor,line_spacing:self.line_spacing,paragraph_spacing:self.paragraph_spacing,font_family:self.font_family.map(Into::into)}
@@ -145,7 +151,7 @@ impl Authoring {
             body_floor: self.body_font_min.unwrap_or(if projection {24.0} else {16.0}),
             headline_size: self.headline_font_size.unwrap_or(if projection {40.0} else {34.0}),
             margin: if compact {48.0} else {64.0}, gap: if relaxed {24.0} else {12.0},
-            line_spacing: if relaxed {130000} else {115000},
+            line_spacing: if relaxed {130000} else {crate::rich_text::OPEN_PERCENT},
             paragraph_spacing: if compact {0} else {20000}, font_family: self.font_family.as_deref(),
         }
     }
@@ -506,7 +512,7 @@ fn author_body(element: &mut Element, settings: &AuthoredText, scale: f64, avail
     }
     if let Element::Text {text,font_size,height,format,..}=element {if !text.is_empty() {
         let size=format.paragraphs.iter().flat_map(|paragraph|&paragraph.runs).filter_map(|run|run.style.font_size).fold(*font_size,f64::max);
-        *height=height.max((size*settings.line_spacing as f64/100000.0).min(available_height));
+        *height=height.max(crate::rich_text::line_height(size,Some(crate::rich_text::Spacing::Percent(settings.line_spacing)),0.0).min(available_height));
     }}
 }
 
@@ -558,13 +564,13 @@ pub(crate) fn finish_part(element:&mut Element,element_id:&str,spec:&PartSpec,fi
 /// the preset. Boxes that choose the size of their text always want to know.
 pub(crate) fn finish_hint(finish:&TextFinish,spec:&PartSpec,width:f64,height:f64)->Option<crate::parts::TextHint> {
     let (floor,line_spacing,paragraph_spacing)=match finish {
-        TextFinish::Authored(settings)=>(settings.body_floor,settings.line_spacing,settings.paragraph_spacing),
+        TextFinish::Authored(settings)=>(settings.body_floor,crate::rich_text::Spacing::Percent(settings.line_spacing),settings.paragraph_spacing),
         _ if !crate::parts::sizes_itself(spec)=>return None,
-        TextFinish::EventTalk=>(22.0,115_000,0),
-        TextFinish::Preset=>(12.0,115_000,0),
+        TextFinish::EventTalk=>(22.0,crate::rich_text::OPEN,0),
+        TextFinish::Preset=>(12.0,crate::rich_text::OPEN,0),
     };
     let (view_width,view_height)=spec.layout.as_ref().map_or((1152.0,512.0),|layout|(layout.width,layout.height));
-    Some(crate::parts::TextHint{floor,line_spacing:line_spacing as f64/100000.0,paragraph_spacing:paragraph_spacing as f64/100000.0,horizontal:width/view_width,vertical:height/view_height})
+    Some(crate::parts::TextHint{floor,line_spacing,paragraph_spacing:paragraph_spacing as f64/100000.0,horizontal:width/view_width,vertical:height/view_height})
 }
 
 fn measurement_cells(element: &mut Element) -> Result<()> {
@@ -915,7 +921,7 @@ fn body_frame(input:&GuidedInput,slide:&GuidedSlide,authoring:Option<&ResolvedAu
     let (mut top,mut height)=if double {(168.0,474.0)} else {(144.0,498.0)};
     let mut margin=64.0;
     if let Some(settings)=authoring {
-        let headline=settings.headline_size*(2.0*settings.line_spacing as f64+settings.paragraph_spacing as f64)/100000.0+8.0;
+        let headline=settings.two_lines(settings.headline_size)+8.0;
         top=(64.0+headline+settings.gap).max(144.0);height=642.0-top;margin=settings.margin;
     }
     (margin,top,height)
@@ -955,14 +961,14 @@ const SOURCE_FRAME:[f64;4]=[64.0,658.0,1052.0,48.0];
 /// preflight at the same floor does not report it on every slide while the guided input has no way to resize it (issue 142).
 ///
 /// The label stays a label above the headline, so the floor raises it only up to a cap: three quarters of the headline size, rounded down
-/// to a whole pixel, and never more than 34px, the largest size whose single line (1.15 times the size, as the layout check measures it)
+/// to a whole pixel, and never more than 34px, the largest size whose single line (`rich_text::open_line`, as the layout check measures it)
 /// fits the 40px between a 16px top margin and 8px above the headline at y 64. A floor above the cap leaves the label at the cap. The
 /// frame keeps its bottom edge 12px above the headline and grows upwards to the top margin, then down to 8px above the headline.
 fn section_label(authoring:Option<&ResolvedAuthoring<'_>>)->(f64,[f64;4]) {
     let Some(settings)=authoring.filter(|settings|settings.body_floor>SECTION_SIZE) else {return (SECTION_SIZE,SECTION_FRAME);};
     let [x,y,width,height]=SECTION_FRAME;
     let size=settings.body_floor.min((settings.headline_size*0.75).floor()).min(34.0).max(SECTION_SIZE);
-    let line=(size*1.15).ceil().max(height);
+    let line=crate::rich_text::open_line(size).ceil().max(height);
     (size,[x,(y+height-line).max(16.0),width,line])
 }
 
@@ -1109,7 +1115,7 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
         if let Some(settings)=&authoring {
             if let Element::Text {x,width,height,font_size,format,..}=&mut elements[1] {
                 *x=settings.margin;*width=1280.0-2.0*settings.margin;*font_size=settings.headline_size;
-                *height=settings.headline_size*(2.0*settings.line_spacing as f64+settings.paragraph_spacing as f64)/100000.0+8.0;
+                *height=settings.two_lines(settings.headline_size)+8.0;
                 if let Some(family)=settings.font_family {format.font_family=Some(family.into());}
             }
         }
@@ -1152,8 +1158,8 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
             let gap=authoring.as_ref().map_or(12.0,|settings|settings.gap);
             let margin=authoring.as_ref().map_or(64.0,|settings|settings.margin);
             let body_width=1280.0-2.0*margin;
-            let panel_height=authoring.as_ref().map_or(44.0,|settings|(settings.body_floor.max(14.0)*(2.0*settings.line_spacing as f64+settings.paragraph_spacing as f64)/100000.0+8.0).max(44.0));
-            let title_height=authoring.as_ref().map_or(28.0,|settings|(settings.body_floor.max(20.0)*settings.line_spacing as f64/100000.0+4.0).max(28.0));
+            let panel_height=authoring.as_ref().map_or(44.0,|settings|(settings.two_lines(settings.body_floor.max(14.0))+8.0).max(44.0));
+            let title_height=authoring.as_ref().map_or(28.0,|settings|(settings.line(settings.body_floor.max(20.0))+4.0).max(28.0));
             let panel_top=if authoring.is_some() {642.0-panel_height} else {body_top+434.0};
             let schedule_top=if authoring.is_some() {panel_top-gap-title_height} else {body_top+400.0};
             let table_top=body_top+gap;

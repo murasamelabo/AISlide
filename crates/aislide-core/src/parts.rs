@@ -945,13 +945,13 @@ pub(crate) type TextLocations = std::collections::BTreeMap<String, TextLocation>
 
 thread_local! { static TEXT_HINT: std::cell::Cell<Option<TextHint>> = const { std::cell::Cell::new(None) }; }
 
-/// How a caller finishes the text of a part whose frames are sized from their text: the size it raises text to, the line height it gives it
-/// and the gap after a paragraph (both multiples of the size), and the factors by which it then fits the part's width and height to its own
+/// How a caller finishes the text of a part whose frames are sized from their text: the size it raises text to, the line spacing it gives it
+/// and the gap after a paragraph (a multiple of the size), and the factors by which it then fits the part's width and height to its own
 /// frame.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TextHint {
     pub floor: f64,
-    pub line_spacing: f64,
+    pub line_spacing: crate::rich_text::Spacing,
     pub paragraph_spacing: f64,
     pub horizontal: f64,
     pub vertical: f64,

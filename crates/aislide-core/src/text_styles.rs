@@ -13,7 +13,7 @@
 //! not (`settle`). The model then shows a text as PowerPoint does, and the writer (`native_text`) keeps what a text inherits out of the
 //! file by comparing with the parents again.
 
-use crate::{design::ColorMap, document::ImportedOrigin, model::{Bullet, Deck, Element, Placeholder, PlaceholderKind, Slide, TextAlign, TextFormat, TextPadding, VerticalAlign, element_list}, native::{A, P, child}, native_color::Palette, package::Package, shape_style::{Look as ShapeLook, Looks, Outside}, rich_text::{RichParagraph, RichRun, RunStyle, Spacing, TabAlign, TabStop}, Error, Result};
+use crate::{design::ColorMap, document::ImportedOrigin, model::{Bullet, Deck, Element, Placeholder, PlaceholderKind, Slide, TextAlign, TextFormat, TextPadding, VerticalAlign, element_list}, native::{A, P, child}, native_color::Palette, package::Package, shape_style::{Look as ShapeLook, Looks, Outside}, rich_text::{RichParagraph, RichRun, RunStyle, Spacing, TabAlign, TabStop, OPEN}, Error, Result};
 use roxmltree::Node;
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, rc::Rc};
 
@@ -295,8 +295,8 @@ pub(crate) fn settle(paragraph: &mut RichParagraph, frame: &Frame, levels: &[Loo
         if paragraph.indent.is_none() && level.indent != indents(paragraph, frame).1 { paragraph.indent = Some(level.indent); }
     }
     if paragraph.bullet_color.is_none() && kind != Bullet::None { paragraph.bullet_color = level.marker_color.clone(); }
-    // An open line spacing is drawn as 115%.
-    if paragraph.line_spacing.is_none() { paragraph.line_spacing = level.line.filter(|line| *line != Spacing::Percent(115000)); }
+    // An open line spacing is drawn as `OPEN`.
+    if paragraph.line_spacing.is_none() { paragraph.line_spacing = level.line.filter(|line| *line != OPEN); }
     if paragraph.space_before.is_none() { paragraph.space_before = level.before; }
     if paragraph.space_after.is_none() { paragraph.space_after = level.after; }
     if paragraph.tabs.is_empty() { paragraph.tabs = level.tabs.clone(); }
@@ -940,7 +940,7 @@ fn sparse(paragraph: &Paragraph, frame: &Frame, levels: &[Look]) -> RichParagrap
         value.bullet_color = shown.marker_color.clone().or_else(followed);
     }
     if paragraph.continued { value = RichParagraph { continued: true, ..Default::default() }; }
-    let drawn = |paragraph: &RichParagraph| { let mut look = look(paragraph, frame); look.line.get_or_insert(Spacing::Percent(115000)); look };
+    let drawn = |paragraph: &RichParagraph| { let mut look = look(paragraph, frame); look.line.get_or_insert(OPEN); look };
     let clear: [fn(&mut RichParagraph); 10] = [
         |value| value.number_start = None, |value| value.numbering = None, |value| value.bullet_character = None, |value| value.margin_left = None, |value| value.indent = None,
         |value| value.bullet = None, |value| value.alignment = None, |value| value.line_spacing = None, |value| value.space_before = None, |value| value.space_after = None,
@@ -987,7 +987,7 @@ pub(crate) fn same(text: &str, plain: &Style, chained: &Style, frame: bool) -> b
         let mut paragraphs = expand(text, &style, format);
         for paragraph in &mut paragraphs {
             if !frame { paragraph.look.run = RunStyle::default(); }
-            paragraph.look.line.get_or_insert(Spacing::Percent(115000));
+            paragraph.look.line.get_or_insert(OPEN);
             for run in &mut paragraph.runs {
                 if run.text.is_empty() && run.field.is_none() { run.style = RunStyle { font_size: run.style.font_size, ..Default::default() }; }
                 if !languages || run.style.language.as_deref() == Some("ja-JP") { run.style.language = None; }
@@ -1004,7 +1004,7 @@ pub(crate) fn show_same(left: &Paragraph, right: &Paragraph) -> bool {
     let shown = |paragraph: &Paragraph| {
         let mut paragraph = paragraph.clone();
         paragraph.look.run = RunStyle::default();
-        paragraph.look.line.get_or_insert(Spacing::Percent(115000));
+        paragraph.look.line.get_or_insert(OPEN);
         for run in &mut paragraph.runs {
             if run.text.is_empty() && run.field.is_none() { run.style = RunStyle { font_size: run.style.font_size, ..Default::default() }; }
             if run.style.language.as_deref() == Some("ja-JP") { run.style.language = None; }

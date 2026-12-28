@@ -536,7 +536,7 @@ pub(super) fn finished_text_height(value: &str, size: f64, bold: bool, width: f6
     let mut paragraphs = label(value, size, "@dk1", bold);
     let last = paragraphs.len().saturating_sub(1);
     for (index, paragraph) in paragraphs.iter_mut().enumerate() {
-        paragraph.line_spacing = Some(Spacing::Percent((finish.line_spacing * 100_000.0).round() as u32));
+        paragraph.line_spacing = Some(finish.line_spacing);
         paragraph.space_after = Some(Spacing::Percent(if index == last { 0 } else { (finish.paragraph_spacing * 100_000.0).round() as u32 }));
     }
     let plain = crate::rich_text::plain_text(&paragraphs);

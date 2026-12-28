@@ -218,7 +218,7 @@ fn planned(spec: &PartSpec, layout: &PartLayout, factor: f64) -> Option<TextHint
     if !matches!(spec.data, PartData::Swimlane { .. } | PartData::Architecture { .. }) { return None; }
     let [across, down] = [layout.width / 1152.0, layout.height / if layout.show_title { 512.0 } else { 424.0 }].map(|scale| scale / factor);
     let [horizontal, vertical] = if layout.fit == PartFit::Contain { [across.min(down); 2] } else { [across, down] };
-    Some(TextHint { floor: STEP_SIZE, line_spacing: 1.15, paragraph_spacing: 0.0, horizontal, vertical })
+    Some(TextHint { floor: STEP_SIZE, line_spacing: crate::rich_text::OPEN, paragraph_spacing: 0.0, horizontal, vertical })
 }
 
 /// The names of flows and relations were planned with room for the fit of the drawing. They go back to `size`, that of the usual one.

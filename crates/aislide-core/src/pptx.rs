@@ -195,7 +195,7 @@ fn paragraph_properties(writer: &mut XmlWriter, size: f64, format: &TextFormat) 
         let (margin, indent) = crate::rich_text::paragraph_indents(&Default::default(), format, size);
         writer.write_attribute("marL", &margin.to_string()); writer.write_attribute("indent", &indent.to_string());
     }
-    writer.start_element("a:lnSpc"); empty(writer, "a:spcPct", &[("val", "115000")]); writer.end_element();
+    write_spacing(writer, "a:lnSpc", crate::rich_text::OPEN);
     match format.bullet {
         Bullet::Bullet => empty(writer, "a:buChar", &[("char", "\u{2022}")]),
         Bullet::Numbered => empty(writer, "a:buAutoNum", &[("type", "arabicPeriod")]),
@@ -217,7 +217,7 @@ fn rich_paragraph_properties(writer: &mut XmlWriter, size: f64, format: &TextFor
     let placed = bullet != Bullet::None || margin != 0 && !crate::rich_text::earlier();
     if paragraph.margin_left.is_some() || placed { writer.write_attribute("marL", &margin.to_string()); }
     if paragraph.indent.is_some() || placed { writer.write_attribute("indent", &indent.to_string()); }
-    write_spacing(writer, "a:lnSpc", paragraph.line_spacing.unwrap_or(crate::rich_text::Spacing::Percent(115000)));
+    write_spacing(writer, "a:lnSpc", paragraph.line_spacing.unwrap_or(crate::rich_text::OPEN));
     if let Some(spacing) = paragraph.space_before { write_spacing(writer, "a:spcBef", spacing); }
     // Below the first level the master says how far paragraphs stand apart and which color their bullets have (`body_levels`). A text that leaves
     // it open has no space there, and bullets in the color of their words.

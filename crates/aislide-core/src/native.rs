@@ -413,7 +413,7 @@ pub(crate) fn text_format(package: &Package, part: &str, body: Node<'_, '_>, tem
                 || paragraph.bullet_character.as_deref().is_some_and(|value| value != "\u{2022}") || paragraph.bullet_color.is_some()
                 || paragraph.margin_left.is_some_and(|value| value != margin)
                 || paragraph.indent.is_some_and(|value| value != indent)
-                || paragraph.line_spacing.is_some_and(|value| value != crate::rich_text::Spacing::Percent(115000))
+                || paragraph.line_spacing.is_some_and(|value| value != crate::rich_text::OPEN)
                 || paragraph.space_before.is_some() || paragraph.space_after.is_some()
         });
         let listed = complex(indents());
@@ -1732,7 +1732,7 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
                     || node.attribute("algn").is_some_and(|alignment| alignment != "l")
                     || node.has_tag_name((A, "spcBef")) || node.has_tag_name((A, "spcAft"))
                     || has_text && node.has_tag_name((A, "spcPts"))
-                    || node.has_tag_name((A, "spcPct")) && node.attribute("val") != Some("115000"));
+                    || node.has_tag_name((A, "spcPct")) && node.attribute("val").and_then(|value| value.parse::<u32>().ok()) != Some(crate::rich_text::OPEN_PERCENT));
                 if rich { match read_rich_paragraphs_with_limit(body, &Default::default(), &Default::default(), 8000) { Ok(value) => notes_paragraphs = value, Err(error) => warnings.push(format!("{path}: rich notes retained ({error})")) } }
             }
             bodies.into_iter().map(body_text).collect::<Vec<_>>().join("\n")

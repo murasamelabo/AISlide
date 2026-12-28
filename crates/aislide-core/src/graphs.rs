@@ -37,6 +37,8 @@ const MAX_Y: f64 = HEIGHT - MIN_HEIGHT;
 const RENDER_LAYOUT_VERSION: u32 = 3;
 // The card padding floor of visual preflight (CONTAINER_PADDING). Node text gains it only where the measured text still fits.
 pub(crate) const MINIMUM_PADDING: f64 = 8.0;
+/// The height that a graph keeps free for each line of a label, as a multiple of its size: more than the line itself takes (`rich_text::line_height`).
+const LINE_RESERVE: f64 = 1.25;
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -621,16 +623,16 @@ fn containment_error(kind: &str, id: &str, region: &GraphGroup, rect: [f64; 4]) 
     ))
 }
 
-// The height reserved for the text of an icon node under its icon. Each line of the label and the detail counts 1.25 times its size, and a
+// The height reserved for the text of an icon node under its icon. Each line of the label and the detail counts `LINE_RESERVE` times its size, and a
 // label without detail two such lines. With a theme, a heading or a detail that wraps by itself at the width of the node counts what it
 // measures where that is more (issue 143): the lines of the spec alone gave a wrapped text the room of one line and the icon the rest. A
 // heading that `label_fit: "shrink"` keeps on one line is not measured at the size it is asked at.
 fn icon_text_height(node: &GraphNode, theme: Option<&Theme>) -> f64 {
-    let Some(detail) = &node.detail else { return node.font_size * 2.5; };
+    let Some(detail) = &node.detail else { return node.font_size * 2.0 * LINE_RESERVE; };
     let measured = |text: &str, size: f64, bold: bool| theme.and_then(|theme| crate::layout::graph_text_metrics(text, node.width - 8.0, 4096.0, size, bold, theme).ok()).map_or(0.0, |(metrics, _)| f64::from(metrics.measured_height));
     let shrunk_to_one_line = node.label_fit == GraphLabelFit::Shrink && !node.label.contains('\n') && !node.label.contains('\r');
-    let heading = (node.font_size * 1.25 * node.label.lines().count().max(1) as f64).max(if shrunk_to_one_line { 0.0 } else { measured(&node.label, node.font_size, node.heading_bold) });
-    heading + 8.0 + (detail_size(node) * 1.25 * detail.lines().count().max(1) as f64).max(measured(detail, detail_size(node), false))
+    let heading = (node.font_size * LINE_RESERVE * node.label.lines().count().max(1) as f64).max(if shrunk_to_one_line { 0.0 } else { measured(&node.label, node.font_size, node.heading_bold) });
+    heading + 8.0 + (detail_size(node) * LINE_RESERVE * detail.lines().count().max(1) as f64).max(measured(detail, detail_size(node), false))
 }
 
 // Without a theme this is the height from the lines of the spec, which `validate` requires to be positive. With one, the icon gives way to
@@ -664,8 +666,8 @@ pub fn validate(spec: &GraphSpec) -> Result<()> {
             || !region.header_font_size().is_finite() || !(8.0..=32.0).contains(&region.header_font_size())
             || region.padding() * 2.0 + 8.0 >= region.width
             || (region.padding.is_some() || region.header_height.is_some()) && region.header_height() + region.padding() >= region.height
-            || region.header_font_size() * 1.25 > region.header_height() - 12.0 {
-            return Err(at("")(Error::Invalid(format!("graph group padding/header must be finite, in range, and leave room for its label and content; it has padding {}, header_height {} and header_font_size {} in a frame of {}x{}. Padding is 0-64, header_height 20-128 and at least 1.25 times header_font_size plus 12, header_font_size 8-32; twice the padding plus 8 stays below the width, and header_height plus padding below the height",
+            || region.header_font_size() * LINE_RESERVE > region.header_height() - 12.0 {
+            return Err(at("")(Error::Invalid(format!("graph group padding/header must be finite, in range, and leave room for its label and content; it has padding {}, header_height {} and header_font_size {} in a frame of {}x{}. Padding is 0-64, header_height 20-128 and at least {LINE_RESERVE} times header_font_size plus 12, header_font_size 8-32; twice the padding plus 8 stays below the width, and header_height plus padding below the height",
                 region.padding(), region.header_height(), region.header_font_size(), region.width, region.height))));
         }
     }
@@ -732,7 +734,7 @@ pub fn validate(spec: &GraphSpec) -> Result<()> {
             if !(1..=99).contains(&badge.number) || !badge.position.is_finite() || !(0.0..=1.0).contains(&badge.position)
                 || !badge.size.is_finite() || !(16.0..=64.0).contains(&badge.size)
                 || !badge.font_size.is_finite() || !(8.0..=32.0).contains(&badge.font_size)
-                || badge.font_size * 1.25 + 4.0 > badge.size
+                || badge.font_size * LINE_RESERVE + 4.0 > badge.size
                 || badge.number.to_string().len() as f64 * badge.font_size * 0.65 + 8.0 > badge.size {
                 return Err(at("badge")(Error::Invalid(format!("graph badge requires number 1-99, position 0-1, size 16-64 and fitting font 8-32; it has number {}, position {}, size {} and font_size {}", badge.number, badge.position, badge.size, badge.font_size))));
             }
@@ -784,7 +786,7 @@ fn node_text(children: &mut Vec<Element>, prefix: &str, node: &GraphNode, conten
     let [left, top, width, height] = content;
     if (height - 8.0) / 2.0 < 15.0 { return Err(Error::Invalid("graph detail requires room for a heading, 8px gap and body at 12px".into())); }
     let measured_heading = crate::layout::graph_text_metrics(&node.label, width, 4096.0, node.font_size, node.heading_bold, theme)
-        .map(|(metrics, _)| f64::from(metrics.measured_height)).unwrap_or(node.font_size * 1.25 * node.label.lines().count().max(1) as f64);
+        .map(|(metrics, _)| f64::from(metrics.measured_height)).unwrap_or(node.font_size * LINE_RESERVE * node.label.lines().count().max(1) as f64);
     let heading_height = measured_heading.clamp(15.0, (height - 23.0).max(15.0));
     let detail_height = (height - heading_height - 8.0).max(15.0);
     let mut heading = text(heading_id, [left, top, width, heading_height], &node.label, node.font_size, &node.color, alignment.alignment(), node.heading_bold);
@@ -1828,9 +1830,9 @@ impl ManagedAnnotation {
             AnnotationKind::EdgeLabel => 0.0,
             AnnotationKind::EdgeBadge => {
                 let across = self.digits as f64 * font * 0.65;
-                (font * 1.25 + 4.0).max(across + 8.0).max(across * std::f64::consts::SQRT_2)
+                (font * LINE_RESERVE + 4.0).max(across + 8.0).max(across * std::f64::consts::SQRT_2)
             }
-            AnnotationKind::GroupHeader => font * 1.25 + 12.0,
+            AnnotationKind::GroupHeader => font * LINE_RESERVE + 12.0,
         }
     }
 
@@ -2156,7 +2158,7 @@ fn measure_detail_node(
             gap,
         }));
     }
-    let detail_one_line = (effective_detail_size * 1.15).ceil().max(15.0);
+    let detail_one_line = crate::rich_text::open_line(effective_detail_size).ceil().max(15.0);
     if heading_wide || heading_box + gap + detail_one_line > total_height + 1.0 {
         let (measured_px, available_px, axis) = if heading_wide && heading_box + gap + detail_one_line <= total_height + 1.0 {
             (heading_metrics.measured_width.ceil() as u32, width.floor().max(0.0) as u32, "width ")
@@ -2433,7 +2435,7 @@ pub(crate) fn prepare_widened_compressed_nodes(id: &str, spec: &GraphSpec, child
         match measure_detail_node(&prefix, index, node, detail, width, total_height / scale_y, unscaled_gap, f64::INFINITY, theme, diagram_pointers)? {
             Ok(part) => {
                 let final_gap = part.gap * scale_y;
-                let min_band = ((node.font_size * 1.25).ceil() * scale_y).min((total_height - final_gap - 15.0).max(0.0));
+                let min_band = ((node.font_size * LINE_RESERVE).ceil() * scale_y).min((total_height - final_gap - 15.0).max(0.0));
                 let scaled_heading = (part.heading_box * scale_y).max(min_band);
                 let scaled_detail = (total_height - scaled_heading - final_gap).max(0.01);
                 if let Element::Text { y, height, font_size, .. } = &mut children[heading_index] {
@@ -2470,7 +2472,7 @@ pub(crate) fn reflow_post_layout_nodes(id: &str, spec: &GraphSpec, children: &mu
         if vertical_compressed {
             let total_height = (old_detail_top + old_detail_height - top).max(0.0);
             let raw_gap = (old_detail_top - (top + old_heading_height)).max(0.0);
-            let min_band = ((node.font_size * 1.25).ceil() * scale_y).min((total_height - raw_gap - 15.0).max(0.0));
+            let min_band = ((node.font_size * LINE_RESERVE).ceil() * scale_y).min((total_height - raw_gap - 15.0).max(0.0));
             if old_heading_height + 1e-6 < min_band {
                 old_heading_height = min_band;
                 old_detail_top = top + old_heading_height + raw_gap;

@@ -596,7 +596,7 @@ fn listed(look: &Look<'_>, [width, height]: [f64; 2]) -> bool {
     let beside = width * 0.42 - size * 1.1;
     let lines: f64 = look.categories.iter().map(|name| if ems(name) * size > beside { 2.0 } else { 1.0 }).sum();
     let above = if look.title().is_some() { size * 1.6 } else { 0.0 };
-    lines * size * 1.15 + (look.categories.len() as f64 - 1.0) * size * 0.4 <= height - above - size * 0.6
+    crate::rich_text::open_line(lines * size) + (look.categories.len() as f64 - 1.0) * size * 0.4 <= height - above - size * 0.6
 }
 
 /// Gives every series without a color the next accent that does not look like the color of another series of the chart.

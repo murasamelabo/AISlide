@@ -24,7 +24,7 @@ use crate::{
     model::{Bullet, Deck, Element, Placeholder, PlaceholderKind, TextFormat},
     parts::state::PartInstance,
     preset_stages::{Kind, ATTRIBUTION, MAIN, META, NUMERAL, TITLE},
-    rich_text::{append, bare, paragraphs, plain_text, RichParagraph, RichRun, RunStyle, Spacing},
+    rich_text::{append, bare, paragraphs, plain_text, RichParagraph, RichRun, RunStyle, Spacing, OPEN},
     Error, Result,
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -617,7 +617,7 @@ fn brief(paragraph: &mut RichParagraph, format: &TextFormat) {
     // A paragraph that chooses its character or its way of counting says that it has a bullet as well.
     let chosen = paragraph.bullet_character.is_some() || paragraph.numbering.is_some() || paragraph.number_start.is_some();
     if paragraph.bullet == Some(format.bullet) && !chosen { paragraph.bullet = None; }
-    if paragraph.line_spacing == Some(Spacing::Percent(115_000)) { paragraph.line_spacing = None; }
+    if paragraph.line_spacing == Some(OPEN) { paragraph.line_spacing = None; }
 }
 
 /// Puts words into a text.

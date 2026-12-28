@@ -203,7 +203,7 @@ pub(crate) fn fitted(mut line: Element, minimum: f64, up: bool, theme: &Theme) -
     }
     if fits(&line)? { return Ok(line); }
     if let Element::Text { y, width, height, format, .. } = &mut line {
-        let more = ((2.0 * minimum * f64::from(crate::design_tokens::LINE_SPACING) / 100.0).ceil() - format.padded(*width, *height)[3]).max(0.0);
+        let more = ((2.0 * crate::rich_text::open_line(minimum)).ceil() - format.padded(*width, *height)[3]).max(0.0);
         if up { *y -= more; }
         *height += more;
         format.inherit_layout = false;

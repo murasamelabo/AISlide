@@ -742,7 +742,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
         else {slide.elements.iter().find(|element|update && element.bounds().0==id).and_then(|element|match element {Element::Group {view_width,view_height,..}=>Some([*view_width,*view_height]),_=>None})};
     let hint=match (&finish,size) {
         (Some((rules,(width,height),_)),_)=>crate::guided::finish_hint(rules,&effective_spec,*width,*height),
-        (None,Some([width,height])) if planned=>Some(super::TextHint {floor:8.0,line_spacing:1.15,paragraph_spacing:0.0,horizontal:width/1152.0,vertical:height/512.0}),
+        (None,Some([width,height])) if planned=>Some(super::TextHint {floor:8.0,line_spacing:crate::rich_text::OPEN,paragraph_spacing:0.0,horizontal:width/1152.0,vertical:height/512.0}),
         _=>None,
     };
     let text_up_to=text_up_to.or_else(||existing.and_then(|index|parts[index].text_up_to));
