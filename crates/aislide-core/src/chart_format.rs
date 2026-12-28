@@ -377,7 +377,10 @@ pub(crate) fn read_axis(node: Node<'_, '_>, defaults: &AxisOptions, default_form
     Ok(options)
 }
 
+/// The labels of a chart or of a series. PowerPoint writes labels that show nothing into a chart without any. A styled chart that AISlide writes with its
+/// labels off has their format too, so there the two can be told apart.
 pub(crate) fn read_labels(node: Node<'_, '_>, kind: ChartKind, styled: bool) -> Result<Option<DataLabels>> {
+    if styled && child(node, C, "dLbls").is_some_and(crate::xml_meaning::shows_nothing) { return Ok(None); }
     child(node, C, "dLbls").map(|labels| { let mut read = DataLabels {
         show_value: flag(labels, "showVal")?, show_category_name: flag(labels, "showCatName")?,
         show_series_name: flag(labels, "showSerName")?, show_percent: flag(labels, "showPercent")?,

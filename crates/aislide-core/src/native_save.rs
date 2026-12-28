@@ -1,5 +1,5 @@
 ﻿use crate::{design::{Design, SlideLayout}, model::{Deck, Element, Slide}, native::{A, P, NativeDeck, NativePart, child, is_shape, properties, relations_path}, native_design::Topology, package::Package, pptx::parse, Error, Result};
-use crate::{native_text::Way, table_origins::{Origins, Places, table_cells}};
+use crate::{native_text::Way, table_origins::{Origins, Places, table_cells}, xml_meaning::{is_default_table_cell_body_pr, is_ppt_table_id_ext, meaning}};
 use roxmltree::Node;
 use std::{collections::{BTreeMap, BTreeSet}, ops::Range};
 
@@ -8,7 +8,7 @@ type Edits = Vec<(Range<usize>, String)>;
 struct PartResources<'a> {
     mapping: BTreeMap<String, String>,
     hyperlinks: BTreeMap<String, String>,
-    /// The elements of the managed parts, and whether the XML of the part is still exactly what AISlide wrote (`parts::state::native_parts`). It holds
+    /// The elements of the managed parts, and whether the XML of the part still says what AISlide wrote (`parts::state::native_parts`). It holds
     /// nothing that the model does not know then, so a part that is drawn again gets its text and its coordinate space written anew.
     managed: BTreeMap<String, bool>,
     /// For the texts that take a part of their style from the layout and the master, `None` in the masters of the notes and the handouts, which have
@@ -111,37 +111,6 @@ pub(crate) fn check_copy_element(package: &Package, binding: &NativePart, elemen
         }
     }
     Ok(())
-}
-
-const A16: &str = "http://schemas.microsoft.com/office/drawing/2014/main";
-const PPT_ROW_ID_URI: &str = "{0D108BD9-81ED-4DB2-BD59-A6C34878D82A}";
-const PPT_COL_ID_URI: &str = "{9D8B030D-6E8A-4147-A177-3AD203B41FA5}";
-
-fn is_ppt_table_id_ext(node: Node<'_, '_>, parent_tag: &str) -> bool {
-    if !node.has_tag_name((A, "ext")) { return false; }
-    let (expected_uri, expected_child) = match parent_tag {
-        "tr" => (PPT_ROW_ID_URI, "rowId"),
-        "gridCol" => (PPT_COL_ID_URI, "colId"),
-        _ => return false,
-    };
-    if node.attribute("uri") != Some(expected_uri) { return false; }
-    let elems: Vec<_> = node.children().filter(|c| c.is_element()).collect();
-    elems.len() == 1 && elems[0].has_tag_name((A16, expected_child))
-}
-
-fn is_default_table_cell_body_pr(node: Node<'_, '_>) -> bool {
-    if !node.has_tag_name((A, "bodyPr")) { return false; }
-    let elems: Vec<_> = node.children().filter(|c| c.is_element()).collect();
-    // PowerPoint rewrites default empty cell bodyPr as `<a:bodyPr/>`.
-    if node.attributes().len() == 0 && elems.is_empty() { return true; }
-    // AISlide writes `<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" wrap="square" anchor="t"><a:noAutofit/></a:bodyPr>`.
-    let allowed_attrs = node.attributes().all(|attr| attr.namespace().is_none() && match attr.name() {
-        "lIns" | "tIns" | "rIns" | "bIns" => attr.value() == "0",
-        "wrap" => attr.value() == "square",
-        "anchor" => attr.value() == "t",
-        _ => false,
-    });
-    allowed_attrs && (elems.is_empty() || (elems.len() == 1 && elems[0].has_tag_name((A, "noAutofit")) && elems[0].attributes().len() == 0))
 }
 
 /// `loose` leaves out what PowerPoint has given the words of a cell and the model does not have, such as a link or the mark of a Japanese keyboard, and takes the
@@ -518,9 +487,10 @@ pub(crate) fn chart_is_representable(package: &Package, binding: &NativePart, id
     let actual = parse(package.text(path)?)?;
     let expected = crate::charts::chart(kind, categories, series, options);
     let expected = parse(std::str::from_utf8(&expected).map_err(|_| Error::Invalid("chart XML encoding".into()))?)?;
-    let act_val = || crate::native::part_color_map(package, &binding.path).scope(|| xml_value(actual.root_element()));
+    let resource = |_: &str| -> Result<serde_json::Value> { Ok(serde_json::json!("resource")) };
+    let act_val = || crate::native::part_color_map(package, &binding.path).scope(|| meaning(actual.root_element(), &resource));
     if crate::native::try_part_color_map(package, &binding.path).is_err() && [actual.root_element(), expected.root_element()].into_iter().any(|r| r.descendants().any(|n| n.has_tag_name((A, "schemeClr")))) { return Ok(false); }
-    if act_val() != xml_value(expected.root_element()) {
+    if act_val()? != meaning(expected.root_element(), &resource)? {
         use crate::model::chart_format::{automatic_label_position, LabelPosition};
         let legacy = if kind == crate::model::ChartKind::Sunburst {
             crate::chart_extended::legacy_sunburst_chart(categories, series, options)
@@ -529,7 +499,7 @@ pub(crate) fn chart_is_representable(package: &Package, binding: &NativePart, id
             crate::charts::legacy_label_position_chart(kind, categories, series, options)
         };
         let legacy = parse(std::str::from_utf8(&legacy).map_err(|_| Error::Invalid("chart XML encoding".into()))?)?;
-        if act_val() != xml_value(legacy.root_element()) { return Ok(false); }
+        if act_val()? != meaning(legacy.root_element(), &resource)? { return Ok(false); }
     }
     let Some(relation) = actual.descendants().find(|node| node.has_tag_name((namespace, "externalData"))).and_then(|node| node.attribute((crate::native::R, "id"))) else { return Ok(false); };
     let targets = crate::pptx::relationship_targets(package, path, "package")?;
