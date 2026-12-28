@@ -21,10 +21,8 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { constants } from 'node:fs';
 import { lstat, mkdir, open as openFile, readFile, readlink, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as resolvePath } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import { slideDesign } from '../packages/client/index.mjs';
-import { createMakings } from './review-makings.mjs';
-import { pointNow } from './review/places.mjs';
+import { elementPath, isTitled, pointNow, targetOf } from './review/places.mjs';
 
 // response_bytes: the comments that one read of the assistant returns, as JSON. The tool response that carries them stays below the
 // smallest capacity profile (4 MiB), even if the text of each had to be escaped twice.
@@ -277,15 +275,6 @@ export function slideLayers(deck, slide) {
 	];
 }
 
-// The slides of `before` that show the same in `after` under the same ID, in the form in which update_report names successors: with all their
-// elements, also those in groups. null when these are all of them.
-function sameSlides(before, after) {
-	const now = new Map(after.map(slide => [slide.id, slide.elements]));
-	const same = before.filter(({ id, elements }) => isDeepStrictEqual(elements, now.get(id)));
-	const ids = elements => elements.flatMap(({ id, children }) => [[id, id], ...ids(children ?? [])]);
-	return same.length === before.length ? null : Object.fromEntries(same.map(({ id, elements }) => [id, { slide_id: id, elements: Object.fromEntries(ids(elements)) }]));
-}
-
 // Every element that a slide shows, in drawing order. The limit takes the slide's own elements first, then those of the layout and the
 // master. `number` is the position of the slide in the deck, as in slideElements.
 export function slideGeometry(deck, slide, limit = REVIEW_LIMITS.elements, number = undefined) {
@@ -360,13 +349,6 @@ function deckLayout(document) {
 // IDs are unique within a layer only: the slide and its master may both hold a "logo".
 const elementIn = (slide, id, layer) => slide.elements.find(item => item.id === id && item.layer === layer);
 
-function elementPath(slide, element) {
-	const byId = new Map(slide.elements.filter(item => item.layer === element.layer).map(item => [item.id, item]));
-	const path = [];
-	for (let item = element; item; item = item.parent_id ? byId.get(item.parent_id) : undefined) path.unshift(item.id);
-	return path;
-}
-
 function only(body, allowed) {
 	if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ReviewError(400, 'Expected a JSON object');
 	const unknown = Object.keys(body).filter(key => !allowed.includes(key));
@@ -415,9 +397,6 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	const token = randomBytes(24).toString('base64url');
 	const tokenBytes = Buffer.from(token);
 	const reviews = new Map();
-	// Where the comments of each deck are at each step of its history (review-makings.mjs), kept from the first rebuild of its slides or from the
-	// beginning of its review on, whichever comes first: an undo can go back behind the beginning of the review.
-	const histories = new Map();
 	const assetCache = new Map();
 	// The catalog as read from the core (a promise), the presets by ID once it is read, and the sample pictures drawn so far.
 	let catalog;
@@ -445,24 +424,8 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	const reviewOf = deck_id => {
 		const review = reviews.get(deck_id);
 		if (!review) throw new ReviewError(404, 'No review is open for this deck; call open_review first');
-		settle(deck_id);
 		return review;
 	};
-	// Puts each comment where what it is about is now, once the slides of the deck were made anew, or an undo or a redo went over that. What is
-	// gone is "" (review-makings.mjs), which no slide and no element has as its ID, and an undo brings it back. The list has a new version then,
-	// also without any comment, for the page takes the list and the slides of one making only. A change that nobody has told of is an edit by
-	// hand, or whatever else leaves the names as they are.
-	function settle(deck_id, follow = (makings, hash) => makings.edited(hash)) {
-		const makings = histories.get(deck_id);
-		const summary = makings && deck(deck_id)?.summary();
-		if (!summary) return;
-		follow(makings, summary.hash);
-		const review = reviews.get(deck_id);
-		if (!review || review.making === makings.number) return;
-		for (const comment of review.comments) if (comment.slide_id !== null) Object.assign(comment, makings.place(comment.id));
-		review.making = makings.number;
-		changed(review);
-	}
 
 	function persist(review) {
 		if (!folder) return;
@@ -948,7 +911,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		const summary = open.summary();
 		return {
 			deck_id: review.deck_id, title: summary.title, revision: summary.revision, hash: summary.hash, width: summary.width, height: summary.height,
-			slide_count: summary.slide_count, making: review.making, comments_version: review.version, counts: counts(review.comments), ai_waiting: review.waiters.size > 0,
+			slide_count: summary.slide_count, comments_version: review.version, counts: counts(review.comments), ai_waiting: review.waiters.size > 0,
 			pending: Boolean(review.pending), finished: finishedNow(review, summary), saved_to: folder ? join(folder, `${review.deck_id}.json`) : null,
 			save_error: review.save_error ?? review.image_error,
 			// What the page scales and converts an image to before it uploads it.
@@ -961,22 +924,22 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	}
 
 	// What the assistant reads about a comment: where it is now, and the thread. The version names the request that an answer is for.
-	// The path and the frame of an element are those of now, so that a group made since names it; an element that is gone keeps the path
-	// it had when the user commented. Its type and label stay those that the user saw. A comment on the whole deck names no slide, and one
-	// whose slide or element a rebuild of the deck left out names none either: another element may have the ID by now (settle).
+	// The path and the frame of an element are those of now, so that a group made since names it; an element that is gone has no ID and keeps
+	// the path it had when the user commented. Its type and label stay those that the user saw. A comment on the whole deck names no slide,
+	// and one whose slide is gone names it still: no other slide gets its ID. An undo brings back what is gone.
 	function forAssistant(comment, slides) {
 		const deckWide = comment.slide_id === null;
 		const slide = deckWide ? undefined : slides.get(comment.slide_id);
-		const element = comment.element_id && slide ? elementIn(slide, comment.element_id, comment.element_layer) : undefined;
+		const element = targetOf(comment, slide);
 		const point = pointNow(comment, element);
 		return {
 			id: comment.id, number: comment.number, status: comment.status, version: comment.version,
 			// A comment that the user resolved before its last request reached the assistant (finishedNow).
 			...(comment.unsent_resolved ? { unsent_resolved: true } : {}),
-			slide_id: comment.slide_id || null, slide_index: slide ? slide.index : null, slide_title: deckWide ? null : slide ? slide.title : comment.slide_title,
+			slide_id: comment.slide_id, slide_index: slide ? slide.index : null, slide_title: deckWide ? null : slide ? slide.title : comment.slide_title,
 			slide_exists: deckWide ? null : Boolean(slide),
 			target: deckWide ? 'deck' : comment.element_type ? 'element' : point ? 'point' : 'slide',
-			...(comment.element_type ? { element: { id: comment.element_id || null, layer: comment.element_layer, path: element ? elementPath(slide, element) : comment.element_path, type: comment.element_type, label: comment.element_label,
+			...(comment.element_type ? { element: { id: element?.id ?? null, layer: comment.element_layer, path: element ? elementPath(slide, element) : comment.element_path, type: comment.element_type, label: comment.element_label,
 				exists: Boolean(element), frame: element ? { x: element.x, y: element.y, width: element.width, height: element.height } : null } } : {}),
 			...(point ? { point } : {}),
 			// The presets of an entry name the part with the names that the catalog gives it; its images are named by attachment ID.
@@ -1096,7 +1059,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		const number = review.next_number;
 		review.next_number += 1;
 		const comment = {
-			id: `c${number}`, number, status: 'open', version: 1, slide_id: slide?.id ?? null, slide_title: slide?.title ?? null,
+			id: `c${number}`, number, status: 'open', version: 1, slide_id: slide?.id ?? null, slide_title: slide?.title ?? null, slide_titled: slide ? isTitled(slide) : null,
 			element_id: element?.id ?? null, element_layer: element?.layer ?? null, element_path: element ? elementPath(slide, element) : [], element_type: element?.type ?? null,
 			element_label: element?.label ?? null, element_frame: element ? { x: element.x, y: element.y, width: element.width, height: element.height } : null,
 			point, thread: [{ author: 'user', text, at: now, revision: summary.revision, ...(chosen?.length ? { parts: chosen } : {}) }],
@@ -1104,7 +1067,6 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		};
 		if (images?.length) comment.thread[0].attachments = bindAttachments(review, comment, images);
 		review.comments.push(comment);
-		if (slide) histories.get(review.deck_id).put(comment);
 		// A new request takes back a finish of the review.
 		review.finished = null;
 		changed(review);
@@ -1190,7 +1152,6 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 				break;
 			case 'delete':
 				review.comments.splice(index, 1);
-				histories.get(review.deck_id).drop(id);
 				for (const record of attachmentsOf(review, comment)) forgetAttachment(review, record);
 				changed(review);
 				return null;
@@ -1300,19 +1261,11 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 				holdAttachments(review, url.searchParams.get('holding'));
 				return sendJson(response, 200, pageState(review, openDeck(deck_id)));
 			}
-			// The slides and the comments each say of which making they are (settle), and the slides at which step of its history the deck is. A
-			// page that shows an earlier step gives its ID (from), and gets the names that its slides and elements have now, or null when they are
-			// the same. It gives the ID of each step that it knows names of: the one that it shows, and the one at which the user chose the target
-			// of a new comment.
 			if (route === '/layout') {
 				const open = openDeck(deck_id);
-				const { layout } = snapshotOf(review, open, open.summary());
-				const known = url.searchParams.getAll('from');
-				const makings = histories.get(deck_id);
-				const slides = layout.slides.map(({ id, elements }) => [id, elements.filter(({ layer }) => layer === 'slide').map(element => element.id)]);
-				return sendJson(response, 200, { ...layout, making: review.making, step: makings.step, ...(known.length ? { names: Object.fromEntries(known.map(step => [step, makings.names(step, slides)])) } : {}) });
+				return sendJson(response, 200, snapshotOf(review, open, open.summary()).layout);
 			}
-			if (route === '/comments') return sendJson(response, 200, { version: review.version, making: review.making, comments: review.comments });
+			if (route === '/comments') return sendJson(response, 200, { version: review.version, comments: review.comments });
 			const page = /^\/pages\/(\d{1,5})$/.exec(route);
 			if (page) {
 				const image = await pageImage(deck_id, Number(page[1]), url.searchParams.get('hash'));
@@ -1339,13 +1292,11 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			// A request that carries part presets is checked against the catalog, which is read first.
 			if (Array.isArray(body?.parts) && body.parts.length) await partCatalog();
 			const open = openDeck(deck_id);
-			// The deck may have been made anew while the request came in.
-			settle(deck_id);
 			// An answer carries the version of the list after its change, read once the change is made: the page holds what it saved only while
 			// its own read of the list is older than that.
-			if (route === '/comments') { const added = createComment(review, open, body); return sendJson(response, 201, { version: review.version, making: review.making, comment: added }); }
+			if (route === '/comments') { const added = createComment(review, open, body); return sendJson(response, 201, { version: review.version, comment: added }); }
 			const comment = /^\/comments\/([^/]+)$/.exec(route);
-			if (comment && COMMENT_ID.test(comment[1])) { const saved = userAction(review, open, comment[1], body); return sendJson(response, 200, { version: review.version, making: review.making, comment: saved }); }
+			if (comment && COMMENT_ID.test(comment[1])) { const saved = userAction(review, open, comment[1], body); return sendJson(response, 200, { version: review.version, comment: saved }); }
 			if (route === '/submit') { only(body, []); const sent = submit(review, open); return sendJson(response, 200, { version: review.version, ...sent }); }
 			if (route === '/finish') { const done = finish(review, open, body); return sendJson(response, 200, { version: review.version, ...done }); }
 			if (route === '/attachments') return sendJson(response, 201, { attachment: addAttachment(review, body) });
@@ -1411,9 +1362,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	function ensure(deck_id) {
 		let review = reviews.get(deck_id);
 		if (!review) {
-			if (!histories.has(deck_id)) histories.set(deck_id, createMakings(deck(deck_id).summary().hash));
-			settle(deck_id);
-			review = { deck_id, title: '', comments: [], making: histories.get(deck_id).number, version: 0, next_number: 1, submissions: 0, pending: null, finished: null, waiters: new Set(),
+			review = { deck_id, title: '', comments: [], version: 0, next_number: 1, submissions: 0, pending: null, finished: null, waiters: new Set(),
 				snapshot: null, images: new Map(), image_bytes: 0, renders: new Map(), saving: null, dirty: false, save_error: null,
 				attachments: new Map(), attachment_bytes: 0, files: Promise.resolve(), files_queued: false, unwritten: new Map(), unremoved: new Map(), image_error: null };
 			reviews.set(deck_id, review);
@@ -1536,7 +1485,6 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			});
 		},
 		forget(deck_id) {
-			histories.delete(deck_id);
 			const review = reviews.get(deck_id);
 			if (!review) return;
 			reviews.delete(deck_id);
@@ -1546,24 +1494,9 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			}
 			for (const waiter of [...review.waiters]) waiter.fail(new Error('The deck was closed'));
 		},
-		// Called at once when the report of a deck has changed, and with it the slides of its changed sections: before and after are the hashes of its content, and successors
-		// tells what became of its slides and elements (review-makings.mjs).
-		rebuilt(deck_id, before, after, successors) {
-			if (!histories.has(deck_id)) histories.set(deck_id, createMakings(before));
-			histories.get(deck_id).rebuilt(before, after, successors);
-			settle(deck_id);
-		},
-		// Called at once after a step, 'undo' or 'redo', with the documents before and after it and what the session says of it (`remade` of the
-		// SDK), or null for one over an edit by hand. Only this tells which names there are: an edit by hand can lie between the same two contents
-		// as a rebuild. The history of a session that recover_session made has them as well. Without the names, as from a server without the
-		// review mode, a slide that shows the same under its ID as before is the same one.
-		restored(deck_id, step, before, after, remade) {
-			settle(deck_id, (makings, hash) => makings.restored(hash, step === 'undo', remade && (remade.names ?? sameSlides(before.deck.slides, after.deck.slides))));
-		},
-		// Called after each call that may have changed the deck: the comments go where an undo or a redo has brought what they are about, and the
-		// renders of a revision that the deck no longer shows are cancelled now, not when the page asks for the new revision.
+		// Called after each call that may have changed the deck: the renders of a revision that the deck no longer shows are cancelled now, not
+		// when the page asks for the new revision.
 		changed(deck_id) {
-			settle(deck_id);
 			const review = reviews.get(deck_id);
 			if (review?.snapshot) stale(review, review.snapshot);
 		},

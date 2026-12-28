@@ -216,7 +216,6 @@ export class DocumentSession {
   #droppedReview = null;
   #textReplace = null;
   #referencePublication = null;
-  #remade = null;
   #profile;
   #historyBoundary = null;
   #copyResults = true;
@@ -247,7 +246,7 @@ export class DocumentSession {
   get historyBoundary() { return this.#historyBoundary; }
   // The envelope over the session's own document and receipts, for a request, which only encodes it.
   #envelope() {
-    return { format: 'aislide.session', version: 3, capacity_profile: this.#profile, document: this.#document,
+    return { format: 'aislide.session', version: 4, capacity_profile: this.#profile, document: this.#document,
       past: this.#past, future: this.#future, history_boundary: this.#historyBoundary };
   }
   get recoveryEnvelope() { return structuredClone(this.#envelope()); }
@@ -281,7 +280,6 @@ export class DocumentSession {
   get droppedReview() { return structuredClone(this.#droppedReview); }
   get textReplace() { return structuredClone(this.#textReplace); }
   get referencePublication() { return structuredClone(this.#referencePublication); }
-  get remade() { return structuredClone(this.#remade); }
 
   getSummary({ offset = 0, limit = 16, slideId } = {}) {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 0 || limit > 32) throw new Error('Summary requires a nonnegative offset and limit 0..32');
@@ -419,7 +417,6 @@ export class DocumentSession {
     this.#droppedReview = droppedReviewSnapshot(result, this.#document);
     this.#textReplace = textReplaceSnapshot(result);
     this.#referencePublication = referencePublicationSnapshot(result);
-    this.#remade = null;
     return this.#result();
   }
   #part(op, slideId, input, options = {}) {
@@ -481,11 +478,11 @@ export class DocumentSession {
   embedFont(input, options) { return this.#author('embed_font', input, options); }
   setFontUsage(sha256, licenseAcknowledged, options) { return this.#author('set_font_usage', { sha256, license_acknowledged: licenseAcknowledged }, options); }
   resizeCanvas(input, options) { return this.#author('resize_canvas', input, options); }
-  updateReport(report, { designPreset, remove, successors = false, ...options } = {}) {
+  updateReport(report, { designPreset, remove, ...options } = {}) {
     return this.#run(async () => {
       this.#expectRevision(options);
-      const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(remove === undefined ? {} : { remove }), ...(designPreset === undefined ? {} : { design_preset: designPreset }), ...(successors ? { successors } : {}) }, { signal: options.signal });
-      return { document: this.#accept(result, options), issues: said(result, 'issues'), slides: said(result, 'slides'), overwritten: said(result, 'overwritten') ?? [], keptEdits: said(result, 'kept_edits') ?? [], ...(successors ? { successors: said(result, 'successors') } : {}) };
+      const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(remove === undefined ? {} : { remove }), ...(designPreset === undefined ? {} : { design_preset: designPreset }) }, { signal: options.signal });
+      return { document: this.#accept(result, options), issues: said(result, 'issues'), slides: said(result, 'slides'), overwritten: said(result, 'overwritten') ?? [], keptEdits: said(result, 'kept_edits') ?? [] };
     }, options);
   }
   refreshFields(referenceDate, options = {}) {
@@ -636,7 +633,6 @@ export class DocumentSession {
       this.#removedElements = null;
       this.#droppedReview = null;
       this.#textReplace = null;
-      this.#remade = receipt.remade ?? null;
       return this.#result();
     }, options);
   }

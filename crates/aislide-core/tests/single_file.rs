@@ -573,7 +573,7 @@ fn an_opened_document_keeps_its_origin_in_transactions_and_session_copies() {
     assert_eq!(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap(), bytes);
     let detached = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"remove","path":"/origin"}]}})).unwrap_err().to_string();
     assert!(detached.contains("import origin cannot be attached, detached or replaced"), "{detached}");
-    let restored = execute_request(json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null}})).unwrap();
+    let restored = execute_request(json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":4,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null}})).unwrap();
     assert_eq!(restored["document"], document);
 }
 
@@ -588,7 +588,7 @@ fn a_document_of_the_reader_of_earlier_versions_is_refused_and_told_the_way_out(
             json!({"op":"verify_recovery","document":document}),
             json!({"op":"export_presentation","document":document}),
             json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck/title","value":"Another title"}]}}),
-            json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null}}),
+            json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":4,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null}}),
             json!({"op":"apply_design_preset","deck":deck,"origin":origin,"preset_id":"trust"}),
             json!({"op":"update_design","deck":deck,"origin":origin,"design":design}),
             json!({"op":"apply_theme","deck":deck,"origin":origin,"theme":design["theme"]}),

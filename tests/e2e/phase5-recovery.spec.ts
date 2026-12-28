@@ -25,7 +25,7 @@ async function ready(page: Page) {
     window.recoveryTest = {
       ...recovery,
       presentation: (id: string, title: string) => core({ op: 'create_presentation', id, title }),
-      envelope: (document: AislideDocument) => ({ format: 'aislide.session', version: 3, capacity_profile: 'large', document, past: [], future: [], history_boundary: null }),
+      envelope: (document: AislideDocument) => ({ format: 'aislide.session', version: 4, capacity_profile: 'large', document, past: [], future: [], history_boundary: null }),
       raw: (action: (state: IDBObjectStore, slots: IDBObjectStore) => IDBRequest) => new Promise((resolve, reject) => {
         const opening = indexedDB.open(recovery.SESSION_RECOVERY_DB, 1)
         opening.onerror = () => reject(opening.error)
@@ -111,7 +111,7 @@ test('phase5 recovery v2 persists verified histories and rejects stale cross-win
     const document = await core({ op: 'create_presentation', id: 'browser-recovery', title: 'Initial' })
     const changed = await core({ op: 'transaction', document, transaction: { expected_revision: 0, expected_hash: document.hash,
       operations: [{ op: 'replace', path: '/deck/title', value: 'Changed' }] } })
-    const envelope = { format: 'aislide.session', version: 3, capacity_profile: 'large', document: changed.document,
+    const envelope = { format: 'aislide.session', version: 4, capacity_profile: 'large', document: changed.document,
       past: [changed.receipt], future: [], history_boundary: null }
     const first = createSessionRecoveryStore()
     const second = createSessionRecoveryStore()
@@ -148,7 +148,7 @@ test('phase5 cancelled and disposed in-flight saves cannot write or notify after
     const { createSessionRecoveryStore, createSessionRecoveryScheduler } = await import(recoveryModule)
     const { core } = await import(apiModule)
     const document = await core({ op: 'create_presentation', id: 'cancel-recovery', title: 'Good checkpoint' })
-    const envelope = { format: 'aislide.session', version: 3, capacity_profile: 'large', document, past: [], future: [], history_boundary: null }
+    const envelope = { format: 'aislide.session', version: 4, capacity_profile: 'large', document, past: [], future: [], history_boundary: null }
     const output = []
     for (const mode of ['cancel', 'dispose']) {
       let release!: () => void

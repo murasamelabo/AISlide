@@ -1,6 +1,6 @@
 ﻿//! What people have set on the slides of a report beside the elements, when some of these slides are made anew: comments, descriptions, the headers of a table and
 //! the reading order. A comment stays on its slide and a setting goes with the name of its element (`report_names`), and the caller is told what has no place any more.
-use crate::{document::Document, model::{element_list, Deck, Element, Issue, Slide}, parts::state::{declared_headers, PartInstance}, report::{beyond_fixed, compile_like, designed, is_fixed, Arrangement, CompiledReport, ReportInput, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, report_update::{placeless, Former}, review::{ElementAccessibility, SlideReview}};
+use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::{declared_headers, PartInstance}, report::{beyond_fixed, compile_like, designed, is_fixed, Arrangement, CompiledReport, ReportInput, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, report_update::Former, review::{ElementAccessibility, SlideReview}};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The slides of a document as its report makes them, which tells what somebody has changed or drawn there. All designs name the same things alike, but a deck that was made without a design has
@@ -96,50 +96,10 @@ fn describe(elements: &mut [Element], id: &str, words: &str) {
     }
 }
 
-/// A slide and, by the ID that each element had before, the element where a comment on it belongs now. Several can have come to one, as what stood in a diagram comes to the diagram itself, so
-/// the way back is one of its own.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Successor { pub slide_id: String, pub elements: BTreeMap<String, String> }
-
 /// The slide of the section `old` of a document, which looked like `made` when it was made from it, and the slide at the place `new` that the changed report has for that section.
 fn names<'a>(slide: &'a Slide, parts: &'a [PartInstance], made: Option<&'a CompiledReport>, before: &[Section], report: &[Section], compiled: &'a CompiledReport, [old, new]: [usize; 2]) -> Names<'a> {
     let made = made.and_then(|made| Some(Side::of(slide_of(Some(made), &slide.id)?, &before[old], &made.parts)));
     Names::of(Side::of(slide, &before[old], parts), Side::of(&compiled.deck.slides[new], &report[new], &compiled.parts), made)
-}
-
-/// The slide with this ID, which the section with the same one has made.
-fn side<'a>(deck: &'a Deck, parts: &'a [PartInstance], report: &[Section], id: &str) -> Option<Side<'a>> {
-    Some(Side::of(deck.slides.iter().find(|slide| slide.id == id)?, report.iter().find(|section| section.id == id)?, parts))
-}
-
-/// Which slide of the document `to` each one of the document `from` is, and where a comment on each of its elements belongs there: over a change of the report, over the undo of one or over its
-/// redo. `made` is the first document as its report makes it. What somebody has taken away and the report brings back is what it was. On a slide that was not made anew, and on one that somebody has added, each element is what it was. A slide that is gone has
-/// nothing.
-pub(crate) fn successors(from: &Document, to: &Document, made: Option<&CompiledReport>) -> BTreeMap<String, Option<Successor>> {
-    let [before, after] = [from, to].map(|document| document.report.as_ref().map(|report| report.sections.as_slice()).unwrap_or_default());
-    let drawn = |slide: &Slide| serde_json::to_value(placeless(slide).elements).ok();
-    let unchanged = |slide: &Slide| {
-        let next = to.deck.slides.iter().find(|next| next.id == slide.id)?;
-        let own = before.iter().chain(after).all(|section| section.id != slide.id);
-        if !own && drawn(slide) != drawn(next) { return None; }
-        let there: BTreeSet<&str> = element_list(&next.elements).into_iter().map(|element| element.bounds().0).collect();
-        let elements = element_list(&slide.elements).into_iter().map(|element| element.bounds().0.to_owned()).filter(|id| there.contains(id.as_str()));
-        Some(Successor { slide_id: slide.id.clone(), elements: elements.map(|id| (id.clone(), id)).collect() })
-    };
-    from.deck.slides.iter().map(|slide| {
-        let id = slide.id.as_str();
-        let changed = || side(&from.deck, &from.parts, before, id).zip(side(&to.deck, &to.parts, after, id)).map(|(was, now)| {
-            let names = Names::of(was, now, made.and_then(|made| side(&made.deck, &made.parts, before, id)));
-            let place = |element: &Element| { let id = element.bounds().0; Some((id.to_owned(), names.place_of(id)?.bounds().0.to_owned())) };
-            let ids = |slide: &'_ Slide| element_list(&slide.elements).into_iter().map(|element| element.bounds().0.to_owned()).collect::<BTreeSet<String>>();
-            let find = |deck: &Deck| deck.slides.iter().find(|slide| slide.id == id).map(ids).unwrap_or_default();
-            let (here, there) = (ids(slide), find(&to.deck));
-            let back = made.map(|made| find(&made.deck)).unwrap_or_default().into_iter().filter(|id| !here.contains(id) && there.contains(id)).map(|id| (id.clone(), id));
-            Successor { slide_id: id.to_owned(), elements: element_list(&slide.elements).into_iter().filter_map(place).chain(back).collect() }
-        });
-        (id.to_owned(), unchanged(slide).or_else(changed))
-    }).collect()
 }
 
 /// Takes over what people have set on the slides of a document, which were made from the sections `before` and looked like `made` then: it goes to the slides

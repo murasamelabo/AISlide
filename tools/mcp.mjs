@@ -2499,10 +2499,7 @@ register('compile_report', 'Make a whole deck from an outline in one call: one s
 		if (expected_revision === undefined) throw new Error('compile_report needs expected_revision with deck_id: the revision that the last answer about this deck gave');
 		const plan = plan_id === undefined ? undefined : storedPlan(plan_id);
 		const state = getDeck(deck_id);
-		const before = state.hash;
-		const { issues, slides: changes, overwritten, keptEdits, successors } = await state.updateReport(report, { designPreset: design_preset, expectedRevision: expected_revision, remove, successors: Boolean(review), signal });
-		// The comments of the review page go with what they are about, which can have another element in another arrangement.
-		review?.rebuilt(deck_id, before, state.hash, successors);
+		const { issues, slides: changes, overwritten, keptEdits } = await state.updateReport(report, { designPreset: design_preset, expectedRevision: expected_revision, remove, signal });
 		const { deck: { slides }, report: made } = state.view;
 		return editAnswer(deck_id, state, { slides: slides.length, slide_ids: slides.map(slide => slide.id), changes, ...(overwritten.length ? { overwritten } : {}), ...(keptEdits.length ? { kept_edits: keptEdits } : {}), sections: reportIds(made), issues, ...planReceipt(plan_id, plan) });
 	}
@@ -2546,12 +2543,9 @@ register('update_text', 'Set a text element without re-layout. The geometry stay
 });
 // What undo and redo leave: the state that the next edit starts from, and whether there is another step to take.
 const historyState = deck_id => { const { revision, hash, can_undo, can_redo } = getDeck(deck_id).getSummary({ limit: 0 }); return { deck_id, revision, hash, can_undo, can_redo }; };
-// step: undo or redo. The comments of the review page go back to where they were, also over a changed report.
+// step: undo or redo.
 async function restore(deck_id, step, signal) {
-	const state = getDeck(deck_id);
-	const before = state.view;
-	await state[step]({ signal });
-	review?.restored(deck_id, step, before, state.view, state.remade);
+	await getDeck(deck_id)[step]({ signal });
 	return historyState(deck_id);
 }
 register('undo', 'Undo the previous complete transaction using core-verified inverse operations. Returns the revision and hash that the next edit starts from, and whether another undo or redo is possible.', { deck_id: handle }, false, async ({ deck_id }, signal) => restore(deck_id, 'undo', signal));

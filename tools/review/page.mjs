@@ -1,6 +1,6 @@
 ﻿// The review page of AISlide review mode (experimental), served by tools/review-server.mjs on 127.0.0.1. It reads the deck and its
 // comments with the token of the review URL and changes only comments. Text from the deck and from comments is always set as text.
-import { pointNow } from './places.mjs';
+import { elementPath, isTitled, pointNow, targetOf } from './places.mjs';
 
 const japanese = (navigator.language ?? '').toLowerCase().startsWith('ja');
 const TEXT = japanese ? {
@@ -195,9 +195,6 @@ let deckState = null;
 let layout = null;
 let comments = [];
 let commentsVersion = -1;
-// The making of the slides that the comments name (layout.making): the names of elements can change with each rebuild of the deck
-// from its report, so the page shows slides and comments of the same making only.
-let commentsMaking = null;
 // The comments that the page holds as changed by a save of its own since the last read of the list, each with the version of the list
 // after that change.
 const heldChanges = new Map();
@@ -412,8 +409,6 @@ const slideOf = slideId => layout?.slides.find(slide => slide.id === slideId);
 // A comment on the whole deck has no slide.
 const deckWide = comment => comment.slide_id === null;
 const typeName = type => TEXT.types[type] ?? type;
-// IDs are unique within a layer only: the slide and its master may both hold a "logo".
-const elementOf = (slide, id, layer) => slide?.elements.find(entry => entry.id === id && entry.layer === (layer ?? 'slide'));
 const targetable = () => Boolean(layout) && shownImage === `${layout.hash}|${current}`;
 function describeElement(item) {
 	const layer = TEXT.layers[String(item.layer ?? '').split(':')[0]];
@@ -621,7 +616,7 @@ function stageNote(message, retry = false) {
 }
 
 function pinFrame(comment, slide) {
-	const item = comment.element_id ? elementOf(slide, comment.element_id, comment.element_layer) : undefined;
+	const item = targetOf(comment, slide);
 	return pointNow(comment, item) ?? (item ? { x: item.x + 6, y: item.y + 6 } : null);
 }
 function renderPins() {
@@ -648,12 +643,11 @@ function renderPins() {
 		pins.append(pin);
 	}
 }
-// Frames what a comment is about, as the page last read the comment: while its card waits for the user, the names in the card may stand for
-// something else by now.
+// Frames what a comment is about, as the page last read the comment: its card may wait for the user with an earlier state of it.
 function highlight({ id }) {
 	const slide = layout.slides[current];
 	const comment = comments.find(entry => entry.id === id);
-	const item = comment?.slide_id === slide.id && comment.element_id ? elementOf(slide, comment.element_id, comment.element_layer) : undefined;
+	const item = comment?.slide_id === slide.id ? targetOf(comment, slide) : undefined;
 	if (item) place($('focus-box'), item); else $('focus-box').hidden = true;
 }
 function focusComment(id) {
@@ -1381,8 +1375,8 @@ async function act(comment, action, text) {
 		deleting.add(comment.id);
 		redrawCard(comment.id);
 	}
-	let saved, listVersion, making;
-	try { ({ comment: saved, version: listVersion, making } = await json(`/comments/${comment.id}`, { method: 'POST', body })); }
+	let saved, listVersion;
+	try { ({ comment: saved, version: listVersion } = await json(`/comments/${comment.id}`, { method: 'POST', body })); }
 	catch (error) {
 		// Images that the server no longer keeps leave the form, which keeps the rest: the user saves again, or attaches them again.
 		if (error.code === 'attachment_gone' && form) {
@@ -1433,7 +1427,7 @@ async function act(comment, action, text) {
 	// the cards would give its text to a new comment, as for any comment that a read finds deleted (renderComments).
 	if (action !== 'delete') {
 		const index = newer ? comments.findIndex(entry => entry.id === saved.id) : -1;
-		if (index >= 0) comments[index] = asRead(saved, making, comments[index]);
+		if (index >= 0) comments[index] = saved;
 		if (form && editing === form) {
 			const typedOn = form.text !== sent;
 			const pickedOn = !sameParts(form.parts, sentParts);
@@ -1574,9 +1568,9 @@ function moveToComposer(comment, text, parts, images = []) {
 		area.value = text;
 		draft.parts = fit;
 	} else {
-		const item = comment.element_id ? elementOf(slideOf(comment.slide_id), comment.element_id, comment.element_layer) : undefined;
+		const item = targetOf(comment, slideOf(comment.slide_id));
 		// It was on the slide as it looked then, so the server has the user look at the target before it adds the comment.
-		draft = { slideId: comment.slide_id, chosen: chosenNow(comment.slide_id, []), fingerprint: '', point: pointNow(comment, item), hits: [], parts: fit, attachments: [] };
+		draft = { slideId: comment.slide_id, fingerprint: '', point: pointNow(comment, item), hits: [], parts: fit, attachments: [] };
 		$('target').replaceChildren();
 		$('composer').hidden = false;
 		area.value = text;
@@ -1723,8 +1717,7 @@ function resolveComment(comment) {
 }
 function card(comment) {
 	const slide = slideOf(comment.slide_id);
-	const item = slide && comment.element_id ? elementOf(slide, comment.element_id, comment.element_layer) : undefined;
-	// A comment whose slide or element is gone has no ID for it, or one that nothing has now.
+	const item = targetOf(comment, slide);
 	const target = deckWide(comment) ? TEXT.targetDeck : `${comment.element_type
 		? describeElement({ type: comment.element_type, label: comment.element_label, layer: comment.element_layer })
 		: comment.point ? TEXT.targetPoint : TEXT.targetSlide}${!slide ? ` ${TEXT.slideGone(comment.slide_title)}` : comment.element_type && !item ? ` ${TEXT.elementGone}` : ''}`;
@@ -1820,14 +1813,16 @@ function deckHeading() {
 	return element('li', { className: 'group' }, [element('span', { className: 'group-heading', text: TEXT.deckHeading })]);
 }
 
-// What the user chose as the target of a new comment, by its names at the step of the deck that the page showed then (follow).
-const chosenNow = (slideId, hits) => ({ step: layout.step, making: layout.making, slideId, hits });
+// An element under the click, for a comment being written. In a later state of the slide it is found as that of a comment is, by what the user
+// saw of it (hitNow).
+const hitOf = (slide, item) => ({ ...item, slide_titled: isTitled(slide), element_path: elementPath(slide, item) });
+const hitNow = (slide, hit) => hit && targetOf({ ...hit, element_id: hit.id, element_layer: hit.layer, element_type: hit.type, element_label: hit.label }, slide);
 // A click on a slide while a comment is being written gives that comment a new place; its text and presets stay, and so does the gallery
 // that is open, or is to open once the catalog is read, on it (handGallery). The comment takes the fingerprint of the slide as the page
 // shows it now: the server adds it only while the slide is still like that.
 function openComposer(slide, point, hits) {
 	const previous = draft;
-	draft = { slideId: slide.id, chosen: chosenNow(slide.id, hits), fingerprint: slide.fingerprint, point, hits, parts: draft?.parts ?? [], attachments: draft?.attachments ?? [], triedPaths: draft?.triedPaths ?? new Set() };
+	draft = { slideId: slide.id, fingerprint: slide.fingerprint, point, hits: hits.map(item => hitOf(slide, item)), parts: draft?.parts ?? [], attachments: draft?.attachments ?? [], triedPaths: draft?.triedPaths ?? new Set() };
 	handGallery(previous, draft);
 	const select = $('target');
 	select.replaceChildren();
@@ -1864,7 +1859,7 @@ function draftHit() {
 // The point of the comment being written, which goes with the element chosen for it. A hit has the frame that the user clicked on.
 function draftPoint(slide) {
 	const hit = draftHit();
-	return pointNow({ point: draft.point, element_frame: hit }, hit ? elementOf(slide, hit.id, hit.layer) : undefined);
+	return pointNow({ point: draft.point, element_frame: hit }, hitNow(slide, hit));
 }
 // The composer names the slide of the new comment and stays while the user looks at other slides; the target is drawn on its own slide
 // only. A comment whose slide a new revision removed cannot be added until a click on a slide gives it a new place.
@@ -1880,7 +1875,7 @@ function showDraftTarget() {
 	$('composer-title').textContent = slide ? TEXT.newComment(slideNumber(draft.slideId)) : TEXT.draftSlideGone;
 	$('composer-add').disabled = !slide;
 	const hit = draft.slideId === currentSlideId ? draftHit() : undefined;
-	const item = hit ? elementOf(slide, hit.id, hit.layer) : undefined;
+	const item = hitNow(slide, hit);
 	if (item) place($('focus-box'), item); else $('focus-box').hidden = true;
 }
 // The server did not add a comment because its slide changed after the user chose the target (`chosen`, from the choice `value`). The
@@ -1891,7 +1886,7 @@ function showDraftTarget() {
 function retarget(chosen, value) {
 	const slide = slideOf(draft.slideId);
 	if (!slide) { showDraftTarget(); return; }
-	const kept = chosen ? elementOf(slide, chosen.id, chosen.layer) : undefined;
+	const kept = hitNow(slide, chosen);
 	const point = pointNow({ point: draft.point, element_frame: chosen }, kept);
 	const under = point ? elementsAt(slide, point.x, point.y, slopOf()) : [];
 	openComposer(slide, point, kept ? [kept, ...under.filter(item => item !== kept)] : under);
@@ -1920,55 +1915,15 @@ const editingShown = () => Boolean(editing) && Boolean($('comments').querySelect
 // composition go on undisturbed. A form that the user is not in holds nothing back: it is drawn again, with its text.
 const typingInForm = () => editingShown() && $('comments').querySelector('form.inline').contains(document.activeElement);
 
-// The deck was made anew from its report, which can give its elements other names, or an undo or a redo went over that. What the
-// page keeps of them goes along: the slide that it shows, the target of the comment being written, and the comment that a form is open on.
-// The comments come with their new names. `next` is the layout just read, and `names` tells by the ID of each step of the deck that the page
-// has names of what its slides and elements are called now, or null when that is the same. Two steps can have the same content and other names.
-// "" stands for what is gone: a comment being written waits for a slide then, as it does when its slide is removed. Its target is followed
-// from where the user chose it (draft.chosen) and not from where it was last, so that an undo brings it back. Its fingerprint stays that of
-// the slide on which the user chose the target, so that they check it before the comment is added.
-function follow(next, names) {
-	const find = (list, id) => (Object.hasOwn(list, id) ? list[id] : undefined);
-	// from: the step that the names of the slide and of the item on it are from.
-	const now = (from, slideId, item) => {
-		const slides = from.making === next.making ? null : names[from.step];
-		if (!slides) return { slide: slideId, item: item?.id ?? '' };
-		const slide = find(slides, slideId);
-		return { slide: slide?.slide_id ?? '', item: !slide || !item ? '' : item.layer === 'slide' ? find(slide.elements, item.id) ?? '' : item.id };
-	};
-	currentSlideId = now(layout, currentSlideId).slide;
-	if (draft?.chosen) {
-		const { chosen } = draft;
-		draft.slideId = now(chosen, chosen.slideId).slide;
-		draft.hits = chosen.hits.map(hit => ({ ...hit, id: now(chosen, chosen.slideId, hit).item }));
-	}
-	if (editing && !deckWide(editing.comment)) {
-		const { slide_id, element_id, element_layer } = editing.comment;
-		const { slide, item } = now(layout, slide_id, element_id ? { id: element_id, layer: element_layer ?? 'slide' } : null);
-		editing.comment = { ...editing.comment, slide_id: slide, element_id: element_id === null ? null : item };
-	}
-}
-// A comment as the answer to a save of the page gives it. When the deck was made anew since the page read it, the comment has names that the
-// page does not know yet: until it reads them, the comment keeps those that the page has for it (`held`), if any.
-function asRead(saved, making, held) {
-	if (making === commentsMaking || deckWide(saved)) return saved;
-	return { ...saved, slide_id: held?.slide_id ?? '', element_id: saved.element_id === null ? null : held?.element_id ?? '' };
-}
 // Nothing is kept until every read has succeeded: a read that fails leaves the page as it was, and the next poll tries the whole refresh
 // again. When refreshes overlap, the last one started wins.
 async function refresh() {
 	const run = ++refreshRun;
 	const next = await json(holdingQuery());
-	const changed = !layout || next.hash !== layout.hash || next.making !== layout.making;
-	// The page has names of the step that it shows, and of the one at which the target of a new comment was chosen. What these are called
-	// now is applied once, and not kept with the slides.
-	const known = new Set([layout, draft?.chosen].filter(Boolean).map(({ step }) => step));
-	const { names, ...nextLayout } = changed ? await json(`/layout?${[...known].map(step => `from=${step}`).join('&')}`) : layout;
+	const changed = !layout || next.hash !== layout.hash;
+	const nextLayout = changed ? await json('/layout') : layout;
 	const listed = next.comments_version !== commentsVersion ? await json('/comments') : null;
 	if (run !== refreshRun) return;
-	// The deck was made anew between the reads, so that the slides of one and the comments of the other do not belong together: the next poll
-	// reads both again.
-	if ((listed?.making ?? commentsMaking) !== nextLayout.making) return;
 	failures = 0;
 	$('fatal').hidden = true;
 	$('main').hidden = false;
@@ -1976,11 +1931,9 @@ async function refresh() {
 	if (listed) {
 		comments = listed.comments;
 		commentsVersion = listed.version;
-		commentsMaking = listed.making;
 		// This read started after every change that the page holds, so it holds them, or newer states of their comments.
 		heldChanges.clear();
 	}
-	if (names) follow(nextLayout, names);
 	// The form keeps the comment as read last, which tells what it is about once the comment is deleted (renderComments).
 	if (editing) editing.comment = comments.find(entry => entry.id === editing.id) ?? editing.comment;
 	if (changed) {
@@ -2138,8 +2091,8 @@ function wire() {
 		if (sentParts.length) body.parts = sentParts;
 		const sentImages = [...draft.attachments];
 		if (sentImages.length) body.attachments = sentImages.map(image => image.id);
-		let added, listVersion, making;
-		try { ({ comment: added, version: listVersion, making } = await json('/comments', { method: 'POST', body })); }
+		let added, listVersion;
+		try { ({ comment: added, version: listVersion } = await json('/comments', { method: 'POST', body })); }
 		catch (error) {
 			// Images that the server no longer keeps leave the composer, which keeps the rest: the user adds the comment again.
 			if (error.code === 'attachment_gone') {
@@ -2158,7 +2111,7 @@ function wire() {
 			try { await refresh(); } catch { /* The next poll reads it. */ }
 			if (draft === sent) retarget(draftHit(), $('target').value);
 			handGallery(sent, draft);
-			notice(draft?.chosen && !slideOf(draft.slideId) ? TEXT.draftSlideGone : TEXT.slideChanged);
+			notice(draft && !draft.deck && !slideOf(draft.slideId) ? TEXT.draftSlideGone : TEXT.slideChanged);
 			return;
 		}
 		finally { sent.sending = false; }
@@ -2184,7 +2137,7 @@ function wire() {
 				id: added.id, mode: 'edit', fresh: true, text: typedOn ? typed : request, original: request,
 				parts: pickedOn ? [...draft.parts] : [...requestParts], originalParts: [...requestParts],
 				attachments: attachedOn ? [...draft.attachments] : [...addedImages], originalAttachments: [...addedImages], triedPaths: draft.triedPaths,
-				version: added.version, comment: asRead(added, making, { slide_id: draft.slideId, element_id: draftHit()?.id ?? '' }), since: listVersion,
+				version: added.version, comment: added, since: listVersion,
 			};
 			closeComposer();
 			handGallery(sent, editing);

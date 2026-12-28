@@ -445,7 +445,7 @@ mod tests {
         let second = change(&first["document"], "Second");
         let undone = crate::execute_request(json!({"op":"undo_transaction","document":second["document"],"expected_revision":2,"receipt":second["receipt"]})).unwrap();
         let save = || serde_json::from_value(json!({"op":"save","filename":"C:\\private\\file.pptx","envelope":{
-            "format":"aislide.session","version":3,"capacity_profile":"large","document":undone["document"],"past":[first["receipt"]],"future":[undone["receipt"]],"history_boundary":null
+            "format":"aislide.session","version":4,"capacity_profile":"large","document":undone["document"],"past":[first["receipt"]],"future":[undone["receipt"]],"history_boundary":null
         }})).unwrap();
         let state = {
             let store = Store::open(&root).unwrap();

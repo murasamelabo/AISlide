@@ -515,48 +515,6 @@ fn a_document_names_the_pictures_of_its_report_and_can_be_made_anew() {
     assert!(request(&plain, 0, &changed).unwrap_err().to_string().contains("was not made from a report"));
 }
 
-/// The elements on the slides that a changed report makes can have other IDs. The receipt keeps that beyond the answer, for a session can be recovered: an undo, a redo
-/// and the check of a recovered history go by it, and an edit by hand says nothing of the kind.
-#[test]
-fn the_receipt_of_a_changed_report_tells_that_the_slides_were_made_anew() {
-    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
-    let page = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
-    let [costs, training, background] = [page("Costs", "Licenses are paid for each user."), page("Training", "Two short lessons show the new form."), page("Background", "The old tool ends in June.")];
-    let made = document(&compiled(json!([costs, training]), "trust"), &report(json!([costs, training])));
-    let update = |options: Value| run(with(json!({"op":"update_report","document":made,"expected_revision":0,"report":report(json!([background, costs]))}), options));
-    let undo = |document: &Value, receipt: &Value| run(json!({"op":"undo_transaction","document":document,"expected_revision":document["revision"],"receipt":receipt}));
-    let checked = |document: &Value, [past, future]: [Vec<&Value>; 2]| execute_request(json!({"op":"verify_session_recovery","envelope":{"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":past,"future":future,"history_boundary":null}}));
-
-    let told = update(json!({"successors": true}));
-    let successors = told["successors"].as_object().unwrap();
-    assert!(successors["s1"]["slide_id"] == "s1" && successors["s2"].is_null());
-    // The receipt leads back, and so do its names. What is on no slide any more has none.
-    let names = told["receipt"]["remade"]["names"].as_object().unwrap();
-    assert_eq!((names.len(), &names["s1"]["slide_id"]), (1, &json!("s1")));
-    let [there, back] = [&successors["s1"], &names["s1"]].map(|names| names["elements"].as_object().unwrap());
-    assert!(!there.is_empty() && there.len() == back.len() && there.iter().all(|(id, now)| back[now.as_str().unwrap()] == *id));
-
-    let undone = undo(&told["document"], &told["receipt"]);
-    assert_eq!((&undone["document"]["hash"], &undone["receipt"]["remade"]["names"]), (&made["hash"], &json!({"s1": successors["s1"]})));
-    let redone = undo(&undone["document"], &undone["receipt"]);
-    assert_eq!((&redone["document"]["hash"], &redone["receipt"]["remade"]), (&told["document"]["hash"], &told["receipt"]["remade"]));
-    for (document, histories) in [(&told["document"], [vec![&told["receipt"]], Vec::new()]), (&undone["document"], [Vec::new(), vec![&undone["receipt"]]])] {
-        let sent = json!(histories);
-        let envelope = checked(document, histories).unwrap();
-        assert_eq!(json!([envelope["past"], envelope["future"]]), sent);
-    }
-    let mut other = told["receipt"].clone();
-    other["remade"]["names"]["s1"]["slide_id"] = json!("x".repeat(81));
-    assert!(checked(&told["document"], [vec![&other], Vec::new()]).is_err());
-
-    // Nobody has asked for the names here.
-    let quiet = update(json!({}));
-    assert_eq!((quiet.get("successors"), &quiet["receipt"]["remade"]), (None, &json!({})));
-    assert_eq!(undo(&quiet["document"], &quiet["receipt"])["receipt"]["remade"], json!({}));
-    let edit = run(json!({"op":"transaction","document":made,"transaction":{"expected_revision":0,"expected_hash":made["hash"],"operations":[{"op":"replace","path":"/deck/title","value":"Another title"}]}}));
-    assert!(edit["receipt"].get("remade").is_none() && undo(&edit["document"], &edit["receipt"])["receipt"].get("remade").is_none());
-}
-
 /// A caller can give a report to any slides. What the report
 /// has not made stays where it is, and nothing goes to the slide of another section.
 #[test]
@@ -1288,43 +1246,29 @@ fn comments_under_another_title_and_lost_ones_are_named() {
     assert_eq!(named(&output, "SLIDE_REVIEW_REMOVED"), slides(&|slide, name| format!("1 comment on {}", titled(slide, name))));
 }
 
-/// The answer for a caller that asks for the successors.
-fn followed(document: &Value, sections: &Value, design: Option<&str>) -> Value {
-    let mut request = json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report(sections.clone()),"successors":true});
-    if let Some(design) = design { request["design_preset"] = json!(design); }
-    execute_request(request).unwrap_or_else(|error| panic!("{error}"))
-}
-
-/// Whoever keeps something about a deck outside of it, as a review does with its comments, knows the slides and elements by their IDs. After a change of the report a slide has
-/// the same ID, and an element can have another one. A caller that asks is told which slides are still there, and where a comment on each of their elements belongs.
+/// Whoever keeps something about a deck outside of it, as a review does with its comments, knows the slides and elements by their IDs. After a change of the report a slide has the same ID, and so
+/// has each element at a place of it, also one that somebody has put there. The ID of a slide that is gone is on no other one.
 #[test]
-fn a_caller_can_ask_what_each_slide_and_element_is_by_now() {
+fn a_slide_and_the_places_on_it_keep_their_ids() {
     let say = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
     let [decision, offices, costs] = [say("Decision", "We start in November."), say("Our offices", "Two of them are new."), say("Costs", "Licenses are paid for each user.")];
     // What somebody has put on a slide is not in the report, and is there on the changed slide as well.
     let own = json!({"type":"text","id":"mine","x":40.0,"y":600.0,"width":300.0,"height":30.0,"text":"As of June","font_size":14.0,"color":"202426","bold":false});
     let document = edited(&commented(&json!([decision, offices, costs])), vec![json!({"op":"add","path":"/deck/slides/0/elements/-","value":own})]);
     // Two slides change their places, one of them says something else, a new one stands between them, and the third one is gone.
-    let changed = json!([offices, say("Training", "Two hours for each team."), say("Decision", "We start in December.")]);
-    let mut output = followed(&document, &changed, None);
-    let stays = |slide: &str| {
-        let elements: serde_json::Map<_, _> = ["title", "statement", "footer", "page"].iter().map(|name| (format!("{slide}-{name}"), json!(format!("{slide}-{name}")))).collect();
-        json!({"slide_id": slide, "elements": elements})
-    };
-    let successors = output.as_object_mut().unwrap().remove("successors");
-    let mut decided = stays("s1");
-    decided["elements"]["mine"] = json!("mine");
-    assert_eq!(successors, Some(json!({"s1": decided, "s2": stays("s2"), "s3": null})));
-    assert_eq!(output["document"]["deck"]["slides"].as_array().unwrap().iter().map(|slide| &slide["id"]).collect::<Vec<_>>(), ["s2", "s4", "s1"]);
-    // Nobody gets them without asking, neither in the answer nor in the receipt, and the rest is the same.
-    let names = output["receipt"]["remade"].as_object_mut().unwrap().remove("names");
-    assert_eq!(names.unwrap().as_object().unwrap().keys().collect::<Vec<_>>(), ["s1", "s2"]);
-    assert_eq!(output, update(&document, changed));
+    let output = update(&document, json!([offices, say("Training", "Two hours for each team."), say("Decision", "We start in December.")]));
+    let named = |document: &Value| document["deck"]["slides"].as_array().unwrap().iter().map(|slide| (slide["id"].as_str().unwrap().to_owned(), ids(slide).into_iter().collect::<std::collections::BTreeSet<_>>())).collect::<Vec<_>>();
+    let (was, now) = (named(&document), named(&output["document"]));
+    assert_eq!(now.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["s2", "s4", "s1"]);
+    let places = |slide: &str| ["title", "statement", "footer", "page"].map(|name| format!("{slide}-{name}"));
+    assert_eq!((&now[0], &now[2]), (&was[1], &was[0]));
+    assert!(places("s2").iter().all(|id| now[0].1.contains(id)) && places("s1").iter().all(|id| now[2].1.contains(id)) && now[2].1.contains("mine"), "{now:?}");
 }
 
-/// Whatever has changed, a successor is on its slide and shows the same item, by itself or as a part of the text beside a chart or a picture. Where nothing has changed, each element is its own.
+/// Whatever has changed, the slide of a section has its ID, and in the same design each item that had words is there, by itself or as a part of the text beside a chart or a picture. Where nothing
+/// has changed, each element is its own.
 #[test]
-fn each_successor_is_on_its_slide_and_shows_the_same_item() {
+fn each_item_is_still_shown_on_its_slide() {
     for (design, other, turned) in [("trust", None, false), ("minimal", None, true), ("dynamic", Some("public"), true)] {
         let made = document(&compiled(sections(), design), &report(sections()));
         let mut after = made["report"]["sections"].clone();
@@ -1335,23 +1279,19 @@ fn each_successor_is_on_its_slide_and_shows_the_same_item() {
                 if let Some(entries) = section.get_mut(list).and_then(Value::as_array_mut).filter(|entries| !entries.is_empty()) { entries.rotate_left(1); entries[0]["label"] = json!("Something else"); }
             }
         }
-        let output = followed(&made, &after, other);
+        let mut request = json!({"op":"update_report","document":made,"expected_revision":made["revision"],"report":report(after)});
+        if let Some(other) = other { request["design_preset"] = json!(other); }
+        let output = execute_request(request).unwrap_or_else(|error| panic!("{error}"));
         let slides = |document: &Value| document["deck"]["slides"].as_array().unwrap().clone();
         let (was, now) = (slides(&made), slides(&output["document"]));
-        assert_eq!(output["successors"].as_object().unwrap().len(), was.len(), "{design}");
         for slide in &was {
-            let next = &output["successors"][slide["id"].as_str().unwrap()];
-            let there = now.iter().find(|other| other["id"] == next["slide_id"]).unwrap_or_else(|| panic!("{design}: the slide {} is gone", slide["title"]));
-            assert_eq!((&there["title"], &there["id"]), (&slide["title"], &slide["id"]), "{design}");
-            let (own, others, found) = (ids(slide), ids(there), next["elements"].as_object().unwrap());
-            for (id, next) in found {
-                let next = next.as_str().unwrap();
-                assert!(own.contains(id) && others.iter().any(|other| other == next) && (id.contains(".to.") || item_of(id) == item_of(next) || next == slot_id(slide, "support")), "{design}: {id} is {next}");
-            }
-            if !turned { assert!(found.len() == own.len() && found.iter().all(|(id, next)| next == id), "{design}: {next}"); }
-            // All items are still there, so in the same design everything that says something about one of them is.
+            let there = now.iter().find(|other| other["id"] == slide["id"]).unwrap_or_else(|| panic!("{design}: the slide {} is gone", slide["title"]));
+            assert_eq!(there["title"], slide["title"], "{design}");
+            let others = ids(there);
+            if !turned { assert_eq!(others, ids(slide), "{design}"); }
             let mut worded = elements(slide).into_iter().filter(|own| own["text"].as_str().is_some_and(|text| !text.is_empty())).map(|own| own["id"].as_str().unwrap());
-            assert!(other.is_some() || worded.all(|id| item_of(id).is_none() || found.contains_key(id)), "{design}: {next}");
+            let stays = |id: &str| item_of(id).is_none_or(|item| others.iter().any(|other| item_of(other) == Some(item) || *other == slot_id(slide, "support")));
+            assert!(other.is_some() || worded.all(stays), "{design}: {others:?}");
         }
     }
 }
@@ -3538,15 +3478,13 @@ fn what_is_switched_on_for_the_deck_stays_when_its_report_changes() {
         let (before, after) = (fields(&dated), fields(&output["document"]));
         assert!(before.iter().all(|slide| slide.iter().any(|(kind, words, _)| kind == "date" && words == "12/26/2026")), "{design}: {before:?}");
         assert_eq!(after, before, "{design}");
-        // The next report keeps them, too, and whatever is said about one of them goes along.
-        let next = followed(&output["document"], &sections("950"), None);
+        // The next report keeps them, too, each under its ID.
+        let next = update(&output["document"], sections("950"));
         assert_eq!(fields(&next["document"]), after, "{design}");
         let kind = |element: &Value| element["format"]["placeholder"]["kind"].as_str().map(str::to_owned);
         for (at, old) in output["document"]["deck"]["slides"].as_array().unwrap().iter().enumerate() {
-            let gone = &next["successors"][old["id"].as_str().unwrap()];
-            assert_eq!(gone["slide_id"], next["document"]["deck"]["slides"][at]["id"], "{design}");
             for field in elements(old).into_iter().filter(|field| kinds.iter().any(|name| field["format"]["placeholder"]["kind"] == *name)) {
-                let now = elements(&next["document"]["deck"]["slides"][at]).into_iter().find(|element| element["id"] == gone["elements"][field["id"].as_str().unwrap()]);
+                let now = elements(&next["document"]["deck"]["slides"][at]).into_iter().find(|element| element["id"] == field["id"]);
                 assert_eq!(now.and_then(kind), kind(field), "{design}: {} on slide {}", field["id"], at + 1);
             }
         }
@@ -3838,14 +3776,12 @@ fn what_is_set_on_an_entry_of_a_list_stays_with_its_id() {
         let of = |document: &Value| descriptions(document).into_iter().map(|[id, _]| id).filter(|id| id.ends_with(".text")).collect::<Vec<_>>();
         assert_eq!(of(&document), names(&["i2", "i3", "i4"]), "{layout}");
         let changed = listed(layout, &[("", "Order"), ("i2", "Plan"), ("i3", "Make")]);
-        let mut request = json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report(json!([changed])),"remove":["i4"],"successors":true});
+        let mut request = json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report(json!([changed])),"remove":["i4"]});
         let output = execute_request(request.clone()).unwrap_or_else(|error| panic!("{layout}: {error}"));
         let after = &output["document"];
         assert_eq!(of(after), names(&["i2", "i3"]), "{layout}: {}", output["issues"]);
         for (entry, label) in [("i5", "Order"), ("i2", "Plan"), ("i3", "Make")] { assert!(text(after, &format!("{root}.{entry}.text")).as_str().unwrap().contains(label), "{layout} {entry}"); }
-        let successors = &output["successors"]["s1"]["elements"];
-        for name in names(&["i2", "i3"]) { assert_eq!(successors[&name], *name, "{layout}"); }
-        assert!(successors.get(&names(&["i4"])[0]).is_none(), "{layout}: {successors}");
+        assert!(!ids(&after["deck"]["slides"][0]).contains(&names(&["i4"])[0]), "{layout}");
         // Every value of the second entry is still there, and none of the third one.
         let count = |document: &Value, entry: &str| places(document).iter().filter(|[_, id, _]| *id == format!("{root}.{entry}.text")).count();
         assert_eq!([count(after, "i2"), count(after, "i3")], [count(&document, "i2"), 0], "{layout}");
@@ -3965,7 +3901,7 @@ fn what_is_set_on_an_item_stays_with_it() {
     }
 }
 
-/// Beside a tall picture all items are one text. A comment on one of them belongs to that text, and a link stays where the item still has its value, but does not go to another item that has it.
+/// Beside a tall picture all items are one text. A link stays where the item still has its value, but does not go to another item that has it.
 /// The description of one card does not fit the whole text, so it is named.
 #[test]
 fn what_is_set_on_an_item_that_shares_a_text_is_kept_or_named() {
@@ -3973,8 +3909,7 @@ fn what_is_set_on_an_item_that_shares_a_text_is_kept_or_named() {
     let before = linked(&page(320, 180, ["800", "270"]), "trust", false);
     assert_eq!(places(&before).iter().map(|[_, id, _]| id.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(), ["s1-i2.card", "s1-i3.card"]);
     for (values, left) in [(["800", "270"], vec!["270", "800", "Osaka", "Tokyo"]), (["900", "800"], vec!["Osaka", "Tokyo"])] {
-        let output = followed(&before, &json!([page(180, 320, values)]), None);
-        for id in ["s1-i2.card", "s1-i3.card"] { assert_eq!(output["successors"]["s1"]["elements"][id], "s1-support", "{values:?}: {id}"); }
+        let output = update(&before, json!([page(180, 320, values)]));
         let bindings = output["document"]["bindings"].as_array().unwrap();
         let mut found: Vec<&str> = bindings.iter().map(|link| link["value"].as_str().unwrap()).collect();
         found.sort_unstable();

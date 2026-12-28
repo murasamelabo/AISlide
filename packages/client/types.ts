@@ -316,9 +316,7 @@ export type AislideDocument = { version: 1; id: string; revision: number; hash: 
 export type LayoutReport = { engine: string; office_parity_verified: false; measurements: { slide_id: string; element_id: string; measured_height: number; height: number; overflow: boolean; missing_glyphs: number; fonts: string[] }[]; fonts: string[]; issues: Issue[] }
 export type PresentationExport = Exported & { layout: LayoutReport | null }
 export type PatchOperation = { op: 'add' | 'remove' | 'replace' | 'move' | 'copy' | 'test'; path: string; value?: unknown; from?: string }
-export type UndoReceipt = { document_id: string; after_hash: string; inverse: PatchOperation[]; /** Set where `update_report` has changed the report between the two contents. */ remade?: Remade }
-/** By the ID that each slide had before the step: the slide that it is after it, and by the IDs of its elements where a comment on each of them belongs there. What is not there any more is left out. Without `names`, nobody asked `update_report` for the `successors`. */
-export type Remade = { names?: Record<string, { slide_id: string; elements: Partial<Record<string, string>> }> }
+export type UndoReceipt = { document_id: string; after_hash: string; inverse: PatchOperation[] }
 /** What a changed report did to the slides, by their IDs: `kept` as they were, `remade` for a changed section, `added` for a new one, `removed` with its section. `own` are those that somebody has added. */
 export type SlideChanges = { kept: string[]; remade: string[]; added: string[]; removed: string[]; own: string[] }
 /** An edit by hand on a slide that a changed report has made anew: one that the report has replaced (`overwritten`), or one that stays although the report has something else (`keptEdits`). An answer lists the first 50 of each, and its issues `SLIDE_EDITS_REPLACED` and `SLIDE_EDITS_KEPT` count all of them. `text` and `content` say something else than the report, `added` is not of the report, `removed` was taken off the slide, and is there again if it is replaced, and `look` is another place, size or color, or a diagram that says the same. `was` is how it begins, or what it is. */
