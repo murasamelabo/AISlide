@@ -6,7 +6,7 @@
 //! has a limit that well-made slides keep, and a test on both sides of it.
 
 use super::{foot_line, Object};
-use crate::{balanced_lines::{class, pauses, Class, UNSOUND}, design::{hue, resolve_color, slide_theme, Theme}, document::Document, model::{Deck, Element, PlaceholderKind, Slide, TextFormat}, render::RenderedText, rich_text::RichRun};
+use crate::{balanced_lines::{class, pauses, Class, UNSOUND}, design::{hue, resolve_color, slide_theme, ColorPlace, ColorUse, Theme}, document::Document, model::{Bullet, Deck, Element, PlaceholderKind, Slide, TextFormat}, render::RenderedText, rich_text::RichRun};
 use kurbo::Rect;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,26 +150,40 @@ fn drawn_by_author<'a>(elements: &'a [Element], origin: [f64; 2], scale: [f64; 2
 	}
 }
 
-/// The colors that an element shows: its fill, its line and its words, or the series of a chart.
-fn colors(element: &Element) -> Vec<&str> {
-	fn words<'a>(color: &'a str, format: &'a TextFormat) -> Vec<&'a str> {
-		let shown: Vec<&str> = runs(format).map(|run| run.style.color.as_deref().unwrap_or(color)).collect();
-		if shown.is_empty() { vec![color] } else { shown }
-	}
-	match element {
-		Element::Text { color, format, .. } => words(color, format),
-		Element::Rect { fill, .. } => vec![fill],
-		Element::Shape { fill, stroke, stroke_width, text, color, format, .. } => {
-			let mut shown = vec![fill.as_str()];
-			if *stroke_width > 0.0 { shown.push(stroke); }
-			if !text.trim().is_empty() { shown.extend(words(color, format)); }
-			shown
+/// Whether the color at this place of an element is seen. A line without a width, words that are blank or that all have another color, and a cell that a
+/// merge covers do not show theirs. The colors of labels and of falling steps in a chart are those that the core has chosen for them.
+fn seen(element: &Element, place: ColorPlace) -> bool {
+	let open = TextFormat::default();
+	let (text, format, width) = match element {
+		Element::Text { text, format, .. } => (text.as_str(), format, 0.0),
+		Element::Shape { text, format, stroke_width, .. } => (text.as_str(), format, *stroke_width),
+		Element::Polygon { stroke_width, .. } => ("", &open, *stroke_width),
+		Element::Table { rows, format, .. } => {
+			let own = format.cells.iter().find(|cell| place.cell == Some([cell.row, cell.column]));
+			let shown = own.filter(|cell| format.merge_at(cell.row, cell.column).is_none_or(|region| (region.row, region.column) == (cell.row, cell.column)));
+			let Some((cell, text)) = shown.and_then(|cell| Some((cell, rows.get(cell.row)?.get(cell.column)?))) else { return false; };
+			(text.as_str(), cell.style.text_format.as_ref().unwrap_or(&open), cell.style.outline.as_ref().map_or(0.0, |outline| outline.width))
 		}
-		Element::Polygon { fill, stroke, stroke_width, .. } => if *stroke_width > 0.0 { vec![fill, stroke] } else { vec![fill] },
-		Element::Connector { color, .. } => vec![color],
-		Element::Chart { series, .. } => series.iter().map(|series| series.color.as_str()).collect(),
-		Element::Table { .. } | Element::Picture { .. } | Element::Group { .. } => Vec::new(),
+		_ => return !matches!(place.role, ColorUse::ChartLabel | ColorUse::ChartFall),
+	};
+	let written = |run: &RichRun| !run.text.trim().is_empty();
+	match (place.role, place.piece) {
+		(ColorUse::Line, _) => width > 0.0,
+		(ColorUse::Bullet, Some([line, _])) => format.paragraphs.get(line).is_some_and(|paragraph| paragraph.bullet.unwrap_or(format.bullet) != Bullet::None && paragraph.runs.iter().any(written)),
+		(ColorUse::Text | ColorUse::Highlight, Some([line, at])) => format.paragraphs.get(line).and_then(|paragraph| paragraph.runs.get(at)).is_some_and(written),
+		(ColorUse::Text | ColorUse::Highlight, None) => {
+			let mut own = runs(format).map(|run| if place.role == ColorUse::Text { run.style.color.is_some() } else { run.style.highlight.is_some() }).peekable();
+			if own.peek().is_some() { own.any(|own| !own) } else { matches!(element, Element::Text { .. }) || !text.trim().is_empty() }
+		}
+		_ => true,
 	}
+}
+
+/// The colors that an element shows.
+fn colors(element: &Element) -> Vec<&str> {
+	let mut shown = Vec::new();
+	crate::design::colors(element, &mut |place, color| if seen(element, place) { shown.push(color); });
+	shown
 }
 
 /// A line, a rule or an accent bar.

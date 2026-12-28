@@ -239,3 +239,42 @@ fn applying_a_theme_binds_existing_palette_colors_and_preserves_unrelated_colors
     assert!(bound(0, "color") && bound(1, "fill"));
     assert_eq!(updated["design"]["theme"]["colors"]["accent1"], "B53055");
 }
+
+/// The colors of single words, of bullets and of the cells of a table are colors of the theme as much as those of a whole text or a shape.
+#[test]
+fn a_theme_binds_the_colors_of_words_and_cells() {
+    let mut deck = sample();
+    let elements = deck["slides"][0]["elements"].as_array_mut().unwrap();
+    let at = elements.len();
+    elements.push(json!({"type":"text","id":"own-words","x":100,"y":560,"width":400,"height":60,"text":"One two","font_size":20,"color":"202525","bold":false,"format":{"paragraphs":[
+        {"bullet":"bullet","bullet_color":"416CA5","runs":[{"text":"One ","style":{"color":"087f73"}},{"text":"two","style":{"color":"123456","highlight":"CF5847"}}]}]}}));
+    elements.push(json!({"type":"table","id":"own-table","x":600,"y":500,"width":400,"height":120,"font_size":18,"rows":[["Region","Orders"],["North","120"]],"format":{"cells":[
+        {"row":1,"column":0,"style":{"fill":"087F73","outline":{"color":"C68B19","width":1},"text_style":{"color":"EDF3F0"}}},
+        {"row":1,"column":1,"style":{"fill":"123456","text_format":{"paragraphs":[{"runs":[{"text":"120","style":{"color":"CF5847"}}]}]}}}]}}));
+    let mut theme = execute_request(json!({"op":"design_defaults"})).unwrap()["theme"].clone();
+    theme["colors"]["accent1"] = json!("B53055");
+    let updated = execute_request(json!({"op":"apply_theme","deck":deck,"theme":theme})).unwrap();
+    let said = |element: usize, paths: &[&str]| paths.iter().map(|path| updated["slides"][0]["elements"][at + element].pointer(path).cloned().unwrap_or_default()).collect::<Vec<_>>();
+    assert_eq!(said(0, &["/color", "/format/paragraphs/0/bullet_color", "/format/paragraphs/0/runs/0/style/color", "/format/paragraphs/0/runs/1/style/color", "/format/paragraphs/0/runs/1/style/highlight"]),
+        ["@dk1", "@accent3", "@accent1", "123456", "@accent2"]);
+    assert_eq!(said(1, &["/format/cells/0/style/fill", "/format/cells/0/style/outline/color", "/format/cells/0/style/text_style/color", "/format/cells/1/style/fill", "/format/cells/1/style/text_format/paragraphs/0/runs/0/style/color"]),
+        ["@accent1", "@accent4", "@lt2", "123456", "@accent2"]);
+}
+
+/// The words of a cell can be read after a change of the theme: a white or a dark that somebody wrote in digits stays, and the fill behind it with it, and
+/// the ink of the theme changes with a fill that follows.
+#[test]
+fn the_words_of_a_cell_fit_its_fill_in_another_theme() {
+    let mut deck = sample();
+    let elements = deck["slides"][0]["elements"].as_array_mut().unwrap();
+    let at = elements.len();
+    let cell = |column: usize, fill: &str, words: &str| json!({"row":1,"column":column,"style":{"fill":fill,"text_style":{"color":words}}});
+    elements.push(json!({"type":"table","id":"own-table","x":600,"y":500,"width":400,"height":120,"font_size":18,"rows":[["A","B","C"],["1","2","3"]],
+        "format":{"cells":[cell(0, "FFFFFF", "202525"), cell(1, "087F73", "FFFFFF"), cell(2, "087F73", "@lt1")]}}));
+    let mut theme = execute_request(json!({"op":"design_defaults"})).unwrap()["theme"].clone();
+    theme["colors"]["accent1"] = json!("FFD54F");
+    let updated = execute_request(json!({"op":"apply_theme","deck":deck,"theme":theme})).unwrap();
+    let cells = updated["slides"][0]["elements"][at]["format"]["cells"].as_array().unwrap();
+    let said: Vec<_> = (0..3).map(|column| cells.iter().find(|cell| cell["row"] == 1 && cell["column"] == column).unwrap()).map(|cell| (cell["style"]["fill"].clone(), cell["style"]["text_style"]["color"].clone())).collect();
+    assert_eq!(said, [("FFFFFF", "202525"), ("087F73", "FFFFFF"), ("@accent1", "@dk1")].map(|(fill, words)| (json!(fill), json!(words))));
+}

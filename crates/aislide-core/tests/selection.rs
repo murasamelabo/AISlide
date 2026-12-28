@@ -357,6 +357,22 @@ fn implicit_theme_styles_fail_closed_and_explicit_fonts_resolve() {
     assert!(apply(&target, "slide", &paste, copy.clipboard.as_ref()).is_err());
 }
 
+/// A table comes to a page with other accents as it was. Only the colors that both pages have go on naming the theme.
+#[test]
+fn a_pasted_table_keeps_a_cell_in_another_accent() {
+    let table = serde_json::from_value(json!({"type":"table","id":"table","x":100,"y":100,"width":400,"height":100,"font_size":20,"rows":[["A","B"],["C","D"]],"format":{"cells":[
+        {"row":1,"column":0,"style":{"fill":"@accent3","outline":{"color":"@accent2","width":1},"text_style":{"color":"@lt1"}}},
+        {"row":1,"column":1,"style":{"fill":"@accent1","text_format":{"paragraphs":[{"runs":[{"text":"D","style":{"color":"@accent4","highlight":"@lt2"}}]}]}}}]}})).unwrap();
+    let copy = run(&deck(vec![table]), json!({"op":"copy","ids":["table"],"format":"keep_source_formatting"}));
+    let mut target = deck(Vec::new());
+    for slot in ["accent2", "accent3", "accent4"] { target.design.as_mut().unwrap().theme.colors.insert(slot.into(), "FF0000".into()); }
+    let pasted = apply(&target, "slide", &operation(json!({"op":"paste","id_prefix":"copy","dx":0,"dy":0})), copy.clipboard.as_ref()).unwrap();
+    let cells = serde_json::to_value(&pasted.deck.slides[0].elements[0]).unwrap()["format"]["cells"].clone();
+    let said = |paths: &[&str]| paths.iter().map(|path| cells.pointer(path).cloned().unwrap_or_default()).collect::<Vec<_>>();
+    assert_eq!(said(&["/0/style/fill", "/0/style/outline/color", "/0/style/text_style/color"]), ["416CA5", "CF5847", "@lt1"]);
+    assert_eq!(said(&["/1/style/fill", "/1/style/text_format/paragraphs/0/runs/0/style/color", "/1/style/text_format/paragraphs/0/runs/0/style/highlight"]), ["@accent1", "C68B19", "@lt2"]);
+}
+
 #[test]
 fn invalid_bundles_and_existing_node_limits_are_rejected() {
     let source = connected();

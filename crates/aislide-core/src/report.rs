@@ -424,13 +424,9 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&st
         crate::canvas::fit_slides(&mut compiled.deck, page);
         if let Some(design) = shell.design {
             if design.theme != Default::default() { compiled.deck = crate::design::apply_theme(compiled.deck, design.theme.clone())?; }
-            compiled.deck.design = Some(design);
+            let previous = compiled.deck.design.replace(design).unwrap_or_default();
             // The words on the accent color, as in the header of a table, are those of the usual theme so far. Another accent can need dark ones.
-            let (usual, Deck { slides, design, .. }) = (crate::design::Theme::default(), &mut compiled.deck);
-            for slide in slides {
-                let theme = crate::design::slide_theme(slide, design.as_ref()).unwrap_or(&usual);
-                for table in slide.elements.iter_mut().filter(|element| matches!(element, Element::Table { .. })) { crate::composition_table::settle_ink(table, [&usual, theme]); }
-            }
+            crate::composition_table::settle_inks(&mut compiled.deck, &previous);
             complete(&mut compiled.deck, deck)?;
         }
         (compiled.deck.embedded_fonts, compiled.deck.auxiliary_design) = (shell.embedded_fonts, shell.auxiliary_design);

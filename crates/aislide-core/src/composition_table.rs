@@ -6,7 +6,7 @@ use crate::{
     composition_blocks::contrast,
     composition_pattern::lines,
     composition_rhythm::{settled, Look},
-    design::{slide_theme, Theme},
+    design::{layout_theme, master_theme, slide_theme, Design, Theme},
     layout_patterns::heights::Need,
     model::{Deck, Element, Slide, TextAlign, TextFormat, VerticalAlign, validate_rows},
     preset_stages::ink,
@@ -231,6 +231,28 @@ pub(crate) fn settle_ink(element: &mut Element, themes: [&Theme; 2]) {
         changed = true;
     }
     if changed { format.cells.sort_by_key(|cell| (cell.row, cell.column)); }
+}
+
+/// `settle_ink` for the tables of a deck that had the design `previous`, on every slide that has other colors now. Those in a group are the matter of its part. Where
+/// colors with the digits of a slot get its name, call it after that: it judges the words by the fill that their cell has then.
+pub(crate) fn settle_inks(deck: &mut Deck, previous: &Design) {
+    let Some(design) = &deck.design else { return; };
+    for slide in &mut deck.slides {
+        let id = slide.layout_id.as_deref();
+        // A slide can be on a layout that is new. It had the theme that the master of this layout had, or that of the deck.
+        let was = match design.layout_or_first(id).filter(|_| id.is_some_and(|id| previous.layouts.iter().all(|layout| layout.id != id))) {
+            Some(layout) => master_theme(previous, &layout.master_id),
+            None => layout_theme(previous, id),
+        };
+        let themes = [was, layout_theme(design, id)];
+        settle_slide_inks(slide, themes);
+    }
+}
+
+/// `settle_inks` for a slide that had the first of two themes and gets the second.
+pub(crate) fn settle_slide_inks(slide: &mut Slide, themes: [&Theme; 2]) {
+    if themes[0].colors == themes[1].colors { return; }
+    for table in slide.elements.iter_mut().filter(|element| is_table(element)) { settle_ink(table, themes); }
 }
 
 /// Leaves the color of these words out of a drawing, so that it says the same things in every theme.

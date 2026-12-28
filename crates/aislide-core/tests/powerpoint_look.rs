@@ -461,6 +461,12 @@ fn a_changed_theme_color_does_not_become_another_color_with_the_same_digits() {
     let filled = edit(&document, json!([{"op":"set_surface","slide_id":document["deck"]["slides"][0]["id"],"ids":["Box"],"surface":{"fill":"204E84"}}]));
     let themed = with_deck(&filled, json!({"op":"apply_theme","origin":filled["origin"],"theme":theme}))["document"].clone();
     assert_eq!(look(element(&themed, 1, "Box")), json!(["shape", "@hlink", "204E84", 2.0]));
+    // Other words in the shape leave its colors to the theme.
+    let slide = document["deck"]["slides"][0]["id"].clone();
+    theme["colors"]["accent1"] = json!("C2410C");
+    let worded = edit(&document, json!([{"op":"set_rich_text","slide_id":slide,"id":"Box","paragraphs":[{"runs":[{"text":"One "},{"text":"two","style":{"color":"C00000"}}]},{"runs":[{"text":"Three"}]}]}]));
+    let themed = with_deck(&worded, json!({"op":"apply_theme","origin":worded["origin"],"theme":theme}))["document"].clone();
+    assert_eq!(look(element(&themed, 1, "Box")), json!(["shape", "FBD5C6", "8E2D06", 2.0]));
     // A preset is another theme too.
     let styled = with_deck(&document, json!({"op":"apply_design_preset","origin":document["origin"],"preset_id":"trust"}))["document"].clone();
     for (path, before, _) in PLACES { let now = styled["deck"].pointer(path).and_then(Value::as_str).unwrap_or("nothing"); assert!(before.starts_with('@') || !now.starts_with('@'), "{path}: {before} became {now}"); }

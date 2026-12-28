@@ -98,14 +98,6 @@ pub fn sample_slide_pixel(document: &crate::document::Document, slide_id: &str, 
     Ok(serde_json::json!({"x":x,"y":y,"color":format!("{:02X}{:02X}{:02X}",pixel[0],pixel[1],pixel[2]),"rgba":pixel,"warnings":rendered.warnings,"office_parity_verified":false}))
 }
 
-impl VisualStyle {
-    /// The colors of the style. Like a fill, each may name a slot of the theme.
-    pub(crate) fn colors_mut(&mut self) -> impl Iterator<Item = &mut String> {
-        let stops = match &mut self.gradient { Some(Gradient::Linear { stops, .. } | Gradient::Radial { stops, .. }) => stops.as_mut_slice(), None => &mut [] };
-        stops.iter_mut().map(|stop| &mut stop.color).chain(self.shadow.as_mut().map(|shadow| &mut shadow.color)).chain(self.glow.as_mut().map(|glow| &mut glow.color))
-    }
-}
-
 impl Element {
     pub fn visual(&self) -> Option<&VisualStyle> { match self {
         Self::Text { visual, .. } | Self::Rect { visual, .. } | Self::Polygon { visual, .. } | Self::Shape { visual, .. }

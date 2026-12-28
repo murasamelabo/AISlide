@@ -112,7 +112,7 @@ pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[Par
         let groups = told.then(|| crate::parts::themes::groups(&mut deck));
         let tied = match origin { Some(origin) => crate::environment::Tied::of(origin, &mut deck)?, None => None };
         let (mut deck, mut warnings) = change(deck)?;
-        if let Some(tied) = &tied { tied.keep(&mut deck)?; }
+        if let Some(tied) = &tied { tied.keep(&mut deck); }
         divide(&mut deck, &titles)?;
         accents::settle(&previous, &mut deck, origin.is_some());
         let found = loose::settle(&loose, &previous, &mut deck, &warnings)?;
