@@ -1,5 +1,6 @@
 ﻿import { lazy, memo, Suspense, useEffect, useId, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import { slideDesign } from '../../../packages/client/index.mjs'
 import type { Design, Element, Slide, Theme, SelectionOperation, TableOperation } from './types'
 import { InlineEditor } from './InlineEditor'
 import { ShapeSurface } from './ShapeSurface'
@@ -95,10 +96,7 @@ export function SlideSurface({ slide, pageNumber, design, width = 1280, height =
   const frame = useRef<number | null>(null)
   if (preview && preview.slideId !== slide.id) { setPreview(null); setGestureError('') }
   const activePreview = preview?.slideId === slide.id ? preview : null
-  const layout = design?.layouts.find((entry) => entry.id === (slide.layout_id ?? design.layouts[0]?.id))
-  const master = design?.masters.find((entry) => entry.id === layout?.master_id)
-  const theme = master?.theme ?? design?.theme
-  const background = slide.inherit_background ? layout?.background ?? master?.background ?? slide.background : slide.background
+  const { layout, master, theme, background } = slideDesign(design, slide)
   const common = slide.hide_master_graphics ? [] : [...(layout?.hide_master_graphics ? [] : master?.elements ?? []), ...(layout?.elements ?? [])].filter((element) => element.type !== 'text' || !element.format?.placeholder)
   const activeEditing = editing ?? (editRequest?.slideId === slide.id && editRequest.sequence !== cancelledRequest && slide.elements.some((element) => element.id === editRequest.id) ? { slide: slide.id, id: editRequest.id } : null)
   function finishEditing() { setEditing(null); setCancelledRequest(editRequest?.sequence ?? 0) }

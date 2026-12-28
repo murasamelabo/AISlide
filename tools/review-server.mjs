@@ -22,6 +22,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open as openFile, readFile, readlink, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as resolvePath } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { slideDesign } from '../packages/client/index.mjs';
 import { createMakings } from './review-makings.mjs';
 import { pointNow } from './review/places.mjs';
 
@@ -265,18 +266,10 @@ export function slideElements(elements, limit = REVIEW_LIMITS.elements, layer = 
 	return { elements: flat, truncated };
 }
 
-// The layout and the master under a slide.
-function slideDesign(deck, slide) {
-	const design = deck.design;
-	const layout = design ? (slide.layout_id != null ? design.layouts.find(item => item.id === slide.layout_id) : undefined) ?? design.layouts[0] : undefined;
-	const master = layout ? design.masters.find(item => item.id === layout.master_id) : undefined;
-	return { layout, master };
-}
-
 // The layers that the core paints on a slide, in order: the master unless the slide or its layout hides its graphics, the layout unless the
 // slide hides the background graphics, then the slide itself (slide_layers in crates/aislide-core/src/render.rs).
 export function slideLayers(deck, slide) {
-	const { layout, master } = slideDesign(deck, slide);
+	const { layout, master } = slideDesign(deck.design, slide);
 	return [
 		...(master && !slide.hide_master_graphics && !layout.hide_master_graphics ? [{ layer: `master:${master.id}`, elements: master.elements }] : []),
 		...(layout && !slide.hide_master_graphics ? [{ layer: `layout:${layout.id}`, elements: layout.elements }] : []),
@@ -343,7 +336,7 @@ export function slideFingerprints(deck) {
 	const fonts = (deck.embedded_fonts ?? []).filter(font => font?.license_acknowledged === true);
 	const shared = hash([deck.width, deck.height, deck.design?.theme ?? null, fonts]);
 	return deck.slides.map((slide, index) => {
-		const { layout, master } = slideDesign(deck, slide);
+		const { layout, master } = slideDesign(deck.design, slide);
 		const drawn = DRAWN_SLIDE_FIELDS.map(field => slide[field] ?? null);
 		return hash([shared, part(master), part(layout), drawn, showsPageNumber(deck, slide) ? index + 1 : null]);
 	});

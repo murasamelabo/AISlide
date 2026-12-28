@@ -1,6 +1,6 @@
 ﻿import { useState } from 'react'
 import { Bold, Italic, Underline, Type, Check, Plus, Reply, Trash2, ArrowUp, ArrowDown, ScanSearch, Download, RefreshCw, Navigation } from 'lucide-react'
-import type { DocumentSession } from '../../../packages/client/index.mjs'
+import { slideDesign, type DocumentSession } from '../../../packages/client/index.mjs'
 import type { AislideDocument, AccessibilityReport, AuxiliaryDesign, DocumentInspection, Element, ElementAccessibility, InspectionCategory, KnownFieldKind, ModernCommentOperation, ModernCommentStatus, ModernThread, RichParagraph, RichRun, Slide, TableHeaders } from './types'
 import { SlideSurface } from './SlideSurface'
 import { decodeBase64 } from './api'
@@ -98,7 +98,7 @@ function ReviewForm({ session, slideId, selectedId, onDocument, onBusy, onExport
           <label>Reference time<input type="time" step={1} value={referenceTime} onChange={(event) => setReferenceTime(event.target.value)} /></label>
           <div className="object-tools-actions"><Tool label={fieldScope === 'selected' ? 'Add field to selected text' : 'Apply inherited field'} disabled={fieldScope === 'selected' && (!selected || (selected.type !== 'text' && selected.type !== 'shape'))} onClick={() => void mutate(async (expectedRevision) => {
             if (fieldScope !== 'selected') {
-              const layout = snapshot.deck.design?.layouts.find((layout) => layout.id === slide?.layout_id) ?? snapshot.deck.design?.layouts[0]
+              const { layout } = slideDesign(snapshot.deck.design, slide)
               if (!layout) throw new Error('Select a slide with a layout.')
               return session.setDesignField({ master_id: layout.master_id, layout_id: fieldScope === 'layout' ? layout.id : null, kind: fieldKind === 'slidenum' ? 'slide_number' : 'date', reference_date: referenceDate }, { expectedRevision })
             }

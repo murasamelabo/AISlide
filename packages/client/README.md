@@ -383,6 +383,15 @@ await session.applyTheme(theme, { expectedRevision: session.revision });
 console.log(catalog.charts);
 ```
 
+`slideDesign(design, slide)` answers what a slide is drawn with, without a request to the core: its `layout` (the first one for a slide that names none), `master`, `theme` and the `background` it shows. A color such as `@accent1` stands in `theme.colors.accent1`, or in `defaultThemeColors` in a deck without a design:
+
+```js
+import { defaultThemeColors, slideDesign } from './packages/client/index.mjs';
+const { deck } = session.document;
+const { theme, background } = slideDesign(deck.design, deck.slides[0]);
+const color = background.startsWith('@') ? { ...defaultThemeColors, ...theme?.colors }[background.slice(1)] : background;
+```
+
 Other fonts can leave a text without room. After `applyTheme`, `setMasterTheme`, `updateDesign` and `applyDesignPreset`, `session.renderWarnings` names each text that got smaller or does not fit, or is `null`.
 
 A deck from an outline keeps its report, and `updateReport` makes its slides anew from a changed one, in the design that the deck has by then or in that of another preset (`designPreset`):

@@ -3,6 +3,7 @@
 // does, and puts the picture in its place before the request goes to the core: the core and the document hold pictures, never names.
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { contrastRatio, defaultThemeColors, slideDesign } from '../packages/client/index.mjs';
 import { lucideNameFinder, nearLucideNames } from './lucide-search.mjs';
 
 // Drawn icons that a process keeps, about 6 KB each as base64.
@@ -10,9 +11,6 @@ const MAX_DRAWN_ICONS = 256;
 const STROKE_WIDTH = 1.8;
 // The contrast that WCAG 2 asks of graphics is 3. The rest is for rounding: a pale disc can be drawn a step lighter or darker than it is mixed here.
 const READABLE = 3.05;
-
-// The default theme of the core (crates/aislide-core/src/design.rs), for a deck without a design and for a color that a theme lacks.
-export const defaultThemeColors = { dk1: '202525', lt1: 'FFFFFF', dk2: '586563', lt2: 'EDF3F0', accent1: '087F73', accent2: 'CF5847', accent3: '416CA5', accent4: 'C68B19', accent5: '677C54', accent6: '9A506B', hlink: '0066CC', folHlink: '734C8C' };
 
 const channels = (color) => [0, 2, 4].map((at) => parseInt(color.slice(at, at + 2), 16));
 const rgb = (values) => values.map((value) => Math.round(value).toString(16).padStart(2, '0')).join('').toUpperCase();
@@ -23,16 +21,6 @@ const tint = (color, white) => mix(color, 'FFFFFF', white);
 export function guidedThemeColors(brandColor) {
   const primary = (brandColor ?? '1976D2').toUpperCase();
   return { ...defaultThemeColors, dk1: '222222', dk2: '5F6F78', lt2: 'EEF3F6', accent1: primary, accent2: tint(primary, 0.28), accent3: tint(primary, 0.52), accent4: tint(primary, 0.75), accent5: primary, accent6: '222222' };
-}
-
-function luminance(color) {
-  const [red, green, blue] = channels(color).map((channel) => channel / 255).map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
-  return red * 0.2126 + green * 0.7152 + blue * 0.0722;
-}
-
-export function contrast(first, second) {
-  const [darker, lighter] = [luminance(first), luminance(second)].sort((left, right) => left - right);
-  return (lighter + 0.05) / (darker + 0.05);
 }
 
 // The colors of the left and the right panel of contrast/panels that name none (crates/aislide-core/src/parts/boxes/panels.rs).
@@ -50,7 +38,7 @@ const panelAccents = ['@dk2', '@accent1'];
 function defaultColor(path, around, { colors, background, groups }) {
   const paint = (color) => color.startsWith('@') ? colors[color.slice(1)] : color;
   // A tint is mixed with white, or with the page where that is darker than the words on it (mix in crates/aislide-core/src/parts/briefing.rs).
-  const night = luminance(colors.lt1) < luminance(colors.dk1);
+  const night = contrastRatio(colors.lt1, '000000') < contrastRatio(colors.dk1, '000000');
   const pale = (color, share) => mix(paint(color), night ? colors.lt1 : 'FFFFFF', share);
   const site = path.findLast((step) => typeof step === 'string' && step !== 'icon');
   const owner = around.at(-1);
@@ -75,7 +63,7 @@ function defaultColor(path, around, { colors, background, groups }) {
   }
   const inks = candidates.filter(Boolean).map(paint);
   const shades = [0.1, 0.2, 0.3, 0.4, 0.5].map((share) => mix(inks.at(-1), night ? 'FFFFFF' : '000000', share));
-  const least = (color, behind) => Math.min(...behind.map((ground) => contrast(color, paint(ground))));
+  const least = (color, behind) => Math.min(...behind.map((ground) => contrastRatio(color, paint(ground))));
   const choose = (behind) => [...inks, ...shades].find((color) => least(color, behind) >= READABLE) ?? (least(colors.dk1, behind) >= least(colors.lt1, behind) ? colors.dk1 : colors.lt1);
   const color = choose(grounds);
   return least(color, grounds) >= READABLE ? color : choose(grounds.slice(0, 1));
@@ -107,14 +95,10 @@ function slideAfter(slide, operations, design, tokens) {
   }, slide);
 }
 
-// The theme colors of a slide and the background it shows, found as the core finds them (slide_theme and slide_background in design.rs).
+// The theme colors of a slide and the background it shows.
 function slideColors(design, slide) {
-  const layout = design?.layouts.find(({ id }) => id === slide.layout_id) ?? design?.layouts[0];
-  const master = design?.masters.find(({ id }) => id === layout?.master_id);
-  return {
-    colors: { ...defaultThemeColors, ...(master?.theme ?? design?.theme)?.colors },
-    background: (slide.inherit_background ? layout?.background ?? master?.background : undefined) ?? slide.background ?? '@lt1',
-  };
+  const { theme, background = '@lt1' } = slideDesign(design, slide);
+  return { colors: { ...defaultThemeColors, ...theme?.colors }, background };
 }
 
 const PICTURE_ONLY = 'This field takes a picture (base64 with mime_type, or the asset_id of a registered PNG or JPEG), not an icon by name; lucide_icon_assets draws an icon as such an asset';

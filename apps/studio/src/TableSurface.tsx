@@ -1,5 +1,5 @@
 ﻿import type { Element, TableDimensions, Theme } from './types'
-import { cssColor, fontFamily, runStyle } from './design'
+import { cellInk, cssColor, fontFamily, runStyle } from './design'
 import { RichTextSurface } from './RichTextSurface'
 
 function dimension(dimensions: TableDimensions | null | undefined, index: number, count: number) {
@@ -31,8 +31,8 @@ export function TableSurface({ element, theme }: { element: Extract<Element, { t
       const merge = anchors.get(key)
       const Cell = rowIndex === 0 ? 'th' : 'td'
       return <Cell key={column} rowSpan={merge?.row_span} colSpan={merge?.col_span} style={{
-        background: cssColor(style?.fill ?? (rowIndex === 0 ? '@accent1' : rowIndex % 2 === 0 ? '@lt2' : '@lt1'), theme),
-        color: cssColor(rowIndex === 0 ? '@lt1' : '@dk1', theme),
+        background: style?.fill === 'none' ? 'transparent' : cssColor(style?.fill ?? (rowIndex === 0 ? '@accent1' : rowIndex % 2 === 0 ? '@lt2' : '@lt1'), theme),
+        color: cssColor(cellInk(rowIndex, style?.fill, theme), theme),
         fontWeight: rowIndex === 0 ? 700 : 400,
         border: style?.outline ? `${style.outline.width}px solid ${cssColor(style.outline.color, theme)}` : undefined,
         padding: style?.padding ? `${style.padding.top}px ${style.padding.right}px ${style.padding.bottom}px ${style.padding.left}px` : undefined,

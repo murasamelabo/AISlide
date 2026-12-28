@@ -64,6 +64,30 @@ const REDESIGNS = new Set(['update_design', 'apply_theme', 'set_master_theme', '
 // a transport of its own can give, counts as nothing said and is not run.
 const said = (answer, key) => Object.getOwnPropertyDescriptor(answer, key)?.value;
 
+// The colors of the default theme of the core (`Theme::default` in crates/aislide-core/src/design.rs), for a deck without a design and for a
+// color that a theme lacks.
+export const defaultThemeColors = Object.freeze({ dk1: '202525', lt1: 'FFFFFF', dk2: '586563', lt2: 'EDF3F0', accent1: '087F73', accent2: 'CF5847', accent3: '416CA5', accent4: 'C68B19', accent5: '677C54', accent6: '9A506B', hlink: '0066CC', folHlink: '734C8C' });
+
+function luminance(color) {
+  const [red, green, blue] = [0, 2, 4].map(at => parseInt(color.slice(at, at + 2), 16) / 255).map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  return red * 0.2126 + green * 0.7152 + blue * 0.0722;
+}
+
+// The WCAG contrast of two colors of six digits, as the core has it (`contrast_ratio` in review.rs).
+export function contrastRatio(first, second) {
+  const [darker, lighter] = [luminance(first), luminance(second)].sort((left, right) => left - right);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+// What the core draws a slide with (`layout_or_first`, `master_of`, `slide_theme` and `slide_background` in design.rs): the layout that the
+// slide names, or the first one, with its master, the theme of that master or else of the design, and the background that the slide shows.
+export function slideDesign(design, slide) {
+  const layout = design?.layouts.find(({ id }) => id === slide?.layout_id) ?? design?.layouts[0];
+  const master = design?.masters.find(({ id }) => id === layout?.master_id);
+  const inherited = slide?.inherit_background ? layout?.background ?? master?.background : undefined;
+  return { layout, master, theme: master?.theme ?? design?.theme, background: inherited ?? slide?.background };
+}
+
 export class AislideClient {
   #transport;
   #profile;

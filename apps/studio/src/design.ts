@@ -1,11 +1,20 @@
 ﻿import type { CSSProperties } from 'react'
 import type { ChartKind, Element, RichSpacing, RunStyle, TextFormat, Theme } from './types'
+import { contrastRatio, defaultThemeColors } from '../../../packages/client/index.mjs'
 import { shapeTextInsets, type Insets } from './preset-shapes'
 
-const defaultColors: Record<string, string> = { dk1: '202525', lt1: 'FFFFFF', dk2: '586563', lt2: 'EDF3F0', accent1: '087F73', accent2: 'CF5847', accent3: '416CA5', accent4: 'C68B19', accent5: '677C54', accent6: '9A506B', hlink: '0066CC', folHlink: '734C8C' }
-
 export function cssColor(value: string, theme?: Theme): string {
-  return `#${value.startsWith('@') ? (theme?.colors[value.slice(1)] ?? defaultColors[value.slice(1)] ?? '202525') : value}`
+  return `#${value.startsWith('@') ? (theme?.colors[value.slice(1)] ?? defaultThemeColors[value.slice(1)] ?? '202525') : value}`
+}
+
+/** The color of the words of a table cell that state none, on the `fill` that the cell itself has (`effective_default_color` in the core): white in the first row and dark in the others, unless that is hard to read there. */
+export function cellInk(row: number, fill: string | null | undefined, theme?: Theme): string {
+  const usual = row === 0 ? '@lt1' : '@dk1'
+  if (!fill || fill === 'none') return usual
+  const on = (ink: string) => contrastRatio(cssColor(ink, theme).slice(1), cssColor(fill, theme).slice(1))
+  if (on(usual) >= 4.5) return usual
+  const dark = on('@dk1'), light = on('@lt1')
+  return dark > light ? '@dk1' : light > dark ? '@lt1' : usual
 }
 
 export function displayFieldElement(element: Element, pageNumber?: number): Element {

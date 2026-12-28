@@ -1,17 +1,18 @@
 ﻿import { test, expect, type Page } from '@playwright/test';
-import type { Element, ChartKind, RichParagraph } from '../../packages/client/types';
+import { defaultThemeColors } from '../../packages/client/index.mjs';
+import type { Design, Element, ChartKind, RichParagraph, Slide } from '../../packages/client/types';
 import sharp from 'sharp';
 
 const bounds = { id: 'content', x: 80, y: 80, width: 800, height: 480 };
 const text: Extract<Element, { type: 'text' }> = { ...bounds, type: 'text', text: 'Heading\nSecond', font_size: 24, color: '202525', bold: false };
 
 // With `edited` the document comes from the core, which takes edits of no other one.
-async function render(page: Page, elements: Element[], edited = false) {
+async function render(page: Page, elements: Element[], edited = false, design?: Design, slide: Partial<Slide> = {}) {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.route('**/api/core', async (route) => {
     if (route.request().postDataJSON().op !== 'create_presentation') return route.continue();
-    const deck = { version: 1, title: 'Synthetic renderer fixture', width: 1280, height: 720, slides: [{ id: 'slide-1', title: 'Renderer', notes: '', background: 'FFFFFF', elements }] };
+    const deck = { version: 1, title: 'Synthetic renderer fixture', width: 1280, height: 720, design, slides: [{ id: 'slide-1', title: 'Renderer', notes: '', background: 'FFFFFF', elements, ...slide }] };
     if (edited) return route.fulfill({ response: await route.fetch({ postData: { op: 'new_document', id: 'render-fixture', deck } }) });
     await route.fulfill({ json: { version: 1, id: 'render-fixture', revision: 0, hash: 'synthetic', sources: [], bindings: [], parts: [], deck } });
   });
@@ -298,6 +299,35 @@ test('table dimensions, merged followers and rich cell styles render as a native
   await expect(anchor.locator('span').last()).toHaveCSS('font-style', 'italic');
   const widths = await table.locator('col').evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).style.width));
   expect(widths).toEqual(['25%', '50%', '25%']);
+});
+
+test('a table cell shows its own fill or none, and words that state no color are readable on it', async ({ page }) => {
+  const filled = (row: number, column: number, fill: string) => ({ row, column, style: { fill } });
+  await render(page, [{ ...bounds, type: 'table', font_size: 22, rows: [['Pale', 'Plain', 'Strong', 'Clear'], ['Dark', 'Usual', 'Light', 'Open'], ['Shaded', 'Bare', 'Third', 'Last']], format: { cells: [
+    filled(0, 0, '@lt2'), filled(0, 2, '@accent3'), filled(0, 3, 'none'), filled(1, 0, '@dk1'), filled(1, 2, 'FFF2CC'), filled(1, 3, 'none'), filled(2, 1, 'none'),
+  ] } }]);
+  // As in the PPTX: the first row has light words and the others dark ones, but not where those are hard to read.
+  const [dark, light] = ['rgb(32, 37, 37)', 'rgb(255, 255, 255)'];
+  for (const [words, color] of [['Pale', dark], ['Plain', light], ['Strong', light], ['Clear', light], ['Dark', light], ['Usual', dark], ['Light', dark], ['Open', dark], ['Bare', dark]]) {
+    await expect(page.locator('.slide-stage table').getByText(words, { exact: true }), words).toHaveCSS('color', color);
+  }
+  // A cell without a fill shows what is behind the table, also where the other cells of its row are filled.
+  for (const [words, fill] of [['Plain', 'rgb(8, 127, 115)'], ['Clear', 'rgba(0, 0, 0, 0)'], ['Open', 'rgba(0, 0, 0, 0)'], ['Shaded', 'rgb(237, 243, 240)'], ['Bare', 'rgba(0, 0, 0, 0)']]) {
+    await expect(page.locator('.slide-stage table').locator('th, td').filter({ hasText: words }), words).toHaveCSS('background-color', fill);
+  }
+});
+
+test('the color fields of a slide and its objects show the theme of the master of the slide', async ({ page }) => {
+  const theme = (accent1: string) => ({ name: 'Synthetic', colors: { ...defaultThemeColors, accent1 }, fonts: { major: 'Aptos', minor: 'Aptos', east_asian: 'Yu Gothic', complex_script: 'Arial' } });
+  const layout = (id: string, master_id: string) => ({ id, name: id, master_id, background: null, elements: [] });
+  const design: Design = { theme: theme('087F73'), masters: [{ id: 'first', name: 'First', background: '@lt1', elements: [] }, { id: 'second', name: 'Second', background: '@lt1', elements: [], theme: theme('B53055') }],
+    layouts: [layout('of-first', 'first'), layout('of-second', 'second')] };
+  await render(page, [{ ...bounds, type: 'shape', preset: 'rect', text: '', font_size: 20, color: '@dk1', bold: false, rotation: 0, fill: '@accent1', stroke: '@dk1', stroke_width: 1, visual: { shadow: { color: '@accent1', opacity: 0.3, blur: 8, distance: 4, angle: 45 } } }],
+    false, design, { layout_id: 'of-second', background: '@accent1' });
+  await page.locator('.slide-stage').getByRole('button', { name: 'Edit content', exact: true }).click();
+  for (const field of ['Fill', 'Slide background']) await expect(page.getByLabel(field, { exact: true }), field).toHaveValue('#b53055');
+  await page.getByRole('button', { name: 'Advanced object settings', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Advanced object settings', exact: true }).getByLabel('Shadow color', { exact: true })).toHaveValue('#b53055');
 });
 
 test('visual rendering keeps hidden ink absent and uses safe SVG paths, masks and unique gradients', async ({ page }) => {

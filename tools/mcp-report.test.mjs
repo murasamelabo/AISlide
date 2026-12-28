@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import sharp from 'sharp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { contrast } from './icon-names.mjs';
+import { contrastRatio } from '../packages/client/index.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -88,7 +88,7 @@ test('one call of compile_report makes a slide of every layout, with icons by na
     for (const title of ['Three numbers', 'Who does what', 'How a request travels']) {
       const drawn = picturesIn(at(title).elements);
       assert.equal(drawn.length, { 'Three numbers': 3, 'Who does what': 2, 'How a request travels': 1 }[title], title);
-      for (const each of drawn) assert.ok(contrast(await ink(each), colors.lt1) >= 3, `${title}: ${each.id}`);
+      for (const each of drawn) assert.ok(contrastRatio(await ink(each), colors.lt1) >= 3, `${title}: ${each.id}`);
     }
 
     const shown = picturesIn(at('The new form').elements);

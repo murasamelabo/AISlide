@@ -1,4 +1,5 @@
 ﻿import type { AislideDocument, Checkpoint, DataMapping, DataReport, Deck, Design, Element, ObjectCatalog, ObjectKind, PatchOperation, PresentationExport, ProjectExport, Report, SourceBinding, SourceDocument, SourceInput, Theme } from './types'
+import type { Master, Slide, SlideLayout } from './types'
 import type { PartCatalog, PartSpec, GraphCatalog, GraphIcon, GraphSpec, GraphOperation, GraphCreation, GraphDiagnosticsSnapshot, SlideOperation, ElementOperation, AssetInput, DesignPreset } from './types'
 import type { AuthoringProfile, BestPracticeGuide, BestPracticeProfiles, GuidedInput, GuidedReview } from './types'
 import type { ProposalGuide, ProposalBrief, ProposalSelection, PresentationProposal, PresentationPlan, ProposalAlignment } from './types'
@@ -22,6 +23,15 @@ export const FONT_LIMITS: Readonly<{ face_bytes: number; total_bytes: number; fa
 export function encodeCoreRequest(request: unknown): string
 /** The encoded request with its UTF-8 length, which the encoder has counted for the capacity limit. */
 export function encodeSizedCoreRequest(request: unknown): { payload: string; bytes: number }
+/** The colors of the default theme of the core, for a deck without a design and for a color that a theme lacks. */
+export const defaultThemeColors: Readonly<Record<string, string>>
+/** The WCAG contrast of two colors, each of six hexadecimal digits: from 1 to 21. */
+export function contrastRatio(first: string, second: string): number
+/** What a slide is drawn with. Colors stay as the document has them, so `background` may name one of the theme. */
+export type SlideDesign = { layout?: SlideLayout; master?: Master; theme?: Theme; background?: string }
+/** The layout, master and theme that the core draws a slide with, and the background that the slide shows. A slide that names no layout of the design, and no slide, has the first one. */
+export function slideDesign(design: Design | null | undefined, slide: Pick<Slide, 'layout_id' | 'background' | 'inherit_background'>): SlideDesign & { background: string }
+export function slideDesign(design: Design | null | undefined, slide: Pick<Slide, 'layout_id'> | null | undefined): SlideDesign
 /** A value that is read and never changed, to any depth. */
 export type DeepReadonly<T> = T extends (infer Item)[] ? readonly DeepReadonly<Item>[] : T extends object ? { readonly [Key in keyof T]: DeepReadonly<T[Key]> } : T
 /** copyResults: false makes a method that changes the document resolve to the session's own document (DocumentSession.view) instead of a copy; the caller must not change it. */
