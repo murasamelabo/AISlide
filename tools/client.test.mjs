@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
-import { AislideClient, DocumentSession, encodeCoreRequest, encodeSizedCoreRequest } from '../packages/client/index.mjs';
+import { AislideClient, DocumentSession, contrastRatio, defaultThemeColors, encodeCoreRequest, encodeSizedCoreRequest, slideDesign } from '../packages/client/index.mjs';
 import { requestCore } from './core-client.mjs';
 import { guidedExamples } from './guided-demo.mjs';
 
@@ -31,6 +31,33 @@ function recipeSdkFixture() {
     } };
   return { document, selection, changed, receipt, preview };
 }
+
+test('a slide is drawn with the layout that it names or the first one, and with the theme of its master or of the design', () => {
+  const theme = (name) => ({ name, colors: defaultThemeColors, fonts: {} });
+  const plain = { id: 'plain', background: '@lt1' };
+  const own = { id: 'own', background: '@dk1', theme: theme('Own') };
+  const first = { id: 'first', master_id: 'plain', background: 'AABBCC' };
+  const second = { id: 'second', master_id: 'own', background: null };
+  const design = { theme: theme('Deck'), masters: [plain, own], layouts: [first, second] };
+  const slide = { background: 'FFFFFF', inherit_background: true };
+  const onFirst = { layout: first, master: plain, theme: design.theme, background: 'AABBCC' };
+  assert.deepEqual(slideDesign(design, { ...slide, layout_id: 'second' }), { layout: second, master: own, theme: own.theme, background: '@dk1' });
+  for (const layout_id of ['first', null, undefined, 'unknown']) assert.deepEqual(slideDesign(design, { ...slide, layout_id }), onFirst, String(layout_id));
+  assert.equal(slideDesign(design, { background: 'FFFFFF', layout_id: 'second' }).background, 'FFFFFF', 'a slide with a background of its own');
+  assert.equal(slideDesign({ ...design, masters: [plain, { ...own, theme: null }] }, { ...slide, layout_id: 'second' }).theme, design.theme);
+  assert.deepEqual(slideDesign(design, undefined), { ...onFirst, background: undefined });
+  for (const none of [null, undefined]) assert.deepEqual(slideDesign(none, slide), { layout: undefined, master: undefined, theme: undefined, background: 'FFFFFF' });
+  const empty = { theme: design.theme, masters: [], layouts: [] };
+  assert.deepEqual(slideDesign(empty, slide), { layout: undefined, master: undefined, theme: design.theme, background: 'FFFFFF' });
+});
+
+test('the default colors and the contrast of the SDK are those of the core', async () => {
+  const { theme } = await requestCore({ op: 'design_defaults' });
+  assert.deepEqual(theme.colors, defaultThemeColors);
+  assert.equal(contrastRatio('000000', 'FFFFFF'), 21);
+  assert.equal(contrastRatio('767676', 'FFFFFF').toFixed(2), '4.54');
+  assert.equal(contrastRatio('FFFFFF', '767676'), contrastRatio('767676', 'FFFFFF'));
+});
 
 test('recipe SDK catalog forwards request options and preserves quality flags', async () => {
   const catalog = { version: 1, visual_quality_verified: false, recipes: [{ id: 'layer-role-map', use_when: 'Explain layer responsibilities.',

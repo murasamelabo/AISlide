@@ -4,7 +4,8 @@ import { resolve } from 'node:path';
 import sharp from 'sharp';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { contrast, defaultThemeColors, guidedThemeColors } from './icon-names.mjs';
+import { contrastRatio, defaultThemeColors } from '../packages/client/index.mjs';
+import { guidedThemeColors } from './icon-names.mjs';
 
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
@@ -71,7 +72,7 @@ async function standOut({ slides, design }, slide_id, count, what) {
   const { colors } = master.theme ?? design.theme;
   const found = grounds(slide.elements, slide.inherit_background ? layout.background ?? master.background : slide.background, (color) => color.startsWith('@') ? colors[color.slice(1)] : color);
   assert.equal(found.length, count, what);
-  for (const { picture, fill } of found) { const color = await ink(picture); assert.ok(contrast(color, fill) >= 3, `${what}: ${color} on ${fill}`); }
+  for (const { picture, fill } of found) { const color = await ink(picture); assert.ok(contrastRatio(color, fill) >= 3, `${what}: ${color} on ${fill}`); }
 }
 
 const cards = (...icons) => ({ version: 1, preset: 'list-horizontal/icon-cards', title: 'Synthetic cards', data: { kind: 'icon_cards', cards: icons.map((icon, index) => ({ label: `Card ${index + 1}`, detail: 'A synthetic detail.', icon })) } });
@@ -130,7 +131,7 @@ test('steps and metrics of a composed slide get icons by name in a color that st
           // icon-names.mjs repeats how the core mixes the disc: the accent color over the surface of the card.
           assert.deepEqual([discs[at].fill, discs[at].visual.opacity], ['@accent1', 0.14]);
           const ground = [0, 2, 4].map((from) => { const [below, above] = [theme.colors.lt2, accent1].map((color) => parseInt(color.slice(from, from + 2), 16)); return Math.round(below + (above - below) * 0.14).toString(16).padStart(2, '0'); }).join('');
-          assert.ok(contrast(await ink(icon), ground) >= 3, `${icon.id} on ${ground} (accent ${accent1})`);
+          assert.ok(contrastRatio(await ink(icon), ground) >= 3, `${icon.id} on ${ground} (accent ${accent1})`);
         }
       }
       assert.deepEqual(picturesIn(deck.slides[0].elements).map(({ alt }) => alt), ['', 'A shield']);
@@ -282,7 +283,7 @@ test('an icon without a color stands out from what the core draws behind it, als
         assert.equal(found.length, count, what);
         for (const { picture, fill } of found) {
           const color = await ink(picture);
-          assert.ok(contrast(color, fill) >= 3, `${what}: ${color} on ${fill} (accent ${used.colors.accent1})`);
+          assert.ok(contrastRatio(color, fill) >= 3, `${what}: ${color} on ${fill} (accent ${used.colors.accent1})`);
         }
       };
       for (const [preset, data] of parts) await check(`${preset} ${JSON.stringify(data.panels?.[0].accent ?? '')}`, await call('create_part', { id: 'part', spec: { version: 1, preset, title: 'Synthetic part', data }, theme: used }), data.kind === 'comparison_panels' ? 4 : 3);

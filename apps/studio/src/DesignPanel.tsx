@@ -1,5 +1,6 @@
 ﻿import { useRef, useState } from 'react'
 import { ArrowLeft, Calendar, Check, Copy, Hash, ImagePlus, LayoutTemplate, Palette, Plus, Square, Trash2, Type } from 'lucide-react'
+import { slideDesign } from '../../../packages/client/index.mjs'
 import { core, fileBase64 } from './api'
 import { SlideSurface } from './SlideSurface'
 import { ThemeFontHint } from './ThemeFontHint'
@@ -50,7 +51,7 @@ export function DesignPanel({ design, deck, preserveStructure = false, onSave, o
     setDraft(result.design)
   }
   const selectedElement = active.elements.find((element) => element.id === selected)
-  const usedLayouts = new Set(deck.slides.map((slide) => slide.layout_id ?? draft.layouts[0]?.id))
+  const usedLayouts = new Set(deck.slides.map((slide) => slideDesign(draft, slide).layout?.id))
   const deletable = !auxiliaryKey && !preserveStructure && (target.kind === 'master'
     ? draft.masters.length > 1 && !draft.layouts.some((layout) => layout.master_id === target.id && usedLayouts.has(layout.id))
     : !usedLayouts.has(target.id) && draft.layouts.filter((layout) => layout.master_id === owner).length > 1)

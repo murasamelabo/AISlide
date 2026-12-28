@@ -1,8 +1,9 @@
-﻿import { useEffect, useRef, useState } from 'react'
+﻿import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { Check, Plus, Trash2, RefreshCw, Merge, Split, ArrowUp, ArrowDown, Pipette, Image, WandSparkles, X, Settings } from 'lucide-react'
 import { AislideClient, type DocumentSession } from '../../../packages/client/index.mjs'
-import type { AislideDocument, Element, ChartKind, ChartSeries, ChartOptions, AxisOptions, TableOperation, TableCellStyle, VisualStyle, PathCommand, Gradient, ImageEditParams } from './types'
+import type { AislideDocument, Element, ChartKind, ChartSeries, ChartOptions, AxisOptions, TableOperation, TableCellStyle, VisualStyle, PathCommand, Gradient, ImageEditParams, Theme } from './types'
 import { core } from './api'
+import { cssColor } from './design'
 import { Tool } from './Tool'
 import { canHighlight, fittedErrors, fittedHighlight, fittedTrend, freeAccent, seriesColor } from './chart-render'
 import { usePanelTask } from './DocumentSetupPanel'
@@ -14,6 +15,8 @@ export type ObjectToolsPanelProps = {
   session: DocumentSession
   element: Element
   slideId: string
+  /** The theme of the slide. */
+  theme?: Theme
   onDocument: (document: AislideDocument) => void
   onBusy: (busy: boolean) => void
 }
@@ -29,8 +32,10 @@ const labelOf = (value: string) => value.replaceAll('_', ' ')
 export function PanelNumber({ label, value, onChange, min, max, step = 'any', placeholder }: { label: string; value: number | null | undefined; onChange: (value: number | undefined) => void; min?: number; max?: number; step?: number | 'any'; placeholder?: string }) {
   return <label>{label}<input type="number" aria-label={label} min={min} max={max} step={step} placeholder={placeholder} value={value ?? ''} onChange={(event) => onChange(event.target.value === '' ? undefined : event.target.valueAsNumber)} /></label>
 }
+const PanelTheme = createContext<Theme | undefined>(undefined)
 export function PanelColor({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
-  return <label>{label}<input aria-label={label} type="color" value={/^[a-f\d]{6}$/i.test(value) ? `#${value}` : '#000000'} onChange={(event) => onChange(event.target.value.slice(1).toUpperCase())} />{value.startsWith('@') && <small>{value}</small>}</label>
+  const color = cssColor(value, useContext(PanelTheme))
+  return <label>{label}<input aria-label={label} type="color" value={/^#[a-f\d]{6}$/i.test(color) ? color : '#000000'} onChange={(event) => onChange(event.target.value.slice(1).toUpperCase())} />{value.startsWith('@') && <small>{value}</small>}</label>
 }
 export function PanelCheck({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return <label className="object-tools-check"><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />{label}</label>
@@ -47,7 +52,7 @@ export function ObjectToolsPanel(props: ObjectToolsPanelProps) {
   const [reload, setReload] = useState(0)
   const [identity, setIdentity] = useState(props.session)
   if (identity !== props.session) { setIdentity(props.session); setReload((value) => value + 1) }
-  return <ObjectToolsForm key={`${props.session.document.id}:${props.slideId}:${props.element.id}:${reload}`} {...props} onReload={() => setReload((value) => value + 1)} />
+  return <PanelTheme value={props.theme}><ObjectToolsForm key={`${props.session.document.id}:${props.slideId}:${props.element.id}:${reload}`} {...props} onReload={() => setReload((value) => value + 1)} /></PanelTheme>
 }
 function ObjectToolsForm({ session, element, slideId, onDocument, onBusy, onReload }: ObjectToolsPanelProps & { onReload: () => void }) {
   const [revision, setRevision] = useState(session.revision)

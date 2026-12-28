@@ -5,7 +5,8 @@ import * as lucideExports from 'lucide-react';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { z } from 'zod';
-import { catalogIcon, catalogPicture, contrast, createIconNames, defaultThemeColors, guidedNotes, guidedThemeColors, iconSchemas, pictureOnly, withExampleIcons } from './icon-names.mjs';
+import { contrastRatio, defaultThemeColors } from '../packages/client/index.mjs';
+import { catalogIcon, catalogPicture, createIconNames, guidedNotes, guidedThemeColors, iconSchemas, pictureOnly, withExampleIcons } from './icon-names.mjs';
 
 const metadata = JSON.parse(await readFile(new URL('../apps/studio/src/lucide-categories.json', import.meta.url), 'utf8'));
 const library = async () => ({ icons: lucideExports.icons, exports: lucideExports, createElement, render: renderToStaticMarkup, metadata });
@@ -150,7 +151,7 @@ test('an icon without a color takes one from its surroundings that is readable w
   // A pale brand color is darkened until it stands out from its own tint and keeps its hue; a brand color that is dark enough stays.
   const [, onPale] = (await shown('create_guided_presentation', { input: { brand_color: 'FFD54F', slides: [{ part: cards() }] } }))[0].split(' ');
   assert.equal(onPale, '99802F');
-  assert.ok(contrast(onPale, 'FFFAEA') >= 3);
+  assert.ok(contrastRatio(onPale, 'FFFAEA') >= 3);
   // On a theme with a dark page the core mixes its tints with the page, and a brand color that is too dark for them is lightened.
   const night = theme('1D5093', '4FD1B5', { dk1: 'F2F4F8', lt1: '12161D', dk2: 'B4BCC8', lt2: '1E2530' });
   for (const [what, data, expected, ground] of [
@@ -161,7 +162,7 @@ test('an icon without a color takes one from its surroundings that is readable w
   ]) {
     const [, color] = (await shown('create_part', { spec: part(data), theme: night }))[0].split(' ');
     assert.equal(color, expected, what);
-    assert.ok(contrast(color, ground) >= 3, what);
+    assert.ok(contrastRatio(color, ground) >= 3, what);
   }
   // The icons of a recipe stand on rows or on cards, which are a little darker.
   const orange = fixture({ document: () => ({ deck: { slides: [{ id: 'one' }], design: { theme: theme('E8710A', 'E8710A'), masters: [], layouts: [] } } }) });
@@ -253,7 +254,7 @@ test('an icon on a card stands out from the surfaces that cards have in the desi
     for (const [place, spec, accent, surfaces] of [['a card', cards(), accent1, [lt2, lt1]], ['the left panel', panels(0), dk2, [lt2, lt1]], ['the right panel', panels(1), accent1, [over(accent1, lt1, 0.15, Math.round), lt2, lt1]]]) {
       const color = await colorOf(spec, colors);
       // Whichever way a program rounds the color that shows through.
-      for (const surface of surfaces) for (const round of [Math.floor, Math.ceil]) { const ground = over(accent, surface, 0.14, round); assert.ok(contrast(color, ground) >= 3, `${place}, ${what}: ${color} on ${ground}`); }
+      for (const surface of surfaces) for (const round of [Math.floor, Math.ceil]) { const ground = over(accent, surface, 0.14, round); assert.ok(contrastRatio(color, ground) >= 3, `${place}, ${what}: ${color} on ${ground}`); }
     }
   }
   // No color stands out from a light and from a dark surface. That of the cards in a deck without a preset decides.
