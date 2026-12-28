@@ -228,27 +228,15 @@ fn named_charts(operations: &[Operation]) -> impl Iterator<Item = ((String, Stri
     })
 }
 
-fn merge_chart_options(current: &mut crate::model::ChartOptions, patch: &crate::model::ChartOptions, next_kind: crate::model::ChartKind) {
+fn merge_chart_options(current: &mut crate::model::ChartOptions, patch: &crate::model::ChartOptions) {
     if patch.legend.is_some() { current.legend = patch.legend; }
-    if next_kind.is_extended() {
-        current.primary_axis = Default::default();
-        current.secondary_axis = Default::default();
-        current.category_axis = Default::default();
-        current.data_labels = None;
-    }
     merge_axis(&mut current.primary_axis, &patch.primary_axis);
     merge_axis(&mut current.secondary_axis, &patch.secondary_axis);
     merge_axis(&mut current.category_axis, &patch.category_axis);
     if patch.data_labels.is_some() { current.data_labels = patch.data_labels.clone(); }
-    if next_kind != crate::model::ChartKind::Waterfall { current.waterfall_totals = None; }
     if patch.waterfall_totals.is_some() { current.waterfall_totals = patch.waterfall_totals.clone(); }
-    if next_kind != crate::model::ChartKind::Histogram { current.histogram = None; }
     if patch.histogram.is_some() { current.histogram = patch.histogram.clone(); }
-    if next_kind != crate::model::ChartKind::BoxWhisker { current.box_whisker = None; }
     if patch.box_whisker.is_some() { current.box_whisker = patch.box_whisker.clone(); }
-    if !matches!(next_kind, crate::model::ChartKind::Treemap | crate::model::ChartKind::Sunburst) { current.hierarchy = None; }
-    // A sunburst has the levels of a treemap, but no names above its parts.
-    if next_kind == crate::model::ChartKind::Sunburst { if let Some(hierarchy) = &mut current.hierarchy { hierarchy.parent_labels = None; } }
     if patch.hierarchy.is_some() { current.hierarchy = patch.hierarchy.clone(); }
     if let Some(style) = &patch.style { crate::chart_style::merge(&mut current.style, style); }
 }
@@ -433,7 +421,19 @@ fn apply(
                     let chosen = crate::chart_style::Chosen::of(*current_kind, current_categories, current_series, current_options, [width, height]);
                     // Other data are judged by the frame that the same call gives.
                     let room = destination.as_ref().filter(|_| kind.is_some() || categories.is_some() || series.is_some()).map_or([width, height], |frame| [frame.width, frame.height]);
-                    if let Some(next_kind) = kind { *current_kind = *next_kind; }
+                    let mut left_out = Vec::new();
+                    if let Some(next_kind) = kind.filter(|next| *next != *current_kind) {
+                        // Before the series and options of this call come: a setting among those that the new kind cannot have is refused below.
+                        let former = crate::chart_kind::Former::of(*current_kind, current_categories, current_series, current_options);
+                        former.turn(next_kind, current_series, current_options);
+                        left_out = former.left_out(current_series, current_options)?;
+                        // Nobody misses what the same call gives anew. The look stays when the options are replaced, unless the call brings its own.
+                        let given = |name: &str| if name.starts_with("series[") { series.is_some() }
+                            else if *replace_options { !name.starts_with("style.") || options.as_ref().is_some_and(|options| options.style.is_some()) }
+                            else { options.as_ref().is_some_and(|options| crate::chart_kind::gives(options, name)) };
+                        left_out.retain(|name| !given(name));
+                        *current_kind = next_kind;
+                    }
                     if let Some(next_categories) = categories { *current_categories = next_categories.clone(); }
                     if let Some(next_series) = series { *current_series = next_series.clone(); }
                     // A highlight that the chart can no longer have goes, so that a call which does not mention it never fails because of it.
@@ -451,16 +451,18 @@ fn apply(
                             if style.text_color.is_none() { style.text_color = look.text_color; }
                         }
                     }
-                    else if let Some(next_options) = options { merge_chart_options(current_options, next_options, *current_kind); }
-                    else if kind.is_some() { merge_chart_options(current_options, &Default::default(), *current_kind); }
+                    else if let Some(next_options) = options { merge_chart_options(current_options, next_options); }
                     if !options.as_ref().is_some_and(hides_axis) { crate::chart_style::reveal(&chosen, current_options); }
                     if let Some((page, ground)) = page.as_ref().zip(ground.as_deref()) { crate::chart_style::refresh(*current_kind, current_categories, &colors, current_series, current_options, [width, height], &page.setting(ground)); }
                     crate::model::chart_format::validate(*current_kind, current_categories, current_series, current_options)?;
                     crate::model::chart_format::require_one_line(&format!("chart {id}"), crate::model::chart_format::labels(current_categories, current_series, current_options).into_iter().filter(|(_, label)| !before.contains(*label)))?;
                     // Who gives another highlight, or another style in place of the old one, knows that the old one is gone.
                     let told = options.as_ref().and_then(|options| options.style.as_ref()).is_some_and(|style| *replace_options || style.highlight.is_some());
-                    if let Some(message) = lost.filter(|_| !told) {
-                        part_warnings.push(crate::export_static::RenderWarning { code: "CHART_HIGHLIGHT_DROPPED".into(), page_index: index, element_id: id.clone(), element_ids: Vec::new(), scope: Some("slide".into()), message });
+                    let notice = |code: &str, message: String| crate::export_static::RenderWarning { code: code.into(), page_index: index, element_id: id.clone(), element_ids: Vec::new(), scope: Some("slide".into()), message };
+                    if let Some(message) = lost.filter(|_| !told) { part_warnings.push(notice("CHART_HIGHLIGHT_DROPPED", message)); }
+                    if !left_out.is_empty() {
+                        let kind = serde_json::to_value(*current_kind)?;
+                        part_warnings.push(notice("CHART_SETTINGS_LEFT_OUT", format!("The chart has the kind {} now. These settings of its former kind do not hold there and are left out: {}", kind.as_str().unwrap_or_default(), left_out.join(", "))));
                     }
                 }
                 _ => return Err(Error::Unsupported("update_chart requires a chart element".into())),

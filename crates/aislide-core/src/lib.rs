@@ -31,6 +31,7 @@ pub mod generation;
 pub mod text_assist;
 mod charts;
 mod chart_extended;
+mod chart_kind;
 mod chart_style;
 pub mod media;
 pub mod visual;

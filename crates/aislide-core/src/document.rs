@@ -505,10 +505,12 @@ pub fn transact(document: &Document, transaction: Transaction) -> Result<Transac
 }
 
 /// What goes with the words of somebody who writes into the document itself. They may write all the rows of a table anew without a word about its cells
-/// (`table_format::follow_rows`), and give a shape of a file of PowerPoint another size without one about its padding (`selection::settle_insets`).
+/// (`table_format::follow_rows`), give a chart another kind without one about the settings of the former kind (`chart_kind::turn_written`), and give a shape
+/// of a file of PowerPoint another size without one about its padding (`selection::settle_insets`).
 pub(crate) fn complete_writing(document: &Document, next: &mut Document) {
     let Document { deck, parts, .. } = next;
     crate::table_format::follow_rows(&document.deck, deck);
+    crate::chart_kind::turn_written(&document.deck, deck);
     if document.origin.as_ref().is_some_and(|origin| !crate::reading::is_first(&origin.reading)) {
         crate::selection::settle_insets(&document.deck, deck, &|slide, element| parts.iter().any(|part| part.slide_id == slide && part.element_id == element));
     }

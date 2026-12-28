@@ -1163,7 +1163,7 @@ Every operation has `op` and `slide_id`, plus the following fields:
 | `set_hyperlink` | `id`, required `link` | Set a validated text/shape URL; explicit `null` clears it, an absent field is an error |
 | `set_shape_adjustment` | `id`, `adjustment` | Set one named adjustment of a preset shape; not arbitrary DrawingML formulas |
 | `add_picture` | `id`, `base64`, `mime_type`, `alt`, optional `frame`, `crop` | Decode PNG/JPEG and insert at the supplied frame/crop in the same transaction; without `frame` the picture stands where `create_picture` has it on a page of this size |
-| `update_chart` | `id`, optional `kind`, `categories`, `series`, `options`, `replace_options`, `frame` | Update an existing native `Element::Chart` in place without rebuilding the slide; omitted fields are preserved (`options` merges non-empty fields unless `replace_options: true` resets/replaces `options`) and `chartEx` rules are re-validated. The [look](authoring/chart-look.md) of the chart stays; a highlight that the chart can no longer have is dropped and reported as `CHART_HIGHLIGHT_DROPPED` in core `render_warnings` and SDK/MCP `renderWarnings` |
+| `update_chart` | `id`, optional `kind`, `categories`, `series`, `options`, `replace_options`, `frame` | Update an existing native `Element::Chart` in place without rebuilding the slide; omitted fields are preserved (`options` merges non-empty fields unless `replace_options: true` resets/replaces `options`) and `chartEx` rules are re-validated. The [look](authoring/chart-look.md) of the chart stays; a highlight that the chart can no longer have is dropped and reported as `CHART_HIGHLIGHT_DROPPED` in core `render_warnings` and SDK/MCP `renderWarnings`. So are the settings that a new `kind` cannot have, as `CHART_SETTINGS_LEFT_OUT` |
 | `remove_elements` | `ids` | Remove 1-128 distinct top-level elements on one slide, cleaning up managed part metadata, source bindings and review metadata. The children of a removed group and the connectors attached to a removed element go with it and are reported, not silent |
 
 `update_chart` replaces `categories` and `series` as whole lists and merges
@@ -1175,7 +1175,16 @@ call with `replace_options: true` says nothing about `reverse`, horizontal bars
 begin at the top. A document says `reverse: false` for horizontal bars that begin
 at the bottom. A series without `color` keeps the color of the series that stood
 at its place. Labels and axis settings that the look had chosen by itself follow
-a new kind or new data; settings of the author stay. The answer lists the colors
+a new kind or new data. Settings of the author stay where the new kind can have
+them. The others are left out: an axis of a chart that becomes a pie, the
+trendlines of one that becomes a stack, the sizes of bubbles, and the limits of
+an axis that showed shares and now shows amounts. One `CHART_SETTINGS_LEFT_OUT`
+in `renderWarnings` names them, such as `primary_axis.max` or
+`series[0].trendline`. A setting that the same call names and the new kind cannot
+have is refused. A raw transaction that changes the `kind` of a chart leaves out
+the same settings, without a notice. It does not tell which settings somebody wrote
+together with the new kind, so those that the kind cannot have go too, and so does a
+former limit of an axis of shares that is written again. The answer of `update_chart` lists the colors
 and the style of that chart in `charts`. Any data or style change marks source bindings on the chart
 stale. On an imported presentation, a data or style change rewrites the chart part
 and its embedded workbook together, and only when both match what AISlide

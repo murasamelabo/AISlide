@@ -5255,6 +5255,8 @@ test('a new chart gets its look through MCP and the answer says what was filled 
     const single = async options => call('update_chart', { ...await guard(), slide_id: 'slide-1', id: 'plain', ...options });
     assert.deepEqual((await single({ series: [{ ...sales, values: [6, 5, 4] }] })).charts, [{ slide_id: 'slide-1', id: 'plain', colors: ['@accent1'] }]);
     assert.deepEqual((await single({ options: { style: {} } })).charts[0].style, { text_size: 16 });
+    await single({ options: { primary_axis: { max: 50 } } });
+    assert.match((await single({ kind: 'pie' })).renderWarnings.warnings.find(({ code }) => code === 'CHART_SETTINGS_LEFT_OUT').message, /left out: primary_axis\.max$/);
   } finally { await client.close(); }
 });
 
