@@ -179,6 +179,8 @@ pub fn copy_format(element: &Element, paragraph_index: usize, run_index: usize) 
 }
 
 fn sanitize_cell(style: &mut crate::table_format::CellStyle) {
+    // That the lines are single ones is no look that somebody chose, and it comes with the words.
+    *style = std::mem::take(style).without_single_lines();
     if let Some(format) = &mut style.text_format {
         format.paragraphs.truncate(1);
         if let Some(paragraph) = format.paragraphs.first_mut() {
@@ -247,7 +249,8 @@ pub fn apply_format(mut deck: Deck, slide_id: &str, ids: &[String], style: &Form
                 }
                 let mut next = Vec::new();
                 for row in 0..*rows { for column in 0..*columns {
-                    let old = format.cell_style(row,column);
+                    let before = format.cell_style(row,column);
+                    let old = before.clone().without_single_lines();
                     let mut cell = cells.iter().find(|cell| cell.row==row && cell.column==column).map(|cell| cell.style.clone()).unwrap_or_default();
                     if let Some(old_run) = &old.text_style {
                         let run = cell.text_style.get_or_insert_with(Default::default); run.highlight = old_run.highlight.clone(); run.language = old_run.language.clone(); run.alternative_language = old_run.alternative_language.clone();
@@ -267,6 +270,7 @@ pub fn apply_format(mut deck: Deck, slide_id: &str, ids: &[String], style: &Form
                             result
                         }).collect();
                     }
+                    let cell = cell.following(&before,&target_rows[row][column]);
                     if cell != crate::table_format::CellStyle::default() { next.push(crate::table_format::CellFormat { row,column,style:cell }); }
                 } }
                 *target_size = *font_size; format.cells = next;

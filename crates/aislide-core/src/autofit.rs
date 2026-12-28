@@ -11,9 +11,8 @@ const WHOLE: u32 = 100_000;
 /// PowerPoint shrinks a text in steps of 7.5% and stops at a quarter of its size.
 const STEP: u32 = 7_500;
 const SMALLEST: u32 = 25_000;
-/// How much higher than here PowerPoint may set the lines of a text. This covers that a percentage counts in lines of about 1.2 times the text
-/// size there and in `rich_text::SINGLE` here, and leaves a little for other differences.
-const LINES: f64 = 1.25;
+/// How much higher than here PowerPoint may set the lines of a text. This leaves a little for the differences of typefaces.
+const LINES: f64 = 1.05;
 
 /// In thousandths of a percent, as the file has them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +51,7 @@ impl TextFormat {
     /// What the sizes of the text are drawn with.
     pub(crate) fn font_scale(&self) -> f64 { self.autofit.map_or(1.0, |fit| f64::from(fit.font_scale) / f64::from(WHOLE)) }
 
-    /// What a line spacing in percent loses, as a part of the size of the text.
+    /// What a line spacing in percent loses, as a part of a single line.
     pub(crate) fn line_reduction(&self) -> f64 { self.autofit.map_or(0.0, |fit| f64::from(fit.line_reduction) / f64::from(WHOLE)) }
 }
 

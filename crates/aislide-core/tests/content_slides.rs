@@ -195,7 +195,7 @@ fn paragraphs_get_their_distances_and_bullets_hang_in_the_accent_color() {
     let paragraphs = body["format"]["paragraphs"].as_array().unwrap();
     let size = size(body);
     for (index, paragraph) in paragraphs.iter().enumerate() {
-        assert_eq!(paragraph["line_spacing"], json!({"kind":"percent","value":140000}));
+        assert_eq!(paragraph["line_spacing"], json!({"kind":"percent","value":116666}));
         assert_eq!(paragraph["bullet_color"], "@accent1");
         assert_eq!((paragraph["margin_left"].as_f64(), paragraph["indent"].as_f64()), (Some(size * 9525.0), Some(-size * 9525.0)));
         // Half the text size between two paragraphs, in hundredths of a point, and nothing below the last one.
@@ -210,6 +210,19 @@ fn paragraphs_get_their_distances_and_bullets_hang_in_the_accent_color() {
     for key in ["bullet_color", "margin_left", "indent", "line_spacing", "space_after"] { assert_eq!(first[key], own["paragraphs"][0][key], "{key}"); }
 }
 
+/// A composer counts in text sizes and a file in single lines: lines that are 1.4 text sizes apart have a spacing of 116.666% there, and are as high when it is opened.
+#[test]
+fn composed_pitch_is_written_in_single_lines() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let result = compose(&document(Some("trust")), &json!({"title":"確認すること","pattern":{"id":"text/reading"},"slots":{"body":bullets(&["対象の業務と担当者を決める", "測る項目と時期をそろえる", "結果を共有する日を決める"])}})).unwrap();
+    let exported = execute_request(json!({"op":"export_presentation","document":result["document"]})).unwrap();
+    let package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let xml = package.text("ppt/slides/slide1.xml").unwrap();
+    assert_eq!(xml.matches("<a:lnSpc><a:spcPct val=\"116666\"/></a:lnSpc>").count(), 3, "{xml}");
+    let opened = execute_request(json!({"op":"open_presentation","id":"opened","base64":exported["base64"]})).unwrap();
+    assert!((fill(&opened, "c-body") - fill(&result, "c-body")).abs() < 0.001);
+}
+
 #[test]
 fn text_typed_later_in_powerpoint_looks_like_composed_text() {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -217,7 +230,7 @@ fn text_typed_later_in_powerpoint_looks_like_composed_text() {
     let package = aislide_core::package::Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
     let master = package.text("ppt/slideMasters/slideMaster1.xml").unwrap();
     let style = master.split_once("<p:bodyStyle>").unwrap().1.split_once("</p:bodyStyle>").unwrap().0;
-    assert_eq!(style.matches("<a:lnSpc><a:spcPct val=\"135000\"/></a:lnSpc>").count(), 5, "{style}");
+    assert_eq!(style.matches("<a:lnSpc><a:spcPct val=\"112500\"/></a:lnSpc>").count(), 5, "{style}");
     // The first level says nothing about the space behind a paragraph and the color of a bullet: composed texts leave both open.
     let (first, below) = style.split_once("</a:lvl1pPr>").unwrap();
     assert!(first.starts_with("<a:lvl1pPr marL=\"0\" indent=\"0\">") && first.contains("<a:buNone/>") && !first.contains("<a:spcAft>") && !first.contains("<a:buClr"), "{style}");

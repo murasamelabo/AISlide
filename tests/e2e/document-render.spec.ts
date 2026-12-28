@@ -260,7 +260,7 @@ test('a text that PowerPoint shrank shows in its scale and keeps the indents of 
   const heading = page.locator('.slide-stage .document-paragraph').first(), point = page.locator('.slide-stage .document-paragraph').nth(1);
   await expect(heading.getByText('Heading')).toHaveCSS('font-size', '25px');
   // Lines are never lower than their text, but for the part that PowerPoint took.
-  await expect(heading).toHaveCSS('line-height', '20px');
+  await expect(heading).toHaveCSS('line-height', '21px');
   await expect(point.getByText('Point')).toHaveCSS('font-size', '20px');
   await expect(point.locator('.document-list-marker')).toHaveCSS('font-size', '20px');
   await expect(point).toHaveCSS('margin-top', '10px');
@@ -278,8 +278,8 @@ test('a paragraph is as high as its lines, also where PowerPoint made them lower
   ]);
   // Without the scale of the page in the editor.
   const heights = (id: string) => page.locator(`.slide-stage [data-element-id="${id}"] .document-paragraph`).evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).offsetHeight));
-  expect(await heights('lower')).toEqual([20, 20, 20]);
-  expect(await heights('full')).toEqual([25, 25, 25]);
+  expect(await heights('lower')).toEqual([24, 24, 24]);
+  expect(await heights('full')).toEqual([27, 27, 27]);
   expect(await heights('plain')).toEqual([23, 23, 23]);
 });
 

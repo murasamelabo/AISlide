@@ -147,7 +147,7 @@ async function featureDeck(design, font, options) {
     { text: '2', style: { baseline: 30000, font_size: 21 } }, { text: '  Highlight', style: { highlight: 'FFF09A', bold: true } },
   ] }] });
   await session.updateParagraphs('slide-2', { id: 'paragraphs', paragraphs: [
-    { runs: [{ text: '架空の計画 / Plan' }], bullet: 'bullet', bullet_character: '•', alignment: 'left', margin_left: 285750, indent: -142875, line_spacing: { kind: 'percent', value: 115000 }, space_after: { kind: 'points', value: 1200 } },
+    { runs: [{ text: '架空の計画 / Plan' }], bullet: 'bullet', bullet_character: '•', alignment: 'left', margin_left: 285750, indent: -142875, line_spacing: { kind: 'percent', value: 95833 }, space_after: { kind: 'points', value: 1200 } },
     { runs: [{ text: '架空の評価 / Evaluate' }], bullet: 'numbered', numbering: 'arabicPeriod', number_start: 2, alignment: 'center', line_spacing: { kind: 'percent', value: 120000 }, space_before: { kind: 'points', value: 600 }, space_after: { kind: 'points', value: 1200 } },
     { runs: [{ text: '架空の出力 / Export' }], bullet: 'bullet', level: 1, alignment: 'right', margin_left: 285750, indent: -142875, line_spacing: { kind: 'points', value: 2800 } },
   ] });

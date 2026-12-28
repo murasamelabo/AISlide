@@ -137,7 +137,7 @@ fn a_balanced_list_keeps_its_native_export() {
     // Numerals take their accent only while it is readable on white. The fourth accent of the default palette (2.96:1) falls back to @dk1.
     let rendered = execute_request(json!({"op":"create_part","id":"legacy-list","spec":open_list_spec("list/balanced")})).unwrap();
     let saved = execute_request(json!({"op":"export","deck":deck(rendered)})).unwrap();
-    assert_eq!(digest_without_master(&saved), "4cf3b22e37f3c656c73d2816724d8bb34ccc3ee04695cac3476691843be5cdf4");
+    assert_eq!(digest_without_master(&saved), "dad1a821990effc8384c59ddd2a93c8eeaa38b5f9cc21740b055964d7d6ad4f4");
 }
 
 #[test]

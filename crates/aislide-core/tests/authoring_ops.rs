@@ -173,6 +173,13 @@ fn a_master_of_an_earlier_version_can_be_imported_and_one_with_other_text_styles
     let saved = aislide_core::package::Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap();
     assert!(saved.text("ppt/slideMasters/slideMaster2.xml").unwrap().contains("<a:lvl5pPr"), "the imported master has the text styles of this version");
 
+    // Later ones gave them the levels of this version, with lines that are further apart.
+    let own = xml.split_once("<p:bodyStyle>").unwrap().1.split_once("</p:bodyStyle>").unwrap().0;
+    for (lines, importable) in [("112500", true), ("135000", true), ("120000", false)] {
+        let (catalog, _) = inspect("bodyStyle", &own.replace("<a:spcPct val=\"112500\"/>", &format!("<a:spcPct val=\"{lines}\"/>")));
+        assert_eq!(catalog["masters"][0]["importable"], importable, "{lines}: {catalog}");
+    }
+
     // PowerPoint names the same color of the theme in another way.
     for (name, style) in [("bodyStyle", level(2400, "tx1", "+mn-lt")), ("titleStyle", level(3200, "tx1", "+mj-lt")), ("otherStyle", level(1800, "tx1", "+mn-lt"))] {
         let (catalog, _) = inspect(name, &style);

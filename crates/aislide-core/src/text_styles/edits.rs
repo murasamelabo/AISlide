@@ -389,10 +389,11 @@ pub(crate) fn complete_edits(origin: &ImportedOrigin, parts: &[PartInstance], be
             if body.is_none() && placeholder.is_none() { return Ok(()); }
             let chain = stage.chain(path, placeholder);
             let whole = body.is_some_and(|body| complete(body, placeholder.map(|_| &chain.parents)));
-            if chain.plain && (whole || body.is_none_or(states_nothing)) || placeholder.is_none() && whole { return Ok(()); }
-            let list = levels(body.and_then(|body| child(body, A, "lstStyle")));
-            let above = chain.parents.below(shape.and_then(referenced));
-            let parents = above.with(list.as_ref());
+            // A text that somebody has added to a deck of AISlide in PowerPoint has parents that do not say how far its lines are apart.
+            if chain.plain && (whole || body.is_none_or(|body| states_nothing(body) && chain.parents.levels[0].line.is_some())) || placeholder.is_none() && whole { return Ok(()); }
+            let stated = body.map(Own::read);
+            let below = |chain: &Chain| match &stated { Some(own) => own.below(chain), None => chain.parents.below(shape.and_then(referenced)).into_owned() };
+            let parents = below(&chain);
             // These are the parents on the page as it was. A text that has come to another one is as large as they are there.
             let looks = if resized { parents.looks.iter().map(|look| look.clone().scaled(growth)).collect() } else { std::borrow::Cow::Borrowed(&parents.looks[..]) };
             if let Some(old) = old { rewrite(old, element)?; }
@@ -403,12 +404,11 @@ pub(crate) fn complete_edits(origin: &ImportedOrigin, parts: &[PartInstance], be
                 let (Element::Text { id, text, format, .. } | Element::Shape { id, text, format, .. }) = &mut *element else { return Ok(()) };
                 let mut paragraphs = crate::rich_text::paragraphs(text, format);
                 if let Some((old, (old_text, _, old_format))) = old.and_then(|old| Some((old, Frame::of(old)?))) {
-                    let own = body.filter(|_| read.get(id.as_str()).is_some_and(|read| !text_changed(Some(read), old))).map(Own::read).filter(|own| own.paragraphs.len() == paragraphs.len());
-                    let own = |index: usize| own.as_ref().map(|own| &own.paragraphs[index]);
+                    let own = stated.as_ref().filter(|_| read.get(id.as_str()).is_some_and(|read| !text_changed(Some(read), old))).filter(|own| own.paragraphs.len() == paragraphs.len());
+                    let own = |index: usize| own.map(|own| &own.paragraphs[index]);
                     let was = crate::rich_text::paragraphs(old_text, old_format);
                     if let Some(previous) = moved.as_ref().filter(|_| format.inherit_layout).map(|moved| moved.before(old_format.placeholder.as_ref().map(placeholder_of))) {
-                        let previous = previous.parents.below(shape.and_then(referenced));
-                        let previous = previous.with(list.as_ref());
+                        let previous = below(&previous);
                         for (index, level) in crate::rich_text::levels(&paragraphs).into_iter().enumerate() { follow(&mut paragraphs[index], own(index), &previous.looks[level]); }
                     } else if was.len() == paragraphs.len() {
                         let (levels, old) = (crate::rich_text::levels(&paragraphs), crate::rich_text::levels(&was));

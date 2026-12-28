@@ -139,8 +139,8 @@ fn formatted_text_body(writer: &mut XmlWriter, name: &str, text: &str, size: f64
 /// paragraphs and a bullet in the accent color with the text beside it. The first level has no bullet, as composed text has none unless it is
 /// asked for. It says nothing about the space behind a paragraph and the color of a bullet either: the texts that AISlide writes leave both
 /// open, and PowerPoint would take them from here. On the levels below they state them (`rich_paragraph_properties`). `size` is that of the
-/// first level in hundredths of a point.
-fn body_levels(writer: &mut XmlWriter, size: u32) {
+/// first level in hundredths of a point, and `lines` the distance of the lines.
+fn body_levels(writer: &mut XmlWriter, size: u32, lines: crate::rich_text::Spacing) {
     // Half a point is the smallest step.
     let part = |share: f64| (f64::from(size) * share / 50.0).round() as u32 * 50;
     for (level, size) in [size, part(5.0 / 6.0), part(0.75), part(0.75), part(0.75)].into_iter().enumerate() {
@@ -149,7 +149,7 @@ fn body_levels(writer: &mut XmlWriter, size: u32) {
         let em = size * 127;
         writer.write_attribute("marL", &(em * level as u32).to_string());
         writer.write_attribute("indent", &if level == 0 { "0".into() } else { format!("-{em}") });
-        write_spacing(writer, "a:lnSpc", crate::composition_rhythm::times(1.35));
+        write_spacing(writer, "a:lnSpc", lines);
         if level == 0 { empty(writer, "a:buNone", &[]); } else {
             write_spacing(writer, "a:spcAft", crate::rich_text::Spacing::Points(size / 2));
             writer.start_element("a:buClr"); color_value(writer, "@accent1"); writer.end_element();
@@ -160,9 +160,12 @@ fn body_levels(writer: &mut XmlWriter, size: u32) {
     }
 }
 
+/// The distance of the lines of the bodies on a master that is written now.
+pub(crate) fn body_lines() -> crate::rich_text::Spacing { crate::composition_rhythm::times(1.35) }
+
 /// The style that `body_levels` gives a master, in a `p:txStyles` of its own, for whoever has to know it again in a file.
-pub(crate) fn body_style(size: u32) -> String {
-    String::from_utf8(xml("p:txStyles", |writer| { writer.start_element("p:bodyStyle"); body_levels(writer, size); writer.end_element(); })).unwrap_or_default()
+pub(crate) fn body_style(size: u32, lines: crate::rich_text::Spacing) -> String {
+    String::from_utf8(xml("p:txStyles", |writer| { writer.start_element("p:bodyStyle"); body_levels(writer, size, lines); writer.end_element(); })).unwrap_or_default()
 }
 
 /// The other text styles of a master, each with the size of its first level in hundredths of a point and its font. The bodies had one of these as well in the
@@ -658,7 +661,7 @@ pub fn export_pptx(deck: &Deck) -> Result<Vec<u8>> {
             for (layout_index, _) in &layouts { empty(writer, "p:sldLayoutId", &[("id", &(2147483648u64 + design.masters.len() as u64 + *layout_index as u64).to_string()), ("r:id", &format!("rIdLayout{}", layout_index + 1))]); } writer.end_element();
             writer.start_element("p:txStyles"); for (tag, size, font) in TEXT_STYLES {
                 writer.start_element(tag);
-                if tag == "p:bodyStyle" { body_levels(writer, body_size(&layouts)); } else { first_level(writer, size, font); }
+                if tag == "p:bodyStyle" { body_levels(writer, body_size(&layouts), body_lines()); } else { first_level(writer, size, font); }
                 writer.end_element();
             } writer.end_element();
         }));

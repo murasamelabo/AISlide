@@ -244,7 +244,7 @@ fn paragraphs(element: &Value) -> Vec<Value> {
     let frame = json!({"font_size":element["font_size"],"color":element["color"],"bold":element["bold"] == true,"italic":format["italic"] == true,"underline":format["underline"] == true,"font_family":or(&format["font_family"], json!("@minor"))});
     let stated = format["paragraphs"].as_array().filter(|paragraphs| !paragraphs.is_empty()).cloned().unwrap_or_else(|| element["text"].as_str().unwrap().split('\n').map(|text| json!({"runs":[{"text":text}]})).collect());
     stated.into_iter().map(|mut paragraph| {
-        for (key, value) in [("alignment", or(&format["alignment"], json!("left"))), ("bullet", or(&format["bullet"], json!("none"))), ("line_spacing", json!({"kind":"percent","value":115_000}))] { if paragraph[key].is_null() { paragraph[key] = value; } }
+        for (key, value) in [("alignment", or(&format["alignment"], json!("left"))), ("bullet", or(&format["bullet"], json!("none"))), ("line_spacing", json!({"kind":"percent","value":95_833}))] { if paragraph[key].is_null() { paragraph[key] = value; } }
         // A bullet stands so far in front of its words where the paragraph does not say it: seven tenths of the size, as long as the margin leaves so much.
         // A page of another size rounds the margin and the indent each for itself.
         if let (true, Some(margin), Some(size), Some(indent)) = (paragraph["bullet"] == "bullet", paragraph["margin_left"].as_f64(), element["font_size"].as_f64(), paragraph["indent"].as_f64()) {
@@ -500,6 +500,68 @@ fn a_table_keeps_the_changed_colors_that_an_edit_leaves_alone() {
     let themed = with_deck(&worded, json!({"op":"set_master_theme","master_id":document["deck"]["design"]["masters"][0]["id"],"theme":theme}));
     assert_eq!(paints(&themed["document"]), PLACES.map(|(.., after)| after));
     kept(&themed["document"], "another accent after an edit of a cell");
+}
+
+/// A cell that says nothing about its lines has single ones, in the deck as well. No edit of something else writes that into the file.
+#[test]
+fn the_lines_of_a_table_from_elsewhere_are_single_ones_without_a_word_about_it() {
+    let deck = colored();
+    let document = deck.open();
+    let lines = |document: &Value| element(document, 1, "Table")["format"]["cells"].as_array().unwrap().iter().map(|cell| cell["style"]["text_format"]["paragraphs"][0]["line_spacing"].clone()).collect::<Vec<_>>();
+    let single = vec![json!({"kind":"percent","value":100_000}); 2];
+    assert_eq!(lines(&document), single);
+    assert!(kept(&document, "unchanged") == deck.bytes());
+    let italic = json!({"op":"set_cell_style","row":0,"column":1,"style":{"text_style":{"italic":true}}});
+    for operations in [json!([{"op":"set_cell_text","row":0,"column":1,"text":"Other"}]), json!([italic]), json!([{"op":"set_cell_text","row":0,"column":1,"text":"One\nTwo"}, italic])] {
+        let edited = execute_request(json!({"op":"edit_table","document":document,"expected_revision":document["revision"],"slide_id":document["deck"]["slides"][0]["id"],"id":"Table","operations":operations})).unwrap_or_else(|error| panic!("{operations}: {error}"))["document"].clone();
+        assert_eq!(lines(&edited), single, "{operations}");
+        let xml = xml_of(&kept(&edited, &operations.to_string()), &slide_part(1), "Table");
+        assert!(!xml.contains("lnSpc"), "{operations}: {xml}");
+    }
+}
+
+/// A cell without a word about its lines keeps single ones when its look is replaced or cleared, and that is no loss that anybody has to hear of.
+#[test]
+fn another_look_leaves_the_lines_of_a_cell_from_elsewhere_alone() {
+    let document = colored().open();
+    let cells = element(&document, 1, "Table")["format"]["cells"].clone();
+    let line = |cell: &Value| cell["style"]["text_format"]["paragraphs"][0]["line_spacing"].clone();
+    let bare = |cell: &Value| { let mut cell = cell.clone(); cell["style"].as_object_mut().unwrap().remove("text_format"); cell };
+    let (first, mut second) = (bare(&cells[0]), bare(&cells[1]));
+    second["style"]["fill"] = json!("123456");
+    for operations in [
+        json!([{"op":"replace_cell_style","row":0,"column":1,"style":second["style"]}]),
+        json!([{"op":"replace_format","format":{"cells":[first,second]}}]),
+        json!([{"op":"set_cell_style","row":0,"column":1,"style":{"fill":"123456","text_format":null}}]),
+        json!([{"op":"update_format","format":{"cells":[{"row":0,"column":1,"style":{"fill":"123456","text_format":{"paragraphs":null}}}]}}]),
+        json!([{"op":"update_format","format":{"cells":[]}}]),
+    ] {
+        let result = execute_request(json!({"op":"edit_table","document":document,"expected_revision":document["revision"],"slide_id":document["deck"]["slides"][0]["id"],"id":"Table","operations":operations})).unwrap_or_else(|error| panic!("{operations}: {error}"));
+        assert!(!result["render_warnings"].to_string().contains("TABLE_STYLE_CLEARED"), "{operations}: {}", result["render_warnings"]);
+        let edited = &result["document"];
+        let after = element(edited, 1, "Table")["format"]["cells"].as_array().unwrap();
+        assert_eq!(after.iter().map(line).collect::<Vec<_>>(), vec![json!({"kind":"percent","value":100_000}); 2], "{operations}");
+        if operations[0]["format"]["cells"] == json!([]) { continue; }
+        assert_eq!((&after[0], &after[1]["style"]["fill"]), (&cells[0], &json!("123456")), "{operations}");
+        let xml = xml_of(&kept(edited, &operations.to_string()), &slide_part(1), "Table");
+        assert!(!xml.contains("lnSpc"), "{operations}: {xml}");
+    }
+}
+
+/// The format painter brings the look of a cell to a table from elsewhere. A cell that has none to bring leaves the other one as it is.
+#[test]
+fn a_painted_table_from_elsewhere_keeps_its_lines_and_its_plain_cells() {
+    let deck = Deck::new().on(&slide_part(1), &(table(4, "Table", [40, 220, 600, 80], &solid(LIGHT), &solid("accent1 lumMod=50000")) + &table(5, "Target", [40, 400, 600, 80], "", "")));
+    let document = deck.open();
+    let slide = &document["deck"]["slides"][0]["id"];
+    let style = execute_request(json!({"op":"copy_format","document":document,"slide_id":slide,"id":"Table"})).unwrap();
+    assert!(!style.to_string().contains("line_spacing"), "{style}");
+    let painted = execute_request(json!({"op":"apply_format","document":document,"expected_revision":document["revision"],"slide_id":slide,"ids":["Target"],"style":style})).unwrap()["document"].clone();
+    let cells = |document: &Value, id: &str| element(document, 1, id)["format"]["cells"].clone();
+    assert_eq!(cells(&painted, "Target"), cells(&document, "Table"));
+    assert_eq!(cells(&painted, "Target")[1], cells(&document, "Target")[1]);
+    let xml = xml_of(&kept(&painted, "a painted table"), &slide_part(1), "Target");
+    assert!(!xml.contains("lnSpc"), "{xml}");
 }
 
 /// A changed color of the theme belongs to the place that names it. The digits that it shows are a color of their own wherever else somebody writes

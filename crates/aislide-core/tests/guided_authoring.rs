@@ -733,11 +733,13 @@ fn guided_authoring_overrides_are_visible_and_native_metadata_roundtrips() {
     assert_body_floor(&elements[4],1.0,24.0);
     let detail=elements[4]["children"].as_array().unwrap().iter().find(|child|child["text"]=="Review\nThen act").unwrap();
     assert_eq!(detail["format"]["font_family"],"Arial");
-    assert_eq!(detail["format"]["paragraphs"][0]["line_spacing"],json!({"kind":"percent","value":130000}));
+    assert_eq!(detail["format"]["paragraphs"][0]["line_spacing"],json!({"kind":"percent","value":108333}));
     assert_eq!(detail["format"]["paragraphs"][0]["space_after"],json!({"kind":"percent","value":0}));
     let mut comfortable=input.clone();comfortable["authoring"]["density"]=json!("comfortable");comfortable["authoring"]["spacing"]=json!("standard");
     let alternative=execute_request(json!({"op":"create_guided_presentation","id":"comfortable-authoring","input":comfortable})).unwrap();
     assert_ne!(deck["slides"][0]["elements"],alternative["document"]["deck"]["slides"][0]["elements"]);
+    let standard=alternative["document"]["deck"]["slides"][0]["elements"][4]["children"].as_array().unwrap().iter().find(|child|child["text"]=="Review\nThen act").unwrap();
+    assert_eq!(standard["format"]["paragraphs"][0]["line_spacing"],json!({"kind":"percent","value":95833}));
     let exported=execute_request(json!({"op":"export_presentation","document":created["document"]})).unwrap();
     let reopened=execute_request(json!({"op":"open_presentation","id":"authoring-reopened","base64":exported["base64"]})).unwrap();
     assert_eq!(reopened["document"]["parts"][0]["stale"],false);
@@ -2047,7 +2049,7 @@ fn guided_authoring_table_cells_keep_effective_floor_and_native_editability() {
     assert_body_floor(part,1.0,28.0);
     let table=part["children"].as_array().unwrap().iter().find(|child|child["type"]=="table").unwrap();
     let cells=table["format"]["cells"].as_array().unwrap();assert_eq!(cells.len(),9);
-    for cell in cells {assert_eq!(cell["style"]["text_style"]["font_family"],"Arial");assert_eq!(cell["style"]["text_format"]["paragraphs"][0]["line_spacing"]["value"],130000);}
+    for cell in cells {assert_eq!(cell["style"]["text_style"]["font_family"],"Arial");assert_eq!(cell["style"]["text_format"]["paragraphs"][0]["line_spacing"]["value"],108333);}
     let exported=execute_request(json!({"op":"export_presentation","document":result["document"]})).unwrap();
     let reopened=execute_request(json!({"op":"open_presentation","id":"table-authoring-reopened","base64":exported["base64"]})).unwrap();
     assert_eq!(reopened["document"]["parts"][0]["stale"],false);

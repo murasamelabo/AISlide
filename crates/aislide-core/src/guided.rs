@@ -151,7 +151,7 @@ impl Authoring {
             body_floor: self.body_font_min.unwrap_or(if projection {24.0} else {16.0}),
             headline_size: self.headline_font_size.unwrap_or(if projection {40.0} else {34.0}),
             margin: if compact {48.0} else {64.0}, gap: if relaxed {24.0} else {12.0},
-            line_spacing: if relaxed {130000} else {crate::rich_text::OPEN_PERCENT},
+            line_spacing: crate::rich_text::em_percent(if relaxed {1.3} else {1.15}),
             paragraph_spacing: if compact {0} else {20000}, font_family: self.font_family.as_deref(),
         }
     }

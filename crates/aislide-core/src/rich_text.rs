@@ -151,12 +151,22 @@ pub(crate) fn scale_distances(paragraph: &mut RichParagraph, factor: f64) {
 /// They get no smaller than the text does, and a text that is raised beyond its old size does not widen them.
 pub(crate) fn indent_factor(before: f64, after: f64, scaled: f64) -> f64 { scaled.max((after / before).min(1.0)) }
 
-/// What a line spacing of 100% is, as a multiple of the text size.
-pub(crate) const SINGLE: f64 = 1.0;
+/// What a line spacing of 100% is in PowerPoint, as a multiple of the text size, whatever the typeface is.
+pub(crate) const SINGLE: f64 = 1.2;
 
-/// The line spacing of a text that states none, in 1/1000 percent.
-pub(crate) const OPEN_PERCENT: u32 = 115_000;
+/// The distance of the lines of a text of the model that states none, in 1/1000 percent of the text size.
+const OPEN_EM: f64 = 115_000.0;
+
+/// That distance as a line spacing, in 1/1000 percent of a single line. Files say it for every such text, and it stands for exactly `OPEN_EM`.
+pub(crate) const OPEN_PERCENT: u32 = 95_833;
 pub(crate) const OPEN: Spacing = Spacing::Percent(OPEN_PERCENT);
+
+/// The line spacing of a text in a file for which nobody states one, neither its paragraph nor its parents.
+pub(crate) const UNSTATED: Spacing = Spacing::Percent(100_000);
+
+/// The line spacing in 1/1000 percent that sets lines `multiple` text sizes apart. It is rounded down, so that lines never need more height than
+/// that, and 1.15 is `OPEN_PERCENT`.
+pub(crate) fn em_percent(multiple: f64) -> u32 { (multiple / SINGLE * 100_000.0 + 1e-6) as u32 }
 
 /// The height of one line of text of `size`: a percentage counts in single lines (`SINGLE`), and a text that states nothing has the spacing
 /// `OPEN`. No line is lower than its text, before `reduction`: what a spacing in percent loses in a text that PowerPoint shrank to fit its frame
@@ -164,7 +174,10 @@ pub(crate) const OPEN: Spacing = Spacing::Percent(OPEN_PERCENT);
 /// graph (`graphs::LINE_RESERVE`) have factors of their own; Studio has the same rule in `design.ts`.
 pub(crate) fn line_height(size: f64, spacing: Option<Spacing>, reduction: f64) -> f64 {
     match spacing.unwrap_or(OPEN) {
-        Spacing::Percent(value) => (size * SINGLE * value as f64 / 100000.0).max(size) - size * SINGLE * reduction,
+        Spacing::Percent(value) => {
+            let line = if value == OPEN_PERCENT { size * OPEN_EM / 100_000.0 } else { size * SINGLE * value as f64 / 100_000.0 };
+            line.max(size) - size * SINGLE * reduction
+        }
         Spacing::Points(value) => (value as f64 / 75.0).max(size),
     }
 }
@@ -742,11 +755,26 @@ mod tests {
     fn line_height_counts_percent_in_single_lines() {
         for size in [8.0, 12.5, 24.0, 33.3, 120.0] {
             assert_eq!(line_height(size, None, 0.0), line_height(size, Some(OPEN), 0.0), "{size}: an open spacing");
-            assert_eq!(line_height(size, Some(Spacing::Percent(200_000)), 0.0), size * SINGLE * 2.0, "{size}: two single lines");
+            assert_eq!(line_height(size, None, 0.0), size * 115_000.0 / 100_000.0, "{size}: exactly 1.15 times the text size");
+            assert!((line_height(size, Some(Spacing::Percent(200_000)), 0.0) - size * SINGLE * 2.0).abs() < 1e-9, "{size}: two single lines");
         }
-        assert_eq!(line_height(24.0, None, 0.0), 24.0 * 115_000.0 / 100_000.0);
-        assert_eq!(line_height(24.0, Some(Spacing::Percent(130_000)), 0.0), 24.0 * 130_000.0 / 100_000.0);
-        assert_eq!(line_height(24.0, Some(Spacing::Percent(90_000)), 0.0), 24.0, "no line is lower than its text");
+        for (percent, height) in [(100_000, 28.8), (115_000, 33.12), (90_000, 25.92), (130_000, 37.44)] {
+            assert!((line_height(24.0, Some(Spacing::Percent(percent)), 0.0) - height).abs() < 1e-9, "{percent}");
+        }
+        assert_eq!(line_height(24.0, Some(Spacing::Percent(80_000)), 0.0), 24.0, "no line is lower than its text");
+    }
+
+    /// Composing thinks in text sizes. What it states never gives its lines more height than it asked for, which would cost a frame a pixel or a line.
+    #[test]
+    fn a_distance_in_text_sizes_is_stated_in_single_lines() {
+        assert_eq!(Spacing::Percent(em_percent(1.15)), OPEN);
+        for (multiple, percent) in [(1.0, 83_333), (1.15, 95_833), (1.2, 100_000), (1.25, 104_166), (1.3, 108_333), (1.35, 112_500), (1.4, 116_666)] {
+            assert_eq!(em_percent(multiple), percent, "{multiple}");
+            for size in [12.0, 20.0, 24.0, 48.0, 120.0] {
+                let height = line_height(size, Some(Spacing::Percent(percent)), 0.0);
+                assert!(height <= size * multiple + 1e-9 && size * multiple - height < 0.01, "{multiple} at {size}: {height}");
+            }
+        }
     }
 
     #[test]
@@ -754,8 +782,9 @@ mod tests {
         assert_eq!(line_height(24.0, Some(Spacing::Points(3000)), 0.0), 40.0);
         assert_eq!(line_height(24.0, Some(Spacing::Points(3000)), 0.2), 40.0, "an exact spacing loses nothing");
         assert_eq!(line_height(24.0, Some(Spacing::Points(750)), 0.0), 24.0, "no line is lower than its text");
-        assert_eq!(line_height(24.0, Some(Spacing::Percent(150_000)), 0.25), 30.0);
-        assert_eq!(line_height(24.0, Some(Spacing::Percent(100_000)), 0.25), 18.0, "the reduction comes after the least height");
+        assert!((line_height(24.0, Some(Spacing::Percent(150_000)), 0.25) - 36.0).abs() < 1e-9);
+        assert!((line_height(24.0, Some(Spacing::Percent(100_000)), 0.25) - 21.6).abs() < 1e-9);
+        assert!((line_height(24.0, Some(Spacing::Percent(80_000)), 0.25) - 16.8).abs() < 1e-9, "the reduction comes after the least height");
     }
 
     /// A place that estimates a line and the layout that measures it must not differ by a rounding.
@@ -776,7 +805,7 @@ mod tests {
     #[test]
     fn studio_and_the_playback_have_the_line_height_of_the_core() {
         let studio = include_str!("../../../apps/studio/src/design.ts");
-        assert!(studio.lines().any(|line| line == format!("const SINGLE_LINE = {SINGLE}, OPEN_SPACING = {OPEN_PERCENT}")), "apps/studio/src/design.ts");
+        for own in [format!("const SINGLE_LINE = {SINGLE}, OPEN_SPACING = {OPEN_PERCENT}"), format!("export const OPEN_LINE = {}", open_line(1.0))] { assert!(studio.lines().any(|line| line == own), "apps/studio/src/design.ts: {own}"); }
         let playback = include_str!("../../../apps/office-content/runtime.css");
         let rules: Vec<_> = playback.split(".aislide-interactive__text {").skip(1).filter_map(|rule| rule.split('}').next()).collect();
         assert!(rules.iter().any(|rule| rule.contains(&format!("line-height: {};", open_line(1.0)))), "apps/office-content/runtime.css: {rules:?}");

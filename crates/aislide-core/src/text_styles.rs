@@ -13,7 +13,7 @@
 //! not (`settle`). The model then shows a text as PowerPoint does, and the writer (`native_text`) keeps what a text inherits out of the
 //! file by comparing with the parents again.
 
-use crate::{design::ColorMap, document::ImportedOrigin, model::{Bullet, Deck, Element, Placeholder, PlaceholderKind, Slide, TextAlign, TextFormat, TextPadding, VerticalAlign, element_list}, native::{A, P, child}, native_color::Palette, package::Package, shape_style::{Look as ShapeLook, Looks, Outside}, rich_text::{RichParagraph, RichRun, RunStyle, Spacing, TabAlign, TabStop, OPEN}, Error, Result};
+use crate::{design::ColorMap, document::ImportedOrigin, model::{Bullet, Deck, Element, Placeholder, PlaceholderKind, Slide, TextAlign, TextFormat, TextPadding, VerticalAlign, element_list}, native::{A, P, child}, native_color::Palette, package::Package, shape_style::{Look as ShapeLook, Looks, Outside}, rich_text::{RichParagraph, RichRun, RunStyle, Spacing, TabAlign, TabStop, OPEN, UNSTATED}, Error, Result};
 use roxmltree::Node;
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, rc::Rc};
 
@@ -153,16 +153,16 @@ impl Level {
 
     pub(crate) fn symbol_font(&self) -> Option<&str> { self.marker_font.as_deref().filter(|font| of_symbols(font)) }
 
-    /// How a paragraph looks that states nothing against this level.
+    /// How a paragraph looks that states nothing against this level. Where nobody states a line spacing, PowerPoint sets single lines.
     pub(crate) fn look(&self) -> Look {
         let shown = |spacing: Option<Spacing>| spacing.filter(|spacing| !matches!(spacing, Spacing::Percent(0) | Spacing::Points(0)));
-        Look { alignment: self.alignment.unwrap_or_default(), marker: self.drawn_marker(), marker_color: self.marker_color.clone().filter(|color| !color.is_empty()), margin: self.margin.unwrap_or(0), indent: self.indent.unwrap_or(0), line: self.line, before: shown(self.before), after: shown(self.after), tabs: self.tabs.clone().unwrap_or_default(), run: self.run.complete() }
+        Look { alignment: self.alignment.unwrap_or_default(), marker: self.drawn_marker(), marker_color: self.marker_color.clone().filter(|color| !color.is_empty()), margin: self.margin.unwrap_or(0), indent: self.indent.unwrap_or(0), line: self.line.or(Some(UNSTATED)), before: shown(self.before), after: shown(self.after), tabs: self.tabs.clone().unwrap_or_default(), run: self.run.complete() }
     }
 }
 
-/// How a paragraph looks: every value that shows, for its bullet and for characters that state nothing themselves. `line` is `None` where
-/// nobody states a line spacing; spacing around the paragraph is `None` where there is none, and `marker_color` where a bullet has the color
-/// of its text. A level says the color of a bullet even where it has none: a paragraph that has one takes it.
+/// How a paragraph looks: every value that shows, for its bullet and for characters that state nothing themselves. `line` is `None` only for a
+/// paragraph of the model that leaves its line spacing open; spacing around the paragraph is `None` where there is none, and `marker_color`
+/// where a bullet has the color of its text. A level says the color of a bullet even where it has none: a paragraph that has one takes it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look { pub alignment: TextAlign, pub marker: Marker, pub marker_color: Option<String>, pub margin: i32, pub indent: i32, pub line: Option<Spacing>, pub before: Option<Spacing>, pub after: Option<Spacing>, pub tabs: Vec<TabStop>, pub run: RunStyle }
 
@@ -601,12 +601,15 @@ fn same_xml(one: Node<'_, '_>, other: Node<'_, '_>) -> bool {
         && mine.len() == others.len() && mine.into_iter().zip(others).all(|(mine, its)| one.document().get_node(mine).zip(other.document().get_node(its)).is_some_and(|(mine, its)| same_xml(mine, its)))
 }
 
-/// The size of the bodies on a master in hundredths of a point where they have the style that AISlide gives them (`pptx::body_style`), whatever
-/// size that is.
-pub(crate) fn own_body_size(style: Node<'_, '_>) -> Option<u32> {
+/// The size of the bodies on a master in hundredths of a point and the distance of their lines, where they have the style that AISlide gives them
+/// (`pptx::body_style`), whatever size that is. The lines of the versions before are at 135%.
+pub(crate) fn own_body(style: Node<'_, '_>) -> Option<(u32, Spacing)> {
     let size = child(style, A, "lvl1pPr").and_then(|level| child(level, A, "defRPr")).and_then(|run| integer(run, "sz")).and_then(|size| u32::try_from(size).ok())?;
-    let own = (100..=400_000).contains(&size).then(|| crate::pptx::body_style(size))?;
-    roxmltree::Document::parse(&own).is_ok_and(|own| child(own.root_element(), P, "bodyStyle").is_some_and(|own| same_xml(own, style))).then_some(size)
+    if !(100..=400_000).contains(&size) { return None; }
+    [crate::pptx::body_lines(), Spacing::Percent(135_000)].into_iter().find(|lines| {
+        let own = crate::pptx::body_style(size, *lines);
+        roxmltree::Document::parse(&own).is_ok_and(|own| child(own.root_element(), P, "bodyStyle").is_some_and(|own| same_xml(own, style)))
+    }).map(|lines| (size, lines))
 }
 
 /// Whether these are the text styles that AISlide gives a master of its own (`pptx::text_styles`): a size, a color and a font for the first
@@ -618,7 +621,7 @@ pub(crate) fn written_by_aislide(styles: Node<'_, '_>) -> bool {
     ["titleStyle", "bodyStyle", "otherStyle"].into_iter().all(|name| {
         let (Some(style), Some(own)) = (child(styles, P, name), child(own.root_element(), P, name)) else { return false };
         // The versions before gave the bodies no more than the other texts.
-        name == "bodyStyle" && own_body_size(style).is_some() || same_xml(own, style)
+        name == "bodyStyle" && own_body(style).is_some() || same_xml(own, style)
     })
 }
 
@@ -644,8 +647,9 @@ impl Parents {
     }
 }
 
-/// What a text takes from its parents, without its own list style. `plain` tells that its master has the text styles of AISlide.
-struct Chain { parents: Parents, body: Body, spot: Option<Spot>, outside: Outside, plain: bool }
+/// What a text takes from its parents, without its own list style. `placeholder` tells whether the text is one, and `plain` that its master has the
+/// text styles of AISlide.
+struct Chain { parents: Parents, body: Body, spot: Option<Spot>, outside: Outside, placeholder: bool, plain: bool }
 
 /// What a text takes from its parents, for the writer. `parents` are those with the style of its shape, where it has one. `placeholder` tells
 /// whether the text is one.
@@ -769,7 +773,7 @@ impl TextStyles {
         for parent in [from_layout, from_master].into_iter().flatten() { body = body.or(&parent.body); outside = outside.or(parent.outside); }
         let looks = levels.iter().map(Level::look).collect();
         let spot = [from_layout, from_master].into_iter().flatten().find_map(|parent| parent.spot);
-        let chain = Rc::new(Chain { parents: Parents { levels, looks }, body, spot, outside, plain: master.is_some_and(|master| master.plain) });
+        let chain = Rc::new(Chain { parents: Parents { levels, looks }, body, spot, outside, placeholder: placeholder.is_some(), plain: master.is_some_and(|master| master.plain) });
         self.chains.borrow_mut().insert(key, Rc::clone(&chain));
         chain
     }
@@ -781,7 +785,12 @@ struct OwnRun { text: String, own: Characters, field: Option<crate::fields::Fiel
 /// paragraph before it (`continued`).
 struct OwnParagraph { level: usize, own: Level, runs: Vec<OwnRun>, continued: bool }
 
-impl OwnParagraph { fn shows(&self) -> bool { self.runs.iter().any(|run| !run.text.is_empty()) } }
+impl OwnParagraph {
+    fn shows(&self) -> bool { self.runs.iter().any(|run| !run.text.is_empty()) }
+
+    /// Whether nobody says how far its lines are apart: neither the paragraph nor these parents.
+    fn unspaced(&self, parents: &Parents) -> bool { self.own.line.is_none() && parents.levels[self.level].line.is_none() }
+}
 
 /// What a text states itself.
 struct Own { reference: Option<Characters>, list: Option<Levels>, body: Body, paragraphs: Vec<OwnParagraph>, breaks: bool, objects: bool, valid: bool }
@@ -816,15 +825,15 @@ impl Own {
     }
 
     /// Whether the text states what AISlide states for every text it writes. AISlide leaves out the margin and the indent of a paragraph
-    /// without a bullet, and gives an empty paragraph no more than its size. The space around a paragraph and the color of its bullet it
-    /// states where `parents`, which a placeholder has, would give another one. PowerPoint leaves a shape without words with nothing but a size as well:
-    /// the words that come into it take their color and their font from the style of the shape.
+    /// without a bullet, and gives an empty paragraph no more than its size and its line spacing. The space around a paragraph and the color of its
+    /// bullet it states where `parents`, which a placeholder has, would give another one. PowerPoint leaves a shape without words with nothing but a
+    /// size: the words that come into it take their color and their font from the style of the shape.
     fn complete(&self, parents: Option<&Parents>) -> bool {
         let open = self.reference.is_some() && !self.paragraphs.iter().any(OwnParagraph::shows);
         self.paragraphs.iter().all(|paragraph| {
             let level = match &self.list { Some(list) => paragraph.own.clone().or(&list[paragraph.level]), None => paragraph.own.clone() };
             let style = |run: &OwnRun| run.own.clone().or(&level.run).style;
-            if !paragraph.shows() { return paragraph.runs.iter().map(style).all(|style| style.font_size.is_some() && (!open || style.color.is_some() && style.font_family.is_some())); }
+            if !paragraph.shows() { return level.line.is_some() && paragraph.runs.iter().map(style).all(|style| style.font_size.is_some() && (!open || style.color.is_some() && style.font_family.is_some())); }
             let listed = match level.marker { None => return false, Some(Marker::None) => true, Some(_) => level.margin.is_some() && level.indent.is_some() && level.symbol_font().is_none() };
             let given = parents.map(|parents| &parents.levels[paragraph.level]);
             let spaced = given.is_none_or(|given| (level.before.is_some() || given.before.is_none()) && (level.after.is_some() || given.after.is_none()));
@@ -836,8 +845,16 @@ impl Own {
         })
     }
 
-    /// What the parents give the paragraphs, below the style and the list style of the shape.
-    fn below(&self, chain: &Chain) -> Parents { chain.parents.below(self.reference.clone()).with(self.list.as_ref()).into_owned() }
+    /// What the parents give the paragraphs, below the style and the list style of the shape. A text that states what AISlide states, and one of which
+    /// all lines are `OPEN` apart, means that distance wherever it leaves one open: its paragraphs take it where no parent states another one.
+    fn below(&self, chain: &Chain) -> Parents {
+        let mut parents = chain.parents.below(self.reference.clone()).with(self.list.as_ref()).into_owned();
+        let open = self.complete(chain.placeholder.then_some(&chain.parents)) || self.paragraphs.iter().all(|paragraph| paragraph.own.line.or(parents.levels[paragraph.level].line) == Some(OPEN));
+        if open {
+            for (level, look) in parents.levels.iter_mut().zip(&mut parents.looks).filter(|(level, _)| level.line.is_none()) { (level.line, look.line) = (Some(OPEN), Some(OPEN)); }
+        }
+        parents
+    }
 
     /// The insets of the text at a place of the deck, in pixels. `overhang` is that of `native::before_cut`.
     fn padding(&self, chain: &Chain, element: &Element, overhang: [f64; 4]) -> TextPadding {
@@ -852,6 +869,27 @@ impl Own {
             let runs = paragraph.runs.iter().map(|run| Run { text: run.text.clone(), style: run.own.clone().or(&level.run).complete(), field: run.field.clone() }).collect();
             Paragraph { level: paragraph.level as u8, look, runs, continued: paragraph.continued }
         }).collect()
+    }
+
+    /// `plain` with single lines where nobody states a line spacing: one that is open in the model is `OPEN`. Beside such a paragraph another one says
+    /// `OPEN` where the file does, for an edit gives the open values of the text what it inherits (`settle`).
+    fn spaced(&self, text: &str, plain: &Style, parents: &Parents) -> Style {
+        let mut lines = crate::rich_text::paragraphs(text, &plain.3);
+        let mut set = false;
+        if lines.len() == self.paragraphs.len() {
+            for (line, own) in lines.iter_mut().zip(&self.paragraphs) {
+                if own.continued || line.line_spacing.is_some() || parents.levels[own.level].line.is_some() { continue; }
+                line.line_spacing = Some(own.own.line.unwrap_or(UNSTATED));
+                set = true;
+            }
+        } else if self.paragraphs.iter().all(|own| own.unspaced(parents)) {
+            // A line feed within a run makes two lines of a paragraph.
+            for line in &mut lines { line.line_spacing.get_or_insert(UNSTATED); }
+            set = true;
+        }
+        let mut spaced = plain.clone();
+        if set && crate::rich_text::validate_paragraphs(&lines).is_ok() { spaced.3.paragraphs = lines; }
+        spaced
     }
 
     /// The style of the frame: what a paragraph of the first level inherits. A value that all of the text shows and that a part of it states
@@ -977,7 +1015,7 @@ pub(crate) fn style(element: &Element) -> Option<(&str, Style)> {
     }
 }
 
-/// Whether two readings of a text show the same. An open line spacing is drawn as 115%, a text without a language is Japanese, and an empty
+/// Whether two readings of a text show the same. An open line spacing is drawn as `OPEN`, a text without a language is Japanese, and an empty
 /// run shows only its height. The older reading has no languages where it could not read the runs. `frame` tells whether the style of the
 /// text element counts as well, which no paragraph has to show.
 pub(crate) fn same(text: &str, plain: &Style, chained: &Style, frame: bool) -> bool {
@@ -1019,7 +1057,8 @@ fn settled(text: &str, (size, color, bold, format): &Style, levels: &[Look]) -> 
     let paragraphs = crate::rich_text::paragraphs(text, format);
     let mut next = paragraphs.clone();
     settle_all(&mut next, &frame, levels);
-    next == paragraphs
+    // A text with more paragraphs than the model takes cannot say more either.
+    next == paragraphs || crate::rich_text::validate_paragraphs(&next).is_err()
 }
 
 /// The paragraphs of a text of the file with what they take from these parents.
@@ -1115,10 +1154,17 @@ impl TextStyles {
         let paragraphs: Vec<_> = resolved.iter().map(|paragraph| sparse(paragraph, &frame, &parents.looks)).collect();
         let open = |paragraph: &RichParagraph| paragraph.runs.len() == 1 && *paragraph == RichParagraph { runs: vec![RichRun { text: paragraph.runs[0].text.clone(), ..Default::default() }], ..Default::default() };
         if !paragraphs.iter().all(open) && crate::rich_text::validate_paragraphs(&paragraphs).is_ok() && crate::rich_text::plain_text(&paragraphs) == text { format.paragraphs = paragraphs; }
-        let chained = (frame.size(), frame.run.color.clone().unwrap_or_else(text_color), frame.run.bold.unwrap_or(false), format);
-        // On a master of AISlide the older reading stays wherever it shows the same.
+        let mut chained = (frame.size(), frame.run.color.clone().unwrap_or_else(text_color), frame.run.bold.unwrap_or(false), format);
+        // On a master of AISlide the older reading stays wherever it shows the same, but for the lines of which nobody says how far they are apart.
         let frame = !(chain.plain && tag == "sld");
-        if autofit.is_none() && same(&text, plain, &chained, frame) && settled(&text, plain, &parents.looks) { return None; }
+        let mut stated = chained.clone();
+        for (paragraph, own) in stated.3.paragraphs.iter_mut().zip(&own.paragraphs) { if own.unspaced(&parents) { paragraph.line_spacing = None; } }
+        // Neither `plain` nor a text whose paragraphs are not those of the model tells where nobody states a line spacing.
+        let spaced = own.spaced(&text, plain, &parents);
+        if autofit.is_none() && same(&text, plain, &stated, frame) && settled(&text, &spaced, &parents.looks) {
+            if spaced == *plain { return None; }
+            chained = spaced;
+        } else if chained.3.paragraphs.is_empty() { chained = own.spaced(&text, &chained, &parents); }
         crate::reading::touch();
         if tag != "sld" { self.design_differs.set(true); }
         Some(chained)

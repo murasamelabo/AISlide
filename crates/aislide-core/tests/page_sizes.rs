@@ -657,6 +657,28 @@ fn a_file_with_rounded_sizes_takes_all_its_levels_to_another_page() {
     }
 }
 
+/// The bodies on the master of an earlier file have lines that are further apart. They are known as those of AISlide: their size goes along with the page, and
+/// the distance stays.
+#[test]
+fn the_bodies_of_an_earlier_file_keep_the_distance_of_their_lines_on_another_page() {
+    let part = "ppt/slideMasters/slideMaster1.xml";
+    let package = |document: &Value| Package::open(STANDARD.decode(request(json!({"op":"export_presentation","document":document}))["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let bodies = |package: &Package| {
+        let style = package.text(part).unwrap().split_once("<p:bodyStyle>").unwrap().1.split_once("</p:bodyStyle>").unwrap().0.to_owned();
+        let size: f64 = style.split_once("<a:defRPr sz=\"").unwrap().1.split_once('"').unwrap().0.parse().unwrap();
+        (size, style.matches("<a:spcPct val=\"135000\"/>").count())
+    };
+    let mut earlier = package(&created(json!({"design_preset":"trust"})));
+    let xml = earlier.text(part).unwrap().replace("<a:spcPct val=\"112500\"/>", "<a:spcPct val=\"135000\"/>");
+    earlier.replace_part(part, xml.into_bytes()).unwrap();
+    let (size, count) = bodies(&earlier);
+    assert_eq!(count, 5);
+    let bytes = earlier.save().unwrap();
+    let opened = request(json!({"op":"open_presentation","id":"earlier","base64":STANDARD.encode(&bytes)}))["document"].clone();
+    assert_eq!(STANDARD.decode(request(json!({"op":"export_presentation","document":opened}))["base64"].as_str().unwrap()).unwrap(), bytes);
+    assert_eq!(bodies(&package(&resized(&opened, [1920, 1080]))), (size * 1.5, 5));
+}
+
 /// What is drawn in a part, without the words of its title and without the IDs, which follow from all of its definition. A file says more about its texts than a
 /// new drawing does, so of a `saved` one only the frames and the sizes count.
 fn drawn(document: &Value, saved: bool) -> Vec<Value> {
