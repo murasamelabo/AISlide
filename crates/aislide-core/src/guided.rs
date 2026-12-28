@@ -1,4 +1,4 @@
-﻿use crate::{document::Document, model::{Deck, Element, TextAlign, TextFormat, valid_text}, parts::{PartSpec, state::{AuthoredText, PartInstance, TextFinish}}, Error, Result};
+﻿use crate::{document::Document, model::{Deck, Element, Slide, TextAlign, TextFormat, valid_text}, parts::{PartSpec, state::{AuthoredText, PartInstance, TextFinish}}, review::ElementAccessibility, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -681,6 +681,12 @@ impl DescriptionForm {
     pub(crate) fn of_language(language: &str) -> Self {
         if language.split(['-', '_']).next().is_some_and(|primary| primary.eq_ignore_ascii_case("ja")) { Self::Japanese } else { Self::English }
     }
+
+    /// The form for a slide of a deck in this language. Where nothing says that, the words on the slide tell it.
+    fn of_slide(slide: &Slide, language: Option<&str>) -> Self {
+        let written = || crate::model::element_list(&slide.elements).into_iter().map(crate::report_names::words).fold(slide.title.clone(), |written, words| written + &words);
+        Self::of_language(language.unwrap_or_else(|| crate::composition_pattern::language(&written())))
+    }
 }
 
 fn bounded_description(value: &str, limit: usize, form: DescriptionForm) -> String {
@@ -700,13 +706,23 @@ fn japanese_sentences(sentences: &[String]) -> String {
 /// What the description of a diagram says about its edges, one item for each edge that has something to say (issue 138). A node or an
 /// edge without a label is not written: an unlabeled edge has no `()`, an unlabeled node leaves its end out, and an edge between two
 /// unlabeled nodes is its label alone. An edge that would leave only the name of one node (the vertical line under a participant of a
-/// sequence drawn with unlabeled helper nodes), or nothing, is no item: the node's label is already among the labels.
-fn connection_items(graph: &crate::graphs::GraphSpec, form: DescriptionForm) -> Vec<String> {
+/// sequence drawn with unlabeled helper nodes), or nothing, is no item: the node's label is already among the labels. Where somebody has written
+/// another label into the drawing `root`, that is the one that counts, as among the labels.
+fn connection_items(root: &Element, graph: &crate::graphs::GraphSpec, form: DescriptionForm) -> Vec<String> {
+    let (prefix, drawn) = (crate::graphs::name_prefix(root.bounds().0), crate::model::element_list(std::slice::from_ref(root)));
+    let shown = |role: &str, id: &str, label: &str, detail: &str| -> String {
+        let (name, bare) = (format!("{prefix}-{role}-{id}"), |text: &str| text.split_whitespace().collect::<String>());
+        let Some(Element::Text { text, .. } | Element::Shape { text, .. }) = drawn.iter().copied().find(|element| element.bounds().0 == name) else { return label.to_owned(); };
+        if bare(text) == bare(label) + &bare(detail) { return label.to_owned(); }
+        // The detail of a node stands below its label.
+        let lines = text.lines().count().saturating_sub(detail.lines().count()).max(1);
+        text.lines().take(lines).collect::<Vec<_>>().join(" ")
+    };
     graph.edges.iter().filter_map(|edge| {
-        let label = |id: &str| graph.nodes.iter().find(|node| node.id == id).map_or(id.to_owned(), |node| node.label.clone());
-        let (source, target) = (label(&edge.source), label(&edge.target));
+        let label = |id: &str| graph.nodes.iter().find(|node| node.id == id).map_or(id.to_owned(), |node| shown("n", id, &node.label, node.detail.as_deref().unwrap_or_default()));
+        let (source, target, text) = (label(&edge.source), label(&edge.target), shown("et", &edge.id, &edge.label, ""));
         let japanese = form == DescriptionForm::Japanese;
-        match (source.trim(), target.trim(), edge.label.trim()) {
+        match (source.trim(), target.trim(), text.trim()) {
             ("", "", "") | (_, "", "") | ("", _, "") => None,
             (source, target, "") => Some(if japanese { format!("{source}から{target}へ") } else { format!("{source} -> {target}") }),
             ("", "", text) => Some(text.to_owned()),
@@ -756,7 +772,7 @@ struct DescribedData<'a> {
 
 /// The descriptions of the groups and charts among `elements` and below them, by element ID, in `form`. `context` opens each description;
 /// `title` and `subtitle` are the texts that it already holds, so they are not repeated among the labels.
-fn visual_descriptions(elements: &[Element], form: DescriptionForm, title: &str, subtitle: &str, context: &str, data: &DescribedData<'_>) -> BTreeMap<String, crate::review::ElementAccessibility> {
+fn visual_descriptions(elements: &[Element], form: DescriptionForm, title: &str, subtitle: &str, context: &str, data: &DescribedData<'_>) -> BTreeMap<String, ElementAccessibility> {
     let japanese = form == DescriptionForm::Japanese;
     let series_values = |categories: &[String], series: &[crate::model::ChartSeries]| -> Vec<String> {
         series.iter().map(|series| format!("{}{}{}", series.name, if japanese { "：" } else { ": " }, categories.iter().zip(&series.values)
@@ -809,7 +825,7 @@ fn visual_descriptions(elements: &[Element], form: DescriptionForm, title: &str,
             }
             _ => continue,
         };
-        descriptions.insert(element.bounds().0.to_owned(), crate::review::ElementAccessibility {
+        descriptions.insert(element.bounds().0.to_owned(), ElementAccessibility {
             title: Some(bounded_description(title, 500, form)),
             description: Some(bounded_description(&description, 4000, form)),
             decorative: None,
@@ -822,11 +838,12 @@ fn visual_descriptions(elements: &[Element], form: DescriptionForm, title: &str,
 /// The descriptions that the core writes for the root group of a part and the groups and charts in it, from the part's definition and
 /// what it drew, in `form`: the title and subtitle, then the labels (for a matrix, its rows with their columns), a chart's axes and
 /// values, and a diagram's connections. Guided creation writes them in the form of the deck's language, `update_part` writes them
-/// again (`rebuilt_description_form`), and opening a presentation recognises them in every form (`DescriptionForm::ALL`).
-pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec, form: DescriptionForm) -> BTreeMap<String, crate::review::ElementAccessibility> {
+/// again (`rebuilt_description_form`), and opening a presentation recognises them in every form (`DescriptionForm::ALL`). A part without a title
+/// is described by `heading`, the title of its slide.
+pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec, heading: &str, form: DescriptionForm) -> BTreeMap<String, ElementAccessibility> {
     let japanese = form == DescriptionForm::Japanese;
-    let title = spec.title.as_str();
-    let context = if spec.subtitle.trim().is_empty() { title.to_owned() } else if japanese { format!("{}（{}）", spec.title, spec.subtitle) } else { format!("{}; {}", spec.title, spec.subtitle) };
+    let title = if spec.title.trim().is_empty() { heading } else { spec.title.as_str() };
+    let context = if spec.subtitle.trim().is_empty() { title.to_owned() } else if japanese { format!("{title}（{}）", spec.subtitle) } else { format!("{title}; {}", spec.subtitle) };
     let relation = |label: &str, cells: Vec<String>| format!("{label}{}{}", if japanese { "：" } else { ": " }, cells.join(if japanese { "、" } else { "; " }));
     let matrix = match &spec.data {
         crate::parts::PartData::Raci { roles, tasks, .. } => Some(tasks.iter().map(|task| relation(&task.label, roles.iter().zip(&task.assignments).map(|(role, value)| format!("{role} = {value}")).collect())).collect()),
@@ -836,7 +853,7 @@ pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec, form: De
         _ => None,
     };
     let axes = if let crate::parts::PartData::Chart { x_axis, y_axis, .. } = &spec.data { Some((x_axis.as_str(), y_axis.as_str())) } else { None };
-    let connections = if let crate::parts::PartData::Diagram { graph } = &spec.data { connection_items(graph, form) } else { Vec::new() };
+    let connections = if let crate::parts::PartData::Diagram { graph } = &spec.data { connection_items(root, graph, form) } else { Vec::new() };
     let sequence = if let crate::parts::PartData::Sequence { participants, messages } = &spec.data { Some(sequence_items(participants, messages, form)) } else { None };
     visual_descriptions(std::slice::from_ref(root), form, title, &spec.subtitle, &context, &DescribedData { matrix, axes, connections, sequence, sentences: crate::parts::described(spec, japanese) })
 }
@@ -847,19 +864,81 @@ pub(crate) fn part_visual_descriptions(root: &Element, spec: &PartSpec, form: De
 /// (`previous`, `old`), exactly a description that is marked generated.
 pub(crate) fn rebuilt_description_form(record_language: Option<&str>, review: &crate::review::SlideReview, previous: &Element, old: &PartSpec) -> DescriptionForm {
     if let Some(language) = record_language { return DescriptionForm::of_language(language); }
-    DescriptionForm::ALL.into_iter().find(|form| part_visual_descriptions(previous, old, *form).iter()
+    let heading = review.accessibility.get(previous.bounds().0).and_then(|root| root.title.as_deref()).unwrap_or_default();
+    DescriptionForm::ALL.into_iter().find(|form| part_visual_descriptions(previous, old, heading, *form).iter()
         .any(|(id, core)| review.accessibility.get(id).is_some_and(|existing| existing.generated && existing.description == core.description)))
         .unwrap_or(DescriptionForm::English)
 }
 
-fn describe_visuals(slide: &mut crate::model::Slide, spec: Option<&PartSpec>, form: DescriptionForm) -> Result<()> {
-    let descriptions = match spec {
-        Some(spec) => slide.elements.iter().filter(|element| matches!(element, Element::Group { .. } | Element::Chart { .. })).flat_map(|element| part_visual_descriptions(element, spec, form)).collect::<Vec<_>>(),
-        // A slide without a part (the decision tables) is described by its title and the texts of its groups.
-        None => visual_descriptions(&slide.elements, form, &slide.title, "", &slide.title, &DescribedData::default()).into_iter().collect(),
-    };
-    for (id, metadata) in descriptions { crate::review::set_accessibility_on_slide(slide, &id, Some(metadata))?; }
-    Ok(())
+/// The descriptions of what stands on a slide as one element: of a part by its definition, and of any other group or chart by the title of the slide and what it draws.
+fn element_descriptions(element: &Element, slide: &str, parts: &[PartInstance], heading: &str, form: DescriptionForm) -> BTreeMap<String, ElementAccessibility> {
+    match parts.iter().find(|part| part.slide_id == slide && part.element_id == element.bounds().0) {
+        Some(part) => part_visual_descriptions(element, &part.spec, heading, form),
+        None => visual_descriptions(std::slice::from_ref(element), form, heading, "", heading, &DescribedData::default()),
+    }
+}
+
+fn slide_descriptions(slide: &Slide, parts: &[PartInstance], form: DescriptionForm) -> BTreeMap<String, ElementAccessibility> {
+    slide.elements.iter().flat_map(|element| element_descriptions(element, &slide.id, parts, &slide.title, form)).collect()
+}
+
+/// Writes what somebody hears who does not see a slide that the core has made: the descriptions of its groups and charts, and which cells of its tables are headers. What is set
+/// already stays. `language` is that of the deck, if the document says it.
+pub(crate) fn describe(slide: &mut Slide, parts: &[PartInstance], language: Option<&str>) {
+    let descriptions = slide_descriptions(slide, parts, DescriptionForm::of_slide(slide, language));
+    let tables = crate::model::element_list(&slide.elements).into_iter().filter(|element| matches!(element, Element::Table { .. }));
+    let headers: Vec<_> = tables.filter_map(|table| Some((table.bounds().0.to_owned(), crate::parts::state::headers_of(slide, parts, table.bounds().0)?))).collect();
+    if descriptions.is_empty() && headers.is_empty() { return; }
+    let review = slide.review.get_or_insert_with(Default::default);
+    for (id, description) in descriptions { review.accessibility.entry(id).or_insert(description); }
+    for (id, headers) in headers { review.table_headers.entry(id).or_insert(headers); }
+}
+
+/// Writes the descriptions of the core on a slide again, for what is on it by now. `language` as in `describe`.
+pub(crate) fn describe_again(slide: &mut Slide, parts: &[PartInstance], language: Option<&str>) {
+    let now = slide_descriptions(slide, parts, DescriptionForm::of_slide(slide, language));
+    for (id, metadata) in slide.review.iter_mut().flat_map(|review| &mut review.accessibility).filter(|(_, metadata)| metadata.generated) {
+        if let Some(description) = now.get(id) { metadata.clone_from(description); }
+    }
+}
+
+/// Keeps the descriptions of the core true over an edit of `document` that has made `deck` and `parts`: one that told what was there tells what is there now, in its language.
+pub(crate) fn follow_descriptions(document: &Document, deck: &mut Deck, parts: &[PartInstance]) {
+    for slide in &mut deck.slides {
+        if !slide.review.as_ref().is_some_and(|review| review.accessibility.values().any(|metadata| metadata.generated)) { continue; }
+        let Some(before) = document.deck.slides.iter().find(|before| before.id == slide.id) else { continue; };
+        // A drawing that is no part any more keeps what its definition said.
+        let former: Vec<_> = document.parts.iter().filter(|part| part.slide_id == slide.id && parts.iter().any(|next| next.slide_id == slide.id && next.element_id == part.element_id)).cloned().collect();
+        for form in DescriptionForm::ALL {
+            let was = slide_descriptions(before, &former, form);
+            let told: Vec<String> = slide.review.iter().flat_map(|review| &review.accessibility).filter(|(id, metadata)| metadata.generated && was.get(*id) == Some(*metadata)).map(|(id, _)| id.clone()).collect();
+            if told.is_empty() { continue; }
+            let now = slide_descriptions(slide, parts, form);
+            for (id, metadata) in slide.review.iter_mut().flat_map(|review| &mut review.accessibility).filter(|(id, _)| told.contains(id)) {
+                if let Some(description) = now.get(id) { metadata.clone_from(description); }
+            }
+        }
+    }
+}
+
+/// A PPTX does not store `generated`, so the descriptions of a reopened deck have lost it. Opening a presentation gives the mark back to each description of a group or a chart
+/// that is exactly what the core writes. From then on, client writes decide the mark like any other (`review::settle_generated`): a description that a client writes, even back
+/// to the core's text, is the user's, and `update_part` keeps it.
+///
+/// "What the core writes" is the Japanese and the English form, whatever the language of the deck, under the title that the description has itself.
+pub(crate) fn restore_generated_accessibility(deck: &mut Deck, parts: &[PartInstance]) {
+    for slide in &mut deck.slides {
+        let Some(review) = slide.review.as_mut().filter(|review| !review.accessibility.is_empty()) else { continue; };
+        for element in &slide.elements {
+            let headings: BTreeSet<String> = crate::model::element_list(std::slice::from_ref(element)).into_iter().filter_map(|element| review.accessibility.get(element.bounds().0)?.title.clone()).collect();
+            for (heading, form) in headings.iter().flat_map(|heading| DescriptionForm::ALL.map(|form| (heading, form))) {
+                for (id, core) in element_descriptions(element, &slide.id, parts, heading, form) {
+                    let Some(existing) = review.accessibility.get_mut(&id) else { continue; };
+                    if existing.decorative.is_none() && existing.title == core.title && existing.description == core.description { existing.generated = true; }
+                }
+            }
+        }
+    }
 }
 
 /// The theme of a guided deck. What the input checks reject (a brand color that is not six hex digits, an unusable font family)
@@ -1217,11 +1296,8 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
         }}
         let notes=slide_notes(input,slide,&citations)?;
         let mut page=serde_json::from_value(json!({"id":slide.id,"title":slide.headline,"background":"@lt1","layout_id":LAYOUT_ID,"inherit_background":true,"elements":elements,"notes":notes}))?;
-        describe_visuals(&mut page,specs[index].as_ref(),DescriptionForm::of_language(&input.language))?;
+        describe(&mut page,part.as_slice(),Some(&input.language));
         crate::parts::state::declare_decoration(&mut page.review,&decorative);
-        if let (Some(spec),Some(part_element))=(specs[index].as_ref(),page.elements.get(4)) {
-            crate::parts::state::declare_table_headers(&mut page.review,spec,part_element);
-        }
         Ok(Built{page,part,locations,warnings:notices})
     };
     for (index,slide) in input.slides.iter().enumerate() {

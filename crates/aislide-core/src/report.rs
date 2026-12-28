@@ -447,7 +447,7 @@ pub(crate) fn shell(deck: &Deck) -> Deck {
 
 /// The slides that a report has without a design, on the pages, in the theme and with the fonts of the deck `shell`, which has none yet.
 pub(crate) fn at_fixed_places(report: &ReportInput, shell: Deck) -> Result<CompiledReport> {
-    let mut compiled = compile_report(report)?;
+    let mut compiled = fixed(report)?;
     crate::canvas::fit_slides(&mut compiled.deck, (shell.width, shell.height));
     if let Some(design) = shell.design {
         if design.theme != Default::default() { compiled.deck = crate::design::apply_theme(compiled.deck, design.theme.clone())?; }
@@ -521,7 +521,68 @@ fn complete(deck: &mut Deck, before: &Deck) -> Result<()> {
     crate::fields::complete(deck, slides, |layout, template| !crate::fields::chosen(layout, template) || crate::fields::shows(before, template), true)
 }
 
+/// Compiles a report without a design, and says which of its texts have no room.
 pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
+    let mut compiled = fixed(report)?;
+    compiled.issues.extend(misfits(&*crate::ids::filled(report)?, &compiled.deck, compiled.deck.slides.iter()));
+    Ok(compiled)
+}
+
+/// The texts of these slides of `deck` that have no room at their fixed places, each with its field in the report, or with its element where the slide has other words by hand. An export
+/// refuses such a text. Of a table the first cell is told, and what the slides have in common once.
+pub(crate) fn misfits<'a>(report: &ReportInput, deck: &Deck, slides: impl Iterator<Item = &'a Slide>) -> Vec<Issue> {
+    let (mut told, mut issues, mut slides) = (std::collections::BTreeSet::new(), Vec::new(), slides.peekable());
+    if slides.peek().is_none() { return issues; }
+    let (mut page, bare) = (Deck { title: deck.title.clone(), ..shell(deck) }, |text: &str| text.split_whitespace().collect::<String>());
+    for slide in slides {
+        let Some(index) = report.sections.iter().position(|section| section.id == slide.id) else { continue; };
+        page.slides = vec![slide.clone()];
+        // Where no font is installed nothing can be measured, and the export says that.
+        let Ok(measured) = crate::layout::measure_layout(&page) else { continue; };
+        for text in measured.measurements.iter().filter(|text| text.overflow && text.slide_id == slide.id) {
+            let (name, cell) = text.element_id.split_once('[').unwrap_or((text.element_id.as_str(), ""));
+            let cell = cell.trim_end_matches(']').split_once(',').and_then(|(row, column)| Some([row.parse::<usize>().ok()?.checked_sub(1)?, column.parse::<usize>().ok()?.checked_sub(1)?]));
+            let Some((field, words)) = field_of(report, index, name, cell) else { continue; };
+            let shown = element_list(&slide.elements).into_iter().find(|element| element.bounds().0 == name).and_then(|element| match element {
+                Element::Text { text, .. } | Element::Shape { text, .. } => Some(text),
+                Element::Table { rows, .. } => cell.and_then(|[row, column]| rows.get(row)?.get(column)),
+                _ => None,
+            });
+            let by_hand = shown.is_some_and(|shown| bare(shown) != bare(&words));
+            let (place, advice) = if by_hand { (format!("{} on the slide {}", text.element_id, slide.id), "somebody has changed it on the slide, so shorten it there") } else { (field, "shorten it, split the section or set design_preset") };
+            if !told.insert(place.clone()) || !told.insert(format!("{} {name}", slide.id)) { continue; }
+            issues.push(Issue { severity: "error".into(), code: "TEXT_OVERFLOW".into(), message: format!("{place} has no room{}: the text takes {:.0} x {:.0} px, and its place has {:.0} x {:.0} px. An export refuses such a text: {advice}", if by_hand { "" } else { " on the slide" }, text.measured_width, text.measured_height, text.width, text.height) });
+        }
+    }
+    issues
+}
+
+/// The field of a report that an element shows at a fixed place, and the words that it has from there. `cell` is the row and the column in a table.
+fn field_of(report: &ReportInput, index: usize, name: &str, cell: Option<[usize; 2]>) -> Option<(String, String)> {
+    let (section, path) = (&report.sections[index], format!("report.sections[{index}]"));
+    Some(match name {
+        "period" => ("report.period".into(), report.period.clone()),
+        "subtitle" => ("report.subtitle".into(), report.subtitle.clone()),
+        "title" => (format!("{path}.title"), section.title.clone()),
+        "footer" => (if section.source.trim().is_empty() { "report.title at the foot of the slides".into() } else { format!("{path}.source") }, foot_line(report, section)),
+        "label" => (format!("{path}.body[0]"), section.body.first().cloned().unwrap_or_default()),
+        "body" => (format!("{path}.body"), section.body.concat()),
+        "data-table" => {
+            let [row, column] = cell?;
+            (format!("{path}.rows[{row}][{column}]"), section.rows.get(row).and_then(|row| row.get(column)).cloned().unwrap_or_default())
+        }
+        _ => {
+            let (item, role) = designed_name(&section.id, name)?.split_once('.')?;
+            match section.metrics.iter().position(|metric| metric.id == item) {
+                Some(at) => { let metric = &section.metrics[at]; (format!("{path}.metrics[{at}].{role}"), (if role == "value" { &metric.value } else { &metric.label }).clone()) }
+                None => { let line = line_ids(&section.body).iter().position(|line| line == item)?; (format!("{path}.body[{line}]"), section.body[line].clone()) }
+            }
+        }
+    })
+}
+
+/// The slides of a report at the fixed places.
+fn fixed(report: &ReportInput) -> Result<CompiledReport> {
     validate_header(report)?;
     let filled = crate::ids::filled(report)?;
     let report = &*filled;
@@ -614,6 +675,7 @@ pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
                 Some(if what == "link" { format!("{}-{}.to.{}", section.id, lines[step], lines[step + 1]) } else { own(&lines[step], what) })
             });
         }
+        crate::guided::describe(&mut slide, &[], None);
         slides.push(slide);
     }
     let deck = Deck { version: 1, title: report.title.clone(), width: 1280, height: 720, slides, design: None, embedded_fonts: Vec::new(), auxiliary_design: None };

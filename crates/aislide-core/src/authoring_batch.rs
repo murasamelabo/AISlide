@@ -569,6 +569,10 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
         crate::line_ends::follow(&made, &mut deck)?;
         crate::composition_table::follow(&made, &mut deck);
     }
+    // A composed slide is described as the later operations have left it.
+    for slide in deck.slides.iter_mut().filter(|slide| operations.iter().any(|operation| matches!(operation, Operation::ComposeSlide { slide_id, .. } if *slide_id == slide.id))) {
+        crate::guided::describe_again(slide, &parts, native_guard.record_language);
+    }
     if crate::canonical::bytes(&parts)? != crate::canonical::bytes(&document.parts)? { metadata_changed = true; }
     let bindings_changed = crate::canonical::bytes(&bindings)? != crate::canonical::bytes(&document.bindings)?;
     let mut patches: Vec<_> = if metadata_changed && changed.len() == 128 {

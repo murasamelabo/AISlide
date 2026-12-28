@@ -55,7 +55,7 @@ PowerPoint keeps three things in a file that show what was on the slides when it
 
 ## Accessibility
 
-`SlideReview.table_headers` maps table element IDs to `unknown | none | first_row | first_column | both`. Missing declarations mean unknown. Table first-row styling is never inferred to be semantic headers. `set_table_headers` and SDK `session.setTableHeaders(slideId, elementId, policy, options)` update this metadata; Studio exposes the same policy control. It persists in the table's cNvPr extension `urn:aislide:table-headers:1`.
+`SlideReview.table_headers` maps table element IDs to `unknown | none | first_row | first_column | both`. Missing declarations mean unknown. Table first-row styling is never inferred to be semantic headers. The core declares `first_row` for the tables that a report or `compose_slide` makes, and `both` for those of a matrix part. With `first_row` the first cell may be empty, as above the names of the rows, and any other empty one is `table_declared_header_empty`. `set_table_headers` and SDK `session.setTableHeaders(slideId, elementId, policy, options)` update this metadata; Studio exposes the same policy control. It persists in the table's cNvPr extension `urn:aislide:table-headers:1`.
 
 Stable issue codes include `table_headers_unknown`, `table_headers_none_review`, `table_declared_header_empty`, `table_merged_semantics_unverified`, `image_alt_missing`, `chart_alt_missing`, and `group_alt_missing`. Repair targets identify `table_headers` or `alternative_text`; existing issue navigation selects the object for repair, and the checker can be rerun. Decoration meaning remains a manual-review hint.
 

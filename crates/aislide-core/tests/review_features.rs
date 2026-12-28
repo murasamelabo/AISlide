@@ -233,7 +233,7 @@ fn pii_candidates_are_masked_scoped_and_never_clean_copy_categories() {
 #[test]
 fn accessibility_table_headers_are_declared_not_styling_and_survive_native_save() {
     let mut value = serde_json::to_value(deck()).unwrap();
-    value["slides"][0]["elements"].as_array_mut().unwrap().push(json!({"type":"table","id":"table","x":40,"y":400,"width":700,"height":200,"rows":[["","Heading"],["Row","Value"]],"font_size":20}));
+    value["slides"][0]["elements"].as_array_mut().unwrap().push(json!({"type":"table","id":"table","x":40,"y":400,"width":700,"height":200,"rows":[["Heading",""],["Row","Value"]],"font_size":20}));
     value["slides"][0]["review"] = json!({"table_headers":{"table":"first_row"}});
     let next: Deck = serde_json::from_value(value).unwrap();
     let report = review::check_accessibility(&next);

@@ -21,8 +21,8 @@ pub struct ElementAccessibility {
     #[serde(skip_serializing_if = "Option::is_none")] pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub decorative: Option<bool>,
-    /// Set by the core on a description that it wrote itself (guided creation, `update_part`), and given back to such a description
-    /// when a presentation is opened (`parts::state::restore_generated_accessibility`); see `settle_generated`.
+    /// Set by the core on a description that it wrote itself (`guided::describe`, `update_part`), and given back to such a description
+    /// when a presentation is opened (`guided::restore_generated_accessibility`); see `settle_generated`.
     #[serde(default, skip_serializing_if = "is_false")] pub generated: bool,
 }
 
@@ -388,7 +388,10 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
                         TableHeaders::Unknown => issue("table_headers_unknown", Some(id), "manual_review", None, None),
                         TableHeaders::None => issue("table_headers_none_review", Some(id), "manual_review", None, None),
                         _ => {
-                            let empty_row = matches!(policy, TableHeaders::FirstRow | TableHeaders::Both) && rows.first().is_none_or(|row| row.iter().any(|cell| cell.trim().is_empty()));
+                            let blank = |cell: &String| cell.trim().is_empty();
+                            // Where only the columns have headers, the corner above the names of the rows needs none.
+                            let corner = |row: &[String]| usize::from(policy == TableHeaders::FirstRow && !row.iter().all(blank));
+                            let empty_row = matches!(policy, TableHeaders::FirstRow | TableHeaders::Both) && rows.first().is_none_or(|row| row.iter().skip(corner(row)).any(blank));
                             let empty_column = matches!(policy, TableHeaders::FirstColumn | TableHeaders::Both) && rows.iter().any(|row| row.first().is_none_or(|cell| cell.trim().is_empty()));
                             if empty_row || empty_column { issue("table_declared_header_empty", Some(id), "finding", None, None); }
                         }
