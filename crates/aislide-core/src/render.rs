@@ -794,7 +794,7 @@ impl Scene<'_> {
                     self.writer.start_element("defs");
                     self.writer.start_element("clipPath");
                     self.writer.write_attribute("id", &mask_id);
-                    let outline = shape_outline(mask.preset(), width, height, &[])?;
+                    let outline = shape_outline(mask.preset(), width, height, &visual.adjustments)?;
                     self.writer.start_element("path");
                     self.writer.write_attribute("d", &outline[0].d);
                     self.writer.end_element();

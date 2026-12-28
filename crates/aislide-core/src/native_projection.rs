@@ -109,6 +109,8 @@ fn part(package: &Package, source: &NativeDeck, binding: &NativePart, elements: 
                 placeholder.kind, PlaceholderKind::Date | PlaceholderKind::Footer | PlaceholderKind::SlideNumber
             )) { continue; }
             if !node.ancestors().skip(1).any(native::is_shape) { loose.insert(id.to_owned()); }
+            // An empty place for a picture shows in an editor alone, so nothing is missing from the preview.
+            if native::holds_picture(node) { continue; }
             missing.insert(id.to_owned());
         }
     }

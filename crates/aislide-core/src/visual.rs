@@ -14,7 +14,7 @@
 //! Text warps are eight validated default-adjustment bodyPr presets;
 //! shape effects are not rich-run WordArt fills/outlines or 3D text.
 //! Shape adjustments are the named numbers of the preset (`preset_shapes`), without formulas.
-//! Picture masks are native prstGeom plus the existing srcRect crop.
+//! Picture masks are native prstGeom with its adjustments, plus the existing srcRect crop.
 //! None/empty visuals preserve authored legacy XML; unsupported native subtrees
 //! remain raw and replacements fail closed. Office and UI rendering still need
 //! independent qualification. No clipping/boolean geometry engine is provided.
@@ -143,7 +143,11 @@ pub fn validate(element: &Element) -> Result<()> {
     if let Some(reflection) = &style.reflection { bounded(reflection.blur, 0.0, 100.0)?; bounded(reflection.distance, 0.0, 200.0)?; for value in [reflection.start_opacity, reflection.end_opacity, reflection.end_position] { bounded(value, 0.0, 1.0)?; } }
     if style.text_warp.is_some() && !matches!(element, Element::Text { .. } | Element::Shape { .. }) { return Err(Error::Invalid("text warp requires a text body".into())); }
     if !style.adjustments.is_empty() {
-        let Element::Shape { preset, .. } = element else { return Err(Error::Invalid("adjustments require a preset shape".into())); };
+        let preset = match (element, style.picture_mask) {
+            (Element::Shape { preset, .. }, _) => preset.as_str(),
+            (Element::Picture { .. }, Some(mask)) => mask.preset(),
+            _ => return Err(Error::Invalid("adjustments require a preset shape or a picture with a mask".into())),
+        };
         for (index, ShapeAdjustment { name, value }) in style.adjustments.iter().enumerate() {
             let Some(range) = crate::preset_shapes::adjustment_range(preset, name) else {
                 let known: Vec<&str> = crate::preset_shapes::adjustments(preset).into_iter().flatten().map(|(name, _)| name.as_str()).collect();
@@ -243,13 +247,13 @@ pub(crate) fn decorate(xml: String, elements: &[&Element], ids: &BTreeMap<&str, 
             let body = child(node, P, "txBody").and_then(|node| child(node, A, "bodyPr")).ok_or_else(|| Error::Invalid("warp body missing".into()))?;
             insert(&xml, body, &format!("<a:prstTxWarp prst=\"{}\"><a:avLst/></a:prstTxWarp>", warp.preset()), &["prstTxWarp", "noAutofit", "normAutofit", "spAutoFit", "scene3d", "sp3d", "flatTx", "extLst"], "prstTxWarp", &mut edits)?;
         }
+        if let (Element::Picture { .. }, Some(mask)) = (element, style.picture_mask) { crate::native_save::set_attribute(&xml, child(parent, A, "prstGeom").ok_or_else(|| Error::Invalid("picture geometry missing".into()))?, "prst", mask.preset(), &mut edits)?; }
         if !style.adjustments.is_empty() && style.connection_sites.is_empty() {
             let geometry = child(parent, A, "prstGeom").ok_or_else(|| Error::Invalid("adjustment geometry missing".into()))?;
             let guides: String = style.adjustments.iter().map(|adjustment| format!("<a:gd name=\"{}\" fmla=\"val {}\"/>", adjustment.name, adjustment.value)).collect();
             replace(&xml, geometry, &["avLst"], &format!("<a:avLst>{guides}</a:avLst>"), &["avLst"], &mut edits)?;
         }
         if let Element::Picture { svg, .. } = element {
-            if let Some(mask) = style.picture_mask { crate::native_save::set_attribute(&xml, child(parent, A, "prstGeom").unwrap(), "prst", mask.preset(), &mut edits)?; }
             let blip = child(node, P, "blipFill").and_then(|node| child(node, A, "blip")).ok_or_else(|| Error::Invalid("picture blip missing".into()))?;
             let mut inner = String::new();
             if let Some(opacity) = style.opacity { inner.push_str(&format!("<a:alphaModFix amt=\"{}\"/>", number(opacity, 100000.0))); }
@@ -348,6 +352,11 @@ pub(crate) fn read(node: Node<'_, '_>, element: &Element, look: Option<&crate::s
             }
             _ => return Err(Error::Unsupported("picture mask geometry".into())),
         };
+        // The first reading shows the mask in its usual proportions, whatever the file says.
+        if look.is_some() && style.picture_mask.is_some_and(|mask| child(parent, A, "prstGeom").and_then(|node| node.attribute("prst")) == Some(mask.preset())) {
+            style.adjustments = proportions(child(parent, A, "prstGeom"));
+            if !style.adjustments.is_empty() { crate::reading::touch(); }
+        }
         if let Some(alpha) = child(node, P, "blipFill").and_then(|node| child(node, A, "blip")).and_then(|node| child(node, A, "alphaModFix")) { style.opacity = Some(numeric(alpha, "amt", 100000.0)? / 100000.0); }
     } else if node.has_tag_name((P, "sp")) && outlined {
         if let Some(geometry) = child(parent, A, "prstGeom").filter(|node| matches!(node.attribute("prst"), Some("roundRect" | "chevron" | "triangle"))) {
@@ -365,9 +374,18 @@ pub(crate) fn read(node: Node<'_, '_>, element: &Element, look: Option<&crate::s
 /// The adjustments of a preset shape that `read` leaves out: those of all presets but three. A list with a formula, or with a name or a value that
 /// the model does not take, says nothing here: the shape is shown in the proportions of its preset, and the file keeps the list.
 pub(crate) fn read_proportions(node: Node<'_, '_>) -> Vec<ShapeAdjustment> {
-    let Some(geometry) = child(node, P, "spPr").and_then(|node| child(node, A, "prstGeom")) else { return Vec::new(); };
+    let geometry = child(node, P, "spPr").and_then(|node| child(node, A, "prstGeom"));
+    if crate::preset_shapes::earlier() || matches!(geometry.and_then(|node| node.attribute("prst")), Some("roundRect" | "chevron" | "triangle")) { return Vec::new(); }
+    proportions(geometry)
+}
+
+/// Whether the model has the proportions that a preset geometry of a picture states.
+pub(crate) fn keeps_proportions(geometry: Node<'_, '_>) -> bool { !proportions(Some(geometry)).is_empty() }
+
+/// What a preset geometry says of its proportions, where the model takes all of it.
+fn proportions(geometry: Option<Node<'_, '_>>) -> Vec<ShapeAdjustment> {
+    let Some(geometry) = geometry else { return Vec::new(); };
     let preset = geometry.attribute("prst").unwrap_or("");
-    if crate::preset_shapes::earlier() || matches!(preset, "roundRect" | "chevron" | "triangle") { return Vec::new(); }
     let mut found: Vec<ShapeAdjustment> = Vec::new();
     for guide in child(geometry, A, "avLst").into_iter().flat_map(|node| node.children()).filter(|node| node.is_element()) {
         let name = guide.attribute("name").unwrap_or("");
@@ -451,7 +469,7 @@ pub(crate) fn patch(xml: &str, node: Node<'_, '_>, generated: &str, next: Node<'
         (Element::Polygon { points, .. }, Element::Polygon { points: next, .. }) => points != next || before.path != after.path,
         (Element::Shape { preset, .. }, Element::Shape { preset: next, .. }) => preset != next || before.adjustments != after.adjustments || before.connection_sites != after.connection_sites,
         (Element::Connector { routing: Some(before), .. }, Element::Connector { routing: Some(after), .. }) if before.custom && after.custom => before.points != after.points,
-        (Element::Picture { .. }, Element::Picture { .. }) => before.picture_mask != after.picture_mask,
+        (Element::Picture { .. }, Element::Picture { .. }) => before.picture_mask != after.picture_mask || before.adjustments != after.adjustments,
         _ => false,
     };
     // The path of a preset is another one in another size. The deck has the one that it read, and the shape gets that where they are not the same.

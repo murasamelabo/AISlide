@@ -49,7 +49,7 @@ fn design_presets_define_native_layouts_typography_and_spacing() {
     for preset in presets {
         let design = preset["design"].clone();
         assert_eq!(design["masters"].as_array().unwrap().len(), 1);
-        assert_eq!(design["layouts"].as_array().unwrap().len(), 10);
+        assert_eq!(design["layouts"].as_array().unwrap().len(), 21);
         assert!(preset["rules"]["margin"].as_f64().unwrap() >= 48.0);
         assert!(preset["rules"]["gutter"].as_f64().unwrap() >= 32.0);
         assert!(!design["theme"]["fonts"]["major"].as_str().unwrap().is_empty());
@@ -81,7 +81,7 @@ fn design_presets_preserve_content_and_replace_only_the_preset_templates() {
         }
         // The master and layouts that every new deck starts with go, because nothing was changed on them and no slide needs them.
         assert_eq!(current["design"]["masters"].as_array().unwrap().len(), 1);
-        assert_eq!(current["design"]["layouts"].as_array().unwrap().len(), 10);
+        assert_eq!(current["design"]["layouts"].as_array().unwrap().len(), 21);
         assert_eq!(current["design"]["masters"][0]["id"], "preset-master");
     }
     assert!(execute_request(json!({"op":"apply_design_preset","deck":original,"preset_id":"unknown"})).is_err());

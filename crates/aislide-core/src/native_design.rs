@@ -45,7 +45,7 @@ pub(crate) fn read_identities(package: &Package, main: &str) -> Result<Option<Id
         if id.is_empty() || entries.iter().any(|(other, _)| other == id) || !numbers.insert(numeric) { return Err(Error::Invalid("invalid native design identity or number".into())); }
         entries.push((id.into(), numeric));
     }
-    if masters.len() > 8 || layouts.len() > 32 { return Err(Error::Limit("native design metadata limits".into())); }
+    if masters.len() > 8 || layouts.len() > crate::design::LAYOUTS { return Err(Error::Limit("native design metadata limits".into())); }
     let parts: BTreeMap<u32, String> = crate::pptx::numbers(package)?.into_iter().map(|(path, numeric)| (numeric, path)).collect();
     let present = |entries: Vec<(String, u32)>| -> Vec<(String, String)> { entries.into_iter().filter_map(|(id, numeric)| parts.get(&numeric).map(|path| (id, path.clone()))).collect() };
     Ok(Some(Identities { masters: present(masters), layouts: present(layouts) }))

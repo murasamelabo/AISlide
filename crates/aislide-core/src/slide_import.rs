@@ -87,7 +87,7 @@ fn import_layout(
             id
         }
     };
-    if design.layouts.len() >= 32 { return Err(Error::Limit("slide import exceeds 32 layouts".into())); }
+    if design.layouts.len() >= crate::design::LAYOUTS { return Err(Error::Limit(format!("slide import exceeds {} layouts", crate::design::LAYOUTS))); }
     let mut copied = layout.clone();
     copied.id = next_id(used, prefix, "l")?;
     copied.master_id = master_id;

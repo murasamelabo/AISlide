@@ -591,13 +591,14 @@ async function openComposed(page: Page, setup: { design_preset?: string }, spec:
   return count
 }
 
-function openComposedCover(page: Page, setup: { design_preset?: string }) {
-  const title = '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画のご説明'
-  return openComposed(page, setup, { title, pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] } } }, 'c-title')
+function openComposedCover(page: Page, setup: { design_preset?: string }, title: string, more: object = {}) {
+  return openComposed(page, setup, { title, pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] }, ...more } }, 'c-title')
 }
 
-test('a whole title slide whose art fills the page can be copied and pasted', async ({ page }) => {
-  await openComposedCover(page, {})
+test('a whole title slide whose picture fills the page can be copied and pasted', async ({ page }) => {
+  const picture = { kind: 'picture', base64: (await page.screenshot()).toString('base64'), mime_type: 'image/png', alt: 'An empty page', arrangement: 'full' }
+  await openComposedCover(page, {}, '問い合わせ窓口の刷新計画', { picture })
+  await expect(page.locator('.slide-stage [data-element-id="c-picture"]')).toHaveCount(1)
   const objects = page.locator('.slide-stage [data-element-id]')
   const count = await objects.count()
   await page.getByRole('main', { name: 'Active slide canvas' }).focus()
@@ -610,7 +611,7 @@ test('a whole title slide whose art fills the page can be copied and pasted', as
 })
 
 test('another design says on which slide it has less room for the text', async ({ page }) => {
-  await openComposedCover(page, { design_preset: 'trust' })
+  await openComposedCover(page, { design_preset: 'trust' }, '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画と、来年度に必要な体制と費用についてのご説明とお願い')
   await page.getByRole('button', { name: 'Edit masters and layouts', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Masters and layouts', exact: true })
   await dialog.getByRole('button', { name: 'Browse presets', exact: true }).click()

@@ -38,8 +38,8 @@ pub struct ImportedOrigin {
     /// is refused (`check_origin`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub native: bool,
     /// Which reading of the file the deck is, where that makes a difference: 2 where texts, shapes, placeholders and backgrounds have what
-    /// they take from their theme, master and layout. Absent for a deck that every version reads the same, and for a document that an earlier
-    /// version opened: there a text without a size has 18 pt, and a shape without a fill of its own is white.
+    /// they take from their theme, master and layout, and 3 where a picture has the proportions of its mask as well. Absent for a deck that every
+    /// version reads the same, and for a document that an earlier version opened: there a text without a size has 18 pt, and a shape without a fill of its own is white.
     #[serde(default = "crate::reading::first", skip_serializing_if = "crate::reading::is_first")] pub reading: u8,
 }
 
@@ -259,7 +259,7 @@ fn seal_content(document: &Document, parts: &mut [crate::parts::state::PartInsta
     if let Some(origin) = &document.origin {
         let decoded = crate::preflight::decode_origin(&origin.base64, document.capacity_profile.limits().archive_bytes, decoded)?;
         if decoded.sha256() != origin.sha256 { return Err(Error::Conflict("import origin hash mismatch".into())); }
-        if !(1..=crate::reading::CURRENT).contains(&origin.reading) { return Err(Error::Unsupported("the document reads its original file in a way that this version of AISlide does not know; open it with the version that saved it, or a later one".into())); }
+        crate::reading::check(origin.reading, &decoded)?;
         crate::native::save_origin(&decoded, crate::reading::Reading::of(origin), &document.deck, parts)?;
     }
     if let Some(report) = &document.report { crate::report::validate(report)?; }
@@ -482,7 +482,7 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
     // Sealing the document below reads the same file: it is opened and read once (see `origin_cache`).
     let (package, read) = opened.native_for(wanted)?;
     let mut imported = crate::native::NativeDeck::clone(&read);
-    let reading = if imported.differs { crate::reading::CURRENT } else { crate::reading::first() };
+    let reading = if imported.differs { crate::reading::named(&imported.deck) } else { crate::reading::first() };
     let mut warnings = std::mem::take(&mut imported.warnings);
     let (metadata, report) = match imported.metadata.take() {
         Some(metadata) => metadata.opened(capacity_profile, &package, &imported, &imported.deck, opened.bytes().len(), &mut warnings)?,
@@ -573,7 +573,7 @@ fn settled(document: Verified<'_>, transaction: Transaction, settle: impl Fn(&Do
             crate::parts::themes::follow(document, deck, &mut next.parts)?;
             crate::table_format::follow_frames(&document.deck, deck);
             if let Some(origin) = &document.origin { crate::native::settle_hidden(origin, &document.deck, deck)?; }
-            if lines && crate::composition_table::follow(&document.deck, deck) { set.set(true); }
+            if lines && (crate::composition_table::follow(&document.deck, deck) | crate::stage_picture::follow(&document.deck, deck)) { set.set(true); }
             crate::chart_style::settle_deck(document, deck)?;
             if let Some(origin) = second {
                 let following = crate::environment::Following::of(origin, &document.deck, deck)?;
@@ -981,6 +981,28 @@ mod tests {
         document
     }
 
+    /// The second reading leaves out how round the corners of a picture are. To take that for an edit would give them the usual corners in the file.
+    #[test]
+    fn a_document_that_does_not_know_the_corners_of_its_pictures_is_refused() {
+        let mut pixels = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(40, 30, image::Rgb([32, 96, 160])).write_to(&mut pixels, image::ImageFormat::Png).unwrap();
+        let mut deck = crate::execute_request(json!({"op":"create_presentation","id":"round","title":"Round","setup":{"design_preset":"trust"}})).unwrap()["deck"].clone();
+        deck["slides"][0]["elements"].as_array_mut().unwrap().push(json!({"type":"picture","id":"photo","x":100,"y":100,"width":400,"height":300,"base64":STANDARD.encode(pixels.into_inner()),"mime_type":"image/png","alt":"Synthetic picture",
+            "visual":{"picture_mask":"round_rect","adjustments":[{"name":"adj","value":5000}]}}));
+        let made = parsed(&crate::execute_request(json!({"op":"new_document","id":"round","deck":deck})).unwrap());
+        let bytes = STANDARD.decode(export_presentation(&made).unwrap()["base64"].as_str().unwrap()).unwrap();
+        let mut document = parsed(&open_presentation("round".into(), bytes.clone()).unwrap()["document"]);
+        assert_eq!(document.origin.as_ref().unwrap().reading, 3);
+        document.origin.as_mut().unwrap().reading = 2;
+        for element in &mut document.deck.slides[0].elements { if let crate::model::Element::Picture { visual: Some(visual), .. } = element { visual.adjustments.clear(); } }
+        let error = seal(&mut document).unwrap_err().to_string();
+        assert!(error.contains("open the PPTX file again"), "{error}");
+        // The first reading has them neither, and says so itself.
+        let first = opened_before(&bytes, |_| {});
+        let saved = STANDARD.decode(export_presentation(&first).unwrap()["base64"].as_str().unwrap()).unwrap();
+        assert_eq!(changed_parts(&bytes, &saved), Vec::<String>::new());
+    }
+
     /// A version that did not know whether a layout hides the shapes of its master opened a file without a word about it. The first setting of this kind leaves the others as the file has them.
     #[test]
     fn one_layout_that_hides_its_master_leaves_the_others_as_they_were() {
@@ -991,15 +1013,15 @@ mod tests {
         let mut old = parsed(&open_presentation("old".into(), bytes(&made)).unwrap()["document"]);
         for layout in &mut old.deck.design.as_mut().unwrap().layouts { layout.hide_master_graphics = None; }
         seal(&mut old).unwrap();
-        let usual = ["preset-cover", "preset-section", "preset-statement"];
-        assert_eq!((hiding(&old).len(), reopened(&old)), (0, usual.map(str::to_owned).to_vec()));
+        let usual = ["cover", "section", "statement"].map(|kind| ["", "-half", "-full", "-band"].map(|place| format!("preset-{kind}{place}"))).concat();
+        assert_eq!((hiding(&old).len(), reopened(&old)), (0, usual.clone()));
         let at = old.deck.design.as_ref().unwrap().layouts.iter().position(|layout| layout.id == "preset-blank").unwrap();
         let hide = Transaction { expected_revision: old.revision, expected_hash: old.hash.clone(), operations: serde_json::from_value(json!([{"op":"add","path":format!("/deck/design/layouts/{at}/hide_master_graphics"),"value":true}])).unwrap() };
         let edited = transact(&old, hide).unwrap();
-        let expected = ["preset-blank"].into_iter().chain(usual).map(str::to_owned).collect::<Vec<_>>();
+        let expected = std::iter::once("preset-blank".to_owned()).chain(usual.iter().cloned()).collect::<Vec<_>>();
         assert_eq!((hiding(&edited.document), reopened(&edited.document)), (expected.clone(), expected));
         let undone = undo(&edited.document, edited.document.revision, edited.receipt.clone().unwrap()).unwrap().document;
-        assert_eq!((hiding(&undone).len(), reopened(&undone)), (0, usual.map(str::to_owned).to_vec()), "an undo leaves the document as it was");
+        assert_eq!((hiding(&undone).len(), reopened(&undone)), (0, usual), "an undo leaves the document as it was");
     }
 
     fn texts(deck: &Deck) -> Vec<(f64, bool, crate::model::TextFormat)> {

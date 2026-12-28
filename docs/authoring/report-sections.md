@@ -34,9 +34,9 @@ Icons by name (`{"name":"list-checks"}`) and pictures by `asset_id` are for MCP.
 
 | Layout | Content | On the slide |
 | --- | --- | --- |
-| `cover` | `subtitle` and `period` of the report, the first line of `body` | The title slide of the design |
+| `cover` | `subtitle` and `period` of the report, the first line of `body`, and optionally an `image` | The title slide of the design |
 | `agenda` | 2-7 `items`, a `date` as the time of a chapter. Without items it lists the titles of the `section` slides | The chapters |
-| `section` | `body` as one or two lines below the title | A divider in the look of the design, numbered when there are several |
+| `section` | `body` as one or two lines below the title, and optionally an `image` | A divider in the look of the design, numbered when there are several |
 | `columns` | 2-6 `items`, or 1-4 strings in `body` | Cards side by side or in rows |
 | `process` | 2-6 `items`, or 2-4 strings of at most 80 characters in `body` | Steps with arrows between them, or a numbered list where the explanations are long |
 | `timeline` | 2-8 `items`, each with its `date`. `highlight` names one | Milestones on a line |
@@ -45,13 +45,15 @@ Icons by name (`{"name":"list-checks"}`) and pictures by `asset_id` are for MCP.
 | `chart` | `chart`, and 1-4 `items` as findings or up to 4 strings in `body`. `highlight` names a category | The chart with what it shows beside or below it. See [the look of new charts](chart-look.md) |
 | `image` | `image` with `alt` and optionally a `caption`, and `body` or 1-4 `items` | The picture with its explanation. Its form decides where the words stand |
 | `diagram` | `part` (`preset` and `data` of a [part](README.md#choose-a-list-composition)) or `graph` (`nodes`, `edges` and `groups` without coordinates, [arranged along the arrows](../api.md#diagrams-without-coordinates)), and `body` | The diagram, a sentence below it or more text beside it |
-| `quote` | Two strings in `body`: the words, and who said them | A quotation |
-| `statement` | `body` | One sentence that fills the slide |
-| `closing` | 2-4 `items` as next steps with a `date`, and `body` as a line between the title and them. Without items the title and `body` are the closing words: up to two lines below the title, or 3-4 strings as boxes | The title as the last sentence, and the next steps below it |
+| `quote` | Two strings in `body`: the words, and who said them. Optionally an `image` | A quotation |
+| `statement` | `body`, and optionally an `image` | One sentence that fills the slide |
+| `closing` | 2-4 `items` as next steps with a `date`, and `body` as a line between the title and them. Without items the title and `body` are the closing words: up to two lines below the title, or 3-4 strings as boxes. Optionally an `image` | The title as the last sentence, and the next steps below it |
 
 A string in the `body` of `columns` or `process` may begin with its heading: on a line of its own, or, where every string has one, before a colon (`Access: who may see what`). The slide is then the one that `items` with a `label` and a `detail` make.
 
 `title` has at most 100 characters. An item has a `label` of at most 80 and a `detail` of at most 240 characters; in an agenda 60 and 120, on a timeline 40 and 100. `highlight` counts from 0.
+
+A cover, a section, a statement, a quote and a closing section can have [a picture](#pictures-on-covers-and-chapter-pages). Without one they are large type on the ground of the design.
 
 Every section also takes:
 
@@ -60,6 +62,49 @@ Every section also takes:
 - With `items`, a `table` or a `diagram`, `body` is a sentence below the content.
 
 Series take the accents of the design in turn. A theme slot such as `@accent3` in `color` stays. Any other color gives way to the design, and the answer says so (`SERIES_COLOR_REPLACED`); `update_chart` sets it afterwards.
+
+## Pictures On Covers And Chapter Pages
+
+```json
+{"title": "One harbor for all requests", "layout": "cover",
+  "image": {"asset_id": "...", "alt": "Fishing boats in a small harbor at dawn", "arrangement": "half", "focus": [0.3, 0.5]}}
+```
+
+`image` works alike in all seven designs. Each of them has its own frame, corners and colors for it.
+
+| Field | Meaning |
+| --- | --- |
+| `arrangement` | `half` (the default): beside the words. `full`: over the page, with the words on it. `band`: above the words, from margin to margin. A closing slide with next steps has the picture behind its message (`full`, also for `band`) unless it says `half` |
+| `focus` | The point that stays in view where the picture is cut to its frame, as parts of its width and height. Without it the middle |
+| `alt` | What the picture shows. Empty where it is there for the mood alone; it is marked as a decoration then |
+
+- With `full` a dark veil in a shade of the design lies between the picture and the words. It is as dense as light words need on a white picture, so their contrast is at least 4.5:1 on every picture, also on one that somebody puts there later in PowerPoint. The price is that a dark picture gets a little darker than it had to. It goes as far as the longest line on the picture and thins out quickly behind it, so the right part of the picture looks as it is: put what matters there. After an edit with AISlide it ends with the words again. Words that somebody has made longer in PowerPoint may reach beyond it; `WORDS_BEYOND_VEIL` in the preflight advice names them.
+- A title takes the largest size in which it stands on two lines, which are about equally long. Beside a picture the lines are short: a long title fits better below one (`band`), and a long `subtitle` or `body` below a title fits best with `full`. `LONG_TITLE` names a title of more than two lines.
+- `PICTURE_ENLARGED` names a picture that is shown at more than 1.5 times its own size, with the pixels that are shown and the frame. 1920 px on the longest side are enough for a whole page. A picture of more than 8.3 million pixels is refused; `prepare_assets` makes it smaller.
+- `caption` is for `image` sections. Name the source of a photo in `source` or in `notes`: the slide does not show it, and the notes keep it.
+
+### Exchanging A Picture
+
+- In the report: send it with another `image` in the same section. Only that slide is made anew, and edits by hand on it stay as [below](#changing-the-report-later).
+- On the slide: `apply_image_edit`, or "Replace picture" in Studio. The frame, the corners and the veil stay, and a picture of another shape is cut to the frame anew. When the report gets another `arrangement` later, this picture stays and goes to its new place.
+- In PowerPoint: "Change Picture". It is an ordinary picture. PowerPoint decides how the other one is cut, so look at it.
+- A slide without a picture: add `image` to its section. In PowerPoint choose the layout with the same name and "picture beside", "picture over the page" or "picture above" and click the icon in the empty place. An empty place is not printed and not shown. AISlide puts the veil on a slide that it makes; a picture put into the place of "picture over the page" in PowerPoint has none.
+
+### Decks From Before And Other Templates
+
+A deck that was made when the designs had a pattern on these slides keeps it, also on slides that are added or made anew later. A slide with a picture is drawn without the pattern there. `apply_design_preset` with the same design gives the whole deck the look of today; `update_report` alone does not.
+
+In the template of somebody else the picture stands at the same places as an ordinary picture, and the words have the colors of ordinary text. The picture places of such a template are not used yet: put the picture there in PowerPoint.
+
+### Choosing A Picture
+
+1. Take two or three scenes from the title and the subject, and search words for each: a place, a material, light, people at their work. Not a symbol: no handshakes, gears, puzzle pieces, light bulbs or arrows.
+2. Look for a quiet area where the words stand: on the left for `full`. For `half` and `band` any picture works whose subject survives the cut; say where it is with `focus`.
+3. Keep one tone within a deck, which suits the accent of the design: a strong blue photo beside a red cover fights with it. Use one arrangement for all chapter pages. They may share one picture.
+4. Take only pictures that the user has or has approved. Before each download name the picture, its source and its license, and ask. Never fetch one silently. Keep the credit in `source` or `notes`.
+5. `alt` says what is to be seen, not what it stands for. Leave it empty only for mere mood.
+6. Prepare it as JPEG with 1920 to 2560 px on the longest side and less than 1 MiB.
+7. Go without a picture where none fits, where the rights are not clear, or where the title needs the whole page. The slides are made for that.
 
 ## How A Section Finds Its Form
 

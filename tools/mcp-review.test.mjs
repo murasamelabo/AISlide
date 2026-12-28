@@ -1005,6 +1005,8 @@ const cycle = (title, ...labels) => ({ title, layout: 'diagram', part: { preset:
 const costs = statement('Costs', 'Licenses are paid for each user.');
 const background = statement('Background', 'The old tool ends in June.');
 const training = statement('Training', 'Two short lessons show the new form.');
+// Its layout draws the band behind the message.
+const ending = { title: 'Next steps', layout: 'closing', items: [{ label: 'Choose a team' }, { label: 'Sign a contract' }] };
 const [north, south, east, west] = [['North', 'Opens in May with twelve desks'], ['South', 'Moves to a quieter street'], ['East', 'Gets a second meeting room'], ['West', 'Closes at the end of the year']];
 const outline = sections => ({ title: 'Synthetic plan', subtitle: 'Synthetic example', period: 'January 2027', source: 'Synthetic example', sections: [{ title: 'Synthetic plan', layout: 'cover' }, ...sections] });
 // The deck with these sections, as an assistant sends them that goes on with the report of the deck: a section or an item with the same title or
@@ -1061,27 +1063,27 @@ async function outlinedDeck(sections, options) {
 const labelled = (slide, words) => slide.elements.find(({ label }) => label.startsWith(words));
 
 test('comments stay on what they are about when a changed report makes the slides anew, and when that is undone and redone', { timeout: 120000 }, async () => {
-  const deck = await outlinedDeck([costs, cards('Offices', north, south, east), cycle('Requests', 'Ask', 'Check', 'Answer'), training]);
+  const deck = await outlinedDeck([costs, cards('Offices', north, south, east), cycle('Requests', 'Ask', 'Check', 'Answer'), training, ending]);
   try {
-    const [, first, offices, requests, lessons] = (await deck.read('/layout')).slides;
-    const rule = first.elements.find(({ layer }) => layer.startsWith('layout:'));
+    const [, first, offices, requests, lessons, last] = (await deck.read('/layout')).slides;
+    const band = last.elements.find(({ layer }) => layer.startsWith('layout:'));
     for (const target of [
       { slide_id: first.id }, { slide_id: offices.id, element_id: labelled(offices, 'South').id }, { slide_id: requests.id, element_id: labelled(requests, 'Check').id },
-      { slide_id: lessons.id, point: { x: 1000, y: 600 } }, { target: 'deck' }, { slide_id: first.id, element_id: rule.id, element_layer: rule.layer },
+      { slide_id: lessons.id, point: { x: 1000, y: 600 } }, { target: 'deck' }, { slide_id: last.id, element_id: band.id, element_layer: band.layer },
     ]) await deck.comment({ ...target, text: 'Synthetic request' });
-    const before = [['Costs', null], ['Offices', 'South Moves to a quieter street'], ['Requests', 'Check'], ['Training', null], [null, null], ['Costs', '']];
+    const before = [['Costs', null], ['Offices', 'South Moves to a quieter street'], ['Requests', 'Check'], ['Training', null], [null, null], ['Next steps', '']];
     assert.deepEqual(await deck.places(), before);
     // The assistant answers with the versions that it read before it changed the report: what changes a place is no new request.
     const versions = new Map((await deck.listed()).map(({ id, version }) => [id, version]));
     const answer = (...ids) => deck.call('update_review_comments', { deck_id: deck.deck_id, updates: ids.map(id => ({ comment_id: id, version: versions.get(id), status: 'addressed', note: 'Synthetic answer' })) });
     const slideIds = async () => (await deck.read('/comments')).comments.map(({ slide_id }) => slide_id);
-    const ids = ['s2', 's3', 's7', 's8', null, 's2'];
+    const ids = ['s2', 's3', 's7', 's8', null, 's9'];
     assert.deepEqual(await slideIds(), ids);
 
     // Every slide moves, the cards of one and the boxes of another change their order, and the card with the comment gets other words, as the
     // comment may have asked. Nothing tells the boxes of the other diagram from those of this one, so the comment is on the whole of it.
-    await deck.rebuild(background, cycle('Requests', 'Check', 'Ask', 'Answer'), training, costs, cards('Offices', west, east, north, ['South', 'Moves in June']));
-    const after = [['Costs', null], ['Offices', 'South Moves in June'], ['Requests', ''], ['Training', null], [null, null], ['Costs', '']];
+    await deck.rebuild(background, cycle('Requests', 'Check', 'Ask', 'Answer'), training, costs, cards('Offices', west, east, north, ['South', 'Moves in June']), ending);
+    const after = [['Costs', null], ['Offices', 'South Moves in June'], ['Requests', ''], ['Training', null], [null, null], ['Next steps', '']];
     assert.deepEqual(await deck.places(), after);
     assert.deepEqual(await slideIds(), ids);
     assert.equal((await deck.listed())[1].element.label, 'South Moves to a quieter street', 'the label is what the user saw');

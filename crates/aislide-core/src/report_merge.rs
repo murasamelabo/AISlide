@@ -306,7 +306,14 @@ impl Join<'_> {
         let drawn_alike = || !self.redesigned && !loose && !recolored && (!shifted || stands) && drawing(was) == drawing(now);
         let renamed = id(was) != id(now);
         if !pieces.is_empty() && (drawn_alike() || whole && content && !(renamed && matches!(was, Element::Group { .. }))) {
-            places[at] = pieces.iter().map(|own| { let mut own = (*own).clone(); if renamed { id(now).clone_into(geometry_mut(&mut own).0); } own }).collect();
+            // Another picture on a slide that opens, divides or closes the deck goes along to the place that the report has for one now.
+            let goes = (loose || !shifted && !close(frame(was), frame(now))) && crate::stage_picture::is_picture(was);
+            places[at] = pieces.iter().map(|own| {
+                let mut own = (*own).clone();
+                if renamed { id(now).clone_into(geometry_mut(&mut own).0); }
+                if goes { crate::stage_picture::put(&mut own, was, now); }
+                own
+            }).collect();
             own_ones.extend(places[at].iter().map(|own| id(own).to_owned()));
             if (whole || !said) && !mine.iter().any(|own| counts(&self.own.id, own)) { let (what, begin) = by_hand(&mine, was); merged.kept.push(self.edit(now, what, begin)); }
             return;

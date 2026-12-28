@@ -144,7 +144,8 @@ fn applying_a_preset_moves_a_version_1_deck_to_version_2_with_the_users_addition
             let design = &after["design"];
             assert_eq!(ids(&design["masters"]), ["preset-master"], "the unused starter master goes");
             assert!(design["masters"][0]["elements"].as_array().unwrap().iter().any(|element| element["text"] == "Company note"));
-            assert_eq!(ids(&design["layouts"]), ["preset-blank", "preset-cover", "preset-title-only", "preset-title-content", "preset-two-columns", "preset-section", "preset-statement", "preset-three-cards", "preset-visual-content", "preset-closing", "company-layout"]);
+            assert_eq!(ids(&design["layouts"]), ["preset-blank", "preset-cover", "preset-cover-half", "preset-cover-full", "preset-cover-band", "preset-title-only", "preset-title-content", "preset-two-columns", "preset-section", "preset-section-half", "preset-section-full", "preset-section-band",
+                "preset-statement", "preset-statement-half", "preset-statement-full", "preset-statement-band", "preset-three-cards", "preset-visual-content", "preset-closing", "preset-closing-half", "preset-closing-full", "company-layout"]);
             let ((slides, grays), (had, were)) = (without_gray(&after["slides"]), without_gray(&before["deck"]["slides"]));
             assert!(same(&slides, &had), "{} -> {target} leaves the slides alone", preset["id"]);
             assert_eq!((grays.len(), were.len()), if preset["id"] == "stylish" { (3, 3) } else { (0, 0) }, "{} -> {target}", preset["id"]);
@@ -210,13 +211,18 @@ fn a_date_and_a_number_of_a_version_1_deck_are_clear_of_its_footers_in_the_next_
                 let name = format!("{} -> {}, added {when}", from["id"], to["id"]);
                 let deck = &document["deck"];
                 for owner in deck["slides"].as_array().unwrap().iter().chain(deck["design"]["layouts"].as_array().unwrap()) {
-                    let texts: Vec<&Value> = owner["elements"].as_array().unwrap().iter().filter(|element| element["type"] == "text").collect();
+                    // A picture that fills the page is the ground of the words. Beside it and on it they have a column of their own: beside it the number stands at the end of that, and on it at the start.
+                    let texts: Vec<&Value> = owner["elements"].as_array().unwrap().iter().filter(|element| element["type"] == "text" && !(element["id"] == "preset-picture" && frame(element) == [0.0, 0.0, 1280.0, 720.0])).collect();
+                    let column = texts.iter().find(|element| of_kind(element, "title")).filter(|_| ["-half", "-full"].iter().any(|place| owner["id"].as_str().unwrap().ends_with(place))).map(|title| { let [x, _, width, _] = frame(title); x + width });
                     for kind in ["date", "slide_number"] {
                         // Version 2 has a number, but not on its cover.
                         let Some(own) = texts.iter().copied().rfind(|element| of_kind(element, kind)) else { assert!(kind == "slide_number" && when == "after", "{name} {}: no {kind}", owner["id"]); continue; };
                         let under: Vec<&Value> = texts.iter().copied().filter(|other| !of_kind(other, kind) && meet(own, other)).map(|other| &other["id"]).collect();
                         assert!(under.is_empty(), "{name} {}: {kind} {:?} on {under:?}", owner["id"], frame(own));
-                        assert_eq!(frame(own)[0] > 640.0, kind == "slide_number", "{name} {}: {kind} {:?}", owner["id"], frame(own));
+                        let [x, _, width, _] = frame(own);
+                        // The words beside a picture fill the row of the date, so that it stands wherever that row is free, also below the picture.
+                        let placed = match column { Some(end) => kind == "date" || x > 640.0 || x + width <= end + 0.5, None => (x > 640.0) == (kind == "slide_number") };
+                        assert!(placed, "{name} {}: {kind} {:?}", owner["id"], frame(own));
                     }
                 }
                 let other = differing(&fields(&reopened(&document)), &fields(&document));
@@ -364,7 +370,8 @@ fn a_layout_leaves_out_the_shapes_of_its_master_on_screen_and_in_the_file() {
 
     let hiding = |document: &Value| -> Vec<String> { document["deck"]["design"]["layouts"].as_array().unwrap().iter().filter(|layout| layout["hide_master_graphics"] == true).map(|layout| layout["id"].as_str().unwrap().to_owned()).collect() };
     let made = execute_request(json!({"op":"create_presentation","id":"flag","title":"Flag","setup":{"design_preset":"trust"}})).unwrap();
-    assert_eq!(hiding(&made), ["preset-cover", "preset-section", "preset-statement"]);
+    let usual = ["cover", "section", "statement"].map(|kind| ["", "-half", "-full", "-band"].map(|place| format!("preset-{kind}{place}"))).concat();
+    assert_eq!(hiding(&made), usual);
     let opened = reopened(&made);
     assert_eq!(hiding(&opened), hiding(&made), "a new file carries it");
     let mut deck = opened["deck"].clone();
@@ -372,7 +379,7 @@ fn a_layout_leaves_out_the_shapes_of_its_master_on_screen_and_in_the_file() {
         if layout["id"] == "preset-blank" { layout["hide_master_graphics"] = json!(true); }
         if layout["id"] == "preset-cover" { layout["hide_master_graphics"] = json!(false); }
     }
-    assert_eq!(hiding(&reopened(&replaced(&opened, &deck))), ["preset-blank", "preset-section", "preset-statement"], "an opened file takes the change");
+    assert_eq!(hiding(&reopened(&replaced(&opened, &deck))), std::iter::once("preset-blank".to_owned()).chain(usual[1..].iter().cloned()).collect::<Vec<_>>(), "an opened file takes the change");
     // Also where all layouts show these shapes by now, whether somebody says so or takes the setting away.
     for shown in [Some(json!(false)), None] {
         let mut deck = opened["deck"].clone();
@@ -392,7 +399,7 @@ fn a_layout_leaves_out_the_shapes_of_its_master_on_screen_and_in_the_file() {
 fn edited_cover(from: &str, to: &str) -> (Value, Value, Value) {
     const SLIDE: &str = "ppt/slides/slide1.xml";
     let spec = json!({"title":"検索の刷新計画","pattern":{"id":"structure/cover"},"slots":{"subtitle":{"kind":"text","paragraphs":[{"runs":[{"text":"進め方"}]}]},"meta":{"kind":"label","text":"企画グループ"}}});
-    let made = compose(&execute_request(json!({"op":"create_presentation","id":"edited","title":"Edited","setup":{"design_preset":"trust"}})).unwrap(), &spec);
+    let made = compose(&execute_request(json!({"op":"create_presentation","id":"edited","title":"Edited","setup":{"design_preset":"minimal"}})).unwrap(), &spec);
     let exported = execute_request(json!({"op":"export_presentation","document":made})).unwrap();
     let mut package = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
     let xml = package.text(SLIDE).unwrap().to_owned();
@@ -453,6 +460,13 @@ fn stage_slides_follow_the_next_preset() {
     ];
     // Placeholder and look of every text, and whether it follows its layout.
     let look = |document: &Value| -> Vec<(Value, Value, Value, bool)> { document["deck"]["slides"].as_array().unwrap().iter().flat_map(|slide| slide["elements"].as_array().unwrap()).filter(|element| !element["format"]["placeholder"].is_null()).map(|element| (element["format"]["placeholder"].clone(), element["color"].clone(), element["x"].clone(), element["format"]["inherit_layout"] == true)).collect() };
+    // The number of a section and its title have a place that goes with the lines of the title.
+    let astray = |document: &Value| -> Vec<Value> { document["deck"]["slides"].as_array().unwrap().iter().flat_map(|slide| {
+        let index = |element: &Value| element["format"]["placeholder"]["index"].as_u64();
+        let texts = slide["elements"].as_array().unwrap();
+        let numbered = texts.iter().any(|element| index(element) == Some(14));
+        texts.iter().filter(move |element| index(element).is_some_and(|index| (element["format"]["inherit_layout"] == true) == (numbered && [0, 14].contains(&index))))
+    }).cloned().collect() };
     let findings = |document: &Value| -> Vec<Value> { execute_request(json!({"op":"preflight_presentation","document":document})).unwrap()["findings"].as_array().unwrap().iter().filter(|finding| finding["severity"] != "info" && !["FONT", "GLYPH"].iter().any(|part| finding["code"].as_str().unwrap().contains(part))).cloned().collect() };
     let made = |preset: &str| {
         let mut document = execute_request(json!({"op":"create_presentation","id":"stages","title":"Stages","setup":{"design_preset":preset}})).unwrap();
@@ -470,7 +484,7 @@ fn stage_slides_follow_the_next_preset() {
             for (document, way) in [(start, "in the session"), (&opened, "from a file")] {
                 let deck = execute_request(json!({"op":"apply_design_preset","deck":document["deck"],"preset_id":PRESETS[to]})).unwrap();
                 let switched = replaced(document, &deck);
-                assert!(look(&switched).iter().all(|(.., follows)| *follows), "{} -> {} {way}: {:?}", PRESETS[from], PRESETS[to], look(&switched));
+                assert_eq!(astray(&switched), Vec::<Value>::new(), "{} -> {} {way}", PRESETS[from], PRESETS[to]);
                 assert_eq!(look(&switched), look(&expected[to]), "{} -> {} {way}", PRESETS[from], PRESETS[to]);
                 if way == "from a file" { assert_eq!(look(&reopened(&switched)), look(&expected[to]), "{} -> {} after saving", PRESETS[from], PRESETS[to]); }
                 else { assert_eq!(findings(&switched), Vec::<Value>::new(), "{} -> {}", PRESETS[from], PRESETS[to]); }

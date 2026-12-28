@@ -102,17 +102,18 @@ fn every_slide_of_a_preset_deck_fills_the_placeholders_of_its_own_layout() {
     for preset in PRESETS {
         let document = deck(Some(preset), &family());
         for (id, layout, expected) in [
-            ("cover", "preset-cover", vec![("c-title", "title", 0), ("c-subtitle", "subtitle", 1), ("c-meta", "body", 13)]),
-            ("section", "preset-section", vec![("c-number", "body", 14), ("c-title", "title", 0), ("c-subtitle", "body", 1)]),
-            ("statement", "preset-statement", vec![("c-title", "title", 0), ("c-statement", "body", 1), ("c-page", "slide_number", 12)]),
-            ("quote", "preset-statement", vec![("c-title", "title", 0), ("c-quote", "body", 1), ("c-page", "slide_number", 12)]),
-            ("columns", "preset-title-only", vec![("c-title", "title", 0), ("c-page", "slide_number", 12)]),
-            ("closing", "preset-closing", vec![("c-title", "title", 0), ("c-message", "body", 1), ("c-page", "slide_number", 12)]),
+            ("cover", "preset-cover", vec![("c-title", "title", 0, true), ("c-subtitle", "subtitle", 1, true), ("c-meta", "body", 13, true)]),
+            // The number stands on the first line of the title, wherever that is.
+            ("section", "preset-section", vec![("c-number", "body", 14, false), ("c-title", "title", 0, false), ("c-subtitle", "body", 1, true)]),
+            ("statement", "preset-statement", vec![("c-title", "title", 0, true), ("c-statement", "body", 1, true), ("c-page", "slide_number", 12, true)]),
+            ("quote", "preset-statement", vec![("c-title", "title", 0, true), ("c-quote", "body", 1, true), ("c-page", "slide_number", 12, true)]),
+            ("columns", "preset-title-only", vec![("c-title", "title", 0, true), ("c-page", "slide_number", 12, true)]),
+            ("closing", "preset-closing", vec![("c-title", "title", 0, true), ("c-message", "body", 1, true), ("c-page", "slide_number", 12, true)]),
         ] {
             let slide = slide(&document, id);
             assert_eq!(slide["layout_id"], layout, "{preset}");
             assert!(slide["inherit_background"] == true && slide["hide_master_graphics"] != true, "{preset} {id} takes page and art from its layout");
-            for (name, kind, index) in expected { assert_eq!(placeholder(element(slide, name)), (kind.into(), index, true), "{preset} {id} {name}"); }
+            for (name, kind, index, follows) in expected { assert_eq!(placeholder(element(slide, name)), (kind.into(), index, follows), "{preset} {id} {name}"); }
         }
         assert_eq!(placeholder(element(slide(&document, "quote"), "c-attribution")).0, "body", "{preset}: the source follows the text, whatever its height is");
         assert_eq!(findings(&document), Vec::<String>::new(), "{preset}");
@@ -121,23 +122,19 @@ fn every_slide_of_a_preset_deck_fills_the_placeholders_of_its_own_layout() {
 }
 
 #[test]
-fn a_deck_without_a_preset_gets_the_same_slides_with_their_art_in_one_group() {
+fn a_deck_without_a_preset_gets_the_same_slides_on_their_own_ground() {
     let document = deck(None, &family());
-    for (id, background, art) in [("cover", "@lt1", true), ("section", "@accent1", true), ("statement", "@lt2", true), ("closing", "@lt1", true), ("columns", "@lt1", false)] {
+    for (id, background, drawn) in [("cover", "@lt1", vec![]), ("section", "@accent1", vec![]), ("statement", "@lt2", vec![]), ("closing", "@lt1", vec!["c-band"])] {
         let slide = slide(&document, id);
         assert_eq!((slide["background"].as_str().unwrap(), slide["inherit_background"] == true), (background, false), "{id}");
         assert_eq!(slide["hide_master_graphics"], true);
-        assert_eq!(find(slide, "c-art").is_some(), art, "{id}");
         assert_eq!(placeholder(element(slide, "c-title")), ("title".into(), 0, false), "{id} has its title in the outline");
-        if art {
-            assert_eq!(element(slide, "c-art")["type"], "group", "one click removes the decoration");
-            assert!(slide["elements"].as_array().unwrap().iter().filter(|element| element["type"] != "text" && !element["id"].as_str().unwrap().starts_with("c-action")).count() <= 2, "{id}: {:?}", ids(slide));
-            assert_eq!(slide["review"]["accessibility"]["c-art"]["decorative"], true);
-        }
+        let shapes: Vec<&str> = slide["elements"].as_array().unwrap().iter().filter(|element| element["type"] != "text").map(|element| element["id"].as_str().unwrap()).filter(|id| !id.starts_with("c-action")).collect();
+        assert_eq!(shapes, drawn, "{id}: large type on its ground, and no pattern");
     }
     assert_eq!(element(slide(&document, "closing"), "c-band")["fill"], "@accent1");
     assert_eq!(findings(&document), Vec::<String>::new());
-    // Every color is a slot of the theme, so that the art follows a change of the theme.
+    // Every color is a slot of the theme, so that the slides follow a change of the theme.
     fn colors<'a>(element: &'a Value, found: &mut Vec<&'a str>) {
         for key in ["fill", "stroke", "color"] { found.extend(element[key].as_str()); }
         for child in element["children"].as_array().into_iter().flatten() { colors(child, found); }
@@ -146,23 +143,6 @@ fn a_deck_without_a_preset_gets_the_same_slides_with_their_art_in_one_group() {
     for element in document["deck"]["slides"].as_array().unwrap().iter().flat_map(|slide| slide["elements"].as_array().unwrap()) {
         let mut found = Vec::new(); colors(element, &mut found);
         assert!(found.iter().all(|color| color.starts_with('@')), "{}: {found:?}", element["id"]);
-    }
-}
-
-#[test]
-fn the_art_of_a_slide_goes_with_one_command() {
-    let document = deck(None, &family());
-    for id in ["cover", "section", "statement", "quote", "closing"] {
-        let before = ids(slide(&document, id));
-        let rest: Vec<&str> = before.iter().copied().filter(|name| *name != "c-art").collect();
-        assert_eq!(rest.len() + 1, before.len(), "{id}: {before:?}");
-        // What the Delete key of the Studio sends, and its command to take a group apart.
-        let removed = request(json!({"op":"edit_elements","document":document,"expected_revision":document["revision"],"slide_id":id,"operations":[{"op":"remove","id":"c-art"}]}))["document"].clone();
-        assert_eq!(ids(slide(&removed, id)), rest, "{id}");
-        let apart = request(json!({"op":"edit_selection","document":document,"expected_revision":document["revision"],"slide_id":id,"operation":{"op":"ungroup","ids":["c-art"]}}))["transaction"]["document"].clone();
-        let names = ids(slide(&apart, id));
-        assert!(names.contains(&"c-art-1") && !names.contains(&"c-art"), "{id}: {names:?}");
-        for left in [&removed, &apart] { assert!(slide(left, id)["review"].is_null(), "{id}: the mark of the group goes with it"); }
     }
 }
 
@@ -252,7 +232,7 @@ fn somebody_elses_template_keeps_its_look() {
     let document = try_compose(&new, &family()).unwrap();
     for slide in document["deck"]["slides"].as_array().unwrap() {
         assert!(slide["elements"].as_array().unwrap().iter().all(|element| element["format"].get("placeholder").is_none_or(Value::is_null)), "{}: a placeholder would take the formatting of the template", slide["id"]);
-        for name in ["c-art", "c-band", "c-page"] { assert!(find(slide, name).is_none(), "{} has {name}", slide["id"]); }
+        for name in ["c-band", "c-page", "c-picture"] { assert!(find(slide, name).is_none(), "{} has {name}", slide["id"]); }
         assert_eq!((slide["background"].as_str(), slide["inherit_background"] == true), (Some("@lt1"), true), "{} keeps its page", slide["id"]);
     }
     let statement = slide(&document, "statement");
@@ -266,7 +246,9 @@ fn a_title_grows_upwards_and_is_refused_when_the_page_has_no_room() {
         let short = deck(preset, &[("cover", cover("検索の刷新計画", None))]);
         let document = deck(preset, &[("cover", cover(long, None))]);
         let (short, grown) = (element(slide(&short, "cover"), "c-title"), element(slide(&document, "cover"), "c-title"));
-        assert_eq!(size(short), size(grown), "{preset:?}: a title is never made smaller");
+        // It has two lines in a size of the design before it takes a third in a larger one, and display type is the smallest.
+        let tokens = request(json!({"op":"design_tokens","deck":self::document(preset, &["cover"])["deck"]}));
+        assert!(size(grown) < size(short) && size(grown) >= tokens["type_scale"]["display"].as_f64().unwrap(), "{preset:?}: {} and {}", size(short), size(grown));
         assert_eq!(bottom(short), bottom(grown), "{preset:?}: it stands on the same line");
         assert!(frame(grown)[1] >= 48.0, "{preset:?}");
         let lines = broken(grown);
@@ -301,7 +283,7 @@ fn the_breaks_an_author_puts_into_a_title_stay() {
 #[test]
 fn a_subtitle_of_several_lines_leaves_no_word_alone() {
     for preset in PRESETS.map(Some).into_iter().chain([None]) {
-        for (value, blank) in [("2027年度上期の進め方と、経営会議で判断いただきたい三つの事項", ""), ("Approach for the first half of FY2027, and three decisions we need from the executive board", " ")] {
+        for (value, blank) in [("2027年度上期の進め方と、経営会議で判断いただきたい三つの事項", ""), ("Approach for the first half of FY2027, what the second half costs, and three decisions we need from the executive board", " ")] {
             let mut opening = cover("検索の刷新計画", Some("企画グループ")); opening["slots"]["subtitle"] = text(value);
             let document = deck(preset, &[("cover", opening), ("section", section("現状と課題", Some("01"), Some(value)))]);
             for id in ["cover", "section"] {
@@ -332,9 +314,12 @@ fn a_section_slide_shows_a_numeral_a_chapter_name_or_only_its_title() {
     for preset in [Some("trust"), Some("luxury"), None] {
         let document = deck(preset, &[("numeral", section("現状と課題", Some("01"), None)), ("named", section("現状と課題", Some("第2章"), None)), ("bare", section("現状と課題", None, None))]);
         let titles = ["numeral", "named", "bare"].map(|id| frame(element(slide(&document, id), "c-title")));
-        assert!(titles.iter().all(|frame| *frame == titles[0]), "{preset:?}: the title stands in the same place on every section slide");
+        let line = |[x, y, width, height]: [f64; 4]| [x, width, y + height];
+        assert!(titles.iter().all(|frame| line(*frame) == line(titles[0])), "{preset:?}: the title stands on the same line on every section slide");
+        assert_eq!(placeholder(element(slide(&document, "bare"), "c-title")).2, preset.is_some(), "{preset:?}: with nothing above it the title follows the layout");
         let numeral = element(slide(&document, "numeral"), "c-number");
-        assert!(size(numeral) >= 128.0 && bottom(numeral) <= titles[0][1], "{preset:?}: {}", frame(numeral)[1]);
+        // The digits stand right above the title. A picture makes them the larger of the two.
+        assert!(size(numeral) == 64.0 && bottom(numeral) <= titles[0][1] && bottom(numeral) > titles[0][1] - 16.0, "{preset:?}: {}", frame(numeral)[1]);
         let named = element(slide(&document, "named"), "c-number");
         assert!(size(named) <= 28.0, "{preset:?}: a chapter name is a line above the title");
         assert!(find(slide(&document, "bare"), "c-number").is_none() && find(slide(&document, "bare"), "c-subtitle").is_none(), "an empty slot leaves nothing");
@@ -562,7 +547,9 @@ fn dates_are_clear(document: &Value, name: &str) {
         let (dates, others): (Vec<Value>, Vec<Value>) = of(owner).into_iter().chain(art(layout)).partition(|element| element["format"]["placeholder"]["kind"] == "date");
         assert_eq!(dates.len(), 1, "{name} {}", owner["id"]);
         assert_eq!((dates[0]["font_size"].as_f64(), frame(&dates[0])[3]), (footer["font_size"].as_f64(), frame(footer)[3]), "{name} {}", owner["id"]);
-        let under: Vec<&Value> = others.iter().filter(|other| meets(other, &dates[0]) && !covers(other, frame(&dates[0]))).map(|other| &other["id"]).collect();
+        // A picture that fills the page is the ground of its slide, and the words have a column of their own on it.
+        let ground = |other: &Value| other["id"] == "preset-picture" && frame(other) == [0.0, 0.0, 1280.0, 720.0] && frame(&dates[0])[0] + frame(&dates[0])[2] <= frame(element(layout, "title"))[0] + frame(element(layout, "title"))[2];
+        let under: Vec<&Value> = others.iter().filter(|other| !ground(other) && meets(other, &dates[0]) && !covers(other, frame(&dates[0]))).map(|other| &other["id"]).collect();
         assert!(under.is_empty(), "{name} {}: {:?} on {under:?}", owner["id"], frame(&dates[0]));
     }
 }

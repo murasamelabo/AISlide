@@ -147,6 +147,9 @@ pub fn validate_theme(theme: &Theme) -> Result<()> {
     Ok(())
 }
 
+/// The most layouts of a deck: those of a design and as many that somebody has added.
+pub(crate) const LAYOUTS: usize = 48;
+
 pub fn validate_design(design: &Design) -> Result<()> {
     validate_design_on_canvas(design, 1280, 720)
 }
@@ -154,7 +157,7 @@ pub fn validate_design(design: &Design) -> Result<()> {
 pub fn validate_design_on_canvas(design: &Design, width: u32, height: u32) -> Result<()> {
     crate::canvas::validate_size(width, height)?;
     validate_theme(&design.theme)?;
-    if design.masters.is_empty() || design.masters.len() > 8 || design.layouts.is_empty() || design.layouts.len() > 32 { return Err(Error::Limit("design requires 1-8 masters and 1-32 layouts".into())); }
+    if design.masters.is_empty() || design.masters.len() > 8 || design.layouts.is_empty() || design.layouts.len() > LAYOUTS { return Err(Error::Limit(format!("design requires 1-8 masters and 1-{LAYOUTS} layouts"))); }
     for elements in design.masters.iter().map(|master| master.elements.as_slice()).chain(design.layouts.iter().map(|layout| layout.elements.as_slice())) {
         if crate::model::element_list(elements).iter().any(|element| matches!(element, Element::Text { format, .. } if format.inherit_layout)) { return Err(Error::Invalid("master/layout templates cannot use slide-only inherit_layout".into())); }
     }
@@ -176,7 +179,13 @@ pub fn validate_design_on_canvas(design: &Design, width: u32, height: u32) -> Re
         if let Some(background) = &layout.background { crate::model::valid_color(background)?; }
         crate::model::validate_elements(&layout.elements, (f64::from(width), f64::from(height)), 0, &mut BTreeSet::new(), &mut total, &mut images)?;
         let mut placeholders = BTreeSet::new();
-        for element in &layout.elements { if let Element::Text { format, .. } = element { if let Some(placeholder) = &format.placeholder { if !placeholders.insert(placeholder.index) { return Err(Error::Invalid("layout placeholder indices must be unique".into())); } } } }
+        for element in &layout.elements { if let Element::Text { text, format, .. } = element { if let Some(placeholder) = &format.placeholder {
+            if !placeholders.insert(placeholder.index) { return Err(Error::Invalid("layout placeholder indices must be unique".into())); }
+            // By its name a file is known to have it from here. The places of pictures in other templates stay in their file.
+            if placeholder.kind == PlaceholderKind::Picture && (!text.is_empty() || placeholder.index != crate::preset_stages::PICTURE || element.bounds().0 != crate::preset_stages::PRESET_PICTURE) {
+                return Err(Error::Invalid(format!("a picture placeholder holds no words; it has the ID {} and the index {}", crate::preset_stages::PRESET_PICTURE, crate::preset_stages::PICTURE)));
+            }
+        } } }
     }
     Ok(())
 }
@@ -279,7 +288,10 @@ pub(crate) fn validate_inheritance(slide: &Slide, design: Option<&Design>) -> Re
     let mut placeholders = BTreeSet::new();
     for element in &slide.elements {
         if let Element::Text { format, .. } = element {
-            if let Some(placeholder) = &format.placeholder { if !placeholders.insert(placeholder.index) { return Err(Error::Invalid("slide placeholder indices must be unique".into())); } }
+            if let Some(placeholder) = &format.placeholder {
+                if placeholder.kind == PlaceholderKind::Picture { return Err(Error::Invalid("a picture placeholder belongs to a layout; put a picture on the slide itself".into())); }
+                if !placeholders.insert(placeholder.index) { return Err(Error::Invalid("slide placeholder indices must be unique".into())); }
+            }
             if format.inherit_layout {
                 let template = layout.and_then(|layout| layout.elements.iter().find(|entry| matches!(entry, Element::Text { format: other, .. } if format.placeholder.is_some() && other.placeholder == format.placeholder)))
                     .ok_or_else(|| Error::Invalid("inherited text requires a matching layout placeholder".into()))?;
@@ -386,7 +398,8 @@ pub(crate) fn put_on_layout(mut deck: Deck, slide_id: &str, layout_id: &str, pre
     slide.layout_id = Some(layout.id.clone()); slide.inherit_background = true;
     for template in &layout.elements {
         if let Element::Text { format, .. } = template {
-            if format.placeholder.is_none() { continue; }
+            // The place of a picture stays on the layout. A slide has a picture there or nothing.
+            if format.placeholder.as_ref().is_none_or(|placeholder| placeholder.kind == PlaceholderKind::Picture) { continue; }
             // The layouts of a file can number the date, the footer and the slide number each in their own way.
             let chosen = crate::fields::chosen(&layout, template);
             let counterpart = |element: &Element| chosen && crate::fields::special(element).map(|placeholder| placeholder.kind) == crate::fields::special(template).map(|placeholder| placeholder.kind);

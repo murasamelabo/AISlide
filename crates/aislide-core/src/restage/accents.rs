@@ -2,7 +2,8 @@
 //! no areas, an emphasized sentence, the number of a step on the head of its card. Where the accent is too pale or too bright to be read there,
 //! composing takes the ink of the theme instead. So does a change of the theme, and the next theme whose accent can be read gives it back to these
 //! words. A color that somebody else has chosen stays. For the header of a table, which stands on the accent color, see
-//! `composition_table::settle_inks`. The thin frame of a card is a gray that is worked out from the theme, and it goes with them.
+//! `composition_table::settle_inks`. The thin frame of a card and the veil on a picture have a shade that is worked out from the theme, and they go with
+//! them.
 use crate::{
     composition_blocks::{contrast, LARGE, NAME},
     composition_stage::start,
@@ -35,6 +36,7 @@ pub(super) fn settle(previous: &Design, deck: &mut Deck, native: bool) {
         let [frame, other] = themes.map(crate::parts::border);
         for element in &mut slide.elements {
             if let Element::Shape { id, stroke, .. } = element { if *stroke == frame && id.starts_with(&start) { stroke.clone_from(&other); } }
+            if element.bounds().0.strip_prefix(&start) == Some("veil") { crate::stage_picture::recolor(element, themes); }
         }
         let page = slide_background(slide, Some(&design)).to_owned();
         let others = slide.elements.iter().any(|element| { let (id, .., height) = element.bounds(); id.strip_prefix(&start) == Some("title") && other_title(height) });
@@ -87,6 +89,12 @@ fn turn(element: &mut Element, name: &str, ground: &str, sentence: Option<&'stat
             let repeated = runs(format).all(|run| says(run, color));
             for run in runs(format).filter(|run| repeated || to == INK && says(run, ACCENT)) { run.style.color = native.then(|| to.into()); }
             *color = to.into();
+        }
+        // The title and the number of a slide that brings its own design. Only such a slide has them in the accent color, so nothing tells later that they had it.
+        Element::Text { bold: true, color, format, .. } if matches!(name, "title" | "number") && color == ACCENT && format.font_family.as_deref() == Some("@major") => {
+            if next(color, ACCENT, ground, LARGE).is_none() { return; }
+            for run in runs(format).filter(|run| says(run, ACCENT)) { run.style.color = native.then(|| INK.into()); }
+            *color = INK.into();
         }
         // On the head of a card the number stands on a disc in the color of the page.
         Element::Shape { preset, fill, color, format, .. } if is(name, "number") && preset == "ellipse" && fill == "@lt1" => {

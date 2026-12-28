@@ -679,7 +679,7 @@ pub(crate) fn outline_lost(node: Node<'_, '_>, filled: bool) -> bool {
     let preset = geometry.attribute("prst").unwrap_or("rect");
     let adjusted = child(geometry, A, "avLst").is_some_and(|list| list.children().any(|node| node.is_element()));
     if is_line(node) { return elbow(preset) != preset; }
-    if node.has_tag_name((P, "pic")) { return preset != "rect" && (adjusted || !matches!(preset, "ellipse" | "roundRect" | "diamond" | "hexagon")); }
+    if node.has_tag_name((P, "pic")) { return preset != "rect" && (!matches!(preset, "ellipse" | "roundRect" | "diamond" | "hexagon") || adjusted && !crate::visual::keeps_proportions(geometry)); }
     // The path of a preset is its own. The line around the fill of an open one is closed here.
     if !has_text(node) && crate::preset_path::read(properties, [1.0, 1.0], filled).is_some() { return filled && crate::preset_path::is_open(geometry) || crate::preset_path::is_shaded(geometry); }
     !known_outline(preset) || adjusted && !matches!(preset, "rect" | "roundRect" | "chevron" | "triangle") && crate::visual::read_proportions(node).is_empty()
@@ -718,14 +718,22 @@ pub(crate) fn turn(element: &Element, visual: &mut Option<crate::visual::VisualS
 /// Whether a shape is a placeholder of any kind. The model does not have all of them.
 pub(crate) fn is_placeholder(node: Node<'_, '_>) -> bool { node.children().filter(|node| node.tag_name().namespace() == Some(P) && node.tag_name().name().starts_with("nv")).filter_map(|node| child(node, P, "nvPr")).any(|node| child(node, P, "ph").is_some()) }
 
+/// Whether a shape is an empty place for a picture.
+pub(crate) fn holds_picture(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((P, "sp")) && child(node, P, "nvSpPr").and_then(|node| child(node, P, "nvPr")).and_then(|node| child(node, P, "ph")).is_some_and(|node| node.attribute("type") == Some("pic"))
+        && child(node, P, "txBody").is_none_or(|body| body_text(body).trim().is_empty())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn read_element_base(package: &Package, part: &str, node: Node<'_, '_>, scale: (f64, f64), ids: &BTreeMap<String, String>, templates: &[Element], depth: usize, theme: &Theme, styles: Option<&TextStyles>, page: Option<(u32, u32)>, look: Option<&mut Look>) -> Result<Element> {
     if depth > 8 { return Err(Error::Limit("group nesting > 8".into())); }
     let numeric = properties(node).and_then(|node| node.attribute("id")).ok_or_else(|| Error::Invalid("shape identity".into()))?;
     let id = ids.get(numeric).ok_or_else(|| Error::Invalid("shape identity map".into()))?.clone();
-    let mut ph = placeholder(node);
+    let slide = node.document().root_element().has_tag_name((P, "sld"));
+    // The place that a design of AISlide has for a picture. Those of other templates are left to the file.
+    let place_of_picture = !slide && id == crate::preset_stages::PRESET_PICTURE && holds_picture(node);
+    let mut ph = if place_of_picture { Some(Placeholder { kind: PlaceholderKind::Picture, index: crate::preset_stages::PICTURE }) } else { placeholder(node) };
     if styles.is_some() {
-        let slide = node.document().root_element().has_tag_name((P, "sld"));
         // A slide can have several placeholders with one of the great indices that stand for no placeholder of the layout. The sample text of a layout or a
         // master is on no slide, and the model could not tell it from a text that is.
         if ph.as_ref().is_some_and(|ph| ph.index > 255) {
@@ -734,7 +742,7 @@ fn read_element_base(package: &Package, part: &str, node: Node<'_, '_>, scale: (
             ph = None;
         }
         // The model has no element for the empty place of a picture, a table or a chart. It shows in an editor alone.
-        if node.has_tag_name((P, "sp")) && placeholder(node).is_none() && is_placeholder(node) && (!slide || child(node, P, "txBody").is_none_or(|body| body_text(body).trim().is_empty())) {
+        if node.has_tag_name((P, "sp")) && !place_of_picture && placeholder(node).is_none() && is_placeholder(node) && (!slide || child(node, P, "txBody").is_none_or(|body| body_text(body).trim().is_empty())) {
             reading::touch();
             return Err(Error::Unsupported("the empty place of a picture, a table, a chart or another object".into()));
         }
@@ -1549,6 +1557,8 @@ fn read_part_with_map(package: &Package, path: &str, id: String, scale: (f64, f6
                 }
                 elements.push(element);
             }
+            // It is there for whoever edits the slide in PowerPoint, and nobody sees it in a show.
+            Err(_) if scope == "slide" && holds_picture(node) => {}
             Err(problem) => warnings.push(format!("{context}: {problem}")),
         }
     }

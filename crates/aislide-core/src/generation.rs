@@ -262,11 +262,13 @@ fn layout_budget(input: &GenerationInput) -> Result<Option<serde_json::Value>> {
     // A cover title stands on the lower edge of its frame and may grow upwards.
     let cover = design.layouts.iter().find(|layout| layout.id == "preset-cover").and_then(|layout| layout.elements.iter().find_map(|element| match element {
         crate::model::Element::Text { y, width, height, font_size, format, .. } if format.placeholder.as_ref().is_some_and(|placeholder| placeholder.kind == crate::model::PlaceholderKind::Title) =>
-            Some((*width * crate::balanced_lines::SLACK, *font_size, crate::composition_stage::title_lines(y + height - crate::preset_stages::foot(format) - crate::composition_stage::TITLE_TOP, *font_size) as u32)),
+            Some((*width * crate::balanced_lines::SLACK, *font_size, y + height - crate::preset_stages::foot(format) - crate::composition_stage::TITLE_TOP)),
         _ => None,
     }));
     let deck = crate::model::Deck { version: 1, title: "budget".into(), width: 1280, height: 720, slides: Vec::new(), design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None };
     let tokens = crate::design_tokens::resolve(&deck)?;
+    // A long title is set in the smallest of its sizes.
+    let cover = cover.map(|(width, size, room)| { let least = crate::composition_stage::least_title(size, &tokens, false); (width, least, crate::composition_stage::title_lines(room, least) as u32) });
     let (mut sections, mut covers) = (serde_json::Map::new(), serde_json::Map::new());
     for (language, script) in [(Language::Ja, &tokens.scripts.east_asian), (Language::En, &tokens.scripts.latin)] {
         if input.language.is_some_and(|requested| requested != language) { continue; }

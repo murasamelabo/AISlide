@@ -102,7 +102,9 @@ The file keeps what the model does not have. A warning of each kind names it onc
 
 These rules follow ECMA-376 and files that PowerPoint wrote. They have not been compared with what PowerPoint draws.
 
-A document without `origin.reading: 2` has the first reading of its presentation, which knows less of it: 18 pt texts without bullets, white shapes and backgrounds, a page 1280 px wide, and no dates, footers and slide numbers. It verifies and exports, and only its edits reach the file. It is one that opened in that reading for its size, or one whose presentation is the same in both. A file that AISlide itself wrote can differ, for example with a numbered list, with bullets in a color of their own, or with words in a hexagon or a chevron.
+A document without `origin.reading` (2 or 3) has the first reading of its presentation, which knows less of it: 18 pt texts without bullets, white shapes and backgrounds, a page 1280 px wide, and no dates, footers and slide numbers. It verifies and exports, and only its edits reach the file. It is one that opened in that reading for its size, or one whose presentation is the same in both. A file that AISlide itself wrote can differ, for example with a numbered list, with bullets in a color of their own, or with words in a hexagon or a chevron.
+
+`origin.reading: 3` says that a picture of the file has the proportions of its mask as well, for example how round its corners are. A document with `origin.reading: 2` whose file has such a picture was saved by an earlier version. It is refused, because its next export would give the picture other corners; open the PPTX file again.
 
 With all of these rules a document can have twice the values that it had in an earlier version, and more objects. A large file for which the limits of the [capacity profile](#capacity-profiles) leave no room for that and for edits opens in the first reading, and a warning says so.
 
@@ -533,26 +535,36 @@ decides what they, and the slides between them, look like:
 
 | Design of the deck | These five patterns | Every other pattern |
 | --- | --- | --- |
-| Preset with the current templates (`template_version:2`) | Layouts `preset-cover`, `preset-section`, `preset-statement` (statement and quotation) and `preset-closing`. The text fills their placeholders; the art belongs to the layout | Layout `preset-title-only`. Title, footer and slide number fill its placeholders |
-| No preset (the default design) | Drawn on the slide in the theme colors. The decoration is one group, `{id}-art`; a closing slide also has the band `{id}-band` | The title is a title placeholder, and the slide number stands at the end of the footer line |
+| Preset with the current templates (`template_version:2`) | Layouts `preset-cover`, `preset-section`, `preset-statement` (statement and quotation) and `preset-closing`, and with a picture the ones that end with `-half`, `-full` and `-band`. The text fills their placeholders | Layout `preset-title-only`. Title, footer and slide number fill its placeholders |
+| No preset (the default design) | Drawn on the slide in the theme colors. A closing slide has the band `{id}-band` | The title is a title placeholder, and the slide number stands at the end of the footer line |
 | Preset with version 1 of the templates | As before version 2, on `preset-blank` | Composed like the slides of any other deck, on `preset-blank` and without placeholders |
-| Any other template | The same places and sizes for the text, in the colors of ordinary text. No art is painted and no placeholder is used | Composed in the same way, with all text in its ordinary color and without numbers, lines and colored bullets of its own |
+| Any other template | The same places and sizes for the text, in the colors of ordinary text. No ground is painted and no placeholder is used | Composed in the same way, with all text in its ordinary color and without numbers, lines and colored bullets of its own |
 
 A slide has one headline. On a cover or section slide it is the title. On the
 others it is the statement, quotation or closing message, and the title of the
 slide becomes the small label above it; when both say the same, only the
-headline is shown. A cover or section title keeps its size and grows upwards
-to four lines, or more where its page has the room. A statement, quotation or
-closing message takes the
-largest of the display, title and statement sizes at which it needs at most
-three lines and no word is divided; at the statement size it may take six
+headline is shown. A cover or section title takes the largest size of its slide
+at which two lines hold it and no word is divided, else three lines, and at the
+smallest one it grows upwards to four. The smallest is the display size, and 40 px
+beside a picture. A statement, quotation or closing message takes the largest
+size of its slide, or the display, title or statement size, at which it needs at
+most three lines and no word is divided; at the statement size it may take six
 lines. Text that needs more room is refused.
+
+The slot `picture` of these patterns, which `layout_patterns` does not list, takes a
+`picture` block: `{kind:"picture",base64,mime_type,alt?,arrangement?,focus?}`,
+over MCP with `asset_id`. `arrangement` is `half` (beside the words), `full`
+(under them, with the veil `{id}-veil`) or `band` (above them); without it `half`,
+and `full` for `structure/closing`. `focus` is `[x,y]` in parts of the picture.
+The picture is `{id}-picture`. An empty `alt` marks it as a decoration.
+[Pictures on covers and chapter pages](authoring/report-sections.md#pictures-on-covers-and-chapter-pages)
+says how it is cut, exchanged and chosen.
 
 Slots marked `optional:true` by `layout_patterns` may be left out, and nothing
 is put in their place: `meta` (date, organization or presenter) on a cover,
 `number` and `subtitle` on a section slide, and the last cell of `grid/3x2`.
 A section number of up to three
-Latin letters or digits, such as `01`, is shown as a large numeral; any other,
+Latin letters or digits, such as `01`, is shown as a numeral above the title; any other,
 such as `Part 2`, is a line above the title.
 
 Headlines of more than one line are broken where a reader would pause: in
@@ -846,7 +858,7 @@ size and its `adj`), so explicit padding on a shape is written as padding minus
 that rectangle's inset (negative insets are valid OOXML and PowerPoint honors
 them) and read back by adding it, rounded to whole EMU so reopening reproduces
 the padding. Resizing a native shape rewrites its insets. In a presentation with
-`origin.reading: 2` it is the other way around, as in PowerPoint: a shape that
+`origin.reading` it is the other way around, as in PowerPoint: a shape that
 gets another size, another form or another adjustment keeps its insets, and its
 padding follows the text rectangle, unless the same edit sets one. Where an edit
 scales the text of a shape with it, as `resize` of `edit_selection`, a transaction
@@ -1634,6 +1646,7 @@ and words, and cannot tell what a slide means.
 | `CLOSE_TO_EDGE` | Words less than 16px from the edge of the page |
 | `LINE_ENDS` | A text of two or three lines that divides a katakana word, a Latin word or a number and its unit, or leaves one or two characters for its last line. A word of two characters below a line of up to twelve is no such rest |
 | `PICTURE_ENLARGED` | A picture shown at more than 1.5 times its own pixels |
+| `WORDS_BEYOND_VEIL` | Words on the picture of a cover, section, statement or closing slide that end more than 32px behind the longest line for which its veil was made, as after an edit in PowerPoint |
 
 Covers, dividers, statements and closing slides are known by their layout, or by
 few words of which some are clearly larger than the titles of the other slides.
@@ -1745,7 +1758,7 @@ Preview, preflight (scale 1) and delivery PDF (scale 2) omit shadow, glow,
 soft edge and reflection on an over-budget page's disposable rendered view.
 `EFFECT_APPROXIMATION` identifies the slide, highest-cost element, scale and
 budget totals. Fills, text, opacity and native PPTX remain unchanged; raw static
-export stays strict, except for an opened presentation with `origin.reading: 2`,
+export stays strict, except for an opened presentation with `origin.reading`,
 whose theme may give every large shape a shadow: its pages go out without them.
 Preview `quality_reduced` also covers effect omission.
 Other resource limits and unsupported-content errors remain enforced.
@@ -1813,7 +1826,7 @@ same code on the same bytes and creates no document.
 `{include_sample_slides?,master_ids?,master_names?,layout_ids?,layout_names?,
 strip_sections?,strip_transitions?,strip_animations?,source_sha256?}`. Defaults keep samples, all layouts,
 sections, transitions and animations. ID/name selectors resolve exactly and unambiguously, with combined
-limits of 8 masters and 32 layouts. Master-only selection includes its layouts;
+limits of 8 masters and 32 selected layouts. Master-only selection includes its layouts;
 layout selection includes its owning masters. Retained samples must use selected
 layouts. Set `include_sample_slides:false` to create one blank slide on the first
 selected layout in source order, including templates with no source slide list.
@@ -2942,9 +2955,9 @@ Review operations `modern_comment`, `set_table_headers`, `check_accessibility`, 
 - `object_catalog`: no fields; returns the allowlisted preset shapes, 24 chart kinds (18 classic and six chartEx) and table limits. See the [chartEx contract and histogram compatibility exception](authoring/chart-ex.md); the Office-compatible histogram encoding has two Open XML schema errors per histogram resource.
 - `create_object`: `id`, `kind` (`text`, `shape`, `table`, `chart`, `line`, `arrow`), optional `preset`, `rows`, `columns`, `page:{width,height}`; returns a validated element. An object is made for a page of 1280x720. For another `page`, which `session.addObject` and MCP `add_object` take from the deck, it gets the same share of the sides of a smaller page, with its text at its size, and all of it is larger on a page that is larger in both directions. A table whose columns get too narrow for its words there has smaller letters, but none below 8px. Rows and columns that have no room on the page even so are refused, and the message asks for fewer of them. Shape presets are OOXML names from the catalog; chart presets are chart kinds. Tables are 1-12 rows by 1-8 columns and have the [look of composed tables](#the-look-of-new-tables). Factory chart values are synthetic, and a factory chart has the [look of new charts](authoring/chart-look.md).
 - `design_defaults`: no fields; returns a theme, one master and four layouts without changing a document.
-- `design_presets`: no fields; returns seven original `{id,name,design,rules}` presets, each with one master and ten layouts. Rules include side margin, gutter, heading/body sizes and named layout regions.
+- `design_presets`: no fields; returns seven original `{id,name,design,rules}` presets, each with one master and 21 layouts: cover, section and statement without a picture and with one at each of three places, closing without one and at two, and six for content. Rules include side margin, gutter, heading/body sizes and named layout regions.
 - `design_tokens`: `deck`; returns the derived [design tokens](#design-tokens) without changing the deck.
-- `apply_design_preset`: `deck`, `preset_id`, optional `include_warnings`; accepts `public`, `minimal`, `stylish`, `pop`, `dynamic`, `trust` or `luxury`. Returns the deck, or `{deck,warnings}` with `include_warnings:true`. The warnings name texts that got smaller, do not fit or stay as they were (`PRESET_TEXT_REDUCED`, `PRESET_TEXT_OVERFLOW`, `PRESET_TEXT_KEPT`); the SDK keeps them in `session.renderWarnings` and MCP returns them as `renderWarnings`. Adds or replaces a verified dedicated preset master and ten layouts, retaining original masters and slide content. The master and layouts that every new deck starts with make way when they are unchanged; slides on them move to the preset's layouts of the same name. A deck with version 1 of the templates moves to version 2 and keeps what was added to its master and layouts. Texts that follow their layout take its new look, and [cover, section, statement and closing slides](#cover-section-statement-and-closing-slides) are set again. The colors of [parts](#parts-with-boxes) follow; other elements stay as they are. Foreign/edited templates, conflicting IDs and insufficient capacity fail before commit.
+- `apply_design_preset`: `deck`, `preset_id`, optional `include_warnings`; accepts `public`, `minimal`, `stylish`, `pop`, `dynamic`, `trust` or `luxury`. Returns the deck, or `{deck,warnings}` with `include_warnings:true`. The warnings name texts that got smaller, do not fit or stay as they were (`PRESET_TEXT_REDUCED`, `PRESET_TEXT_OVERFLOW`, `PRESET_TEXT_KEPT`); the SDK keeps them in `session.renderWarnings` and MCP returns them as `renderWarnings`. Adds or replaces a verified dedicated preset master and its layouts, retaining original masters and slide content. The master and layouts that every new deck starts with make way when they are unchanged; slides on them move to the preset's layouts of the same name. A deck with version 1 of the templates moves to version 2 and keeps what was added to its master and layouts. A deck whose cover, section, statement and closing layouts have the drawings of an earlier version loses these, also with the preset that it has already. Texts that follow their layout take its new look, and [cover, section, statement and closing slides](#cover-section-statement-and-closing-slides) are set again. The colors of [parts](#parts-with-boxes) follow; other elements stay as they are. Foreign/edited templates, conflicting IDs and insufficient capacity fail before commit.
 - `update_design`: `deck`, `design`; validates the complete design and propagates inherited placeholder geometry/style while preserving text.
 - `apply_theme`: `deck`, `theme`; binds previous-palette RGB values to theme slots and retains unrelated custom colors, on slides, layouts and masters, down to single words and the cells of a table. Single words and the words of a cell that have the RGB value of `lt1` or `dk1` keep it, so that a white or a dark that you chose for them stays, and the fill of such a cell stays with it. The masters of notes and handouts keep theirs. In an opened presentation, a color that the file writes as a lighter or darker shade of a slot stays that shade and follows its slot, also where another slot has the same RGB value; send `origin` for that. A font you name is written even when it equals the one shown for a slot the template left empty; send `fonts.unset` back unchanged to keep a slot empty ([theme fonts](authoring/fonts.md#theme-fonts-a-template-leaves-empty)). Does not install fonts or fetch resources.
 - `set_master_theme` / `set_design_field`: owner-scoped theme overrides and dynamic-field/footer updates; see the [typed master-field contract](authoring/master-fields-themes.md#interfaces). A field that is new there gets its place and its text size from the footer or the number beside it, [as the fields are described](authoring/master-fields-themes.md#fields). `design_capabilities` reports the supported design subset and limitations.

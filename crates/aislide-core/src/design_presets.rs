@@ -1,4 +1,5 @@
-﻿use crate::{canvas::USUAL, design::{Design, Master, SlideLayout, Theme, ThemeFonts, COLOR_KEYS}, design_tokens::Surface, fields::{PRESET_FOOTER, PRESET_NUMBER}, model::{Deck, Element, Placeholder, PlaceholderKind, TextAlign, TextFormat}, preset_stages::{ink, on_accent, Kind, Voice}, Error, Result};
+﻿use crate::{canvas::USUAL, design::{Design, Master, SlideLayout, Theme, ThemeFonts, COLOR_KEYS}, design_tokens::Surface, fields::{PRESET_FOOTER, PRESET_NUMBER}, model::{Deck, Element, Placeholder, PlaceholderKind, TextAlign, TextFormat}, preset_stages::{ink, manner, on_accent, pale, picture_place, Kind, Voice, NUMBER_FIRST}, Error, Result};
+use crate::composition::PicturePlace;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,16 +104,35 @@ pub(crate) fn recognize_edited(design: &Design) -> Option<(Geometry, &SlideLayou
     let style = style_of(design)?;
     let made = build(style, Version::Second).ok()?.design;
     let own = |id: &str| design.layouts.iter().find(|layout| layout.id == id && layout.master_id == "preset-master");
+    let content = own("preset-title-only")?;
+    // A slide with a picture is drawn where its layout is not there any more.
+    let needed = Kind::ALL.iter().map(|kind| kind.layout_id(None)).chain([content.id.clone()]);
+    needed.into_iter().all(|id| made.layouts.iter().find(|layout| layout.id == id).zip(own(&id)).is_some_and(|(made, own)| complete(own, made))).then(|| (geometry(style, Version::Second), content))
+}
+
+/// Whether a layout has a place for every text that composing puts into this template.
+fn complete(own: &SlideLayout, made: &SlideLayout) -> bool {
     let holds = |element: &Element, template: &Element| match (element, template) {
         (Element::Text { width, height, font_size, format, .. }, Element::Text { format: offered, .. }) => format.placeholder == offered.placeholder
             && (offered.placeholder.as_ref().is_some_and(|placeholder| placeholder.index == crate::preset_stages::NUMERAL) || *width >= 8.0 * font_size && *height >= crate::rich_text::open_line(*font_size)),
         _ => false,
     };
     let filled = |template: &Element| matches!(template, Element::Text { format, .. } if format.placeholder.is_some()) && crate::fields::special(template).is_none();
-    let complete = |id: &str| made.layouts.iter().find(|layout| layout.id == id).zip(own(id))
-        .is_some_and(|(made, own)| made.elements.iter().filter(|template| filled(template)).all(|template| own.elements.iter().any(|element| holds(element, template))));
-    let content = own("preset-title-only")?;
-    Kind::ALL.iter().map(|kind| kind.layout_id()).chain([content.id.as_str()]).all(complete).then(|| (geometry(style, Version::Second), content))
+    made.elements.iter().filter(|template| filled(template)).all(|template| own.elements.iter().any(|element| holds(element, template)))
+}
+
+/// Whether this is a layout for a cover, a section, a statement or a closing slide from a version whose designs had a drawing on each. The deck keeps
+/// it, with the place that it has for each text, until a design is applied again.
+fn is_drawn(own: &SlideLayout, made: &SlideLayout) -> bool {
+    Kind::of(&own.id).is_some_and(|(_, place)| place.is_none())
+        && own.elements.iter().any(|element| is_drawing(&own.id, element) && made.elements.iter().all(|template| template.bounds().0 != element.bounds().0)) && complete(own, made)
+}
+
+fn is_drawing(layout: &str, element: &Element) -> bool { !matches!(element, Element::Text { .. }) && element.bounds().0.strip_prefix(layout).is_some_and(|name| name.starts_with('-')) }
+
+/// Whether a design has such a layout, where `made` has another one today.
+fn has_drawings(design: &Design, made: &Design) -> bool {
+    made.layouts.iter().any(|made| design.layouts.iter().any(|own| own.id == made.id && own.master_id == "preset-master" && is_drawn(own, made)))
 }
 
 /// How many templates of a preset a design has where they are made for this page.
@@ -158,37 +178,42 @@ pub(crate) fn footer(id: &str, margin: f64) -> [f64; 4] {
 }
 
 /// Version 2 of the templates from the content layouts of version 1. The ornaments of the master belong to content slides; the slides that open
-/// and divide a deck have art of their own and leave them out.
+/// and divide a deck leave them out.
 fn second(style: &Style, master: &mut Master, first: Vec<SlideLayout>) -> Vec<SlideLayout> {
     let (margin, caption, foot) = (style.margin, (style.body - 8.0).max(16.0), footer(style.id, style.margin));
     let number = |width: f64| [1280.0 - margin - width, foot[1], width, foot[3]];
     let furniture = |owner: &str| crate::preset_stages::furniture(owner, foot, "@dk2", number(64.0), "@dk2", caption);
     master.elements.extend(furniture("preset-master"));
     let mut content: BTreeMap<String, SlideLayout> = first.into_iter().map(|layout| (layout.id.clone(), layout)).collect();
-    let mut stages: BTreeMap<&str, SlideLayout> = BTreeMap::new();
-    for (kind, stage) in Kind::ALL.into_iter().zip(crate::preset_stages::stages(style.id, &voice(style.id, margin, style.heading, style.body))) {
-        let (name, id) = match kind { Kind::Cover => ("Cover", "cover"), Kind::Section => ("Section header", "section"), Kind::Statement => ("Statement", "statement"), Kind::Closing => ("Closing and next steps", "closing") };
-        // The footer of a statement ends with its text column, clear of the art, or before the slide number.
-        let column = stage.texts.first().map_or(foot[2], |text| text.bounds().3);
-        let mut elements: Vec<Element> = stage.band.into_iter().chain(stage.art).chain(stage.mark).chain(stage.texts).collect();
+    let mut stages: BTreeMap<Kind, Vec<SlideLayout>> = BTreeMap::new();
+    let (manner, voice) = (manner(style.id), voice(style.id, margin, style.heading, style.body));
+    for (kind, place) in Kind::ALL.into_iter().flat_map(|kind| kind.places().iter().map(move |place| (kind, *place))) {
+        let stage = crate::preset_stages::stage(&manner, &voice, kind, place);
+        let id = kind.layout_id(place);
+        let name = match kind { Kind::Cover => "Cover", Kind::Section => "Section header", Kind::Statement => "Statement", Kind::Closing => "Closing and next steps" };
+        let suffix = match place { None => "", Some(PicturePlace::Half) => ", picture beside", Some(PicturePlace::Full) if kind == Kind::Closing => ", picture behind", Some(PicturePlace::Full) => ", picture over the page", Some(PicturePlace::Band) => ", picture above" };
+        // The place of a picture is the first of the places, so that a picture in it lies under the words.
+        let color = if kind == Kind::Closing { "@lt1" } else { stage.muted };
+        let mut elements: Vec<Element> = stage.band.into_iter().chain(stage.picture.map(|frame| picture_place(frame, color))).chain(stage.texts).collect();
         match kind {
             Kind::Cover | Kind::Section => {}
             Kind::Statement => {
-                let color = if stage.background.as_deref() == Some("@dk1") { "@lt2" } else { "@dk2" };
-                let (number_width, number_color) = crate::preset_stages::statement_number(style.id).unwrap_or((64.0, color));
-                let number = number(number_width);
-                elements.extend(crate::preset_stages::furniture("preset-statement", [margin, foot[1], column.min(number[0] - margin - 16.0), foot[3]], color, number, number_color, caption));
+                // The footer and the number of a statement end with its words, clear of a picture. On one the number goes first, so that the words
+                // reach no farther than their longest line.
+                let ([left, width], [_, y, _, height], [first, gap]) = (stage.column, foot, NUMBER_FIRST);
+                let (footer, number) = if place == Some(PicturePlace::Full) { ([left + first + gap, width - first - gap], [left, first]) } else { ([left, width - 80.0], [left + width - 64.0, 64.0]) };
+                let row = |[x, width]: [f64; 2]| [x, y, width, height];
+                elements.extend(crate::preset_stages::furniture(&id, row(footer), stage.muted, row(number), stage.muted, caption));
             }
-            Kind::Closing => elements.extend(furniture("preset-closing")),
+            Kind::Closing => elements.extend(furniture(&id)),
         }
-        stages.insert(id, SlideLayout { hide_master_graphics: stage.hides_master.then_some(true), ..layout(id, name, stage.background.as_deref(), elements) });
+        stages.entry(kind).or_default().push(SlideLayout { id, hide_master_graphics: stage.hides_master.then_some(true), ..layout("", &format!("{name}{suffix}"), stage.background.as_deref(), elements) });
     }
     let title = content.get("preset-title-content").map(|layout| layout.elements[..1].to_vec()).unwrap_or_default();
-    ["blank", "cover", "title-only", "title-content", "two-columns", "section", "statement", "three-cards", "visual-content", "closing"].into_iter().filter_map(|id| {
-        if let Some(stage) = stages.remove(id) { return Some(stage); }
-        let mut kept = if id == "title-only" { layout(id, "Title only", None, title.clone()) } else { content.remove(&format!("preset-{id}"))? };
-        kept.elements.extend(furniture(&kept.id));
-        Some(kept)
+    ["blank", "cover", "title-only", "title-content", "two-columns", "section", "statement", "three-cards", "visual-content", "closing"].into_iter().flat_map(|id| {
+        if let Some(stages) = Kind::of(&format!("preset-{id}")).and_then(|(kind, _)| stages.remove(&kind)) { return stages; }
+        let kept = if id == "title-only" { Some(layout(id, "Title only", None, title.clone())) } else { content.remove(&format!("preset-{id}")) };
+        kept.into_iter().map(|mut kept| { let own = furniture(&kept.id); kept.elements.extend(own); kept }).collect()
     }).collect()
 }
 
@@ -339,7 +364,7 @@ fn same_value(actual: &serde_json::Value, expected: &serde_json::Value, toleranc
 /// outline without a width, which a file does not say.
 fn furnished(element: &Element) -> std::borrow::Cow<'_, Element> {
     let blank = matches!(element, Element::Shape { text, .. } if text.is_empty());
-    if !blank && crate::fields::special(element).is_none() { return std::borrow::Cow::Borrowed(element); }
+    if !blank && crate::fields::special(element).is_none() && !crate::preset_stages::is_picture_place(element) { return std::borrow::Cow::Borrowed(element); }
     let mut element = element.clone();
     match &mut element {
         Element::Shape { format, stroke, stroke_width, .. } => {
@@ -384,6 +409,17 @@ fn contains_templates(actual: &[Element], templates: &[Element], tolerance: f64)
     Ok(true)
 }
 
+/// Gives large words in the accent color the ink of the theme where the deck has it for them, because its accent is too pale for words (`settle_ink`).
+fn darken(layouts: &mut [SlideLayout], design: &Design) {
+    for layout in layouts {
+        let Some(own) = design.layouts.iter().find(|own| own.id == layout.id) else { continue; };
+        for element in &mut layout.elements {
+            let Element::Text { id, color, .. } = element else { continue; };
+            if color == "@accent1" && own.elements.iter().any(|entry| matches!(entry, Element::Text { id: other, color: shown, .. } if other == id && shown == "@dk1")) { *color = "@dk1".into(); }
+        }
+    }
+}
+
 /// Gives the words on the accent color of these templates another ink.
 fn dye(layouts: &mut [SlideLayout], ink: &str) {
     for layout in layouts { for index in on_accent(layout) { if let Element::Text { color, .. } = &mut layout.elements[index] { *color = ink.into(); } } }
@@ -392,7 +428,8 @@ fn dye(layouts: &mut [SlideLayout], ink: &str) {
 /// Words on the accent color are white, or dark where the theme has a light accent: see `preset_stages::ink`. When the colors of a theme change,
 /// words with the ink of the previous ones get that of the new ones: in the templates of a preset, on the slides that follow them, on the
 /// slides that were composed, with a preset or without, and on shapes in the accent color, such as the heads of cards. Another color was chosen
-/// by somebody and stays. Call it with the new design in the deck, while its slides still say their colors as before.
+/// by somebody and stays. Large words that have the accent color themselves take the ink of the theme where they could not be read, and get it back with the next
+/// theme that allows it. Call it with the new design in the deck, while its slides still say their colors as before.
 pub(crate) fn settle_ink(deck: &mut Deck, previous: &Design) -> Result<()> {
     let Some(mut design) = deck.design.take() else { return Ok(()); };
     let colors = |theme: &Theme| ["lt1", "dk1", "accent1"].map(|slot| theme.colors.get(slot).cloned());
@@ -411,10 +448,36 @@ pub(crate) fn settle_ink(deck: &mut Deck, previous: &Design) -> Result<()> {
             }
         }
     }
+    // The placeholders whose words went from the accent color to the ink or back, with both.
+    let mut turned: BTreeMap<(String, u32), [&str; 2]> = BTreeMap::new();
+    if let Some(made) = Some(&design).filter(|_| inks.contains_key("preset-master")).and_then(unchanged) {
+        let themes = [previous, &design].map(|design| crate::design::master_theme(design, "preset-master").clone());
+        for template in &made.layouts {
+            let Some(layout) = design.layouts.iter_mut().find(|layout| layout.id == template.id && layout.master_id == "preset-master") else { continue; };
+            if is_drawn(layout, template) { continue; }
+            let ground = layout.background.clone().unwrap_or_else(|| "@lt1".into());
+            let [was, now] = [&themes[0], &themes[1]].map(|theme| pale(theme, &ground));
+            for made in &template.elements {
+                let Element::Text { id, color, format, .. } = made else { continue; };
+                if color != "@accent1" { continue; }
+                let Some(Element::Text { color, .. }) = layout.elements.iter_mut().find(|element| matches!(element, Element::Text { id: other, .. } if other == id)) else { continue; };
+                let next = match color.as_str() { "@accent1" if now => ["@accent1", "@dk1"], "@dk1" if was && !now => ["@dk1", "@accent1"], _ => continue };
+                *color = next[1].into();
+                if let Some(placeholder) = &format.placeholder { turned.insert((template.id.clone(), placeholder.index), next); }
+            }
+        }
+    }
     for page in 0..deck.slides.len() {
         let slide = &mut deck.slides[page];
         let Some((layout, (had, now))) = design.layout_or_first(slide.layout_id.as_deref()).and_then(|layout| Some((layout, inks.get(&layout.master_id)?))) else { continue; };
-        for element in &mut slide.elements { crate::design::follow(element, layout); }
+        for element in &mut slide.elements {
+            crate::design::follow(element, layout);
+            let Element::Text { color, format, .. } = element else { continue; };
+            let Some([was, next]) = format.placeholder.as_ref().filter(|_| !format.inherit_layout).and_then(|placeholder| turned.get(&(layout.id.clone(), placeholder.index))) else { continue; };
+            if color.as_str() != *was { continue; }
+            for run in format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs).filter(|run| run.style.color.as_deref() == Some(*was)) { run.style.color = Some((*next).into()); }
+            *color = (*next).into();
+        }
         if had != now {
             for element in &mut slide.elements {
                 let Element::Shape { fill, text, color, format, visual, .. } = element else { continue; };
@@ -445,22 +508,32 @@ pub(crate) fn settle_ink(deck: &mut Deck, previous: &Design) -> Result<()> {
 
 fn identify(design: &Design) -> Result<Option<(Preset, Version)>> { identify_on(design, USUAL) }
 
-/// The preset whose templates a design has on a page of this size. The answer has them as they are made, for the usual page.
+/// The preset whose templates a design has on a page of this size. The answer has them as they are made, for the usual page. The layouts of the slides that
+/// open, divide and close a deck can be those of an earlier version (`is_drawn`), which tells nothing about the others: they are the same in both.
 fn identify_on(design: &Design, page: (u32, u32)) -> Result<Option<(Preset, Version)>> {
     let Some(master) = design.masters.iter().find(|master| master.id == "preset-master") else { return Ok(None); };
     // With a light accent the words on it are dark in all templates alike.
-    let dark = design.layouts.iter().any(|layout| layout.id == Kind::Section.layout_id() && layout.elements.iter().any(|element| matches!(element, Element::Text { id, color, .. } if id == "title" && color == "@dk1")));
+    let dark = design.layouts.iter().any(|layout| layout.id == Kind::Section.layout_id(None) && layout.elements.iter().any(|element| matches!(element, Element::Text { id, color, .. } if id == "title" && color == "@dk1")));
     // A layout of version 1 can have been added to a deck of version 2 as the user's own, but not the other way round.
-    let versions = [Version::Second, Version::First].into_iter().flat_map(|version| STYLES.iter().map(move |style| (style, version)));
+    let mut versions: Vec<(&Style, Version)> = [Version::Second, Version::First].into_iter().flat_map(|version| STYLES.iter().map(move |style| (style, version))).collect();
+    // The master names its preset as a rule, and each of the others would have to be made to be compared.
+    versions.sort_by_key(|(style, _)| style.name != master.name);
     for (style, version) in versions {
         let mut preset = build(style, version)?;
         if dark { dye(&mut preset.design.layouts, "@dk1"); }
+        darken(&mut preset.design.layouts, design);
         let mut shown = std::borrow::Cow::Borrowed(&preset.design);
         if page != USUAL { crate::canvas::fit_templates(shown.to_mut(), page); }
         if master.background != shown.masters[0].background || !contains_templates(&master.elements, &shown.masters[0].elements, tolerance(page))? { continue; }
         let mut matching = true;
         for template in &shown.layouts {
-            let Some(layout) = design.layouts.iter().find(|layout| layout.id == template.id && layout.master_id == master.id) else { matching = false; break; };
+            let stage = Kind::of(&template.id).filter(|_| version == Version::Second);
+            let Some(layout) = design.layouts.iter().find(|layout| layout.id == template.id && layout.master_id == master.id) else {
+                // A deck can be from before the layouts with a picture.
+                if stage.is_some_and(|(_, place)| place.is_some()) { continue; }
+                matching = false; break;
+            };
+            if stage.is_some() && is_drawn(layout, template) { continue; }
             if layout.background != template.background || layout.hides_master() != template.hides_master() || !contains_templates(&layout.elements, &template.elements, tolerance(page))? { matching = false; break; }
         }
         if matching { return Ok(Some((preset, version))); }
@@ -498,8 +571,9 @@ pub(crate) fn is_plain(design: &Design) -> bool {
 
 /// Puts what the user added to a master or layout next to the new templates, and carries over the words of the footer and whether the slide
 /// numbers are on. `taken` collects the placeholder indices of the additions.
-fn retain_additions(target: &mut Vec<Element>, existing: &[Element], previous: &[Element], taken: &mut BTreeSet<u32>) -> Result<()> {
-    for element in existing.iter().filter(|element| !previous.iter().any(|template| template.bounds().0 == element.bounds().0)) {
+/// `owner` is the ID of that master or layout: a drawing that an earlier version of the preset had on it is no addition.
+fn retain_additions(owner: &str, target: &mut Vec<Element>, existing: &[Element], previous: &[Element], taken: &mut BTreeSet<u32>) -> Result<()> {
+    for element in existing.iter().filter(|element| !is_drawing(owner, element) && !previous.iter().any(|template| template.bounds().0 == element.bounds().0)) {
         if target.iter().any(|template| template.bounds().0 == element.bounds().0) { return Err(Error::Conflict("custom element ID conflicts with the selected preset".into())); }
         if let Element::Text { format, .. } = element { taken.extend(format.placeholder.as_ref().map(|placeholder| placeholder.index)); }
         target.push(element.clone());
@@ -597,6 +671,8 @@ fn settle_templates(design: &mut Design, own: &Design, from: (u32, u32), to: (u3
     };
     if let Some(master) = design.masters.iter_mut().find(|master| master.id == "preset-master") { settle(&mut master.elements, &preset.design.masters[0].elements); }
     for template in &preset.design.layouts {
+        // One of an earlier version has other places, which are only scaled.
+        if own.layouts.iter().any(|own| own.id == template.id && is_drawn(own, template)) { continue; }
         if let Some(layout) = design.layouts.iter_mut().find(|layout| layout.id == template.id && layout.master_id == "preset-master") { settle(&mut layout.elements, &template.elements); }
     }
     Ok(())
@@ -611,26 +687,27 @@ fn dress(deck: Deck, preset_id: &str, by: f64, fields: &BTreeSet<(Option<String>
     let previous_design = deck.design.clone().unwrap_or_default();
     let (previous_preset, version) = identify(&previous_design)?.unzip();
     // Slides of the first templates have the look of their texts on the slide, and keep it. The same preset again has nothing new for them.
-    let other = previous_preset.as_ref().is_some_and(|preset| preset.id != preset_id);
+    // The slides that open, divide and close a deck of an earlier version take the layouts that the same preset has for them now.
+    let other = previous_preset.as_ref().is_some_and(|previous| previous.id != preset_id || has_drawings(&previous_design, &previous.design));
     let pages = if other && version == Some(Version::Second) { crate::restage::remember(&deck) } else { Vec::new() };
     let starter = is_starter(&previous_design, USUAL)?;
     // Slides on a starter layout move to the preset's layout of the same name below, so no slide is left on what is dropped here.
     let dropped = |layout: &SlideLayout| starter && layout.master_id == STARTER;
     let ids: BTreeSet<String> = preset.design.layouts.iter().map(|layout| layout.id.clone()).collect();
     let retained_layouts = previous_design.layouts.iter().filter(|layout| !dropped(layout) && !ids.contains(&layout.id)).count();
-    if previous_design.masters.len() - usize::from(starter) + usize::from(previous_preset.is_none()) > 8 || retained_layouts + ids.len() > 32 { return Err(Error::Limit("insufficient design capacity for the preset master and its ten layouts".into())); }
+    if previous_design.masters.len() - usize::from(starter) + usize::from(previous_preset.is_none()) > 8 || retained_layouts + ids.len() > crate::design::LAYOUTS { return Err(Error::Limit(format!("insufficient design capacity for the preset master and its {} layouts", ids.len()))); }
     if previous_design.layouts.iter().any(|layout| layout.master_id != "preset-master" && preset.design.layouts.iter().any(|entry| entry.id == layout.id)) { return Err(Error::Conflict("preset layout ID is already in use".into())); }
     let mut deck = crate::design::apply_theme(deck, preset.design.theme.clone())?;
     let mut design = deck.design.clone().unwrap_or_default();
     if let Some(previous) = previous_preset {
         let mut taken = BTreeSet::new();
         if let Some(master) = design.masters.iter().find(|master| master.id == "preset-master") {
-            retain_additions(&mut preset.design.masters[0].elements, &master.elements, &previous.design.masters[0].elements, &mut taken)?;
+            retain_additions("preset-master", &mut preset.design.masters[0].elements, &master.elements, &previous.design.masters[0].elements, &mut taken)?;
         }
         for template in &mut preset.design.layouts {
             if let Some(existing) = design.layouts.iter().find(|layout| layout.id == template.id) {
                 let original = previous.design.layouts.iter().find(|layout| layout.id == template.id).ok_or_else(|| Error::Conflict("preset layout identity changed".into()))?;
-                retain_additions(&mut template.elements, &existing.elements, &original.elements, &mut taken)?;
+                retain_additions(&existing.id, &mut template.elements, &existing.elements, &original.elements, &mut taken)?;
             }
         }
         make_room(&mut preset.design, taken);
@@ -658,7 +735,8 @@ fn dress(deck: Deck, preset_id: &str, by: f64, fields: &BTreeSet<(Option<String>
             }
             slide.layout_id = Some(next);
             // A slide that was drawn on a page color of its own, such as the section slide of a deck without a preset, needs it for its text.
-            let own_page = slide.hide_master_graphics && !slide.inherit_background && slide.background.starts_with('@') && slide.background != "@lt1";
+            // So does one that was drawn with a picture, on whatever ground.
+            let own_page = slide.hide_master_graphics && !slide.inherit_background && slide.background.starts_with('@') && (slide.background != "@lt1" || slide.elements.iter().any(crate::stage_picture::is_picture));
             if !own_page { slide.inherit_background = true; }
         }
     }

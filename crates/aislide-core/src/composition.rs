@@ -38,6 +38,18 @@ pub enum ImageFit {
     Contain, Cover,
 }
 
+/// Where the picture of a slide stands that opens, divides or closes a deck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PicturePlace {
+    /// Beside the words.
+    Half,
+    /// Over the whole page, with the words on it.
+    Full,
+    /// Above the words, from margin to margin.
+    Band,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CompositionStyle {
@@ -80,6 +92,15 @@ pub enum CompositionBlock {
     Label { text: String },
     /// `caption` stands below the picture, in any slot that takes one.
     Image { base64: String, mime_type: String, alt: String, #[serde(default)] fit: ImageFit, #[serde(default)] caption: String },
+    /// The picture of a slide that opens, divides or closes the deck, for the slot `picture` of the patterns that make one. It fills the frame that the
+    /// design has for it, and an empty `alt` says that it is there for the mood alone.
+    Picture {
+        base64: String, mime_type: String,
+        #[serde(default)] alt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] arrangement: Option<PicturePlace>,
+        /// The point that stays in view where the picture is cut to its frame, in parts of its width and its height.
+        #[serde(default, skip_serializing_if = "Option::is_none")] focus: Option<[f64; 2]>,
+    },
     Table {
         rows: Vec<Vec<String>>,
         /// The column that the table is about, counted from 0. The first column names the rows and cannot be it.
@@ -94,7 +115,7 @@ impl CompositionBlock {
         match self {
             Self::Cards { .. } => "cards", Self::Callout { .. } => "callout", Self::Text { .. } => "text", Self::Emphasis { .. } => "emphasis", Self::Steps { .. } => "steps",
             Self::Comparison { .. } => "comparison", Self::Graph { .. } => "graph", Self::Part { .. } => "part", Self::Statement { .. } => "statement",
-            Self::Quote { .. } => "quote", Self::Metric { .. } => "metric", Self::Label { .. } => "label", Self::Image { .. } => "image",
+            Self::Quote { .. } => "quote", Self::Metric { .. } => "metric", Self::Label { .. } => "label", Self::Image { .. } => "image", Self::Picture { .. } => "picture",
             Self::Table { .. } => "table", Self::Chart { .. } => "chart",
         }
     }
@@ -114,6 +135,7 @@ impl CompositionBlock {
             Self::Metric { .. } => &["metric", "card"],
             Self::Label { .. } => &["label", "heading", "caption", "short_label"],
             Self::Image { .. } => &["image", "screenshot"],
+            Self::Picture { .. } => &["picture"],
             Self::Table { .. } => &["table"],
             Self::Chart { .. } => &["chart"],
         }

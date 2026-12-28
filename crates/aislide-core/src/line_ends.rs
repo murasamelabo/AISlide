@@ -5,10 +5,10 @@
 //! Such lines belong to certain words at one size, in one width and one typeface. When an edit or another design changes any of these, they are set
 //! anew, unless somebody has ended them elsewhere.
 use crate::{
-    balanced_lines::arrange,
+    balanced_lines::{arrange, arrange_evenly},
     composition_pattern::{language, lines},
     composition_rhythm::{limits, poor_ends, LONG},
-    composition_stage::{is_named, TITLE_LINES},
+    composition_stage::{display_pitch, is_named, TITLE_LINES},
     design::{slide_theme, Theme},
     model::{Bullet, Deck, Element, PlaceholderKind, Slide, TextFormat},
     preset_stages::Kind,
@@ -192,8 +192,15 @@ impl<'a> Frame<'a> {
     }
 
     /// A paragraph on at most `limit` lines that end where a reader pauses, whether they do, and how many of them end inside a word, counted as in
-    /// `balanced_lines::Lines`. One that cannot be divided so stays whole.
+    /// `balanced_lines::Lines`. One that cannot be divided so stays whole. The lines of a headline on a slide that opens, divides or closes the deck are
+    /// about equally long; the distance between them tells which texts these are.
     fn arranged(&self, paragraph: &RichParagraph, limit: usize) -> Result<(Vec<RichParagraph>, bool, usize)> {
+        let headline = self.look(paragraph).is_some_and(|(size, ..)| display_pitch(size, paragraph.line_spacing));
+        self.arranged_as(paragraph, limit, headline)
+    }
+
+    fn arranged_as(&self, paragraph: &RichParagraph, limit: usize, even: bool) -> Result<(Vec<RichParagraph>, bool, usize)> {
+        let arrange = if even { arrange_evenly } else { arrange };
         let Some((size, bold, format)) = self.look(paragraph) else { return Ok((vec![paragraph.clone()], false, 0)); };
         let ruler = crate::layout::Ruler::new(size, bold, &format, self.theme);
         match arrange(&said(paragraph), self.width, limit, &|piece| ruler.width(piece)) {
@@ -232,7 +239,9 @@ fn undivided(element: &Element, title: bool, theme: &Theme) -> Result<Option<Ele
     let mut wrapped = false;
     for (paragraph, lines) in paragraphs.iter().zip(written.chunk_by(|_, next| next.continued)) {
         if lines.len() > 1 {
-            if !frame.arranged(paragraph, lines.len())?.0.iter().map(said).eq(lines.iter().map(said)) { return Ok(None); }
+            // The headlines of an earlier version end their lines as other texts do.
+            let own = |set: (Vec<RichParagraph>, bool, usize)| set.0.iter().map(said).eq(lines.iter().map(said));
+            if !own(frame.arranged(paragraph, lines.len())?) && !own(frame.arranged_as(paragraph, lines.len(), false)?) { return Ok(None); }
         } else if title {
             let Some((count, _)) = frame.measured(lines)? else { return Ok(None); };
             wrapped |= count > 1;
@@ -261,7 +270,7 @@ pub(crate) struct Title { slide: usize, id: String, words: String }
 pub(crate) fn join(deck: &mut Deck) -> Result<Vec<Title>> {
     let (mut titles, mut texts, usual) = (Vec::new(), Vec::new(), Theme::default());
     for (index, slide) in deck.slides.iter().enumerate() {
-        if Kind::ALL.iter().any(|kind| slide.layout_id.as_deref() == Some(kind.layout_id())) { continue; }
+        if slide.layout_id.as_deref().and_then(Kind::of).is_some() { continue; }
         let theme = slide_theme(slide, deck.design.as_ref()).unwrap_or(&usual);
         for (place, element) in slide.elements.iter().enumerate().filter(|(_, element)| is_title(element)) {
             let Some(whole) = undivided(element, true, theme)? else { continue; };

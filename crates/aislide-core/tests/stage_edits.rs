@@ -361,7 +361,9 @@ fn a_changed_text_in_a_placeholder_takes_the_rest_from_the_next_preset() {
 /// The next preset divides the words of a title into other lines. Those that begin with the words of a line with a bullet have it.
 #[test]
 fn a_bullet_with_a_character_of_its_own_stays_at_the_start_of_its_paragraph() {
-    let start = deck(preset("trust"), &long());
+    let mut specs = long();
+    specs.iter_mut().find(|(id, _)| *id == "section").unwrap().1["title"] = json!("部門ごとの問い合わせ窓口の現状と、回答までが長くなる三つの主な原因");
+    let start = deck(preset("trust"), &specs);
     let lines = element(slide(&start, "section"), "c-title")["format"]["paragraphs"].as_array().unwrap().clone();
     let words = |line: &Value| line["runs"].as_array().unwrap().iter().map(|run| run["text"].as_str().unwrap()).collect::<String>();
     for marked in [1, lines.len()] {
@@ -445,9 +447,9 @@ fn a_text_that_cannot_be_written_anew_does_not_stop_another_design() {
     assert_eq!(shadows(&document), shaded.len());
     let was = |page: usize, id: &str| element(&slides(&document)[page], id);
 
-    let answer = request(json!({"op":"apply_design_preset","deck":document["deck"],"origin":document["origin"],"preset_id":"dynamic","include_warnings":true}));
+    let answer = request(json!({"op":"apply_design_preset","deck":document["deck"],"origin":document["origin"],"preset_id":"luxury","include_warnings":true}));
     let next = with_deck(&document, &answer["deck"]).unwrap();
-    let fresh = deck(preset("dynamic"), &short());
+    let fresh = deck(preset("luxury"), &short());
     for (index, page) in slides(&next).iter().enumerate() {
         for text in texts(page) {
             let id = text["id"].as_str().unwrap();
@@ -470,7 +472,7 @@ fn a_text_that_cannot_be_written_anew_does_not_stop_another_design() {
 #[test]
 fn a_text_without_room_in_the_next_preset_gets_smaller_and_the_answer_says_so() {
     let mut specs = long();
-    specs[0].1["title"] = json!("全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画のご説明");
+    specs[0].1["title"] = json!("全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らして、担当者が利用者と話す時間を増やすための三年間の刷新計画のご説明");
     specs[5].1["title"] = json!("問い合わせ対応を一つの窓口にまとめるための三つの施策");
     let document = deck(preset("trust"), &specs);
     for document in [&document, &reopened(&document)] {
@@ -515,7 +517,11 @@ fn a_text_typed_in_powerpoint_takes_edits_and_the_next_preset() {
 
 #[test]
 fn a_large_numeral_takes_another_page_size() {
-    let document = deck(json!({}), &short());
+    // Somebody wants the digits as high as a third of the page.
+    let document = applied(&deck(json!({}), &short()), json!([
+        {"op":"set_frame","slide_id":"section","id":"c-number","frame":{"x":48,"y":100,"width":640,"height":184}},
+        {"op":"set_rich_text","slide_id":"section","id":"c-number","paragraphs":[{"runs":[{"text":"01","style":{"font_size":184}}],"line_spacing":{"kind":"points","value":13800}}]}
+    ])).unwrap();
     let number = |document: &Value| size(element(slide(document, "section"), "c-number"));
     assert!(number(&document) > 120.0, "larger than a frame can say");
     for (width, height, factor) in [(1024, 768, 0.8), (960, 540, 0.75), (1920, 1080, 1.5)] {
@@ -540,7 +546,10 @@ fn a_large_numeral_takes_another_page_size() {
 fn a_whole_slide_can_be_copied_without_a_preset() {
     let mut specs = short();
     specs.push(("target", columns(["三つの条件", "社外秘"])));
-    let made = deck(json!({}), &specs);
+    let made = applied(&deck(json!({}), &specs), json!(specs[..5].iter().flat_map(|(name, _)| [
+        json!({"op":"add_elements","slide_id":name,"elements":[{"type":"rect","id":"mark","x":1200,"y":0,"width":80,"height":20,"fill":"@accent2"}]}),
+        json!({"op":"set_accessibility","slide_id":name,"element_id":"mark","metadata":{"decorative":true}}),
+    ]).collect::<Vec<_>>())).unwrap();
     let decorations = |document: &Value, page: &str, prefix: &str| slide(document, page)["review"]["accessibility"].as_object().map_or(0, |settings| settings.iter().filter(|(id, setting)| id.starts_with(prefix) && setting["decorative"] == true).count());
     for (state, document) in [("new", made.clone()), ("opened", reopened(&made))] {
         for (name, _) in &specs[..5] {
@@ -549,8 +558,8 @@ fn a_whole_slide_can_be_copied_without_a_preset() {
             assert!(!copy["clipboard"].to_string().contains("\"@"), "{state} {name}: a copy takes no color of another theme: {}", copy["clipboard"]);
             let pasted = request(json!({"op":"edit_selection","document":document,"expected_revision":document["revision"],"slide_id":"target","operation":{"op":"paste","id_prefix":"p","dx":0,"dy":0},"clipboard":copy["clipboard"]}))["transaction"]["document"].clone();
             assert_eq!(elements(slide(&pasted, "target")).len(), elements(slide(&document, "target")).len() + ids.len(), "{state} {name}");
-            // The art of the slide is decoration, and so is its copy.
-            assert_eq!((decorations(&document, name, "c-"), decorations(&reopened(&pasted), "target", "p-")), (1, 1), "{state} {name}");
+            // The mark of a decoration on the slide is on its copy too.
+            assert_eq!((decorations(&document, name, "mark"), decorations(&reopened(&pasted), "target", "p-")), (1, 1), "{state} {name}");
         }
     }
 }
@@ -560,13 +569,14 @@ fn a_whole_slide_can_be_copied_without_a_preset() {
 fn a_copy_has_the_settings_of_its_original() {
     let table = request(json!({"op":"create_object","id":"table","kind":"table","rows":2,"columns":2}));
     let made = applied(&deck(json!({}), &short()), json!([
-        {"op":"add_elements","slide_id":"cover","elements":[table]},
+        {"op":"add_elements","slide_id":"cover","elements":[table, {"type":"rect","id":"c-band","x":1200,"y":0,"width":80,"height":80,"fill":"@accent1"}]},
+        {"op":"set_accessibility","slide_id":"cover","element_id":"c-band","metadata":{"decorative":true}},
         {"op":"set_table_headers","slide_id":"cover","element_id":"table","policy":"first_row"},
         {"op":"set_accessibility","slide_id":"cover","element_id":"c-title","metadata":{"title":"題名","description":"計画の名前"}}
     ])).unwrap();
     let settings = |document: &Value, page: &str, id: &str| { let review = &slide(document, page)["review"]; (review["accessibility"][id].clone(), review["table_headers"][id].clone()) };
     for (state, document) in [("new", made.clone()), ("opened", reopened(&made))] {
-        let names = ["c-art", "c-title", "table"];
+        let names = ["c-band", "c-title", "table"];
         let operations: Vec<Value> = names.iter().map(|name| json!({"op":"duplicate","id":name,"new_id":format!("copy-{name}")})).collect();
         let doubled = request(json!({"op":"edit_elements","document":document,"expected_revision":document["revision"],"slide_id":"cover","operations":operations}))["document"].clone();
         let copy = request(json!({"op":"edit_selection","document":document,"expected_revision":document["revision"],"slide_id":"cover","operation":{"op":"copy","ids":names,"format":"keep_source_formatting"}}));

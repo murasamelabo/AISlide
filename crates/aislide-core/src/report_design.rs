@@ -9,6 +9,7 @@ use crate::{
     graphs::GraphLayoutInput,
     model::{ChartOptions, Deck, Element, Issue, Slide, validate_deck, validate_rows},
     parts::{state::{NativeRegenerationGuard, PartInstance}, AgendaItem, EditorialStep, IconRow, MilestoneEvent, PartData, PartSpec},
+    preset_stages::Kind,
     report::{foot_line, slide, unused, CompiledReport, Layout, ReportGraph, ReportImage, ReportInput, ReportItem, Section},
     report_names::rename,
     rich_text::{RichParagraph, Spacing},
@@ -88,6 +89,47 @@ impl Candidate {
         let place = match slot { "table" | "chart" | "left" => "primary", "right" => "support", _ => return None };
         Some(if suffix.is_empty() { place.into() } else { format!("{place}-{suffix}") })
     }
+}
+
+/// The picture of a slide that opens, divides or closes the deck.
+fn staged_picture(image: &ReportImage) -> (String, CompositionBlock) {
+    slot("picture", CompositionBlock::Picture { base64: image.base64.clone(), mime_type: image.mime_type.clone(), alt: image.alt.trim().into(), arrangement: image.arrangement, focus: image.focus })
+}
+
+/// What a report says of a picture and a title that are not at their best on the slide of a section.
+fn stage_issues(slide: &Slide, section: &Section, index: usize) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    if !section.layout.staged() { return issues; }
+    let path = format!("report.sections[{index}]");
+    let mut warn = |code: &str, message: String| issues.push(Issue { severity: "warning".into(), code: code.into(), message });
+    for element in &slide.elements {
+        match element {
+            Element::Picture { base64, mime_type, crop, width, height, .. } if crate::stage_picture::is_picture(element) => {
+                let Ok(info) = crate::media::inspect_raster(base64, mime_type) else { continue; };
+                let (times, [across, down]) = crate::media::enlarged([f64::from(info.width), f64::from(info.height)], crop, [*width, *height]);
+                if times > crate::media::ENLARGED {
+                    warn("PICTURE_ENLARGED", format!("{path}.image shows {across:.0} x {down:.0} pixels of the picture ({} x {}) in a frame of {width:.0} x {height:.0}, {times:.1} times their size, so it looks blurred; use a larger version of the picture", info.width, info.height));
+                }
+            }
+            Element::Text { id, format, text, .. } if matches!(section.layout, Layout::Cover | Layout::Section | Layout::Closing) => {
+                // Above next steps the title is the message of the slide, unless the body has that place.
+                let words = |text: &str| text.split_whitespace().collect::<String>();
+                let message = section.layout == Layout::Closing && id.ends_with("-message") && words(text) == words(&section.title);
+                if !message && !id.ends_with("-title") { continue; }
+                let lines = format.paragraphs.len().max(text.lines().count());
+                let (kind, name) = if message { (Kind::Closing, "message") } else if section.layout == Layout::Cover { (Kind::Cover, "title") } else { (Kind::Section, "title") };
+                if lines > 2 { warn("LONG_TITLE", format!("{path}.title takes {lines} lines; say it in two{}", other_arrangement(section, Some(kind), name))); }
+            }
+            _ => {}
+        }
+    }
+    issues
+}
+
+/// The end of a sentence that says what else gives a text on the slide of a section more room than its picture leaves (`composition_stage::roomier`).
+fn other_arrangement(section: &Section, kind: Option<Kind>, text: &str) -> String {
+    let place = |kind: Kind| section.image.as_ref().map(|image| image.arrangement.unwrap_or(kind.usual_place()));
+    kind.filter(|_| section.layout.staged()).and_then(|kind| crate::composition_stage::roomier(kind, place(kind)?, text)).map_or_else(String::new, |advice| format!(", or {advice}"))
 }
 
 /// A section as it stands on its slide.
@@ -389,14 +431,13 @@ impl Setting<'_> {
                 explained(block, body)
             }
             Layout::Closing if items.is_empty() => {
-                let mut list = vec![divider(section, None)];
-                // Below the title there is room for two lines. More strings than that are points of their own.
+                // Two strings stand below the title. More than that are points of their own.
                 let points: Vec<CompositionBlock> = on_lines(body).iter().filter(|entry| !entry.trim().is_empty()).map(|entry| card(entry)).collect();
                 if (3..=4).contains(&points.len()) {
                     let ids = line_ids(&body.iter().filter(|entry| !entry.trim().is_empty()).cloned().collect::<Vec<_>>());
-                    list.push(Candidate::new("structure/closing", Some(points.len()), with(slot("message", CompositionBlock::Statement { text: section.title.clone() }), numbered("action", &points))).of(&ids));
+                    return Ok(vec![Candidate::new("structure/closing", Some(points.len()), with(slot("message", CompositionBlock::Statement { text: section.title.clone() }), numbered("action", &points))).of(&ids)]);
                 }
-                list
+                vec![divider(section, None)]
             }
             Layout::Closing => {
                 let said = |text: String| Candidate::new("structure/closing", Some(items.len()), with(slot("message", CompositionBlock::Statement { text }), numbered("action", &cards))).of(&ids);
@@ -451,7 +492,12 @@ impl Setting<'_> {
         let chrome = Chrome { title: &section.title, footer: if stands_alone(section) { "" } else { &source }, number: Some((id, index + 1)), layouts: self.layouts };
         let (blank, kept) = (deck.slides[index].clone(), parts.len());
         let mut failure = None;
-        let candidates = self.candidates(section, index)?;
+        let mut candidates = self.candidates(section, index)?;
+        if let Some(image) = section.image.as_ref().filter(|_| section.layout.staged()) {
+            // As running text the section would lose its picture.
+            candidates.retain(|candidate| crate::composition_stage::kind(&candidate.choice.id).is_some());
+            for candidate in &mut candidates { candidate.slots.extend([staged_picture(image)]); }
+        }
         // The first way whose text is large enough, or else the one that has the largest.
         let mut best: Option<Placed<'_>> = None;
         // A table is set densely only where none of them has room for it as usual.
@@ -461,7 +507,7 @@ impl Setting<'_> {
             parts.truncate(kept);
             let placed = build_with(self.tokens, self.theme, id, &chrome, &candidate.choice, &candidate.slots, dense)
                 .map(|mut built| { for (name, _) in &mut built.parts { if *name == format!("{id}-part") { *name = format!("{id}-primary"); } } built })
-                .and_then(|built| place(deck, parts, index, id, built, self.tokens.layout_id.clone(), self.tokens, self.theme, &mut NativeRegenerationGuard::unbound()));
+                .and_then(|built| place(deck, parts, index, built, self.tokens.layout_id.clone(), self.tokens, self.theme, &mut NativeRegenerationGuard::unbound()));
             match placed {
                 Ok(()) => {
                     let size = smallest(&deck.slides[index].elements, 1.0, false);
@@ -487,11 +533,13 @@ impl Setting<'_> {
         if let Error::Limit(reason) = error { return Error::Limit(format!("{path}: {reason}")); }
         let reason = error.to_string().replace("Invalid input: ", "").replace("Unsupported: ", "");
         let overflows = |name: &str| reason.contains(&format!("overflows {}-{name} ", section.id));
+        let other = |text: &str| other_arrangement(section, crate::composition_stage::kind(&pattern), text);
         if overflows("footer") {
-            return Error::Invalid(if section.source.trim().is_empty() { format!("report.title does not fit the foot of the slides in the {} design; shorten it", self.preset) } else { format!("{path}.source does not fit the foot of the slide in the {} design; shorten it", self.preset) });
+            let advice = other("footer");
+            return Error::Invalid(if section.source.trim().is_empty() { format!("report.title does not fit the foot of the slides in the {} design; shorten it{advice}", self.preset) } else { format!("{path}.source does not fit the foot of the slide in the {} design; shorten it{advice}", self.preset) });
         }
         if overflows("subtitle") {
-            return Error::Invalid(format!("{path}.body has more than the two lines that stand below the title of this slide in the {} design; shorten it, or give the slide after it what is left", self.preset));
+            return Error::Invalid(format!("{path}.body has more lines than there is room for below the title of this slide in the {} design; shorten it, or give the slide after it what is left{}", self.preset, other("subtitle")));
         }
         if overflows("title") {
             // The slides that carry one message set their title at the size of its length, so no number of characters can be named there.
@@ -501,7 +549,7 @@ impl Setting<'_> {
                 if lines > 1 { format!(": it has {lines} lines, and there is room for {} of about {} characters", script.title_lines, script.title_line) }
                 else { format!(": it has {} characters, and about {} fit", section.title.trim().chars().count(), script.title_line * script.title_lines) }
             };
-            return Error::Invalid(format!("{path}.title is too long for the {} design{room}; shorten it", self.preset));
+            return Error::Invalid(format!("{path}.title is too long for the {} design{room}; shorten it{}", self.preset, other("title")));
         }
         // What is wrong with the content stays wrong in every size.
         if !["overflow", "does not fit", "do not fit", "too narrow", "too small", "px wide"].iter().any(|sign| reason.contains(sign)) { return Error::Invalid(format!("{path}: {reason}")); }
@@ -514,21 +562,26 @@ impl Setting<'_> {
         let mut slots = Slots::from([slot("title", CompositionBlock::Statement { text: section.title.clone() })]);
         if !self.report.subtitle.trim().is_empty() { slots.extend([slot("subtitle", CompositionBlock::Text { paragraphs: lines(self.report.subtitle.trim()) })]); }
         let line = [self.report.period.trim(), section.body.first().map_or("", |entry| entry.trim())].into_iter().filter(|entry| !entry.is_empty()).collect::<Vec<_>>().join(" | ");
-        let crowded = || Error::Invalid(format!("report.period and report.sections[{index}].body do not fit the date line of the {preset} cover; shorten them"));
+        let crowded = |advice: &str| Error::Invalid(format!("report.period and report.sections[{index}].body do not fit the date line of the {preset} cover; shorten them{advice}"));
         // More than composing takes on a line.
-        if line.chars().count() > 200 { return Err(crowded()); }
+        if line.chars().count() > 200 { return Err(crowded("")); }
         if !line.is_empty() { slots.extend([slot("meta", CompositionBlock::Label { text: line })]); }
+        if let Some(image) = &section.image {
+            if self.tokens.setting == crate::design_tokens::Setting::First { return Err(Error::Unsupported(format!("report.sections[{index}].image: the design of this presentation is from a version without pictures on its cover; apply its design preset again"))); }
+            slots.extend([staged_picture(image)]);
+        }
         let chrome = Chrome { title: &section.title, footer: "", number: None, layouts: self.layouts };
-        let composed = crate::composition_stage::compose(crate::preset_stages::Kind::Cover, self.tokens, self.theme, id, &chrome, &slots, Vec::new(), None).and_then(|staged| match crate::layout::first_overflow(&staged.elements, self.theme)? {
+        let composed = crate::composition_stage::compose(Kind::Cover, Default::default(), self.tokens, self.theme, id, &chrome, &slots, Vec::new(), None).and_then(|staged| match crate::layout::first_overflow(&staged.elements, self.theme)? {
             Some(element) => Err(overflow(&element, None)),
-            None => Ok(Built { elements: staged.elements, parts: Vec::new(), part_text: None, box_text: self.tokens.type_scale.body, layout_id: staged.layout_id, background: staged.background, decorative: Vec::new() }),
+            None => Ok(Built { elements: staged.elements, parts: Vec::new(), part_text: None, box_text: self.tokens.type_scale.body, layout_id: staged.layout_id, background: staged.background, hide_master: staged.hide_master, decorative: staged.decorative }),
         });
         composed.map_err(|error| {
             let message = error.to_string();
             let refuses = |part: &str| message.contains(&format!("overflows {id}-{part} "));
-            if refuses("title") { Error::Invalid(format!("report.sections[{index}].title does not fit the {preset} cover title; shorten it")) }
-            else if refuses("subtitle") { Error::Invalid(format!("report.subtitle does not fit the {preset} cover; shorten it")) }
-            else if refuses("meta") { crowded() }
+            let other = |text: &str| other_arrangement(section, Some(Kind::Cover), text);
+            if refuses("title") { Error::Invalid(format!("report.sections[{index}].title does not fit the {preset} cover title; shorten it{}", other("title"))) }
+            else if refuses("subtitle") { Error::Invalid(format!("report.subtitle does not fit the {preset} cover; shorten it{}", other("subtitle"))) }
+            else if refuses("meta") { crowded(&other("meta")) }
             else { error }
         })
     }
@@ -666,8 +719,9 @@ fn arrange(report: &ReportInput, mut deck: Deck, tokens: &DesignTokens, reason: 
         deck.slides.push(Slide { background: "@lt1".into(), inherit_background: true, notes: blank.notes.trim_start().into(), ..blank });
         if section.layout == Layout::Cover {
             let built = setting.cover(section, index)?;
-            place(&mut deck, &mut parts, index, &section.id, built, tokens.layout_id.clone(), tokens, theme, &mut NativeRegenerationGuard::unbound())?;
+            place(&mut deck, &mut parts, index, built, tokens.layout_id.clone(), tokens, theme, &mut NativeRegenerationGuard::unbound())?;
         } else { issues.extend(setting.content(&mut deck, &mut parts, section, index)?); }
+        issues.extend(stage_issues(&deck.slides[index], section, index));
     }
     crate::chart_style::complete_deck(&mut deck);
     validate_deck(&deck)?;

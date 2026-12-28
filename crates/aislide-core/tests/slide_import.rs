@@ -340,7 +340,7 @@ fn unequal_designs_do_not_bypass_master_and_layout_limits() {
     assert!(matches!(import_all(&target, &authored("source", 1)), Err(Error::Limit(_))));
     let mut deck = authored("target", 1).deck;
     let design = deck.design.as_mut().unwrap();
-    design.layouts = (0..32).map(|index| {
+    design.layouts = (0..48).map(|index| {
         let mut layout = template.layouts[0].clone();
         layout.id = format!("layout-{index}");
         layout.background = Some(format!("{index:06X}"));

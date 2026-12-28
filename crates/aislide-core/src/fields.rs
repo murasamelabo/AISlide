@@ -960,6 +960,19 @@ fn opening(mut taken: Vec<[f64; 2]>, [from, end]: [f64; 2], gap: f64) -> [f64; 2
 fn place(page: (f64, f64), master: &crate::design::Master, layout: Option<&crate::design::SlideLayout>, kind: crate::model::PlaceholderKind) -> Place {
     use crate::model::{covered, Element, PlaceholderKind, TextAlign, TextFormat};
     let own = layout.map_or(&master.elements, |layout| &layout.elements);
+    // A picture that fills the page is the ground of the words, as far as these reach. Beside them it is as good as taken.
+    let beside_words;
+    let (mut on_picture, mut words_end) = (false, page.0);
+    let own = if own.iter().any(crate::preset_stages::is_picture_place) {
+        let right = own.iter().find(|element| matches!(element, Element::Text { format, .. } if format.placeholder.as_ref().is_some_and(|placeholder| placeholder.kind == PlaceholderKind::Title))).map_or(page.0, |title| { let (_, x, _, width, _) = title.bounds(); x + width });
+        words_end = right;
+        beside_words = own.iter().map(|element| {
+            let mut element = element.clone();
+            if crate::preset_stages::is_picture_place(&element) { if let Element::Text { x, width, height, .. } = &mut element { if *width >= page.0 && *height >= page.1 { (*x, *width) = (right, page.0 - right); on_picture = true; } } }
+            element
+        }).collect::<Vec<_>>();
+        &beside_words
+    } else { own };
     let template = own.iter().find(|element| from_preset(element) && special(element).is_some_and(|other| other.kind == kind));
     if let (PlaceholderKind::SlideNumber, Some(place)) = (kind, template.and_then(Place::of)) { return place; }
     let factor = crate::canvas::share(page).0.max(1.0);
@@ -982,15 +995,22 @@ fn place(page: (f64, f64), master: &crate::design::Master, layout: Option<&crate
     let row: Vec<&Element> = there.iter().copied().filter(|element| !ruled || written(element) || !under(element) && covered(element)[3] > gap).collect();
     if let (Some(layout), None) = (layout, beside) {
         let bottom = |element: &Element| { let [_, top, _, down] = covered(element); top + down };
-        let last = others.filter(|element| matches!(element, Element::Text { .. })).max_by(|one, other| bottom(one).total_cmp(&bottom(other)));
+        let last = others.filter(|element| matches!(element, Element::Text { .. }) && !crate::preset_stages::is_picture_place(element)).max_by(|one, other| bottom(one).total_cmp(&bottom(other)));
         let same = self::place(page, master, None, kind);
         // A layout that leaves out the shapes of its master can have another ground, on which its own texts are readable.
         if same.frame[1] == y && free(&row, &same.frame) { return match last { Some(Element::Text { color, .. }) if layout.hides_master() => Place { color: color.clone(), ..same }, _ => same }; }
         if let Some(text @ Element::Text { x, width, color, format, .. }) = last {
-            place.color.clone_from(color); place.format.alignment = format.alignment;
+            // Beside a picture the words have a column of their own, and a number stands at the end of it. On one it begins with them where it can, so that
+            // the picture stays clear behind them.
+            let pictured = kind == PlaceholderKind::SlideNumber && own.iter().any(crate::preset_stages::is_picture_place);
+            place.color.clone_from(color);
             let across = across.min(*width);
-            let x = match format.alignment { TextAlign::Center => x + (width - across) / 2.0, TextAlign::Right => x + width - across, _ => *x };
-            if let Some(frame) = [y, bottom(text) + gap].map(|top| [x, top, across, tall]).into_iter().find(|frame| free(&there, frame)) { return Place { frame, clear: true, ..place }; }
+            let aligned: &[TextAlign] = if pictured && on_picture { &[TextAlign::Left, TextAlign::Right] } else if pictured { &[TextAlign::Right] } else { &[format.alignment] };
+            for alignment in aligned {
+                place.format.alignment = *alignment;
+                let x = match alignment { TextAlign::Center => x + (width - across) / 2.0, TextAlign::Right => x + width - across, _ => *x };
+                if let Some(frame) = [y, bottom(text) + gap].map(|top| [x, top, across, tall]).into_iter().find(|frame| free(&there, frame)) { return Place { frame, clear: true, ..place }; }
+            }
         }
     }
     let texts: Vec<&Element> = there.iter().copied().filter(|element| written(element)).collect();
@@ -1000,7 +1020,8 @@ fn place(page: (f64, f64), master: &crate::design::Master, layout: Option<&crate
         let taken = there.iter().filter(|element| !leaves(element, row)).map(|element| { let [left, _, wide, _] = covered(element); [left, left + wide] }).collect();
         let [from, to] = opening(taken, [row[0], row[0] + row[2]], 8.0 * factor);
         let open = across.min(to - from);
-        vec![[left, y, across, tall], [if kind == PlaceholderKind::SlideNumber { to - open } else { from }, y, open, tall]]
+        // A number ends with the words beside a picture.
+        vec![[left, y, across, tall], [if kind == PlaceholderKind::SlideNumber { (to.min(words_end) - open).max(from) } else { from }, y, open, tall]]
     };
     let above = |there: &[&Element]| {
         // Above a line, too, that runs over the row.
@@ -1146,15 +1167,19 @@ pub(crate) fn added(deck: &crate::model::Deck) -> std::collections::BTreeSet<(Op
     for layout in std::iter::once(None).chain(design.layouts.iter().filter(|layout| layout.master_id == master.id).map(Some)) {
         for element in layout.map_or(&master.elements, |layout| &layout.elements).iter().filter(|element| !from_preset(element)) {
             let Some(kind) = special(element).map(|placeholder| placeholder.kind) else { continue; };
-            if as_put(page, master, layout, element) || Place::at_foot(page, kind, 1.0).holds(element) { found.insert((layout.map(|layout| layout.id.clone()), element.bounds().0.to_owned())); }
+            // Beside a picture they stand as on the master where their row has no room for them (`settle_added`).
+            let as_there = |own: &crate::model::Element| special(own).is_some_and(|field| field.kind == kind) && !from_preset(own) && Place::of(own).is_some_and(|place| place.holds(element)) && as_put(page, master, None, own);
+            let as_on_master = || layout.is_some_and(|layout| layout.elements.iter().any(crate::preset_stages::is_picture_place)) && master.elements.iter().any(as_there);
+            if as_put(page, master, layout, element) || Place::at_foot(page, kind, 1.0).holds(element) || as_on_master() { found.insert((layout.map(|layout| layout.id.clone()), element.bounds().0.to_owned())); }
         }
     }
     found
 }
 
 /// Brings what `added` has found to the places that the templates of another preset have for it, as if it was added now, and tells which templates of layouts
-/// have moved: the ID of the layout and the index of the placeholder. Where one of them finds no room, all of that master or layout stay. A layout that the
-/// templates before did not have gets the fields of the master at the places that it has for them, if there are `others` than before.
+/// have moved: the ID of the layout and the index of the placeholder. Where one of them finds no room, all of that master or layout stay, but for a layout
+/// with a picture. A layout that the templates before did not have gets the fields of the master at the places that it has for them, if there are `others`
+/// than before.
 pub(crate) fn settle_added(design: &mut crate::design::Design, slides: &mut [crate::model::Slide], added: &std::collections::BTreeSet<(Option<String>, String)>, page: (f64, f64), others: bool) -> std::collections::BTreeSet<(String, u32)> {
     use crate::{design::Design, model::{Element, PlaceholderKind}};
     let look = |element: &Element| match element { Element::Text { font_size, color, bold, format, .. } => Some((crate::rich_text::RunStyle::frame(*font_size, color, *bold, format), format.alignment, format.bullet)), _ => None };
@@ -1186,8 +1211,11 @@ pub(crate) fn settle_added(design: &mut crate::design::Design, slides: &mut [cra
             list(design, master, layout).push(element.clone());
             if !stays { settled.push((index, element)); }
         }
+        // Words beside a picture may leave no row that has room for all of them. They stand as on the master then, from whatever design they come.
+        let given_up: Vec<PlaceholderKind> = if !room && before.iter().any(crate::preset_stages::is_picture_place) { design.masters[master].elements.iter().filter(|element| !from_preset(element)).filter_map(special).map(|field| field.kind).collect() } else { Vec::new() };
         let elements = list(design, master, layout);
         *elements = before;
+        elements.retain(|element| !added.contains(&(owner.clone(), element.bounds().0.to_owned())) || special(element).is_none_or(|field| !given_up.contains(&field.kind)));
         if !room { continue; }
         for (index, element) in settled {
             let own = elements.iter_mut().find(|own| own.bounds().0 == element.bounds().0);

@@ -2551,7 +2551,7 @@ fn only_a_file_from_elsewhere_carries_the_mark_of_the_second_reading() {
     for code in ["SHAPE_STYLE_APPROXIMATED", "BACKGROUND_APPROXIMATED", "PAGE_SIZE_APPROXIMATED"] { assert!(named(&own["warnings"], code).is_empty(), "{}", own["warnings"]); }
     let mut document = Deck::new().open();
     assert_eq!(document["origin"]["reading"], 2);
-    document["origin"]["reading"] = json!(3);
+    document["origin"]["reading"] = json!(4);
     let error = execute_request(json!({"op":"export_presentation","document":document})).unwrap_err().to_string();
     assert!(error.contains("open it with the version that saved it"), "{error}");
 }

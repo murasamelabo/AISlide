@@ -81,7 +81,7 @@ export type ChartPresentation = { category_axis: PresentationAxis; primary_axis:
 export type ElementPreview = { svg: string; warnings: { code: string; message: string; element_id: string; page_index: number; scope?: string }[]; office_parity_verified: false }
 export type HistogramData = { kind: 'column'; sample_count: number; bins: { lower: number; upper: number; upper_inclusive: boolean; count: number }[]; categories: string[]; series: ChartSeries[] }
 export type ChartCapability = { id: ChartKind | 'histogram' | 'box_whisker' | 'treemap' | 'sunburst' | 'waterfall' | 'funnel' | 'line3d' | 'area3d' | 'surface3d'; native: boolean; create: boolean; read: boolean; edit: boolean; axis_options: boolean; secondary_axis: boolean; data_labels: boolean; trendlines: boolean; error_bars: boolean; bubble_sizes: boolean; derived: boolean; office_validated: boolean; limits?: { categories: number; series: number; samples?: number; path_depth?: number }; limitations: string[] }
-export type Placeholder = { kind: 'title' | 'body' | 'subtitle' | 'footer' | 'date' | 'slide_number'; index: number }
+export type Placeholder = { kind: 'title' | 'body' | 'subtitle' | 'footer' | 'date' | 'slide_number' | /** On layouts only: the empty place of a picture. */ 'picture'; index: number }
 export type RunStyle = { bold?: boolean | null; italic?: boolean | null; underline?: boolean | null; font_size?: number | null; color?: string | null; font_family?: string | null; baseline?: number | null; highlight?: string | null; language?: string | null; alternative_language?: string | null }
 export type KnownFieldKind = 'slidenum' | 'aislide_slidetotal' | `datetime${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13}`
 export type RichField = { id: string; kind: string }
@@ -143,8 +143,11 @@ export type PatternBlock =
   | { kind: 'metric'; value: string; label: string; detail?: string; icon?: GraphIcon | null }
   | { kind: 'label'; text: string }
   | { kind: 'image'; base64: string; mime_type: 'image/png' | 'image/jpeg'; alt: string; fit?: 'auto' | 'contain' | 'cover'; caption?: string }
+  | { /** Only in the slot `picture` of a cover, a section, a statement, a quotation or a closing slide. An empty `alt` marks a picture that is there for the mood alone. */ kind: 'picture'; base64: string; mime_type: 'image/png' | 'image/jpeg'; alt?: string; arrangement?: PicturePlace | null; focus?: [number, number] | null }
   | { kind: 'table'; rows: string[][]; /** The column the table is about, counted from 0; the others step back. The first names the rows, so it is one of those behind it. */ highlight?: number | null }
   | { kind: 'chart'; chart: ChartData }
+/** Where the picture of a cover, a section, a statement or a closing slide stands: beside the words, over the page with the words on it, or above them. */
+export type PicturePlace = 'half' | 'full' | 'band'
 export type PatternChoice = { id: string; count?: number; mirror?: boolean; message_band?: boolean; lead?: boolean }
 /** Either stack 1-3 `blocks`, or fill the slots of a layout `pattern` sized by the deck's design tokens. */
 export type CompositionSpec =
@@ -272,7 +275,17 @@ export type ReportItem = { /** `i<n>`, or a name of its own; without one the ite
 export type ReportMetric = { /** As that of an item. */ id?: string; label: string; value: string; detail?: string; icon?: GraphIcon | null }
 /** Boxes and arrows without coordinates, arranged along the arrows for the room on the slide. */
 export type ReportGraph = Pick<GraphLayoutInput, 'nodes' | 'edges' | 'groups' | 'direction' | 'columns'>
-export type ReportImage = { base64: string; mime_type: 'image/png' | 'image/jpeg'; alt: string; caption?: string }
+export type ReportImage = {
+  base64: string; mime_type: 'image/png' | 'image/jpeg'
+  /** May be empty where the picture is there for the mood alone, which an image section never is. */
+  alt: string
+  /** Image sections only. */
+  caption?: string
+  /** Cover, section, statement, quote and closing only; `half` without it, and `full` on a closing slide with next steps. */
+  arrangement?: PicturePlace | null
+  /** The point that stays in view where the picture is cut to its frame, as parts of its width and height. */
+  focus?: [number, number] | null
+}
 /** The layouts that a report has without a design preset. */
 export type FixedLayout = 'cover' | 'metrics' | 'table' | 'columns' | 'statement' | 'chart' | 'process'
 /**

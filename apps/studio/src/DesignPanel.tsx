@@ -8,6 +8,9 @@ import { ColorField, TextControls } from './TextControls'
 import { Tool } from './Tool'
 import type { AuxiliaryDesign, Deck, Design, DesignField, DesignPreset, Element, Placeholder, Slide, Theme } from './types'
 
+/** The limit of the core (`design::LAYOUTS`). */
+const MAX_LAYOUTS = 48
+
 type Target = { kind: 'master' | 'layout' | 'notes_master' | 'handout_master'; id: string }
 export function DesignPanel({ design, deck, preserveStructure = false, onSave, onPreset, onBusy }: { design: Design; deck: Deck; preserveStructure?: boolean; onSave: (design: Design, auxiliary: AuxiliaryDesign | null) => Promise<void>; onPreset: (id: string, draft: Design, auxiliary: AuxiliaryDesign | null) => Promise<void>; onBusy: (busy: boolean) => void }) {
   const [draft, setDraft] = useState(structuredClone(design))
@@ -92,11 +95,11 @@ export function DesignPanel({ design, deck, preserveStructure = false, onSave, o
     const source = draft.masters.find((master) => master.id === owner)!
     const layouts = duplicate ? draft.layouts.filter((layout) => layout.master_id === owner).map((layout) => ({ ...structuredClone(layout), id: `layout-${crypto.randomUUID().slice(0, 8)}`, master_id: id }))
       : [{ id: `layout-${crypto.randomUUID().slice(0, 8)}`, name: 'Blank', master_id: id, background: null, elements: [] }]
-    if (draft.masters.length >= 8 || draft.layouts.length + layouts.length > 32) { setError('Design limit: 8 masters and 32 layouts'); return }
+    if (draft.masters.length >= 8 || draft.layouts.length + layouts.length > MAX_LAYOUTS) { setError(`Design limit: 8 masters and ${MAX_LAYOUTS} layouts`); return }
     setDraft({ ...draft, masters: [...draft.masters, duplicate ? { ...structuredClone(source), id, name: `${source.name} copy`.slice(0, 100) } : { id, name: 'New master', background: '@lt1', elements: [] }], layouts: [...draft.layouts, ...layouts] }); choose({ kind: 'master', id })
   }
   function newLayout(duplicate: boolean) {
-    if (draft.layouts.length >= 32) { setError('Design limit: 32 layouts'); return }
+    if (draft.layouts.length >= MAX_LAYOUTS) { setError(`Design limit: ${MAX_LAYOUTS} layouts`); return }
     const id = `layout-${crypto.randomUUID().slice(0, 8)}`
     const source = draft.layouts.find((layout) => layout.id === target.id)
     const next = duplicate && source ? { ...structuredClone(source), id, name: `${source.name} copy`.slice(0, 100) } : { id, name: 'New layout', master_id: owner, background: null, elements: [] }
@@ -175,7 +178,7 @@ export function DesignPanel({ design, deck, preserveStructure = false, onSave, o
           {(selectedElement.type === 'text' || selectedElement.type === 'shape') && <TextControls element={selectedElement} theme={theme} textLabel="Design element text" onChange={replaceElement} />}
           {(selectedElement.type === 'shape' || selectedElement.type === 'rect') && <ColorField label="Design element fill" value={selectedElement.fill} theme={theme} onChange={(fill) => replaceElement({ ...selectedElement, fill })} />}
           {selectedElement.type === 'text' && selectedElement.format?.placeholder && <>
-            <label className="field">Placeholder type<select aria-label="Selected placeholder type" value={selectedElement.format.placeholder.kind} onChange={(event) => replaceElement({ ...selectedElement, format: { ...selectedElement.format, placeholder: { ...selectedElement.format!.placeholder!, kind: event.target.value as Placeholder['kind'] } } })}>{['title', 'body', 'subtitle', 'footer', 'date', 'slide_number'].map((kind) => <option key={kind} value={kind}>{kind.replace('_', ' ')}</option>)}</select></label>
+            <label className="field">Placeholder type<select aria-label="Selected placeholder type" disabled={selectedElement.format.placeholder.kind === 'picture'} value={selectedElement.format.placeholder.kind} onChange={(event) => replaceElement({ ...selectedElement, format: { ...selectedElement.format, placeholder: { ...selectedElement.format!.placeholder!, kind: event.target.value as Placeholder['kind'] } } })}>{['title', 'body', 'subtitle', 'footer', 'date', 'slide_number', ...(selectedElement.format.placeholder.kind === 'picture' ? ['picture'] : [])].map((kind) => <option key={kind} value={kind}>{kind.replace('_', ' ')}</option>)}</select></label>
             <label className="field">Placeholder index<input aria-label="Placeholder index" type="number" min={0} max={255} value={selectedElement.format.placeholder.index} onChange={(event) => replaceElement({ ...selectedElement, format: { ...selectedElement.format, placeholder: { ...selectedElement.format!.placeholder!, index: event.currentTarget.valueAsNumber } } })} /></label>
           </>}
         </>}
