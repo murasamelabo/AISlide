@@ -51,13 +51,13 @@ A request without `timing`, or with `timing: false`, is not measured, and its an
 
 `open_presentation` takes `{id, base64}` for one nonencrypted standard Open XML PPTX and returns `{document, warnings, format:"open_xml_pptx"}`. It reads current native slide, master, layout, theme, table, chart and picture XML. It never uses an external scene checkpoint as the source of content. The returned immutable origin identifies the original package for copy-through edits, not a second file the caller must retain. It says `native:true`. A document whose origin does not say so was made by an earlier version with another reader of PPTX files, and is refused with `ORIGIN_FROM_EARLIER_VERSION`; open its `.pptx` with `open_presentation` instead.
 
-`export_presentation` takes `{document}` and returns `{base64, filename, layout}` without a checkpoint. Supported edits patch existing XML and preserve other parts. What an edit takes out leaves the file: the old numbers and workbook of a chart, a replaced or deleted picture, the comments and charts of a deleted slide. A part that another slide still uses stays, and so does one that the opened file already did not use; `inspect_document` reports the latter as `unused_media`. Sources, source bindings, part specifications and stable-ID hints are stored as bounded structured Custom XML; no cached deck is embedded. Existing source staleness checks still apply. Save uses create-new semantics, not silent overwrite.
+`export_presentation` takes `{document}` and returns `{base64, filename, layout, warnings?}` without a checkpoint. Supported edits patch existing XML and preserve other parts. What an edit takes out leaves the file: the old numbers and workbook of a chart, a replaced or deleted picture, the comments and charts of a deleted slide. A part that another slide still uses stays, and so does one that the opened file already did not use; `inspect_document` reports the latter as `unused_media`. The [report](#reports-in-the-file), sources, source bindings, part specifications and stable-ID hints are stored as bounded structured Custom XML; no cached deck is embedded. Existing source staleness checks still apply. Save uses create-new semantics, not silent overwrite.
 
 SDK: `client.openPresentation(id, base64)` returns a session and warnings; `session.exportPresentation()` returns the single-file export. MCP: `open_pptx` opens the caller-supplied bytes; `export_pptx` writes only one file to the operator-approved output directory.
 
 ### Project Files
 
-`export_project` returns a PPTX and a checkpoint, `{format:"aislide.project",version:3,pptx_sha256,document}`, which is saved beside it as `.aislide.json`. The checkpoint has the whole document, so `open_project` gives back what the PPTX does not have, for example the outline of a report (`report`). It opens with exactly the PPTX that was saved with it, by its SHA-256, and the document has to pass every check of a document. It does not matter whether this version would write the same bytes: a project goes on opening when the PPTX writer changes.
+`export_project` returns a PPTX and a checkpoint, `{format:"aislide.project",version:3,pptx_sha256,document}`, which is saved beside it as `.aislide.json`. The checkpoint has the whole document, so `open_project` gives back what an opened PPTX does not have, for example a deck from an outline whose slides `update_report` can still make anew. It opens with exactly the PPTX that was saved with it, by its SHA-256, and the document has to pass every check of a document. It does not matter whether this version would write the same bytes: a project goes on opening when the PPTX writer changes.
 
 The version of the project goes up when a document of the version before can no longer be read. Projects of another version are refused before anything else in them is read:
 
@@ -119,7 +119,7 @@ OLE containers, which include encrypted/protected Office files and legacy `.ppt`
 
 ### Records of Other Versions
 
-A presentation that AISlide saves has a record in its Custom XML (`customXml/aislide-provenanceN.xml`): the definitions of its parts, its sources and their bindings, its managed references, the input that it was made from, and the [IDs of removed slides](#ids-of-removed-slides). The number at the end of its namespace is the version of the record, `urn:aislide:provenance:3` now. Versions 1 and 2 are earlier ones.
+A presentation that AISlide saves has a record in its Custom XML (`customXml/aislide-provenanceN.xml`): the definitions of its parts, its sources and their bindings, its managed references, the [report](#reports-in-the-file) or the guided input that it was made from, and the [IDs of removed slides](#ids-of-removed-slides). The number at the end of its namespace is the version of the record, `urn:aislide:provenance:3` now. Versions 1 and 2 are earlier ones.
 
 A record of another version is not read, whatever it has. The presentation opens like any other one, with the warning `PROVENANCE_FROM_OTHER_VERSION`:
 
@@ -129,6 +129,25 @@ A record of another version is not read, whatever it has. The presentation opens
 - Slides, masters and layouts can have other IDs than in the version that saved it, as in a file of PowerPoint (`master-1`, `layout-1`). The design preset of the deck is then not known: `design_tokens` answers for a design of someone else, and `apply_design_preset` adds its master and layouts beside the ones of the slides.
 
 An unchanged save gives the bytes of the file back. The first edit removes that record, and so do `export_clean_copy`, whatever its categories, and an import of the file as a template. It could otherwise go on holding texts and sources that the slides no longer show. An edit of the sources or references alone leaves the slides as they are: `export_presentation` then writes the new record in place of that one, and the PPTX of `export_project` keeps the bytes of the file, because the checkpoint beside it has the new ones.
+
+### Reports in the File
+
+The PPTX of a presentation that was made from a [report](authoring/report-sections.md) has that report in its record, with its ids, whichever way it is saved: `{version:1,input}` in the field `report`. The version is one of its own, so that a later form of the report does not cost the rest of the record. Each answer that saves such a file says so once in `warnings`, with `REPORT_IN_FILE`, and `prepare_delivery` in the `limitations` of its manifest, which also has `privacy.pptx_includes_report`. The report is what the slides were made from: its texts, numbers, notes and pictures can be others than those that the slides show by now.
+
+It has the sections whose slides are in the presentation, in the order of the slides. A file that is opened and saved without an edit stays as it is, also with the sections of slides that were deleted elsewhere: `REPORT_IN_FILE` names them, and the first edit or a clean copy takes them out. Its pictures are named by their hash where a slide shows them. No save fails because of it:
+
+- Where the record would be larger than its 2 MiB, the largest pictures that no slide shows are in the report by name only. So it is where the report would leave no room to open the file again in the [capacity profile](#capacity-profiles) of the document. `REPORT_IN_FILE` says how many.
+- Where that is not enough, or the record would have more XML than can be read again, or the report has a character that XML cannot hold, the file is saved without it, and the answer has `REPORT_NOT_IN_FILE`. It also has that when no slide has the ID of a section.
+
+`open_presentation` puts it into `document.report`. The slides of an opened file cannot be made anew from it: `update_report` refuses with `REPORT_IN_OPENED_FILE`. The file opens whatever is wrong with the report:
+
+| Warning | What it means |
+| --- | --- |
+| `REPORT_SECTIONS_REMOVED` | Slides of the report are not in the file, for example because they were deleted in PowerPoint. The document has the report without their sections, whose IDs are used up, and the warning names them. The file has these sections until the first edit. Slides that were added or copied there are none of the report |
+| `REPORT_PICTURES_MISSING` | The report names pictures that no slide of the file shows. The warning names the sections |
+| `REPORT_NOT_READ` | The report has another version, is not valid, or the [capacity profile](#capacity-profiles) leaves no room for it and for edits. The document has none. An unchanged save gives the bytes of the file back, and the first edit takes the report out |
+
+A template (`export_template` with `potx`) and a document made from one have no report and no IDs of removed slides. The rest of the record stays in a template: the sources, the definitions of the parts, the references and the guided input. To give a template away without them, make it from a [clean copy](authoring/review-phase6.md#inspection-candidates). [Clean copies](authoring/review-phase6.md#inspection-candidates) leave it out unless their categories say otherwise. A version of AISlide that does not know this field cannot open a file that has it.
 
 ### Presentations Edited in PowerPoint
 
@@ -146,7 +165,7 @@ Identical slides cannot be told apart by their shapes. Where one was deleted and
 
 Every other slide, such as one that was added or copied in PowerPoint, gets an ID by its place (`slide-3`), which is none that the record names, and the names of its shapes in the file as element IDs. So does a slide whose number is missing or stands twice in the file. The diagrams on a copy are groups of shapes: `update_part` and `update_graph` do not know them. AISlide gives a new slide, master or layout a number that the record does not name.
 
-A slide that is in the record and not in the file counts as [removed](#ids-of-removed-slides). Its parts and its source bindings leave the document, and the sources stay. Where a page of the managed references is gone, `references` is absent. The numbers and notes that these references had on other slides, and their pages that are left, are ordinary content then: delete them before `set_references` puts new ones there. The warning `SLIDES_REMOVED_ELSEWHERE` names the parts, the slides with source bindings and the page. The creation record (`guided_record`) stays as it is. An unchanged save gives the bytes of the file back, and the record of an edited one has only what the document has.
+A slide that is in the record and not in the file counts as [removed](#ids-of-removed-slides). Its parts and its source bindings leave the document, and the sources stay. Where a page of the managed references is gone, `references` is absent. The numbers and notes that these references had on other slides, and their pages that are left, are ordinary content then: delete them before `set_references` puts new ones there. The warning `SLIDES_REMOVED_ELSEWHERE` names the parts, the slides with source bindings and the page. The creation record (`guided_record`) stays as it is, and the [report](#reports-in-the-file) follows the slides. An unchanged save gives the bytes of the file back, and the record of an edited one has only what the document has.
 
 ### Stored Part Metadata
 
@@ -192,8 +211,8 @@ referenced image.
 
 The record stays capped at 2 MiB of XML. An export over the cap fails with its size,
 the largest part definitions (slide, element, preset and bytes) and the size of the
-other sections; `detach_part` on the largest parts, or a clean copy with `custom_xml`,
-writes a smaller record. `export_clean_copy` leaves the metadata that its categories
+other sections; `detach_part` on the largest parts, or a clean copy without the `definition`,
+writes a smaller record or none. `export_clean_copy` leaves the metadata that its categories
 remove, and stale part definitions together with the creation record's parts of
 their slides, out of the record from the start, so a record too large to write does
 not stop the clean copy that removes it. An unchanged export keeps a record whose
@@ -1710,7 +1729,7 @@ Typed edits: `translate{ids,dx,dy}`, `align{ids,alignment,relative_to}`, `set_te
 
 `prepare_delivery({document,expected_revision,expected_hash,options?})` returns `{revision,hash,files,manifest}` without filesystem access or document changes. SDK: `session.prepareDelivery(options?,{expectedRevision?,expectedHash?,signal?})`; the existing session read lock and early/late cancellation checks apply. Each file has `kind`, server-independent `suffix`, `mime_type`, `page_indices`, `byte_length`, `sha256`, `base64` and optional image dimensions. Native PPTX export checks, including immutable origin and stale source-binding rejection, remain authoritative.
 
-Options: `page_indices?`, `pdf:false`, `preview:"contact_sheet"` (`pages` / `none` also accepted), `notes:false`, `source_report:false`, `preflight:true`, `preflight_scope:"selected"` (`all` also accepted), `max_dimension:1280` (160-1600), `min_font_size:16` (8-48), and lower-only `max_output_bytes` (up to 32MiB). All options are strict. The complete PPTX is always included. PDF and images are limited to eight selected pages, and so is the preflight, unless `preflight_scope:"all"` has it inspect the whole deck, whatever is drawn (about 20 ms a page, and no more findings than for eight pages); notes and source metadata span the whole deck. The report excludes raw source text, table rows, raw binding values and original bytes, but attributions/locators may still be sensitive. Separate plaintext notes and source-report output require explicit opt-in; the PPTX itself remains an ordinary unredacted export.
+Options: `page_indices?`, `pdf:false`, `preview:"contact_sheet"` (`pages` / `none` also accepted), `notes:false`, `source_report:false`, `preflight:true`, `preflight_scope:"selected"` (`all` also accepted), `max_dimension:1280` (160-1600), `min_font_size:16` (8-48), and lower-only `max_output_bytes` (up to 32MiB). All options are strict. The complete PPTX is always included. PDF and images are limited to eight selected pages, and so is the preflight, unless `preflight_scope:"all"` has it inspect the whole deck, whatever is drawn (about 20 ms a page, and no more findings than for eight pages); notes and source metadata span the whole deck. The source report excludes raw source text, table rows, raw binding values and original bytes, but attributions/locators may still be sensitive. Separate plaintext notes and source-report output require explicit opt-in; the PPTX itself remains an ordinary unredacted export, with the [report](#reports-in-the-file) that its slides were made from and the notes made from it; `export_clean_copy` makes a copy to give away.
 
 MCP `finalize_presentation({deck_id,expected_revision,expected_hash,name,options?,include_images?,detail?})` prepares the same bundle, binds safe filenames, verifies hashes and budgets, then exclusively publishes beneath the startup-approved output root. By default (`detail:"summary"` in all tool profiles), the contact sheet shows the first eight pages at 640px and the preflight inspects every page; `page_indices` limits both to the pages that it names, and `preflight_scope:"all"` with it draws these and inspects all. `page_scope` counts the distinct pages the call actually rendered (PDF, preview images) or preflighted as `selected`, the rest as `unselected` and, where fewer were rendered than looked at, the rendered ones as `drawn`, so a PPTX-only call (`preview:"none"`, `preflight:false`, no PDF) reports `selected:0` and records `page_indices` in the manifest `options` only when the call gave them, and the manifest `checks` list the pages; the PPTX always contains every slide. Explicit options override defaults; `detail:"full"` restores core defaults. At most 13 files including the manifest; 32MiB decoded total and at most 4MiB MCP response (capacity limits also apply). A thumbnail plus actual paths, hashes, sizes, check scope and manifest path are returned. `include_images:false` suppresses only the response image. Every destination is checked, all temporary files staged, and the manifest published last. Existing files are never replaced. No directory, URL or arbitrary file path is accepted from the request.
 
@@ -1934,8 +1953,9 @@ only because its page got another size comes along and stays what it is
 and editing license acknowledgement; matching family/style entries must have
 matching bytes and consent. Font budgets remain enforced. Differing source
 notes/handout masters cannot replace the target's auxiliary design. The
-target's compiled `report` metadata is cleared because the combined deck is
-no longer that report. Review retained notes/evidence before redistribution.
+[report](authoring/report-sections.md) of the target stays with the slides that
+were made from it. The imported slides are none of it, and `update_report`
+refuses while they are there. Review retained notes/evidence before redistribution.
 
 SDK: `session.importSlides(sourceDocument,{source_slide_ids,prefix,after?},options?)`
 uses `AuthoringOptions`. MCP requires
@@ -1968,7 +1988,7 @@ Slide operations, in a batch of 1-128:
 - `{op:"duplicate",slide_id,id?}` creates a copy immediately after its source. Part metadata and source bindings follow the new slide ID; the metadata of a part that was changed by hand blocks duplication with the offending slide/element and `detach_part` recovery guidance.
 - `{op:"remove",slide_id}` removes the slide and its part/binding records; the last remaining slide cannot be removed.
 - `{op:"move",slide_id,index}` moves to a zero-based index in the final list.
-- `{op:"rename",slide_id,title}` changes its displayed title (`slide.title`, exported as `p:cSld/@name` in PPTX and shown in `get_deck_summary`), not the contents of text boxes. On guided slides (`layout_id: "guided-content"`), text edits to the `headline` element automatically synchronize `slide.title` unless `slide.title` is explicitly renamed in the same transaction; on ordinary slides or legacy documents where `slide.title` was not updated, use `edit_slides` `rename` (`preflight_presentation` reports guided mismatches as `SLIDE_TITLE_MISMATCH`, info). A call that only renames keeps the link of the slides to their [report](authoring/report-sections.md), which the other operations end.
+- `{op:"rename",slide_id,title}` changes its displayed title (`slide.title`, exported as `p:cSld/@name` in PPTX and shown in `get_deck_summary`), not the contents of text boxes. On guided slides (`layout_id: "guided-content"`), text edits to the `headline` element automatically synchronize `slide.title` unless `slide.title` is explicitly renamed in the same transaction; on ordinary slides or legacy documents where `slide.title` was not updated, use `edit_slides` `rename` (`preflight_presentation` reports guided mismatches as `SLIDE_TITLE_MISMATCH`, info). A call that only renames leaves the [report](authoring/report-sections.md) of the presentation as it is. A removed slide takes its section along, a moved one its place, and a slide that is added is none of the report.
 
 A slide that is inserted or copied without an `id` gets a new one, `s<number>`, with a number above that of every slide that the deck has or had. MCP `edit_slides` names such slides in `added_slide_ids`, in the order of the deck, and `import_slides` names all slides that it has added.
 
@@ -2303,7 +2323,7 @@ exceed it. Stored records are validated structurally (XML 1.0 characters in
 strings and keys, at most 30 nesting levels below the provenance root, exact
 reread of the generated XML including CR); guided content checks run
 only at creation. Removing `/guided_record` also removes it from project and
-presentation PPTX output. `inspect_document` scans the record and managed part metadata, discloses `aislide_provenance`, `managed_parts` and `stale_parts` counts on `custom_xml` findings, and `export_clean_copy` removes the record when `sources` or `notes` is selected, always detaches `stale` part definitions so pre-edit spec text is not retained, and removes AISlide part/provenance metadata when `custom_xml` is selected (leaving visible slide elements editable while detaching `update_part`/`update_graph` regeneration). `unused_media` counts every part that no slide shows or uses, not only images: also charts and their workbooks, which PPTX files exported by AISlide before issue 214 was fixed can still hold after a chart was changed or deleted. Selecting it in `export_clean_copy` removes them. Whatever the selected categories take out, its own data goes too. `none` does not redact evidence
+presentation PPTX output. `inspect_document` scans the record and managed part metadata, discloses `aislide_provenance`, `managed_parts` and `stale_parts` counts on `definition` findings, and `export_clean_copy` removes the record when `definition` or `notes` is selected and always detaches `stale` part definitions so pre-edit spec text is not retained. `definition` also removes all other metadata of AISlide (leaving visible slide elements editable while detaching `update_part`/`update_graph` regeneration). `unused_media` counts every part that no slide shows or uses, not only images: also charts and their workbooks, which PPTX files exported by AISlide before issue 214 was fixed can still hold after a chart was changed or deleted. Selecting it in `export_clean_copy` removes them. Whatever the selected categories take out, its own data goes too. `none` does not redact evidence
 from the file. The record is captured at creation, not automatically updated
 after edits or authenticated as truth.
 

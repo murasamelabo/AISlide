@@ -239,12 +239,13 @@ export type SlideReview = { comments?: Comment[]; modern_threads?: ModernThread[
 export type AccessibilityIssue = { code: string; slide_id: string; element_id: string | null; status: string; contrast_ratio: number | null; required_ratio: number | null; repair_target: 'alternative_text' | 'table_headers' | null; reason?: 'background_not_solid' | 'partial_cover' | 'unsupported_backdrop' | 'transformed_text' | 'text_highlight_or_baseline' }
 /** `contrast_checked` / `contrast_unsupported` count text elements (not runs); low contrast counts as checked. `checked_features` lists what the checker can evaluate, not what it did in this deck. */
 export type AccessibilityReport = { issues: AccessibilityIssue[]; checked_features: string[]; contrast_checked: number; contrast_unsupported: number; limitations: string[]; wcag_certified: false }
-export type InspectionCategory = 'sources' | 'custom_xml' | 'comments' | 'notes' | 'unused_media' | 'off_slide' | 'invisible'
-export type InspectionFinding = { category: InspectionCategory; count: number; paths: string[]; aislide_provenance?: boolean; managed_parts?: number; stale_parts?: number }
+/** `definition` is what AISlide records about how the slides were made: the report or the input of a guided creation, the sources, the part definitions, the references and the IDs of removed slides. `custom_xml`, what other programs keep in the file, takes it along. */
+export type InspectionCategory = 'definition' | 'custom_xml' | 'comments' | 'notes' | 'unused_media' | 'off_slide' | 'invisible'
+export type InspectionFinding = { category: InspectionCategory; count: number; paths: string[]; /** Whether a clean copy is without this category when none is named. */ preselected?: boolean; aislide_provenance?: boolean; managed_parts?: number; stale_parts?: number; report_sections?: number }
 export type PersonalDataCandidate = { rule: 'email_candidate' | 'phone_candidate' | 'personal_property_candidate'; scope: 'current_deck' | 'embedded_origin'; surface: string; count: number; locations: number[][]; masked_value: '[REDACTED]' }
 export type DocumentInspection = { findings: InspectionFinding[]; candidates: PersonalDataCandidate[]; candidate_scan_truncated: boolean; limitations: string[]; complete_personal_data_detection: false }
-export type CleanCopyOptions = { new_document_id: string; categories: InspectionCategory[]; confirmed: boolean }
-export type CleanCopyExport = Exported & { document: AislideDocument; inspection: DocumentInspection; warnings?: string[] }
+export type CleanCopyOptions = { new_document_id: string; /** `['definition']` when left out. */ categories?: InspectionCategory[]; confirmed: boolean }
+export type CleanCopyExport = Exported & { document: AislideDocument; inspection: DocumentInspection }
 export type ReadingOrderResult = { document: AislideDocument; warnings: string[] }
 /** `hide_master_graphics` leaves the shapes of the layout and of the master out. */
 export type Slide = { id: string; title: string; background: string; elements: Element[]; notes: string; notes_paragraphs?: RichParagraph[]; layout_id?: string | null; inherit_background?: boolean; hide_master_graphics?: boolean; native_source_id?: string | null; review?: SlideReview | null }
@@ -296,7 +297,7 @@ export type Section = {
 export type Report = { title: string; subtitle: string; period: string; source: string; sections: Section[] }
 export type Issue = { code: string; severity: string; message: string }
 export type Compiled = { deck: Deck; issues: Issue[]; /** The definitions of the diagrams, for `createDocument`. */ parts?: PartInstance[]; /** What `compile` answers with: the report with the IDs of its sections, items, metrics and entries of parts, for `createDocument`. */ report?: Report }
-export type Exported = { base64: string; filename: string }
+export type Exported = { base64: string; filename: string; /** What there is to say about the file, such as `REPORT_IN_FILE`: it has the report that its slides were made from. */ warnings?: string[] }
 export type ProviderStatus = { configured: boolean; endpoint: string | null; model: string | null; remote: boolean; timeout_seconds: number; message: string }
 export type GeneratedReport = { report: Report; compiled: Compiled; provenance: { mode: 'model'; model: string; remote: boolean; source_sha256: string; elapsed_ms: number; verified: false; attempts: number } }
 export type Inspection = { slides: { part: string; texts: { shape_id: string; run_index: number; text: string }[] }[]; warnings: string[] }

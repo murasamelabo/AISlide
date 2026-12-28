@@ -1,4 +1,4 @@
-﻿use crate::{data_report::SourceBinding, document::Document, native::{child, NativePart, P, R, REL, relations_path}, native_save::{apply, insert_child}, package::Package, pptx::{empty, parse, relationship_targets}, sources::SourceDocument, Error, Result};
+﻿use crate::{data_report::SourceBinding, document::Document, native::{child, NativePart, P, R, REL, relations_path}, native_save::{apply, insert_child}, package::Package, pptx::{empty, parse, relationship_targets}, report::ReportInput, report_record::Kept, sources::SourceDocument, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ pub(crate) const MEDIA_REFERENCE: &str = "aislide-media:sha256:";
 const REFERENCE_BYTES: usize = MEDIA_REFERENCE.len() + 64;
 
 /// The most that `read` lets putting back references add to the metadata: the largest complete document that a capacity profile allows.
-/// Opening a presentation allows only what its profile leaves (`opening_budget`), and a small record that names one large picture many
+/// Opening a presentation allows only what its profile leaves (`opening_room`), and a small record that names one large picture many
 /// times cannot make reading it allocate without bound.
 pub(crate) const MAX_RESTORED_BASE64: usize = crate::limits::LARGE.document_bytes;
 
@@ -151,19 +151,22 @@ pub(crate) fn restore_media(metadata: &mut Metadata, package: &Package, budget: 
     Ok(())
 }
 
-/// What opening a presentation of `archive_bytes` bytes may add to its document by putting back part images: what `profile` leaves of the
-/// complete document after the deck, the metadata as stored and the archive kept as the immutable origin, less a reserve for the
-/// document's own fields and for what opening and sealing may add (the mark on each generated description, the stale flags). A definition
-/// past it leaves management instead of the whole presentation failing to open. Opening and `attach` compute it from the same package and
-/// profile, so an unchanged presentation still exports byte for byte.
-pub(crate) fn opening_budget(profile: crate::limits::CapacityProfile, deck: &crate::model::Deck, metadata: &Metadata, archive_bytes: usize) -> Result<usize> {
+/// How many elements of a deck have accessibility settings.
+fn described(deck: &crate::model::Deck) -> usize { deck.slides.iter().filter_map(|slide| slide.review.as_ref()).map(|review| review.accessibility.len()).sum() }
+
+/// What opening a presentation of `archive_bytes` bytes may add to its document by putting back part images and with the report of the
+/// record: what `profile` leaves of the complete document after the deck, the other metadata as it is and the archive kept as the
+/// immutable origin, less a reserve for the document's own fields and for what opening and sealing may add (the mark on each generated
+/// description, the stale flags). A report or a definition past it is left out instead of the whole presentation failing to open. Opening
+/// and `attach` compute it from the same package and profile, so an unchanged presentation still exports byte for byte.
+fn opening_room(profile: crate::limits::CapacityProfile, deck: &crate::model::Deck, metadata: &Metadata, archive_bytes: usize) -> Result<usize> {
     use crate::preflight::serialized_bytes;
     let stored = serialized_bytes(deck, usize::MAX, "deck")? + serialized_bytes(&metadata.sources, usize::MAX, "sources")? + serialized_bytes(&metadata.bindings, usize::MAX, "bindings")?
         + serialized_bytes(&metadata.references, usize::MAX, "references")? + serialized_bytes(&metadata.parts, usize::MAX, "parts")? + serialized_bytes(&metadata.guided_record, usize::MAX, "guided creation record")?
         + serialized_bytes(&metadata.ids, usize::MAX, "removed IDs")?;
-    let marks = deck.slides.iter().filter_map(|slide| slide.review.as_ref()).map(|review| review.accessibility.len()).sum::<usize>() * ",\"generated\":true".len();
+    let marks = described(deck) * ",\"generated\":true".len();
     let reserve = 4096 + marks + metadata.parts.len() + metadata.bindings.len();
-    Ok(profile.limits().document_bytes.saturating_sub(stored + archive_bytes.div_ceil(3) * 4 + reserve).min(MAX_RESTORED_BASE64))
+    Ok(profile.limits().document_bytes.saturating_sub(stored + archive_bytes.div_ceil(3) * 4 + reserve))
 }
 
 /// Why a definition whose image is still a `MEDIA_REFERENCE` after opening cannot be drawn again, for `PART_METADATA_UNMANAGED`.
@@ -198,7 +201,7 @@ fn size_error(metadata: &Value, total: usize) -> Error {
     let largest: Vec<String> = parts.iter().take(5).map(|(bytes, part)| format!("{part}: {bytes} bytes")).collect();
     let sections: Vec<String> = ["guided_record", "sources", "bindings", "identities", "references", "ids"].into_iter()
         .filter_map(|name| metadata.get(name).map(|section| format!("{name} {} bytes", xml_bytes(section)))).collect();
-    Error::Limit(format!("provenance XML > 2 MiB ({total} bytes, limit {MAX_BYTES}); largest of {} part definitions: {}; other metadata: {}. Images that a slide draws are stored by reference and do not count. detach_part on the largest parts keeps them as native shapes, which update_part can then no longer regenerate; export_clean_copy with categories [\"custom_xml\"] removes all part definitions",
+    Error::Limit(format!("provenance XML > 2 MiB ({total} bytes, limit {MAX_BYTES}); largest of {} part definitions: {}; other metadata: {}. Images that a slide draws are stored by reference and do not count. detach_part on the largest parts keeps them as native shapes, which update_part can then no longer regenerate; export_clean_copy with categories [\"definition\"] removes the whole record",
         parts.len(), if largest.is_empty() { "none".into() } else { largest.join("; ") }, if sections.is_empty() { "none".into() } else { sections.join(", ") }))
 }
 
@@ -207,9 +210,11 @@ fn size_error(metadata: &Value, total: usize) -> Error {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Identity { pub number: u32, #[serde(default,skip_serializing_if="Option::is_none")] pub creation: Option<u32>, pub id: String, pub objects: BTreeMap<String, String> }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// `report` is the input that the slides were made from (`report_record`). It has a version of its own and is held as it stands in the file, so that nothing in it
+/// keeps the rest from being read.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Metadata { pub sources: Vec<SourceDocument>, pub bindings: Vec<SourceBinding>, pub identities: Vec<Identity>, #[serde(default,skip_serializing_if="Vec::is_empty")] pub parts: Vec<crate::parts::state::PartInstance>, #[serde(default,skip_serializing_if="Option::is_none")] pub references: Option<crate::references::ReferenceState>, #[serde(default,skip_serializing_if="Option::is_none")] pub guided_record: Option<crate::guided::GuidedRecord>, #[serde(default,skip_serializing_if="crate::ids::Ids::is_empty")] pub ids: crate::ids::Ids }
+pub(crate) struct Metadata { pub sources: Vec<SourceDocument>, pub bindings: Vec<SourceBinding>, pub identities: Vec<Identity>, #[serde(default,skip_serializing_if="Vec::is_empty")] pub parts: Vec<crate::parts::state::PartInstance>, #[serde(default,skip_serializing_if="Option::is_none")] pub references: Option<crate::references::ReferenceState>, #[serde(default,skip_serializing_if="Option::is_none")] pub guided_record: Option<crate::guided::GuidedRecord>, #[serde(default,skip_serializing_if="Option::is_none")] pub report: Option<Value>, #[serde(default,skip_serializing_if="crate::ids::Ids::is_empty")] pub ids: crate::ids::Ids }
 
 /// What a file says of one of its slides, masters and layouts. `written` is the creation ID that the part has. One that two parts have, as after a copy,
 /// tells neither of them from the other, and `creation` is then absent. So is `names` where the shapes of the part cannot be told apart.
@@ -310,6 +315,32 @@ impl Metadata {
         if let Some(page) = page { lost.push(format!("the managed references, whose page {page} is gone (their texts on other slides, and their other pages, are ordinary content now)")); }
         (!lost.is_empty()).then(|| format!("{SLIDES_REMOVED}: slides that the record names are not in this file, so the document does not have what belongs to them: {}", lost.join("; ")))
     }
+
+    /// What a document in `profile` holds of the record of a file with `archive_bytes` bytes, and the report in it. `native` is what is read from the file now, and
+    /// `deck` the deck that the document was opened with, which for a large file is the first reading (`reading`). Opening and a save without an edit both ask
+    /// this, so they cannot come to different answers.
+    pub(crate) fn opened(mut self, profile: crate::limits::CapacityProfile, package: &Package, native: &crate::native::NativeDeck, deck: &crate::model::Deck, archive_bytes: usize, warnings: &mut Vec<String>) -> Result<(Self, Option<ReportInput>)> {
+        warnings.extend(self.settle(&deck.slides.iter().map(|slide| slide.id.clone()).collect()));
+        // What the record adds comes only within what the profile leaves of the complete document (issue 123): a definition past it leaves management, rather
+        // than the presentation failing to open. The report gets what the definitions leave, for they can still draw their parts anew.
+        let stored = self.report.take();
+        let room = opening_room(profile, deck, &self, archive_bytes)?;
+        restore_media(&mut self, package, room.min(MAX_RESTORED_BASE64))?;
+        let report = match stored {
+            Some(stored) => {
+                let room = opening_room(profile, deck, &self, archive_bytes)?;
+                let others = serde_json::to_value((deck, &self.sources, &self.bindings, &self.parts, &self.references, &self.guided_record, &self.ids))?;
+                // The fields of the document, its warnings and the mark on each generated description are values too.
+                let values = (profile.limits().json_nodes / 10 * 9).saturating_sub(crate::preflight::nodes(&others) + 1024 + described(deck));
+                crate::report_record::imported(&stored, room, values, deck, &mut self.ids, warnings)
+            }
+            None => None,
+        };
+        self.parts = crate::parts::state::imported_parts(self.parts, warnings)?;
+        renew_parts(&mut self.parts, package, native)?;
+        self.guided_record = crate::guided::imported_record(self.guided_record, warnings);
+        Ok((self, report))
+    }
 }
 
 // Character references keep CR, and whitespace in attributes, out of XML end-of-line and attribute-value normalization.
@@ -382,23 +413,62 @@ fn validate_resources(metadata: &Metadata) -> Result<()> {
     metadata.ids.check()
 }
 
-fn encode(metadata: &Metadata, package: &Package) -> Result<Vec<u8>> {
+/// The record as XML, and how it has the report. No save fails because of the report, and no file fails to open because of it: where the record is too large with
+/// it, takes more than `room` bytes of an opened document (`report_room`), or cannot be read again, its largest pictures are in it by name only, and if that is
+/// not enough, the report is left out.
+fn encode(metadata: &Metadata, package: &Package, room: usize) -> Result<(Vec<u8>, Option<Kept>)> {
     validate_resources(metadata)?;
     let mut value = serde_json::to_value(metadata)?;
     reference_media(&mut value, package)?;
-    check_storable(&value, 0)?;
+    if metadata.report.is_none() { return Ok((written(&value)?, None)); }
+    let mut named = 0;
+    loop {
+        let over = match written(&value) {
+            Ok(xml) => {
+                let over = as_origin(&xml, room)?.saturating_sub(room);
+                if over == 0 { return Ok((xml, Some(if named == 0 { Kept::Whole } else { Kept::Named(named) }))); }
+                over
+            }
+            // The root element takes a few bytes too.
+            Err(_) => (xml_bytes(&value) + 256).saturating_sub(MAX_BYTES),
+        };
+        let more = if over > 0 { crate::report_pictures::name_largest(&mut value["report"], over) } else { 0 };
+        if more == 0 { break; }
+        named += more;
+    }
+    if let Some(value) = value.as_object_mut() { value.remove("report"); }
+    Ok((written(&value)?, Some(Kept::Left)))
+}
+
+/// What a part takes in the document that its file is opened as, which has the archive as base64. It is only measured where the part could be over `room`.
+fn as_origin(part: &[u8], room: usize) -> Result<usize> {
+    let encoded = |bytes: usize| bytes.div_ceil(3) * 4;
+    let most = encoded(part.len());
+    if most <= room { Ok(most) } else { crate::package::packed(part).map(encoded) }
+}
+
+/// How much of the document that the file is opened as may be its record with the report. `archive_bytes` are those of the file without the record. Where the file has no
+/// room in this profile even without the report, leaving it out would not help. Some of the room stays for edits.
+fn report_room(document: &Document, metadata: &Metadata, archive_bytes: usize) -> Result<usize> {
+    let room = opening_room(document.capacity_profile, &document.deck, metadata, archive_bytes)?;
+    Ok(if room == 0 { usize::MAX } else { room.saturating_sub(crate::report_pictures::RESERVE).max(room / 2) })
+}
+
+fn written(value: &Value) -> Result<Vec<u8>> {
+    check_storable(value, 0)?;
     let mut writer = XmlWriter::new(Options { indent: xmlwriter::Indent::None, ..Options::default() });
-    writer.start_element("m:provenance"); writer.write_attribute("xmlns:m", NS); write_value(&mut writer, &value); writer.end_element();
+    writer.start_element("m:provenance"); writer.write_attribute("xmlns:m", NS); write_value(&mut writer, value); writer.end_element();
     let xml = writer.end_document();
-    if xml.len() > MAX_BYTES { return Err(size_error(&value, xml.len())); }
+    if xml.len() > MAX_BYTES { return Err(size_error(value, xml.len())); }
     let document = parse(&xml).map_err(|error| Error::Limit(format!("provenance XML would not reopen: {error}")))?;
     let children: Vec<_> = document.root_element().children().filter(|node| node.is_element()).collect();
-    if children.len() != 1 || read_value(children[0], 0)? != value { return Err(Error::Invalid("provenance XML does not preserve metadata exactly".into())); }
+    if children.len() != 1 || read_value(children[0], 0)? != *value { return Err(Error::Invalid("provenance XML does not preserve metadata exactly".into())); }
     Ok(xml.into_bytes())
 }
 
-pub(crate) fn has_guided_record(bytes: &[u8]) -> Result<bool> {
-    Ok(read_stored(&Package::open(bytes.to_vec())?)?.is_some_and(|(_, metadata)| metadata.guided_record.is_some()))
+/// Whether the record of a file has the input that the presentation was made from.
+pub(crate) fn has_input(bytes: &[u8]) -> Result<bool> {
+    Ok(read_stored(&Package::open(bytes.to_vec())?)?.is_some_and(|(_, metadata)| metadata.guided_record.is_some() || metadata.report.is_some()))
 }
 
 // Finds the root element namespace without loading the whole part, so unrelated Custom XML stays opaque regardless of size.
@@ -440,27 +510,42 @@ pub(crate) fn other_versions(package: &Package) -> Result<BTreeSet<String>> {
     Ok(found)
 }
 
+/// These records with what only they lead to: PowerPoint gives a Custom XML part another part with its properties.
+fn with_properties(package: &Package, mut records: BTreeSet<String>) -> Result<BTreeSet<String>> {
+    if records.is_empty() { return Ok(records); }
+    let relations = crate::package_use::relationships(package, false)?;
+    let of = |record: bool| relations.iter().filter(|relation| records.contains(&relation.source) == record).filter_map(|relation| relation.target.clone()).collect::<BTreeSet<_>>();
+    let properties: Vec<_> = of(true).difference(&of(false)).cloned().collect();
+    let names = package.part_names();
+    let paths: Vec<_> = records.iter().map(|record| relations_path(record)).filter(|path| names.contains(path.as_str())).collect();
+    records.extend(properties);
+    records.extend(paths);
+    Ok(records)
+}
+
+/// The parts of `package` that are records of AISlide, of this version and of others, with what belongs to them.
+pub(crate) fn parts_of_records(package: &Package) -> Result<BTreeSet<String>> {
+    let mut records = other_versions(package)?;
+    records.extend(read_stored(package)?.map(|(path, _)| path));
+    with_properties(package, records)
+}
+
 /// Takes out the records of other versions, which do not say what an edited presentation has, and can hold texts and sources that it no longer shows.
 pub(crate) fn remove_other_versions(package: &mut Package) -> Result<()> {
-    let mut others = other_versions(package)?;
-    if others.is_empty() { return Ok(()); }
-    // PowerPoint gives a Custom XML part another part with its properties, which only the record leads to.
-    let relations = crate::package_use::relationships(package, false)?;
-    let of = |record: bool| relations.iter().filter(|relation| others.contains(&relation.source) == record).filter_map(|relation| relation.target.clone()).collect::<BTreeSet<_>>();
-    let properties: Vec<_> = of(true).difference(&of(false)).cloned().collect();
-    others.extend(properties);
+    let others = with_properties(package, other_versions(package)?)?;
     crate::package_use::remove_parts(package, &others)
 }
 
-/// Takes removed slides out of the record: their IDs, and what belongs to those that another program removed. A template and a document made from one
-/// are new: these slides were never in them.
+/// Takes removed slides out of the record: their IDs, and what belongs to those that another program removed. The report goes too. A template and a document
+/// made from one are new: these slides were never in them, and no report made theirs.
 pub(crate) fn forget_removed(package: &mut Package) -> Result<()> {
     let Some((path, mut metadata)) = read_stored(package)? else { return Ok(()); };
     let live = Record::of(package, &metadata)?.slides();
-    if metadata.ids.is_empty() && metadata.identities.iter().all(|identity| !identity.is_slide() || live.contains(&identity.id)) { return Ok(()); }
+    if metadata.ids.is_empty() && metadata.report.is_none() && metadata.identities.iter().all(|identity| !identity.is_slide() || live.contains(&identity.id)) { return Ok(()); }
     metadata.settle(&live);
     metadata.ids = Default::default();
-    let encoded = encode(&metadata, package)?;
+    metadata.report = None;
+    let (encoded, _) = encode(&metadata, package, usize::MAX)?;
     package.replace_part(&path, encoded)
 }
 
@@ -501,16 +586,17 @@ pub(crate) fn read_stored(package: &Package) -> Result<Option<(String, Metadata)
     Ok(found)
 }
 
-pub(crate) fn attach(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
+/// Writes the record of `document` into its presentation. `notes` gets what there is to say about the report in it.
+pub(crate) fn attach(bytes: Vec<u8>, document: &Document, notes: &mut Vec<String>) -> Result<Vec<u8>> {
     let _phase = crate::timing::span(crate::timing::Phase::Save);
-    attach_record(bytes, document, true)
+    attach_record(bytes, document, true, notes)
 }
 
 /// `attach` whose record always holds exactly what `document` holds. An unchanged presentation otherwise keeps its record when the document
 /// differs from it only by what opening left out, such as a definition whose image another editor replaced: that is pre-edit text that a
 /// clean copy must not keep, even when it removes nothing else from the package.
-pub(crate) fn attach_exact(bytes: Vec<u8>, document: &Document) -> Result<Vec<u8>> {
-    attach_record(bytes, document, false)
+pub(crate) fn attach_exact(bytes: Vec<u8>, document: &Document, notes: &mut Vec<String>) -> Result<Vec<u8>> {
+    attach_record(bytes, document, false, notes)
 }
 
 /// A part record has the digest of the drawing as it was read back when the file was saved. The same file can be read otherwise when it opens again: a large
@@ -527,7 +613,7 @@ pub(crate) fn renew_parts(parts: &mut [crate::parts::state::PartInstance], packa
     Ok(())
 }
 
-fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> Result<Vec<u8>> {
+fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool, notes: &mut Vec<String>) -> Result<Vec<u8>> {
     let mut package = Package::open(bytes.clone())?;
     let bytes = if keep_unchanged || other_versions(&package)?.is_empty() { bytes } else {
         crate::review::ensure_native_write(&package, "provenance update")?;
@@ -541,7 +627,9 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
         || document.deck.design.as_ref().is_some_and(|design| native.masters.iter().map(|master| &master.id).ne(design.masters.iter().map(|master| &master.id)) || native.layouts.iter().map(|layout| &layout.id).ne(design.layouts.iter().map(|layout| &layout.id)));
     // An opened file that is written without a change stays as it is, also where a slide was added and taken back since.
     let unchanged = keep_unchanged && document.origin.as_ref().is_some_and(|origin| origin.sha256 == format!("{:x}", Sha256::digest(&bytes)));
-    if document.sources.is_empty() && document.bindings.is_empty() && document.parts.is_empty() && document.references.is_none() && document.guided_record.is_none() && existing.is_none() && !different_ids && (unchanged || document.ids.is_empty()) { return Ok(bytes); }
+    let (report, gone) = crate::report_record::stored(document.report.as_ref(), &document.deck)?;
+    let mut say = |kept: Option<Kept>, unread: &[crate::report::Section]| notes.extend(crate::report_record::note(kept, &gone, unread));
+    if document.sources.is_empty() && document.bindings.is_empty() && document.parts.is_empty() && document.references.is_none() && document.guided_record.is_none() && report.is_none() && existing.is_none() && !different_ids && (unchanged || document.ids.is_empty()) { say(None, &[]); return Ok(bytes); }
     let marks = marks(&package)?;
     let mut identities: Vec<Identity> = native.slides.iter().zip(&document.deck.slides).filter_map(|(part, slide)| Identity::of(&marks, part, &slide.id)).collect();
     if let Some(design) = document.deck.design.as_ref().or(native.deck.design.as_ref()) {
@@ -563,28 +651,33 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
         }
     }
     let references = document.references.as_ref().map(|state| crate::references::exported_state(state, &document.deck, &native.deck)).transpose()?;
-    let metadata = Metadata { sources: document.sources.clone(), bindings: document.bindings.clone(), identities, parts, references, guided_record: document.guided_record.clone(), ids: document.ids.clone() };
-    if existing.as_ref().is_some_and(|(_, old)| crate::canonical::bytes(old).ok() == crate::canonical::bytes(&metadata).ok()) { return Ok(bytes); }
+    let metadata = Metadata { sources: document.sources.clone(), bindings: document.bindings.clone(), identities, parts, references, guided_record: document.guided_record.clone(), report, ids: document.ids.clone() };
+    if existing.as_ref().is_some_and(|(_, old)| crate::canonical::bytes(old).ok() == crate::canonical::bytes(&metadata).ok()) { say(metadata.report.as_ref().map(|_| Kept::Whole), &[]); return Ok(bytes); }
     if unchanged {
         if let Some((_, old)) = &stored {
             // The unchanged presentation keeps its record when the document differs from it only by what opening left out: what belongs to
-            // slides that are gone, and definitions that it could not read, or whose images it could not put back within the same budget.
-            let mut readable = old.clone();
-            readable.settle(&native.deck.slides.iter().map(|slide| slide.id.clone()).collect());
-            let budget = opening_budget(document.capacity_profile, &native.deck, &readable, bytes.len())?;
-            restore_media(&mut readable, &package, budget)?;
-            readable.parts = crate::parts::state::imported_parts(readable.parts, &mut Vec::new())?;
-            renew_parts(&mut readable.parts, &package, &native)?;
-            readable.guided_record = crate::guided::imported_record(readable.guided_record, &mut Vec::new());
+            // slides that are gone, and a report and definitions that it could not read, or that had no room.
+            let first = if native.differs && document.origin.as_ref().is_some_and(|origin| crate::reading::is_first(&origin.reading)) { Some(crate::native::read_first(&package)?) } else { None };
+            let deck = &first.as_ref().unwrap_or(&native).deck;
+            let (mut readable, report) = old.clone().opened(document.capacity_profile, &package, &native, deck, bytes.len(), &mut Vec::new())?;
+            (readable.report, _) = crate::report_record::stored(report.as_ref(), deck)?;
             readable.ids = metadata.ids.clone();
             // Another program changes the names of shapes and adds creation IDs. That is no edit of the document.
             if !different_ids { readable.identities = metadata.identities.clone(); }
-            if crate::canonical::bytes(&readable)? == crate::canonical::bytes(&metadata)? { return Ok(bytes); }
+            if crate::canonical::bytes(&readable)? == crate::canonical::bytes(&metadata)? {
+                say(old.report.as_ref().map(|_| Kept::Whole), &crate::report_record::unread(old.report.as_ref(), document.report.as_ref()));
+                return Ok(bytes);
+            }
         }
     }
     crate::review::ensure_native_write(&package, "provenance update")?;
     remove_other_versions(&mut package)?;
-    let encoded = encode(&metadata, &package)?;
+    let room = if metadata.report.is_none() { usize::MAX } else {
+        let replaced = existing.as_ref().map(|(path, _)| package.part(path).and_then(crate::package::packed)).transpose()?.unwrap_or(0);
+        report_room(document, &metadata, bytes.len().saturating_sub(replaced))?
+    };
+    let (encoded, kept) = encode(&metadata, &package, room)?;
+    say(kept, &[]);
     if let Some((path, _)) = existing { package.replace_part(&path, encoded)?; return package.save(); }
     let mut index = 1;
     let path = loop { let path = format!("customXml/aislide-provenance{index}.xml"); if !package.part_names().iter().any(|name| name.eq_ignore_ascii_case(&path)) { break path; } index += 1; };

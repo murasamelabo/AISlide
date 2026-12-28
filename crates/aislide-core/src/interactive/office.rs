@@ -245,8 +245,13 @@ fn export_target(document:&Document,own_addin:Option<(&str,&str)>,labs:&[super::
     package.replace_part("[Content_Types].xml",apply(xml.to_owned(),edits)?)?;
     let bytes=package.save()?;
     if bytes.len()>document.capacity_profile.limits().archive_bytes { return Err(Error::Limit("interactive PPTX exceeds the selected archive byte budget".into())); }
+    let with_notes = |mut result: Value| {
+        // What there is to say about the record of the static file holds for this one too.
+        if let Some(limitations) = result["limitations"].as_array_mut() { limitations.extend(static_export["warnings"].as_array().into_iter().flatten().cloned()); }
+        result
+    };
     if own_addin.is_none() {
-        return Ok(json!({
+        return Ok(with_notes(json!({
             "base64":STANDARD.encode(bytes),"filename":"interactive-copilot-experimental.pptx",
             "catalog_id":EXPERIMENTAL_COPILOT_ID,"store_type":"sdxcatalog","components":managed.len(),
             "experimental":true,"public_authoring_api_verified":false,"powerpoint_playback_verified":false,"javascript_lab_components":labs.len(),
@@ -259,10 +264,10 @@ fn export_target(document:&Document,own_addin:Option<(&str,&str)>,labs:&[super::
                 "Keep the editable static source; snapshots/native fallback are not proof of active HTML playback",
                 "For explicitly selected JavaScript lab components, the native fallback is an explanatory summary, not a live or identical UI"
             ]
-        }));
+        })));
     }
     let (manifest,_)=own_addin.ok_or_else(||Error::Invalid("own add-in configuration missing".into()))?;
-    Ok(json!({
+    Ok(with_notes(json!({
         "base64": STANDARD.encode(bytes), "filename":"interactive.pptx","manifest":manifest,"addin_id":ADDIN_ID,"components":managed.len(),
         "powerpoint_playback_verified":false,"requires_addin_installation":true,"requires_https_runtime":true,"warnings":warnings,
         "limitations":[
@@ -274,7 +279,7 @@ fn export_target(document:&Document,own_addin:Option<(&str,&str)>,labs:&[super::
             "Runtime interaction is transient and resets to the saved initial_state; no Office settings are written",
             "Office playback and visual parity require separate host validation"
         ]
-    }))
+    })))
 }
 
 fn attribute(value:&str)->String {

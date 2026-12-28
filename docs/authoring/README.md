@@ -1269,14 +1269,15 @@ For documents with a record, the delivery manifest explicitly sets
 identifies that retention without duplicating the complete input.
 `inspect_document` scans record text (`surface: "guided_record"`) and part
 definitions (`surface: "part_metadata"`, current deck and embedded origin) for
-masked candidates, counts the record under `sources`, and discloses
-`aislide_provenance`, `managed_parts` and `stale_parts` counts on `custom_xml`
+masked candidates, counts the record under `definition`, and discloses
+`aislide_provenance`, `managed_parts` and `stale_parts` counts there
 without returning content or paths. An explicitly confirmed `export_clean_copy`
-removes the record when `sources` or `notes` is selected (because `full` notes
-carry the same evidence), always detaches `stale` managed part definitions so
-replaced pre-edit text is not retained in the clean archive, and removes AISlide
-part/provenance metadata when `custom_xml` is selected (slides remain editable
-as native elements, while managed `update_part`/`update_graph` regeneration is
+removes the record when `definition`, which is what it takes without
+`categories`, or `notes` is selected (because `full` notes carry the same
+evidence), and always detaches `stale` managed part definitions so
+replaced pre-edit text is not retained in the clean archive. `definition` also
+removes all other metadata of AISlide (slides remain editable as native
+elements, while managed `update_part`/`update_graph` regeneration is
 detached and reported in `warnings`).
 
 Support entries contain `clause`, `body_paths` and `evidence_ids`. Ordered clauses must reconstruct the whole headline after whitespace normalization. Native-part paths refer to populated `/data` within `PartSpec`, not its title. C02/C03 paths refer to populated `/issues`. Pointers select the actual content offered as support; their existence does not prove the claim.
@@ -1382,7 +1383,7 @@ automatic quality verdict. These are future candidates, not delivered features.
 }
 ```
 
-Only enable `notes` / `source_report` when separate plaintext exports are intended. Both default off. The PPTX itself still retains notes and may include sources/bindings and complete guided creation records; finalization is not a redaction tool.
+Only enable `notes` / `source_report` when separate plaintext exports are intended. Both default off. The PPTX itself still retains notes, also those made from a report, and may include the [report](../api.md#reports-in-the-file) that the slides were made from, sources/bindings and complete guided creation records; finalization is not a redaction tool. `export_clean_copy` makes a copy without them, and without the notes where `categories` has `notes`.
 
 | Output | Scope and default |
 | --- | --- |

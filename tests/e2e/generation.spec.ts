@@ -87,9 +87,9 @@ test('a longer draft than the one before becomes a new presentation, for its sli
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
 });
 
-test('a draft becomes a new presentation once the slides are no longer those of their report', async ({ page }) => {
+test('a draft takes the place of the report and of a slide that was added to it, and can be undone', async ({ page }) => {
   await page.getByRole('button', { name: 'Close dialog', exact: true }).click();
-  // All slides of the report are still there, but it is gone, and with it the IDs of its items.
+  // The report stays with its slides, and the sections and items of the draft have IDs that it has too.
   await page.getByRole('button', { name: 'New slide', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(13);
   await page.getByRole('button', { name: 'Generate with AI', exact: true }).click();
@@ -97,10 +97,11 @@ test('a draft becomes a new presentation once the slides are no longer those of 
   await page.getByLabel('Brief', { exact: true }).fill('Prepare a concise data report');
   await page.getByRole('button', { name: 'Generate draft', exact: true }).click();
   await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Unsaved changes', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(3);
+  await expect(page.getByRole('dialog', { name: 'Unsaved changes', exact: true })).toHaveCount(0);
   await expect(page.locator('.document-name strong')).toHaveText('Fixture-generated analysis');
-  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(13);
 });
 
 test('a draft becomes a new presentation where the report did not make the slides', async ({ page }) => {

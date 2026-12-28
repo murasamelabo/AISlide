@@ -111,7 +111,7 @@ fn protocol_refuses_cleaning_protected_namespaces_without_touching_the_source() 
         let opened = execute_request(json!({"op":"open_presentation","id":"protected-fixture","base64":encoded})).unwrap();
         let document = &opened["document"];
         let before = document["hash"].clone();
-        assert!(execute_request(json!({"op":"export_clean_copy","document":document,"options":{"new_document_id":"clean","categories":["custom_xml","notes","comments","sources"],"confirmed":true}})).is_err());
+        assert!(execute_request(json!({"op":"export_clean_copy","document":document,"options":{"new_document_id":"clean","categories":["custom_xml","notes","comments","definition"],"confirmed":true}})).is_err());
         assert!(execute_request(json!({"op":"refresh_fields","document":document,"expected_revision":0,"reference_date":"2026-09-17"})).is_err());
         assert_eq!(document["hash"], before);
         assert_eq!(execute_request(json!({"op":"export_presentation","document":document})).unwrap()["base64"], encoded);

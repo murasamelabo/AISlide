@@ -22,6 +22,7 @@ mod report_cards;
 mod report_design;
 mod report_diagrams;
 mod report_pictures;
+mod report_record;
 mod report_reviews;
 mod report_sources;
 mod report_titles;

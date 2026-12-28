@@ -41,5 +41,5 @@ export async function publishProject(directory, filename, result, signal, io = f
     throw error;
   }
   const cleanup_errors = await cleanUp();
-  return { path: items[0].destination, checkpoint_path: items[1].destination, bytes: items[0].bytes.length, ...(cleanup_errors.length ? { cleanup_errors } : {}) };
+  return { path: items[0].destination, checkpoint_path: items[1].destination, bytes: items[0].bytes.length, ...(result.warnings?.length ? { warnings: result.warnings } : {}), ...(cleanup_errors.length ? { cleanup_errors } : {}) };
 }

@@ -545,7 +545,7 @@ fn only_the_slides_of_the_report_are_made_anew() {
         ("removed", changed(&|slides| { slides.pop(); })), ("replaced", changed(&|slides| slides[2] = own("mine"))),
     ] {
         let error = update(slides).unwrap_err();
-        assert!(error.contains("its slides were added, moved or removed since"), "{what}: {error}");
+        assert!(error.contains("its slides are not those of the report"), "{what}: {error}");
     }
 }
 
@@ -583,9 +583,7 @@ fn a_report_can_be_made_anew_in_another_design() {
     ]);
     let made = document(&compiled(sections.clone(), "pop"), &report(sections.clone()));
     let update = |document: &Value, preset: Option<&str>| {
-        // A presentation whose slides were added or removed has no report of its own any more.
-        let report = [&document["report"], &made["report"]].into_iter().find(|report| !report.is_null()).unwrap();
-        let mut request = json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report});
+        let mut request = json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":document["report"]});
         if let Some(preset) = preset { request["design_preset"] = json!(preset); }
         run(request)
     };
@@ -622,12 +620,17 @@ fn a_report_can_be_made_anew_in_another_design() {
     let designed = update(&small(&plain), Some("trust")).unwrap()["document"]["deck"].clone();
     assert_eq!((&designed["slides"], &designed["design"]), (&small(&document(&compiled(plain["report"]["sections"].clone(), "trust"), &report(plain["report"]["sections"].clone())))["deck"]["slides"], &expected["design"]));
     let edit = |operations: Value| run(json!({"op":"edit_slides","document":made,"expected_revision":0,"operations":operations})).unwrap()["document"].clone();
-    for operations in [
-        json!([{"op":"insert","id":"extra","title":"Extra"}]), json!([{"op":"remove","slide_id":"s5"}, {"op":"insert","id":"own","title":"Own"}]), json!([{"op":"rename","slide_id":"s1","title":"Own"}, {"op":"move","slide_id":"s5","index":0}]),
-    ] {
-        let changed = edit(operations);
-        assert!(changed["report"].is_null() && update(&changed, None).unwrap_err().contains("or its slides were added, moved or removed since"));
-    }
+    // The report has the sections whose slides are there, in the order of these. A slide that somebody has added is none of them, and it would be lost.
+    let sections_of = |document: &Value| document["report"]["sections"].as_array().unwrap().iter().map(|section| section["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let slides_of = |document: &Value| document["deck"]["slides"].as_array().unwrap().iter().map(|slide| slide["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let follows = |changed: &Value, left: &[&str], own: bool| {
+        assert_eq!(sections_of(changed), left);
+        if own { assert!(update(changed, None).unwrap_err().contains("or its slides are not those of the report, for example because one was added")); }
+        else { assert_eq!(slides_of(&update(changed, None).unwrap()["document"]), left); }
+    };
+    follows(&edit(json!([{"op":"insert","id":"extra","title":"Extra"}])), &["s1", "s5"], true);
+    follows(&edit(json!([{"op":"remove","slide_id":"s5"}, {"op":"insert","id":"own","title":"Own"}])), &["s1"], true);
+    follows(&edit(json!([{"op":"rename","slide_id":"s1","title":"Own"}, {"op":"move","slide_id":"s5","index":0}])), &["s5", "s1"], false);
     // Another name leaves the slides of the report where they are, and a report made anew gives them its own ones.
     let renamed = edit(json!([{"op":"rename","slide_id":"s5","title":"Own"}]));
     assert_eq!((&renamed["deck"]["slides"][1]["title"], &renamed["report"]), (&json!("Own"), &made["report"]));
@@ -636,11 +639,11 @@ fn a_report_can_be_made_anew_in_another_design() {
     let slides = |document: &Value, operations: Value| run(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}})).unwrap();
     let mut own = made["deck"]["slides"][1].clone();
     own["id"] = json!("own");
-    for (index, operations) in [
-        json!([{"op":"add","path":"/deck/slides/-","value":own}]), json!([{"op":"remove","path":"/deck/slides/0"}]), json!([{"op":"move","from":"/deck/slides/1","path":"/deck/slides/0"}]),
+    for (index, (operations, left, added)) in [
+        (json!([{"op":"add","path":"/deck/slides/-","value":own}]), &["s1", "s5"][..], true), (json!([{"op":"remove","path":"/deck/slides/0"}]), &["s5"][..], false), (json!([{"op":"move","from":"/deck/slides/1","path":"/deck/slides/0"}]), &["s5", "s1"][..], false),
     ].into_iter().enumerate() {
         let changed = slides(&made, operations.clone());
-        assert!(changed["document"]["report"].is_null() && update(&changed["document"], None).unwrap_err().contains("or its slides were added, moved or removed since"), "{index}");
+        follows(&changed["document"], left, added);
         let undone = run(json!({"op":"undo_transaction","document":changed["document"],"expected_revision":1,"receipt":changed["receipt"]})).unwrap()["document"].clone();
         assert_eq!((&undone["hash"], &undone["report"]), (&made["hash"], &made["report"]), "{index}");
         let mut brought = operations;
@@ -655,7 +658,122 @@ fn a_report_can_be_made_anew_in_another_design() {
     // The pages for the references end nothing, but those that are ordinary slides by now do.
     assert!(cited["deck"]["slides"].as_array().unwrap().len() > made["deck"]["slides"].as_array().unwrap().len() && cited["report"] == made["report"]);
     let detached = run(json!({"op":"set_references","document":cited,"expected_revision":cited["revision"],"expected_hash":cited["hash"],"options":{"entries":[],"detach_managed":true}})).unwrap()["document"].clone();
-    assert!(detached["report"].is_null() && update(&detached, None).unwrap_err().contains("or its slides were added, moved or removed since"));
+    follows(&detached, &["s1", "s5"], true);
+}
+
+#[test]
+fn a_report_without_one_of_its_slides_keeps_the_links_of_the_others() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let made = bound();
+    let linked = |id: &Value| made["bindings"].as_array().unwrap().iter().any(|binding| binding["slide_id"] == *id);
+    let free = made["deck"]["slides"].as_array().unwrap().iter().map(|slide| &slide["id"]).find(|id| !linked(id)).unwrap();
+    let cut = run(json!({"op":"edit_slides","document":made,"expected_revision":0,"operations":[{"op":"remove","slide_id":free}]}))["document"].clone();
+    let updated = run(json!({"op":"update_report","document":cut,"expected_revision":1,"report":cut["report"]}))["document"].clone();
+    assert_eq!(updated["deck"]["slides"].as_array().unwrap().len(), made["deck"]["slides"].as_array().unwrap().len() - 1);
+    assert_eq!((&updated["bindings"], &updated["sources"]), (&made["bindings"], &made["sources"]));
+}
+
+/// The slides of a saved file have its pictures, and the report names them there as in the document.
+#[test]
+fn a_saved_report_comes_back_with_its_pictures() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let sections = json!([
+        {"title": "The page", "layout": "image", "image": with(picture(320, 180), json!({"alt": "A page"})), "body": ["Results"]},
+        {"title": "Two reasons", "layout": "columns", "items": [with(item("First", "One short sentence."), json!({"icon": icon(48)})), with(item("Second", "One short sentence."), json!({"icon": icon(64)}))]}
+    ]);
+    let made = document(&compiled(sections.clone(), "public"), &report(sections));
+    assert_eq!(made["report"].to_string().matches("aislide-media:sha256:").count(), 3);
+    let opened = run(json!({"op":"open_presentation","id":"opened","base64":run(json!({"op":"export_presentation","document":made}))["base64"]}));
+    assert_eq!(opened["document"]["report"], made["report"]);
+    assert!(!opened["warnings"].to_string().contains("REPORT_"), "{}", opened["warnings"]);
+}
+
+/// The report of a document holds a picture that no slide shows any more. A copy without unused media does not have it there either.
+#[test]
+fn a_copy_without_unused_media_has_no_picture_that_only_the_report_has() {
+    let run = |request: Value| execute_request(request).unwrap_or_else(|error| panic!("{error}"));
+    let photo = noise(120, 80);
+    let sections = json!([{"title": "The page", "layout": "image", "image": with(photo.clone(), json!({"alt": "A page"}))}, {"title": "The point", "layout": "statement", "body": ["One place."]}]);
+    let made = document(&compiled(sections.clone(), "public"), &report(sections));
+    let place = made["deck"]["slides"][0]["elements"].as_array().unwrap().iter().position(|element| element["type"] == "picture").unwrap();
+    let removed = run(json!({"op":"transaction","document":made,"transaction":{"expected_revision":0,"expected_hash":made["hash"],"operations":[{"op":"remove","path":format!("/deck/slides/0/elements/{place}")}]}}))["document"].clone();
+    assert_eq!(removed["report"]["sections"][0]["image"]["base64"], photo["base64"]);
+    let start = &photo["base64"].as_str().unwrap()[..64];
+    for (category, kept) in [("comments", true), ("unused_media", false)] {
+        let copy = run(json!({"op":"export_clean_copy","document":removed,"options":{"new_document_id":"copy","categories":[category],"confirmed":true}}));
+        assert_eq!(copy["document"]["report"].is_null(), !kept, "{category}");
+        let package = aislide_core::package::Package::open(STANDARD.decode(copy["base64"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(package.parts().values().any(|part| String::from_utf8_lossy(part).contains(start)), kept, "{category}");
+        assert_eq!(copy["warnings"].to_string().contains("The report that the slides were made from was left out"), !kept, "{category}: {}", copy["warnings"]);
+    }
+}
+
+/// The capacity profile counts the opened file beside the deck. Where that leaves no room for the report and for edits, the file opens without it.
+#[test]
+fn a_file_that_leaves_no_room_for_its_report_opens_without_it() {
+    let run = |request: Value| execute_request(with(request, json!({"capacity_profile": "legacy"}))).unwrap_or_else(|error| panic!("{error}"));
+    let export = |document: &Value| run(json!({"op":"export_presentation","document":document}))["base64"].clone();
+    let open = |base64: &Value| run(json!({"op":"open_presentation","id":"opened","base64":base64}));
+    let saved = |rows: u32| {
+        let sections = json!([{"title": "Page 1", "layout": "image", "image": with(noise(500, rows), json!({"alt": "Noise"}))}]);
+        export(&run(json!({"op":"new_document","id":"report","deck":compiled(sections.clone(), "trust")["deck"],"report":report(sections),"parts":[]})))
+    };
+    let small = open(&saved(300));
+    assert!(small["document"]["report"].is_object(), "{}", small["warnings"]);
+    // A row of the picture takes 1501 bytes, which the document has twice as base64: in the deck and in the file. 36 KiB are left.
+    let limit = aislide_core::limits::CapacityProfile::Legacy.limits().document_bytes;
+    let rows = 300 + (limit - 36 * 1024 - serde_json::to_vec(&small["document"]).unwrap().len()) / 4003;
+    let file = saved(rows as u32);
+    let opened = open(&file);
+    assert!(opened["document"]["report"].is_null());
+    assert!(opened["warnings"].to_string().contains("REPORT_NOT_READ") && opened["warnings"].to_string().contains("leaves no room for it"), "{}", opened["warnings"]);
+    assert_eq!(export(&opened["document"]), file, "a save without an edit");
+    let edited = run(json!({"op":"transaction","document":opened["document"],"transaction":{"expected_revision":0,"expected_hash":opened["document"]["hash"],"operations":[{"op":"replace","path":"/deck/slides/0/notes","value":"Another note"}]}}));
+    let again = open(&export(&edited["document"]));
+    assert!(again["document"]["report"].is_null() && !again["warnings"].to_string().contains("REPORT_"), "{}", again["warnings"]);
+}
+
+/// An opened document has the archive beside its slides, and a report in the archive takes room there too, also one that the document is then opened without.
+#[test]
+fn a_report_leaves_the_room_that_opening_its_file_needs() {
+    let run = |request: Value| execute_request(with(request, json!({"capacity_profile": "legacy"}))).unwrap_or_else(|error| panic!("{error}"));
+    // Each picture takes 800 KB as base64 and is in the document once more after the file was opened.
+    let photos = [400, 399].map(|rows| noise(500, rows));
+    let sections = Value::Array(photos.iter().map(|photo| json!({"title": "The page", "layout": "image", "image": with(photo.clone(), json!({"alt": "Noise"}))})).collect());
+    let made = run(json!({"op":"new_document","id":"report","deck":compiled(sections.clone(), "trust")["deck"],"report":report(sections),"parts":[]}));
+    let place = made["deck"]["slides"][1]["elements"].as_array().unwrap().iter().position(|element| element["type"] == "picture").unwrap();
+    let removed = run(json!({"op":"transaction","document":made,"transaction":{"expected_revision":0,"expected_hash":made["hash"],"operations":[{"op":"remove","path":format!("/deck/slides/1/elements/{place}")}]}}))["document"].clone();
+    assert_eq!(removed["report"]["sections"][1]["image"]["base64"], photos[1]["base64"]);
+    let saved = run(json!({"op":"export_presentation","document":removed}));
+    assert!(saved["warnings"].to_string().contains("for want of room: 1"), "{}", saved["warnings"]);
+    let opened = run(json!({"op":"open_presentation","id":"opened","base64":saved["base64"]}));
+    let second = &opened["document"]["report"]["sections"][1];
+    assert!(second["image"]["base64"].as_str().is_some_and(|name| name.starts_with("aislide-media:sha256:")), "{}", opened["warnings"]);
+    assert!(opened["warnings"].to_string().contains("REPORT_PICTURES_MISSING"), "{}", opened["warnings"]);
+}
+
+/// Where an opened document has no room for both, a part keeps its definition, with which it can be changed, and the report is left out.
+#[test]
+fn a_report_takes_no_room_from_the_definitions_of_the_parts() {
+    let run = |request: Value| execute_request(with(request, json!({"capacity_profile": "legacy"}))).unwrap_or_else(|error| panic!("{error}"));
+    let named = |more: Value| Value::Array((1..=26).map(|number| with(json!({"id": format!("s{number}"), "title": "Long"}), more.clone())).collect());
+    let slides = named(json!({"background": "FFFFFF", "notes": "", "elements": []}));
+    let sections = named(json!({"layout": "statement", "body": ["One place."], "notes": "あ".repeat(4000)}));
+    let document = run(json!({"op":"new_document","id":"report","deck":{"version":1,"title":"Long","width":1280,"height":720,"slides":slides},"report":report(sections)}));
+    let photo = noise(500, 300);
+    let spec = json!({"version":1,"preset":"list-enumeration/screenshot-callouts","title":"Settings","data":{"kind":"screenshot_callouts",
+        "image":with(photo.clone(), json!({"alt": "Synthetic settings screen"})), "callouts":[{"x":0.25,"y":0.2,"label":"Enable","detail":"Turn the synthetic feature on."},{"x":0.7,"y":0.6,"label":"Save","detail":"Keep the change."}]}});
+    let made = run(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"s1","id":"shot","spec":spec}))["document"].clone();
+    let saved = run(json!({"op":"export_presentation","document":made}));
+    assert!(saved["warnings"].to_string().contains("REPORT_IN_FILE"), "{}", saved["warnings"]);
+    let opened = run(json!({"op":"open_presentation","id":"opened","base64":saved["base64"]}));
+    let document = &opened["document"];
+    assert!(document["report"].is_null() && opened["warnings"].to_string().contains("REPORT_NOT_READ"), "{}", opened["warnings"]);
+    assert!(!opened["warnings"].to_string().contains("PART_METADATA_UNMANAGED"), "{}", opened["warnings"]);
+    assert_eq!((&document["parts"][0]["spec"]["data"]["image"]["base64"], &document["parts"][0]["stale"]), (&photo["base64"], &json!(false)));
+    assert!(run(json!({"op":"export_presentation","document":document}))["base64"] == saved["base64"], "a save without an edit");
+    let edited = run(json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck/slides/1/notes","value":"Another note"}]}}))["document"].clone();
+    assert_eq!(edited["parts"][0]["spec"], document["parts"][0]["spec"]);
 }
 
 /// The report of a presentation names its pictures in a few bytes, and each slide made from it holds the picture itself. A small report could ask for

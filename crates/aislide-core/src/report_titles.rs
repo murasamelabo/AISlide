@@ -1,6 +1,6 @@
 ﻿//! What tells the title of a slide from another one: whether both name the same with another number or date, and which numbers in them are names.
-use crate::model::{element_list, Element, Slide};
-use std::borrow::Cow;
+use crate::{model::{element_list, Deck, Element, PlaceholderKind, Slide}, report::ReportInput};
+use std::{borrow::Cow, collections::BTreeSet};
 
 /// Names of periods, numbers in words, and what is counted. The next report about the same has others.
 const PERIODS: &[&str] = &[
@@ -206,6 +206,32 @@ fn bare(title: &str) -> String { title.chars().map(usual).filter(|character| !ch
 fn on_slide(slide: &Slide) -> Option<String> {
     let designed = format!("{}-title", slide.id);
     element_list(&slide.elements).into_iter().find_map(|element| match element { Element::Text { id, text, .. } if id == "title" || *id == designed => Some(bare(text)), _ => None })
+}
+
+/// Takes the titles of the report and of its sections from where only a program shows them, once the slides do not say them any more: from the names of the slides, which get
+/// the title that stands on them or their number, and from the properties of the file. Answers with the IDs of these slides and with the other title of the file, if it needs one.
+pub(crate) fn forget(deck: &mut Deck, report: &ReportInput) -> (Vec<String>, Option<String>) {
+    let says = |slide: &Slide, title: &str| element_list(&slide.elements).into_iter().any(|element| match element {
+        Element::Text { text, .. } | Element::Shape { text, .. } => bare(text).contains(&bare(title)),
+        Element::Table { rows, .. } => rows.iter().flatten().any(|cell| bare(cell).contains(&bare(title))),
+        _ => false,
+    });
+    let own = |slide: &Slide| slide.elements.iter().find_map(|element| match element {
+        Element::Text { id, text, format, .. } if id == "title" || id.ends_with("-title") || format.placeholder.as_ref().is_some_and(|placeholder| placeholder.kind == PlaceholderKind::Title) =>
+            Some(text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect::<String>()).filter(|text| !text.is_empty()),
+        _ => None,
+    });
+    let titles: BTreeSet<&str> = std::iter::once(&report.title).chain(report.sections.iter().map(|section| &section.title)).map(String::as_str).collect();
+    let mut renamed = Vec::new();
+    for (index, slide) in deck.slides.iter_mut().enumerate() {
+        let now: &Slide = slide;
+        if !titles.contains(now.title.as_str()) || says(now, &now.title) { continue; }
+        let title = own(now).unwrap_or_else(|| format!("Slide {}", index + 1));
+        slide.title = title;
+        renamed.push(slide.id.clone());
+    }
+    let hidden = titles.contains(deck.title.as_str()) && !deck.slides.iter().any(|slide| says(slide, &deck.title));
+    (renamed, deck.slides.first().filter(|_| hidden).map(|slide| slide.title.clone()))
 }
 
 /// Whether a slide has this title by now.

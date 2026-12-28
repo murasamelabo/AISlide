@@ -104,7 +104,8 @@ test('one call of compile_report makes a slide of every layout, with icons by na
 
     // Diagrams of the report are parts that can be changed as such, also in the saved file.
     assert.deepEqual(parts.map(({ spec, stale }) => [spec.preset, stale]), [['list/agenda', false], ['flow/milestones', false], ['list-horizontal/icon-cards', false], ['diagram/custom', false]]);
-    await call('export_pptx', { deck_id, filename: 'report.pptx' });
+    const saved = await call('export_pptx', { deck_id, filename: 'report.pptx' });
+    assert.deepEqual(saved.warnings.map((warning) => warning.split(':')[0]), ['REPORT_IN_FILE']);
     const opened = await call('open_pptx', { base64: (await readFile(join(directory, 'report.pptx'))).toString('base64') });
     assert.deepEqual((await call('get_document', { deck_id: opened.deck_id })).parts.map(({ spec, stale }) => [spec.preset, stale]), parts.map(({ spec, stale }) => [spec.preset, stale]));
     const { issues } = await call('measure_layout', { deck_id });

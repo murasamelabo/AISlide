@@ -5137,18 +5137,17 @@ test('issues 97-105 MCP preserves paragraph styles, rehomes or reports dropped t
     assert.equal(step.droppedReview.dropped[0].kind, 'table_headers');
     assert.equal(step.droppedReview.dropped[0].part_id, 'mx');
 
-    // #105: manually edit a part child so the part becomes stale, inspect_document discloses stale_parts, and export_clean_copy removes provenance with custom_xml.
+    // #105: manually edit a part child so the part becomes stale, inspect_document discloses stale_parts, and export_clean_copy removes provenance unless it is told what else to remove.
     const docBeforeEdit = await call('get_document', { deck_id });
     const mxTitleId = docBeforeEdit.deck.slides[0].elements.find(el => el.id === 'mx').children[0].id;
     step = await call('replace_text_content', { deck_id, expected_revision: step.revision, slide_id: 'slide-1', id: mxTitleId, text: '手で直した見出し（合成）' });
     const inspected = await call('inspect_document', { deck_id });
-    const customFinding = inspected.findings.find(finding => finding.category === 'custom_xml');
-    assert.equal(customFinding.aislide_provenance, true);
-    assert.equal(customFinding.stale_parts, 1);
+    const definition = inspected.findings.find(finding => finding.category === 'definition');
+    assert.deepEqual([definition.preselected, definition.aislide_provenance, definition.stale_parts], [true, true, 1]);
 
-    const cleaned = await call('export_clean_copy', { deck_id, expected_revision: step.revision, categories: ['sources', 'custom_xml'], confirmed: true, filename: 'clean.pptx' });
+    const cleaned = await call('export_clean_copy', { deck_id, expected_revision: step.revision, confirmed: true, filename: 'clean.pptx' });
     assert.ok(cleaned.warnings?.some(w => w.includes('AISlide provenance metadata was removed')), JSON.stringify(cleaned));
-    assert.equal(cleaned.inspection.findings.find(finding => finding.category === 'custom_xml').count, 0);
+    assert.equal(cleaned.inspection.findings.find(finding => finding.category === 'definition').count, 0);
   } finally { await client.close(); }
 });
 

@@ -404,9 +404,12 @@ pub struct ReportUpdate {
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], design_preset: Option<&str>, successors: bool) -> Result<ReportUpdate> {
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
+    if document.origin.is_some() && document.report.is_some() {
+        return Err(Error::Invalid("REPORT_IN_OPENED_FILE: the file has the report that this presentation was made from, but the slides of an opened file cannot be made anew from it. Change the slides themselves, or compile the report as a new presentation, without its ids and with its pictures themselves".into()));
+    }
     // All slides are replaced. A caller may have given a report to other slides.
     let Some(before) = linked(document) else {
-        return Err(Error::Invalid("this presentation was not made from a report, or an earlier version of AISlide made it, or its slides were added, moved or removed since, which ends the link between them; compile the report as a new presentation, without the ids that it has got here".into()));
+        return Err(Error::Invalid("this presentation was not made from a report, or an earlier version of AISlide made it, or its slides are not those of the report, for example because one was added, or its file does not have the report; compile the report as a new presentation, without the ids that it has got here".into()));
     };
     // The report does not have the marks on the slides that cite them, nor the pages that list them.
     if document.references.is_some() {
@@ -481,25 +484,19 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
     let (package, read) = opened.native_for(wanted)?;
     let mut imported = crate::native::NativeDeck::clone(&read);
     let reading = if imported.differs { crate::reading::CURRENT } else { crate::reading::first() };
-    let mut metadata = imported.metadata.take();
-    if let Some(metadata) = metadata.as_mut() {
-        imported.warnings.extend(metadata.settle(&imported.deck.slides.iter().map(|slide| slide.id.clone()).collect()));
-        // Part images come back only within what the profile leaves of the complete document (issue 123): a definition past it leaves
-        // management below, rather than the presentation failing to open.
-        let budget = crate::provenance::opening_budget(capacity_profile, &imported.deck, metadata, opened.bytes().len())?;
-        crate::provenance::restore_media(metadata, &package, budget)?;
-    }
-    let (ids, sources, bindings, parts, references, guided_record) = metadata.map(|metadata| (metadata.ids, metadata.sources, metadata.bindings, metadata.parts, metadata.references, metadata.guided_record)).unwrap_or_default();
-    let mut parts = crate::parts::state::imported_parts(parts, &mut imported.warnings)?;
-    crate::provenance::renew_parts(&mut parts, &package, &imported)?;
-    let guided_record = crate::guided::imported_record(guided_record, &mut imported.warnings);
+    let mut warnings = std::mem::take(&mut imported.warnings);
+    let (metadata, report) = match imported.metadata.take() {
+        Some(metadata) => metadata.opened(capacity_profile, &package, &imported, &imported.deck, opened.bytes().len(), &mut warnings)?,
+        None => Default::default(),
+    };
+    let crate::provenance::Metadata { sources, bindings, parts, references, guided_record, ids, .. } = metadata;
     crate::parts::state::restore_generated_accessibility(&mut imported.deck, &parts);
     let budget = crate::preflight::check_deck(&imported.deck, capacity_profile, true)?;
-    imported.warnings.extend(budget.warnings);
-    let mut document = Document { capacity_profile, version: 1, id: id.to_owned(), revision: 0, hash: String::new(), ids, deck: imported.deck, sources, bindings, references, parts, report: None, guided_record,
+    warnings.extend(budget.warnings);
+    let mut document = Document { capacity_profile, version: 1, id: id.to_owned(), revision: 0, hash: String::new(), ids, deck: imported.deck, sources, bindings, references, parts, report, guided_record,
         origin: Some(ImportedOrigin { base64: STANDARD.encode(opened.bytes().as_slice()), sha256: opened.sha256().to_owned(), native: true, reading }) };
     seal(&mut document)?;
-    Ok(json!({"document":document,"warnings":imported.warnings,"format":"open_xml_pptx"}))
+    Ok(json!({"document":document,"warnings":warnings,"format":"open_xml_pptx"}))
 }
 
 /// An edit by somebody who writes into the document itself (`complete_writing`).
@@ -514,6 +511,13 @@ pub fn transact(document: &Document, transaction: Transaction) -> Result<Transac
 pub(crate) fn changed_together(document: &Document, next: &Document) -> Result<()> {
     let (Some(before), Some(after)) = (&document.report, &next.report) else { return Ok(()); };
     if serde_json::to_value(&before.sections)? == serde_json::to_value(&after.sections)? { return Ok(()); }
+    // A report that has only followed the slides (`settled`) is not one that somebody has changed.
+    let mut followed = Some(before.clone());
+    crate::report_record::follow(&mut followed, &next.deck);
+    if let Some(followed) = &followed {
+        let [followed, after] = [crate::report_pictures::by_name(followed)?, crate::report_pictures::by_name(after)?];
+        if serde_json::to_value(&followed.sections)? == serde_json::to_value(&after.sections)? { return Ok(()); }
+    }
     let changed = serde_json::to_value(&document.deck.slides)? != serde_json::to_value(&next.deck.slides)?;
     if changed && (linked(document).is_none() || linked(next).is_some()) { return Ok(()); }
     Err(Error::Conflict("REPORT_SECTIONS_ALONE: this changes the sections of the report and not the slides that were made from them, or gives the slides other ids than the sections have, in their order; update_report (compile_report with deck_id) changes both together, and a report with slides of its own becomes a new document".into()))
@@ -549,8 +553,11 @@ fn settled(document: Verified<'_>, transaction: Transaction, settle: impl Fn(&Do
     use crate::selection::Resizing;
     let once = |resizing: Option<Resizing>, lines: bool| {
         let (resized, set) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
-        let result = commit(document, &transaction, |document, next| {
+        let result = commit(document, &transaction, |document, next, reported| {
             crate::model::measurable(&next.deck)?;
+            // The report goes with its slides, unless the operations say what it is to be. The pages that `set_references` adds are none of them. An undo does not come
+            // here: it brings the report back as it was.
+            if !reported && authored(document).ne(authored(next)) { crate::report_record::follow(&mut next.report, &next.deck); }
             adopt_report(document, next)?;
             refuse_gone(document, next)?;
             settle(document, next);
@@ -598,15 +605,18 @@ fn authored(document: &Document) -> impl Iterator<Item = &String> {
 }
 
 /// The report of a document whose slides are those that it makes: each of them has the ID of its section, in the same order. `update_report` can change only such a one.
-pub(crate) fn linked(document: &Document) -> Option<&ReportInput> {
-    document.report.as_ref().filter(|report| document.origin.is_none() && authored(document).eq(report.sections.iter().map(|section| &section.id)))
+pub(crate) fn linked(document: &Document) -> Option<&ReportInput> { paired(document).filter(|_| document.origin.is_none()) }
+
+/// The report of a document, also of an opened one, whose slides have the IDs of its sections, in the same order.
+fn paired(document: &Document) -> Option<&ReportInput> {
+    document.report.as_ref().filter(|report| authored(document).eq(report.sections.iter().map(|section| &section.id)))
 }
 
-/// Refuses a slide with the ID of a removed one. A slide that is added beside those of the report ends the link between them, so it gets none of the IDs that the report has either.
+/// Refuses a slide with the ID of a removed one. A slide that is added beside those of the report is none of its sections, so it gets none of the IDs that the report has either.
 /// An undo and a redo do not come here: they bring back the slides themselves.
 fn refuse_gone(document: &Document, next: &Document) -> Result<()> {
     let before: BTreeSet<_> = document.deck.slides.iter().map(|slide| &slide.id).collect();
-    let ids = if linked(document).is_some() && linked(next).is_some() { document.ids.clone() } else { document.ids.without_report(document.report.as_ref()) };
+    let ids = if paired(document).is_some() && paired(next).is_some() { document.ids.clone() } else { document.ids.without_report(document.report.as_ref()) };
     authored(next).filter(|id| !before.contains(id)).try_for_each(|id| ids.refuse(id))
 }
 
@@ -626,9 +636,9 @@ fn adopt_report(document: &Document, next: &mut Document) -> Result<()> {
     document.ids.adopt(report, before, &next.deck, &next.parts)
 }
 
-/// Applies the operations, lets `settle` complete the edited document, checks and seals it. An undo settles nothing: the receipt of the edit before it only
-/// fits a state that comes back exactly as it was.
-fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce(&Document, &mut Document) -> Result<()>) -> Result<TransactionResult> {
+/// Applies the operations, lets `settle` complete the edited document, checks and seals it. `settle` is told whether an operation names the report. An undo settles
+/// nothing: the receipt of the edit before it only fits a state that comes back exactly as it was.
+fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce(&Document, &mut Document, bool) -> Result<()>) -> Result<TransactionResult> {
     let _phase = crate::timing::span(crate::timing::Phase::Edit);
     let document = document.document();
     if document.revision != transaction.expected_revision || document.hash != transaction.expected_hash { return Err(Error::Conflict("stale document revision or content hash".into())); }
@@ -657,11 +667,8 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
     if document.deck.slides.iter().map(|slide| &slide.id).ne(updated.deck.slides.iter().map(|slide| &slide.id)) {
         crate::fields::refresh_pagination(&mut updated.deck, Some(&document.deck));
     }
-    // The report does not say these slides, and `update_report` would make them anew from it, without those that were added. The pages that
-    // `set_references` adds go away with the references, which it asks for, unless they are ordinary slides by now.
-    if !reported && authored(document).ne(authored(&updated)) { updated.report = None; }
     crate::guided::sync_slide_titles(&document.deck, &mut updated.deck);
-    settle(document, &mut updated)?;
+    settle(document, &mut updated, reported)?;
     crate::references::refresh(&mut updated)?;
     let drawn = crate::ids::of_parts(&document.parts);
     let before = authored(document).chain(document.report.iter().flat_map(crate::ids::of_report)).chain(&drawn);
@@ -695,7 +702,7 @@ pub fn undo(document: &Document, expected_revision: u64, mut receipt: UndoReceip
     if document.id != receipt.document_id || document.hash != receipt.after_hash { return Err(Error::Conflict("undo receipt does not match current document content".into())); }
     crate::receipt_media::complete(&mut receipt.inverse, document.capacity_profile.limits().document_bytes, || Ok(serde_json::to_value(content_ref(document))?))?;
     let remade = receipt.remade.as_ref().map(Remade::back).transpose()?;
-    let mut result = commit(verify(document)?, &Transaction { expected_revision, expected_hash: receipt.after_hash, operations: receipt.inverse }, |_, _| Ok(()))?;
+    let mut result = commit(verify(document)?, &Transaction { expected_revision, expected_hash: receipt.after_hash, operations: receipt.inverse }, |_, _, _| Ok(()))?;
     if let Some(receipt) = &mut result.receipt { receipt.remade = remade; }
     Ok(result)
 }
@@ -714,13 +721,13 @@ pub fn export(document: &Document) -> Result<Value> {
 }
 
 // Checkpoints keep other metadata in JSON, but the PPTX record must follow the document so a removed origin record does not reopen.
-fn with_provenance(bytes: Vec<u8>, document: &Document, checkpoint: bool) -> Result<Vec<u8>> {
-    if !checkpoint || document.guided_record.is_some() || (document.origin.is_some() && crate::provenance::has_guided_record(&bytes)?) { crate::provenance::attach(bytes, document) }
+fn with_provenance(bytes: Vec<u8>, document: &Document, checkpoint: bool, notes: &mut Vec<String>) -> Result<Vec<u8>> {
+    if !checkpoint || document.guided_record.is_some() || document.report.is_some() || (document.origin.is_some() && crate::provenance::has_input(&bytes)?) { crate::provenance::attach(bytes, document, notes) }
     else { Ok(bytes) }
 }
 
-/// The PPTX of a document and the layout that was measured for it.
-fn written(document: &Document, checkpoint: bool) -> Result<(Vec<u8>, Option<crate::layout::LayoutReport>)> {
+/// The PPTX of a document with what there is to say about it, and the layout that was measured for it.
+fn written(document: &Document, checkpoint: bool) -> Result<((Vec<u8>, Vec<String>), Option<crate::layout::LayoutReport>)> {
     if document.bindings.iter().any(|binding| binding.stale) { return Err(Error::Conflict("source bindings are stale; undo data edits or explicitly remove/rebind affected citations before export".into())); }
     let layout = if document.origin.is_none() { Some(crate::layout::measure_visible_layout(&document.deck)?) } else { None };
     if let Some(issue) = layout.as_ref().and_then(|report| report.issues.iter().find(|issue| issue.severity == "error")) {
@@ -729,17 +736,19 @@ fn written(document: &Document, checkpoint: bool) -> Result<(Vec<u8>, Option<cra
     Ok((saved(document, checkpoint)?, layout))
 }
 
-/// The PPTX of a document as it is, whatever room its texts have.
-fn saved(document: &Document, checkpoint: bool) -> Result<Vec<u8>> {
-    let bytes = { let _phase = crate::timing::span(crate::timing::Phase::Save); with_provenance(presentation(document)?, document, checkpoint)? };
+/// The PPTX of a document as it is, whatever room its texts have, and what there is to say about it.
+fn saved(document: &Document, checkpoint: bool) -> Result<(Vec<u8>, Vec<String>)> {
+    let mut notes = Vec::new();
+    let bytes = { let _phase = crate::timing::span(crate::timing::Phase::Save); with_provenance(presentation(document)?, document, checkpoint, &mut notes)? };
     if bytes.len() > document.capacity_profile.limits().archive_bytes { return Err(Error::Limit(format!("presentation exceeds {} byte binary budget", document.capacity_profile.limits().archive_bytes))); }
-    Ok(bytes)
+    Ok((bytes, notes))
 }
 
 fn export_internal(document: Verified<'_>, checkpoint: bool) -> Result<Value> {
     let document = document.document();
-    let (bytes, layout) = written(document, checkpoint)?;
+    let ((bytes, notes), layout) = written(document, checkpoint)?;
     let mut result = json!({"base64":STANDARD.encode(&bytes),"filename":"report.pptx","layout":layout});
+    if !notes.is_empty() { result["warnings"] = json!(notes); }
     if checkpoint {
         result["checkpoint"] = json!({"format":PROJECT_FORMAT,"version":PROJECT_VERSION,"pptx_sha256":digest(&bytes),"document":document});
         result["checkpoint_filename"] = json!("report.aislide.json");
@@ -804,9 +813,9 @@ pub(crate) fn export_presentation_verified(document: Verified<'_>) -> Result<Val
     export_internal(document, false)
 }
 
-/// The PPTX of a document that nobody has measured, with the definitions of its parts. Like the low-level `export` of a deck it asks only whether the
+/// The PPTX of a document that nobody has measured, with its record, and what there is to say about it. Like the low-level `export` of a deck it asks only whether the
 /// structure is right: a text that does not fit, or that has a character without a glyph, is in the file as it is.
-pub fn structural_bytes(document: &Document) -> Result<Vec<u8>> {
+pub fn structural_bytes(document: &Document) -> Result<(Vec<u8>, Vec<String>)> {
     let _keeping = crate::origin_cache::keeping();
     saved(verify(document)?.document(), false)
 }

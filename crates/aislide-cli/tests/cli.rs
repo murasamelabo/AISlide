@@ -79,6 +79,21 @@ fn a_generated_diagram_stays_one_when_the_file_is_opened_again() {
     assert_eq!(parts.iter().map(|part| (part["spec"]["preset"].as_str().unwrap(), part["stale"].as_bool().unwrap())).collect::<Vec<_>>(), [("flow/milestones", false)]);
 }
 
+#[test]
+fn a_generated_file_has_its_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let [input, output] = ["input.json", "report.pptx"].map(|name| directory.path().join(name));
+    let section = serde_json::json!({"title":"One portal replaces three ways to ask","layout":"statement","body":["One form, one queue, one owner."]});
+    std::fs::write(&input, serde_json::to_vec(&serde_json::json!({"title":"Synthetic portal","subtitle":"","period":"","source":"Synthetic example","sections":[section]})).unwrap()).unwrap();
+    let generated = Command::new(env!("CARGO_BIN_EXE_aislide")).arg("generate").arg(&input).arg(&output).output().unwrap();
+    assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+    let answer: serde_json::Value = serde_json::from_slice(&generated.stdout).unwrap();
+    assert!(answer["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().unwrap().starts_with("REPORT_IN_FILE")), "{answer}");
+    let opened = aislide_core::document::open_presentation("report".into(), std::fs::read(&output).unwrap()).unwrap();
+    let section = &opened["document"]["report"]["sections"][0];
+    assert_eq!((&section["id"], &section["title"]), (&serde_json::json!("s1"), &serde_json::json!("One portal replaces three ways to ask")));
+}
+
 /// `generate` asks for the structure alone. A diagram in the report does not change that: a character without a glyph is no reason to refuse the file, with one or without.
 #[test]
 fn a_diagram_brings_no_layout_check_into_generate() {

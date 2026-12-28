@@ -30,11 +30,11 @@ async function mount(page: Page, mode: 'object' | 'review' | 'setup' | 'inline',
       return route.fulfill({ json: element });
     }
     if (request.op === 'edit_image') return route.fulfill({ json: { base64: request.base64, mime_type: request.mime_type, width: 2, height: 2 } });
-    if (request.op === 'inspect_document') return route.fulfill({ json: { findings: [{ category: 'notes', count: 1, paths: ['slides/0/notes'] }, { category: 'comments', count: 0, paths: [] }], limitations: ['No complete personal-data detection.'], complete_personal_data_detection: false } });
+    if (request.op === 'inspect_document') return route.fulfill({ json: { findings: [{ category: 'definition', count: 2, paths: [], preselected: true }, { category: 'notes', count: 1, paths: ['slides/0/notes'] }, { category: 'comments', count: 0, paths: [] }], limitations: ['No complete personal-data detection.'], complete_personal_data_detection: false } });
     if (request.op === 'check_accessibility') return route.fulfill({ json: { issues: [{ code: 'description_missing', slide_id: 'slide', element_id: 'object', status: 'warning', contrast_ratio: null, required_ratio: null }], checked_features: ['image_descriptions'], limitations: ['Not a WCAG certification.'], wcag_certified: false } });
     if (request.op === 'preflight_presentation') return route.fulfill({ json: { findings: [{ code: 'TEXT_OVERLAP', severity: 'warning', affected_slide_ids: ['slide'], element_ids: ['object', 'other'], scopes: ['slide', 'slide'], message: 'Two texts overlap', suggestions: ['Move one of them'] }, { code: 'SMALL_TEXT', severity: 'info', affected_slide_ids: ['slide'], element_ids: ['other'], scopes: ['slide'], message: 'Small text', suggestions: [] }, { code: 'TAB_APPROXIMATION', severity: 'warning', affected_slide_ids: ['slide'], element_ids: ['object'], scopes: ['slide'], message: 'A tab is drawn as a space', suggestions: [] }], design_advice: [{ code: 'MANY_FONTS', page_indices: [], slide_ids: [], element_ids: [], message: 'The texts name 3 fonts of their own', suggestions: ['Set two in the theme'] }, { code: 'NEARLY_ALIGNED', page_indices: [0], slide_ids: ['slide'], element_ids: ['object'], message: 'Boxes miss a common line by up to 6 px', suggestions: ['Align them'] }] } });
     if (request.op === 'export_template') return route.fulfill({ json: { base64: 'UEs=', filename: `template.${request.kind}` } });
-    if (request.op === 'export_clean_copy') return route.fulfill({ json: { document: { ...request.document, id: request.options.new_document_id }, base64: 'UEs=', filename: 'fixture.pptx', inspection: {} } });
+    if (request.op === 'export_clean_copy') return route.fulfill({ json: { document: { ...request.document, id: request.options.new_document_id }, base64: 'UEs=', filename: 'fixture.pptx', inspection: {}, warnings: ['Speaker notes stay.'] } });
     const document = structuredClone(request.document);
     if (!document) return route.fulfill({ status: 400, json: { error: 'Unsupported test request: ' + request.op } });
     document.revision += 1;
@@ -502,16 +502,21 @@ test('inspection exports only a confirmed new copy, never replaces the active se
   await page.getByLabel('Review section').selectOption('inspection');
   await expect(page.getByRole('button', { name: 'Download clean PPTX copy' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Inspect document' }).click();
+  await expect(page.getByLabel('How the slides were made: report, sources, part definitions, removed names (2)', { exact: true })).toBeChecked();
   await page.getByLabel('notes (1)', { exact: true }).check();
   await expect(page.getByRole('button', { name: 'Download clean PPTX copy' })).toBeDisabled();
   await page.getByLabel('Remove selected categories from a new copy').check();
   await page.evaluate('window.panelHarness.cancelExport = true');
   await page.getByRole('button', { name: 'Download clean PPTX copy' }).click();
   await expect(page.getByRole('status')).toHaveText('Download cancelled.');
-  expect(calls.at(-1)).toMatchObject({ op: 'export_clean_copy', options: { confirmed: true, categories: ['notes'], new_document_id: expect.stringMatching(/^clean-/) } });
+  expect(calls.at(-1)).toMatchObject({ op: 'export_clean_copy', options: { confirmed: true, categories: ['definition', 'notes'], new_document_id: expect.stringMatching(/^clean-/) } });
   expect((await documentOf(page)).revision).toBe(0);
   expect(await page.evaluate('window.panelHarness.changes.length')).toBe(0);
   expect(await page.evaluate('window.panelHarness.exports[0]')).toMatchObject({ bytes: [80, 75], filename: expect.stringMatching(/^clean-copy-.*\.pptx$/) });
+  // What the core has to say about the copy is said here too.
+  await page.evaluate('window.panelHarness.cancelExport = false');
+  await page.getByRole('button', { name: 'Download clean PPTX copy' }).click();
+  await expect(page.getByRole('status')).toHaveText('Clean copy exported. Active document unchanged. Speaker notes stay.');
 });
 
 test('document setup resizes, exports through callback and guards template selection', async ({ page }) => {

@@ -4,11 +4,17 @@ use serde::Serialize;
 use std::{fs, io::{Read, Write}, path::{Path, PathBuf}};
 use sha2::{Digest, Sha256};
 
+/// `warnings` has what the export says of the file, such as that it has the report of the presentation.
 #[derive(Serialize)]
-pub struct PublishedProject { pub path: PathBuf, pub checkpoint_path: PathBuf, pub bytes: usize }
+pub struct PublishedProject { pub path: PathBuf, pub checkpoint_path: PathBuf, pub bytes: usize, #[serde(skip_serializing_if = "Vec::is_empty")] pub warnings: Vec<String> }
 
+/// `warnings` as in `PublishedProject`.
 #[derive(Serialize)]
-pub struct PublishedPresentation { pub path: PathBuf, pub bytes: usize, pub sha256: String }
+pub struct PublishedPresentation { pub path: PathBuf, pub bytes: usize, pub sha256: String, #[serde(skip_serializing_if = "Vec::is_empty")] pub warnings: Vec<String> }
+
+fn warnings(exported: &serde_json::Value) -> Vec<String> {
+    exported["warnings"].as_array().into_iter().flatten().filter_map(|warning| warning.as_str()).map(str::to_owned).collect()
+}
 
 pub fn publish_presentation(document: &Document, destination: &Path) -> Result<PublishedPresentation> {
     if !destination.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("pptx")) { return Err(Error::Invalid("presentation output must use a .pptx filename".into())); }
@@ -27,7 +33,7 @@ pub fn publish_presentation(document: &Document, destination: &Path) -> Result<P
     let mut persisted = Vec::new();
     fs::File::open(destination)?.take(bytes.len() as u64 + 1).read_to_end(&mut persisted)?;
     if persisted != bytes { return Err(Error::Conflict("PPTX changed during publication, possibly by another application or protection policy. The published file was retained; its protection was not changed.".into())); }
-    Ok(PublishedPresentation { path: destination.into(), bytes: bytes.len(), sha256: format!("{:x}", Sha256::digest(&bytes)) })
+    Ok(PublishedPresentation { path: destination.into(), bytes: bytes.len(), sha256: format!("{:x}", Sha256::digest(&bytes)), warnings: warnings(&exported) })
 }
 
 pub fn publish_project(document: &Document, destination: &Path) -> Result<PublishedProject> {
@@ -52,5 +58,5 @@ pub fn publish_project(document: &Document, destination: &Path) -> Result<Publis
     if let Err(error) = fs::hard_link(checkpoint_file.path(), &checkpoint_path) {
         return Err(Error::Io(std::io::Error::new(error.kind(), format!("partial project publication at {}; checkpoint could not be published. No published paths were removed; verify the pair before use", destination.display()))));
     }
-    Ok(PublishedProject { path: destination.into(), checkpoint_path, bytes: bytes.len() })
+    Ok(PublishedProject { path: destination.into(), checkpoint_path, bytes: bytes.len(), warnings: warnings(&bundle) })
 }

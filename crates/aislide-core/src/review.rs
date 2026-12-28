@@ -466,9 +466,14 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
     AccessibilityReport { issues, checked_features: ["slide_titles", "image_descriptions", "solid_rgb_text_contrast", "table_header_presence", "merged_table_flags", "top_level_reading_order", "decoration_flags"].map(str::to_owned).to_vec(), contrast_checked, contrast_unsupported, limitations: ["Not a WCAG certification or screen-reader test", "Alternative text meaning and arbitrary personal data are not inferred", "Text contrast is compared only with one known solid color behind the text: the fill of the shape that holds it, where the outline of a rectangle, rounded rectangle or ellipse contains the text (a turned shape included), a shape that covers it, or the slide background; images, charts, tables, gradients, transparency, partial covers, soft edges, other or custom outlines, a connector or an unfilled outline whose stroke (as wide as it is drawn, with its corners and arrowheads) crosses the text frame, and the reach of a shadow, glow or reflection stay unsupported with a reason, and so does rotated or skewed text whose background is not its own fill", "Table header associations and group reading order require review"].map(str::to_owned).to_vec(), wcag_certified: false }
 }
 
+/// `Definition` is all that AISlide records about how the slides were made (`provenance`): the report or the input of a guided creation, the sources, the definitions
+/// of the parts, the references and the IDs of removed slides. `CustomXml` is what other programs keep in the file; without it the record goes too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum InspectionCategory { Sources, CustomXml, Comments, Notes, UnusedMedia, OffSlide, Invisible }
+pub enum InspectionCategory { Definition, CustomXml, Comments, Notes, UnusedMedia, OffSlide, Invisible }
+
+/// What a copy to give away is without, unless its author chooses otherwise.
+fn preselected() -> BTreeSet<InspectionCategory> { BTreeSet::from([InspectionCategory::Definition]) }
 
 fn is_zero_usize(count: &usize) -> bool { *count == 0 }
 
@@ -477,15 +482,21 @@ pub struct InspectionFinding {
     pub category: InspectionCategory,
     pub count: usize,
     pub paths: Vec<String>,
-    /// For `custom_xml`: whether AISlide's own provenance part (`provenance::NS`, or that of another version) is present among the inspected Custom XML or carries managed part definitions.
+    /// Whether a clean copy is without this category when none is named (`CleanCopyOptions`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preselected: bool,
+    /// For `definition`: whether the file has a record of AISlide (`provenance::NS`, or that of another version).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub aislide_provenance: bool,
-    /// For `custom_xml`: managed part definitions currently stored in AISlide provenance.
+    /// For `definition`: managed part definitions currently stored in AISlide provenance.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub managed_parts: usize,
-    /// For `custom_xml`: managed part definitions marked `stale`, whose stored `spec` predates manual slide edits.
+    /// For `definition`: managed part definitions marked `stale`, whose stored `spec` predates manual slide edits.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub stale_parts: usize,
+    /// For `definition`: the sections of the report that the slides were made from. A report in the file that the document could not read has none here.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub report_sections: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -571,33 +582,29 @@ impl CandidateScan {
         }
         self.sources(&document.sources, scope);
         self.parts(&document.parts, scope);
-        if let Some(record) = &document.guided_record { self.guided_record(record, scope); }
+        self.input(&document.guided_record, scope, "guided_record");
+        self.input(&document.report, scope, "report");
+    }
+
+    /// Reads all texts of a value but its pictures. `location` leads to the value, and `index` counts the texts in it.
+    fn strings(&mut self, value: &serde_json::Value, scope: &str, surface: &str, location: &[usize], index: &mut usize) {
+        match value {
+            serde_json::Value::String(text) => { self.text(text, scope, surface, &[location, &[*index]].concat()); *index += 1; }
+            serde_json::Value::Array(values) => for value in values { self.strings(value, scope, surface, location, index); },
+            serde_json::Value::Object(values) => for (_, value) in values.iter().filter(|(name, _)| *name != "base64") { self.strings(value, scope, surface, location, index); },
+            _ => {},
+        }
     }
 
     fn parts(&mut self, parts: &[crate::parts::state::PartInstance], scope: &str) {
-        fn strings(scan: &mut CandidateScan, value: &serde_json::Value, scope: &str, part_index: usize, index: &mut usize) {
-            match value {
-                serde_json::Value::String(text) => { scan.text(text, scope, "part_metadata", &[part_index, *index]); *index += 1; }
-                serde_json::Value::Array(values) => for value in values { strings(scan, value, scope, part_index, index); },
-                serde_json::Value::Object(values) => for value in values.values() { strings(scan, value, scope, part_index, index); },
-                _ => {},
-            }
-        }
         for (part_index, part) in parts.iter().enumerate() {
-            if let Ok(value) = serde_json::to_value(&part.spec) { strings(self, &value, scope, part_index, &mut 0); }
+            if let Ok(value) = serde_json::to_value(&part.spec) { self.strings(&value, scope, "part_metadata", &[part_index], &mut 0); }
         }
     }
 
-    fn guided_record(&mut self, record: &crate::guided::GuidedRecord, scope: &str) {
-        fn strings(scan: &mut CandidateScan, value: &serde_json::Value, scope: &str, index: &mut usize) {
-            match value {
-                serde_json::Value::String(text) => { scan.text(text, scope, "guided_record", &[*index]); *index += 1; }
-                serde_json::Value::Array(values) => for value in values { strings(scan, value, scope, index); },
-                serde_json::Value::Object(values) => for value in values.values() { strings(scan, value, scope, index); },
-                _ => {},
-            }
-        }
-        if let Ok(value) = serde_json::to_value(record) { strings(self, &value, scope, &mut 0); }
+    /// Reads what a presentation was made from.
+    fn input(&mut self, input: &impl Serialize, scope: &str, surface: &str) {
+        if let Ok(value) = serde_json::to_value(input) { self.strings(&value, scope, surface, &[], &mut 0); }
     }
 
     fn sources(&mut self, sources: &[crate::sources::SourceDocument], scope: &str) {
@@ -643,7 +650,8 @@ impl CandidateScan {
         if !properties_only { if let Some((_, provenance)) = crate::provenance::read(package)? {
             self.sources(&provenance.sources, scope);
             self.parts(&provenance.parts, scope);
-            if let Some(record) = &provenance.guided_record { self.guided_record(record, scope); }
+            self.input(&provenance.guided_record, scope, "guided_record");
+            self.input(&provenance.report, scope, "report");
         } }
         Ok(())
     }
@@ -651,7 +659,7 @@ impl CandidateScan {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CleanCopyOptions { pub new_document_id: String, pub categories: BTreeSet<InspectionCategory>, pub confirmed: bool }
+pub struct CleanCopyOptions { pub new_document_id: String, #[serde(default = "preselected")] pub categories: BTreeSet<InspectionCategory>, pub confirmed: bool }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CleanCopy {
@@ -786,7 +794,7 @@ fn current_package(document: &crate::document::Document) -> Result<crate::packag
         let bytes = base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin encoding".into()))?;
         crate::native::save(bytes, crate::reading::Reading::of(origin), &document.deck, &document.parts)?
     } else { crate::pptx::export_pptx(&document.deck)? };
-    crate::package::Package::open(crate::provenance::attach(bytes, document)?)
+    crate::package::Package::open(crate::provenance::attach(bytes, document, &mut Vec::new())?)
 }
 
 fn hidden_or_offslide(package: &crate::package::Package) -> Result<BTreeMap<InspectionCategory, BTreeMap<String, BTreeSet<String>>>> {
@@ -844,9 +852,12 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
     crate::document::verify(document)?;
     let mut candidates = CandidateScan::default();
     candidates.document(document);
-    let mut found: BTreeMap<InspectionCategory, BTreeSet<String>> = [Sources, CustomXml, Comments, Notes, UnusedMedia, OffSlide, Invisible].into_iter().map(|category| (category, BTreeSet::new())).collect();
-    for index in 0..document.sources.len() { found.entry(Sources).or_default().insert(format!("document/sources/{index}")); }
-    if document.guided_record.is_some() { found.entry(Sources).or_default().insert("document/guided_record".into()); }
+    let mut found: BTreeMap<InspectionCategory, BTreeSet<String>> = [Definition, CustomXml, Comments, Notes, UnusedMedia, OffSlide, Invisible].into_iter().map(|category| (category, BTreeSet::new())).collect();
+    let definition = found.entry(Definition).or_default();
+    for (list, count) in [("sources", document.sources.len()), ("parts", document.parts.len())] { for index in 0..count { definition.insert(format!("document/{list}/{index}")); } }
+    for (field, present) in [("report", document.report.is_some()), ("guided_record", document.guided_record.is_some()), ("references", document.references.is_some()), ("ids", !document.ids.is_empty())] {
+        if present { definition.insert(format!("document/{field}")); }
+    }
     for (index, slide) in document.deck.slides.iter().enumerate() {
         if !slide.notes.is_empty() { found.entry(Notes).or_default().insert(format!("document/deck/slides/{index}/notes")); }
         for position in 0..slide.review.as_ref().map_or(0, |review| review.comments.len()) { found.entry(Comments).or_default().insert(format!("document/deck/slides/{index}/review/comments/{position}")); }
@@ -859,38 +870,27 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
     for (scope, package) in packages {
         candidates.package(&package, if scope == "current" { "current_deck" } else { "embedded_origin" }, scope == "current")?;
         let relations = relationships(&package, true)?; let reached = crate::package_use::shown(&package, &relations, &BTreeSet::new())?;
-        let others = crate::provenance::other_versions(&package)?;
-        let provenance = crate::provenance::read(&package)?;
-        let provenance_info = provenance.map(|(path, metadata)| {
-            let has_source = !metadata.sources.is_empty() || !metadata.bindings.is_empty() || metadata.guided_record.is_some();
-            let has_custom = !has_source || !metadata.parts.is_empty() || metadata.references.is_some();
-            (path, has_source, has_custom)
-        });
+        let records = crate::provenance::parts_of_records(&package)?;
+        aislide_provenance |= !records.is_empty();
         for (path, kind) in content_types(&package)? {
-            aislide_provenance |= others.contains(&path);
-            if let Some((_, has_source, has_custom)) = provenance_info.as_ref().filter(|(source, _, _)| source == &path) {
-                if *has_source { found.entry(Sources).or_default().insert(format!("{scope}/{path}")); }
-                if *has_custom {
-                    aislide_provenance = true;
-                    found.entry(CustomXml).or_default().insert(format!("{scope}/{path}"));
-                }
-                continue;
-            }
-            let category = category_of(&path, &kind, &relations, &reached);
+            let category = if records.contains(&path) { Some(Definition).filter(|_| !path.ends_with(".rels")) } else { category_of(&path, &kind, &relations, &reached) };
             if let Some(category) = category { found.entry(category).or_default().insert(format!("{scope}/{path}")); }
         }
         for (category, parts) in hidden_or_offslide(&package)? { for (path, ids) in parts { for id in ids { found.entry(category).or_default().insert(format!("{scope}/{path}#shape-{id}")); } } }
     }
+    let preselected = preselected();
     let findings = found.into_iter().map(|(category, paths)| {
-        let custom = category == CustomXml;
+        let definition = category == Definition;
         InspectionFinding {
             category, count: paths.len(), paths: Vec::new(),
-            aislide_provenance: custom && aislide_provenance,
-            managed_parts: if custom { managed_parts } else { 0 },
-            stale_parts: if custom { stale_parts } else { 0 },
+            preselected: preselected.contains(&category),
+            aislide_provenance: definition && aislide_provenance,
+            managed_parts: if definition { managed_parts } else { 0 },
+            stale_parts: if definition { stale_parts } else { 0 },
+            report_sections: document.report.as_ref().filter(|_| definition).map_or(0, |report| report.sections.len()),
         }
     }).collect();
-    Ok(InspectionReport { findings, candidates: candidates.entries.into_values().collect(), candidate_scan_truncated: candidates.truncated, limitations: ["Candidates require manual review; email, formatted phone and personal-property rules are not proof of personal data or completeness", "Numeric locations and Unicode-scalar offsets are scope-local; matched values and paths are never returned", "Current deck and embedded origin are scanned separately; history and recovery snapshots retain previous content", "The scan is bounded to 8 MiB of text and 4096 candidate locations; no OCR or embedded binary inspection", "Off-slide covers wholly outside, unrotated top-level objects; invisible covers native hidden top-level objects", "External relationships are inspected as metadata only; no targets are fetched or executed", "What another version of AISlide recorded in the presentation is counted as custom XML but not scanned; an unchanged export keeps it, and the first edit or a clean copy removes it"].map(str::to_owned).to_vec(), complete_personal_data_detection: false })
+    Ok(InspectionReport { findings, candidates: candidates.entries.into_values().collect(), candidate_scan_truncated: candidates.truncated, limitations: ["Candidates require manual review; email, formatted phone and personal-property rules are not proof of personal data or completeness", "Numeric locations and Unicode-scalar offsets are scope-local; matched values and paths are never returned", "Current deck and embedded origin are scanned separately; history and recovery snapshots retain previous content", "The scan is bounded to 8 MiB of text and 4096 candidate locations; no OCR or embedded binary inspection", "Off-slide covers wholly outside, unrotated top-level objects; invisible covers native hidden top-level objects", "External relationships are inspected as metadata only; no targets are fetched or executed", "What another version of AISlide recorded in the presentation is counted as definition but not scanned; an unchanged export keeps it, and the first edit or a clean copy removes it", "The report can have words, numbers and pictures that were changed on the slides since or that no slide shows", "The names of the slides and the title in the properties of the file can have words that no slide shows; a clean copy without the definition only replaces those that are titles of the report"].map(str::to_owned).to_vec(), complete_personal_data_detection: false })
 }
 
 fn remove_shapes(package: &mut crate::package::Package, selected: &BTreeSet<InspectionCategory>, document: &crate::document::Document) -> Result<BTreeSet<(String, String)>> {
@@ -913,7 +913,7 @@ fn remove_shapes(package: &mut crate::package::Package, selected: &BTreeSet<Insp
         for shape in shapes { edits.push((shape.range(), String::new())); }
         package.replace_part(&path, crate::native_save::apply(xml, edits)?)?;
     }
-    if !selected.contains(&InspectionCategory::Sources) && document.bindings.iter().any(|binding| removed.contains(&(binding.slide_id.clone(), binding.element_id.clone()))) { return Err(Error::Unsupported("removing a source-bound object also requires explicit sources selection".into())); }
+    if !selected.contains(&InspectionCategory::Definition) && document.bindings.iter().any(|binding| removed.contains(&(binding.slide_id.clone(), binding.element_id.clone()))) { return Err(Error::Unsupported("removing a source-bound object also requires explicit definition selection".into())); }
     Ok(removed)
 }
 
@@ -926,11 +926,39 @@ fn remove_modern_links(package: &mut crate::package::Package) -> Result<()> {
     Ok(())
 }
 
+/// Takes all that `InspectionCategory::Definition` stands for out of a document.
+fn forget_definition(document: &mut crate::document::Document) {
+    document.sources.clear();
+    document.bindings.clear();
+    document.parts.clear();
+    document.references = None;
+    document.guided_record = None;
+    document.report = None;
+    document.ids = Default::default();
+}
+
+/// Takes the descriptions that AISlide has written for stale parts off the slides: they say what the definition says, also where the part shows something else by now.
+/// Answers with the parts that had one.
+fn forget_descriptions(deck: &mut crate::model::Deck, parts: &[crate::parts::state::PartInstance]) -> Vec<String> {
+    let mut described = Vec::new();
+    for part in parts.iter().filter(|part| part.stale) {
+        let Some(slide) = deck.slides.iter_mut().find(|slide| slide.id == part.slide_id) else { continue; };
+        let (Some(root), Some(review)) = (slide.elements.iter().find(|element| element.bounds().0 == part.element_id), slide.review.as_mut()) else { continue; };
+        let ids: BTreeSet<&str> = element_list(std::slice::from_ref(root)).into_iter().map(|element| element.bounds().0).collect();
+        let before = review.accessibility.len();
+        review.accessibility.retain(|id, metadata| !metadata.generated || !ids.contains(id.as_str()));
+        if review.accessibility.len() < before { described.push(format!("{}/{}", part.slide_id, part.element_id)); }
+    }
+    described
+}
+
 pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCopyOptions) -> Result<CleanCopy> {
     use InspectionCategory::*;
     crate::document::verify(document)?;
     valid_text(&options.new_document_id, 80)?;
-    if !options.confirmed || options.new_document_id.is_empty() || options.new_document_id == document.id || options.categories.is_empty() { return Err(Error::Invalid("clean-copy export requires confirmation, explicit categories and a new document ID".into())); }
+    if !options.confirmed || options.new_document_id.is_empty() || options.new_document_id == document.id || options.categories.is_empty() { return Err(Error::Invalid("clean-copy export requires confirmation, at least one category and a new document ID".into())); }
+    let mut categories = options.categories.clone();
+    if categories.contains(&CustomXml) { categories.insert(Definition); }
     // The first export already leaves out the metadata that the selected categories remove, and the stale part definitions, with the
     // creation record's parts of their slides, that a clean copy always detaches, so a record too large to write (issue 123) does not stop
     // the clean copy that removes it.
@@ -940,26 +968,28 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     // The copy is a new document. The names of slides that were removed from this one stay here.
     exported.ids = Default::default();
     if let Some(record) = exported.guided_record.as_mut() { for slide in &mut record.input.slides { if stale_part_slides.contains(slide.id.as_str()) { slide.part = None; } } }
-    if options.categories.contains(&Sources) { exported.sources.clear(); exported.bindings.clear(); }
-    if options.categories.contains(&Sources) || options.categories.contains(&Notes) { exported.guided_record = None; }
-    if options.categories.contains(&CustomXml) {
-        exported.parts.clear();
-        exported.references = None;
-        if let Some(record) = exported.guided_record.as_mut() { for slide in &mut record.input.slides { slide.part = None; } }
+    // Full ledger notes carry the same evidence, so the guided record goes with the notes too.
+    if categories.contains(&Notes) { exported.guided_record = None; }
+    let described = forget_descriptions(&mut exported.deck, &document.parts);
+    let (mut renamed, mut title) = (Vec::new(), None);
+    if categories.contains(&Definition) {
+        if let Some(report) = &document.report { (renamed, title) = crate::report_titles::forget(&mut exported.deck, report); }
+        forget_definition(&mut exported);
     }
     let mut package = current_package(&exported)?;
-    let custom_xml_only = options.categories.len() == 1 && options.categories.contains(&CustomXml);
-    if custom_xml_only {
-        ensure_native_write(&package, "clean-copy custom_xml export")?;
+    let record_only = categories.iter().all(|category| matches!(category, Definition | CustomXml));
+    if record_only {
+        ensure_native_write(&package, "clean-copy export")?;
     } else {
         ensure_unprotected(&package)?;
     }
+    // A file without a title in its properties has none to take out.
+    let retitled = match &title { Some(title) => crate::native_save::rename_presentation(&mut package, title)?, None => false };
     let mut sanitized = document.clone();
     sanitized.ids = Default::default();
-    if options.categories.contains(&Sources) { sanitized.sources.clear(); sanitized.bindings.clear(); sanitized.report = None; }
-    // Full ledger notes carry the same evidence, so either category removes the guided record.
-    if options.categories.contains(&Sources) || options.categories.contains(&Notes) { sanitized.guided_record = None; }
-    let removed_elements = remove_shapes(&mut package, &options.categories, document)?;
+    if categories.contains(&Notes) { sanitized.guided_record = None; }
+    if categories.contains(&Definition) { forget_definition(&mut sanitized); }
+    let removed_elements = remove_shapes(&mut package, &categories, document)?;
     sanitized.parts.retain(|part| !removed_elements.contains(&(part.slide_id.clone(), part.element_id.clone())));
     let stale_slides: BTreeSet<String> = sanitized.parts.iter().filter(|part| part.stale).map(|part| part.slide_id.clone()).collect();
     let stale_detached = sanitized.parts.iter().filter(|part| part.stale).count();
@@ -971,53 +1001,44 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
             }
         }
     }
-    let had_managed_metadata = !document.parts.is_empty() || document.references.is_some()
-        || document.guided_record.as_ref().is_some_and(|record| record.input.slides.iter().any(|slide| slide.part.is_some()));
-    if options.categories.contains(&CustomXml) {
-        sanitized.parts.clear();
-        sanitized.references = None;
-        if let Some(record) = sanitized.guided_record.as_mut() {
-            for slide in &mut record.input.slides { slide.part = None; }
-        }
-    }
-    let keep_source_provenance = !sanitized.sources.is_empty() || !sanitized.bindings.is_empty() || sanitized.guided_record.is_some();
     let types = content_types(&package)?; let relations = relationships(&package, true)?;
-    let provenance = crate::provenance::read(&package)?.map(|(path, _)| path);
     let others = crate::provenance::other_versions(&package)?;
-    let mut removed = BTreeSet::new();
+    let records = if categories.contains(&Definition) { crate::provenance::parts_of_records(&package)? } else { BTreeSet::new() };
+    let mut removed = records.clone();
     for (path, kind) in &types {
-        let is_provenance = Some(path) == provenance.as_ref();
-        if (options.categories.contains(&Comments) && comment_type(kind))
-            || (options.categories.contains(&Notes) && ["application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml", "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"].contains(&kind.as_str()))
-            || (options.categories.contains(&CustomXml) && (!is_provenance || !keep_source_provenance) && (path.starts_with("customXml/") || relations.iter().any(|relation| relation.kind == format!("{}/customXml", crate::native::R) && relation.target.as_ref() == Some(path)))) {
-            if custom_xml_only && (path.to_ascii_lowercase().contains("labelinfo") || kind.to_ascii_lowercase().contains("sensitivitylabel") || relations.iter().any(|relation| relation.target.as_ref() == Some(path) && relation.kind.to_ascii_lowercase().contains("classificationlabel"))) {
+        if (categories.contains(&Comments) && comment_type(kind))
+            || (categories.contains(&Notes) && ["application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml", "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"].contains(&kind.as_str()))
+            || (categories.contains(&CustomXml) && (path.starts_with("customXml/") || relations.iter().any(|relation| relation.kind == format!("{}/customXml", crate::native::R) && relation.target.as_ref() == Some(path)))) {
+            if record_only && (path.to_ascii_lowercase().contains("labelinfo") || kind.to_ascii_lowercase().contains("sensitivitylabel") || relations.iter().any(|relation| relation.target.as_ref() == Some(path) && relation.kind.to_ascii_lowercase().contains("classificationlabel"))) {
                 return Err(Error::Unsupported(format!("{path}: clean-copy custom_xml export cannot remove classification label parts")));
             }
             removed.insert(path.clone());
         }
     }
     let mut warnings = Vec::new();
-    if options.categories.contains(&CustomXml) && (had_managed_metadata || (provenance.is_some() && !keep_source_provenance)) {
-        let detail = if keep_source_provenance {
-            "AISlide managed part and reference definitions were removed (unselected source/evidence provenance was retained); slides remain editable as native elements, but managed parts cannot be regenerated with update_part or update_graph."
-        } else {
-            "AISlide provenance metadata was removed; slides remain editable as native elements, but managed parts cannot be regenerated with update_part or update_graph."
-        };
-        warnings.push(detail.into());
+    let recorded = !document.sources.is_empty() || !document.bindings.is_empty() || !document.parts.is_empty() || document.references.is_some() || document.guided_record.is_some() || document.report.is_some();
+    if categories.contains(&Definition) && (recorded || !records.is_empty()) {
+        warnings.push("AISlide provenance metadata was removed: the report or the input that the slides were made from, the sources, the part definitions, the references and the names of removed slides. The slides stay editable, but update_part, update_graph and update_report cannot make anything of them anew. Speaker notes and comments stay unless they are selected.".into());
     } else if stale_detached > 0 {
         warnings.push(format!("{stale_detached} stale managed part definition(s) were detached so pre-edit spec text is not retained in the clean copy; visible slide elements are unchanged."));
     }
+    if !described.is_empty() { warnings.push(format!("The descriptions that AISlide had written for these stale parts were removed, for they can have former words: {}. set_accessibility gives them new ones.", described.join(", "))); }
+    if !renamed.is_empty() { warnings.push(format!("The names of these slides were titles of the report that the slides do not show. They have the title on the slide or its number now: {}.", renamed.join(", "))); }
+    if retitled { warnings.push("The title in the properties of the file was one of the report that no slide shows. It is the name of the first slide now.".into()); }
+    // The report still says what is taken out here. A picture that no slide shows any more is in it, and so are the notes and the former words of a stale part.
+    let outdated = categories.contains(&Notes) || categories.contains(&UnusedMedia) || stale_detached > 0 || !removed_elements.is_empty();
+    if outdated && sanitized.report.take().is_some() { warnings.push("The report that the slides were made from was left out, for it can have what this copy leaves out.".into()); }
     if !others.is_empty() { warnings.push("What another version of AISlide recorded in this presentation was removed, whatever the selected categories.".into()); }
-    if options.categories.contains(&Notes) {
+    if categories.contains(&Notes) {
         let main = crate::pptx::relationship_targets(&package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
         let xml = package.text(&main)?.to_owned(); let parsed = crate::pptx::parse(&xml)?;
         if let Some(list) = crate::native::child(parsed.root_element(), crate::native::P, "notesMasterIdLst") { package.replace_part(&main, crate::native_save::apply(xml.clone(), vec![(list.range(), String::new())])?)?; }
     }
-    if options.categories.contains(&UnusedMedia) {
+    if categories.contains(&UnusedMedia) {
         let reached = crate::package_use::shown(&package, &relations, &removed)?;
         for (path, kind) in &types { if category_of(path, kind, &relations, &reached) == Some(UnusedMedia) { removed.insert(path.clone()); } }
     }
-    if options.categories.contains(&Comments) { remove_modern_links(&mut package)?; }
+    if categories.contains(&Comments) { remove_modern_links(&mut package)?; }
     remove_parts(&mut package, &removed)?;
     remove_unused_hyperlinks(&mut package)?;
     // The data of the objects, comments and notes that this copy leaves out.
@@ -1025,7 +1046,7 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     let native = crate::native::read(&package)?;
     sanitized.deck = native.deck;
     // The record holds exactly what the clean copy keeps: an unchanged package would otherwise keep definitions that opening left out.
-    let bytes = crate::provenance::attach_exact(package.save()?, &sanitized)?;
+    let bytes = crate::provenance::attach_exact(package.save()?, &sanitized, &mut warnings)?;
     let verified = crate::package::Package::open(bytes.clone())?;
     for relation in relationships(&verified, true)? { if let Some(target) = relation.target { if !verified.part_names().contains(target.as_str()) { return Err(Error::Invalid("clean copy would contain a dangling OPC relationship".into())); } } }
     let clean: crate::document::Document = serde_json::from_value(crate::document::open_presentation(options.new_document_id.clone(), bytes.clone())?["document"].clone())?;

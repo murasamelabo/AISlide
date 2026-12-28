@@ -197,15 +197,15 @@ fn a_report_gets_shorter_and_longer_again() {
     // The section is a new one, whatever it says and wherever it stands, and so is its slide.
     let long = update(&short, &[&sections[..2], &[serde_json::to_value(&report(3).sections[2]).unwrap()]].concat(), json!([]));
     assert_eq!((ids(&long), &long["ids"], section_ids(&long)), (vec!["s1", "s5", "s13"], &json!({"last":12}), vec!["s1", "s5", "s13"]));
-    // The slides that are added by hand end the link to the report, and get none of its ids.
+    // The slides that are added by hand are none of the report, and get none of its ids.
     let own = edited(&long, json!([{"op":"insert","title":"Own"}]));
-    assert!(ids(&own).contains(&"s17") && own["report"].is_null(), "{:?}", ids(&own));
+    assert_eq!((ids(&own), &own["report"]), (vec!["s1", "s5", "s13", "s17"], &long["report"]));
 
     // A client that brings the slides together with their report does not bring the removed ones back.
     let bring = |document: &Value| transact(document, json!([{"op":"replace","path":"/deck","value":made["deck"]}, {"op":"add","path":"/report","value":made["report"]}]));
     let cut = edited(&made, json!([{"op":"remove","slide_id":"s9"}]));
-    assert!(cut["report"].is_null());
-    for (document, gone) in [(&short, "s9"), (&cut, "s1")] { let error = bring(document).unwrap_err(); assert!(error.contains(&format!("ID_RETIRED: \"{gone}\"")), "{error}"); }
+    assert_eq!(section_ids(&cut), ["s1", "s5"]);
+    for (document, gone) in [(&short, "s9"), (&cut, "s9")] { let error = bring(document).unwrap_err(); assert!(error.contains(&format!("ID_RETIRED: \"{gone}\"")), "{error}"); }
     assert_eq!(ids(&bring(&made).unwrap()["document"]), ["s1", "s5", "s9"]);
 }
 
@@ -297,12 +297,225 @@ fn a_transaction_can_bring_slides_with_a_report_that_has_no_ids() {
     assert!(error.contains("ID_RETIRED") && error.contains("make a new document"), "{error}");
 }
 
+/// What an answer says about the report.
+fn told(answer: &Value) -> Vec<&str> { answer["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|warning| warning.starts_with("REPORT_")).collect() }
+
+fn saving(document: &Value) -> Value { run(json!({"op":"export_presentation","document":document})).unwrap() }
+
+fn opening(base64: &Value) -> Value { run(json!({"op":"open_presentation","id":"opened","base64":base64})).unwrap() }
+
+/// Four slides with the numbers 256 to 259 in a new file.
+fn four_pages(design: Option<&str>) -> Value { reported(json!([page("One"), page("Two"), page("Three"), page("Four")]), design) }
+
+fn has_it(answer: &Value) { assert!(matches!(&told(answer)[..], [note] if note.starts_with("REPORT_IN_FILE") && note.contains("export_clean_copy")), "{}", answer["warnings"]); }
+
 #[test]
-fn a_saved_report_without_a_design_opens_with_the_ids_of_its_sections() {
-    let saved = save(&reported(json!([page("Costs"), page("Team")]), None));
-    let opened = open(&saved);
-    assert_eq!((ids(&opened), opened.get("ids")), (vec!["s1", "s2"], None));
-    assert_eq!(save(&opened), saved, "a save without an edit");
+fn a_saved_presentation_has_the_report_that_it_was_made_from() {
+    for design in [None, Some("trust")] {
+        let made = four_pages(design);
+        let saved = saving(&made);
+        has_it(&saved);
+        let answer = opening(&saved["base64"]);
+        let opened = &answer["document"];
+        assert_eq!((ids(opened), opened.get("ids"), told(&answer)), (vec!["s1", "s2", "s3", "s4"], None, vec![]), "{design:?}");
+        assert_eq!(opened["report"], made["report"], "{design:?}");
+        let again = saving(opened);
+        assert!(again["base64"] == saved["base64"], "a save without an edit");
+        has_it(&again);
+        // The file of a project is one that somebody may give away too.
+        let project = run(json!({"op":"export_project","document":made})).unwrap();
+        has_it(&project);
+        assert_eq!(open(&project["base64"])["report"], made["report"], "{design:?}");
+
+        let error = changed(opened, |_| {}).unwrap_err();
+        assert!(error.contains("REPORT_IN_OPENED_FILE") && error.contains("as a new presentation"), "{error}");
+        // A slide that is added has no number of the report, and leaves the sections as they are.
+        let more = edited(opened, json!([{"op":"insert","after":"s1","title":"Own"}]));
+        assert_eq!((ids(&more), &more["report"]), (vec!["s1", "s5", "s2", "s3", "s4"], &made["report"]));
+        assert_eq!(open(&save(&more))["report"], made["report"], "{design:?}");
+    }
+}
+
+#[test]
+fn a_delivery_says_that_its_file_has_the_report() {
+    let manifest = |document: &Value| run(json!({"op":"prepare_delivery","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"options":{"preview":"none","preflight":false}})).unwrap()["manifest"].clone();
+    let with = manifest(&reported(json!([page("Costs")]), Some("trust")));
+    assert!(with["privacy"]["pptx_includes_report"] == true && with["limitations"].to_string().contains("REPORT_IN_FILE"), "{with}");
+    let without = manifest(&deck("without"));
+    assert!(without["privacy"].get("pptx_includes_report").is_none() && !without["limitations"].to_string().contains("REPORT_"), "{without}");
+}
+
+#[test]
+fn a_report_follows_the_slides_that_powerpoint_has_moved_and_deleted() {
+    let file = by_powerpoint(&save(&four_pages(Some("trust"))), &REARRANGED);
+    let answer = opening(&file);
+    let document = &answer["document"];
+    assert_eq!((ids(document), section_ids(document), &document["ids"]), (vec!["s1", "s3", "slide-3", "s2"], vec!["s1", "s3", "s2"], &json!({"last":4})));
+    assert!(matches!(&told(&answer)[..], [note] if note.starts_with("REPORT_SECTIONS_REMOVED") && note.contains(": s4 \"Four\".")), "{}", answer["warnings"]);
+    let same = saving(document);
+    has_it(&same);
+    assert!(same["base64"] == file && told(&same)[0].contains("the file still has sections that the presentation does not have: s4 \"Four\"."), "a save without an edit: {}", same["warnings"]);
+
+    let changed = saving(&edited(document, json!([{"op":"rename","slide_id":"slide-3","title":"A copy"}])));
+    has_it(&changed);
+    assert!(!told(&changed)[0].contains("s4"), "{}", changed["warnings"]);
+    let again = opening(&changed["base64"]);
+    assert_eq!((section_ids(&again["document"]), &again["document"]["ids"], told(&again)), (vec!["s1", "s3", "s2"], &json!({"last":4}), vec![]));
+    // Where no slide of the report is left, neither is the report.
+    let answer = opening(&by_powerpoint(&save(&four_pages(None)), &[(256, 260)]));
+    assert!(answer["document"].get("report").is_none() && answer["warnings"].to_string().contains("No section is left"), "{}", answer["warnings"]);
+}
+
+/// The file with other words in the report of its record.
+fn rewritten(base64: &Value, from: &str, to: &str) -> Value {
+    let mut package = unpacked(base64);
+    let path = package.parts().keys().find(|path| path.starts_with("customXml/aislide-provenance") && path.ends_with(".xml")).unwrap().clone();
+    let xml = package.text(&path).unwrap().to_owned();
+    // The definitions of parts have fields with the same names.
+    let (before, report) = xml.split_at(xml.find("name=\"report\"").unwrap());
+    assert!(report.contains(from), "{from}");
+    package.replace_part(&path, format!("{before}{}", report.replacen(from, to, 1)).into_bytes()).unwrap();
+    packed(&package)
+}
+
+#[test]
+fn a_report_that_cannot_be_read_does_not_keep_the_file_from_opening() {
+    let made = four_pages(Some("trust"));
+    let saved = save(&made);
+    for (from, to, why) in [
+        ("name=\"version\"><m:number>1<", "name=\"version\"><m:number>2<", "another version of AISlide"), ("<m:string>statement<", "<m:string>unheard-of<", "it cannot be read"),
+        ("name=\"subtitle\"", "name=\"unheard-of\"", "it cannot be read"), ("<m:string>Synthetic<", "<m:string><", "it is not valid"),
+    ] {
+        let file = rewritten(&saved, from, to);
+        let answer = opening(&file);
+        let document = &answer["document"];
+        assert!(document.get("report").is_none() && matches!(&told(&answer)[..], [note] if note.starts_with("REPORT_NOT_READ") && note.contains(why)), "{why}: {}", answer["warnings"]);
+        assert_eq!(ids(document), ids(&made), "{why}");
+        let same = saving(document);
+        assert!(same["base64"] == file, "{why}: a save without an edit");
+        has_it(&same);
+        let edited = saving(&edited(document, json!([{"op":"rename","slide_id":"s1","title":"Another"}])));
+        assert!(!record(&unpacked(&edited["base64"])).contains("name=\"report\"") && told(&edited).is_empty(), "{why}");
+    }
+}
+
+#[test]
+fn an_undo_brings_back_a_report_whose_sections_stand_in_another_order_than_the_slides() {
+    let made = four_pages(None);
+    let mut turned = made["deck"].clone();
+    turned["slides"].as_array_mut().unwrap().reverse();
+    let document = run(json!({"op":"new_document","id":"turned","deck":turned,"report":made["report"]})).unwrap();
+    let moved = edit(&document, json!([{"op":"move","slide_id":"s4","index":3}, {"op":"move","slide_id":"s3","index":2}, {"op":"move","slide_id":"s2","index":1}])).unwrap();
+    assert_eq!((ids(&moved["document"]), section_ids(&moved["document"])), (vec!["s1", "s2", "s3", "s4"], vec!["s1", "s2", "s3", "s4"]));
+    assert_eq!(undo(&moved)["document"]["hash"], document["hash"]);
+}
+
+/// The parts of the record and of Custom XML that have these words.
+fn recorded(base64: &Value, words: &str) -> Vec<String> {
+    unpacked(base64).parts().iter().filter(|(path, part)| path.starts_with("customXml/") && String::from_utf8_lossy(part).contains(words)).map(|(path, _)| path.clone()).collect()
+}
+
+#[test]
+fn a_copy_to_give_away_is_without_the_report() {
+    let mut first = page("Costs of the trial");
+    first["notes"] = json!("Ask synthetic.reviewer@example.com about it.");
+    let made = reported(json!([first, page("Team")]), Some("trust"));
+    let opened = open(&save(&made));
+    for (document, scopes) in [(&made, vec!["current_deck"]), (&opened, vec!["current_deck", "embedded_origin"])] {
+        let inspection = run(json!({"op":"inspect_document","document":document})).unwrap();
+        let finding = inspection["findings"].as_array().unwrap().iter().find(|finding| finding["category"] == "definition").unwrap();
+        assert_eq!((&finding["preselected"], &finding["report_sections"], &finding["aislide_provenance"]), (&json!(true), &json!(2), &json!(true)), "{finding}");
+        let found: Vec<_> = inspection["candidates"].as_array().unwrap().iter().filter(|candidate| candidate["surface"] == "report").map(|candidate| candidate["scope"].as_str().unwrap()).collect();
+        assert_eq!(found, scopes);
+        assert!(!inspection.to_string().contains("synthetic.reviewer"));
+
+        let copy = |categories: Option<&str>| {
+            let mut options = json!({"new_document_id":"copy","confirmed":true});
+            if let Some(category) = categories { options["categories"] = json!([category]); }
+            run(json!({"op":"export_clean_copy","document":document,"options":options})).unwrap()
+        };
+        for categories in [None, Some("definition"), Some("custom_xml")] {
+            let copy = copy(categories);
+            assert_eq!(recorded(&copy["base64"], "Costs of the trial"), Vec::<String>::new(), "{categories:?}");
+            assert!(copy["document"].get("report").is_none() && copy["warnings"].to_string().contains("AISlide provenance metadata was removed"), "{categories:?}: {}", copy["warnings"]);
+            assert!(copy["document"]["deck"]["slides"][0]["notes"].as_str().unwrap().contains("synthetic.reviewer"), "{categories:?}: the notes are on the slide");
+            let left = copy["inspection"]["findings"].as_array().unwrap().iter().find(|finding| finding["category"] == "definition").unwrap();
+            assert_eq!(left["count"], 0, "{categories:?}");
+        }
+        let kept = copy(Some("comments"));
+        assert_eq!(kept["document"]["report"], made["report"]);
+        has_it(&kept);
+        for category in ["notes", "unused_media"] {
+            let copy = copy(Some(category));
+            assert!(copy["document"].get("report").is_none() && recorded(&copy["base64"], "Costs of the trial").is_empty(), "{category}");
+            assert!(copy["warnings"].to_string().contains("The report that the slides were made from was left out"), "{category}: {}", copy["warnings"]);
+        }
+    }
+}
+
+/// The name of a slide and the title of the file are not on the slides. What they have from the report leaves with it, unless a slide still says it.
+#[test]
+fn a_copy_without_the_report_has_no_title_of_it_that_no_slide_shows() {
+    let mut report = written(json!([page("Merger plan"), page("Team"), page("Budget cut")]));
+    report["title"] = json!("Programme Alder");
+    let compiled = run(json!({"op":"compile","report":report,"options":{"design_preset":"trust"}})).unwrap();
+    let made = run(json!({"op":"new_document","id":"report","deck":compiled["deck"],"report":report,"parts":compiled.get("parts").cloned().unwrap_or(json!([]))})).unwrap();
+    let mut slides = made["deck"]["slides"].clone();
+    slides[2]["elements"].as_array_mut().unwrap().retain(|element| !element.to_string().contains("Budget cut"));
+    for slide in slides.as_array_mut().unwrap() {
+        let title = slide["title"].clone();
+        *slide = serde_json::from_str(&slide.to_string().replace("Merger plan", "Outlook").replace("Programme Alder", "Overview").replace("Budget cut", "Costs")).unwrap();
+        slide["title"] = title;
+    }
+    let document = transact(&made, json!([{"op":"replace","path":"/deck/slides","value":slides}])).unwrap()["document"].clone();
+    let titles = |document: &Value| document["deck"]["slides"].as_array().unwrap().iter().chain([&document["deck"]]).map(|titled| titled["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(titles(&document), ["Merger plan", "Team", "Budget cut", "Programme Alder"]);
+    for document in [&document, &open(&save(&document))] {
+        let copy = |category: &str| run(json!({"op":"export_clean_copy","document":document,"options":{"new_document_id":"copy","categories":[category],"confirmed":true}})).unwrap();
+        let clean = copy("definition");
+        assert_eq!(titles(&clean["document"]), ["Outlook", "Team", "Slide 3", "Outlook"]);
+        for (path, part) in unpacked(&clean["base64"]).parts() {
+            let part = String::from_utf8_lossy(part);
+            for title in ["Merger plan", "Budget cut", "Programme Alder"] { assert!(!part.contains(title), "{title}: {path}"); }
+        }
+        let warnings = clean["warnings"].to_string();
+        assert!(warnings.contains("or its number now: s1, s3.") && warnings.contains("The title in the properties of the file"), "{warnings}");
+        assert_eq!(titles(&copy("comments")["document"]), titles(document));
+    }
+    // What the slides show stays as it is.
+    let clean = run(json!({"op":"export_clean_copy","document":four_pages(None),"options":{"new_document_id":"copy","confirmed":true}})).unwrap();
+    assert_eq!(titles(&clean["document"])[..4], ["One", "Two", "Three", "Four"]);
+    assert!(!clean["warnings"].to_string().contains("names of these slides"), "{}", clean["warnings"]);
+}
+
+/// Slides that come with their report can have the IDs that items of the report before had, also in an opened file.
+#[test]
+fn a_report_with_its_slides_takes_the_place_of_another_one_in_an_opened_file_too() {
+    let reasons = json!({"title":"Reasons","layout":"columns","items":[{"label":"First","detail":"One sentence."},{"label":"Second","detail":"One sentence."}]});
+    let made = reported(json!([reasons, page("Team")]), Some("trust"));
+    assert_eq!(ids(&made), ["s1", "s4"]);
+    for document in [&made, &open(&save(&made))] {
+        let mut own = document["deck"]["slides"][0].clone();
+        for (field, value) in [("id", json!("s2")), ("title", json!("Two")), ("notes", json!("")), ("elements", json!([]))] { own[field] = value; }
+        for field in ["review", "notes_paragraphs"] { own.as_object_mut().unwrap().remove(field); }
+        let brought = transact(document, json!([{"op":"replace","path":"/deck/slides/1","value":own}, {"op":"replace","path":"/report","value":written(json!([page("One"), page("Two")]))}])).unwrap()["document"].clone();
+        assert_eq!((ids(&brought), section_ids(&brought)), (vec!["s1", "s2"], vec!["s1", "s2"]));
+        // A slide that belongs to no section still gets none of these IDs.
+        refused(edit(document, json!([{"op":"insert","id":"s2","title":"Own"}])), "s2");
+    }
+}
+
+#[test]
+fn a_template_of_a_presentation_does_not_have_its_report() {
+    let made = reported(json!([page("Costs of the trial"), page("Team")]), Some("trust"));
+    for document in [&made, &open(&save(&made))] {
+        let template = run(json!({"op":"export_template","document":document,"kind":"potx"})).unwrap()["base64"].clone();
+        assert_eq!(recorded(&template, "Costs of the trial"), Vec::<String>::new());
+        for options in [Value::Null, json!({"include_sample_slides":false})] {
+            let new = run(json!({"op":"import_template","id":"made","kind":"potx","base64":template,"options":options})).unwrap();
+            assert!(new.get("report").is_none());
+        }
+    }
 }
 
 #[test]
