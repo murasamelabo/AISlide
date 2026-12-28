@@ -1,4 +1,4 @@
-﻿use super::briefing::{field, label, label_on, mix, shape, text, Drawn, Fill};
+﻿use super::briefing::{channels, field, label, label_on, mix, shape, text, Drawn, Fill};
 use super::business::{items, single};
 use super::fit::{clause, least_size, pixels, plural, round, Fit, Need, Room, LOWER};
 use super::marks::{border, corner, marker_diameter, number, quiet, SMALLEST};
@@ -232,8 +232,7 @@ pub(super) fn refusals(spec: &PartSpec, width: f64, height: f64, fit: &Fit) -> R
 
 /// `one` and `other` mixed, with `share` of the other.
 fn blend(one: &str, other: &str, share: f64, theme: &Theme) -> String {
-    let channels = |color: &str| { let value = u32::from_str_radix(&crate::design::resolve_color(color, Some(theme)), 16).unwrap_or(0x80_80_80); [16, 8, 0].map(|shift| f64::from((value >> shift) & 0xFF)) };
-    let (one, other) = (channels(one), channels(other));
+    let (one, other) = (channels(one, theme), channels(other, theme));
     (0..3).map(|index| format!("{:02X}", (one[index] + (other[index] - one[index]) * share).round() as u8)).collect()
 }
 

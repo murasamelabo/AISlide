@@ -394,13 +394,7 @@ impl Scene<'_> {
         if value == "none" {
             return value.into();
         }
-        format!(
-            "#{}",
-            value
-                .strip_prefix('@')
-                .and_then(|key| self.theme.colors.get(key))
-                .map_or(value, String::as_str)
-        )
+        format!("#{}", crate::design::resolve_color(value, Some(self.theme)))
     }
     fn warning(&mut self, id: &str, code: &str, message: impl Into<String>) {
         let message = message.into();
@@ -1694,13 +1688,9 @@ fn chart_svg(
     {
         return Err(unsupported());
     }
-    let rgb = |value: &str| -> RGBColor {
-        let value = value
-            .strip_prefix('@')
-            .and_then(|key| theme.colors.get(key))
-            .map_or(value, String::as_str);
-        let channel = |start| u8::from_str_radix(&value[start..start + 2], 16).unwrap_or(0);
-        RGBColor(channel(0), channel(2), channel(4))
+    let rgb = |value: &str| {
+        let [red, green, blue] = crate::design::rgb(value, Some(theme)).unwrap_or_default();
+        RGBColor(red, green, blue)
     };
     let error = |value| Error::Invalid(format!("static Plotters chart: {value:?}"));
     let mut svg = String::new();
@@ -2231,9 +2221,8 @@ fn projected_chart_svg(
         return Err(unsupported());
     }
     let rgb = |value: &str| {
-        let value = value.strip_prefix('@').and_then(|key| theme.colors.get(key)).map_or(value, String::as_str);
-        let channel = |start| u8::from_str_radix(&value[start..start + 2], 16).unwrap_or(0);
-        RGBColor(channel(0), channel(2), channel(4))
+        let [red, green, blue] = crate::design::rgb(value, Some(theme)).unwrap_or_default();
+        RGBColor(red, green, blue)
     };
     let palette: Vec<_> = (1..=6).map(|index| rgb(&format!("@accent{index}"))).collect();
     let ink = rgb("@dk1");

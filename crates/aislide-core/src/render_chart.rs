@@ -40,7 +40,7 @@ fn text(writer: &mut XmlWriter, position: [f64; 2], value: &str, color: &str, si
 pub(super) fn svg(kind: ChartKind, categories: &[String], series: &[ChartSeries], options: &ChartOptions, width: f64, height: f64, theme: &Theme, fonts: &mut cosmic_text::FontSystem) -> Result<String> {
     if width < 160.0 || height < 120.0 { return Err(Error::Unsupported("statistical chart needs at least 160 x 120".into())); }
     let model = chart_format::compute_chart_presentation(kind, categories, series, options)?;
-    let color = |value: &str| format!("#{}", value.strip_prefix('@').and_then(|slot| theme.colors.get(slot)).map_or(value, String::as_str));
+    let color = |value: &str| format!("#{}", crate::design::resolve_color(value, Some(theme)));
     let ink = color("@dk1");
     let grid = color("@lt2");
     let mut writer = XmlWriter::new(Options { indent: xmlwriter::Indent::None, ..Default::default() });

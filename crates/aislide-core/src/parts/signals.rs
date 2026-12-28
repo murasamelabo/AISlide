@@ -1,7 +1,7 @@
 ﻿//! The colors that say how a value is doing. The accent colors of a design say nothing about that by their place: in some designs the first one
 //! is a red, and in most the second one is a green.
 use super::{business::KPI_BAD_ACCENT, PartData};
-use crate::{chart_style::lightness, design::{hue, resolve_color, Theme}};
+use crate::{chart_style::lightness, design::{hue, Theme}};
 
 const ACCENTS: [&str; 6] = ["@accent1", "@accent2", "@accent3", "@accent4", "@accent5", "@accent6"];
 /// How far the color of a good value is from the red of a bad one, in degrees of their hue. A gray is no neighbor of a red.
@@ -28,7 +28,7 @@ pub(super) fn shown(data: &PartData) -> bool {
 }
 
 /// The hue of a color in degrees, and none for a gray.
-fn tone(color: &str, theme: &Theme) -> Option<f64> { hue(&resolve_color(color, Some(theme))).filter(|(_, strength)| *strength >= GRAY).map(|(hue, _)| hue) }
+fn tone(color: &str, theme: &Theme) -> Option<f64> { hue(color, Some(theme)).filter(|(_, strength)| *strength >= GRAY).map(|(hue, _)| hue) }
 
 /// How far two hues are from each other, in degrees.
 fn between(one: f64, other: f64) -> f64 { let apart = (one - other).abs(); apart.min(360.0 - apart) }
@@ -44,7 +44,7 @@ pub(super) fn good(theme: &Theme) -> &'static str { ACCENTS.into_iter().chain(["
 
 /// Whether two colors differ in lightness, in strength or in hue, so that nobody takes one for the other.
 fn differ(one: &str, other: &str, theme: &Theme) -> bool {
-    let [(turn, strength), (other_turn, other_strength)] = [one, other].map(|color| hue(&resolve_color(color, Some(theme))).unwrap_or_default());
+    let [(turn, strength), (other_turn, other_strength)] = [one, other].map(|color| hue(color, Some(theme)).unwrap_or_default());
     (lightness(one, theme) - lightness(other, theme)).abs() >= STEPS || (strength - other_strength).abs() >= GRAY || strength.min(other_strength) >= GRAY && between(turn, other_turn) >= APART
 }
 

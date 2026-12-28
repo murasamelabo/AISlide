@@ -682,6 +682,21 @@ fn reference_footnotes_have_contrast_on_dark_slides() {
 }
 
 #[test]
+fn an_appendix_needs_both_link_colors_of_the_theme_readable_on_white() {
+    let design = aislide_core::execute_request(json!({"op":"design_defaults"})).unwrap();
+    for (slot, color, readable) in [("hlink", "767676", true), ("folHlink", "767676", true), ("hlink", "777777", false), ("folHlink", "777777", false)] {
+        let mut deck = scene();
+        deck["design"] = design.clone();
+        deck["design"]["theme"]["colors"][slot] = json!(color);
+        let original = serde_json::to_value(document::create("references-test".into(), serde_json::from_value(deck).unwrap(), vec![], vec![], None).unwrap()).unwrap();
+        match set_references(&original, "appendix_only", json!([public_entry()])) {
+            Ok(_) => assert!(readable, "{slot} {color}"),
+            Err(error) => assert!(!readable && error.to_string().contains("hyperlink colors readable on white"), "{slot} {color}: {error}"),
+        }
+    }
+}
+
+#[test]
 fn appendix_uses_empty_layout_instead_of_first_decorated_layout() {
     let mut deck = scene();
     let mut design = aislide_core::execute_request(json!({"op":"design_defaults"})).unwrap();

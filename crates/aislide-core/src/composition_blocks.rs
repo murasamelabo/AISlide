@@ -164,7 +164,7 @@ pub(crate) const NAME: f64 = 4.5;
 pub(crate) const LARGE: f64 = 3.0;
 
 pub(crate) fn contrast(ink: &str, ground: &str, theme: &Theme) -> f64 {
-    crate::review::contrast_ratio(&crate::design::resolve_color(ink, Some(theme)), &crate::design::resolve_color(ground, Some(theme))).unwrap_or(1.0)
+    crate::design::contrast(ink, ground, Some(theme)).unwrap_or(1.0)
 }
 
 pub(crate) fn rectangle(id: String, frame: [f64; 4], fill: &str) -> Element {

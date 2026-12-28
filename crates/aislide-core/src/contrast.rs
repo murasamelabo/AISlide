@@ -146,13 +146,7 @@ fn walk<'a>(elements: &'a [Element], parent: &Context, slide_layer: bool, painte
 
 /// What `over` shows where it covers `below` with this opacity. Screens and PowerPoint mix the values of the channels as they are.
 fn mixed(over: &str, opacity: f64, below: &str, theme: Option<&Theme>) -> Option<String> {
-    let channels = |color: &str| -> Option<[f64; 3]> {
-        let color = crate::design::resolve_color(color, theme);
-        if color.len() != 6 || !color.is_ascii() { return None; }
-        let channel = |at: usize| u8::from_str_radix(&color[at..at + 2], 16).ok().map(f64::from);
-        Some([channel(0)?, channel(2)?, channel(4)?])
-    };
-    let (over, below) = (channels(over)?, channels(below)?);
+    let (over, below) = (crate::design::rgb(over, theme)?.map(f64::from), crate::design::rgb(below, theme)?.map(f64::from));
     let [red, green, blue] = [0, 1, 2].map(|index| (over[index] * opacity + below[index] * (1.0 - opacity)).round() as u8);
     Some(format!("{red:02X}{green:02X}{blue:02X}"))
 }

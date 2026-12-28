@@ -500,16 +500,16 @@ fn render(drawing: &mut Drawing, data: &PartData, body: [f64; 4], theme: &Theme,
     Ok(drawn.flexible)
 }
 
+/// The channels of a color, or those of a gray for what is none.
+pub(super) fn channels(color: &str, theme: &Theme) -> [f64; 3] { crate::design::rgb(color, Some(theme)).unwrap_or([0x80; 3]).map(f64::from) }
+
 /// A tint of `color`, of which the share `white` is white. A theme with light words on a dark page has its tints from the color of the page, or
 /// nobody could read those words on them.
 pub(super) fn mix(color: &str, theme: &Theme, white: f64) -> String {
-    let value = |color: &str| u32::from_str_radix(&crate::design::resolve_color(color, Some(theme)), 16).unwrap_or(0x80_80_80);
-    let part = |value: u32, shift: u32| f64::from((value >> shift) & 0xFF);
-    let light = |value: u32| part(value, 16) * 0.299 + part(value, 8) * 0.587 + part(value, 0) * 0.114;
-    let (color, page) = (value(color), value("@lt1"));
-    let page = if light(page) < light(value("@dk1")) { page } else { 0xFF_FF_FF };
-    let channel = |shift: u32| (part(color, shift) + (part(page, shift) - part(color, shift)) * white).round() as u8;
-    format!("{:02X}{:02X}{:02X}", channel(16), channel(8), channel(0))
+    let light = |[red, green, blue]: [f64; 3]| red * 0.299 + green * 0.587 + blue * 0.114;
+    let (color, page) = (channels(color, theme), channels("@lt1", theme));
+    let page = if light(page) < light(channels("@dk1", theme)) { page } else { [255.0; 3] };
+    (0..3).map(|index| format!("{:02X}", (color[index] + (page[index] - color[index]) * white).round() as u8)).collect()
 }
 
 fn pill_width(text: &str, size: f64) -> f64 {

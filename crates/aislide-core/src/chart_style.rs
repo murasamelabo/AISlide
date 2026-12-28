@@ -57,9 +57,8 @@ impl<'a> Paint<'a> {
 
     /// The paint as six hexadecimal digits without its transparency.
     pub fn resolve(&self, theme: &Theme) -> String {
-        let base = crate::design::resolve_color(self.color, Some(theme));
-        if self.modulate == 1.0 && self.offset == 0.0 { return base; }
-        let [red, green, blue] = channels(&base);
+        if self.modulate == 1.0 && self.offset == 0.0 { return crate::design::resolve_color(self.color, Some(theme)); }
+        let [red, green, blue] = channels(self.color, Some(theme));
         let (high, low) = (red.max(green).max(blue), red.min(green).min(blue));
         let light = (high + low) / 2.0;
         let target = (light * self.modulate + self.offset).clamp(0.0, 1.0);
@@ -71,7 +70,7 @@ impl<'a> Paint<'a> {
 
     /// What the paint looks like on a background.
     fn over(&self, theme: &Theme, background: &str) -> String {
-        let (front, back) = (channels(&self.resolve(theme)), channels(background));
+        let (front, back) = (channels(&self.resolve(theme), Some(theme)), channels(background, Some(theme)));
         hex([0, 1, 2].map(|index| front[index] * self.alpha + back[index] * (1.0 - self.alpha)))
     }
 
@@ -83,7 +82,7 @@ impl<'a> Paint<'a> {
     }
 }
 
-fn channels(color: &str) -> [f64; 3] { [0, 2, 4].map(|start| color.get(start..start + 2).and_then(|value| u8::from_str_radix(value, 16).ok()).unwrap_or(0) as f64 / 255.0) }
+fn channels(color: &str, theme: Option<&Theme>) -> [f64; 3] { crate::native_color::unit(crate::design::rgb(color, theme).unwrap_or_default()) }
 fn hex(channels: [f64; 3]) -> String { channels.iter().map(|channel| format!("{:02X}", (channel.clamp(0.0, 1.0) * 255.0).round() as u8)).collect() }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +129,7 @@ impl<'a> Look<'a> {
     /// The color of the page that the chart lies on, for the thin gaps between parts: dark behind light text.
     pub fn page(&self) -> &'static str {
         let text = self.text_color();
-        let light = if text.starts_with('@') { text.starts_with("@lt") } else { channels(text).iter().sum::<f64>() > 1.8 };
+        let light = if text.starts_with('@') { text.starts_with("@lt") } else { channels(text, None).iter().sum::<f64>() > 1.8 };
         if light { "@dk1" } else { "@lt1" }
     }
 
@@ -599,7 +598,7 @@ fn listed(look: &Look<'_>, [width, height]: [f64; 2]) -> bool {
 
 /// Gives every series without a color the next accent that does not look like the color of another series of the chart.
 pub(crate) fn fill_colors(series: &mut [ChartSeries], theme: &Theme) {
-    let looks = |color: &str| channels(&crate::design::resolve_color(color, Some(theme)));
+    let looks = |color: &str| channels(color, Some(theme));
     let mut taken: Vec<_> = series.iter().filter(|entry| !entry.color.is_empty()).map(|entry| looks(&entry.color)).collect();
     // Some palettes hold two accents that nobody can tell apart in a legend.
     let apart = |one: [f64; 3], other: [f64; 3]| (0..3).any(|channel| (one[channel] - other[channel]).abs() > 0.06);
@@ -655,12 +654,7 @@ pub(crate) fn complete_element(element: &mut Element, theme: &Theme) {
 /// ground that the chart lies on.
 pub(crate) fn counterpart(theme: &Theme, ground: &str) -> &'static str {
     let light = |color: &str| lightness(color, theme);
-    let hue = |color: &str| {
-        let [red, green, blue] = channels(&crate::design::resolve_color(color, Some(theme)));
-        let (high, spread) = (red.max(green).max(blue), red.max(green).max(blue) - red.min(green).min(blue));
-        let sector = if high == red { (green - blue) / spread } else if high == green { 2.0 + (blue - red) / spread } else { 4.0 + (red - green) / spread };
-        (spread >= 0.15).then(|| (sector * 60.0).rem_euclid(360.0))
-    };
+    let hue = |color: &str| crate::design::hue(color, Some(theme)).filter(|(_, strength)| *strength >= 0.15).map(|(hue, _)| hue);
     let rise = hue(ACCENTS[0]);
     let far = |one: f64, other: f64| { let turn = (one - other).abs(); turn.min(360.0 - turn) >= 50.0 };
     let apart = |accent: &str| rise.zip(hue(accent)).is_some_and(|(rise, hue)| far(rise, hue));
@@ -684,7 +678,7 @@ pub(crate) fn counterpart(theme: &Theme, ground: &str) -> &'static str {
 /// How light a color looks: 100 for white, and below 0 for black.
 pub(crate) fn lightness(color: &str, theme: &Theme) -> f64 { 116.0 * (contrast(color, "000000", theme) * 0.05 - 0.05).max(0.0).cbrt() - 16.0 }
 
-fn contrast(color: &str, background: &str, theme: &Theme) -> f64 { crate::review::contrast_ratio(&crate::design::resolve_color(color, Some(theme)), background).unwrap_or(0.0) }
+fn contrast(color: &str, background: &str, theme: &Theme) -> f64 { crate::design::contrast(color, background, Some(theme)).unwrap_or(0.0) }
 
 /// Chooses the colors of the labels that sit on filled parts: the light or the dark ink of the theme, whichever reads better on the part. Called
 /// wherever the data, the labels or the theme of a styled chart change, and so the place where the falls of a waterfall get a color if they have none.
@@ -911,8 +905,7 @@ fn repair(before: &Chosen, kind: ChartKind, categories: &[String], series: &[Cha
 
 /// The text color that the look chooses on a ground: the first of the theme's inks that reads well there, `None` for the usual one.
 fn quiet(theme: &Theme, ground: &str) -> Option<&'static str> {
-    let ground = crate::design::resolve_color(ground, Some(theme));
-    INKS.into_iter().find(|ink| contrast(ink, &ground, theme) >= 4.5).filter(|ink| *ink != INKS[0])
+    INKS.into_iter().find(|ink| contrast(ink, ground, theme) >= 4.5).filter(|ink| *ink != INKS[0])
 }
 
 /// Whether a text color can be the look's own choice. It changes with the page, so it is not part of what somebody made of a chart.
@@ -1187,10 +1180,11 @@ mod tests {
     #[test]
     fn a_paint_changes_the_lightness_of_a_color_and_keeps_its_hue() {
         let theme = Theme::default(); let darker = Paint { modulate: 0.6, ..Paint::solid("@accent1") };
-        let [red, green, blue] = channels(&darker.resolve(&theme)); let [first, second, third] = channels(&Paint::solid("@accent1").resolve(&theme));
+        let [red, green, blue] = channels(&darker.resolve(&theme), None); let [first, second, third] = channels("@accent1", Some(&theme));
         assert!(red < second && green < second && green > blue && second > third && red <= first + 0.01, "{}", darker.resolve(&theme));
         assert_eq!(Paint::faint("@dk1", 0.0).over(&theme, "FFFFFF"), "FFFFFF");
         assert_eq!(Paint::solid("@dk1").over(&theme, "FFFFFF"), theme.colors["dk1"].to_ascii_uppercase());
+        assert_eq!((channels("", None), contrast("", "000000", &theme)), ([0.0; 3], 0.0), "a series can be without a color");
     }
 
     #[test]

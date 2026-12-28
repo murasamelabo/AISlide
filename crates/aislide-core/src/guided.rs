@@ -866,7 +866,7 @@ fn describe_visuals(slide: &mut crate::model::Slide, spec: Option<&PartSpec>, fo
 /// falls back to the default, so that the parts of an input that fails those checks can still be compiled on their own.
 fn guided_design(input:&GuidedInput,authoring:Option<&ResolvedAuthoring<'_>>)->crate::design::Design {
     let primary=input.brand_color.as_deref().filter(|color|color.len()==6 && color.bytes().all(|byte|byte.is_ascii_hexdigit())).unwrap_or("1976D2");
-    let tint=|weight:f64|->String {(0..3).map(|index|{let channel=u8::from_str_radix(&primary[index*2..index*2+2],16).unwrap_or(0) as f64;format!("{:02X}",(channel+(255.0-channel)*weight).round() as u8)}).collect()};
+    let tint=|weight:f64|->String {crate::design::rgb(primary,None).unwrap_or_default().map(f64::from).iter().map(|&channel|format!("{:02X}",(channel+(255.0-channel)*weight).round() as u8)).collect()};
     let mut design=crate::design::Design::default();
     design.theme.name=format!("Guided {}",input.profile_id);
     for (slot,value) in [("accent1",primary.to_owned()),("accent2",tint(0.28)),("accent3",tint(0.52)),("accent4",tint(0.75)),("accent5",primary.into()),("accent6","222222".into()),("dk1","222222".into()),("dk2","5F6F78".into()),("lt1","FFFFFF".into()),("lt2","EEF3F6".into())] {design.theme.colors.insert(slot.into(),value);}
