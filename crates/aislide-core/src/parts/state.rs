@@ -86,7 +86,7 @@ pub(crate) struct NativeRegenerationGuard<'a> {
     measured: bool,
     // The language of the deck where the document says it: that of its guided creation record. `update_part` writes the generated
     // descriptions of a part again in it (see `guided::rebuilt_description_form`).
-    record_language: Option<&'a str>,
+    pub(crate) record_language: Option<&'a str>,
     /// The highest number in the document, above which the entries of its parts get theirs, and the IDs of its report if that makes the slides. A deck that belongs to
     /// no document has neither: its parts come with their IDs.
     numbers: Option<(u64, BTreeSet<String>)>,
@@ -249,26 +249,6 @@ pub(crate) fn imported_parts(parts:Vec<PartInstance>,warnings:&mut Vec<String>)-
     Ok(retained)
 }
 
-/// A PPTX does not store `generated`, so the descriptions of a reopened deck have lost it. Opening a presentation gives the mark back
-/// to each description of a managed part's groups and charts that is exactly what the core writes from the part's definition. From then
-/// on, client writes decide the mark like any other (`review::settle_generated`): a description that a client writes, even back to the
-/// core's text, is the user's, and `update_part` keeps it.
-///
-/// "What the core writes" is the Japanese and the English form, whatever the language of the deck.
-pub(crate) fn restore_generated_accessibility(deck: &mut Deck, parts: &[PartInstance]) {
-    for part in parts {
-        let Some(slide) = deck.slides.iter_mut().find(|slide| slide.id == part.slide_id) else { continue; };
-        let Some(root) = slide.elements.iter().find(|element| element.bounds().0 == part.element_id) else { continue; };
-        let Some(review) = slide.review.as_mut() else { continue; };
-        for form in crate::guided::DescriptionForm::ALL {
-            for (id, core) in crate::guided::part_visual_descriptions(root, &part.spec, form) {
-                let Some(existing) = review.accessibility.get_mut(&id) else { continue; };
-                if existing.decorative.is_none() && existing.title == core.title && existing.description == core.description { existing.generated = true; }
-            }
-        }
-    }
-}
-
 /// `decoded` receives the origin when it was decoded here, for the caller that goes on to check the same origin.
 pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&ImportedOrigin>,decoded:&mut Option<crate::origin_cache::Origin>)->Result<()> {
     validate_instances(parts)?;
@@ -427,8 +407,9 @@ fn picture_alt_mut<'a>(element: &'a mut Element, id: &str) -> Option<&'a mut Str
 /// also keeps a description set with `set_accessibility` unless the definition's own `alt` changed.
 /// Tables drawn in the same slot of a same-kind part carry over their `table_headers` policy under the new table ID. Settings of
 /// children or tables that are gone are dropped and returned so the caller can disclose them. Of the descriptions of the root group and
-/// charts, only those marked `generated` are written again from the new definition; the others are the user's and are kept.
-fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: usize, slide_id: &str, root: &str, old: &PartSpec, new: &PartSpec, previous: &Element, next: &mut Element, record_language: Option<&str>) -> (Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>) {
+/// charts, only those marked `generated` are written again from the new definition; the others are the user's and are kept. `heading` is
+/// the title of the slide.
+fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: usize, slide_id: &str, heading: &str, root: &str, old: &PartSpec, new: &PartSpec, previous: &Element, next: &mut Element, record_language: Option<&str>) -> (Vec<crate::document::DroppedReview>, Vec<crate::export_static::RenderWarning>) {
     let mut dropped = Vec::new();
     let mut warnings = Vec::new();
     let Some(review_ref) = review.as_mut() else { return (dropped, warnings); };
@@ -447,7 +428,7 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: us
             _ => None,
         }).collect()
     };
-    let new_auto = crate::guided::part_visual_descriptions(next, new, crate::guided::rebuilt_description_form(record_language, review_ref, previous, old));
+    let new_auto = crate::guided::part_visual_descriptions(next, new, heading, crate::guided::rebuilt_description_form(record_language, review_ref, previous, old));
 
     // 1. Rebuild auto-generated accessibility on the part root group while keeping user-authored descriptions intact.
     if let Some(existing_root) = review_ref.accessibility.get(root).cloned() {
@@ -546,8 +527,15 @@ pub(crate) fn declare_decoration(review: &mut Option<crate::review::SlideReview>
 
 /// The headers that the tables of a part have by its structure: `matrix/labeled` draws column headings across the first row and row
 /// headings down the first column.
-pub(crate) fn declared_headers(spec: &PartSpec) -> Option<crate::review::TableHeaders> {
+fn declared_headers(spec: &PartSpec) -> Option<crate::review::TableHeaders> {
     matches!(spec.data, super::PartData::Matrix { .. }).then_some(crate::review::TableHeaders::Both)
+}
+
+/// The headers that the core declares for the table `id` of a slide that it has made: those of the part in which the table stands, or else the first row.
+pub(crate) fn headers_of(slide: &crate::model::Slide, parts: &[PartInstance], id: &str) -> Option<crate::review::TableHeaders> {
+    let holds = |part: &&PartInstance| slide.elements.iter().find(|element| part.slide_id == slide.id && element.bounds().0 == part.element_id)
+        .is_some_and(|root| crate::model::element_list(std::slice::from_ref(root)).iter().any(|element| element.bounds().0 == id));
+    parts.iter().find(holds).map_or(Some(crate::review::TableHeaders::FirstRow), |part| declared_headers(&part.spec))
 }
 
 /// Records these headers for the tables of a part. Preserves any explicit policy already recorded on the table (for example, carried over across
@@ -698,7 +686,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
         let theme=crate::design::slide_theme(slide,deck.design.as_ref()).unwrap_or(&fallback);
         if crate::canonical::bytes(&effective_spec)?==crate::canonical::bytes(&parts[index].spec)? && crate::layout::first_overflow(std::slice::from_ref(current),theme)?.is_none() {
             let (mut next,mut review)=(current.clone(),slide.review.clone());
-            let result=rehome_review(&mut review,page_index,slide_id,id,&parts[index].spec,&effective_spec,current,&mut next,native_guard.record_language);
+            let result=rehome_review(&mut review,page_index,slide_id,&slide.title,id,&parts[index].spec,&effective_spec,current,&mut next,native_guard.record_language);
             let (_,mut declared)=crate::graphs::with_decorative_pictures(||super::enlarge::create(id,&effective_spec,theme,parts[index].text_up_to));
             let drawn:BTreeSet<_>=crate::model::element_list(std::slice::from_ref(current)).iter().map(|element|element.bounds().0).collect();
             declared.retain(|picture|drawn.contains(picture.as_str()));
@@ -787,7 +775,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
         }
         let current=slide.elements.iter_mut().find(|element|element.bounds().0==id).ok_or_else(||Error::Conflict("part element missing".into()))?;
         // Settings made for the children stay with those that are drawn again, and go with the others.
-        let (d, w) = rehome_review(&mut slide.review,page_index,slide_id,id,&parts[index].spec,&effective_spec,current,&mut element,native_guard.record_language);
+        let (d, w) = rehome_review(&mut slide.review,page_index,slide_id,&slide.title,id,&parts[index].spec,&effective_spec,current,&mut element,native_guard.record_language);
         dropped = d;
         warnings = w;
         if let (super::PartData::Diagram {graph:before},super::PartData::Diagram {graph:after})=(&parts[index].spec.data,&effective_spec.data) {

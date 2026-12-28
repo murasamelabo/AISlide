@@ -238,7 +238,11 @@ mod tests {
         assert!(preview["encode"].as_u64() >= Some(1), "{preview}");
         let export = counts(json!({"op":"export_presentation","document":document}));
         assert!(export["verify"].as_u64() == Some(1) && export["save"].as_u64() >= Some(1) && export["layout"].as_u64() == Some(1), "{export}");
-        let layout = counts(json!({"op":"measure_layout","deck":serde_json::to_value(crate::report::compile_report(&crate::report::sample_report()).unwrap().deck).unwrap()}));
+        // Compiling has measured the texts of the report, so that one of them needs other words to be weighed again.
+        let mut deck = serde_json::to_value(crate::report::compile_report(&crate::report::sample_report()).unwrap().deck).unwrap();
+        let text = deck["slides"][0]["elements"].as_array_mut().unwrap().iter_mut().find(|element| element["type"] == "text").unwrap();
+        text["text"] = json!("Words that nobody has measured yet");
+        let layout = counts(json!({"op":"measure_layout","deck":deck}));
         assert!(layout["layout"].as_u64() == Some(1) && layout["measure"].as_u64() >= Some(1) && layout["weight"].as_u64() >= Some(1), "{layout}");
     }
 

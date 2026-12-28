@@ -378,7 +378,7 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     crate::composition::complete(deck, index, &shown, spec)
 }
 
-/// Puts what `build` has made on the slide at `index`, which has nothing on it, registers the parts and measures the slide as it then is.
+/// Puts what `build` has made on the slide at `index`, which has nothing on it, registers the parts, measures the slide as it then is and describes it (`guided::describe`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn place(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, index: usize, id: &str, built: Built, layout_id: Option<String>, tokens: &DesignTokens, theme: &Theme, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<()> {
     let slide = &mut deck.slides[index];
@@ -408,5 +408,6 @@ pub(crate) fn place(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartIn
     if let Some(measurement) = report.measurements.iter().find(|measurement| measurement.slide_id == slide_id && measurement.overflow) {
         return Err(Error::Invalid(format!("composition text overflows {}: reduce content or split the slide; font sizes are not reduced", measurement.element_id)));
     }
+    crate::guided::describe(&mut deck.slides[index], parts, native_guard.record_language);
     Ok(())
 }

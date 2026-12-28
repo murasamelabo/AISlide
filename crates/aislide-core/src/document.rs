@@ -408,16 +408,22 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     let slides = report_update::changes(document, &after, &former, &order);
     let places: Vec<usize> = order.iter().enumerate().filter(|(_, stand)| matches!(stand, report_update::Stand::Section(_))).map(|(place, _)| place).collect();
     let redesigned = !report_update::has_design(document, design_preset);
+    let drawn = compiled.parts.clone();
     let mut merged = crate::report_merge::merge(document, [&before.sections, &after.sections], &former, made, &mut compiled, redesigned);
     let mut overwritten = report_update::overwritten(&former, made, &compiled, &merged, &document.sources);
     report_update::warn(&before, &former, made, &overwritten, &merged, &mut compiled.issues);
     for edits in [&mut overwritten, &mut merged.kept] { edits.truncate(report_update::MOST); }
     report_update::keep_notes(document, &before, &former, made, &mut compiled);
     crate::report_reviews::carry(document, made, &before.sections, &after.sections, &mut compiled, &former, &places);
+    // The report still knows the definition of a diagram that somebody has detached.
+    let drawn: Vec<_> = compiled.parts.iter().cloned().chain(drawn).collect();
+    for next in former.iter().filter(|former| !former.stays).filter_map(|former| former.next) { crate::guided::describe_again(&mut compiled.deck.slides[next], &drawn, None); }
     let bindings = crate::report_sources::carry(document, made, &before, &after, &mut compiled, &former)?;
     crate::parts::state::replace_native(document, &mut compiled)?;
     let (deck, parts) = report_update::assemble(document, &mut compiled, &former, &order, before.title != after.title, design_preset)?;
     drop((before, after));
+    let fixed = deck.slides.iter().filter(|slide| slides.remade.iter().chain(&slides.added).any(|id| *id == slide.id) && !crate::report::designed(slide));
+    compiled.issues.extend(crate::report::misfits(&report, &deck, fixed));
     // What a slide shows is the slides as they are now: somebody can have taken a picture off one that stays.
     crate::report_pictures::name(&mut report, &deck)?;
     let change = |path: &str, value: Value| json!({"op":"add","path":path,"value":value});
@@ -483,7 +489,7 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
         None => Default::default(),
     };
     let crate::provenance::Metadata { sources, bindings, parts, references, guided_record, ids, .. } = metadata;
-    crate::parts::state::restore_generated_accessibility(&mut imported.deck, &parts);
+    crate::guided::restore_generated_accessibility(&mut imported.deck, &parts);
     let budget = crate::preflight::check_deck(&imported.deck, capacity_profile, true)?;
     warnings.extend(budget.warnings);
     let mut document = Document { capacity_profile, version: 1, id: id.to_owned(), revision: 0, hash: String::new(), ids, deck: imported.deck, sources, bindings, references, parts, report, guided_record,
@@ -577,6 +583,7 @@ fn settled(document: Verified<'_>, transaction: Transaction, settle: impl Fn(&Do
             }
             // A text that shrinks may have come from another deck, and only an opened deck of Office is read with such texts.
             crate::autofit::refit(document.origin.as_ref(), &document.deck, deck)?;
+            crate::guided::follow_descriptions(document, deck, &next.parts);
             crate::report_pictures::settle(document, next)
         });
         (result, resized.get(), set.get())

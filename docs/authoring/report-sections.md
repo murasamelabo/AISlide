@@ -69,9 +69,13 @@ When the ways with icons leave no room for the texts, the slide shows the items 
 
 Text is never made smaller than the design has it, and nothing is left out in silence. A section that fits in no way is refused with its path, such as `report.sections[4].items`, and what to do. Correct that field and send the report again.
 
+A chart and a diagram get a description for readers who do not see them, from the title of the slide and what they show, in Japanese where the slide has Japanese words and else in English. The first row of a table is declared as its header; its first cell may be empty. Both follow a change of the report and of the slide until somebody sets something else with `set_accessibility` or `set_table_headers` ([the rules](README.md#accessibility-of-managed-parts)).
+
 ## Without A Design
 
 Without a preset the seven layouts `cover`, `metrics`, `table`, `columns`, `statement`, `chart` and `process` are drawn at fixed places, in the look that they had before the design presets, with pale areas where they had boxes with a line. They have no place for `items`, `highlight`, or the details and icons of metrics, and no other layouts; a section with one of these is refused with the advice to set a preset. A date, a footer, numbers or a theme that the deck gets later leave the slides at these places, also when the report changes.
+
+These places do not follow the text. One that has no room is an issue `TEXT_OVERFLOW` with the severity `error`, which names its field, such as `report.sections[2].body[1]`, what it takes and what its place has. A text that somebody has changed on the slide is named by its element. The deck is made all the same, but an export refuses such a text: shorten it, split the section, or set a preset. A changed report names only the texts of the slides that it makes anew, so an older slide without room does not stop the change of another one.
 
 ## Changing The Report Later
 

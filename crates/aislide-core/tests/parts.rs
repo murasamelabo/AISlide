@@ -2136,3 +2136,28 @@ fn issue163_a_title_or_subtitle_that_does_not_fit_is_named_by_its_field() {
         assert!(message.contains(&format!("part {field}: text exceeds {} characters", length - 1)), "{message}");
     }
 }
+
+/// The nodes of a ring and of two columns have room for the detail of each one, also of the lowest. Without a detail there they stand where they always do.
+#[test]
+fn every_node_of_a_network_takes_a_detail() {
+    let network = |preset: &str, shape: &str, count: usize, detailed: &dyn Fn(usize) -> bool| {
+        let nodes: Vec<Value> = (0..count).map(|node| json!({"label":format!("Part {node}"),"detail":if detailed(node) {"What it does"} else {""}})).collect();
+        let edges: Vec<Value> = (1..count).map(|node| json!({"from":node - 1,"to":node,"label":""})).collect();
+        let spec = json!({"version":1,"preset":preset,"title":"Parts","data":{"kind":"network","nodes":nodes,"edges":edges}});
+        let part = execute_request(json!({"op":"create_part","id":"ring","spec":spec})).unwrap_or_else(|error| panic!("{preset} {count}: {error}"));
+        part["children"].as_array().unwrap().iter().filter(|child| child["preset"] == shape).map(|child| ["x", "y"].map(|side| child[side].as_f64().unwrap())).collect::<Vec<_>>()
+    };
+    for (preset, shape, count) in (2..=6).flat_map(|count| [("correlation/balanced", "ellipse", count), ("correlation/focus", "roundRect", count)]) {
+        let plain = network(preset, shape, count, &|_| false);
+        assert_eq!(plain.len(), count);
+        for detailed in 0..count {
+            let raised = match shape {
+                "ellipse" if count % 2 == 0 && detailed == count / 2 => 8.0,
+                "roundRect" if detailed >= 4 => 4.0,
+                _ => 0.0,
+            };
+            let nodes = network(preset, shape, count, &|node| node == detailed);
+            assert!(nodes.len() == count && nodes.iter().zip(&plain).all(|([x, y], [left, top])| x == left && (top - y - raised).abs() < 1e-9), "{preset} {count} {detailed}: {nodes:?} {plain:?}");
+        }
+    }
+}

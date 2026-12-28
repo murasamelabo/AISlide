@@ -2069,6 +2069,11 @@ fn places(document: &Value) -> Vec<[String; 3]> {
     found
 }
 
+/// What is set for the elements of a slide beside the descriptions that the core has written.
+fn by_somebody(slide: &Value) -> Value {
+    slide["review"]["accessibility"].as_object().unwrap().iter().filter(|(_, set)| set["generated"] != true).map(|(id, set)| (id.clone(), set.clone())).collect::<serde_json::Map<_, _>>().into()
+}
+
 /// The descriptions on the first slide that somebody has set.
 fn descriptions(document: &Value) -> Vec<[String; 2]> {
     let set = document["deck"]["slides"][0]["review"]["accessibility"].as_object();
@@ -2807,7 +2812,7 @@ fn the_description_of_the_box_around_an_event_does_not_go_to_another_event() {
             assert!(marks(&before).as_object().unwrap().len() > 8, "{design} {highlight:?}");
             let set = marks(&before).as_object().unwrap().iter().fold(before, |document, (id, mark)| setting(&document, id, mark.clone()));
             let output = update(&set, json!([plan(highlight, "700 hours")]));
-            assert_eq!((&output["document"]["deck"]["slides"][0]["review"]["accessibility"], codes(&output)), (&marks(&output["document"]), Vec::new()), "{design} {highlight:?}");
+            assert_eq!((by_somebody(&output["document"]["deck"]["slides"][0]), codes(&output)), (marks(&output["document"]), Vec::new()), "{design} {highlight:?}");
         }
     }
 }
@@ -2879,7 +2884,7 @@ fn the_other_steps_of_a_process_keep_what_is_set_on_them() {
             let slide = &output["document"]["deck"]["slides"][0];
             let left: serde_json::Map<String, Value> = all.iter().filter(|id| ids(slide).contains(id)).map(|id| (id.clone(), metadata(id))).collect();
             assert!(left.len() >= 2, "{names:?}");
-            assert_eq!((&slide["review"]["accessibility"], unset(&output)), (&json!(left), all.len() - left.len()), "{names:?} {kind}: {}", output["issues"]);
+            assert_eq!((by_somebody(slide), unset(&output)), (json!(left), all.len() - left.len()), "{names:?} {kind}: {}", output["issues"]);
         }
     }
 }

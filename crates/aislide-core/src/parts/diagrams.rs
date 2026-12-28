@@ -110,7 +110,10 @@ fn tree(drawing: &mut Drawing, variant: usize, data: &PartData) -> Result<()> {
 
 fn network(drawing: &mut Drawing, variant: usize, data: &PartData) -> Result<()> {
     let PartData::Network { nodes, edges }=data else {return Err(Error::Invalid("network data required".into()));};
-    let positions=if variant==0 {node_positions(nodes.len(),[576.0,292.0],[376.0,140.0])} else {(0..nodes.len()).map(|index| if variant==1 {[if index%2==0 {260.0} else {884.0},148.0+(index/2) as f64*140.0]} else {[200.0+(index%3) as f64*376.0,156.0+(index/3) as f64*260.0]}).collect()};
+    let mut positions=if variant==0 {node_positions(nodes.len(),[576.0,292.0],[376.0,140.0])} else {(0..nodes.len()).map(|index| if variant==1 {[if index%2==0 {260.0} else {884.0},148.0+(index/2) as f64*140.0]} else {[200.0+(index%3) as f64*376.0,156.0+(index/3) as f64*260.0]}).collect()};
+    // The detail of a node ends 88px below the middle of the node. Where the lowest one has a detail, all nodes stand higher by what that has no room for.
+    let foot=nodes.iter().zip(&positions).filter(|(node,_)|!node.detail.is_empty()).map(|(_,position)|position[1]+88.0).fold(512.0,f64::max);
+    for position in &mut positions {position[1]-=foot-512.0;}
     let mut occupied:Vec<_>=positions.iter().map(|position|[position[0]-106.0,position[1]-48.0,212.0,138.0]).collect();
     let mut labels=Vec::new();
     for edge in edges {

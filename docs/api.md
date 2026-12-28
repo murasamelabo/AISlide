@@ -1251,7 +1251,8 @@ gives. The width and the height of the table stay. An edit that sets the columns
 the rows itself is taken as it is.
 
 Table parts (`matrix/labeled`) record `TableHeaders::Both`
-automatically on creation and carry any existing `table_headers` setting (including
+automatically on creation, and the tables of a report and of `compose_slide`
+`TableHeaders::FirstRow`. Parts carry any existing `table_headers` setting (including
 explicit `set_table_headers` overrides) to the regenerated table slot on
 `update_part`. When `update_part`, `update_graph` or `apply_slide_revision`
 cannot rehome a child `table_headers` or `accessibility` setting (for example,
@@ -2237,15 +2238,18 @@ key names. Existing geometry/binding exclusions, including supplied map
 latitude/longitude positions, remain unchanged; coordinate authenticity and
 prose quantities still need human evidence review.
 
-Generated groups and charts receive deterministic accessibility descriptions
+The groups and charts that guided creation, a report or `compose_slide` draws
+receive deterministic accessibility descriptions
 from supplied titles, subtitles, labels, axes, categories, series/values and
-diagram connections. Descriptions omit repeated title/subtitle labels and empty
+diagram connections. Where a part has no title, that of the slide stands there. Descriptions omit repeated title/subtitle labels and empty
 connection sections. Matrix, RACI, heatmap and Harvey-matrix descriptions retain
 row/column associations rather than only listing flattened labels.
 The descriptions are written in the language of the guided input: Japanese
 text for `language: "ja"` (`題名。ラベル：利用者、アプリ。つながり：1.
 利用者からアプリへ：開く。`), and English headings for every other language
-(`Title. Labels: User; App. Connections: User -> App (open)`). A connection
+(`Title. Labels: User; App. Connections: User -> App (open)`). A report and a
+composed slide in a deck without a guided input name no language: Japanese words
+on the slide give the Japanese form. A connection
 leaves out what has no label: an unlabeled edge has no `()`, an unlabeled node
 leaves its end out (`from User (open)`, `to App (open)`; `利用者から：開く`,
 `アプリへ：開く`), and an edge between two unlabeled nodes is its label alone.
@@ -2271,7 +2275,12 @@ point for human accessibility review, not model inference or certification.
 
 Such a description carries `generated: true` in the slide's
 `review.accessibility`, and `update_part` writes the descriptions of a part's
-root group and charts again from its new definition. A description that a
+root group and charts again from its new definition. So does any other edit
+of what the description tells, such as `update_chart`, a text in the diagram,
+the title of the slide where the description begins with it, or a changed report.
+What is told from the definition alone, such as the cells of a matrix or the
+messages of a sequence, follows only the definition, and a drawing keeps its
+description after `detach_part`. A description that a
 client writes or changes is the user's: a
 `transaction` (SDK `transact` and `replaceDeck`, MCP `replace_deck` and
 `apply_transaction`), `set_accessibility` and its `apply_operations` variant
@@ -2284,9 +2293,9 @@ written back to the core's text, too: once a client has changed a description,
 `update_part` does not tell it by its text. MCP `set_accessibility` does not
 accept `generated`, and Undo restores the mark.
 The mark is not saved in the PPTX. `open_presentation` (SDK `openPresentation`,
-MCP `open_pptx`) gives it back to each description of a managed part's groups
-and charts that equals the description that the core writes from the part's
-definition, and the rules above apply from then on. The comparison accepts
+MCP `open_pptx`) gives it back to each description of a group
+or a chart that equals the description that the core writes for it,
+and the rules above apply from then on. The comparison accepts
 the Japanese and the English form, whatever the language of the deck.
 `update_part` then writes the description again: in the language of the creation
 record (`guided_record`) where the document keeps one, otherwise in the
@@ -2906,7 +2915,7 @@ latency remains workload-dependent, not constant-time.
 
 `generate` takes `input: {prompt, source_text?, slide_count, allow_remote?, max_repairs?, outline?, design_preset?, language?}`. Each outline entry is `{title, layout}`. Model configuration comes only from the host environment. `max_repairs` accepts 0 or 1, default 0; repair is a separately authorized model call for report validation, not HTTP retry. Provenance includes model, local/remote mode, source hash, duration, attempts and `verified:false`. Model output never grants filesystem/network authority. `language` (`ja` or `en`) instructs the model to write all slide text in that language. `design_preset` compiles the draft as described for `compile` and adds a `layout_budget` with per-language section and cover title character budgets to the model request; a draft that still does not fit is a validation failure eligible for the single repair.
 
-`compile` takes `report` and optional `options:{design_preset?}` and returns `{deck,issues,parts?,report}`; `parts` holds the definitions of the diagrams and `report` is the one that was given with an `id` for each section, item and metric, both for `new_document`. A picture that a slide shows is named in it by its hash. Without a preset the seven fixed layouts are produced unchanged. With a preset the deck carries only that preset's master and layouts; covers fill the title, subtitle and date line of `preset-cover` (the period and the first body line share the date line), and every other section becomes a composition in a [layout pattern](#layout-patterns):
+`compile` takes `report` and optional `options:{design_preset?}` and returns `{deck,issues,parts?,report}`; `parts` holds the definitions of the diagrams and `report` is the one that was given with an `id` for each section, item and metric, both for `new_document`. A picture that a slide shows is named in it by its hash. Without a preset the seven fixed layouts are produced unchanged, and a text without room at its place is an issue `TEXT_OVERFLOW` that names its field ([without a design](authoring/report-sections.md#without-a-design)). With a preset the deck carries only that preset's master and layouts; covers fill the title, subtitle and date line of `preset-cover` (the period and the first body line share the date line), and every other section becomes a composition in a [layout pattern](#layout-patterns):
 
 | Layout | Patterns, in the order in which they are tried where the content allows them |
 | --- | --- |

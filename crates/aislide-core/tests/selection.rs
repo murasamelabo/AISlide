@@ -437,7 +437,8 @@ fn full_synthetic_sample_remains_intact_after_structural_clipboard_roundtrips() 
     let original_pptx = export_pptx(&source).unwrap();
     assert_eq!(source.slides.len(), 12);
     let mut target = source.clone();
-    for slide in &mut target.slides { slide.elements.clear(); }
+    // What is said about an element goes with it.
+    for slide in &mut target.slides { slide.elements.clear(); slide.review = None; }
     for slide in &source.slides {
         let ids: Vec<_> = slide.elements.iter().map(|element| element.bounds().0).collect();
         let copied = apply(&source, &slide.id, &operation(json!({"op":"copy","ids":ids,"format":"keep_source_formatting"})), None).unwrap();

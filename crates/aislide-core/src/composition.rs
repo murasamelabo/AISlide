@@ -265,5 +265,6 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     if let Some(measurement) = report.measurements.iter().find(|measurement| measurement.slide_id == slide_id && measurement.overflow) {
         return Err(Error::Invalid(format!("composition text overflows {}: reduce content or split the slide; font sizes are not reduced", measurement.element_id)));
     }
+    crate::guided::describe(&mut deck.slides[index], parts, native_guard.record_language);
     complete(deck, index, &shown, spec)
 }

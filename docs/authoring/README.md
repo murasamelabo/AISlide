@@ -788,13 +788,18 @@ the part names its children:
   still reported as `image_alt_missing`; nothing treats an empty `alt` as a decoration.
 - An icon by name is written with `decorative: true` unless the input gives it an `alt`, because the label beside it says what it
   means. `check_accessibility` lists it once for a person to confirm (`decoration_meaning_unverified`), as it does every decoration.
-- Guided creation describes the groups and charts that it draws, and `update_part` writes the descriptions of the part's root group
-  and charts again from the new definition. They carry `generated: true`, which `get_deck` returns and `replace_deck` takes back
+- Guided creation, a report and `compose_slide` describe the groups and charts that they draw, by the title of the part or else of the
+  slide and what is in them. `update_part` writes the descriptions of the part's root group and charts again from the new
+  definition, and any other edit of what a description tells writes that one again. What a description has from the definition alone, such as the
+  cells of a matrix or the messages of a sequence, follows only the definition, and a drawing that was detached keeps its description. They carry `generated: true`, which `get_deck` returns and `replace_deck` takes back
   unchanged. A description changed with `replace_deck` or `set_accessibility` is the user's, even one changed back to the core's
-  text: the mark goes, and `update_part` keeps that text. The PPTX does not store the mark. Opening a presentation gives it back to
-  each description that is still exactly what the core writes from the part's definition, in the Japanese
+  text: the mark goes, and no edit changes that text. The PPTX does not store the mark. Opening a presentation gives it back to
+  each description that is still exactly what the core writes for what is there, in the Japanese
   or the English form.
-- The descriptions follow the language of the guided input. `language: "ja"` gives Japanese text
+- A report and `compose_slide` declare the first row of a table as its header (`first_row`), and a part that draws a matrix
+  declares `both`. A policy that somebody has set stays.
+- The descriptions follow the language of the guided input, and in a deck without one the words on the slide: Japanese ones give the
+  Japanese form. `language: "ja"` gives Japanese text
   (`題名。ラベル：利用者、アプリ。つながり：1. 利用者からアプリへ：開く。`); every other language gives the English form
   (`Title. Labels: User; App. Connections: User -> App (open)`). A diagram's connections leave out what has no label: an
   unlabeled edge is written without `()`, an unlabeled node leaves its end out (`from User (open)`, `to App (open)`,

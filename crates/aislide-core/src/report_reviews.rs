@@ -1,6 +1,6 @@
 ﻿//! What people have set on the slides of a report beside the elements, when some of these slides are made anew: comments, descriptions, the headers of a table and
 //! the reading order. A comment stays on its slide and a setting goes with the name of its element (`report_names`), and the caller is told what has no place any more.
-use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::{declared_headers, PartInstance}, report::{beyond_fixed, compile_like, designed, is_fixed, Arrangement, CompiledReport, ReportInput, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, report_update::Former, review::{ElementAccessibility, SlideReview}};
+use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::{headers_of, PartInstance}, report::{beyond_fixed, compile_like, designed, is_fixed, Arrangement, CompiledReport, ReportInput, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, report_update::Former, review::{ElementAccessibility, SlideReview}};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The slides of a document as its report makes them, which tells what somebody has changed or drawn there. All designs name the same things alike, but a deck that was made without a design has
@@ -153,11 +153,8 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
             }
         }
         // What the core has written itself it writes again.
-        let declared = |id: &str| parts.iter().filter(|part| part.slide_id == slide.id).find(|part| {
-            slide.elements.iter().find(|element| element.bounds().0 == part.element_id).is_some_and(|part| element_list(std::slice::from_ref(part)).iter().any(|element| element.bounds().0 == id))
-        }).and_then(|part| declared_headers(&part.spec));
         for (id, headers) in &review.table_headers {
-            let ours = declared(id) == Some(*headers);
+            let ours = headers_of(slide, parts, id) == Some(*headers);
             match now(id) {
                 // A diagram that somebody has put on the slide is not among those of the report.
                 Some(id) if ours => { own.table_headers.entry(id).or_insert(*headers); }
@@ -169,6 +166,8 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
         // Whether somebody has marked an element, or taken its mark away. The report has marked some of its pictures itself, and does so again.
         let as_made = slide_of(made, &slide.id);
         let own_marks = as_made.and_then(|slide| slide.review.as_ref()).map(|review| &review.accessibility);
+        // A description of the core whose element somebody has changed in the file has lost its mark, but its words are still those of the report.
+        let as_reported = |id: &str, metadata: &ElementAccessibility| own_marks.and_then(|marks| marks.get(id)).is_some_and(|made| ElementAccessibility { generated: metadata.generated, ..made.clone() } == *metadata);
         let marked_by_hand = |id: &str, decorative: bool| match as_made.filter(|slide| element_list(&slide.elements).iter().any(|element| element.bounds().0 == id)) {
             Some(slide) => decorative != slide.review.as_ref().and_then(|review| review.accessibility.get(id)).is_some_and(|given| given.decorative == Some(true)),
             None => decorative && known.get(id).is_none_or(|[_, base64]| { let said = said(base64); !said.is_empty() && said.iter().all(|(alt, decorative)| !decorative && !alt.trim().is_empty()) }),
@@ -178,7 +177,7 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
             None => known_by("", element_list(&slide.elements).into_iter().find(|element| element.bounds().0 == id).and_then(shown)),
         };
         // What still has its name comes first: something else can have come to the same element in another arrangement.
-        let (same, others): (Vec<_>, Vec<_>) = review.accessibility.iter().filter(|(id, metadata)| !metadata.generated && own_marks.and_then(|marks| marks.get(*id)) != Some(*metadata))
+        let (same, others): (Vec<_>, Vec<_>) = review.accessibility.iter().filter(|(id, metadata)| !metadata.generated && !as_reported(id, metadata))
             .partition(|(id, _)| names.as_ref().and_then(|names| names.next(id)).is_some_and(|(_, same)| same));
         let mut taken = BTreeSet::new();
         for (id, metadata) in same.into_iter().chain(others) {
