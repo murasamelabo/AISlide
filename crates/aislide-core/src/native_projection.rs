@@ -211,8 +211,8 @@ fn approximated<'a>(deck: &Deck, pages: &[usize], shown: Option<&crate::environm
     let mut found = [Approximation::default(), Approximation::default(), Approximation::default()];
     for &page in pages {
         let slide = deck.slides.get(page).ok_or_else(|| Error::Invalid("projection warning page index out of range".into()))?;
-        let layout = deck.design.as_ref().and_then(|design| slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first()));
-        let master = deck.design.as_ref().zip(layout).and_then(|(design, layout)| design.masters.iter().find(|master| master.id == layout.master_id));
+        let layout = deck.design.as_ref().and_then(|design| design.layout_or_first(slide.layout_id.as_deref()));
+        let master = deck.design.as_ref().zip(layout).and_then(|(design, layout)| design.master_of(layout));
         let parts = [part(0, slide.native_source_id.as_deref().unwrap_or(&slide.id)), layout.and_then(|layout| part(1, &layout.id)), master.and_then(|master| part(2, &master.id))];
         let ids = [Some(&slide.id), layout.map(|layout| &layout.id), master.map(|master| &master.id)];
         found[0].add(page, parts.iter().flatten().flat_map(|part| part.texts.iter().copied()).collect::<BTreeSet<_>>());
@@ -266,8 +266,8 @@ pub(crate) fn unresized(document: &Document) -> Result<Vec<RenderWarning>> {
     for (page, slide) in deck.slides.iter().enumerate() {
         parts.extend(index.slides.get(slide.native_source_id.as_deref().unwrap_or(&slide.id)).map(|part| (page, part, Owner::slide(page))));
         let Some(design) = &deck.design else { continue; };
-        let Some(layout) = design.layouts.iter().find(|layout| slide.layout_id.as_ref() == Some(&layout.id)).or_else(|| design.layouts.first()) else { continue; };
-        let master = design.masters.iter().find(|master| master.id == layout.master_id);
+        let Some(layout) = design.layout_or_first(slide.layout_id.as_deref()) else { continue; };
+        let master = design.master_of(layout);
         let shared = [
             index.layouts.get(&layout.id).map(|part| (part, Owner::shared("layout", &layout.id, &layout.name))),
             master.and_then(|master| Some((index.masters.get(&master.id)?, Owner::shared("master", &master.id, &master.name)))),
@@ -309,13 +309,11 @@ pub(crate) fn effects(document: &Document, pages: &[usize]) -> Result<Vec<PageEf
         let source_id = slide.native_source_id.as_deref().unwrap_or(&slide.id);
         let mut sources = Vec::new();
         if let Some(part) = index.slides.get(source_id) { sources.push((EffectSource { scope: "slide", id: slide.id.clone(), name: slide.title.clone() }, &part.effects)); }
-        let layout = deck.design.as_ref().and_then(|design| {
-            slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first())
-        });
+        let layout = deck.design.as_ref().and_then(|design| design.layout_or_first(slide.layout_id.as_deref()));
         if let (Some(design), Some(layout)) = (&deck.design, layout) {
             if let Some(part) = index.layouts.get(&layout.id) { sources.push((EffectSource { scope: "layout", id: layout.id.clone(), name: layout.name.clone() }, &part.effects)); }
             if let Some(part) = index.masters.get(&layout.master_id) {
-                let name = design.masters.iter().find(|master| master.id == layout.master_id).map(|master| master.name.clone()).unwrap_or_default();
+                let name = design.master_of(layout).map(|master| master.name.clone()).unwrap_or_default();
                 sources.push((EffectSource { scope: "master", id: layout.master_id.clone(), name }, &part.effects));
             }
         }
@@ -334,9 +332,7 @@ fn selected_warnings(deck: &Deck, pages: &[usize], index: &ProjectionIndex, show
         let slide = deck.slides.get(page).ok_or_else(|| Error::Invalid("projection warning page index out of range".into()))?;
         let source_id = slide.native_source_id.as_deref().unwrap_or(&slide.id);
         if let Some(part) = index.slides.get(source_id) { append_warning(part, page, &mut warnings); append_color_warning(part, page, &mut seen_colors, &mut warnings); }
-        let layout = deck.design.as_ref().and_then(|design| {
-            slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first())
-        });
+        let layout = deck.design.as_ref().and_then(|design| design.layout_or_first(slide.layout_id.as_deref()));
         if let Some(layout) = layout {
             let source_layout = index.layouts.get(&layout.id);
             let source_master = index.masters.get(&layout.master_id);

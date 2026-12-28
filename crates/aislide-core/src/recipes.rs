@@ -430,10 +430,7 @@ pub fn prepare(deck: &Deck, input: &RecipeInput, variant: &str) -> Result<Prepar
     let choice = PatternChoice { id: pattern_id.into(), count: None, mirror: false, message_band, lead: false };
     let composition = CompositionSpec { title: input.title.clone(), subtitle: String::new(), footer: input.source_caption.clone(), style: Default::default(), component_profile: input.component_profile, blocks: Vec::new(), pattern: Some(choice.clone()), slots, page_number: None };
     let tokens = crate::design_tokens::resolve_profile(deck, input.component_profile)?;
-    let theme = deck.design.as_ref().map_or_else(crate::design::Theme::default, |design| {
-        let layout = tokens.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first());
-        layout.map_or_else(|| design.theme.clone(), |layout| crate::design::master_theme(design, &layout.master_id).clone())
-    });
+    let theme = deck.design.as_ref().map_or_else(crate::design::Theme::default, |design| crate::design::layout_theme(design, tokens.layout_id.as_deref()).clone());
     let built = crate::composition_pattern::build(&tokens, &theme, "recipe", &crate::composition_pattern::Chrome { title: &input.title, footer: &input.source_caption, number: None, layouts: deck.design.as_ref().map_or(&[], |design| &design.layouts) }, &choice, &composition.slots)?;
     for element in &built.elements {
         if let Element::Table { font_size, .. } = element {

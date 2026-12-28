@@ -6,7 +6,7 @@
 use crate::{
     composition_blocks::{contrast, LARGE, NAME},
     composition_stage::start,
-    design::{rendered_background, slide_theme, Design, Theme},
+    design::{slide_background, slide_theme, Design, Theme},
     design_presets::{recognize_on, Version},
     design_tokens::{plain_title, BRIEFING_TITLE, PLAIN_TITLE},
     model::{Deck, Element, TextFormat},
@@ -37,7 +37,7 @@ pub(super) fn settle(previous: &Design, deck: &mut Deck, native: bool) {
         for element in &mut slide.elements {
             if let Element::Shape { id, stroke, .. } = element { if *stroke == frame && id.starts_with(&start) { stroke.clone_from(&other); } }
         }
-        let page = rendered_background(slide, Some(&design)).to_owned();
+        let page = slide_background(slide, Some(&design)).to_owned();
         let others = slide.elements.iter().any(|element| { let (id, .., height) = element.bounds(); id.strip_prefix(&start) == Some("title") && other_title(height) });
         let voice = if own && !others { ACCENT } else { SECOND };
         for index in 0..slide.elements.len() {

@@ -193,6 +193,30 @@ fn layout_geometry_and_theme_binding_propagate_without_changing_text() {
     assert_eq!(title["format"]["inherit_layout"], true);
 }
 
+/// A slide that names no layout has the first one, so its texts follow the placeholders there and are free once those are gone.
+#[test]
+fn a_slide_that_names_no_layout_follows_the_first_one() {
+    let design = execute_request(json!({"op":"design_defaults"})).unwrap();
+    let deck = execute_request(json!({"op":"update_design","deck":sample(),"design":design})).unwrap();
+    let mut deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"slide-1","layout_id":"title-content"})).unwrap();
+    deck["design"]["layouts"].as_array_mut().unwrap().swap(0, 1);
+    deck["slides"][0]["layout_id"] = json!(null);
+    let find = |deck: &Value, id: &Value| deck["slides"][0]["elements"].as_array().unwrap().iter().find(|element| &element["id"] == id).unwrap().clone();
+    let body = deck["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["format"]["placeholder"]["kind"] == "body").unwrap()["id"].clone();
+    let mut design = deck["design"].clone();
+    design["layouts"][0]["elements"][0]["x"] = json!(120);
+    let moved = execute_request(json!({"op":"update_design","deck":deck,"design":design})).unwrap();
+    let title = find(&moved, &json!("title"));
+    assert_eq!(title["x"], 120.0);
+    assert_eq!(title["format"]["inherit_layout"], true);
+    assert_eq!(title["text"], find(&deck, &json!("title"))["text"]);
+    design["layouts"][0]["elements"].as_array_mut().unwrap().truncate(1);
+    let freed = execute_request(json!({"op":"update_design","deck":moved,"design":design})).unwrap();
+    assert!(find(&freed, &body)["format"]["placeholder"].is_null());
+    assert_eq!(find(&freed, &body)["text"], find(&deck, &body)["text"]);
+    assert_eq!(find(&freed, &json!("title")), title);
+}
+
 #[test]
 fn invalid_designs_fail_before_publication() {
     let mut design = execute_request(json!({"op":"design_defaults"})).unwrap();

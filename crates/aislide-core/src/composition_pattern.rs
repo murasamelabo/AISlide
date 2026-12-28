@@ -360,12 +360,6 @@ fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_
     Ok(Built { elements, parts, part_text, box_text, layout_id: staged.layout_id, background: staged.background, decorative })
 }
 
-fn layout_theme(deck: &Deck, layout_id: Option<&str>) -> Theme {
-    let Some(design) = &deck.design else { return Theme::default() };
-    let layout = layout_id.and_then(|id| design.layouts.iter().find(|layout| layout.id == id)).or_else(|| design.layouts.first());
-    layout.map_or_else(|| design.theme.clone(), |layout| crate::design::master_theme(design, &layout.master_id).clone())
-}
-
 /// `compose_slide` in pattern mode: fills a new empty slide and registers its managed parts.
 pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, slide_id: &str, id: &str, spec: &CompositionSpec, choice: &PatternChoice, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<()> {
     if !spec.blocks.is_empty() { return Err(Error::Invalid("pattern compositions place content in slots; omit blocks".into())); }
@@ -375,7 +369,7 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     let shown = crate::composition::cleared(deck, parts, index)?;
     let tokens = crate::design_tokens::resolve_profile(deck, spec.component_profile)?;
     let layout_id = tokens.layout_id.clone().or_else(|| deck.slides[index].layout_id.clone());
-    let theme = layout_theme(deck, layout_id.as_deref());
+    let theme = deck.design.as_ref().map_or_else(Theme::default, |design| crate::design::layout_theme(design, layout_id.as_deref()).clone());
     let numbered = spec.page_number.unwrap_or(matches!(tokens.setting, Setting::Second | Setting::Plain));
     let chrome = Chrome { title: &spec.title, footer: &spec.footer, number: numbered.then_some((slide_id, index + 1)), layouts: deck.design.as_ref().map_or(&[], |design| &design.layouts) };
     let built = build(&tokens, &theme, id, &chrome, choice, &spec.slots)?;

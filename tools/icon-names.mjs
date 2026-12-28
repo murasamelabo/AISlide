@@ -107,7 +107,7 @@ function slideAfter(slide, operations, design, tokens) {
   }, slide);
 }
 
-// The theme colors of a slide and the background it shows, found as the core finds them (slide_theme and rendered_background in design.rs).
+// The theme colors of a slide and the background it shows, found as the core finds them (slide_theme and slide_background in design.rs).
 function slideColors(design, slide) {
   const layout = design?.layouts.find(({ id }) => id === slide.layout_id) ?? design?.layouts[0];
   const master = design?.masters.find(({ id }) => id === layout?.master_id);

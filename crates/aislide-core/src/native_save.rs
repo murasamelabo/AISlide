@@ -42,7 +42,7 @@ pub(crate) fn check_duplicate(document: &crate::document::Document, slide_id: &s
     let binding = document.deck.slides.iter().position(|slide| slide.id == slide_id).and_then(|index| native.slides.get(index))
         .or_else(|| native.slides.iter().find(|part| part.id == slide_id)).ok_or_else(|| Error::Unsupported("native individual copy source cannot be verified".into()))?;
     let fallback = crate::design::Theme::default();
-    let theme = document.deck.design.as_ref().map(|design| &design.theme).unwrap_or(&fallback);
+    let theme = document.deck.slides.iter().find(|slide| slide.id == slide_id).and_then(|slide| crate::design::slide_theme(slide, document.deck.design.as_ref())).unwrap_or(&fallback);
     let check = || check_copy_element(&package, binding, element, theme, (9525.0, 9525.0), true);
     check().or_else(|error| {
         // The lists and the shapes of a document of an earlier version have the measures of that one.
@@ -1616,6 +1616,10 @@ fn selection_scaled_style(xml: &str, node: Node<'_, '_>, old: &Element, next: &E
     // Preset text rectangles do not always scale linearly, and a text may have its insets from its parents, so a padding is written from the result.
     let padded = crate::model::drawing_text_insets(next).is_some() || insets(old) != insets(next);
     if let Some(body) = child(node, P, "txBody").filter(|_| padded) { text_padding_changes(xml, body, next, edits)?; }
+    // A line of the file may be thinner or thicker than one of the model, which has the end of its range for it. The line is scaled from there, and stops at
+    // the ends of that range too. The model does not have the line around a text.
+    let ((thinnest, widest), own) = (crate::scaling::strokes(next), child(node, P, "spPr").filter(|_| !matches!(next, Element::Text { .. })));
+    let bounded = |width: f64| width.clamp(thinnest * 9525.0, widest * 9525.0);
     for current in node.descendants().filter(|current| current.tag_name().namespace() == Some(A) && !current.ancestors().take_while(|ancestor| *ancestor != node).any(|ancestor| ancestor.tag_name().name() == "extLst")) {
         if ["r", "fld"].contains(&current.tag_name().name()) && child(current, A, "rPr").and_then(|properties| properties.attribute("sz")).is_none() {
             return Err(Error::Unsupported("scaled native ungroup requires explicit run font sizes".into()));
@@ -1623,15 +1627,20 @@ fn selection_scaled_style(xml: &str, node: Node<'_, '_>, old: &Element, next: &E
         for attribute in current.attributes().filter(|attribute| attribute.namespace().is_none()) {
             let factor = match (current.tag_name().name(), attribute.name()) {
                 ("bodyPr", "lIns" | "rIns" | "tIns" | "bIns") if padded => continue,
-                ("rPr" | "defRPr" | "endParaRPr", "sz" | "kern" | "spc") | ("spcPts", "val") | ("ln", "w") => scalar,
-                ("pPr", "marL" | "marR" | "indent") | ("tab", "pos") | ("bodyPr", "lIns" | "rIns") => scale[0],
+                ("rPr" | "defRPr" | "endParaRPr", "sz" | "kern" | "spc") | ("spcPts", "val") | ("ln", "w") | ("pPr", "marL" | "marR" | "indent") | ("tab", "pos") => scalar,
+                ("bodyPr", "lIns" | "rIns") => scale[0],
                 ("bodyPr", "tIns" | "bIns") => scale[1],
                 _ => continue,
             };
-            let value = attribute.value().parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| Error::Unsupported("native group style dimension".into()))? * factor;
+            let value = attribute.value().parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| Error::Unsupported("native group style dimension".into()))?;
+            let value = if attribute.name() == "w" && current.parent() == own { bounded(bounded(value) * factor) } else { value * factor };
             if !value.is_finite() || value.abs() > i32::MAX as f64 { return Err(Error::Limit("native group style dimension overflow".into())); }
-            // As the model has it: a run stops at the largest size that one can have.
-            let value = if attribute.name() == "sz" { value.min(400.0 * 75.0) } else { value };
+            // As the model has it: a run stops at the largest size that one can have, and exact spacing at the ends of its range (`Spacing::scaled`).
+            let value = match attribute.name() {
+                "sz" => value.min(400.0 * 75.0),
+                "val" => value.clamp(if current.parent().is_some_and(|parent| parent.has_tag_name((A, "lnSpc"))) { 1.0 } else { 0.0 }, 158_400.0),
+                _ => value,
+            };
             edits.push((attribute.range_value(), value.round().to_string()));
         }
     }
@@ -2352,7 +2361,7 @@ pub(crate) fn save_layouts(package: &mut Package, original: &NativeDeck, deck: &
         if scaled { crate::native_text::scale_levels(package, &binding.path, parts.levels.0, false)?; }
         // With another master, or with one that was edited, a text of the layout takes another style than the file was read with.
         let moved = scaled || reading == crate::reading::Reading::Second && before.is_some_and(|before| before.master_id != after.master_id || masters.contains(&after.master_id));
-        let templates = design.masters.iter().find(|master| moved && master.id == after.master_id).map_or(&[][..], |master| &master.elements);
+        let templates = design.master_of(after).filter(|_| moved).map_or(&[][..], |master| &master.elements);
         patch_part_with(package, binding, before.map(|before| before.elements.as_slice()).unwrap_or(&[]), &after.elements, crate::design::master_theme(design, &after.master_id), before.is_some_and(|before| before.name != after.name).then_some(after.name.as_str()), before.is_some_and(|before| before.background != after.background).then_some(after.background.as_deref()), scale, BTreeMap::new(), Some(PartTexts { reading, styles: &styles, moved, templates, page: (deck.width, deck.height) }))?;
         crate::fields::write_part(package, &binding.path, &after.elements, Some(binding))?;
         // A layout this save adds was generated with the setting.
@@ -2386,7 +2395,8 @@ fn save_slides(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<S
     for (after, binding) in deck.slides.iter().zip(&bindings) {
         let source = after.native_source_id.as_deref().unwrap_or(&after.id);
         let Some(before) = slides.get(&after.id).or_else(|| original.deck.slides.iter().find(|slide| slide.id == source)) else { continue };
-        let lid = after.layout_id.as_ref().or_else(|| design.layouts.first().map(|l| &l.id));
+        let layout = design.layout_or_first(after.layout_id.as_deref());
+        let lid = layout.map(|layout| &layout.id);
         if before.layout_id != after.layout_id {
             let path = lid.and_then(|id| topology.layouts.iter().find(|part| &part.id == id)).map(|part| &part.path).ok_or_else(|| Error::Unsupported("native slide layout missing".into()))?;
             place_slide(package, binding, &before.elements, path)?;
@@ -2400,7 +2410,7 @@ fn save_slides(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<S
         let background = background_changed.then_some(if after.inherit_background { None } else { Some(after.background.as_str()) });
         let managed = before.elements.iter().filter_map(|element| Some((element, *managed.get(&(before.id.clone(), element.bounds().0.into()))?)))
             .flat_map(|(element, own)| crate::model::element_list(std::slice::from_ref(element)).into_iter().map(move |element| (element.bounds().0.into(), own))).collect();
-        patch_part_with(package, binding, &before.elements, &after.elements, crate::design::slide_theme(after, Some(design)).unwrap_or(&design.theme), (before.title != after.title).then_some(after.title.as_str()), background, scale, managed, Some(PartTexts { reading, styles: &styles, moved: before.layout_id != after.layout_id || lid.is_some_and(|id| restyled.contains(id)), templates: lid.and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).map_or(&[], |layout| layout.elements.as_slice()), page: (deck.width, deck.height) }))?;
+        patch_part_with(package, binding, &before.elements, &after.elements, crate::design::slide_theme(after, Some(design)).unwrap_or(&design.theme), (before.title != after.title).then_some(after.title.as_str()), background, scale, managed, Some(PartTexts { reading, styles: &styles, moved: before.layout_id != after.layout_id || lid.is_some_and(|id| restyled.contains(id)), templates: layout.map_or(&[], |layout| layout.elements.as_slice()), page: (deck.width, deck.height) }))?;
         if before.hide_master_graphics != after.hide_master_graphics {
             let xml = package.text(&binding.path)?.to_owned(); let document = parse(&xml)?; let mut edits = Vec::new(); set_attribute(&xml, document.root_element(), "showMasterSp", if after.hide_master_graphics { "0" } else { "1" }, &mut edits)?; package.replace_part(&binding.path, apply(xml, edits)?)?;
         }

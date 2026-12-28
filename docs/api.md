@@ -1241,7 +1241,11 @@ normalizes child geometry and its view dimensions recursively, but leaves
 fonts and strokes unchanged. A `transaction` that changes the frame of a group
 and not its view, as dragging its corner in Studio does, scales everything in it
 instead, like `resize` of `edit_selection`; where a text would become too small
-or the file protects it, the frames alone change. Managed parts keep their view.
+or the file protects it, the frames alone change. In what is scaled, frames
+and paddings take the factor of each side, and text sizes, lines, indents, tab
+stops and exact spacing the smaller of the two, as with
+[`scale` of a page](#page-size). A line gets no wider than 20 px, and a connector
+no thinner than 0.5 px. Managed parts keep their view.
 Absolute table column/row tracks scale
 proportionally; relative tracks retain their proportions. Text-frame edits
 detach layout inheritance. Locked/hidden targets or traversed parent groups

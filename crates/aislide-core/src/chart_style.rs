@@ -968,7 +968,7 @@ impl Page {
     /// The page for charts that have a text size.
     pub fn of(deck: &Deck, slide: &Slide) -> Self {
         let design = deck.design.as_ref();
-        Self { theme: crate::design::slide_theme(slide, design).cloned().unwrap_or_default(), background: crate::design::rendered_background(slide, design).to_owned(), caption: 0.0 }
+        Self { theme: crate::design::slide_theme(slide, design).cloned().unwrap_or_default(), background: crate::design::slide_background(slide, design).to_owned(), caption: 0.0 }
     }
     pub fn with(self, caption: f64) -> Self { Self { caption, ..self } }
 
@@ -1047,9 +1047,9 @@ pub(crate) fn settle_deck(document: &crate::document::Document, deck: &mut Deck)
         let slide = &deck.slides[index];
         let before = document.deck.slides.get(index).filter(|before| before.id == slide.id).or_else(|| document.deck.slides.iter().find(|before| before.id == slide.id));
         if !styled(&slide.elements) && !before.is_some_and(|before| styled(&before.elements)) { continue; }
-        let earlier: BTreeMap<&str, (&Element, &str)> = before.map(|before| grounds(&before.elements, crate::design::rendered_background(before, document.deck.design.as_ref()))).unwrap_or_default().into_iter().map(|chart| (chart.0.bounds().0, chart)).collect();
+        let earlier: BTreeMap<&str, (&Element, &str)> = before.map(|before| grounds(&before.elements, crate::design::slide_background(before, document.deck.design.as_ref()))).unwrap_or_default().into_iter().map(|chart| (chart.0.bounds().0, chart)).collect();
         let repainted = before.is_none_or(|before| palette(&document.deck, before) != palette(deck, slide));
-        let touched: BTreeSet<String> = grounds(&slide.elements, crate::design::rendered_background(slide, deck.design.as_ref())).into_iter().filter(|(chart, ground)| match earlier.get(chart.bounds().0) {
+        let touched: BTreeSet<String> = grounds(&slide.elements, crate::design::slide_background(slide, deck.design.as_ref())).into_iter().filter(|(chart, ground)| match earlier.get(chart.bounds().0) {
             Some((was, beneath)) => (has_look(chart) || has_look(was)) && (repainted || beneath != ground || !alike(was, chart)),
             None => has_look(chart),
         }).map(|(chart, _)| chart.bounds().0.to_owned()).collect();

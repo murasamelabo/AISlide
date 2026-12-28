@@ -3370,6 +3370,23 @@ fn a_date_or_a_theme_leaves_the_slides_of_a_report_without_a_design_at_their_pla
     assert!(!codes(&update(&output["document"], more)).contains(&"DESIGN_ARRANGEMENT_PLAIN"));
 }
 
+/// The master of a design can have a theme of its own. White words cannot be read on this accent, so the header of a table that a changed report brings is dark.
+#[test]
+fn a_changed_report_is_made_for_the_theme_of_its_master() {
+    let quays = |ships: &str| json!({"title": "Quays", "layout": "table", "rows": [["Quay", "Ships"], ["North", ships]]});
+    let heads = |document: &Value| {
+        let table = elements(&document["deck"]["slides"][0]).into_iter().find(|element| element["type"] == "table").unwrap();
+        table["format"]["cells"].as_array().unwrap().iter().filter(|cell| cell["row"] == 0).map(|cell| cell["style"]["text_style"]["color"].clone()).collect::<Vec<_>>()
+    };
+    let before = made(&quays("12"), "trust");
+    assert_eq!(heads(&before), [json!(null), json!(null)]);
+    let mut theme = before["deck"]["design"]["theme"].clone();
+    theme["colors"]["accent1"] = json!("FFC000");
+    let deck = execute_request(json!({"op":"set_master_theme","deck":before["deck"],"master_id":"preset-master","theme":theme})).unwrap();
+    let output = update(&edited(&before, vec![json!({"op":"replace","path":"/deck","value":deck})]), json!([quays("14")]));
+    assert_eq!(heads(&output["document"]), [json!("@dk1"), json!("@dk1")]);
+}
+
 /// The slides of a long table can have titles that differ in a month or in a day of the week alone. A row that has come to the next slide keeps its links there.
 #[test]
 fn the_links_of_a_long_table_go_along_where_only_a_month_tells_its_slides_apart() {

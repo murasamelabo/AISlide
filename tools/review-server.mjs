@@ -320,7 +320,7 @@ function showsPageNumber(deck, slide) {
 }
 
 // The fields of a slide that the core draws its image from (render_with_effect_policy and slide_layers in
-// crates/aislide-core/src/render.rs, rendered_background and slide_theme in crates/aislide-core/src/design.rs): its elements, its
+// crates/aislide-core/src/render.rs, slide_background and slide_theme in crates/aislide-core/src/design.rs): its elements, its
 // background and whether it takes that of its layout or master instead, its layout, and whether it hides the graphics of both. Its
 // ID, title, notes, review data and native source are not drawn.
 export const DRAWN_SLIDE_FIELDS = Object.freeze(['elements', 'background', 'inherit_background', 'layout_id', 'hide_master_graphics']);
