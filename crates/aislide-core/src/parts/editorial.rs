@@ -26,8 +26,6 @@ pub struct RoadmapPhase {
 pub struct IconColumn {
     #[schemars(length(min = 1, max = 48))] pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 200))] pub detail: String,
-    /// Legacy compatibility only; only an empty array is accepted. Omit for new parts.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] #[schemars(length(max = 0), extend("deprecated" = true))] pub detail_emphasis: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub icon: Option<GraphIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub accent: Option<String>,
 }
@@ -86,7 +84,6 @@ pub(super) fn validate(data: &PartData) -> Result<()> {
             for item in items {
                 field(&item.label, 48, "icon column label", true)?;
                 field(&item.detail, 200, "icon column detail", false)?;
-                if !item.detail_emphasis.is_empty() { return Err(Error::Unsupported("icon columns do not draw detail_emphasis; use list/icon-rows to emphasize a phrase".into())); }
                 if let Some(icon) = &item.icon { crate::graphs::validate_icon(icon)?; }
                 colors(&[&item.accent])?;
             }

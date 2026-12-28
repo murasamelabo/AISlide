@@ -14,7 +14,6 @@ const PROBE_COUNT: usize = 60;
 const ALLOWED: &[(&str, &[&str], &str)] = &[
     // The count is not the rule that rejects the probe.
     ("GraphIcon.base64", &["text-over"], "the decoder limits image bytes (1 MiB) and does not name the base64 length; issue61_graph_icon_schema_tracks_the_struct_and_core_rejects_asset_handles checks it"),
-    ("IconColumn.detail_emphasis", &["list-over"], "deprecated and published as maxItems 0; any entry is rejected as Unsupported, which names no count (issue61_part_catalog_schema_matches_icon_column_graph_icon_and_body_size_limits checks it)"),
     ("PartSpec.title", &["text-min-unpublished"], "only the interactive presets require a title; the other presets accept an empty one, so no minLength can be published for the shared spec"),
     // Cloning the last item reaches the count but breaks another rule.
     ("IconRow.detail_emphasis", &["list-max"], "emphasized phrases of one row may not overlap, and the cloned phrases overlap"),

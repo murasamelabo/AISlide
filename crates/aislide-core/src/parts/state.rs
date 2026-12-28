@@ -571,7 +571,7 @@ pub(crate) fn declare_decoration(review: &mut Option<crate::review::SlideReview>
     }
 }
 
-/// The headers that the tables of a part have by its structure: `matrix/labeled` and `contrast/labeled` draw column headings across the first row and row
+/// The headers that the tables of a part have by its structure: `matrix/labeled` draws column headings across the first row and row
 /// headings down the first column.
 pub(crate) fn declared_headers(spec: &PartSpec) -> Option<crate::review::TableHeaders> {
     matches!(spec.data, super::PartData::Matrix { .. }).then_some(crate::review::TableHeaders::Both)

@@ -633,14 +633,13 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 		}
 		return catalog;
 	}
-	// What the page lists of each preset, in the order of the catalog: no example, no schema. A deprecated preset is not offered anew, but its
-	// ID stays valid in a request.
+	// What the page lists of each preset, in the order of the catalog: no example, no schema.
 	async function partList() {
 		const known = await partCatalog();
 		return {
 			note: 'The sample pictures draw the synthetic examples of the catalog; they show the form of each part, not facts.',
 			max_per_request: REVIEW_LIMITS.parts,
-			presets: [...known.values()].filter(({ deprecated }) => !deprecated).map(({ id, name, category, category_name, family, use_when, avoid_when }) => ({ id, name, category, category_name, family, use_when, avoid_when })),
+			presets: [...known.values()].map(({ id, name, category, category_name, family, use_when, avoid_when }) => ({ id, name, category, category_name, family, use_when, avoid_when })),
 		};
 	}
 	// The presets that a request of the user carries: IDs of part_catalog, at most REVIEW_LIMITS.parts, each once. Undefined when the request

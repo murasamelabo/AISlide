@@ -621,22 +621,20 @@ fn issue57_agenda_rail_and_fact_columns_support_body_size_and_detailed_overflow_
 
 #[test]
 fn issue61_part_catalog_schema_matches_icon_column_graph_icon_and_body_size_limits() {
-    // Compile-time check: IconColumn is public and constructible, including its legacy field, from outside the crate.
+    // Compile-time check: IconColumn is public and constructible from outside the crate.
     let _column = aislide_core::parts::IconColumn {
         label: "Item".into(),
         detail: String::new(),
-        detail_emphasis: Vec::new(),
         icon: None,
         accent: None,
     };
     let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
     let defs = catalog["schema"].get("$defs").or_else(|| catalog["schema"].get("definitions")).unwrap();
 
-    // 1. IconColumn is distinct from IconRow, accepts only the legacy empty detail_emphasis, and bounds label to 1..=48 scalars.
+    // 1. IconColumn is distinct from IconRow, has no detail_emphasis, and bounds label to 1..=48 scalars.
     assert!(defs.get("IconColumn").is_some(), "missing IconColumn in part_catalog schema");
     assert_eq!(defs["IconColumn"]["additionalProperties"], false);
-    assert_eq!(defs["IconColumn"]["properties"]["detail_emphasis"]["maxItems"], 0);
-    assert_eq!(defs["IconColumn"]["properties"]["detail_emphasis"]["deprecated"], true);
+    assert!(defs["IconColumn"]["properties"].get("detail_emphasis").is_none());
     assert_eq!(defs["IconColumn"]["properties"]["label"]["minLength"], 1);
     assert_eq!(defs["IconColumn"]["properties"]["label"]["maxLength"], 48);
     assert_eq!(defs["IconColumn"]["properties"]["detail"]["maxLength"], 200);
@@ -651,15 +649,12 @@ fn issue61_part_catalog_schema_matches_icon_column_graph_icon_and_body_size_limi
     assert!(create(&valid_col).is_ok());
     valid_col["data"]["items"][0]["label"] = json!("a".repeat(49));
     assert!(create(&valid_col).unwrap_err().contains("48"));
-    let mut with_empty_emphasis = example("list-horizontal/icon-columns");
-    with_empty_emphasis["data"]["items"][0]["detail_emphasis"] = json!([]);
-    assert!(create(&with_empty_emphasis).is_ok(), "legacy empty detail_emphasis remains readable");
-    let parsed: aislide_core::parts::PartSpec = serde_json::from_value(with_empty_emphasis.clone()).unwrap();
-    let normalized = serde_json::to_value(parsed).unwrap();
-    assert!(normalized["data"]["items"][0].get("detail_emphasis").is_none(), "legacy detail_emphasis is removed when serialized");
-    let mut with_emphasis = example("list-horizontal/icon-columns");
-    with_emphasis["data"]["items"][0]["detail_emphasis"] = json!(["phrase"]);
-    assert!(create(&with_emphasis).unwrap_err().contains("Unsupported: icon columns do not draw detail_emphasis"), "the rejection keeps its Unsupported category");
+    for phrases in [json!([]), json!(["phrase"])] {
+        let mut with_emphasis = example("list-horizontal/icon-columns");
+        with_emphasis["data"]["items"][0]["detail_emphasis"] = phrases;
+        let error = create(&with_emphasis).unwrap_err();
+        assert!(error.contains("unknown field") && error.contains("detail_emphasis"), "{error}");
+    }
 
     // 2. The catalogs core returns describe the inline GraphIcon only; MCP adds the asset handle to the schema it republishes.
     let graph_catalog = execute_request(json!({"op":"graph_catalog"})).unwrap();

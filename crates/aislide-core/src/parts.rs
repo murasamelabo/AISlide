@@ -481,7 +481,8 @@ pub(super) fn validate_spec(spec: &PartSpec) -> Result<(&str, usize)> {
     let variant = ["balanced", "focus", "labeled"].iter().position(|candidate| *candidate == variant)
         .or_else(|| catalog::OPEN_LISTS.iter().any(|entry| entry.0 == category && entry.1 == variant).then_some(3))
         .ok_or_else(|| unknown_preset("variant", &spec.preset, category))?;
-    if !catalog::CATEGORIES.iter().any(|entry| entry.0 == category) { return Err(unknown_preset("category", &spec.preset, category)); }
+    let Some((_, _, names)) = catalog::CATEGORIES.iter().find(|entry| entry.0 == category) else { return Err(unknown_preset("category", &spec.preset, category)); };
+    if names.get(variant).is_some_and(Option::is_none) { return Err(unknown_preset("variant", &spec.preset, category)); }
     validate_data(&spec.data)?;
     Ok((category, variant))
 }

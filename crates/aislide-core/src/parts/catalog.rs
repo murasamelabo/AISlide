@@ -1,43 +1,44 @@
 ﻿use super::{PartSpec, PartData};
 use serde_json::{json, Value};
 
-pub(super) const CATEGORIES: &[(&str, &str, [&str; 3])] = &[
-    ("pie-chart","Pie / doughnut",["Doughnut overview","Full pie","Composition ledger"]),
-    ("vertical-bar-graph","Column chart",["Balanced columns","Metric focus","Data ledger"]),
-    ("add-vertical-bar-graph","Stacked columns",["Stack overview","Series focus","Composition ledger"]),
-    ("100-add-vertical-bar-graph","100% stacked columns",["Share overview","Share focus","Raw data ledger"]),
-    ("horizontal-bar-graph","Bar chart",["Balanced bars","Metric focus","Data ledger"]),
-    ("area-graph","Area chart",["Area overview","Trend focus","Data ledger"]),
-    ("water-fall","Waterfall",["Running bridge","Total emphasis","Change ledger"]),
-    ("line-graph","Line chart",["Trend overview","Latest value","Data ledger"]),
-    ("infographic","Pictogram",["Unit dots","Unit tiles","Progress strips"]),
-    ("scatter","Scatter plot",["Numeric axes","Point focus","Coordinate ledger"]),
-    ("tree","Tree",["Hierarchy blocks","Branch columns","Hierarchy outline"]),
-    ("pyramid","Pyramid",["Tiered pyramid","Inverted funnel","Pyramid annotations"]),
-    ("flow","Horizontal flow",["Stage panels","Chevron ribbon","Process columns"]),
-    ("vertical-flow","Vertical flow",["Downward panels","Arrow stages","Numbered lanes"]),
-    ("cycle","Cycle",["Segmented cycle","Cycle with hub","Cycle ledger"]),
-    ("before-after","Before / after",["Side-by-side","Transition arrow","Paired rows"]),
-    ("map","Geographic map",["Global locations","Proportional markers","Location ledger"]),
-    ("puzzle","Puzzle / honeycomb",["Honeycomb row","Hexagon cluster","Interlocking blocks"]),
-    ("radiation","Radial",["Hub and spokes","Orbit nodes","Hub annotations"]),
-    ("correlation","Relationship",["Circular network","Two-column network","Tiered network"]),
-    ("matrix","Matrix",["Labeled grid","Quadrant emphasis","Comparison table"]),
-    ("venn","Venn",["Two-set overlap","Three-set overlap","Intersection focus"]),
-    ("cross","Formula",["Addition","Multiplication","Equation ledger"]),
-    ("set","Small groups",["Group columns","Group rows","Grouped circles"]),
-    ("list-set","Many groups",["Category grid","Category lanes","Directory columns"]),
-    ("contrast","Item comparison",["Side-by-side rows","Highlighted alternative","Comparison table"]),
-    ("scale-contrast","Scale comparison",["Area-scaled circles","Proportional lengths","Area-scaled squares"]),
-    ("grow","TAM / SAM / SOM",["Nested circles","Nested rectangles","Shared baseline"]),
-    ("layer","Layers",["Stacked bands","Offset planes","Layer annotations"]),
-    ("triangle","Triangle",["Three corners","Triangular sectors","Three-sided relationship"]),
-    ("step","Steps",["Staircase","Step milestones","Step annotations"]),
-    ("gantt-chart","Gantt chart",["Schedule bars","Progress schedule","Milestone schedule"]),
-    ("list","Vertical list",["Numbered rows","Accent rail","Two-column list"]),
-    ("list-horizontal","Horizontal list",["Editorial columns","Numbered columns","Accent bands"]),
-    ("list-enumeration","Enumeration",["Label grid","Indexed grid","Two-column index"]),
-    ("ranking","Ranking",["Ranked bars","Podium","Rank ledger"]),
+/// ID and name of each category, and the names of its presets `balanced`, `focus` and `labeled`: `None` where it has no such preset.
+pub(super) const CATEGORIES: &[(&str, &str, [Option<&str>; 3])] = &[
+    ("pie-chart","Pie / doughnut",[Some("Doughnut overview"),Some("Full pie"),Some("Composition ledger")]),
+    ("vertical-bar-graph","Column chart",[Some("Balanced columns"),Some("Metric focus"),Some("Data ledger")]),
+    ("add-vertical-bar-graph","Stacked columns",[Some("Stack overview"),Some("Series focus"),Some("Composition ledger")]),
+    ("100-add-vertical-bar-graph","100% stacked columns",[Some("Share overview"),Some("Share focus"),Some("Raw data ledger")]),
+    ("horizontal-bar-graph","Bar chart",[Some("Balanced bars"),Some("Metric focus"),Some("Data ledger")]),
+    ("area-graph","Area chart",[Some("Area overview"),Some("Trend focus"),Some("Data ledger")]),
+    ("water-fall","Waterfall",[Some("Running bridge"),Some("Total emphasis"),Some("Change ledger")]),
+    ("line-graph","Line chart",[Some("Trend overview"),Some("Latest value"),Some("Data ledger")]),
+    ("infographic","Pictogram",[Some("Unit dots"),Some("Unit tiles"),None]),
+    ("scatter","Scatter plot",[Some("Numeric axes"),Some("Point focus"),Some("Coordinate ledger")]),
+    ("tree","Tree",[Some("Hierarchy blocks"),Some("Branch columns"),Some("Hierarchy outline")]),
+    ("pyramid","Pyramid",[Some("Tiered pyramid"),Some("Inverted funnel"),Some("Pyramid annotations")]),
+    ("flow","Horizontal flow",[Some("Stage panels"),Some("Chevron ribbon"),Some("Process columns")]),
+    ("vertical-flow","Vertical flow",[Some("Downward panels"),Some("Arrow stages"),Some("Numbered lanes")]),
+    ("cycle","Cycle",[Some("Segmented cycle"),Some("Cycle with hub"),Some("Cycle ledger")]),
+    ("before-after","Before / after",[Some("Side-by-side"),Some("Transition arrow"),Some("Paired rows")]),
+    ("map","Geographic map",[Some("Global locations"),Some("Proportional markers"),Some("Location ledger")]),
+    ("puzzle","Puzzle / honeycomb",[Some("Honeycomb row"),Some("Hexagon cluster"),Some("Interlocking blocks")]),
+    ("radiation","Radial",[Some("Hub and spokes"),None,Some("Hub annotations")]),
+    ("correlation","Relationship",[Some("Circular network"),Some("Two-column network"),Some("Tiered network")]),
+    ("matrix","Matrix",[Some("Labeled grid"),Some("Quadrant emphasis"),Some("Comparison table")]),
+    ("venn","Venn",[Some("Two-set overlap"),Some("Three-set overlap"),Some("Intersection focus")]),
+    ("cross","Formula",[Some("Addition"),Some("Multiplication"),Some("Equation ledger")]),
+    ("set","Small groups",[Some("Group columns"),Some("Group rows"),Some("Grouped circles")]),
+    ("list-set","Many groups",[Some("Category grid"),Some("Category lanes"),Some("Directory columns")]),
+    ("contrast","Item comparison",[None,None,None]),
+    ("scale-contrast","Scale comparison",[Some("Area-scaled circles"),None,Some("Area-scaled squares")]),
+    ("grow","TAM / SAM / SOM",[Some("Nested circles"),Some("Nested rectangles"),None]),
+    ("layer","Layers",[Some("Stacked bands"),Some("Offset planes"),Some("Layer annotations")]),
+    ("triangle","Triangle",[Some("Three corners"),Some("Triangular sectors"),None]),
+    ("step","Steps",[Some("Staircase"),Some("Step milestones"),Some("Step annotations")]),
+    ("gantt-chart","Gantt chart",[Some("Schedule bars"),Some("Progress schedule"),None]),
+    ("list","Vertical list",[Some("Numbered rows"),Some("Accent rail"),Some("Two-column list")]),
+    ("list-horizontal","Horizontal list",[Some("Editorial columns"),Some("Numbered columns"),Some("Accent bands")]),
+    ("list-enumeration","Enumeration",[Some("Label grid"),Some("Indexed grid"),Some("Two-column index")]),
+    ("ranking","Ranking",[Some("Ranked bars"),Some("Podium"),Some("Rank ledger")]),
 ];
 
 pub(super) const OPEN_LISTS: &[(&str, &str, &str, &str, &str)] = &[
@@ -46,21 +47,10 @@ pub(super) const OPEN_LISTS: &[(&str, &str, &str, &str, &str)] = &[
     ("list-enumeration", "grid", "Open text grid", "2-8 unordered peers with short labels and descriptions; group by whitespace, not item colors.", "Steps, ranks or categories that need an explicit relationship; choose the matching diagram instead."),
 ];
 
-/// Presets that documents keep and that are no longer offered, each with the one to use instead: it draws the same bars, shapes or cells, or
-/// says more about the same thing. It takes the same data; only the schedule takes dates in place of named periods.
-const RETIRED: &[(&str, &str)] = &[
-    ("contrast/balanced", "matrix/balanced"), ("contrast/focus", "matrix/focus"), ("contrast/labeled", "matrix/labeled"),
-    ("scale-contrast/focus", "ranking/balanced"), ("grow/labeled", "ranking/balanced"), ("infographic/labeled", "ranking/balanced"),
-    ("triangle/labeled", "triangle/balanced"), ("radiation/focus", "radiation/balanced"), ("gantt-chart/labeled", "gantt-chart/schedule"),
-];
-
-/// Adds to an entry what helps to choose: the mark of a preset that is no longer offered, or a name and a use that say what it is for.
+/// Adds to an entry what helps to choose: a name and a use that say what it is for.
 fn guide(mut entry: Value) -> Value {
     let id = entry["id"].as_str().unwrap_or_default().to_owned();
-    if let Some((_, replacement)) = RETIRED.iter().find(|(retired, _)| *retired == id) {
-        entry["deprecated"] = json!(true);
-        entry["replacement"] = json!(replacement);
-    } else if entry["family"] == "Charts" && id.ends_with("/labeled") {
+    if entry["family"] == "Charts" && id.ends_with("/labeled") {
         let shown = if id == "water-fall/labeled" { "running totals" } else { "data table" };
         entry["name"] = json!(format!("{} with {shown}", entry["category_name"].as_str().unwrap_or_default()));
     } else if id == "interactive/map" {
@@ -74,10 +64,11 @@ fn guide(mut entry: Value) -> Value {
 
 pub fn catalog() -> Value {
     let mut presets: Vec<_> = CATEGORIES.iter().enumerate().flat_map(|(index,(category,name,names))| {
-        ["balanced","focus","labeled"].into_iter().enumerate().map(move |(variant,suffix)| {
+        ["balanced","focus","labeled"].into_iter().zip(names).enumerate().filter_map(move |(variant,(suffix,preset_name))| {
+            let preset_name = (*preset_name)?;
             let id = format!("{category}/{suffix}");
             let example = PartSpec { version:1,preset:id.clone(),title:(*name).into(),subtitle:"Synthetic example".into(),data:example(category,variant),layout:None };
-            json!({"id":id,"category":category,"category_name":name,"name":names[variant],"family":if index<10 {"Charts"} else {"Diagrams"},"example":example})
+            Some(json!({"id":id,"category":category,"category_name":name,"name":preset_name,"family":if index<10 {"Charts"} else {"Diagrams"},"example":example}))
         })
     }).collect();
     presets.extend(OPEN_LISTS.iter().map(|(category, variant, name, use_when, avoid_when)| {
@@ -320,7 +311,7 @@ fn example(category: &str, variant: usize) -> PartData {
         ]}),
         "tree" => json!({"kind":"tree","nodes":[{"id":"root","label":"Strategy"},{"id":"one","label":"Product","parent":"root"},{"id":"two","label":"Operations","parent":"root"},{"id":"three","label":"Experience","parent":"one"},{"id":"four","label":"Platform","parent":"one"}]}),
         "correlation" => json!({"kind":"network","nodes":[{"label":"Customers"},{"label":"Platform"},{"label":"Partners"},{"label":"Operations"}],"edges":[{"from":0,"to":1,"label":"Request"},{"from":1,"to":2,"label":"Connect"},{"from":2,"to":3,"label":"Deliver"},{"from":3,"to":0,"label":"Support"}]}),
-        "matrix" | "contrast" => json!({"kind":"matrix","rows":["Speed","Control"],"columns":["Option A","Option B"],"cells":[["High","Medium"],["Shared","Dedicated"]]}),
+        "matrix" => json!({"kind":"matrix","rows":["Speed","Control"],"columns":["Option A","Option B"],"cells":[["High","Medium"],["Shared","Dedicated"]]}),
         "set" | "list-set" => { let length = if category=="set" {3} else {6}; json!({"kind":"groups","groups":(0..length).map(|index| json!({"label":format!("Domain {}",index+1),"items":["Plan","Build","Measure"]})).collect::<Vec<_>>()}) }
         "gantt-chart" => json!({"kind":"timeline","periods":["Jan","Feb","Mar","Apr","May","Jun"],"tasks":[{"label":"Discover","start":0,"end":2,"progress":1},{"label":"Design","start":1,"end":3,"progress":0.7},{"label":"Build","start":2,"end":5,"progress":0.35},{"label":"Launch","start":4,"end":6,"progress":0}]}),
         "water-fall" => json!({"kind":"waterfall","unit":"Units","steps":[{"label":"Start","value":100,"total":true},{"label":"Growth","value":30},{"label":"Cost","value":-20},{"label":"Mix","value":10},{"label":"Finish","value":120,"total":true}]}),

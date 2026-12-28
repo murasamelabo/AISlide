@@ -355,8 +355,7 @@ export type ComparisonPanel = { label: string; items: ComparisonPanelItem[]; fil
 export type PartMessage = { text: string; detail?: string; fill?: string | null; color?: string | null }
 export type IconCard = { label: string; caption?: string; detail?: string; points?: string[]; tag?: string; icon?: GraphIcon | null; accent?: string | null }
 export type IconRow = { label: string; detail?: string; detail_emphasis?: string[]; icon?: GraphIcon | null; accent?: string | null }
-/** Backward compatibility only; new inputs should omit this empty-only field. */
-export type IconColumn = Omit<IconRow, 'detail_emphasis'> & { detail_emphasis?: [] }
+export type IconColumn = Omit<IconRow, 'detail_emphasis'>
 export type ShiftRow = { from: string; to: string; caption?: string; detail?: string }
 export type StepCard = { label: string; detail?: string; points?: string[]; outcome?: string; image?: GraphIcon | null; icon?: GraphIcon | null }
 export type EditorialStep = { label: string; detail?: string }
@@ -473,8 +472,8 @@ export type PartData =
   | { kind: 'diagram'; graph: GraphSpec }
 export type PartLayout = Frame & { show_title?: boolean; fit?: 'stretch' | 'contain' }
 export type PartSpec = { version: 1; preset: string; title: string; subtitle?: string; data: PartData; layout?: PartLayout | null }
-/** `deprecated` marks a preset that keeps working for the documents that have it and is no longer offered; `replacement` is the preset to use instead. `boxes` marks a preset whose boxes look like the cards of the deck's design (`PartLook`), `signals` one that says by a color which values are good and which are bad, and `centered` one whose words stand in the middle of their boxes. */
-export type PartPreset = { id: string; category: string; category_name: string; name: string; family: 'Charts' | 'Diagrams'; example: PartSpec; recommended?: boolean; specialized?: boolean; boxes?: boolean; signals?: boolean; centered?: boolean; deprecated?: boolean; replacement?: string; use_when?: string; avoid_when?: string; keywords?: string[] }
+/** `boxes` marks a preset whose boxes look like the cards of the deck's design (`PartLook`), `signals` one that says by a color which values are good and which are bad, and `centered` one whose words stand in the middle of their boxes. */
+export type PartPreset = { id: string; category: string; category_name: string; name: string; family: 'Charts' | 'Diagrams'; example: PartSpec; recommended?: boolean; specialized?: boolean; boxes?: boolean; signals?: boolean; centered?: boolean; use_when?: string; avoid_when?: string; keywords?: string[] }
 /** A part the catalog lists outside its presets: `diagram/custom`, the managed graph, found by what it shows (`keywords`) rather than by a fixed layout. `part_catalog` with a `query` or `preset_id` returns it first. */
 export type RelatedPart = PartPreset & { keywords: string[]; see: string[] }
 export type PartCatalog = { version: 1; presets: PartPreset[]; related?: RelatedPart[]; schema: unknown; style: string; default_bounds: Omit<Bounds, 'id'> }

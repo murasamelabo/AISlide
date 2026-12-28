@@ -320,7 +320,7 @@ overflow. Do not replace facts or drop qualifiers to make a layout fit.
 | `flow/open-steps` | `open_steps`: 2-5 `steps:{label<=48, detail<=160}`, optional `accent`; common horizontal axis |
 | `vertical-flow/rail` | `rail_steps`: the same fields and count; vertical rail with aligned explanations |
 | `flow/roadmap` | `roadmap`: 2-4 `phases:{period<=24 (one line), label<=48, detail<=160, points<=4x80, outcome<=64}`, optional `accent` |
-| `list-horizontal/icon-columns` | `icon_columns`: 2-4 `items:{label<=48, detail<=200, icon?, accent?}` (`IconColumn`), no enclosing cards. Do not send `detail_emphasis`; use `list/icon-rows` for inline phrase emphasis |
+| `list-horizontal/icon-columns` | `icon_columns`: 2-4 `items:{label<=48, detail<=200, icon?, accent?}` (`IconColumn`), no enclosing cards. They have no `detail_emphasis`; use `list/icon-rows` for inline phrase emphasis |
 | `list-horizontal/fact-columns` | `fact_columns`: 2-6 `items:{value<=24 (text), label<=48, unit<=12, detail<=160, qualifier<=100}`, optional `columns` 2-3 (max two rows) and `accent` |
 | `list-horizontal/image-columns` | `image_columns`: 2-4 `items:{image, label<=48, detail<=160, caption<=80}`; approved images contain without cropping |
 | `flow/sequence` | `sequence`: `participants` 2-6 `{id, label<=24}`, `messages` 1-12 in order `{from, to, label<=40 (required, one line), reply}`; `from`/`to` are participant IDs, the same ID in both draws a loop beside that lifeline, `reply: true` a dashed return arrow |

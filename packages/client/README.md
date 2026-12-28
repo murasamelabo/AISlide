@@ -268,7 +268,7 @@ Notes and complete creation records need privacy review before redistribution: `
 
 ## Metadata Parts
 
-The catalog contains 111 original layouts across 36 categories, each with a typed synthetic example. The original 108 recipes are retained. New `list/rows`, `list-horizontal/columns` and `list-enumeration/grid` entries include optional `recommended`, `use_when` and `avoid_when` metadata for selecting frameless peer lists by purpose. Do not assume exactly three entries per category. Given an existing session and a slide with room for a part:
+The catalog contains original layouts by category, each with a typed synthetic example. `list/rows`, `list-horizontal/columns` and `list-enumeration/grid` entries include optional `recommended`, `use_when` and `avoid_when` metadata for selecting frameless peer lists by purpose. Do not assume exactly three entries per category. Given an existing session and a slide with room for a part:
 
 ```js
 const catalog = await client.partCatalog();

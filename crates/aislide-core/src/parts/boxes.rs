@@ -45,7 +45,7 @@ fn preset(spec: &PartSpec) -> Option<(&str, usize)> {
         "layer" => variant != 1,
         "list" => variant != 0,
         "matrix" => variant == 2,
-        "contrast" => variant >= 2,
+        "contrast" => variant == 3,
         _ => false,
     };
     drawn.then_some((category, variant))
@@ -198,7 +198,7 @@ impl<'a> Board<'a, '_> {
         let Some((category, variant)) = preset(spec) else { return Err(Error::Unsupported("unknown diagram recipe".into())); };
         if let PartData::ComparisonPanels { panels, transition } = &spec.data { return self.panels(panels, *transition, area); }
         if matches!(category, "set" | "list-set") { return self.groups(spec, category, variant, area); }
-        if matches!(category, "matrix" | "contrast") { return self.table(&spec.data, area); }
+        if category == "matrix" { return self.table(&spec.data, area); }
         let PartData::Items { items, center } = &spec.data else { return Err(Error::Invalid("this diagram requires labeled items".into())); };
         match category {
             "before-after" => self.states(items, variant, area),

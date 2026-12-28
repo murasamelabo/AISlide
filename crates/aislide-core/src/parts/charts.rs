@@ -545,14 +545,11 @@ fn infographic(drawing: &mut Drawing, variant: usize, data: &PartData) -> Result
         let value=item.value.unwrap_or(0.0); let top=96.0+index as f64*row_height; let shade=accent(index);
         drawing.text(&item.label,[24.0,top,232.0,48.0],20.0,"@dk1",true,TextAlign::Left);
         drawing.text_on(&format!("{}%",display(value)),[960.0,top,168.0,52.0],32.0,&shade,"@lt1",true,TextAlign::Right);
-        if variant==2 { drawing.rect([280.0,top+12.0,640.0,26.0],"@lt2"); drawing.rect([280.0,top+12.0,640.0*value/100.0,26.0],&shade); }
-        else {
-            for dot in 0..20 { let filled=(value/5.0-dot as f64).clamp(0.0,1.0); let bounds=[280.0+dot as f64*32.0,top+12.0,22.0,22.0];
-                drawing.shape(if variant==0 {"ellipse"} else {"rect"},bounds,if filled==1.0 {&shade} else {"@lt2"},"@lt2");
-                if filled>0.0 && filled<1.0 { drawing.rect([bounds[0],bounds[1]+26.0,22.0*filled,3.0],&shade); }
-            }
-            drawing.text("1 unit = 5%; fractional unit shown below",[280.0,top+52.0,640.0,24.0],12.0,"@dk2",false,TextAlign::Left);
+        for dot in 0..20 { let filled=(value/5.0-dot as f64).clamp(0.0,1.0); let bounds=[280.0+dot as f64*32.0,top+12.0,22.0,22.0];
+            drawing.shape(if variant==0 {"ellipse"} else {"rect"},bounds,if filled==1.0 {&shade} else {"@lt2"},"@lt2");
+            if filled>0.0 && filled<1.0 { drawing.rect([bounds[0],bounds[1]+26.0,22.0*filled,3.0],&shade); }
         }
+        drawing.text("1 unit = 5%; fractional unit shown below",[280.0,top+52.0,640.0,24.0],12.0,"@dk2",false,TextAlign::Left);
     }
     Ok(())
 }

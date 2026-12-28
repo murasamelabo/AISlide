@@ -109,7 +109,7 @@ fn open_list_presets_keep_content_without_decorative_boxes_rails_or_numbers() {
 fn open_list_catalog_recommends_new_compositions_and_retains_legacy_ids() {
     let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
     let presets = catalog["presets"].as_array().unwrap();
-    assert_eq!(presets.len(), 154);
+    assert_eq!(presets.len(), 145);
     for (category, variant) in [("list", "rows"), ("list-horizontal", "columns"), ("list-enumeration", "grid")] {
         let id = format!("{category}/{variant}");
         let entry = presets.iter().find(|entry| entry["id"] == id).unwrap_or_else(|| panic!("missing {id}"));
@@ -233,7 +233,7 @@ fn deck(element: Value) -> Value {
 fn issue21_incompatible_saved_part_is_unmanaged_without_losing_native_content() {
     let short = "A".repeat(18);
     let long = "A".repeat(36);
-    let spec = json!({"version":1,"preset":"gantt-chart/labeled","title":"Synthetic schedule","data":{"kind":"timeline","periods":["First","Next"],"tasks":[{"label":short,"start":0,"end":2,"progress":0.5}]}});
+    let spec = json!({"version":1,"preset":"gantt-chart/balanced","title":"Synthetic schedule","data":{"kind":"timeline","periods":["First","Next"],"tasks":[{"label":short,"start":0,"end":2,"progress":0.5}]}});
     let mut scene = deck(json!({}));
     scene["slides"][0]["elements"] = json!([]);
     let mut second = scene["slides"][0].clone(); second["id"] = json!("second");
@@ -356,14 +356,6 @@ fn issue61_saved_icon_columns_follow_the_stored_part_metadata_rules() {
     };
     let warnings = |opened: &Value| opened["warnings"].as_array().map(|list| list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
 
-    // A legacy empty array is dropped and the part stays managed.
-    let opened = open(with_field("<m:field name='detail_emphasis'><m:array/></m:field>")).unwrap();
-    let document = &opened["document"];
-    assert_eq!(document["parts"].as_array().unwrap().len(), 1);
-    assert_eq!(document["parts"][0]["stale"], false);
-    assert!(document["parts"][0]["spec"]["data"]["items"][0].get("detail_emphasis").is_none(), "legacy empty emphasis is dropped");
-    assert!(!warnings(&opened).contains("PART_METADATA_UNMANAGED"), "{}", warnings(&opened));
-
     // A value outside the current limits quarantines only that part: the document opens and the native shapes stay.
     let mut too_long = xml.to_owned();
     too_long.replace_range(label, &format!("<m:string>{}</m:string>", "x".repeat(49)));
@@ -371,13 +363,9 @@ fn issue61_saved_icon_columns_follow_the_stored_part_metadata_rules() {
     assert!(opened["document"]["parts"].as_array().is_none_or(|parts| parts.is_empty()));
     assert!(warnings(&opened).contains("PART_METADATA_UNMANAGED") && warnings(&opened).contains("icon column label exceeds 48"), "{}", warnings(&opened));
 
-    // A value current creation rules reject quarantines only its part, as before: the legacy nonempty emphasis is one such value,
-    // while an unknown field is unknown metadata structure and the file does not open.
+    // An unknown field is unknown metadata structure, and the file does not open.
     let unknown = open(with_field("<m:field name='unrecognized'><m:boolean>true</m:boolean></m:field>")).unwrap_err().to_string();
     assert!(unknown.contains("unrecognized"), "{unknown}");
-    let opened = open(with_field("<m:field name='detail_emphasis'><m:array><m:string>phrase</m:string></m:array></m:field>")).unwrap();
-    assert!(opened["document"]["parts"].as_array().is_none_or(|parts| parts.is_empty()));
-    assert!(warnings(&opened).contains("PART_METADATA_UNMANAGED") && warnings(&opened).contains("icon columns do not draw detail_emphasis"), "{}", warnings(&opened));
 }
 
 #[test]
@@ -448,8 +436,8 @@ fn issue22_metadata_detach_preserves_labels_and_rejects_signed_or_protected_sour
     }
 }
 
-fn matrix_spec(category: &str, variant: &str) -> Value {
-    json!({"version":1,"preset":format!("{category}/{variant}"),"title":"Alternatives","subtitle":"Synthetic example","data":{"kind":"matrix","rows":["Speed","Control"],"columns":["Option A","Option B"],"cells":[["High","Medium"],["Shared","Dedicated"]]}})
+fn matrix_spec(variant: &str) -> Value {
+    json!({"version":1,"preset":format!("matrix/{variant}"),"title":"Alternatives","subtitle":"Synthetic example","data":{"kind":"matrix","rows":["Speed","Control"],"columns":["Option A","Option B"],"cells":[["High","Medium"],["Shared","Dedicated"]]}})
 }
 
 fn managed_chart_with_theme_override() -> Value {
@@ -636,89 +624,83 @@ fn managed_part_master_theme_batch_update_matches_factory() {
 fn an_empty_matrix_corner_label_is_the_same_as_none() {
     use sha2::{Digest, Sha256};
     let mut failures = Vec::new();
-    for category in ["matrix", "contrast"] {
-        for variant in ["balanced", "focus", "labeled"] {
-            let legacy = matrix_spec(category, variant);
-            let parsed: aislide_core::parts::PartSpec = serde_json::from_value(legacy.clone()).unwrap();
-            assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
-            let original = execute_request(json!({"op":"create_part","id":"legacy-matrix","spec":legacy})).unwrap();
-            let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&legacy).unwrap()));
-            assert_eq!(original["children"][0]["id"], format!("legacy-matrix-{}-0", &identity[..10]));
-            let saved = execute_request(json!({"op":"export","deck":deck(original.clone())})).unwrap();
-            let mut explicit = legacy.clone(); explicit["data"]["corner_label"] = json!("");
-            let parsed = match serde_json::from_value::<aislide_core::parts::PartSpec>(explicit.clone()) {
-                Ok(parsed) => parsed,
-                Err(error) => { failures.push(format!("{category}/{variant}: {error}")); continue; }
-            };
-            assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
-            let blank = execute_request(json!({"op":"create_part","id":"legacy-matrix","spec":explicit})).unwrap();
-            assert_eq!(blank, original);
-            assert_eq!(execute_request(json!({"op":"export","deck":deck(blank)})).unwrap()["base64"], saved["base64"]);
-            let mut scene = deck(json!({})); scene["slides"][0]["elements"] = json!([]);
-            let document = execute_request(json!({"op":"new_document","id":"legacy-matrix","deck":scene})).unwrap();
-            let omitted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide","id":"legacy-matrix","spec":legacy})).unwrap();
-            let explicit = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide","id":"legacy-matrix","spec":explicit})).unwrap();
-            assert_eq!(omitted, explicit);
-        }
+    for variant in ["balanced", "focus", "labeled"] {
+        let legacy = matrix_spec(variant);
+        let parsed: aislide_core::parts::PartSpec = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+        let original = execute_request(json!({"op":"create_part","id":"legacy-matrix","spec":legacy})).unwrap();
+        let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&legacy).unwrap()));
+        assert_eq!(original["children"][0]["id"], format!("legacy-matrix-{}-0", &identity[..10]));
+        let saved = execute_request(json!({"op":"export","deck":deck(original.clone())})).unwrap();
+        let mut explicit = legacy.clone(); explicit["data"]["corner_label"] = json!("");
+        let parsed = match serde_json::from_value::<aislide_core::parts::PartSpec>(explicit.clone()) {
+            Ok(parsed) => parsed,
+            Err(error) => { failures.push(format!("matrix/{variant}: {error}")); continue; }
+        };
+        assert_eq!(serde_json::to_value(parsed).unwrap(), legacy);
+        let blank = execute_request(json!({"op":"create_part","id":"legacy-matrix","spec":explicit})).unwrap();
+        assert_eq!(blank, original);
+        assert_eq!(execute_request(json!({"op":"export","deck":deck(blank)})).unwrap()["base64"], saved["base64"]);
+        let mut scene = deck(json!({})); scene["slides"][0]["elements"] = json!([]);
+        let document = execute_request(json!({"op":"new_document","id":"legacy-matrix","deck":scene})).unwrap();
+        let omitted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide","id":"legacy-matrix","spec":legacy})).unwrap();
+        let explicit = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide","id":"legacy-matrix","spec":explicit})).unwrap();
+        assert_eq!(omitted, explicit);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn matrix_corner_labels_are_editable_native_headers_without_overlap() {
-    for category in ["matrix", "contrast"] {
-        for variant in ["balanced", "focus", "labeled"] {
-            let mut spec = matrix_spec(category, variant);
-            let blank = execute_request(json!({"op":"create_part","id":"heading","spec":spec})).unwrap();
-            for label in ["Criterion", "\u{89b3}\u{70b9}"] {
-                spec["data"]["corner_label"] = json!(label);
-                let element = execute_request(json!({"op":"create_part","id":"heading","spec":spec})).unwrap();
-                let children = element["children"].as_array().unwrap();
-                if variant == "labeled" {
-                    assert_eq!(children.len(), blank["children"].as_array().unwrap().len());
-                    let table = children.iter().find(|child| child["type"] == "table").unwrap();
-                    assert_eq!(table["rows"], json!([[label,"Option A","Option B"],["Speed","High","Medium"],["Control","Shared","Dedicated"]]));
-                } else {
-                    assert_eq!(children.len(), blank["children"].as_array().unwrap().len() + 1);
-                    let heading = children.iter().find(|child| child["type"] == "text" && child["text"] == label).unwrap();
-                    for (field, expected) in [("x",24.0),("y",90.0),("width",180.0),("height",52.0)] { assert_eq!(heading[field], expected, "{field}"); }
-                    assert_eq!(heading["bold"], true);
-                    assert_eq!(heading["format"]["alignment"], "left");
-                    for other in children.iter().filter(|child| child["id"] != heading["id"]) {
-                        let left = other["x"].as_f64().unwrap(); let top = other["y"].as_f64().unwrap();
-                        let right = left + other["width"].as_f64().unwrap(); let bottom = top + other["height"].as_f64().unwrap();
-                        assert!(!(left < 204.0 && right > 24.0 && top < 142.0 && bottom > 90.0), "{category}/{variant}: {} overlaps corner", other["id"]);
-                    }
+    for variant in ["balanced", "focus", "labeled"] {
+        let mut spec = matrix_spec(variant);
+        let blank = execute_request(json!({"op":"create_part","id":"heading","spec":spec})).unwrap();
+        for label in ["Criterion", "\u{89b3}\u{70b9}"] {
+            spec["data"]["corner_label"] = json!(label);
+            let element = execute_request(json!({"op":"create_part","id":"heading","spec":spec})).unwrap();
+            let children = element["children"].as_array().unwrap();
+            if variant == "labeled" {
+                assert_eq!(children.len(), blank["children"].as_array().unwrap().len());
+                let table = children.iter().find(|child| child["type"] == "table").unwrap();
+                assert_eq!(table["rows"], json!([[label,"Option A","Option B"],["Speed","High","Medium"],["Control","Shared","Dedicated"]]));
+            } else {
+                assert_eq!(children.len(), blank["children"].as_array().unwrap().len() + 1);
+                let heading = children.iter().find(|child| child["type"] == "text" && child["text"] == label).unwrap();
+                for (field, expected) in [("x",24.0),("y",90.0),("width",180.0),("height",52.0)] { assert_eq!(heading[field], expected, "{field}"); }
+                assert_eq!(heading["bold"], true);
+                assert_eq!(heading["format"]["alignment"], "left");
+                for other in children.iter().filter(|child| child["id"] != heading["id"]) {
+                    let left = other["x"].as_f64().unwrap(); let top = other["y"].as_f64().unwrap();
+                    let right = left + other["width"].as_f64().unwrap(); let bottom = top + other["height"].as_f64().unwrap();
+                    assert!(!(left < 204.0 && right > 24.0 && top < 142.0 && bottom > 90.0), "matrix/{variant}: {} overlaps corner", other["id"]);
                 }
-                let measured = execute_request(json!({"op":"measure_layout","deck":deck(element.clone())})).unwrap();
-                assert!(measured["issues"].as_array().unwrap().iter().all(|issue| issue["severity"] != "error"), "{}", measured["issues"]);
-                let exported = execute_request(json!({"op":"export","deck":deck(element)})).unwrap();
-                let package = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
-                assert!(package.text("ppt/slides/slide1.xml").unwrap().contains(&format!("<a:t>{label}</a:t>")));
-                assert!(!package.parts().keys().any(|path| path.starts_with("ppt/media/")));
             }
+            let measured = execute_request(json!({"op":"measure_layout","deck":deck(element.clone())})).unwrap();
+            assert!(measured["issues"].as_array().unwrap().iter().all(|issue| issue["severity"] != "error"), "{}", measured["issues"]);
+            let exported = execute_request(json!({"op":"export","deck":deck(element)})).unwrap();
+            let package = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
+            assert!(package.text("ppt/slides/slide1.xml").unwrap().contains(&format!("<a:t>{label}</a:t>")));
+            assert!(!package.parts().keys().any(|path| path.starts_with("ppt/media/")));
         }
     }
 }
 
 #[test]
 fn matrix_corner_label_is_a_bounded_xml_safe_string() {
-    for category in ["matrix", "contrast"] {
-        for variant in ["balanced", "focus", "labeled"] {
-            let mut spec = matrix_spec(category, variant);
-            for label in ["i".repeat(48), "\u{e9}".repeat(48), "A <&> B".into()] {
-                spec["data"]["corner_label"] = json!(label);
-                execute_request(json!({"op":"create_part","id":"valid-corner","spec":spec})).unwrap();
-            }
-            for label in ["i".repeat(49), "\u{89b3}".repeat(49)] {
-                spec["data"]["corner_label"] = json!(label);
-                let error = execute_request(json!({"op":"create_part","id":"long-corner","spec":spec})).unwrap_err();
-                assert!(error.to_string().contains("text exceeds 48 characters"), "{error}");
-            }
-            for label in [json!("bad\u{0}text"), json!("bad\u{8}text"), json!("bad\u{fffe}text"), Value::Null, json!(42), json!({})] {
-                spec["data"]["corner_label"] = label;
-                assert!(execute_request(json!({"op":"create_part","id":"invalid-corner","spec":spec})).is_err(), "{spec}");
-            }
+    for variant in ["balanced", "focus", "labeled"] {
+        let mut spec = matrix_spec(variant);
+        for label in ["i".repeat(48), "\u{e9}".repeat(48), "A <&> B".into()] {
+            spec["data"]["corner_label"] = json!(label);
+            execute_request(json!({"op":"create_part","id":"valid-corner","spec":spec})).unwrap();
+        }
+        for label in ["i".repeat(49), "\u{89b3}".repeat(49)] {
+            spec["data"]["corner_label"] = json!(label);
+            let error = execute_request(json!({"op":"create_part","id":"long-corner","spec":spec})).unwrap_err();
+            assert!(error.to_string().contains("text exceeds 48 characters"), "{error}");
+        }
+        for label in [json!("bad\u{0}text"), json!("bad\u{8}text"), json!("bad\u{fffe}text"), Value::Null, json!(42), json!({})] {
+            spec["data"]["corner_label"] = label;
+            assert!(execute_request(json!({"op":"create_part","id":"invalid-corner","spec":spec})).is_err(), "{spec}");
         }
     }
     let mut invalid = column_spec(); invalid["data"]["corner_label"] = json!("Criterion");
@@ -727,43 +709,41 @@ fn matrix_corner_label_is_a_bounded_xml_safe_string() {
 
 #[test]
 fn matrix_corner_labels_survive_bounded_native_update_reopen_and_undo() {
-    for category in ["matrix", "contrast"] {
-        for variant in ["balanced", "focus", "labeled"] {
-            let mut scene = deck(json!({})); scene["slides"][0]["elements"] = json!([]);
-            let document = execute_request(json!({"op":"new_document","id":"corner-state","deck":scene})).unwrap();
-            let mut spec = matrix_spec(category, variant);
-            spec["layout"] = json!({"x":40.0,"y":100.0,"width":1152.0,"height":424.0,"show_title":false});
-            spec["data"]["corner_label"] = json!("Criterion");
-            let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide","id":"corner","spec":spec})).unwrap();
-            let factory = execute_request(json!({"op":"create_part","id":"corner","spec":spec})).unwrap();
-            assert_eq!(inserted["document"]["deck"]["slides"][0]["elements"][0], factory);
-            let saved = execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
-            let reopened = execute_request(json!({"op":"open_presentation","id":"corner-native","base64":saved["base64"]})).unwrap();
-            assert_eq!(reopened["document"]["parts"][0]["spec"], inserted["document"]["parts"][0]["spec"]);
-            assert_eq!(reopened["document"]["parts"][0]["stale"], false);
-            assert_eq!(execute_request(json!({"op":"export_presentation","document":reopened["document"]})).unwrap()["base64"], saved["base64"]);
-            spec["data"]["corner_label"] = json!("\u{89b3}\u{70b9}");
-            let updated = execute_request(json!({"op":"update_part","document":reopened["document"],"expected_revision":0,"slide_id":"slide","id":"corner","spec":spec})).unwrap();
-            assert_eq!(updated["document"]["parts"][0]["spec"], spec);
-            assert_eq!(updated["document"]["parts"][0]["stale"], false);
-            let updated_saved = execute_request(json!({"op":"export_presentation","document":updated["document"]})).unwrap();
-            let updated_opened = execute_request(json!({"op":"open_presentation","id":"corner-updated","base64":updated_saved["base64"]})).unwrap();
-            assert_eq!(updated_opened["document"]["parts"][0]["spec"], spec);
-            assert_eq!(updated_opened["document"]["parts"][0]["stale"], false);
-            let package = Package::open(STANDARD.decode(updated_saved["base64"].as_str().unwrap()).unwrap()).unwrap();
-            assert!(package.text("ppt/slides/slide1.xml").unwrap().contains("<a:t>\u{89b3}\u{70b9}</a:t>"));
-            let undone = execute_request(json!({"op":"undo_transaction","document":updated["document"],"expected_revision":1,"receipt":updated["receipt"]})).unwrap();
-            for field in ["deck", "parts"] { assert_eq!(undone["document"][field], reopened["document"][field], "{field}"); }
-            assert_eq!(execute_request(json!({"op":"export_presentation","document":undone["document"]})).unwrap()["base64"], saved["base64"]);
-            spec["data"]["corner_label"] = json!("");
-            let cleared = execute_request(json!({"op":"update_part","document":updated_opened["document"],"expected_revision":0,"slide_id":"slide","id":"corner","spec":spec})).unwrap();
-            assert!(cleared["document"]["parts"][0]["spec"]["data"].get("corner_label").is_none());
-            assert_eq!(cleared["document"]["parts"][0]["stale"], false);
-            let factory = execute_request(json!({"op":"create_part","id":"corner","spec":spec})).unwrap();
-            assert_eq!(cleared["document"]["deck"]["slides"][0]["elements"][0], factory);
-            let restored = execute_request(json!({"op":"undo_transaction","document":inserted["document"],"expected_revision":1,"receipt":inserted["receipt"]})).unwrap();
-            for field in ["deck", "parts"] { assert_eq!(restored["document"][field], document[field], "{field}"); }
-        }
+    for variant in ["balanced", "focus", "labeled"] {
+        let mut scene = deck(json!({})); scene["slides"][0]["elements"] = json!([]);
+        let document = execute_request(json!({"op":"new_document","id":"corner-state","deck":scene})).unwrap();
+        let mut spec = matrix_spec(variant);
+        spec["layout"] = json!({"x":40.0,"y":100.0,"width":1152.0,"height":424.0,"show_title":false});
+        spec["data"]["corner_label"] = json!("Criterion");
+        let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide","id":"corner","spec":spec})).unwrap();
+        let factory = execute_request(json!({"op":"create_part","id":"corner","spec":spec})).unwrap();
+        assert_eq!(inserted["document"]["deck"]["slides"][0]["elements"][0], factory);
+        let saved = execute_request(json!({"op":"export_presentation","document":inserted["document"]})).unwrap();
+        let reopened = execute_request(json!({"op":"open_presentation","id":"corner-native","base64":saved["base64"]})).unwrap();
+        assert_eq!(reopened["document"]["parts"][0]["spec"], inserted["document"]["parts"][0]["spec"]);
+        assert_eq!(reopened["document"]["parts"][0]["stale"], false);
+        assert_eq!(execute_request(json!({"op":"export_presentation","document":reopened["document"]})).unwrap()["base64"], saved["base64"]);
+        spec["data"]["corner_label"] = json!("\u{89b3}\u{70b9}");
+        let updated = execute_request(json!({"op":"update_part","document":reopened["document"],"expected_revision":0,"slide_id":"slide","id":"corner","spec":spec})).unwrap();
+        assert_eq!(updated["document"]["parts"][0]["spec"], spec);
+        assert_eq!(updated["document"]["parts"][0]["stale"], false);
+        let updated_saved = execute_request(json!({"op":"export_presentation","document":updated["document"]})).unwrap();
+        let updated_opened = execute_request(json!({"op":"open_presentation","id":"corner-updated","base64":updated_saved["base64"]})).unwrap();
+        assert_eq!(updated_opened["document"]["parts"][0]["spec"], spec);
+        assert_eq!(updated_opened["document"]["parts"][0]["stale"], false);
+        let package = Package::open(STANDARD.decode(updated_saved["base64"].as_str().unwrap()).unwrap()).unwrap();
+        assert!(package.text("ppt/slides/slide1.xml").unwrap().contains("<a:t>\u{89b3}\u{70b9}</a:t>"));
+        let undone = execute_request(json!({"op":"undo_transaction","document":updated["document"],"expected_revision":1,"receipt":updated["receipt"]})).unwrap();
+        for field in ["deck", "parts"] { assert_eq!(undone["document"][field], reopened["document"][field], "{field}"); }
+        assert_eq!(execute_request(json!({"op":"export_presentation","document":undone["document"]})).unwrap()["base64"], saved["base64"]);
+        spec["data"]["corner_label"] = json!("");
+        let cleared = execute_request(json!({"op":"update_part","document":updated_opened["document"],"expected_revision":0,"slide_id":"slide","id":"corner","spec":spec})).unwrap();
+        assert!(cleared["document"]["parts"][0]["spec"]["data"].get("corner_label").is_none());
+        assert_eq!(cleared["document"]["parts"][0]["stale"], false);
+        let factory = execute_request(json!({"op":"create_part","id":"corner","spec":spec})).unwrap();
+        assert_eq!(cleared["document"]["deck"]["slides"][0]["elements"][0], factory);
+        let restored = execute_request(json!({"op":"undo_transaction","document":inserted["document"],"expected_revision":1,"receipt":inserted["receipt"]})).unwrap();
+        for field in ["deck", "parts"] { assert_eq!(restored["document"][field], document[field], "{field}"); }
     }
 }
 
@@ -1133,11 +1113,11 @@ fn editable_polygons_and_transparent_shapes_round_trip_as_native_geometry() {
 }
 
 #[test]
-fn every_legacy_category_has_three_distinct_bounded_native_presets() {
+fn every_general_preset_of_a_category_is_distinct_bounded_and_native() {
     let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
     let presets: Vec<_> = catalog["presets"].as_array().unwrap().iter()
         .filter(|preset| preset["category"] != "interactive" && preset["recommended"] != true).collect();
-    assert_eq!(presets.len(), 108);
+    assert_eq!(presets.len(), 99);
     let mut categories = std::collections::BTreeMap::<String, Vec<Value>>::new();
     let mut failures = Vec::new();
     for preset in presets {
@@ -1156,8 +1136,26 @@ fn every_legacy_category_has_three_distinct_bounded_native_presets() {
         layouts.push(element);
     }
     assert!(failures.is_empty(), "{}",failures.join("\n"));
-    assert_eq!(categories.len(), 36);
-    assert!(categories.values().all(|presets| presets.len() == 3));
+    // The presets of `contrast` are recommended ones.
+    assert_eq!(categories.len(), 35);
+    let two = ["gantt-chart", "grow", "infographic", "radiation", "scale-contrast", "triangle"];
+    for (category, presets) in &categories { assert_eq!(presets.len(), if two.contains(&category.as_str()) { 2 } else { 3 }, "{category}"); }
+}
+
+#[test]
+fn a_general_preset_that_its_category_does_not_have_is_unknown() {
+    let refused = |preset: &str, data: Value| execute_request(json!({"op":"create_part","id":"missing","spec":{"version":1,"preset":preset,"title":"Missing","data":data}})).unwrap_err().to_string();
+    let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
+    let presets = catalog["presets"].as_array().unwrap();
+    let data = |id: &str| presets.iter().find(|entry| entry["id"] == id).unwrap()["example"]["data"].clone();
+    for (preset, other) in [
+        ("contrast/balanced", "matrix/balanced"), ("contrast/focus", "matrix/focus"), ("contrast/labeled", "matrix/labeled"), ("scale-contrast/focus", "scale-contrast/balanced"), ("grow/labeled", "grow/balanced"),
+        ("infographic/labeled", "infographic/balanced"), ("triangle/labeled", "triangle/balanced"), ("radiation/focus", "radiation/balanced"), ("gantt-chart/labeled", "gantt-chart/balanced"),
+    ] {
+        assert!(presets.iter().all(|entry| entry["id"] != preset), "{preset}");
+        let error = refused(preset, data(other));
+        assert!(error.contains(&format!("unknown part variant in preset \"{preset}\"; {} has ", preset.split_once('/').unwrap().0)) && error.contains("part_catalog lists the preset IDs"), "{error}");
+    }
 }
 
 #[test]
@@ -1613,7 +1611,7 @@ fn issue99_matrix_labeled_declares_table_headers_rehomes_on_update_and_reports_d
     let mut scene = deck(json!({})); scene["slides"][0]["elements"] = json!([]);
     let document = execute_request(json!({"op":"new_document","id":"issue99","deck":scene})).unwrap();
     for corner in ["", "観点"] {
-        let mut spec = matrix_spec("matrix", "labeled");
+        let mut spec = matrix_spec("labeled");
         if !corner.is_empty() { spec["data"]["corner_label"] = json!(corner); }
         let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide","id":"mx","spec":spec})).unwrap();
         assert!(inserted.get("dropped_review").is_none(), "{inserted}");
@@ -1649,7 +1647,7 @@ fn issue99_matrix_labeled_declares_table_headers_rehomes_on_update_and_reports_d
         assert_eq!(kept_override["document"]["deck"]["slides"][0]["review"]["table_headers"][&third_table_id], "first_row");
 
         // Replacing the table preset with a non-table preset drops the table header setting and discloses it in `dropped_review`.
-        let non_table = matrix_spec("matrix", "balanced");
+        let non_table = matrix_spec("balanced");
         let dropped = execute_request(json!({"op":"update_part","document":kept_override["document"],"expected_revision":4,"slide_id":"slide","id":"mx","spec":non_table})).unwrap();
         let entries = dropped["dropped_review"].as_array().expect("dropped table header setting is disclosed");
         assert_eq!(entries.len(), 1, "{dropped}");
@@ -1703,7 +1701,7 @@ fn issue100_layoutless_and_updated_parts_reject_table_cell_overflow_with_cell_lo
     assert!(add_err.contains("table[3,2] (cells[1][0])") && add_err.contains("over by "), "{add_err}");
 
     // Updating a valid layoutless part (such as one created on a slide without `layout`) to overflowing cells rejects without mutating revision or content.
-    let valid_spec = matrix_spec("matrix", "labeled");
+    let valid_spec = matrix_spec("labeled");
     let inserted = execute_request(json!({"op":"insert_part","document":document,"expected_revision":0,"slide_id":"slide","id":"mx","spec":valid_spec})).unwrap();
     let update_err = execute_request(json!({"op":"update_part","document":inserted["document"],"expected_revision":1,"slide_id":"slide","id":"mx","spec":overflowing_spec()})).unwrap_err().to_string();
     assert!(update_err.contains("table[3,2] (cells[1][0])") && update_err.contains("over by "), "{update_err}");

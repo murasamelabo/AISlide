@@ -49,8 +49,7 @@ fn every_proposed_preset_exists_in_the_part_catalog() {
     let known: BTreeSet<&str> = ["presets", "related"].iter().flat_map(|list| catalog[*list].as_array().unwrap()).map(|entry| entry["id"].as_str().unwrap()).collect();
     let proposed = proposal::proposed_presets();
     assert!(proposed.len() >= 30, "the tables cover lists, diagrams, charts, figures and images");
-    let retired: BTreeSet<&str> = catalog["presets"].as_array().unwrap().iter().filter(|entry| entry["deprecated"] == true).map(|entry| entry["id"].as_str().unwrap()).collect();
-    for preset in proposed { assert!(known.contains(preset) && !retired.contains(preset), "{preset} is not a preset that part_catalog offers"); }
+    for preset in proposed { assert!(known.contains(preset), "{preset} is not a preset that part_catalog offers"); }
 }
 
 /// The part catalog example of `preset` holding `count` of the things that the proposal counts for it: the example's own entries
@@ -603,7 +602,7 @@ fn accept_refuses_a_visual_that_the_brief_rules_out_for_the_slide() {
     // A chart that the tables do not name is judged by its family in the part catalog, and a diagram by whether its part can be made
     // without values.
     assert!(reject(&explain, "overview-first", json!({"s5": "area-graph/balanced", "s7": "text"})).contains("It draws measured values"));
-    for preset in ["ranking/balanced", "matrix/heatmap", "flow/sankey", "scale-contrast/focus", "map/focus"] {
+    for preset in ["ranking/balanced", "matrix/heatmap", "flow/sankey", "scale-contrast/labeled", "map/focus"] {
         let error = reject(&explain, "overview-first", json!({"s5": preset, "s7": "text"}));
         assert!(error.contains("It draws measured values, and point \"numbers\" has none at hand"), "{preset}: {error}");
     }

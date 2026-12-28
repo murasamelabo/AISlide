@@ -375,7 +375,7 @@ test('issue22 SDK native detach preserves manual edits through duplicate and Und
   const client = new AislideClient(requestCore);
   const created = await client.createPresentation('detach-live', 'Synthetic detach');
   const title = 'Synthetic detach schedule';
-  const spec = { version: 1, preset: 'gantt-chart/labeled', title, data: { kind: 'timeline', periods: ['First', 'Next'], tasks: [{ label: 'Synthetic task', start: 0, end: 2, progress: 0.5 }] } };
+  const spec = { version: 1, preset: 'gantt-chart/balanced', title, data: { kind: 'timeline', periods: ['First', 'Next'], tasks: [{ label: 'Synthetic task', start: 0, end: 2, progress: 0.5 }] } };
   await created.addPart('slide-1', { id: 'managed', spec });
   const exported = await created.exportPresentation();
   const entries = unzipSync(Buffer.from(exported.base64, 'base64'));
@@ -2224,7 +2224,7 @@ test('interactive SDK preview is transient and persists only explicitly saved de
 test('metadata parts share catalog, revisioned updates, undo and single PPTX persistence', async () => {
   const client = new AislideClient(requestCore);
   const catalog = await client.partCatalog();
-  assert.equal(catalog.presets.length, 154);
+  assert.equal(catalog.presets.length, 145);
   const spec = catalog.presets.find((preset) => preset.id === 'vertical-bar-graph/balanced').example;
   const deck = { version: 1, title: 'Parts', width: 1280, height: 720, slides: [{ id: 'slide', title: 'Parts', background: 'FFFFFF', notes: 'Synthetic fixture', elements: [] }] };
   const session = await client.createDocument({ id: 'parts-sdk', deck });
