@@ -167,6 +167,18 @@ to squeeze in an unnecessary figure.
 
 ## Photos On Covers And Chapter Pages
 
+Choose before the outline:
+
+- **Preset**, the usual case for a general subject: `image:{"asset_id":"photo:meeting","alt":""}`.
+  `preset_photos` says what each of the 24 shows, its mood, tone and calm side. Do
+  not ask; tell the user at the end which photos the deck has.
+- **Own**: a file of the user, or one that you make or get with the user's consent.
+  Take one where the user gave it; ask for one where the deck is about a real
+  place, product, site or person, for which a general photo would be mistaken. It
+  needs a server started with `--asset-dir`; without that no file has a way in:
+  say so, and take a preset or none.
+- **None**: the user wants none, or nothing fits.
+
 A cover, section, statement, quote or closing section of a report takes an
 `image`, and the patterns that make such slides a `picture` block in the slot
 `picture`, with `arrangement` (`half` beside the words, `full` under them, `band`
@@ -180,12 +192,15 @@ finished look too.
 - `full` needs a quiet area on the left, where the words stand. A long title goes
   below the picture (`band`).
 - One tone within a deck that suits the accent of the design, and one arrangement
-  for all chapter pages. They may share a picture.
-- Use only pictures that the user has or has approved. Name the picture, its source
-  and its license and ask before each download; never fetch one silently. Keep the
-  credit in `source` or `notes`.
-- `alt` says what is to be seen. Leave it empty only where the picture is mere mood.
-- Prepare a JPEG of 1920-2560 px on the longest side, less than 1 MiB.
+  for all chapter pages. Do not repeat a photo; leave a chapter page without one.
+- A preset needs no approval and no credit. Otherwise use only pictures that the user
+  has or has approved. Name the picture, its source and its license and ask before
+  each download; never fetch one silently. Keep the credit in `source` or `notes`.
+- `alt` says what is to be seen. Leave it empty only where the picture is mere mood,
+  as a preset is. No text calls a preset "our office" or "the site": it proves nothing.
+- Another photo later: `compile_report` with `deck_id` and the changed `image` makes
+  only that slide anew.
+- Prepare an own one as a JPEG of 1920-2560 px on the longest side, less than 1 MiB.
 - Go without where none fits, the rights are unclear or the title needs the page.
 
 ## Acceptance Cases
@@ -204,6 +219,8 @@ These are synthetic evaluation inputs, not user facts or prescribed outlines.
 | "No icons"; confirmed trend values are supplied | No icons; a useful native trend chart is still allowed | Treating the icon ban as a ban on every visual, or adding icons anyway |
 | A required original figure with small labels | Preserve it, enlarge/detail-crop and annotate as permitted | Replacing it with a prettier but unsupported drawing |
 | A report with verified distributions, compositions and progression numbers | Editable native charts (`type:"chart"`), native tables and managed parts (`part:<preset>`) with per-slide ledger reasons | Rebuilding bar charts, gauges, waterfalls or KPI tiles from rectangles and text boxes, or applying a global "draw charts with shapes" rule |
+| A new deck on warehouse stock; no picture supplied | A preset photo of logistics on the cover, with an empty `alt`; the user is told | The same photo on every chapter page, or "our warehouse" in a text |
+| "No photos" | Covers and chapter pages without one; the `hint` of the answer is left | Adding one because the answer names `preset_photos` |
 | A short decision or evidence that supports no visual relation | A clear statement; record no suitable visual | Decorative shapes, invented connections or forced category counts |
 
 Static link, phrase and tool-contract tests protect the guidance wiring. They are

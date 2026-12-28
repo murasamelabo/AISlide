@@ -520,7 +520,8 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
     for (const [source, schema] of [['part_catalog', catalog.schema], ['graph_catalog', graphCatalog.schema], ['graph_catalog operation_schema', graphCatalog.operation_schema], ['best_practice_guide', guide.input_schema]]) {
       const icon = (schema.$defs ?? schema.definitions).GraphIcon;
       assert.ok(icon.properties.asset_id, `${source}: GraphIcon schema documents asset_id`);
-      assert.equal(icon.properties.asset_id.format, 'uuid', source);
+      const takes = value => new RegExp(icon.properties.asset_id.pattern).test(value);
+      assert.deepEqual([randomUUID(), 'photo:meeting', 'photo:', 'meeting', 'https://example.com/a.jpg'].map(takes), [true, true, false, false, false], `${source}: a handle or a preset photo`);
       assert.equal(icon.properties.base64.minLength, 1, source);
       assert.equal(icon.properties.base64.maxLength, 1398104, source);
       assert.deepEqual(icon.properties.mime_type.enum, ['image/png', 'image/jpeg'], source);

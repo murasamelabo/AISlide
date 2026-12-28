@@ -11,17 +11,17 @@ import { contrastRatio } from '../packages/client/index.mjs';
 const coreEnvironment = process.env.AISLIDE_CORE_BINARY ? { AISLIDE_CORE_BINARY: process.env.AISLIDE_CORE_BINARY } : undefined;
 
 // A server with the real core and a folder with one picture that it may read, into which it may write.
-async function realServer(run) {
+async function realServer(run, { profile = 'full', assets = true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'aislide-report-'));
   const picture = await sharp({ create: { width: 640, height: 360, channels: 3, background: '#4477AA' } }).png().toBuffer();
   await writeFile(join(directory, 'screen.png'), picture);
-  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', 'full', '--asset-dir', directory, '--output-dir', directory], stderr: 'pipe', env: coreEnvironment });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('tools/mcp.mjs'), '--tool-profile', profile, ...(assets ? ['--asset-dir', directory] : []), '--output-dir', directory], stderr: 'pipe', env: coreEnvironment });
   const client = new Client({ name: 'report', version: '1.0.0' });
   const raw = (name, input = {}) => client.callTool({ name, arguments: input });
   try {
     await client.connect(transport);
     await run({
-      directory, picture,
+      directory, picture, client,
       async tools() { return (await client.listTools()).tools; },
       async call(name, input) {
         const response = await raw(name, input);
@@ -268,5 +268,84 @@ test('compile_report refuses by the path of the field, says what to do, and make
     assert.match(await attempt({ title: 'Steps', layout: 'process', body: ['Only one'] }), /Process requires 2-6 items, or 2-4 steps in body; actual=1/);
     assert.match(await attempt({ title: 'Long', layout: 'columns', items: Array.from({ length: 6 }, (_, index) => item(`Topic ${index + 1}`, { detail: 'A detail that goes on and on. '.repeat(8).slice(0, 240) })), body: ['And a sentence below them.'] }), /report\.sections\[0\] does not fit the trust design .*shorten the text or split the section/);
     assert.deepEqual((await call('list_decks')).decks, []);
+  });
+});
+
+test('the first contact leads to the choice of photos, and the tool list names all of them', { timeout: 120000 }, async () => {
+  for (const assets of [false, true]) await realServer(async ({ client, call, tools }) => {
+    const words = client.getInstructions();
+    assert.match(words, /^New deck: first choose photos that fit it \(preset_photos\), own ones or none, then compile_report/);
+    assert.match(words, /Photos set a mood, prove nothing; fetch or generate one only with consent\./);
+    const listed = await tools();
+    assert.equal(listed.length, 11);
+    const compile = listed.find(({ name }) => name === 'compile_report');
+    assert.match(compile.description.slice(0, 340), /Choose its photos first: preset ones that fit the content, own ones \(the user's, or made or fetched with consent\), or none\./);
+
+    const { photos, own, license } = await call('preset_photos');
+    const note = JSON.stringify(compile.inputSchema).match(/"alt\\?":\\?"\\?"\}: ([a-z, ]+) \(preset_photos describes them\)/)?.[1];
+    assert.deepEqual(note?.split(', '), photos.map(({ use }) => use.asset_id.replace('photo:', '')), 'the note of image names the photos of the catalog');
+    assert.equal(license, 'CC0-1.0');
+    for (const photo of photos) assert.deepEqual(Object.keys(photo), ['use', 'group', 'subject', 'shows', 'mood', 'tone', 'calm', 'people', 'author']);
+    for (const text of [own, (await client.getPrompt({ name: 'author_presentation' })).messages[0].content.text]) {
+      assert.match(text, /a file of the user, or one that you make or get with the consent of the user/);
+      assert.equal(/started without --asset-dir.*start it again with --asset-dir/.test(text), !assets);
+      assert.equal(/register_asset gives its asset_id/.test(text), assets);
+    }
+    const workflow = (await client.readResource({ uri: 'aislide://authoring/workflow' })).contents[0].text;
+    assert.ok(workflow.indexOf('Decide about photos before the outline') < workflow.indexOf('start with compile_report and a design_preset'));
+
+    for (const query of ['photo', 'picture', 'stock image', 'cover', '写真', '画像']) assert.ok((await call('discover_tools', { query })).tools.some(({ name }) => name === 'preset_photos'), query);
+  }, { profile: 'compact', assets });
+});
+
+test('a preset photo goes in by its name, takes no place for assets, and is exchanged with the report', { timeout: 120000 }, async () => {
+  await realServer(async ({ call, refused }) => {
+    const photo = (name, more) => ({ image: { asset_id: `photo:${name}`, alt: '', ...more } });
+    const sections = [{ title: 'Synthetic harbor', layout: 'cover', ...photo('sea') }, { title: 'Where we stand', layout: 'section', ...photo('road', { arrangement: 'band' }) }, { title: 'The point', layout: 'statement', body: ['One place to ask.'] }];
+    const made = await call('compile_report', { report: { ...head, sections }, design_preset: 'trust' });
+    assert.equal(made.hint, undefined);
+    const { deck_id } = made;
+    const before = await call('get_document', { deck_id });
+    const shown = before.deck.slides.map(({ elements }) => picturesIn(elements));
+    assert.deepEqual(shown.map((pictures) => pictures.map(({ mime_type, alt }) => [mime_type, alt])), [[['image/jpeg', '']], [['image/jpeg', '']], []]);
+    const { width, height, format } = await sharp(Buffer.from(shown[0][0].base64, 'base64')).metadata();
+    assert.deepEqual([width, height, format], [1920, 1280, 'jpeg']);
+    assert.ok(!JSON.stringify(before).includes('photo:'));
+
+    const { report } = before;
+    const changed = await call('compile_report', { deck_id, expected_revision: made.revision, report: { ...report, sections: [{ ...report.sections[0], ...photo('mountain') }, { ...report.sections[1], ...photo('road', { arrangement: 'band' }) }, report.sections[2]] } });
+    assert.deepEqual([changed.changes.remade, changed.changes.kept.length, changed.hint], [[made.slide_ids[0]], 2, undefined]);
+    const after = await call('get_document', { deck_id });
+    assert.notEqual(picturesIn(after.deck.slides[0].elements)[0].base64, shown[0][0].base64);
+    assert.deepEqual(after.deck.slides.slice(1), before.deck.slides.slice(1));
+
+    await call('add_picture', { deck_id, expected_revision: changed.revision, slide_id: made.slide_ids[2], id: 'more', asset_id: 'photo:sea', alt: 'A calm sea', frame: { x: 900, y: 400, width: 300, height: 200 }, fit: 'cover' });
+    const columns = { version: 1, preset: 'list-horizontal/image-columns', title: 'Places', data: { kind: 'image_columns', items: ['sea', 'road'].map((name) => ({ label: name, ...photo(name, { alt: `The ${name}` }) })) } };
+    const part = await call('create_part', { id: 'places', spec: columns });
+    assert.equal(picturesIn(part.children ?? part.element.children).length, 2, 'the pictures of a part too');
+    const { assets } = await call('list_assets');
+    assert.deepEqual(assets, []);
+
+    const unknown = await refused('compile_report', { report: { ...head, sections: [{ title: 'Synthetic stock', layout: 'cover', ...photo('warehouse') }] }, design_preset: 'trust' });
+    assert.match(unknown, /report\.sections\[0\]\.image: there is no preset photo "warehouse"; there are meeting, team, .*food\. preset_photos describes them/);
+    const handles = [['close_asset', { asset_id: 'photo:sea' }], ['open_pptx', { asset_id: 'photo:sea' }], ['inspect_font', { asset_id: 'photo:sea' }], ['ingest_source', { name: 'sea.csv', format: 'csv', asset_id: 'photo:sea' }]];
+    for (const [name, input] of handles) assert.match(await refused(name, input), /asset_id/, name);
+  });
+});
+
+test('a new deck without any picture where one could stand says so once', { timeout: 120000 }, async () => {
+  await realServer(async ({ call }) => {
+    const cover = { title: 'Synthetic plan', layout: 'cover' };
+    const steps = { title: 'Two steps', layout: 'process', body: ['Ask', 'Answer'] };
+    const make = (sections, more = { design_preset: 'trust' }) => call('compile_report', { report: { ...head, sections }, ...more });
+    const made = await make([cover, steps]);
+    assert.match(made.hint, /^No picture was chosen .* preset_photos lists fitting ones\.$/);
+    assert.ok(!made.issues.some(({ message }) => /picture|photo/.test(message)), 'it is no issue');
+    const { report } = await call('get_document', { deck_id: made.deck_id });
+    assert.equal((await call('compile_report', { deck_id: made.deck_id, expected_revision: 0, report: { ...report, title: 'Synthetic plan, second' } })).hint, undefined);
+    assert.equal((await make([steps])).hint, undefined, 'no slide for a photo');
+    assert.equal((await make([cover, steps], {})).hint, undefined, 'without a design there is no place for one');
+    const { asset_id } = await call('register_asset', { path: 'screen.png' });
+    assert.equal((await make([cover, { title: 'The point', layout: 'statement', body: ['One place.'], image: { asset_id, alt: 'A screen' } }])).hint, undefined, 'an own picture is one');
   });
 });

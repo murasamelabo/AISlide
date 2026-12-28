@@ -152,6 +152,7 @@ export class AislideClient {
   designDefaults(options) { return this.request({ op: 'design_defaults' }, options); }
   designCapabilities(options) { return this.request({ op: 'design_capabilities' }, options); }
   designPresets(options) { return this.request({ op: 'design_presets' }, options); }
+  presetPhotos(options) { return this.request({ op: 'preset_photos' }, options); }
   designTokens(deck, options) { return this.request({ op: 'design_tokens', deck }, options); }
   componentStyles(deck, profile, options) { return this.request({ op: 'component_styles', deck, profile }, options); }
   objectCatalog(options) { return this.request({ op: 'object_catalog' }, options); }
