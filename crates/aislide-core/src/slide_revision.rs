@@ -35,6 +35,13 @@ pub struct RevisionPreview {
     pub source_bindings_stale: bool,
     pub native_preservation_checked: bool,
     pub office_visual_parity: bool,
+    /// What `apply_slide_revision` will say of the edits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<crate::graphs::GraphDiagnostics>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub render_warnings: Vec<crate::export_static::RenderWarning>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dropped_review: Vec<document::DroppedReview>,
     pub before: crate::export_static::PresentationPreview,
     pub after: crate::export_static::PresentationPreview,
 }
@@ -81,8 +88,7 @@ fn candidate(verified: document::Verified<'_>, expected_revision: u64, expected_
     crate::preflight::serialized_bytes(&edits, 128 * 1024, "slide revision edits")?;
     let slide_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("revision slide not found".into()))?;
     let mut working = document.clone();
-    let mut dropped_review = Vec::new();
-    let mut render_warnings = Vec::new();
+    let mut said = crate::notices::Said::default();
     for edit in edits {
         let ids: Vec<&String> = match edit {
             RevisionEdit::Translate { ids, .. } | RevisionEdit::Align { ids, .. } => ids.iter().collect(),
@@ -114,9 +120,13 @@ fn candidate(verified: document::Verified<'_>, expected_revision: u64, expected_
             RevisionEdit::UpdatePart { id, spec } => crate::parts::state::change(&working, working.revision, slide_id, id, spec, true)?,
             RevisionEdit::UpdateGraph { id, spec } => crate::graphs::change(&working, working.revision, slide_id, id, spec, true)?,
         };
-        dropped_review.extend(result.dropped_review);
-        render_warnings.extend(result.render_warnings);
-        working = result.document;
+        match edit {
+            RevisionEdit::ReplaceText { id, .. } => { said.texts.insert((slide_id.into(), id.clone())); }
+            RevisionEdit::UpdatePart { id, spec } => said.part(slide_id, id, &spec.data, Default::default()),
+            RevisionEdit::UpdateGraph { id, .. } => { said.effects.insert(slide_id.into()); said.diagrams.insert((slide_id.into(), id.clone())); }
+            RevisionEdit::Translate { .. } | RevisionEdit::Align { .. } | RevisionEdit::SetTextFrame { .. } => {}
+        }
+        working = said.step(result);
         working.revision = document.revision;
     }
     for (index, slide) in document.deck.slides.iter().enumerate() {
@@ -124,19 +134,17 @@ fn candidate(verified: document::Verified<'_>, expected_revision: u64, expected_
             return Err(Error::Unsupported("revision would modify another slide".into()));
         }
     }
-    let mut result = crate::authoring_ops::review_transaction_verified(verified, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!([
+    let result = crate::authoring_ops::review_transaction_verified(verified, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!([
         {"op":"replace","path":format!("/deck/slides/{slide_index}"),"value":working.deck.slides[slide_index]},
         {"op":"add","path":"/parts","value":working.parts},
         {"op":"replace","path":"/bindings","value":working.bindings}
     ]))? })?;
-    result.dropped_review = dropped_review;
-    result.render_warnings.extend(render_warnings);
-    Ok(result)
+    crate::notices::answer(result, said)
 }
 
 pub fn preview_slide_revision(document: &Document, expected_revision: u64, expected_hash: &str, slide_id: &str, edits: &[RevisionEdit], max_dimension: Option<u32>) -> Result<RevisionPreview> {
     let verified = document::verify(document)?;
-    let candidate = candidate(verified, expected_revision, expected_hash, slide_id, edits)?.document;
+    let TransactionResult { document: candidate, diagnostics, render_warnings, dropped_review, .. } = candidate(verified, expected_revision, expected_hash, slide_id, edits)?;
     let index = document.deck.slides.iter().position(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("revision slide not found".into()))?;
     let old: BTreeMap<_, _> = element_list(&document.deck.slides[index].elements).iter().map(|element| Ok((element.bounds().0.to_owned(), crate::canonical::bytes(element)?))).collect::<Result<_>>()?;
     let new: BTreeMap<_, _> = element_list(&candidate.deck.slides[index].elements).iter().map(|element| Ok((element.bounds().0.to_owned(), crate::canonical::bytes(element)?))).collect::<Result<_>>()?;
@@ -145,6 +153,7 @@ pub fn preview_slide_revision(document: &Document, expected_revision: u64, expec
     let result = RevisionPreview { slide_id: slide_id.into(), base_revision: document.revision, base_hash: document.hash.clone(), candidate_hash: candidate.hash.clone(),
         affected_ids, stale_part_ids: candidate.parts.iter().filter(|part| part.slide_id == slide_id && part.stale).map(|part| part.element_id.clone()).collect(),
         source_bindings_stale: candidate.bindings.iter().any(|binding| binding.stale), native_preservation_checked: document.origin.is_some(), office_visual_parity: false,
+        diagnostics, render_warnings, dropped_review,
         before: crate::export_static::preview_presentation_verified(verified, &options)?, after: crate::export_static::preview_presentation(&candidate, &options)?,
     };
     crate::preflight::serialized_bytes(&result, 4 * 1024 * 1024 - 65536, "revision preview response")?;

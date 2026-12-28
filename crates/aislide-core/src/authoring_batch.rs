@@ -274,8 +274,7 @@ fn apply(
     operation: &Operation,
     native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>,
     removals: &mut Vec<crate::document::RemovedElements>,
-    dropped_review: &mut Vec<crate::document::DroppedReview>,
-    part_warnings: &mut Vec<crate::export_static::RenderWarning>,
+    said: &mut crate::notices::Said,
     caption: &mut crate::chart_style::Caption,
 ) -> Result<usize> {
     let slide_id = slide_of(operation);
@@ -287,7 +286,10 @@ fn apply(
     let slide = &mut deck.slides[index];
     let opened = native_guard.second_reading();
     match operation {
-        Operation::ComposeSlide { id, spec, .. } => crate::composition::compose(deck, parts, slide_id, id, spec, native_guard)?,
+        Operation::ComposeSlide { id, spec, .. } => {
+            crate::composition::compose(deck, parts, slide_id, id, spec, native_guard)?;
+            said.diagrams.extend(spec.diagram_ids(id).into_iter().map(|element_id| (slide_id.clone(), element_id)));
+        }
         Operation::AddElements { elements, .. } => {
             if elements.is_empty() || elements.len() > 128 { return Err(Error::Limit("add_elements requires 1-128 roots".into())); }
             for element in crate::model::element_list(elements) {
@@ -302,20 +304,17 @@ fn apply(
         Operation::AddPart { id, spec, .. } | Operation::UpdatePart { id, spec, .. } => {
             let update = matches!(operation, Operation::UpdatePart { .. });
             let placed = (!update).then(|| crate::canvas::placed(deck, slide_id, spec));
-            let (d, w) = crate::parts::state::change_in_deck(deck, parts, slide_id, id, placed.as_ref().unwrap_or(spec), update, native_guard)?;
-            dropped_review.extend(d); part_warnings.extend(w);
+            said.part(slide_id, id, &spec.data, crate::parts::state::change_in_deck(deck, parts, slide_id, id, placed.as_ref().unwrap_or(spec), update, native_guard)?);
         }
         Operation::AddGraph { id, spec, layout, .. } => {
             let part = crate::parts::PartSpec { version: 1, preset: "diagram/custom".into(), title: spec.title.clone(), subtitle: spec.subtitle.clone(), data: crate::parts::PartData::Diagram { graph: spec.clone() }, layout: layout.clone().or_else(|| crate::canvas::place_of_part(deck, slide_id)) };
-            let (d, w) = crate::parts::state::change_in_deck(deck, parts, slide_id, id, &part, false, native_guard)?;
-            dropped_review.extend(d); part_warnings.extend(w);
+            said.part(slide_id, id, &part.data, crate::parts::state::change_in_deck(deck, parts, slide_id, id, &part, false, native_guard)?);
         }
         Operation::UpdateGraph { id, spec, .. } => {
             let layout = parts.iter().find(|part| part.slide_id == *slide_id && part.element_id == *id && part.spec.preset == "diagram/custom")
                 .ok_or_else(|| Error::Invalid("managed graph metadata not found".into()))?.spec.layout.clone();
             let part = crate::parts::PartSpec { version: 1, preset: "diagram/custom".into(), title: spec.title.clone(), subtitle: spec.subtitle.clone(), data: crate::parts::PartData::Diagram { graph: spec.clone() }, layout };
-            let (d, w) = crate::parts::state::change_in_deck(deck, parts, slide_id, id, &part, true, native_guard)?;
-            dropped_review.extend(d); part_warnings.extend(w);
+            said.part(slide_id, id, &part.data, crate::parts::state::change_in_deck(deck, parts, slide_id, id, &part, true, native_guard)?);
         }
         Operation::SetFrame { id, frame: destination, .. } => frame(target(&mut slide.elements, id)?, destination, opened)?,
         Operation::SetTextStyle { ids, style, .. } => {
@@ -334,6 +333,7 @@ fn apply(
         Operation::SetRichText { id, paragraphs, .. } => {
             let element = target(&mut slide.elements, id)?;
             *element = crate::rich_text::replace_paragraphs(element.clone(), paragraphs.clone())?;
+            said.texts.insert((slide_id.clone(), id.clone()));
         }
         Operation::SetTextPadding { ids, padding, .. } => {
             if ids.is_empty() || ids.len() > 128 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() { return Err(Error::Limit("set_text_padding requires 1-128 distinct IDs".into())); }
@@ -458,11 +458,11 @@ fn apply(
                     crate::model::chart_format::require_one_line(&format!("chart {id}"), crate::model::chart_format::labels(current_categories, current_series, current_options).into_iter().filter(|(_, label)| !before.contains(*label)))?;
                     // Who gives another highlight, or another style in place of the old one, knows that the old one is gone.
                     let told = options.as_ref().and_then(|options| options.style.as_ref()).is_some_and(|style| *replace_options || style.highlight.is_some());
-                    let notice = |code: &str, message: String| crate::export_static::RenderWarning { code: code.into(), page_index: index, element_id: id.clone(), element_ids: Vec::new(), scope: Some("slide".into()), message };
-                    if let Some(message) = lost.filter(|_| !told) { part_warnings.push(notice("CHART_HIGHLIGHT_DROPPED", message)); }
+                    let notice = |code: &str, message: String| crate::export_static::RenderWarning::on_slide(code, index, id, message);
+                    if let Some(message) = lost.filter(|_| !told) { said.notices.push(notice("CHART_HIGHLIGHT_DROPPED", message)); }
                     if !left_out.is_empty() {
                         let kind = serde_json::to_value(*current_kind)?;
-                        part_warnings.push(notice("CHART_SETTINGS_LEFT_OUT", format!("The chart has the kind {} now. These settings of its former kind do not hold there and are left out: {}", kind.as_str().unwrap_or_default(), left_out.join(", "))));
+                        said.notices.push(notice("CHART_SETTINGS_LEFT_OUT", format!("The chart has the kind {} now. These settings of its former kind do not hold there and are left out: {}", kind.as_str().unwrap_or_default(), left_out.join(", "))));
                     }
                 }
                 _ => return Err(Error::Unsupported("update_chart requires a chart element".into())),
@@ -505,6 +505,7 @@ fn apply(
             let cascaded = crate::model::element_list(&slide.elements).into_iter().map(|element| element.bounds().0)
                 .filter(|id| removed.contains(*id) && !explicit_roots.contains(*id)).map(str::to_owned).collect();
             removals.push(crate::document::RemovedElements { slide_id: slide_id.clone(), requested: ids.clone(), cascaded });
+            said.forget(slide_id, index, &removed);
             slide.elements = candidate;
             // The slides of an opened presentation are further checked by native_save::patch_elements
             // during document::transact for retained XML spid/timing/animation and stCxn/endCxn references;
@@ -547,8 +548,7 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
     let mut changed = BTreeSet::new();
     let mut made = Vec::new();
     let mut removals = Vec::new();
-    let mut dropped_review = Vec::new();
-    let mut part_warnings = Vec::new();
+    let mut said = crate::notices::Said::default();
     let mut caption = crate::chart_style::Caption::default();
     let _asked = crate::chart_style::Asked::note(named_charts(operations));
     for (index, operation) in operations.iter().enumerate() {
@@ -567,8 +567,9 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
                 if !unchanged { native_guard.check_rich_text(slide.native_source_id.as_deref().unwrap_or(slide_id), id).map_err(|error| Error::Invalid(format!("{context}: {error}")))?; }
             }
         }
-        let page = apply(&mut deck, &mut parts, &mut bindings, operation, &mut native_guard, &mut removals, &mut dropped_review, &mut part_warnings, &mut caption).map_err(|error| Error::Invalid(format!("{context}: {error}")))?;
+        let page = apply(&mut deck, &mut parts, &mut bindings, operation, &mut native_guard, &mut removals, &mut said, &mut caption).map_err(|error| Error::Invalid(format!("{context}: {error}")))?;
         changed.insert(page);
+        said.effects.insert(slide_of(operation).clone());
         if matches!(operation, Operation::ComposeSlide { .. } | Operation::AddElements { .. }) && operations[index + 1..].iter().any(|later| slide_of(later) == slide_of(operation)) { remember(&mut made, &mut deck.slides[page], operation); }
         crate::preflight::check_deck(&deck, document.capacity_profile, document.origin.is_some())?;
     }
@@ -582,7 +583,6 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
     }
     if crate::canonical::bytes(&parts)? != crate::canonical::bytes(&document.parts)? { metadata_changed = true; }
     let bindings_changed = crate::canonical::bytes(&bindings)? != crate::canonical::bytes(&document.bindings)?;
-    let page_indices: Vec<_> = changed.iter().copied().collect();
     let mut patches: Vec<_> = if metadata_changed && changed.len() == 128 {
         vec![json!({"op":"replace","path":"/deck/slides","value":deck.slides})]
     } else { changed.into_iter().map(|index| json!({"op":"replace","path":format!("/deck/slides/{index}"),"value":deck.slides[index]})).collect() };
@@ -590,19 +590,5 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
     if bindings_changed { patches.push(json!({"op":"add","path":"/bindings","value":bindings})); }
     let mut result = document::transact_verified(verified, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(patches))? })?;
     result.removed = removals;
-    result.dropped_review = dropped_review;
-    result.render_warnings = crate::render::validated_authoring_effect_warnings(&result.document.deck, &page_indices)?;
-    result.render_warnings.extend(part_warnings);
-    let mut targets: BTreeSet<_> = operations.iter().filter_map(|operation| match operation {
-        Operation::AddGraph { slide_id, id, .. } | Operation::UpdateGraph { slide_id, id, .. } => Some((slide_id.clone(), id.clone())),
-        Operation::AddPart { slide_id, id, spec } | Operation::UpdatePart { slide_id, id, spec } if matches!(spec.data, crate::parts::PartData::Diagram { .. }) => Some((slide_id.clone(), id.clone())),
-        _ => None,
-    }).collect();
-    for operation in operations {
-        if let Operation::ComposeSlide { slide_id, id, spec } = operation {
-            for element_id in spec.diagram_ids(id) { targets.insert((slide_id.clone(), element_id)); }
-        }
-    }
-    targets.retain(|(slide_id, element_id)| result.document.deck.slides.iter().any(|slide| slide.id == *slide_id && crate::model::element_list(&slide.elements).iter().any(|element| element.bounds().0 == element_id)));
-    Ok(crate::graphs::annotate_transaction(result, &targets))
+    crate::notices::answer(result, said)
 }

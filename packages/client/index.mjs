@@ -388,7 +388,7 @@ export class DocumentSession {
     } }, { signal: options.signal });
     return this.#accept(result, options, redesign);
   }
-  // redesign: the answer that made the deck of this edit, one of REDESIGNS. It has warnings of its own.
+  // redesign: the answer that made the deck of this edit, one of REDESIGNS. It has warnings of its own, which join those of the edit.
   #accept(result, options, redesign) {
     if (options.signal?.aborted) throw new DOMException('Operation cancelled', 'AbortError');
     if (result.receipt) { this.#retain(this.#past, result.receipt); this.#future = []; }
@@ -651,6 +651,8 @@ function withinCharacters(value, limit) {
   return typeof value === 'string' && (value.length <= limit || value.length <= 2 * limit && Array.from(value).length <= limit);
 }
 
+const MAX_RENDER_WARNINGS = 256;
+// Joins the warnings of the edit and those of the redesign before it. `omitted` counts the ones after the first MAX_RENDER_WARNINGS.
 function renderWarningsSnapshot(result, document, redesign) {
   const binding = { revision: document.revision, hash: document.hash };
   try {
@@ -660,19 +662,16 @@ function renderWarningsSnapshot(result, document, redesign) {
       if (!Object.hasOwn(property, 'value')) throw new Error('Render warning accessor');
       return property.value;
     };
-    let source = data(result, 'render_warnings');
-    if (source === undefined && redesign) {
-      source = data(redesign, 'warnings');
-      if (Array.isArray(source) && !source.length) return null;
-    }
-    if (source === undefined) return null;
-    if (!Array.isArray(source) || source.length > 256) throw new Error('Render warning array limit');
+    const edit = data(result, 'render_warnings'), look = redesign && data(redesign, 'warnings');
+    if (edit === undefined && (look === undefined || Array.isArray(look) && !look.length)) return null;
+    const sources = [edit, look].filter(source => source !== undefined);
+    if (!sources.every(Array.isArray)) throw new Error('Render warning array');
     const text = (value, limit) => {
       if (!withinCharacters(value, limit)) throw new Error('Render warning text limit');
       return value;
     };
     const warnings = [];
-    for (let index = 0; index < source.length; index += 1) {
+    for (const source of sources) for (let index = 0; index < source.length && warnings.length < MAX_RENDER_WARNINGS; index += 1) {
       const item = data(source, String(index));
       const page_index = data(item, 'page_index');
       if (!Number.isSafeInteger(page_index) || page_index < 0 || page_index > 255) throw new Error('Render warning page index');
@@ -680,7 +679,8 @@ function renderWarningsSnapshot(result, document, redesign) {
       warnings.push({ code: text(data(item, 'code'), 64), page_index, element_id: text(data(item, 'element_id'), ID_CHARACTERS + CELL_CHARACTERS),
         ...(scope === undefined ? {} : { scope: text(scope, 192) }), message: text(data(item, 'message'), 2048) });
     }
-    return { ...binding, status: 'complete', warnings };
+    const omitted = sources.reduce((count, source) => count + source.length, 0) - warnings.length;
+    return { ...binding, status: omitted ? 'partial' : 'complete', warnings, ...(omitted ? { omitted } : {}) };
   } catch {
     return { ...binding, status: 'unavailable', warnings: [] };
   }

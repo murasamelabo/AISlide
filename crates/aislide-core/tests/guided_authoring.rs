@@ -4178,3 +4178,21 @@ fn the_lines_of_a_diagram_go_with_its_circles_into_the_body_of_a_guided_slide() 
         }
     }
 }
+
+/// Each drawing of a part gives its chart another ID, and only the last of them is in the document.
+#[test]
+fn a_part_that_a_batch_draws_twice_is_reported_as_it_leaves_it() {
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"drawn-twice","input":issue109_input()})).unwrap();
+    let document = &created["document"];
+    let operations: Vec<_> = [40, 70].map(|value| {
+        let mut spec = document["parts"][1]["spec"].clone();
+        spec["data"]["series"][0]["values"] = json!([value, 50, 60]);
+        json!({"op":"update_part","slide_id":"s2","id":"guided-part-2","spec":spec})
+    }).into();
+    let answer = execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations})).unwrap();
+    let chart = answer["document"]["deck"]["slides"][1]["elements"].as_array().unwrap().iter().find(|element| element["id"] == "guided-part-2").unwrap()["children"]
+        .as_array().unwrap().iter().find(|child| child["type"] == "chart").unwrap()["id"].as_str().unwrap();
+    let named: Vec<_> = answer["render_warnings"].as_array().unwrap().iter().filter(|warning| warning["code"] == "PART_ACCESSIBILITY_REBUILT" && warning["element_id"] != "guided-part-2")
+        .map(|warning| warning["element_id"].as_str().unwrap()).collect();
+    assert_eq!(named, [chart]);
+}

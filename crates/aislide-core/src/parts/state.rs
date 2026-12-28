@@ -393,12 +393,10 @@ pub(crate) fn change_verified(verified:crate::document::Verified<'_>,expected_re
     if document.revision!=expected_revision {return Err(Error::Conflict("stale document revision".into()));}
     let mut parts=document.parts.clone();let mut deck=document.deck.clone();
     let mut native_guard=NativeRegenerationGuard::new(document);
-    let (dropped, warnings)=change_in_deck(&mut deck,&mut parts,slide_id,id,spec,update,&mut native_guard)?;
-    let mut result=crate::document::transact_verified(verified,Transaction {expected_revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck},{"op":"add","path":"/parts","value":parts}]))?})?;
-    result.dropped_review=dropped;
-    result.render_warnings.extend(warnings);
-    let targets=if matches!(spec.data,super::PartData::Diagram {..}) {BTreeSet::from([(slide_id.into(),id.into())])} else {BTreeSet::new()};
-    Ok(crate::graphs::annotate_transaction(result,&targets))
+    let mut said=crate::notices::Said::default();
+    said.part(slide_id,id,&spec.data,change_in_deck(&mut deck,&mut parts,slide_id,id,spec,update,&mut native_guard)?);
+    let result=crate::document::transact_verified(verified,Transaction {expected_revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck},{"op":"add","path":"/parts","value":parts}]))?})?;
+    crate::notices::answer(result,said)
 }
 
 fn explicit_native_padding(element: &mut Element) {
@@ -450,14 +448,8 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: us
             if let Some(rebuilt) = new_auto.get(root) {
                 if existing_root.title != rebuilt.title || existing_root.description != rebuilt.description {
                     review_ref.accessibility.insert(root.to_owned(), rebuilt.clone());
-                    warnings.push(crate::export_static::RenderWarning {
-                        code: "PART_ACCESSIBILITY_REBUILT".into(),
-                        page_index,
-                        element_id: root.to_owned(),
-                        element_ids: Vec::new(),
-                        scope: Some("slide".into()),
-                        message: format!("Part '{}' was regenerated; auto-generated accessibility description was rebuilt from the new spec", root),
-                    });
+                    warnings.push(crate::export_static::RenderWarning::on_slide("PART_ACCESSIBILITY_REBUILT", page_index, root,
+                        format!("Part '{}' was regenerated; auto-generated accessibility description was rebuilt from the new spec", root)));
                 }
             }
         }
@@ -471,26 +463,14 @@ fn rehome_review(review: &mut Option<crate::review::SlideReview>, page_index: us
             if existing_chart.generated {
                 if let Some(rebuilt) = new_auto.get(new_id) {
                     review_ref.accessibility.insert(new_id.clone(), rebuilt.clone());
-                    warnings.push(crate::export_static::RenderWarning {
-                        code: "PART_ACCESSIBILITY_REBUILT".into(),
-                        page_index,
-                        element_id: new_id.clone(),
-                        element_ids: Vec::new(),
-                        scope: Some("slide".into()),
-                        message: format!("Part '{}' chart was regenerated ({old_id} -> {new_id}); auto-generated accessibility description was rebuilt from the new spec", root),
-                    });
+                    warnings.push(crate::export_static::RenderWarning::on_slide("PART_ACCESSIBILITY_REBUILT", page_index, new_id,
+                        format!("Part '{}' chart was regenerated ({old_id} -> {new_id}); auto-generated accessibility description was rebuilt from the new spec", root)));
                 }
             } else {
                 review_ref.accessibility.insert(new_id.clone(), existing_chart);
                 if old_id != new_id {
-                    warnings.push(crate::export_static::RenderWarning {
-                        code: "PART_ACCESSIBILITY_REHOMED".into(),
-                        page_index,
-                        element_id: new_id.clone(),
-                        element_ids: Vec::new(),
-                        scope: Some("slide".into()),
-                        message: format!("Part '{}' chart was regenerated ({old_id} -> {new_id}); user-authored accessibility description was preserved on the updated chart", root),
-                    });
+                    warnings.push(crate::export_static::RenderWarning::on_slide("PART_ACCESSIBILITY_REHOMED", page_index, new_id,
+                        format!("Part '{}' chart was regenerated ({old_id} -> {new_id}); user-authored accessibility description was preserved on the updated chart", root)));
                 }
             }
         }

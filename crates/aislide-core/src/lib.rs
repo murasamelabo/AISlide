@@ -83,6 +83,7 @@ pub mod master_import;
 pub mod design_presets;
 mod restage;
 mod line_ends;
+mod notices;
 mod preset_stages;
 pub mod objects;
 mod preset_shapes;

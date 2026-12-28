@@ -80,7 +80,7 @@ pub fn apply(document: &Document, expected_revision: u64, slide_id: &str, id: &s
     if candidate.source_sha256 != format!("{:x}", Sha256::digest(expected_text.as_bytes())) { return Err(Error::Conflict("text assistance source hash mismatch".into())); }
     let page_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).unwrap_or(0);
     let mut style_warnings = Vec::new();
-    let mut result = crate::authoring_ops::update_review(document, expected_revision, |deck| {
+    let result = crate::authoring_ops::update_review(document, expected_revision, |deck| {
         let mut deck = deck.clone();
         let element = deck.slides.iter_mut().find(|slide| slide.id == slide_id)
             .and_then(|slide| slide.elements.iter_mut().find(|element| element.bounds().0 == id))
@@ -117,15 +117,7 @@ pub fn apply(document: &Document, expected_revision: u64, slide_id: &str, id: &s
         crate::rich_text::validate_element(element)?;
         Ok(deck)
     })?;
-    for warning in style_warnings {
-        result.render_warnings.push(crate::export_static::RenderWarning {
-            code: "RICH_TEXT_STYLE_INHERITED".into(),
-            page_index,
-            element_id: id.into(),
-            element_ids: Vec::new(),
-            scope: Some("slide".into()),
-            message: warning.message,
-        });
-    }
-    Ok(result)
+    let mut said = crate::notices::Said::default();
+    said.words(slide_id, page_index, id, style_warnings);
+    crate::notices::answer(result, said)
 }

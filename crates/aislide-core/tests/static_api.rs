@@ -1138,3 +1138,78 @@ fn issue158_a_line_break_in_a_chart_label_is_refused_where_it_is_written_and_rep
     let error = apply(&opened, json!({"op":"update_chart","slide_id":"slide-1","id":id,"categories":["Fir\nst","Q2\n2026"]})).unwrap_err().to_string();
     assert!(error.contains("categories[0] must be one line"), "{error}");
 }
+
+/// The page and the element of each warning of an answer with this code.
+fn warned(answer: &Value, code: &str) -> Vec<(u64, String)> {
+    answer["render_warnings"].as_array().into_iter().flatten().filter(|warning| warning["code"] == code)
+        .map(|warning| (warning["page_index"].as_u64().unwrap(), warning["element_id"].as_str().unwrap().to_owned())).collect()
+}
+
+/// A request that edits this document as it is.
+fn edited(document: &Value, op: &str, fields: Value) -> Value {
+    let mut request = json!({"op":op,"document":document,"expected_revision":document["revision"]});
+    request.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    execute_request(request).unwrap_or_else(|error| panic!("{op}: {error}"))
+}
+
+const LONG: &str = "Synthetic words that need several lines in a narrow frame, and far more height than one of them has";
+
+/// A slide with a text in a frame that has room for one line.
+fn one_line() -> Value {
+    let mut deck = document()["deck"].clone();
+    deck["slides"][0]["elements"] = json!([{"type":"text","id":"words","x":40,"y":40,"width":240,"height":40,"text":"Short","font_size":24,"color":"000000","bold":false}]);
+    execute_request(json!({"op":"new_document","id":"one-line","deck":deck})).unwrap()
+}
+
+#[test]
+fn a_revision_reports_only_what_its_last_step_leaves() {
+    let document = one_line();
+    let long = json!({"op":"replace_text","id":"words","text":LONG});
+    let tall = json!({"op":"set_text_frame","id":"words","x":40,"y":40,"width":800,"height":400});
+    let low = json!({"op":"set_text_frame","id":"words","x":40,"y":40,"width":240,"height":40});
+    for (edits, overflow) in [(json!([long]), 1), (json!([long, tall]), 0), (json!([tall, long]), 0), (json!([tall, long, low]), 1), (json!([long, long]), 1)] {
+        let at = json!({"expected_hash":document["hash"],"slide_id":"slide-1","edits":edits});
+        let preview = edited(&document, "preview_slide_revision", at.clone());
+        let mut fields = at; fields["candidate_hash"] = preview["candidate_hash"].clone();
+        let applied = edited(&document, "apply_slide_revision", fields);
+        assert_eq!(warned(&applied, "TEXT_OVERFLOW"), vec![(0_u64, "words".to_owned()); overflow], "{edits}");
+        assert_eq!(preview["render_warnings"], applied["render_warnings"], "{edits}: the preview says it before");
+    }
+}
+
+#[test]
+fn a_batch_reports_the_room_of_new_words_as_it_leaves_them() {
+    let document = one_line();
+    let words = json!({"op":"set_rich_text","slide_id":"slide-1","id":"words","paragraphs":[{"runs":[{"text":LONG}]}]});
+    let tall = json!({"op":"set_frame","slide_id":"slide-1","id":"words","frame":{"x":40,"y":40,"width":800,"height":400}});
+    let gone = json!({"op":"remove_elements","slide_id":"slide-1","ids":["words"]});
+    for (operations, overflow) in [(json!([words]), 1), (json!([words, tall]), 0), (json!([words, gone]), 0)] {
+        let answer = edited(&document, "apply_operations", json!({"expected_hash":document["hash"],"operations":operations}));
+        assert_eq!(warned(&answer, "TEXT_OVERFLOW"), vec![(0_u64, "words".to_owned()); overflow], "{operations}");
+    }
+}
+
+#[test]
+fn every_edit_of_a_part_says_that_it_went_stale() {
+    let spec = json!({"version":1,"preset":"list-horizontal/balanced","title":"Steps","data":{"kind":"items","items":[{"label":"Check","detail":"Review"},{"label":"Act","detail":"Proceed"}]}});
+    let inserted = edited(&document(), "insert_part", json!({"slide_id":"slide-1","id":"managed","spec":spec}));
+    assert!(warned(&inserted, "MANAGED_PART_STALE").is_empty());
+    let document = &inserted["document"];
+    let (index, child) = document["deck"]["slides"][0]["elements"][0]["children"].as_array().unwrap().iter().enumerate()
+        .find(|(_, child)| child["text"].as_str().is_some_and(|text| !text.is_empty())).unwrap();
+    let color = json!({"slide_id":"slide-1","id":child["id"],"start":0,"end":1,"style":{"color":"AA0000"}});
+    let written = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":[
+        {"op":"replace","path":format!("/deck/slides/0/elements/0/children/{index}/text"),"value":format!("{} changed", child["text"].as_str().unwrap())}]}})).unwrap();
+    let formatted = edited(document, "format_text", color.clone());
+    let framed = edited(document, "apply_operations", json!({"expected_hash":document["hash"],"operations":[{"op":"set_frame","slide_id":"slide-1","id":"managed","frame":{"x":80,"y":120,"width":600,"height":240}}]}));
+    for (name, answer) in [("words that a client writes", &written), ("a look of its text", &formatted), ("another size", &framed)] {
+        assert_eq!(answer["document"]["parts"][0]["stale"], true, "{name}");
+        assert_eq!(warned(answer, "MANAGED_PART_STALE"), vec![(0_u64, "managed".to_owned())], "{name}");
+    }
+    // Only the edit that did it says so.
+    assert!(warned(&edited(&formatted["document"], "format_text", { let mut other = color; other["style"]["color"] = json!("00AA00"); other }), "MANAGED_PART_STALE").is_empty());
+    let undone = edited(&formatted["document"], "undo_transaction", json!({"receipt":formatted["receipt"]}));
+    assert!(warned(&edited(&undone["document"], "undo_transaction", json!({"receipt":undone["receipt"]})), "MANAGED_PART_STALE").is_empty(), "a redo repeats no warning");
+    let mut other = spec; other["title"] = json!("Other steps");
+    assert!(warned(&edited(document, "update_part", json!({"slide_id":"slide-1","id":"managed","spec":other})), "MANAGED_PART_STALE").is_empty());
+}

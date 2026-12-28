@@ -2825,7 +2825,7 @@ pub fn apply(document: &crate::document::Document, expected_revision: u64, slide
             return Err(Error::Unsupported("unlock and show the managed part before updating".into()));
         }
         let result = crate::document::transact_verified(verified, crate::document::Transaction { expected_revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([{"op":"replace","path":"/deck","value":document.deck}]))? })?;
-        return Ok(annotate_transaction(result, &BTreeSet::from([(slide_id.into(), id.into())])));
+        return crate::notices::answer(result, crate::notices::Said { diagrams: BTreeSet::from([(slide_id.into(), id.into())]), ..Default::default() });
     }
     let part = graph_part(document, slide_id, id, &next, true)?;
     crate::parts::state::change_verified(verified, expected_revision, slide_id, id, &part, true)

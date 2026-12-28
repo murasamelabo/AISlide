@@ -1644,3 +1644,19 @@ fn what_the_drawing_of_a_foreign_chart_leaves_out_is_said() {
         assert_eq!(chart_xml(&add(&opened["document"], json!([words()]))), changed, "{kind} {to}");
     }
 }
+
+#[test]
+fn a_batch_says_nothing_about_a_chart_that_it_removes() {
+    let document = add(&new_deck(None), json!([with(single("column"), "options", json!({"style":{"highlight":[1]},"primary_axis":{"max":50}}))]));
+    let codes = |operations: Value| execute_request(json!({"op":"apply_operations","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations})).unwrap()["render_warnings"]
+        .as_array().into_iter().flatten().map(|warning| warning["code"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let pie = json!({"op":"update_chart","slide_id":"slide-1","id":"chart","kind":"pie"});
+    let area = json!({"op":"update_chart","slide_id":"slide-1","id":"chart","kind":"area"});
+    assert_eq!(codes(json!([area, pie])), ["CHART_HIGHLIGHT_DROPPED", "CHART_SETTINGS_LEFT_OUT"]);
+    let removed = json!({"op":"remove_elements","slide_id":"slide-1","ids":["chart"]});
+    assert_eq!(codes(json!([area, pie, removed])), [""; 0]);
+    // A new chart may have the name of the removed one. Only what happens to the new one is said.
+    let new = |chart: Value| json!({"op":"add_elements","slide_id":"slide-1","elements":[chart]});
+    assert_eq!(codes(json!([area, pie, removed, new(single("column"))])), [""; 0]);
+    assert_eq!(codes(json!([removed, new(with(single("column"), "options", json!({"style":{"highlight":[1]}}))), area])), ["CHART_HIGHLIGHT_DROPPED"]);
+}

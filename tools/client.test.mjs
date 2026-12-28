@@ -448,6 +448,19 @@ test('issue36 SDK warning snapshots retain validated owner scopes', async () => 
   }
 });
 
+test('issue202 SDK keeps the first 256 warnings and counts the others', async () => {
+  const original = { id: 'many-warnings', revision: 0, hash: 'a'.repeat(64), deck: { slides: [] } };
+  const table = 'n'.repeat(80);
+  const warnings = Array.from({ length: 300 }, (_, index) => ({ code: 'TEXT_OVERFLOW', page_index: 0, element_id: `${table}[${Math.floor(index / 8)},${index % 8}]`, scope: 'slide', message: `Synthetic overflow ${index}` }));
+  let count, revision = 0;
+  const session = new DocumentSession(async () => ({ document: { ...original, revision: ++revision }, receipt: { inverse: [] }, render_warnings: warnings.slice(0, count) }), original);
+  for (const [length, status, omitted] of [[256, 'complete', undefined], [257, 'partial', 1], [300, 'partial', 44]]) {
+    count = length;
+    await session.replaceText({});
+    assert.deepEqual(session.renderWarnings, { revision, hash: original.hash, status, warnings: warnings.slice(0, 256), ...(omitted ? { omitted } : {}) });
+  }
+});
+
 test('SDK counts the IDs of a report in characters, as the core does', async () => {
   const original = { id: 'long-ids', revision: 0, hash: 'a'.repeat(64), deck: { slides: [] } };
   let report, revision = 0;
@@ -696,12 +709,14 @@ test('what cannot be read beside the document of an answer does not undo an edit
   await replaced.replaceText({});
   assert.deepEqual([replaced.revision, replaced.textReplace, replaced.referencePublication], [1, null, null]);
 
-  // What the answer about the new look says is in renderWarnings, unless the edit itself has more to say.
+  // renderWarnings has what the edit says, and then what the answer about the new look says.
   const warning = message => ({ code: 'PRESET_TEXT_REDUCED', page_index: 0, element_id: 'title', message });
   reads = 0;
   for (const [look, edit, expected] of [
     [{ warnings: [warning('Smaller')] }, {}, { status: 'complete', warnings: [warning('Smaller')] }],
-    [{ warnings: [warning('Smaller')] }, { render_warnings: [warning('Of the edit')] }, { status: 'complete', warnings: [warning('Of the edit')] }],
+    [{ warnings: [warning('Smaller')] }, { render_warnings: [warning('Of the edit')] }, { status: 'complete', warnings: [warning('Of the edit'), warning('Smaller')] }],
+    [{ warnings: Array(256).fill(warning('Smaller')) }, { render_warnings: [warning('Of the edit')] }, { status: 'partial', warnings: [warning('Of the edit'), ...Array(255).fill(warning('Smaller'))], omitted: 1 }],
+    [{ warnings: 'invalid' }, { render_warnings: [warning('Of the edit')] }, { status: 'unavailable', warnings: [] }],
     [{ warnings: [] }, {}, null], [{}, {}, null], [{ warnings: 'invalid' }, {}, { status: 'unavailable', warnings: [] }], [locked({}, 'warnings'), {}, { status: 'unavailable', warnings: [] }],
   ]) {
     const session = new DocumentSession(async ({ op }) => (op === 'apply_theme' ? Object.defineProperties({ deck: first.deck }, Object.getOwnPropertyDescriptors(look)) : { document: changed, receipt: { inverse: [] }, ...edit }), first);

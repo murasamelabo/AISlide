@@ -1659,6 +1659,14 @@ fn issue99_matrix_labeled_declares_table_headers_rehomes_on_update_and_reports_d
         let preview = execute_request(json!({"op":"preview_slide_revision","document":kept_override["document"],"expected_revision":4,"expected_hash":kept_override["document"]["hash"],"slide_id":"slide","edits":edits})).unwrap();
         let rev_applied = execute_request(json!({"op":"apply_slide_revision","document":kept_override["document"],"expected_revision":4,"expected_hash":kept_override["document"]["hash"],"slide_id":"slide","edits":edits,"candidate_hash":preview["candidate_hash"]})).unwrap();
         assert_eq!(rev_applied["dropped_review"].as_array().map(Vec::len), Some(1), "{rev_applied}");
+
+        // A batch discloses it too, but not for a new part that takes the ID of the removed one.
+        let batch = |operations: Value| execute_request(json!({"op":"apply_operations","document":kept_override["document"],"expected_revision":4,"expected_hash":kept_override["document"]["hash"],"operations":operations})).unwrap();
+        let update = json!({"op":"update_part","slide_id":"slide","id":"mx","spec":non_table});
+        let updated = batch(json!([update]));
+        assert_eq!(updated["dropped_review"].as_array().map(Vec::len), Some(1), "{updated}");
+        let replaced = batch(json!([update, {"op":"remove_elements","slide_id":"slide","ids":["mx"]}, {"op":"add_part","slide_id":"slide","id":"mx","spec":non_table}]));
+        assert!(replaced.get("dropped_review").is_none(), "{replaced}");
     }
 
     // A manual `both` table with an empty actual column header (`rows[0][1]`) or row header (`rows[1][0]`) still reports `table_declared_header_empty`.
