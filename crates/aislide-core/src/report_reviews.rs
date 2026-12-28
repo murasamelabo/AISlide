@@ -1,6 +1,6 @@
 ﻿//! What people have set on the slides of a report beside the elements, when these slides are made anew: comments, descriptions, the headers of a table and
 //! the reading order. All of it goes to where the changed report has what it is about, and the caller is told what has no such place any more.
-use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::declared_headers, report::{CompiledReport, Section}, report_pictures::stated, report_cards::{Matched, Side}, report_slides::{has_title, other_name, other_words}, review::SlideReview};
+use crate::{document::Document, model::{element_list, Element, Issue, Slide}, parts::state::declared_headers, report::{CompiledReport, Section}, report_pictures::stated, report_cards::{Matched, Side}, report_titles::{has_title, other_name, other_words}, review::SlideReview};
 use std::{cell::OnceCell, collections::{BTreeMap, BTreeSet}, iter};
 
 /// The pictures of a slide by their ID, each with its description and its bytes. A description stands in the element itself, and not among the settings.

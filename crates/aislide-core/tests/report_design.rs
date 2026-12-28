@@ -135,7 +135,9 @@ fn legacy_compilation_is_unchanged_without_a_preset_and_preset_errors_are_action
     let report = sample_report();
     let legacy = serde_json::to_value(compile_report(&report).unwrap()).unwrap();
     assert_eq!(serde_json::to_value(compile_report_with(&report, &CompileOptions::default()).unwrap()).unwrap(), legacy);
-    assert_eq!(execute_request(json!({"op":"compile","report":report})).unwrap(), legacy);
+    let mut compiled = execute_request(json!({"op":"compile","report":report})).unwrap();
+    assert!(compiled.as_object_mut().unwrap().remove("report").is_some_and(|report| report["sections"][0]["id"] == "s1"));
+    assert_eq!(compiled, legacy);
     assert!(legacy["deck"].get("design").is_none());
     let designed = execute_request(json!({"op":"compile","report":report,"options":{"design_preset":"trust"}})).unwrap();
     assert!(designed["deck"]["design"].is_object());

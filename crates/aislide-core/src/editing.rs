@@ -129,7 +129,8 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
     let mut parts = document.parts.clone();
     let mut bindings = document.bindings.clone();
     // What an operation removes is gone for those after it.
-    let mut ids = document.ids.clone();
+    // Whatever adds a slide takes the report away, and what is said about its parts goes to no slide.
+    let mut ids = document.ids.without_report(document.report.as_ref());
     for operation in operations {
         let locate = |id: &str| deck.slides.iter().position(|slide| slide.id == id).ok_or_else(|| Error::Invalid("slide not found".into()));
         match operation {

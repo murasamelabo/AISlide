@@ -44,7 +44,7 @@ import type { FormatSnapshot, Issue, TableOperation } from './types'
 import { chartNames, fieldStep } from './design'
 import { PreviewsLater } from './preview-queue'
 import { IssueList } from './IssueList'
-import { reportNotes } from './report-notes'
+import { reportIds, reportNotes } from './report-notes'
 import { AislideClient, DocumentSession, slideDesign } from '../../../packages/client/index.mjs'
 import type { CapacityProfile, SessionRecovery } from '../../../packages/client/index.mjs'
 import type { ReplaceOptions } from '../../../packages/client/index.mjs'
@@ -490,8 +490,10 @@ export default function Studio() {
   async function compileReport() {
     if (!session.current) throw new Error('No document is open')
     setNotes([])
-    const { document, issues } = await session.current.updateReport(JSON.parse(reportJson))
-    setDocumentState(document); setStatus('Unsaved changes'); changeSlide(0)
+    // The whole report stands in the field, so what is not there any more was taken out on purpose.
+    const changed = JSON.parse(reportJson); const kept = reportIds(changed)
+    const { document, issues } = await session.current.updateReport(changed, { remove: reportIds(report).filter((id) => !kept.includes(id)) })
+    setDocumentState(document); setStatus('Unsaved changes'); changeSlide(0); setReportJson(JSON.stringify(document.report, null, 2))
     const next = reportNotes(issues)
     setNotes(next)
     // They name their places in the report, so it stays open with them.
@@ -892,7 +894,7 @@ export default function Studio() {
       {deck?.design && slide && <><select aria-label="Slide layout" className="layout-select" disabled={disable} value={slideLayout?.id} onChange={(event) => { const layout_id = event.target.value; void run(async () => apply(await core<Deck>({ op: 'assign_layout', deck, slide_id: slide.id, layout_id }))) }}>{deck.design.layouts.map((layout) => <option key={layout.id} value={layout.id}>{layout.name}</option>)}</select><Tool label="Reset layout" disabled={disable || !slide.layout_id} onClick={() => void run(async () => apply(await core<Deck>({ op: 'assign_layout', deck, slide_id: slide.id, layout_id: slide.layout_id })))}><RotateCcw size={18} /></Tool></>}
       <Tool label="New report" disabled={disable} onClick={() => replacePresentation(async () => {
         const report = await core<Report>({ op: 'sample' }); const result = await core<Compiled>({ op: 'compile', report })
-        session.current = await client.createDocument({ id: crypto.randomUUID(), deck: result.deck, report }, { capacityProfile }); setDocumentState(session.current.document)
+        session.current = await client.createDocument({ id: crypto.randomUUID(), deck: result.deck, report: result.report }, { capacityProfile }); setDocumentState(session.current.document)
         setSavedHash(null); setFilename('sample-report.pptx'); setImportWarnings([]); changeSlide(0); setStatus('New synthetic report')
       })}><Presentation size={18} /></Tool>
       <Tool label="Validate layout" disabled={disable} onClick={() => void run(async () => { setLayoutReport(await core<LayoutReport>({ op: 'measure_layout', deck })); setModal('layout') })}><ScanLine size={18} /></Tool>

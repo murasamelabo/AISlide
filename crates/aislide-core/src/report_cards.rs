@@ -98,8 +98,6 @@ fn place(index: usize, id: &str) -> (Place<'_>, usize) {
     found.unwrap_or((Place::Named(id), 0))
 }
 
-/// Whether an element belongs to the frame of its slide, as its title and its number do.
-pub(crate) fn is_frame(index: usize, id: &str) -> bool { matches!(place(index, id).0, Place::Frame(..)) }
 
 /// Whether an element leads from one step of a process to the next one: an arrow between two cards, or the line between two numbers of a list. `own` is its ID without the
 /// name of the slide.

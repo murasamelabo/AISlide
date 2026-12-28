@@ -1,7 +1,7 @@
 ﻿//! The files that a report was made from, when its slides are made anew. A link says from which cell of a file a value on a slide comes, and it names the
 //! slide, the element and the place in it. All of these can be others afterwards, so a link goes with its value: to where the changed report says the same.
 //! Where it says something else there is no link any more, and the caller is told so.
-use crate::{canonical::equal, data_report::{source_note, SourceBinding}, document::Document, model::{element_list, valid_text, Deck, Element, Issue}, parts::PartData, report::{CompiledReport, Layout, Metric, ReportChart, ReportInput, Section}, report_cards::{self, figure, words, Matched, Side}, report_slides::{other_words, usual}, sources::SourceDocument, Result};
+use crate::{canonical::equal, data_report::{source_note, SourceBinding}, document::Document, model::{element_list, valid_text, Deck, Element, Issue}, report::{CompiledReport, Layout, ReportChart, ReportInput, Section}, report_cards::{self, figure, words, Matched, Side}, report_titles::{other_words, usual}, sources::SourceDocument, Result};
 use serde_json::{json, Value};
 use std::{cell::{LazyCell, OnceCell}, cmp::Reverse, collections::{btree_map::Entry, BTreeMap, BTreeSet}, mem::discriminant};
 
@@ -31,7 +31,7 @@ pub(crate) fn paired<K: Ord>(old: usize, pairs: Vec<(K, usize, usize)>) -> Vec<O
 }
 
 /// The entries that two sorted lists have in common.
-pub(crate) fn in_common<'a, T: Ord>(left: &'a [T], right: &[T]) -> Vec<&'a T> {
+fn in_common<'a, T: Ord>(left: &'a [T], right: &[T]) -> Vec<&'a T> {
     let (mut at, mut common) = (0, Vec::new());
     for entry in left {
         while right.get(at).is_some_and(|other| other < entry) { at += 1; }
@@ -39,13 +39,6 @@ pub(crate) fn in_common<'a, T: Ord>(left: &'a [T], right: &[T]) -> Vec<&'a T> {
     }
     common
 }
-
-/// The fields of a section or a part that nobody learns from what its slide is about: how something looks, which form it has, where it stands or what it belongs
-/// to, and the words of a legend.
-const SETTINGS: [&str; 34] = [
-    "accent", "appearance", "body_size", "color", "column", "fill", "group_id", "heading_color", "heading_fill", "highlight", "icon", "icon_fill", "id", "initial_state", "kind", "lane", "latitude", "legend",
-    "line", "longitude", "mime_type", "parent", "position", "scale", "shape", "spacing", "status", "style", "target_region", "template", "version", "words", "x", "y",
-];
 
 /// Takes the fields out of a value, and out of all that it holds, for which `leave` answers yes.
 pub(crate) fn without(value: &mut Value, leave: &mut dyn FnMut(&str, &Value) -> bool) {
@@ -59,42 +52,12 @@ pub(crate) fn without(value: &mut Value, leave: &mut dyn FnMut(&str, &Value) -> 
     }
 }
 
-/// What people read on the slide of a section beside its title.
-pub(crate) fn content(section: &Section) -> Value {
-    let labels = |graph: Value| {
-        let lists = ["nodes", "edges", "groups"].map(|list| graph[list].as_array().into_iter().flatten().map(|entry| json!({"label": entry["label"], "detail": entry["detail"]})).collect::<Vec<_>>());
-        json!([graph["title"], graph["subtitle"], lists])
-    };
-    // An arrow goes from one step to another, but what changes goes from one text to another.
-    let (part, ends) = match section.part.as_ref().map(|part| &part.data) {
-        Some(PartData::Diagram { graph }) => (labels(json!(graph)), false),
-        Some(data) => (json!(data), matches!(data, PartData::ShiftRows { .. })),
-        None => (Value::Null, false),
-    };
-    let graph = section.graph.as_ref().map(|graph| labels(json!(graph)));
-    let chart = section.chart.as_ref().map(|chart| json!({"categories": chart.categories, "series": chart.series.iter().map(|series| json!({"name": series.name, "values": series.values})).collect::<Vec<_>>()}));
-    let mut content = json!({"body": section.body, "rows": section.rows, "metrics": section.metrics, "items": section.items, "part": part, "graph": graph, "image": section.image, "notes": section.notes, "chart": chart});
-    without(&mut content, &mut |name, value| SETTINGS.contains(&name) || name.ends_with("_label") || name.ends_with("_labels") || !ends && matches!(name, "from" | "to") || name == "columns" && value.is_number());
-    content
-}
-
-/// The texts and the numbers in a value.
-pub(crate) fn texts(value: &Value) -> Vec<String> {
-    match value {
-        Value::Array(values) => values.iter().flat_map(texts).collect(),
-        Value::Object(fields) => fields.values().flat_map(texts).collect(),
-        Value::String(text) if !text.is_empty() => vec![text.clone()],
-        Value::Number(number) => vec![number.to_string()],
-        _ => Vec::new(),
-    }
-}
-
 /// The columns with the names of the rows of each table in two reports, by its header, as far as the tables themselves tell. Those with the same header are read
 /// alike: a table is the same one, whether it has a row more or less by now.
-pub(crate) struct RowNames<'a>(BTreeMap<&'a [String], Vec<usize>>);
+struct RowNames<'a>(BTreeMap<&'a [String], Vec<usize>>);
 
 impl<'a> RowNames<'a> {
-    pub(crate) fn of(reports: [&'a [Section]; 2]) -> Self {
+    fn of(reports: [&'a [Section]; 2]) -> Self {
         let mut tables: BTreeMap<&[String], [Vec<&[Vec<String>]>; 2]> = BTreeMap::new();
         for (side, sections) in reports.into_iter().enumerate() {
             for section in sections { if let Some(header) = section.rows.first() { tables.entry(header.as_slice()).or_default()[side].push(&section.rows); } }
@@ -103,19 +66,19 @@ impl<'a> RowNames<'a> {
     }
 
     /// Those of the table with these rows.
-    pub(crate) fn columns(&self, rows: &[Vec<String>]) -> &[usize] {
+    fn columns(&self, rows: &[Vec<String>]) -> &[usize] {
         rows.first().and_then(|header| self.0.get(header.as_slice())).map_or(&[0], Vec::as_slice)
     }
 }
 
 /// The name of a row, which can stand in several columns.
-pub(crate) fn row_name(row: &[String], names: &[usize]) -> String {
+fn row_name(row: &[String], names: &[usize]) -> String {
     names.iter().map(|column| row.get(*column).map_or("", String::as_str)).collect::<Vec<_>>().join("\n")
 }
 
 /// Each value of a chart, a table or the metrics of a section in its order, behind the names of its row and its column.
 /// A table has the names of its rows in the columns `names`.
-pub(crate) fn values(section: &Section, names: &[usize]) -> Vec<[String; 3]> {
+fn values(section: &Section, names: &[usize]) -> Vec<[String; 3]> {
     fn beside(row: &str, name: &str, value: &str) -> [String; 3] { [row, name, value].map(str::to_owned) }
     if let Some(chart) = &section.chart {
         return chart.series.iter().flat_map(|series| chart.categories.iter().zip(&series.values).map(move |(row, value)| beside(row, &series.name, &value.to_string()))).collect();
@@ -130,39 +93,23 @@ pub(crate) fn values(section: &Section, names: &[usize]) -> Vec<[String; 3]> {
     section.metrics.iter().flat_map(|metric| [beside(&metric.label, "value", &metric.value), beside(&metric.label, "detail", &metric.detail)]).filter(|[.., value]| !value.is_empty()).collect()
 }
 
-/// Where the links of each old section are looked for in the changed report: in the section that its slide is by now, as `slides` tells, or else in one of the
-/// same layout. More than half of the values of the longer one of the two stand beside the same names in both then, or all of them in their order beside other
-/// names. Slides about the same cities or months can have a number in common, and that says nothing about where it comes from. A `whole` table, with the rows of
-/// all its slides, can get many more rows, keep only its best ones, or have another year in one of its columns: if more than two values are the same and more than
-/// half of the rows of the shorter one are in both, only the values count that both have beside the same names.
-fn sections(old: &[Section], new: &[Section], slides: &[Option<usize>], whole: bool, names: &RowNames<'_>) -> Vec<Option<usize>> {
-    let mut found: Vec<Option<usize>> = old.iter().enumerate().map(|(left, section)| slides.get(left).copied().flatten().filter(|right| new[*right].layout == section.layout)).collect();
-    let taken = |found: &[Option<usize>]| found.iter().flatten().copied().collect::<BTreeSet<_>>();
-    let said = |section: &Section| {
-        let told = Told::of(section, names);
-        let mut said = if told.values.is_empty() { texts(&content(section)) } else { told.named.clone() };
-        said.sort();
-        (said, told)
-    };
-    // Most slides are known already.
-    let [was, now] = [old, new].map(|sections| sections.iter().map(|section| LazyCell::new(move || said(section))).collect::<Vec<_>>());
-    let kind = |section: &Section| section.chart.as_ref().map(|chart| chart.kind);
-    let (known, mut pairs) = (taken(&found), Vec::new());
-    for (left, section) in old.iter().enumerate().filter(|(left, _)| found[*left].is_none()) {
-        for (right, other) in new.iter().enumerate().filter(|(right, other)| other.layout == section.layout && !known.contains(right)) {
-            let ((said, told), (says, tells)) = (&*was[left], &*now[right]);
-            let (common, most) = (in_common(said, says).len(), said.len().max(says.len()));
+/// The new table that each old one is by now, where its slides do not tell. More than half of the values of the longer one of the two stand beside the same names in
+/// both then, or all of them in their order beside other names. A table with the rows of all its slides can get many more rows, keep only its best ones, or have
+/// another year in one of its columns: if more than two values are the same and more than half of the rows of the shorter one are in both, only the values count
+/// that both have beside the same names.
+fn found_again(old: &[Section], new: &[Section], names: &RowNames<'_>) -> Vec<Option<usize>> {
+    let [was, now] = [old, new].map(|tables| tables.iter().map(|table| Told::of(table, names)).collect::<Vec<_>>());
+    let mut pairs = Vec::new();
+    for (left, told) in was.iter().enumerate() {
+        for (right, tells) in now.iter().enumerate() {
+            let (common, most) = (in_common(&told.named, &tells.named).len(), told.named.len().max(tells.named.len()));
             let same_rows = || 2 * told.rows().intersection(tells.rows()).count() > told.rows().len().min(tells.rows().len());
-            let count = if whole && common > 2 && same_rows() { in_common(told.names(), tells.names()).len() } else { most };
+            let count = if common > 2 && same_rows() { in_common(told.names(), tells.names()).len() } else { most };
             let common = if told.values.len() > 1 && told.has_values_of(tells) { most } else { common };
-            if 2 * common > count { pairs.push(((Reverse(common), kind(section) != kind(other)), left, right)); }
+            if 2 * common > count { pairs.push((Reverse(common), left, right)); }
         }
     }
-    for (slot, right) in found.iter_mut().zip(paired(old.len(), pairs)) { *slot = slot.or(right); }
-    // A slide that has another layout by now has at least the lines that name the file.
-    let known = taken(&found);
-    for (slot, right) in found.iter_mut().zip(slides) { *slot = slot.or(right.filter(|right| !known.contains(right))); }
-    found
+    paired(old.len(), pairs)
 }
 
 /// A row or a column: its name and its values, sorted.
@@ -202,12 +149,6 @@ fn in_chart(old: &ReportChart, new: &ReportChart) -> [Vec<Option<usize>>; 2] {
     let columns = |chart: &ReportChart, body: &[Vec<String>]| chart.series.iter().zip(body).map(|(series, values)| line(&series.name, values.iter().cloned())).collect::<Vec<_>>();
     let renamed = was == now;
     [lines(&rows(old, &was), &rows(new, &now), renamed), lines(&columns(old, &was), &columns(new, &now), renamed)]
-}
-
-/// Where the metrics of a slide are now.
-fn in_metrics(old: &[Metric], new: &[Metric]) -> Vec<Option<usize>> {
-    let [was, now] = [old, new].map(|metrics| metrics.iter().map(|metric| line(&metric.label, [&metric.value, &metric.detail].into_iter().cloned())).collect::<Vec<_>>());
-    lines(&was, &now, old.iter().map(|metric| &metric.value).eq(new.iter().map(|metric| &metric.value)))
 }
 
 /// The ID that an element of the slide `old` has on the slide `new`: a design puts the number of the slide into it.
@@ -411,7 +352,7 @@ type Lines = [Vec<Option<usize>>; 2];
 /// The first slide of the table that each section belongs to. A long table goes over several slides, which stand one behind the other, have the same header, and
 /// titles that differ in nothing but numbers and the names of periods, such as months. So do two tables about two halls or two years, but these have the same
 /// names in their rows: a slide with half of its names from those before it, or more, begins another table.
-pub(crate) fn tables(sections: &[Section], names: &RowNames<'_>) -> Vec<usize> {
+fn tables(sections: &[Section], names: &RowNames<'_>) -> Vec<usize> {
     let (mut firsts, mut known): (Vec<usize>, BTreeSet<String>) = Default::default();
     for (index, section) in sections.iter().enumerate() {
         let goes_on = |before: &Section| [before, section].iter().all(|section| section.layout == Layout::Table) && before.rows.first() == section.rows.first() && !other_words(&before.title, &section.title);
@@ -480,7 +421,7 @@ struct Pages<'a> { old: &'a [Section], new: &'a [Section], own: Vec<Option<usize
 impl<'a> Pages<'a> {
     fn of(old: &'a [Section], new: &'a [Section], slides: &[Option<usize>]) -> Self {
         let names = RowNames::of([old, new]);
-        let mut own = sections(old, new, slides, false, &names);
+        let mut own = slides.to_vec();
         let [was, now] = [old, new].map(|sections| tables(sections, &names));
         let pages = |firsts: &[usize], first: usize| (first..firsts.len()).take_while(|page| firsts[*page] == first).collect::<Vec<_>>();
         // Each table as if it stood on one slide, under its first one.
@@ -495,7 +436,7 @@ impl<'a> Pages<'a> {
         same.retain(|(first, next)| told.get(first).zip(tells.get(next)).is_some_and(|(one, other)| pages(&was, *first).len() + pages(&now, *next).len() == 2 || one.agrees(other)));
         let (left, tables): (Vec<_>, Vec<_>) = tables.into_iter().filter(|(first, _)| same.iter().all(|(known, _)| known != first)).unzip();
         let (right, others): (Vec<_>, Vec<_>) = others.into_iter().filter(|(first, _)| same.iter().all(|(_, known)| known != first)).unzip();
-        same.extend(left.iter().zip(sections(&tables, &others, &vec![None; left.len()], true, &names)).filter_map(|(first, next)| Some((*first, right[next?]))));
+        same.extend(left.iter().zip(found_again(&tables, &others, &names)).filter_map(|(first, next)| Some((*first, right[next?]))));
         let (taken, mut table) = (own.iter().enumerate().filter_map(|(page, next)| Some(((*next)?, was[page]))).collect::<BTreeMap<_, _>>(), Vec::new());
         for first in (0..old.len()).filter(|page| was[*page] == *page) {
             // Where another table has come to the new one as well, nobody can say whose rows a new slide has.
@@ -599,7 +540,7 @@ impl Place {
             let now = if let Some((place, what)) = &metric {
                 // The number of a metric says nothing without the label beside it. It may stand at another place, and has another ID in another design.
                 let known = metrics(&slides.was, old).iter().position(|other| other.as_ref() == Some(place));
-                let known = known.and_then(|metric| in_metrics(&old.metrics, &new.metrics)[metric]).and_then(|metric| metrics(&slides.now, new).swap_remove(metric)).map(|place| (place, *what));
+                let known = known.and_then(|metric| new.metrics.iter().position(|other| other.id == old.metrics[metric].id)).and_then(|metric| metrics(&slides.now, new).swap_remove(metric)).map(|place| (place, *what));
                 slides.now.elements.iter().find(|other| known.is_some() && figure(next, other.bounds().0) == known).copied()
             } else if on_card { None }
             // A chart or a table in a diagram has the rest of it beside it. Anything else has no words.
@@ -859,75 +800,27 @@ mod tests {
         for entry in ["", "12", "1200", "3.5", "1.200.000", "40/50", "3-5", "3年", "3か月", "3週間", "2時間", "12 kg", "40 件", "5Q", "2h", "4,800", "-5"] { assert!(!is_dated(entry), "{entry}"); }
     }
 
-    /// Two diagrams that only look alike must not be taken for one. Whoever gives a part a new setting adds its name to `SETTINGS`.
+    /// A table whose slides are all others now is known by most of its values beside the same names.
     #[test]
-    fn the_settings_of_all_parts_are_no_content() {
-        /// Whether a field takes nothing but one of a few words of the program.
-        fn choice(field: &Value, all: &Value) -> bool {
-            if let Some(name) = field["$ref"].as_str() { return choice(&all["$defs"][name.rsplit('/').next().unwrap()], all); }
-            let any = |name: &str| field[name].as_array().is_some_and(|choices| choices.iter().filter(|choice| choice["type"] != "null").all(|one| one["const"].is_string() || choice(one, all)));
-            field["enum"].as_array().is_some_and(|words| words.iter().all(|word| word.is_string() || word.is_null())) || any("oneOf") || any("anyOf")
-        }
-        fn fields(value: &Value, found: &mut Vec<(String, Value)>) {
-            if let Some(properties) = value["properties"].as_object() { found.extend(properties.iter().map(|(name, field)| (name.clone(), field.clone()))); }
-            match value { Value::Array(values) => values.iter().for_each(|value| fields(value, found)), Value::Object(values) => values.values().for_each(|value| fields(value, found)), _ => {} }
-        }
-        let mut schema = serde_json::to_value(schemars::schema_for!(PartData)).unwrap();
-        // Of a graph only the labels are read.
-        schema["$defs"].as_object_mut().unwrap().retain(|name, _| !name.starts_with("Graph") || name == "GraphIcon");
-        let mut found = Vec::new();
-        fields(&schema, &mut found);
-        let settings: BTreeSet<&str> = found.iter().filter(|(_, field)| choice(field, &schema)).map(|(name, _)| name.as_str()).collect();
-        assert!(settings.contains("status") && settings.contains("shape") && settings.iter().all(|name| SETTINGS.contains(name)), "{settings:?}");
-        assert!(SETTINGS.windows(2).all(|pair| pair[0] < pair[1]) && SETTINGS.iter().all(|name| found.iter().any(|(field, _)| field == name)), "{found:?}");
-    }
-
-    #[test]
-    fn what_people_read_on_a_diagram_is_its_content() {
-        let read = |preset: &str, data: Value| { let mut said = texts(&content(&serde_json::from_value(json!({"title": "T", "layout": "diagram", "part": {"preset": preset, "data": data}})).unwrap())); said.sort(); said.join("|") };
-        for (preset, data, expected) in [
-            ("flow/swimlane", json!({"kind": "swimlane", "lanes": ["Sales", "Stock"], "steps": [{"id": "a", "label": "Order", "lane": 0, "shape": "event"}, {"id": "b", "label": "Send", "lane": 1}], "flows": [{"from": "a", "to": "b", "label": "Paid"}]}), "Order|Paid|Sales|Send|Stock"),
-            ("list/checklist", json!({"kind": "checklist", "items": [{"label": "Badge", "status": "done", "owner": "Abe"}, {"label": "Desk", "detail": "Third floor"}], "words": {"done": "Ready", "open": "Not yet", "blocked": "Waits", "na": "Not needed", "owner": "Who", "due": "When"}}), "Abe|Badge|Desk|Third floor"),
-            ("before-after/shift", json!({"kind": "shift_rows", "from_label": "Today", "to_label": "Then", "rows": [{"from": "Paper", "to": "App"}, {"from": "Phone", "to": "Chat"}]}), "App|Chat|Paper|Phone"),
-            ("diagram/architecture", json!({"kind": "diagram", "graph": {"version": 1, "title": "Overview", "nodes": [{"id": "a", "label": "Web", "detail": "Two servers", "x": 0, "y": 0, "width": 200, "height": 100}, {"id": "b", "label": "Data", "x": 400, "y": 0, "width": 200, "height": 100}], "edges": [{"id": "e", "source": "a", "target": "b", "label": "reads"}]}}), "Data|Overview|Two servers|Web|reads"),
-        ] { assert_eq!(read(preset, data), expected, "{preset}"); }
-    }
-
-    /// The links of a slide that is known go with it. Where nobody knows it, most of its values have to stand beside the same names.
-    #[test]
-    fn links_are_looked_for_on_the_slide_or_where_most_of_its_values_are() {
-        let chart = |title: &str, names: [&str; 3], values: [u32; 3]| json!({"title": title, "layout": "chart", "chart": {"kind": "column", "categories": names, "series": [{"name": "Sales", "values": values}]}});
-        let table = |title: &str, header: [&str; 2], cells: [&str; 2]| json!({"title": title, "layout": "table", "rows": [header, [cells[0], cells[1]]]});
-        let say = |title: &str, text: &str| json!({"title": title, "layout": "statement", "body": [text]});
-        let read = |sections: &[Value]| sections.iter().map(|section| serde_json::from_value(section.clone()).unwrap()).collect::<Vec<Section>>();
-        let (cities, others) = (["Tokyo", "Osaka", "Kobe"], ["東京", "大阪", "神戸"]);
-        let (sales, visits) = (chart("Sales", cities, [12, 8, 2]), chart("Visits", cities, [30, 20, 10]));
-        for (old, new, slides, expected) in [
-            // The titles say which slide is which, though both have other numbers now and one of these was on the other slide.
-            (&[sales.clone(), visits.clone()][..], &[chart("Visits", cities, [31, 8, 11]), chart("Sales", cities, [30, 9, 3])][..], &[Some(1), Some(0)][..], &[Some(1), Some(0)][..]),
-            // Nobody knows the slide: two of three values are enough, and one is not, whatever stands beside it.
-            (&[sales.clone()], &[chart("Mostly Tokyo", cities, [12, 8, 3])], &[None], &[Some(0)]), (&[sales.clone()], &[chart("Staff", cities, [12, 9, 3])], &[None], &[None]),
-            // All values in their order beside names in another language, and only most of them.
-            (&[sales.clone()], &[chart("売上", others, [12, 8, 2])], &[None], &[Some(0)]), (&[sales.clone()], &[chart("売上", others, [12, 8, 3])], &[None], &[None]),
-            // One value under another name can be anything.
-            (&[table("Users", ["City", "Users"], ["Tokyo", "800"])], &[table("Rooms", ["Office", "Rooms"], ["Osaka", "800"])], &[None], &[None]),
-            // A slide that is known goes before one with the same values, and one that has another layout now comes last.
-            (&[sales.clone()], &[sales.clone(), chart("Sales", cities, [1, 1, 1])], &[Some(1)], &[Some(1)]), (&[sales.clone()], &[say("Sales", "Tokyo has most of them."), sales.clone()], &[Some(0)], &[Some(1)]),
-            (&[sales.clone()], &[say("Sales", "Tokyo has most of them.")], &[Some(0)], &[Some(0)]), (&[say("Sales", "Tokyo: 12")], &[visits.clone(), say("Our sales", "Tokyo: 12")], &[None], &[Some(1)]),
-        ] { let (old, new) = (read(old), read(new)); assert_eq!(sections(&old, &new, slides, false, &RowNames::of([&old, &new])), expected, "{old:?} {new:?}"); }
-        // A table over all its slides, with eight rows and with three. Two values that both have can be anything, also where that is most of the shorter one.
+    fn a_table_on_other_slides_is_known_by_its_values() {
+        let read = |table: &Value| vec![serde_json::from_value::<Section>(table.clone()).unwrap()];
+        let again = |old: &Value, new: &Value| { let (old, new) = (read(old), read(new)); found_again(&old, &new, &RowNames::of([&old, &new])) };
+        // Eight rows and three. Two values that both have can be anything, also where that is most of the shorter one.
         let list = |values: &[u32]| json!({"title": "Sales", "layout": "table", "rows": std::iter::once(["City".to_owned(), "Sales".to_owned()]).chain(values.iter().enumerate().map(|(row, value)| [format!("Town {row}"), value.to_string()])).collect::<Vec<_>>()});
         let long = list(&[12, 8, 2, 30, 20, 10, 5, 4]);
-        for (short, whole, expected) in [(&[12, 8, 2][..], true, Some(0)), (&[12, 8, 2], false, None), (&[12, 8, 3], true, None), (&[12, 8, 2, 31, 21, 11], true, None)] {
-            for (old, new) in [(list(short), long.clone()), (long.clone(), list(short))] { let (old, new) = (read(&[old]), read(&[new])); assert_eq!(sections(&old, &new, &[None], whole, &RowNames::of([&old, &new])), [expected], "{short:?} {whole}"); }
+        for (short, expected) in [(&[12, 8, 2][..], Some(0)), (&[12, 8, 3], None), (&[12, 8, 2, 31, 21, 11], None)] {
+            for (old, new) in [(list(short), long.clone()), (long.clone(), list(short))] { assert_eq!(again(&old, &new), [expected], "{short:?}"); }
         }
-        // Another year has come and the oldest one has gone. What both have is as before, but that says nothing on a single slide, or where only two rows are in both. One of
-        // two columns with new numbers can belong to another table.
+        // Another year has come and the oldest one has gone. What both have is as before, but that says nothing where only two rows are in both. One of two columns with new
+        // numbers can belong to another table.
         let two = |header: &str, rows: &str| json!({"title": "Sales", "layout": "table", "rows": format!("{header} / {rows}").split(" / ").map(|row| row.split(' ').collect::<Vec<_>>()).collect::<Vec<_>>()});
         for (old, new, expected) in [
             (two("City 2025 2026", "Tokyo 12 14 / Osaka 8 9 / Kobe 2 5"), two("City 2026 2027", "Tokyo 14 17 / Osaka 9 11 / Kobe 5 6"), Some(0)), (two("City Plan Actual", "Tokyo 12 14 / Osaka 8 9 / Kobe 2 5"), two("City Plan Actual", "Tokyo 12 17 / Osaka 8 11 / Kobe 2 6"), None),
             (two("City 2025 2026", "Tokyo 12 14 / Osaka 8 9 / Kobe 2 5"), two("City 2026 2027", "Tokyo 14 17 / Osaka 9 11 / Nara 5 6"), None),
-        ] { let (old, new) = (read(&[old]), read(&[new])); assert_eq!([true, false].map(|whole| sections(&old, &new, &[None], whole, &RowNames::of([&old, &new]))), [[expected], [None]], "{old:?} {new:?}"); }
+            // All values in their order beside names in another language, and only most of them. One value under another name can be anything.
+            (two("City Sales", "Tokyo 12 / Osaka 8 / Kobe 2"), two("都市 売上", "東京 12 / 大阪 8 / 神戸 2"), Some(0)), (two("City Sales", "Tokyo 12 / Osaka 8 / Kobe 2"), two("都市 売上", "東京 12 / 大阪 8 / 神戸 3"), None),
+            (two("City Users", "Tokyo 800"), two("Office Rooms", "Osaka 800"), None),
+        ] { assert_eq!(again(&old, &new), [expected], "{old} {new}"); }
     }
 
     /// The slides of a long table belong together. Those of another table do not, nor those with the same names.

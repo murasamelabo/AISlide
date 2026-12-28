@@ -1,4 +1,4 @@
-﻿use aislide_core::{Error, Result, document, execute_request, protocol::MAX_REQUEST_BYTES, report::{CompileOptions, ReportInput, compile_report_with}, pptx::{export_pptx, inspect_pptx}};
+﻿use aislide_core::{Error, Result, document, execute_request, protocol::MAX_REQUEST_BYTES, report::{CompileOptions, NewReport, ReportInput, compile_new}, pptx::{export_pptx, inspect_pptx}};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -78,7 +78,7 @@ fn run() -> Result<()> {
         "generate" if args.len() == 3 || (args.len() == 5 && args[3] == "--design-preset") => {
             let input = bounded_read(std::fs::File::open(&args[1])?, MAX_REQUEST_BYTES)?;
             let report: ReportInput = serde_json::from_value(aislide_core::preflight::json(json_bytes(&input))?)?;
-            let compiled = compile_report_with(&report, &CompileOptions { design_preset: args.get(4).cloned() })?;
+            let NewReport { compiled, report } = compile_new(report, &CompileOptions { design_preset: args.get(4).cloned() })?;
             let (slides, issues) = (compiled.deck.slides.len(), serde_json::to_value(&compiled.issues)?);
             // The diagrams of a deck keep their definitions in the file, so that they can be edited as diagrams when it is opened again. With and without them
             // nothing but the structure decides whether there is a file.

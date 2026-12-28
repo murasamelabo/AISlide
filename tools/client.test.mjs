@@ -2307,9 +2307,11 @@ test('a deck from an outline keeps its report, and a changed report makes its sl
     { title: 'Three dates', layout: 'timeline', highlight: 1, items: [{ label: 'Set up', date: '2027-02' }, { label: 'Trial', date: '2027-04' }, { label: 'Go live', date: '2027-09' }] },
     { title: 'The new form', layout: 'image', image: { base64: pixels, mime_type: 'image/png', alt: 'One pixel' }, body: ['It has four fields.'] },
   ] };
-  const { deck, issues, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
+  const { deck, issues, parts, report: compiled } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
   assert.deepEqual(issues.map(({ code }) => code), ['FONT_PARITY_UNVERIFIED']);
-  const session = await client.createDocument({ id: 'outline', deck, report, parts });
+  const session = await client.createDocument({ id: 'outline', deck, report: compiled, parts });
+  // The report that compile answers with is the one that the document keeps.
+  assert.deepEqual([session.document.report, compiled.sections.map(({ id, items }) => [id, items?.map((item) => item.id)])], [compiled, [['s1', undefined], ['s2', ['i3', 'i4', 'i5']], ['s6', undefined]]]);
   assert.deepEqual(session.document.parts.map(({ spec, stale }) => [spec.preset, stale]), [['flow/milestones', false]]);
   // The document holds the picture once, and its report names it by its content.
   assert.match(session.document.report.sections[2].image.base64, /^aislide-media:sha256:[0-9a-f]{64}$/);
@@ -2329,8 +2331,14 @@ test('a deck from an outline keeps its report, and a changed report makes its sl
   assert.ok(session.document.deck.slides[2].elements.some((element) => element.type === 'picture' && element.base64 === pixels));
   await session.undo();
   assert.deepEqual([session.document.deck, session.document.report, session.document.parts], [before.deck, before.report, before.parts]);
-  await session.updateReport(changed, { designPreset: 'luxury' });
+  // What the report has no more is named, else nothing changes.
+  const shorter = structuredClone(changed);
+  shorter.sections[1].items.shift();
+  await assert.rejects(() => session.updateReport(shorter), /IDS_MISSING: .*i3 "Set up"/);
+  await session.updateReport(shorter, { designPreset: 'luxury', remove: ['i3'] });
   assert.deepEqual([session.document.deck.slides.length, session.document.deck.design.masters[0].name], [4, 'Quiet prestige']);
+  // The numbers i7 to i10 were given in the update that was undone, and no other entry gets them.
+  assert.deepEqual(session.document.report.sections[1].items.map(({ id, label }) => [id, label]), [['i4', 'Trial'], ['i5', 'Go live'], ['i11', 'Review']]);
 
   const plain = await client.createDocument({ id: 'plain', deck: (await client.request({ op: 'compile', report: await client.request({ op: 'sample' }) })).deck });
   await assert.rejects(() => plain.updateReport(report), /was not made from a report/);
@@ -2342,17 +2350,18 @@ test('a changed report tells a caller who asks for it which slide and which elem
   const statement = (title, text) => ({ title, layout: 'statement', body: [text] });
   const [costs, training, background] = [statement('Costs', 'Licenses are paid for each user.'), statement('Training', 'Two short lessons show the new form.'), statement('Background', 'The old tool ends in June.')];
   const report = { title: 'Synthetic plan', subtitle: '', period: 'January 2027', source: 'Synthetic example', sections: [costs, training] };
-  const { deck, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
-  const session = await client.createDocument({ id: 'successors', deck, report, parts });
+  const { deck, parts, report: first } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
+  const session = await client.createDocument({ id: 'successors', deck, report: first, parts });
   const before = session.document.deck.slides;
-  const changed = { ...report, sections: [background, costs] };
+  const changed = { ...first, sections: [background, first.sections[0]] };
+  const remove = [first.sections[1].id];
   // Neither the request nor the answer has them unasked.
-  for (const options of [undefined, { designPreset: 'trust' }, { successors: false }]) {
-    const updated = await session.updateReport(changed, options);
+  for (const options of [{}, { designPreset: 'trust' }, { successors: false }]) {
+    const updated = await session.updateReport(changed, { ...options, remove });
     assert.deepEqual([Object.keys(updated).sort(), 'successors' in sent.at(-1)], [['document', 'issues'], false]);
     await session.undo();
   }
-  const updated = await session.updateReport(changed, { successors: true });
+  const updated = await session.updateReport(changed, { successors: true, remove });
   assert.deepEqual([sent.at(-1).successors, updated.document.hash, updated.issues.map(({ code }) => code)], [true, session.document.hash, ['FONT_PARITY_UNVERIFIED']]);
   // The costs are on slide-2 now, where the training was, and the training is on no slide any more.
   const { successors } = updated;
@@ -2376,7 +2385,7 @@ test('a changed report tells a caller who asks for it which slide and which elem
     assert.equal(history.remade, null);
   }
   // Without the successors the session knows only that there was a change of the report.
-  await session.updateReport(report);
+  await session.updateReport({ ...session.document.report, subtitle: 'Synthetic subtitle' });
   await session.undo();
   assert.deepEqual(session.remade, {});
 });
@@ -2392,8 +2401,8 @@ test('a report with many photos can be changed and undone', async () => {
   const { deck, parts } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
   const session = await client.createDocument({ id: 'photos', deck, report, parts });
   const hashes = [session.document.hash];
-  const longer = { ...session.document.report, sections: [{ title: 'Four photos', layout: 'section' }, ...session.document.report.sections] };
-  for (const options of [{}, { designPreset: 'luxury' }]) hashes.push((await session.updateReport(longer, options)).document.hash);
+  hashes.push((await session.updateReport({ ...session.document.report, sections: [{ title: 'Four photos', layout: 'section' }, ...session.document.report.sections] })).document.hash);
+  hashes.push((await session.updateReport(session.document.report, { designPreset: 'luxury' })).document.hash);
   assert.deepEqual([session.document.deck.slides.length, session.historyBoundary], [5, null]);
   for (const hash of [hashes[1], hashes[0]]) { await session.undo(); assert.equal(session.document.hash, hash); }
   assert.deepEqual([session.canUndo, session.document.deck.slides.length], [false, 4]);

@@ -1,4 +1,4 @@
-﻿use crate::{model::{Issue, valid_text}, report::{CompileOptions, CompiledReport, ReportInput, compile_report_with}, Error, Result};
+﻿use crate::{model::{Issue, valid_text}, report::{CompileOptions, CompiledReport, NewReport, ReportInput, compile_new}, Error, Result};
 use reqwest::{Url, Client, header::{AUTHORIZATION, HeaderValue}, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -331,7 +331,7 @@ async fn request_report(config: &ProviderConfig, input: &GenerationInput, feedba
     let report: ReportInput = serde_json::from_str(&content).map_err(|_| Error::ModelOutput("model output is not valid ReportInput JSON; no fallback was applied".into()))?;
     if report.sections.len() != input.slide_count { return Err(Error::ModelOutput("model returned a different slide count".into())); }
     if report.sections.iter().zip(&input.outline).any(|(section, planned)| section.title != planned.title || section.layout != planned.layout) { return Err(Error::ModelOutput("model output does not match the approved outline titles and layouts".into())); }
-    let mut compiled = compile_report_with(&report, &CompileOptions { design_preset: input.design_preset.clone() }).map_err(|error| Error::ModelOutput(format!("model output failed report or geometry validation: {error}; no fallback was applied")))?;
+    let NewReport { mut compiled, report } = compile_new(report, &CompileOptions { design_preset: input.design_preset.clone() }).map_err(|error| Error::ModelOutput(format!("model output failed report or geometry validation: {error}; no fallback was applied")))?;
     compiled.issues.push(Issue { severity: "warning".into(), code: "AI_CONTENT_UNVERIFIED".into(), message: "Model-generated content, numbers and citations require human verification. Source text is not independently fact-checked.".into() });
     for slide in &mut compiled.deck.slides { slide.notes.push_str("\n\nAI-generated draft. Claims, citations and layout require human verification."); }
     Ok(GenerationResult { report, compiled, provenance: Provenance { mode: "model".into(), model: config.model.clone(), remote: config.remote, source_sha256: format!("{:x}", Sha256::digest(input.source_text.as_bytes())), elapsed_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64, verified: false, attempts: 1 } })

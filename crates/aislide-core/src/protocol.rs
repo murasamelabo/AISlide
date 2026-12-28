@@ -1,4 +1,4 @@
-﻿use crate::{model::{Deck, validate_deck}, package::Package, pptx::{export_pptx, inspect_pptx, patch_text}, report::{ReportInput, compile_report_with, sample_report}, Error, Result};
+﻿use crate::{model::{Deck, validate_deck}, package::Package, pptx::{export_pptx, inspect_pptx, patch_text}, report::{ReportInput, compile_new, sample_report}, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -81,7 +81,7 @@ enum Request {
     AssignLayout { deck: Deck, slide_id: String, layout_id: String, #[serde(default)] preserve_freeform: bool },
     DataReport { source: crate::sources::SourceDocument, mapping: crate::data_report::DataMapping },
     NewDocument { id: String, deck: Deck, #[serde(default)] sources: Vec<crate::sources::SourceDocument>, #[serde(default)] bindings: Vec<crate::data_report::SourceBinding>, #[serde(default)] report: Option<ReportInput>, #[serde(default)] parts: Vec<crate::parts::state::PartInstance> },
-    UpdateReport { document: crate::document::Document, expected_revision: u64, report: ReportInput, #[serde(default)] design_preset: Option<String>, #[serde(default)] successors: bool },
+    UpdateReport { document: crate::document::Document, expected_revision: u64, report: ReportInput, #[serde(default)] remove: Vec<String>, #[serde(default)] design_preset: Option<String>, #[serde(default)] successors: bool },
     CreatePresentation { id: String, title: String, #[serde(default)] setup: crate::editing::PresentationSetup },
     EditSlides { document: crate::document::Document, expected_revision: u64, operations: Vec<crate::editing::SlideOperation> },
     EditElements { document: crate::document::Document, expected_revision: u64, slide_id: String, operations: Vec<crate::editing::ElementOperation> },
@@ -241,7 +241,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::Generate { input } => Ok(serde_json::to_value(generate_configured(&input)?)?),
         Request::TextAssist { input } => Ok(serde_json::to_value(crate::text_assist::configured(&input, CancellationToken::new())?)?),
         Request::ApplyTextAssist { document, expected_revision, slide_id, id, expected_text, candidate } => Ok(serde_json::to_value(crate::text_assist::apply(&document, expected_revision, &slide_id, &id, &expected_text, &candidate)?)?),
-        Request::Compile { report, options } => Ok(serde_json::to_value(compile_report_with(&report, &options)?)?),
+        Request::Compile { report, options } => Ok(serde_json::to_value(compile_new(report, &options)?)?),
         Request::CreatePicture { id, base64, mime_type, alt, page } => {
             let mut picture = crate::media::create_picture(&id, base64, &mime_type, &alt)?;
             crate::canvas::place_picture(&mut picture, page)?;
@@ -335,7 +335,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::AssignLayout { deck, slide_id, layout_id, preserve_freeform } => Ok(serde_json::to_value(crate::design::assign_layout_with_options(deck, &slide_id, &layout_id, preserve_freeform)?)?),
         Request::DataReport { source, mapping } => Ok(serde_json::to_value(crate::data_report::data_report(&source, &mapping)?)?),
         Request::NewDocument { id, deck, sources, bindings, report, parts } => Ok(serde_json::to_value(crate::document::create_with_parts(id, deck, parts, sources, bindings, report, profile)?)?),
-        Request::UpdateReport { document, expected_revision, report, design_preset, successors } => Ok(serde_json::to_value(crate::document::update_report(&document, expected_revision, report, design_preset.as_deref(), successors)?)?),
+        Request::UpdateReport { document, expected_revision, report, remove, design_preset, successors } => Ok(serde_json::to_value(crate::document::update_report(&document, expected_revision, report, &remove, design_preset.as_deref(), successors)?)?),
         Request::CreatePresentation { id, title, setup } => Ok(serde_json::to_value(crate::editing::create_with_setup(id, title, &setup)?)?),
         Request::EditSlides { document, expected_revision, operations } => Ok(serde_json::to_value(crate::editing::slides(&document, expected_revision, &operations)?)?),
         Request::EditElements { document, expected_revision, slide_id, operations } => Ok(serde_json::to_value(crate::editing::elements(&document, expected_revision, &slide_id, &operations)?)?),

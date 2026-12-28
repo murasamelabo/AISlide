@@ -485,10 +485,10 @@ export class DocumentSession {
   embedFont(input, options) { return this.#author('embed_font', input, options); }
   setFontUsage(sha256, licenseAcknowledged, options) { return this.#author('set_font_usage', { sha256, license_acknowledged: licenseAcknowledged }, options); }
   resizeCanvas(input, options) { return this.#author('resize_canvas', input, options); }
-  updateReport(report, { designPreset, successors = false, ...options } = {}) {
+  updateReport(report, { designPreset, remove, successors = false, ...options } = {}) {
     return this.#run(async () => {
       this.#expectRevision(options);
-      const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(designPreset === undefined ? {} : { design_preset: designPreset }), ...(successors ? { successors } : {}) }, { signal: options.signal });
+      const result = await this.#request({ op: 'update_report', document: this.#document, expected_revision: this.revision, report, ...(remove === undefined ? {} : { remove }), ...(designPreset === undefined ? {} : { design_preset: designPreset }), ...(successors ? { successors } : {}) }, { signal: options.signal });
       return { document: this.#accept(result, options), issues: said(result, 'issues'), ...(successors ? { successors: said(result, 'successors') } : {}) };
     }, options);
   }

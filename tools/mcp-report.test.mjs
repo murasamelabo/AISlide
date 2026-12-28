@@ -73,11 +73,14 @@ test('one call of compile_report makes a slide of every layout, with icons by na
     ];
     const made = await call('compile_report', { report: { ...head, sections }, design_preset: 'trust' });
     assert.deepEqual([made.slides, made.slide_ids.length], [sections.length, sections.length]);
+    // The answer has the IDs of the report that the deck keeps: one counter for its sections, items and metrics.
+    assert.deepEqual([made.sections[0], made.sections[3], made.sections[4]], [{ id: 's1' }, { id: 's4', items: ['i5', 'i6'] }, { id: 's7', metrics: ['i8', 'i9', 'i10'] }]);
     assert.deepEqual(made.issues.map(({ code }) => code).sort(), ['FONT_PARITY_UNVERIFIED', 'SERIES_COLOR_REPLACED']);
 
     const { deck_id } = made;
     const document = await call('get_document', { deck_id });
     const { deck, parts, report } = document;
+    assert.deepEqual(report.sections.map(({ id }) => id), made.sections.map(({ id }) => id));
     const colors = deck.design.theme.colors;
     assert.doesNotMatch(JSON.stringify(document), /clipboard-list|list-checks|users-round|headset|app-window|asset_id/);
     const at = (title) => deck.slides[sections.findIndex((section) => section.title === title)];
@@ -121,18 +124,21 @@ test('compile_report with a deck_id makes the slides of that deck anew, in its c
   await realServer(async ({ call, refused }) => {
     const portal = { title: 'One portal', layout: 'columns', items: [item('One form', { detail: 'It asks for less.', ...icon('clipboard-list') }), item('One queue', { detail: 'Everybody sees it.', ...icon('list-checks') })] };
     const steps = { title: 'Decide today', layout: 'closing', body: ['Then we start in March.'], items: [item('Approve the trial', { date: 'by 31 Jan' }), item('Name two teams', { date: 'by 15 Feb' })] };
-    const { deck_id } = await call('compile_report', { report: { ...head, sections: [portal] }, design_preset: 'trust' });
+    const { deck_id, sections: [{ id, items }] } = await call('compile_report', { report: { ...head, sections: [portal] }, design_preset: 'trust' });
+    const kept = { ...portal, id, items: portal.items.map((entry, index) => ({ ...entry, id: items[index] })) };
     const { theme } = (await call('get_deck', { deck_id })).design;
     await call('apply_theme', { deck_id, expected_revision: 0, theme: { ...theme, colors: { ...theme.colors, accent1: '7A2E8C' } } });
 
-    const again = (more) => ({ report: { ...head, sections: [portal, steps] }, deck_id, ...more });
+    const again = (more) => ({ report: { ...head, sections: [kept, steps] }, deck_id, ...more });
     const shown = async () => { const { design, slides } = await call('get_deck', { deck_id }); return [design.masters[0].name, design.theme.colors.accent1, slides.length, (await Promise.all(picturesIn(slides[0].elements).map(ink)))[0]]; };
     // The deck keeps the accent that somebody chose, also where the call names its design as the first one did.
     const made = await call('compile_report', again({ expected_revision: 1, design_preset: 'trust' }));
     assert.deepEqual([made.deck_id, made.slides, made.slide_ids, made.revision, made.issues.map(({ code }) => code)], [deck_id, 2, ['slide-1', 'slide-2'], 2, ['FONT_PARITY_UNVERIFIED']]);
     assert.deepEqual(await shown(), ['Trusted report', '7A2E8C', 2, '7A2E8C']);
     const { colors } = (await call('design_presets', { preset_id: 'public' })).presets[0].design.theme;
-    await call('compile_report', again({ expected_revision: 2, design_preset: 'public' }));
+    assert.deepEqual(made.sections, [{ id, items }, { id: 's4', items: ['i5', 'i6'] }]);
+    // The next steps are sent without their IDs, so they are new ones, and those from before go.
+    await call('compile_report', again({ expected_revision: 2, design_preset: 'public', remove: ['s4'] }));
     assert.deepEqual(await shown(), ['Civic clarity', colors.accent1, 2, colors.accent1]);
     for (const _ of [1, 2]) await call('undo', { deck_id });
     // The icon of the first call was drawn before the theme changed.
@@ -142,9 +148,15 @@ test('compile_report with a deck_id makes the slides of that deck anew, in its c
     assert.match(await refused('compile_report', again({})), /needs expected_revision with deck_id/);
     assert.match(await refused('compile_report', again({ expected_revision: 1 })), /Revision conflict/);
     assert.match(await refused('compile_report', { report: { ...head, sections: [steps] }, design_preset: 'trust', expected_revision: 0 }), /expected_revision belongs to deck_id/);
+    assert.match(await refused('compile_report', { report: { ...head, sections: [steps] }, design_preset: 'trust', remove: ['s1'] }), /remove belongs to deck_id/);
+    assert.match(await refused('compile_report', { report: { ...head, sections: [kept] }, design_preset: 'trust' }), /ID_RESERVED/);
     // A plan is for new decks.
     await call('set_proposal_mode', { mode: 'on' });
     const { revision } = await call('get_deck_summary', { deck_id });
+    // What the report leaves out without a word is named with its title, and the deck stays as it was.
+    const lost = await refused('compile_report', { deck_id, expected_revision: revision, report: { ...head, sections: [steps] } });
+    assert.match(lost, /IDS_MISSING.*s1 "One portal" \(i2 "One form", i3 "One queue"\)/);
+    assert.equal((await call('get_deck_summary', { deck_id })).revision, revision);
     assert.equal((await call('compile_report', again({ expected_revision: revision }))).slides, 2);
     assert.match(await refused('compile_report', { report: { ...head, sections: [steps] }, design_preset: 'trust' }), /plan_id/);
   });

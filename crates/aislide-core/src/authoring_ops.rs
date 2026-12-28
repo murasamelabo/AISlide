@@ -35,10 +35,12 @@ pub(crate) fn review_transaction_verified(document: Verified<'_>, transaction: T
 /// (`document::complete_writing`). The core's own steps that write a slide through `review_transaction` (slide revisions) keep the
 /// descriptions that their part updates write.
 pub fn client_transaction(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
-    settled_review_transaction(document::verify(document)?, transaction, |before, next| {
+    let result = settled_review_transaction(document::verify(document)?, transaction, |before, next| {
         crate::review::settle_client_accessibility(&before.deck, &mut next.deck);
         document::complete_writing(before, next);
-    })
+    })?;
+    document::changed_together(document, &result.document)?;
+    Ok(result)
 }
 
 fn settled_review_transaction(verified: Verified<'_>, mut transaction: Transaction, settle: impl Fn(&Document, &mut Document)) -> Result<TransactionResult> {

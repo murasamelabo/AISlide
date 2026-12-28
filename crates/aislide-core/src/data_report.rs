@@ -91,8 +91,9 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping) -> Result<Dat
     sections.push(section("From source to presentation", Layout::Process, vec!["Read source".into(), "Map fields".into(), "Validate values".into(), "Export a copy".into()]));
     sections.push(section("Interpretation limits", Layout::Statement, vec!["These slides show provided input values. Patterns, causes and recommendations require domain review.".into(), "A connecting line follows source row order; it does not establish a time series.".into()]));
     sections.push(section("Source identity", Layout::Statement, vec![source.name.clone(), format!("SHA-256:\n{}", source.sha256), "Source-byte and extracted-content hashes support integrity checks, not authentication or fact verification.".into()]));
-    let report = ReportInput { title: mapping.title.clone(), subtitle: source.name.clone(), period: mapping.period.clone(), source: format!("{} / SHA-256 {} / input data not independently verified", source.name, source.sha256), sections };
+    let mut report = ReportInput { title: mapping.title.clone(), subtitle: source.name.clone(), period: mapping.period.clone(), source: format!("{} / SHA-256 {} / input data not independently verified", source.name, source.sha256), sections };
     let mut compiled = compile_report(&report)?;
+    crate::ids::Ids::default().fill(&mut report, Some(&compiled.deck))?;
     let selection = format!("table {}, rows {}-{}, category column {}, numeric columns {:?}", table.name, mapping.row_start + 1, end, mapping.category_column + 1, mapping.value_columns.iter().map(|column| column + 1).collect::<Vec<_>>());
     for slide in &mut compiled.deck.slides { slide.notes.push_str(&source_note(source, &selection)); }
     crate::model::validate_deck(&compiled.deck)?;
