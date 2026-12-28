@@ -11,17 +11,30 @@ const covered = ({ x, y, width, height }: Box, { across, down }: Shares): Box =>
   return { x: x + (width - wide) / 2, y: y + (height - high) / 2, width: wide, height: high }
 }
 
+const degreesOf = (element: Element) => (element.type === 'shape' ? element.rotation : 'visual' in element ? element.visual?.rotation : 0) ?? 0
+const onItsSide = (degrees: number) => { const turned = (degrees % 180 + 180) % 180; return turned >= 45 && turned < 135 }
+
+/**
+ * The frame of an element in a selection that is stretched by `across` and `down`, measured from the corner of the selection as `x` and `y` are. One of
+ * `several` that stands on its side has its width along the height of the selection, as in a group. The core has the same rule (`placed`).
+ */
+export function stretched(element: Element, { x, y }: { x: number; y: number }, across: number, down: number, several: boolean): Box {
+  const { width, height } = element
+  if (!several || !onItsSide(degreesOf(element))) return { x: x * across, y: y * down, width: width * across, height: height * down }
+  const [wide, high] = [width * down, height * across]
+  return { x: (x + width / 2) * across - wide / 2, y: (y + height / 2) * down - high / 2, width: wide, height: high }
+}
+
 /**
  * What of an element has to stay on the page: the upright box around it as it is turned, or, where that box reaches over the edge, the frame with exchanged
  * sides of one that stands on its side. Where neither lies on the page, it is the frame. The core takes an element by the same three (`lies_on`).
  */
 function shares(element: Element, page: Size): Shares {
-  const degrees = (element.type === 'shape' ? element.rotation : 'visual' in element ? element.visual?.rotation : 0) ?? 0
+  const degrees = degreesOf(element)
   if (!degrees) return upright
   const sine = Math.abs(Math.sin(degrees * Math.PI / 180)), cosine = Math.abs(Math.cos(degrees * Math.PI / 180))
   const kinds: Shares[] = [{ across: [cosine, sine], down: [sine, cosine] }]
-  const turned = (degrees % 180 + 180) % 180
-  if (turned >= 45 && turned < 135) kinds.push({ across: [0, 1], down: [1, 0] })
+  if (onItsSide(degrees)) kinds.push({ across: [0, 1], down: [1, 0] })
   return kinds.find((kind) => {
     const box = covered(element, kind)
     return box.x >= -0.01 && box.y >= -0.01 && box.x + box.width <= page.width + 0.01 && box.y + box.height <= page.height + 0.01
@@ -54,8 +67,10 @@ export function sizeWithin(elements: Element[], page: Size, wanted: Size): Size 
     const { across, down } = shares(element, page)
     const part = (start: number, length: number, whole: number) => (whole > 0 ? [start / whole, length / whole] : [0, 1])
     const [left, wide] = part(element.x - x, element.width, frame.width), [top, high] = part(element.y - y, element.height, frame.height)
-    // The middle of the element and half of what counts of it, each as a part of the width and a part of the height of the selection.
-    const middle = [left + wide / 2, top + high / 2], halfAcross = [wide * across[0] / 2, high * across[1] / 2], halfDown = [wide * down[0] / 2, high * down[1] / 2]
+    // The width and the height of the element, and half of what counts of it, each as a part of the width and a part of the height of the selection (`stretched`).
+    const [ownWidth, ownHeight] = elements.length > 1 && onItsSide(degreesOf(element)) ? [[0, element.width / (frame.height || 1)], [element.height / (frame.width || 1), 0]] : [[wide, 0], [0, high]]
+    const half = ([width, height]: [number, number]) => [0, 1].map((side) => (ownWidth[side] * width + ownHeight[side] * height) / 2)
+    const middle = [left + wide / 2, top + high / 2], halfAcross = half(across), halfDown = half(down)
     return [
       { width: halfAcross[0] - middle[0], height: halfAcross[1], most: x }, { width: middle[0] + halfAcross[0], height: halfAcross[1], most: page.width - x },
       { width: halfDown[0], height: halfDown[1] - middle[1], most: y }, { width: halfDown[0], height: middle[1] + halfDown[1], most: page.height - y },
