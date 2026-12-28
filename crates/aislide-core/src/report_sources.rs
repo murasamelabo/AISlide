@@ -312,7 +312,17 @@ fn in_table(old: &[Vec<String>], new: &[Vec<String>], names: &[usize]) -> Lines 
 }
 
 /// Where the rows and the columns of a chart or a table are now.
-type Lines = [Vec<Option<usize>>; 2];
+pub(crate) type Lines = [Vec<Option<usize>>; 2];
+
+/// Where the lines of the chart or the table on the slide of the section `old` are on that of the section `new` of a changed report.
+pub(crate) fn lines_now(before: &[Section], report: &[Section], [old, new]: [usize; 2], element: &Element) -> Option<Lines> {
+    let (was, now) = (&before[old], &report[new]);
+    match element {
+        Element::Table { .. } if !was.rows.is_empty() && !now.rows.is_empty() => Some(in_table(&was.rows, &now.rows, RowNames::of([before, report]).columns(&was.rows))),
+        Element::Chart { .. } => Some(in_chart(was.chart.as_ref()?, now.chart.as_ref()?)),
+        _ => None,
+    }
+}
 
 /// The first slide of the table that each section belongs to. A long table goes over several slides, which stand one behind the other, have the same header, and
 /// titles that differ in nothing but numbers and the names of periods, such as months. So do two tables about two halls or two years, but these have the same
@@ -510,8 +520,12 @@ impl Place {
             (_, Element::Table { .. }) => pages.lines(index, &names),
             _ => old.chart.iter().zip(&new.chart).map(|(old, new)| (next, in_chart(old, new))).collect(),
         };
-        // A slide shows only one chart or table of its section, whatever its design calls that.
-        let there = |slide: usize| element_list(&deck.slides[slide].elements).into_iter().find(|other| discriminant(*other) == discriminant(element));
+        // A slide shows only one chart or table of its section, whatever its design calls that. Somebody can have put others beside it.
+        let sections = pages.new;
+        let there = |slide: usize| {
+            let side = Side::of(&deck.slides[slide], &sections[slide], &[]);
+            element_list(&deck.slides[slide].elements).into_iter().find(|other| discriminant(*other) == discriminant(element) && side.is_reported(other))
+        };
         let now = lines.into_iter().filter_map(|(slide, lines)| Some((slide, there(slide)?, lines)))
             .map(|(slide, now, lines)| Ok((slide, now.bounds().0.to_owned(), serde_json::to_value(now)?, lines))).collect::<Result<_>>()?;
         Ok(Some(Self { own: pages.own[index], was, names, metric, now }))
@@ -673,7 +687,7 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
         let Some(cells) = lost.get(source.id.as_str()) else { continue };
         let all = document.bindings.iter().filter(|binding| binding.source_id == source.id).count();
         let (first, more) = (cells.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if cells.len() > 3 { format!(" and {} more", cells.len() - 3) } else { String::new() });
-        compiled.issues.push(Issue { severity: "warning".into(), code: "SOURCE_BINDINGS_REMOVED".into(), message: format!("{} of the {all} values that come from cells of {} are not linked to them any more, for the changed report has others in their place or beside them, names them otherwise or leaves them out, or a slide has them with a number in front or on two lines: {first}{more}. The file itself stays in the presentation", cells.len(), source.name) });
+        compiled.issues.push(Issue { severity: "warning".into(), code: "SOURCE_BINDINGS_REMOVED".into(), message: format!("{} of the {all} values that come from cells of {} are not linked to them any more, for the slides have others in their place or beside them, name them otherwise or leave them out, or have them with a number in front or on two lines: {first}{more}. The file itself stays in the presentation", cells.len(), source.name) });
     }
     Ok(kept.into_values().collect())
 }

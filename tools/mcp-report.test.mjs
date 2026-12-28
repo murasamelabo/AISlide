@@ -164,7 +164,7 @@ test('compile_report with a deck_id makes slides of that deck anew, in its color
   });
 });
 
-test('compile_report changes the report of an opened file, leaves the slides of its other sections alone and names the edits that it replaces', { timeout: 120000 }, async () => {
+test('compile_report changes the report of an opened file, leaves the slides of its other sections alone and names the edits that it keeps and replaces', { timeout: 120000 }, async () => {
   await realServer(async ({ call, directory }) => {
     const say = (title, text) => ({ title, layout: 'statement', body: [text] });
     const made = await call('compile_report', { report: { ...head, sections: [say('Costs', 'Each user pays for a license.'), say('Training', 'Two short lessons.')] }, design_preset: 'trust' });
@@ -178,10 +178,14 @@ test('compile_report changes the report of an opened file, leaves the slides of 
     const [costs, training] = report.sections;
     const changed = await call('compile_report', { deck_id, expected_revision: 2, report: { ...report, sections: [costs, { ...training, title: 'Two lessons' }] } });
     assert.deepEqual([changed.changes, changed.slides], [{ kept: ['s1'], remade: ['s2'], added: [], removed: [], own: [] }, 2]);
-    assert.deepEqual(changed.overwritten.map(({ slide_id, what, was }) => [slide_id, what, was]), [['s2', 'text', 'By hand on s2']]);
-    assert.ok(changed.issues.some(({ code }) => code === 'SLIDE_EDITS_REPLACED'));
-    const now = (await call('get_deck', { deck_id })).slides;
-    assert.deepEqual([JSON.stringify(now[0]).includes('By hand on s1'), JSON.stringify(now[1]).includes('By hand on s2')], [true, false]);
+    const named = (edits) => edits?.map(({ slide_id, what, was }) => [slide_id, what, was]);
+    const byHand = async () => (await call('get_deck', { deck_id })).slides.map((slide, index) => JSON.stringify(slide).includes(`By hand on s${index + 1}`));
+    // The report says about the lessons what it said before, so the words on the slide stay.
+    assert.deepEqual([named(changed.kept_edits), 'overwritten' in changed, await byHand()], [[['s2', 'text', 'By hand on s2']], false, [true, true]]);
+    assert.ok(changed.issues.some(({ code }) => code === 'SLIDE_EDITS_KEPT'));
+    const other = await call('compile_report', { deck_id, expected_revision: 3, report: { ...report, sections: [costs, { ...training, title: 'Two lessons', body: ['Three short lessons.'] }] } });
+    assert.deepEqual([named(other.overwritten), 'kept_edits' in other, await byHand()], [[['s2', 'text', 'By hand on s2']], false, [true, false]]);
+    assert.ok(other.issues.some(({ code }) => code === 'SLIDE_EDITS_REPLACED'));
   });
 });
 
@@ -223,20 +227,23 @@ test('a report that was read without the bytes of its pictures can be changed an
     const drawn = await shown();
     assert.deepEqual([drawn.map(({ length }) => length), drawn[0][0] === picture.toString('base64')], [[1, 2], true]);
     // Reads the report, gives all of its sections another title and sends it back. Answers what was left out of it.
-    const change = async (word) => {
+    const change = async (word, expected) => {
       const { revision, report, omitted } = await call('get_document', { deck_id, binary: 'omit' });
       for (const { base64 } of [report.sections[0].image, ...report.sections[1].items.map((entry) => entry.icon)]) assert.match(base64, /^aislide-media:sha256:[0-9a-f]{64}$/);
       await call('compile_report', { deck_id, expected_revision: revision, report: { ...report, sections: report.sections.map((section) => ({ ...section, title: `${section.title} ${word}` })) } });
-      assert.deepEqual(await shown(), drawn);
+      assert.deepEqual(await shown(), expected);
       return omitted.binary.filter(({ path }) => path.startsWith('/report/'));
     };
-    assert.deepEqual(await change('now'), []);
+    assert.deepEqual(await change('now', drawn), []);
     // No slide shows the pictures now, so that the report holds them itself.
     const { revision, hash, deck } = await call('get_document', { deck_id });
     await call('apply_operations', { deck_id, expected_revision: revision, expected_hash: hash, operations: deck.slides.map(({ id, elements }) => ({ op: 'remove_elements', slide_id: id, ids: picturesIn(elements).map((element) => element.id) })) });
     assert.deepEqual(await shown(), [[], []]);
-    assert.deepEqual(await change('again'), [['/report/sections/0/image/base64', drawn[0][0]], ['/report/sections/1/items/0/icon/base64', drawn[1][0]], ['/report/sections/1/items/1/icon/base64', drawn[1][1]]]
+    // What somebody has taken off a slide stays away while its section says the same of it.
+    assert.deepEqual(await change('again', [[], []]), [['/report/sections/0/image/base64', drawn[0][0]], ['/report/sections/1/items/0/icon/base64', drawn[1][0]], ['/report/sections/1/items/1/icon/base64', drawn[1][1]]]
       .map(([path, base64]) => ({ path, bytes: Buffer.from(base64, 'base64').length })));
+    const { report } = await call('get_document', { deck_id });
+    assert.deepEqual([report.sections[0].image, ...report.sections[1].items.map((entry) => entry.icon)].map(({ base64 }) => base64), drawn.flat());
   });
 });
 

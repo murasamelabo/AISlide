@@ -60,6 +60,9 @@ fn style_of(design: &Design) -> Option<&'static Style> {
 /// Whether `design` is that of the preset `id`, also when a color or a template was changed since.
 pub(crate) fn is_of(design: &Design, id: &str) -> bool { style_of(design).is_some_and(|style| style.id == id) }
 
+/// The design of the preset that this one was made from, without what somebody has changed since.
+pub(crate) fn unchanged(design: &Design) -> Option<Design> { Some(build(style_of(design)?, Version::Second).ok()?.design) }
+
 fn rectangle(id: &str, bounds: [f64; 4], fill: &str) -> Element {
     Element::Rect { visual: None, id: id.into(), x: bounds[0], y: bounds[1], width: bounds[2], height: bounds[3], fill: fill.into() }
 }

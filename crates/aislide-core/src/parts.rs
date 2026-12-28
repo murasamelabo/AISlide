@@ -11,7 +11,7 @@ mod catalog;
 pub(crate) mod charts;
 mod checklist;
 mod checks;
-mod clearance;
+pub(crate) mod clearance;
 mod code;
 mod dates;
 mod diagrams;

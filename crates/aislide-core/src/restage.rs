@@ -469,9 +469,9 @@ fn follows(element: &Element) -> bool { matches!(element, Element::Text { format
 /// Whether a text leaves its look to its frame and its lines to the text engine.
 fn open(element: &Element) -> bool { matches!(element, Element::Text { format, .. } if bare(&format.paragraphs)) }
 
-fn frame(element: &Element) -> Frame { let (_, x, y, width, height) = element.bounds(); [x, y, width, height] }
+pub(crate) fn frame(element: &Element) -> Frame { let (_, x, y, width, height) = element.bounds(); [x, y, width, height] }
 
-fn fits(element: &Element, theme: &Theme) -> Result<bool> { Ok(crate::layout::first_overflow(std::slice::from_ref(element), theme)?.is_none()) }
+pub(crate) fn fits(element: &Element, theme: &Theme) -> Result<bool> { Ok(crate::layout::first_overflow(std::slice::from_ref(element), theme)?.is_none()) }
 
 /// The size that all words of a text have: the one that each of its runs says, or that of its frame.
 fn size(element: &Element) -> f64 {
@@ -660,7 +660,7 @@ fn in_place(kind: Kind, role: Role, own: Frame, made: Frame, offered: Option<Fra
 /// A file keeps places in units that are no fractions of a pixel.
 fn near(one: f64, other: f64) -> bool { (one - other).abs() < 0.6 }
 
-fn close(one: Frame, other: Frame) -> bool { one.iter().zip(other).all(|(one, other)| near(*one, other)) }
+pub(crate) fn close(one: Frame, other: Frame) -> bool { one.iter().zip(other).all(|(one, other)| near(*one, other)) }
 
 /// What somebody changed in one text: its look, its size and its place.
 struct Edit { changes: Changes, size: Option<f64>, frame: Option<Frame> }

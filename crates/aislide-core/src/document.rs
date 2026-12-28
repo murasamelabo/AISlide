@@ -1,4 +1,4 @@
-﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::{Arrangement, ReportInput}, report_reviews::{made, successors, Successor}, report_update::{self, Overwritten, SlideChanges}, sources::{SourceDocument, validate_source}, Error, Result};
+﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::{Arrangement, ReportInput}, report_reviews::{made, successors, Successor}, report_update::{self, Edit, SlideChanges}, sources::{SourceDocument, validate_source}, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use json_patch::Patch;
 use serde::{Deserialize, Serialize};
@@ -386,8 +386,9 @@ pub fn create_with_parts(id: String, mut deck: Deck, parts: Vec<crate::parts::st
 }
 
 /// A document with a changed report. The slides of the sections that say something else were made anew, and `slides` tells what became of each one. `issues` is what the compiler has to say,
-/// and `overwritten` the first of what somebody had changed on these slides. `successors` tells a caller that has asked for it which of the former slides are still there, and where a comment on each of
-/// their elements belongs by now: on the element of the same name, or on the one that shows the same in another arrangement.
+/// `overwritten` the first of what somebody had changed on these slides and the report has replaced, and `kept_edits` the first of what stays there although the report says something else.
+/// `successors` tells a caller that has asked for it which of the former slides are still there, and where a comment on each of their elements belongs by now: on the element of the same name, or
+/// on the one that shows the same in another arrangement.
 #[derive(Serialize)]
 pub struct ReportUpdate {
     #[serde(flatten)]
@@ -395,15 +396,17 @@ pub struct ReportUpdate {
     pub issues: Vec<crate::model::Issue>,
     pub slides: SlideChanges,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub overwritten: Vec<Overwritten>,
+    pub overwritten: Vec<Edit>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept_edits: Vec<Edit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub successors: Option<BTreeMap<String, Option<Successor>>>,
 }
 
 /// Changes the report of a document, also of an opened one, and makes the slides of the sections anew that say something else by now, in the design that the document has or in that of another
 /// preset, which makes all of them anew. The other slides stay as they are, with everything that was edited on them, and so do those that somebody has added (`report_update`). What was
-/// edited on a slide that is made anew is replaced, in one step that can be undone. Each section, item, metric and entry of a part is known by its ID: the changed report has it, or `remove`
-/// names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they are about (`report_reviews`).
+/// edited on a slide that is made anew stays where the report says the same as before (`report_merge`), and the rest is replaced, in one step that can be undone. Each section, item, metric and entry
+/// of a part is known by its ID: the changed report has it, or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they are about (`report_reviews`).
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], design_preset: Option<&str>, asked: bool) -> Result<ReportUpdate> {
     let _keeping = crate::origin_cache::keeping();
     let verified = verify(document)?;
@@ -428,9 +431,11 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     let order = report_update::order(document, &former, after.sections.len());
     let slides = report_update::changes(document, &after, &former, &order);
     let places: Vec<usize> = order.iter().enumerate().filter(|(_, stand)| matches!(stand, report_update::Stand::Section(_))).map(|(place, _)| place).collect();
-    let mut overwritten = report_update::overwritten(&former, made, &compiled, &document.sources);
-    report_update::warn(&before, &former, made, &overwritten, &mut compiled.issues);
-    overwritten.truncate(report_update::MOST);
+    let redesigned = !report_update::has_design(document, design_preset);
+    let mut merged = crate::report_merge::merge(document, [&before.sections, &after.sections], &former, made, &mut compiled, redesigned);
+    let mut overwritten = report_update::overwritten(&former, made, &compiled, &merged, &document.sources);
+    report_update::warn(&before, &former, made, &overwritten, &merged, &mut compiled.issues);
+    for edits in [&mut overwritten, &mut merged.kept] { edits.truncate(report_update::MOST); }
     report_update::keep_notes(document, &before, &former, made, &mut compiled);
     crate::report_reviews::carry(document, made, &before.sections, &after.sections, &mut compiled, &former, &places);
     let bindings = crate::report_sources::carry(document, made, &before, &after, &mut compiled, &former)?;
@@ -450,9 +455,9 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
         error => error,
     })?;
     let successors = asked.then(|| successors(document, &transaction.document, made));
-    // The history of a session outlives the caller who gets the successors, for the session can be recovered. On the new slides there is nothing yet that somebody has drawn.
+    // The history of a session outlives the caller who gets the successors, for the session can be recovered. What somebody has drawn has the same name on both sides.
     if let Some(receipt) = &mut transaction.receipt { receipt.remade = Some(Remade::between(&transaction.document, document, asked, None)); }
-    Ok(ReportUpdate { transaction, issues: compiled.issues, slides, overwritten, successors })
+    Ok(ReportUpdate { transaction, issues: compiled.issues, slides, overwritten, kept_edits: merged.kept, successors })
 }
 
 /// A document as its seal left it. It cannot be changed while it is held this way, and verifying a document straight after its seal

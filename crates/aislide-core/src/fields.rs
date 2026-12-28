@@ -1042,6 +1042,7 @@ fn line_end(others: &[&crate::model::Element], date: &crate::model::Element, pla
         let [left, top, across, tall] = behind(line, theme, page)?;
         let high = tall.max(crate::rich_text::open_line(*font_size));
         let mut date = date.clone();
+        drop_repeated(&mut date);
         if let (Element::Text { format, .. }, Element::Text { format: own, .. }) = (&mut date, line) { (format.alignment, format.vertical) = (TextAlign::Right, own.vertical); }
         let row = [left, top + (tall - high) / 2.0, across, high];
         // What begins right behind the line keeps its gap, too.
