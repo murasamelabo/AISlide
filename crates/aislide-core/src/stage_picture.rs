@@ -29,7 +29,7 @@ const DENSITY: [f64; 2] = [0.86, 0.62];
 const MARGIN: f64 = 0.025;
 /// How the veil thins out behind that: the way to each place, in parts of its width, and what is left of it there. It begins and ends gently, because an
 /// edge would be seen on a light picture. At the right edge of the slide it is nothing.
-const FALL: [[f64; 2]; 7] = [[0.04, 0.965], [0.08, 0.86], [0.12, 0.67], [0.16, 0.43], [0.2, 0.22], [0.24, 0.08], [0.28, 0.02]];
+const FALL: [[f64; 2]; 7] = [[0.04, 0.965], [0.08, 0.86], [0.12, 0.66], [0.16, 0.41], [0.2, 0.19], [0.24, 0.06], [0.28, 0.015]];
 /// Two ends of the words that are nearer to each other than this are the same one. A file rounds places and sizes.
 const SAME_END: f64 = 0.002;
 
