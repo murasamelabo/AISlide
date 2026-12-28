@@ -156,8 +156,9 @@ pub(crate) fn rooms(pattern: &str, canvas: Canvas, design: Option<&Design>) -> R
         if tokens.setting == Setting::First { continue; }
         let Some(design) = &deck.design else { continue; };
         let mut staged = Staged { elements: Vec::new(), layout_id: None, background: None, rest: Vec::new() };
-        let templates = templates(kind, &tokens, &design.theme, "room", &design.layouts, &mut staged)?;
-        let stage = Stage { id: "room", tokens: &tokens, theme: &design.theme, fallback: None, templates };
+        let theme = crate::design::layout_theme(design, tokens.layout_id.as_deref());
+        let templates = templates(kind, &tokens, theme, "room", &design.layouts, &mut staged)?;
+        let stage = Stage { id: "room", tokens: &tokens, theme, fallback: None, templates };
         for (slot, room) in stage.rooms(kind, pattern == "text/quote")? {
             if rooms.get(slot).is_none_or(|smallest| room.total() < smallest.total()) { rooms.insert(slot, room); }
         }

@@ -70,6 +70,23 @@ fn appendix_only_preserves_dense_slides_and_publishes_only_approved_entries() {
     assert!(!checked["findings"].as_array().unwrap().iter().any(|finding| ["SOURCE_URL_NOT_VISIBLE", "TEXT_OVERFLOW", "REFERENCE_COLLISION"].contains(&finding["code"].as_str().unwrap())), "{}", checked["findings"]);
 }
 
+/// A slide that names no layout shows the background of the first one. The links of the usual theme cannot be read on this one, so the addresses stand in the appendix.
+#[test]
+fn a_reference_marker_is_readable_on_the_background_of_the_first_layout() {
+    let mut deck = scene();
+    deck["design"] = aislide_core::execute_request(json!({"op":"design_defaults"})).unwrap();
+    deck["design"]["layouts"][0]["background"] = json!("101010");
+    deck["slides"][0]["inherit_background"] = json!(true);
+    deck["slides"][0]["elements"][0]["color"] = json!("FFFFFF");
+    let original = serde_json::to_value(document::create("dark-references".into(), serde_json::from_value(deck).unwrap(), vec![], vec![], None).unwrap()).unwrap();
+    let changed = set_references(&original, "auto", json!([public_entry()])).unwrap();
+    assert_eq!(reference_element(&changed["document"], "aislide-ref-marker")["color"], "FFFFFF");
+    let slides = changed["document"]["deck"]["slides"].as_array().unwrap();
+    assert_eq!(slides.len(), 2);
+    assert_eq!(slides[0]["elements"].as_array().unwrap().len(), 2, "no footnotes");
+    assert_eq!(slides[1]["background"], "FFFFFF");
+}
+
 #[test]
 fn appendix_only_on_imported_dense_deck_preserves_existing_slide_parts() {
     use base64::Engine;

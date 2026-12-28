@@ -875,6 +875,45 @@ fn authored_master_themes_keep_distinct_fonts_and_owner_scoped_native_edits() {
     assert_eq!(save(&original), bytes);
 }
 
+/// The words of a cell without a color of their own are white or dark, whichever can be read on its fill in the theme of the slide. A copy of the table is checked
+/// against the file with the same theme.
+#[test]
+fn a_table_on_a_new_slide_is_written_and_copied_with_the_theme_of_its_master() {
+    const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let mut deck = source().deck;
+    let mut design = serde_json::to_value(deck.design.as_ref().unwrap()).unwrap();
+    let mut theme = design["theme"].clone();
+    theme["colors"]["accent3"] = json!("FFF2CC");
+    design["masters"].as_array_mut().unwrap().push(json!({"id":"second","name":"Second","background":"@lt1","elements":[],"theme":theme}));
+    design["layouts"].as_array_mut().unwrap().push(json!({"id":"second-layout","name":"Second layout","master_id":"second","elements":[]}));
+    deck.design = Some(serde_json::from_value(design).unwrap());
+    let original = open(save(&document::create("two-themes".into(), deck, vec![], vec![], None).unwrap()));
+    let mut deck = original.deck.clone();
+    let mut slide = deck.slides[0].clone();
+    slide.id = "new-slide".into();
+    slide.layout_id = Some(deck.design.as_ref().unwrap().layouts.last().unwrap().id.clone());
+    slide.elements = vec![serde_json::from_value(json!({"type":"table","id":"table","x":80,"y":120,"width":600,"height":160,"rows":[["Quay","Ships"],["North","12"]],"font_size":20,
+        "format":{"cells":[{"row":0,"column":0,"style":{"fill":"@accent3"}}]}})).unwrap()];
+    deck.slides.push(slide);
+    let added = change(&original, deck).document;
+    // The color of the words in the first cell of each table.
+    let colors = |document: &Document| {
+        let package = Package::open(save(document)).unwrap();
+        let slides: Vec<_> = package.parts().keys().filter(|path| path.starts_with("ppt/slides/") && path.ends_with(".xml")).map(|path| package.text(path).unwrap()).collect();
+        slides.into_iter().flat_map(|xml| {
+            let parsed = roxmltree::Document::parse(xml).unwrap();
+            parsed.descendants().filter(|node| node.has_tag_name((A, "tbl"))).map(|table| {
+                let cell = table.descendants().find(|node| node.has_tag_name((A, "tc"))).unwrap();
+                let words = cell.descendants().find(|node| node.has_tag_name((A, "rPr"))).unwrap();
+                words.descendants().find(|node| node.has_tag_name((A, "schemeClr"))).unwrap().attribute("val").unwrap().to_owned()
+            }).collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(colors(&added), ["dk1"]);
+    let copied = aislide_core::execute_request(json!({"op":"edit_elements","document":added,"expected_revision":added.revision,"slide_id":"new-slide","operations":[{"op":"duplicate","id":"table","new_id":"copy"}]})).unwrap();
+    assert_eq!(colors(&serde_json::from_value(copied["document"].clone()).unwrap()), ["dk1", "dk1"]);
+}
+
 #[test]
 fn shared_native_theme_is_cloned_without_losing_unknown_xml_or_other_owner_bytes() {
     let mut deck = source().deck;

@@ -23,10 +23,8 @@ pub(crate) struct Environment {
     slides: BTreeMap<String, (String, String)>,
 }
 
-fn layout_of<'a>(slide: &Slide, design: &'a Design) -> Option<&'a SlideLayout> { slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first()) }
-
 /// The layout of a slide and its master.
-fn place<'a>(slide: &Slide, deck: &'a Deck) -> Option<(&'a str, &'a str)> { layout_of(slide, deck.design.as_ref()?).map(|layout| (layout.id.as_str(), layout.master_id.as_str())) }
+fn place<'a>(slide: &Slide, deck: &'a Deck) -> Option<(&'a str, &'a str)> { deck.design.as_ref()?.layout_or_first(slide.layout_id.as_deref()).map(|layout| (layout.id.as_str(), layout.master_id.as_str())) }
 
 impl Environment {
     /// How `deck` differs from `base`. A master or a layout that `base` does not have counts where a part of `base` has moved to it.
@@ -34,8 +32,8 @@ impl Environment {
         let mut result = Self::default();
         let (Some(old), Some(new)) = (&base.design, &deck.design) else { return result };
         for slide in &deck.slides {
-            let (Some(before), Some(layout)) = (source(base, slide), layout_of(slide, new)) else { continue };
-            if layout_of(before, old).is_none_or(|before| before.id != layout.id) { result.slides.insert(slide.id.clone(), (before.id.clone(), layout.id.clone())); }
+            let (Some(before), Some(layout)) = (source(base, slide), new.layout_or_first(slide.layout_id.as_deref())) else { continue };
+            if old.layout_or_first(before.layout_id.as_deref()).is_none_or(|before| before.id != layout.id) { result.slides.insert(slide.id.clone(), (before.id.clone(), layout.id.clone())); }
         }
         for layout in &new.layouts {
             let moved = match old.layouts.iter().find(|before| before.id == layout.id) { Some(before) => before.master_id != layout.master_id, None => result.slides.values().any(|(_, id)| *id == layout.id) };
@@ -114,7 +112,7 @@ impl Shown {
             result.layouts.insert(binding.id.clone(), part(background, elements));
         }
         for slide in &deck.slides {
-            let (Some(before), Some(layout)) = (source(&native.deck, slide), layout_of(slide, design)) else { continue };
+            let (Some(before), Some(layout)) = (source(&native.deck, slide), design.layout_or_first(slide.layout_id.as_deref())) else { continue };
             let moved = environment.slides.contains_key(&slide.id);
             if !moved && !environment.affects(layout) { continue; }
             // A copy of a slide shows what the slide does.
@@ -123,7 +121,7 @@ impl Shown {
             let mut layout = layout.clone();
             if let Some(part) = result.layouts.get(&layout.id) { layout.elements = part.elements.clone(); }
             // A text that did not follow its layout when the file was read does not begin to because the slide has another one.
-            let follows = crate::design_presets::is_second(&layout) && layout_of(before, old).is_some_and(crate::design_presets::is_second);
+            let follows = crate::design_presets::is_second(&layout) && old.layout_or_first(before.layout_id.as_deref()).is_some_and(crate::design_presets::is_second);
             let read = |package: &Package, styles: &TextStyles| crate::native::read_slide(package, &binding.path, slide.id.clone(), scale, &layout, follows, &mut Vec::new(), native.metadata.as_ref(), canvas, master_theme(design, &layout.master_id), Some(styles));
             let (_, background, elements, _) = if moved {
                 let mut package = package.clone();
@@ -472,7 +470,7 @@ mod tests {
         let moved = |left: f64| {
             let mut deck = native.deck.clone();
             let design = deck.design.as_mut().unwrap();
-            let mut layout = layout_of(&deck.slides[0], design).unwrap().clone();
+            let mut layout = design.layout_or_first(deck.slides[0].layout_id.as_deref()).unwrap().clone();
             layout.id = "another".into();
             for element in &mut layout.elements { if let Element::Text { x, width, .. } = element { (*x, *width) = (left, 400.0); } }
             design.layouts.push(layout);

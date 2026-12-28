@@ -42,7 +42,7 @@ pub(crate) fn check_duplicate(document: &crate::document::Document, slide_id: &s
     let binding = document.deck.slides.iter().position(|slide| slide.id == slide_id).and_then(|index| native.slides.get(index))
         .or_else(|| native.slides.iter().find(|part| part.id == slide_id)).ok_or_else(|| Error::Unsupported("native individual copy source cannot be verified".into()))?;
     let fallback = crate::design::Theme::default();
-    let theme = document.deck.design.as_ref().map(|design| &design.theme).unwrap_or(&fallback);
+    let theme = document.deck.slides.iter().find(|slide| slide.id == slide_id).and_then(|slide| crate::design::slide_theme(slide, document.deck.design.as_ref())).unwrap_or(&fallback);
     let check = || check_copy_element(&package, binding, element, theme, (9525.0, 9525.0), true);
     check().or_else(|error| {
         // The lists and the shapes of a document of an earlier version have the measures of that one.
@@ -2352,7 +2352,7 @@ pub(crate) fn save_layouts(package: &mut Package, original: &NativeDeck, deck: &
         if scaled { crate::native_text::scale_levels(package, &binding.path, parts.levels.0, false)?; }
         // With another master, or with one that was edited, a text of the layout takes another style than the file was read with.
         let moved = scaled || reading == crate::reading::Reading::Second && before.is_some_and(|before| before.master_id != after.master_id || masters.contains(&after.master_id));
-        let templates = design.masters.iter().find(|master| moved && master.id == after.master_id).map_or(&[][..], |master| &master.elements);
+        let templates = design.master_of(after).filter(|_| moved).map_or(&[][..], |master| &master.elements);
         patch_part_with(package, binding, before.map(|before| before.elements.as_slice()).unwrap_or(&[]), &after.elements, crate::design::master_theme(design, &after.master_id), before.is_some_and(|before| before.name != after.name).then_some(after.name.as_str()), before.is_some_and(|before| before.background != after.background).then_some(after.background.as_deref()), scale, BTreeMap::new(), Some(PartTexts { reading, styles: &styles, moved, templates, page: (deck.width, deck.height) }))?;
         crate::fields::write_part(package, &binding.path, &after.elements, Some(binding))?;
         // A layout this save adds was generated with the setting.
@@ -2386,7 +2386,8 @@ fn save_slides(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<S
     for (after, binding) in deck.slides.iter().zip(&bindings) {
         let source = after.native_source_id.as_deref().unwrap_or(&after.id);
         let Some(before) = slides.get(&after.id).or_else(|| original.deck.slides.iter().find(|slide| slide.id == source)) else { continue };
-        let lid = after.layout_id.as_ref().or_else(|| design.layouts.first().map(|l| &l.id));
+        let layout = design.layout_or_first(after.layout_id.as_deref());
+        let lid = layout.map(|layout| &layout.id);
         if before.layout_id != after.layout_id {
             let path = lid.and_then(|id| topology.layouts.iter().find(|part| &part.id == id)).map(|part| &part.path).ok_or_else(|| Error::Unsupported("native slide layout missing".into()))?;
             place_slide(package, binding, &before.elements, path)?;
@@ -2400,7 +2401,7 @@ fn save_slides(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<S
         let background = background_changed.then_some(if after.inherit_background { None } else { Some(after.background.as_str()) });
         let managed = before.elements.iter().filter_map(|element| Some((element, *managed.get(&(before.id.clone(), element.bounds().0.into()))?)))
             .flat_map(|(element, own)| crate::model::element_list(std::slice::from_ref(element)).into_iter().map(move |element| (element.bounds().0.into(), own))).collect();
-        patch_part_with(package, binding, &before.elements, &after.elements, crate::design::slide_theme(after, Some(design)).unwrap_or(&design.theme), (before.title != after.title).then_some(after.title.as_str()), background, scale, managed, Some(PartTexts { reading, styles: &styles, moved: before.layout_id != after.layout_id || lid.is_some_and(|id| restyled.contains(id)), templates: lid.and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).map_or(&[], |layout| layout.elements.as_slice()), page: (deck.width, deck.height) }))?;
+        patch_part_with(package, binding, &before.elements, &after.elements, crate::design::slide_theme(after, Some(design)).unwrap_or(&design.theme), (before.title != after.title).then_some(after.title.as_str()), background, scale, managed, Some(PartTexts { reading, styles: &styles, moved: before.layout_id != after.layout_id || lid.is_some_and(|id| restyled.contains(id)), templates: layout.map_or(&[], |layout| layout.elements.as_slice()), page: (deck.width, deck.height) }))?;
         if before.hide_master_graphics != after.hide_master_graphics {
             let xml = package.text(&binding.path)?.to_owned(); let document = parse(&xml)?; let mut edits = Vec::new(); set_attribute(&xml, document.root_element(), "showMasterSp", if after.hide_master_graphics { "0" } else { "1" }, &mut edits)?; package.replace_part(&binding.path, apply(xml, edits)?)?;
         }

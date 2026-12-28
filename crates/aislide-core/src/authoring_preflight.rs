@@ -223,10 +223,10 @@ fn page_objects(deck: &Deck, page: usize) -> Result<Vec<Object<'_>>> {
 	let slide = &deck.slides[page];
 	let mut objects = Vec::new();
 	if let Some(design) = &deck.design {
-		let layout = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first());
+		let layout = design.layout_or_first(slide.layout_id.as_deref());
 		if let Some(layout) = layout.filter(|_| !slide.hide_master_graphics) {
 			if !layout.hides_master() {
-				if let Some(master) = design.masters.iter().find(|master| master.id == layout.master_id) {
+				if let Some(master) = design.master_of(layout) {
 					for element in &master.elements {
 						if matches!(element, Element::Text { format, .. } if format.placeholder.is_some()) { continue; }
 						collect(std::slice::from_ref(element), Affine::IDENTITY, &format!("master:{}", master.id), None, false, &mut objects)?;
@@ -622,7 +622,7 @@ fn diagram_label_findings(report: &mut PreflightReport, document: &Document, pag
 /// without words, such as the numeral of a section ("01"), may well be what the slide says itself.
 fn sample_text_findings(report: &mut PreflightReport, deck: &Deck, page: usize, objects: &[Object<'_>]) -> Result<()> {
 	let slide = &deck.slides[page];
-	let Some(layout) = deck.design.as_ref().and_then(|design| slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first())) else { return Ok(()); };
+	let Some(layout) = deck.design.as_ref().and_then(|design| design.layout_or_first(slide.layout_id.as_deref())) else { return Ok(()); };
 	for element in &slide.elements {
 		let Element::Text { id, text, format, .. } = element else { continue; };
 		let Some(placeholder) = format.placeholder.as_ref().filter(|_| crate::fields::special(element).is_none() && text.chars().any(char::is_alphabetic)) else { continue; };

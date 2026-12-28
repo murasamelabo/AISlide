@@ -221,7 +221,7 @@ fn designless_source_uses_explicit_default_theme_in_custom_target() {
 }
 
 #[test]
-fn implicit_source_layout_keeps_its_artwork_theme_and_noninherited_background() {
+fn a_slide_on_no_layout_keeps_the_artwork_the_theme_and_the_background_of_the_first_one() {
     let target = authored("target", 1);
     let mut deck = authored("source", 1).deck;
     deck.slides[0].layout_id = None;
@@ -232,7 +232,7 @@ fn implicit_source_layout_keeps_its_artwork_theme_and_noninherited_background() 
     let source = from_deck("source", deck);
     let result = import_all(&target, &source).unwrap();
     assert_eq!(effective_theme(&result.document, 1), effective_theme(&source, 0));
-    assert_eq!(design::slide_background(&result.document.deck.slides[1], result.document.deck.design.as_ref()), "ABCDEF");
+    assert_eq!(design::slide_background(&result.document.deck.slides[1], result.document.deck.design.as_ref()), "000000");
     let layout_id = result.document.deck.slides[1].layout_id.as_ref().unwrap();
     let layout = result.document.deck.design.as_ref().unwrap().layouts.iter().find(|layout| &layout.id == layout_id).unwrap();
     assert_eq!(to_value(&layout.elements).unwrap(), to_value(&source.deck.design.as_ref().unwrap().layouts[0].elements).unwrap());
