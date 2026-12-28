@@ -504,8 +504,8 @@ const deckSchema = z.object({ version: z.literal(1), title: shortText, width: z.
 const inspectionCategory = z.enum(['sources', 'custom_xml', 'comments', 'notes', 'unused_media', 'off_slide', 'invisible']);
 const cleanCategories = z.array(inspectionCategory).min(1).max(7).refine((categories) => new Set(categories).size === categories.length, 'Categories must be unique');
 const slideOperations = z.array(z.discriminatedUnion('op', [
-	z.object({ op: z.literal('insert'), id: slideId, after: slideId.nullable().optional(), title: z.string().max(120), layout_id: z.string().min(1).max(100).nullable().optional().describe('Document layout id or unambiguous name from get_deck_summary; not an inspected package-part source_id.') }).strict(),
-	z.object({ op: z.literal('duplicate'), slide_id: slideId, id: slideId }).strict(),
+	z.object({ op: z.literal('insert'), id: slideId.optional().describe('Omit for a new ID, returned in added_slide_ids. The ID of a removed slide is refused.'), after: slideId.nullable().optional(), title: z.string().max(120), layout_id: z.string().min(1).max(100).nullable().optional().describe('Document layout id or unambiguous name from get_deck_summary; not an inspected package-part source_id.') }).strict(),
+	z.object({ op: z.literal('duplicate'), slide_id: slideId, id: slideId.optional() }).strict(),
 	z.object({ op: z.literal('remove'), slide_id: slideId }).strict(),
 	z.object({ op: z.literal('move'), slide_id: slideId, index: z.number().int().min(0).max(CAPACITY_PROFILES.large.slides - 1) }).strict(),
 	z.object({ op: z.literal('rename'), slide_id: slideId, title: z.string().max(120) }).strict(),
@@ -1960,9 +1960,16 @@ register('export_static', 'Export selected/all pages as one multipage PDF or ind
 	} catch (error) { throw new Error(`Static publication failed; public paths were not removed. Published: ${JSON.stringify(published.map(file => file.path))}. ${error.message}`); }
 	return { ...result, files: published, ...(cleanup_errors.length ? { cleanup_errors } : {}) };
 });
+const slideIds = state => state.view.deck.slides.map(slide => slide.id);
+// The slides that a call has added and whose IDs its caller did not give.
+const addedSlides = (state, before, given = []) => {
+	const known = new Set([...before, ...given]);
+	const added_slide_ids = slideIds(state).filter(id => !known.has(id));
+	return added_slide_ids.length ? { added_slide_ids } : {};
+};
 register('edit_slides', 'Insert, duplicate, remove, move or rename slides in one undoable revision. Preserve native parts and metadata; reject unsafe sections/custom shows and removing the final slide.', { deck_id: handle, expected_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), operations: slideOperations }, false, async ({ deck_id, expected_revision, operations }, signal) => {
-	const state = getDeck(deck_id); await state.editSlides(operations, { expectedRevision: expected_revision, signal });
-	return { deck_id, revision: state.revision, slides: state.slideCount };
+	const state = getDeck(deck_id); const before = slideIds(state); await state.editSlides(operations, { expectedRevision: expected_revision, signal });
+	return { deck_id, revision: state.revision, slides: state.slideCount, ...addedSlides(state, before, operations.map(operation => operation.id)) };
 });
 register('create_asset', 'Validate PNG/JPEG or prepare inert SVG with a PNG fallback. Compact mode returns an asset_id and dimensions for add_asset; detail=full returns the complete native Element. SVG permits only bounded inert content; supported EMF/WMF records convert explicitly, unknown records reject. Vector input 256KiB. No scripts, external targets, OS execution or network fetches.', { ...assetInput, detail: detailSchema }, true, async ({ detail, ...input }, signal) => {
 	const element = await client.createAsset(input, { signal });
@@ -2465,9 +2472,10 @@ register('import_slides', 'Import 1-128 selected slides from an existing authore
 	if (close_source_deck && source_deck_id === deck_id) throw new Error('close_source_deck needs a source deck other than the target deck');
 	const state = getDeck(deck_id);
 	const source = getDeck(source_deck_id).view;
+	const before = slideIds(state);
 	await state.importSlides(source, input, { signal, expectedRevision: expected_revision, expectedHash: expected_hash });
 	if (close_source_deck) releaseDeck(source_deck_id);
-	return { deck_id, revision: state.revision, hash: state.hash, slides: state.slideCount, can_undo: state.canUndo, ...(close_source_deck ? { closed_source_deck: source_deck_id } : {}) };
+	return { deck_id, revision: state.revision, hash: state.hash, slides: state.slideCount, ...addedSlides(state, before), can_undo: state.canUndo, ...(close_source_deck ? { closed_source_deck: source_deck_id } : {}) };
 });
 register('add_object', 'Insert a core-created default text box, shape, table, chart, line or arrow. Prefer add_elements for complete final content and geometry in one call. Charts contain synthetic examples, not factual data.', { deck_id: handle, expected_revision: z.number().int().min(0), slide_id: shortText, ...objectInput }, false, async ({ deck_id, expected_revision, slide_id, ...input }, signal) => {
 	const state = getDeck(deck_id); await state.addObject(slide_id, input, { signal, expectedRevision: expected_revision }); return { deck_id, revision: state.revision, element_id: input.id };

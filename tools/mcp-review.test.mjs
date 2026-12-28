@@ -1070,6 +1070,32 @@ test('a new title or new notes of a slide do not refuse a comment whose target w
   } finally { await deck.close(); }
 });
 
+test('a comment on a removed slide goes to no slide that is added or imported later', { timeout: 120000 }, async () => {
+  const create = session => session.call('create_presentation', { title: 'Synthetic short deck' });
+  const deck = await reviewedDeck({ outputDirectory: false, create });
+  const { deck_id, call } = deck;
+  const edit = async (...operations) => call('edit_slides', { deck_id, expected_revision: (await deck.read()).revision, operations });
+  try {
+    const source_deck_id = (await create(deck)).deck_id;
+    const bring = async () => {
+      const { revision, hash } = await call('get_deck_summary', { deck_id });
+      return call('import_slides', { deck_id, expected_revision: revision, expected_hash: hash, source_deck_id, source_slide_ids: ['slide-1'], prefix: 'part' });
+    };
+    assert.deepEqual((await edit({ op: 'insert', title: 'First' })).added_slide_ids, ['s1']);
+    assert.deepEqual((await bring()).added_slide_ids, ['part-s1']);
+    for (const slide_id of ['s1', 'part-s1']) await deck.comment({ slide_id, text: 'Use more white space' });
+    const removed = await edit({ op: 'remove', slide_id: 's1' }, { op: 'remove', slide_id: 'part-s1' });
+    assert.equal('added_slide_ids' in removed, false);
+
+    const refusal = await deck.refusal('edit_slides', { deck_id, expected_revision: removed.revision, operations: [{ op: 'insert', id: 's1', title: 'Second' }] });
+    assert.match(refusal, /SLIDE_ID_RETIRED.*leave id out in edit_slides/);
+    assert.deepEqual((await edit({ op: 'insert', title: 'Second' }, { op: 'insert', id: 'named', title: 'Third' })).added_slide_ids, ['s2'], 'the caller knows the ID that it gave');
+    assert.deepEqual((await bring()).added_slide_ids, ['part-s2']);
+    const { comments } = await call('list_review_comments', { deck_id });
+    assert.deepEqual(comments.map(comment => [comment.slide_id, comment.slide_exists]), [['s1', false], ['part-s1', false]]);
+  } finally { await deck.close(); }
+});
+
 test('the target of a comment is found while the slide shows it, however many elements the slide, its layout and its master hold', { timeout: 120000 }, async () => {
   const rects = (prefix, count) => Array.from({ length: count }, (_unused, index) => ({ type: 'rect', id: `${prefix}${index}`, x: 20 + index % 32 * 20, y: 20 + Math.floor(index / 32) * 20, width: 12, height: 12, fill: 'B0BEC5' }));
   // The layout and the master of the slide hold as many elements as the core takes; the slide holds one.

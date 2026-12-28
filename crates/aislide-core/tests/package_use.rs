@@ -102,7 +102,7 @@ fn the_old_numbers_of_a_chart_leave_the_file() {
         ("chart removed", apply(&opened, json!([{"op":"remove_elements","slide_id":id,"ids":["trend"]}]))),
         ("slide removed", slides(&opened, &[removed(&id)])),
         ("copy edited, first slide removed", {
-            let copied = slides(&opened, &[SlideOperation::Duplicate { slide_id: id.clone(), id: "copy".into() }]);
+            let copied = slides(&opened, &[SlideOperation::Duplicate { slide_id: id.clone(), id: Some("copy".into()) }]);
             let trend = copied.deck.slides.iter().find(|slide| slide.id == "copy").unwrap().elements.iter().map(|element| serde_json::to_value(element).unwrap()).find(|element| element["type"] == "chart").unwrap()["id"].clone();
             slides(&apply(&copied, json!([{"op":"update_chart","slide_id":"copy","id":trend,"series":[{"name":"Actual","values":[3,12],"color":"087F73"}]}])), &[removed(&id)])
         }),
@@ -214,7 +214,7 @@ fn a_chart_with_more_values_than_can_be_read_stops_nothing() {
     let id = opened.deck.slides[0].id.clone();
     assert_eq!(unused(&opened), 0);
     clean(&opened, &[InspectionCategory::CustomXml]);
-    let copied = slides(&opened, &[SlideOperation::Duplicate { slide_id: id.clone(), id: "copy".into() }]);
+    let copied = slides(&opened, &[SlideOperation::Duplicate { slide_id: id.clone(), id: Some("copy".into()) }]);
     let saved = save(&slides(&copied, &[removed(&id)]));
     sound(&saved);
     let package = Package::open(saved).unwrap();

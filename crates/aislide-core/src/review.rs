@@ -948,6 +948,8 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
     let mut exported = document.clone();
     let stale_part_slides: BTreeSet<&str> = document.parts.iter().filter(|part| part.stale).map(|part| part.slide_id.as_str()).collect();
     exported.parts.retain(|part| !part.stale);
+    // The copy is a new document. The names of slides that were removed from this one stay here.
+    exported.ids = Default::default();
     if let Some(record) = exported.guided_record.as_mut() { for slide in &mut record.input.slides { if stale_part_slides.contains(slide.id.as_str()) { slide.part = None; } } }
     if options.categories.contains(&Sources) { exported.sources.clear(); exported.bindings.clear(); }
     if options.categories.contains(&Sources) || options.categories.contains(&Notes) { exported.guided_record = None; }
@@ -964,6 +966,7 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
         ensure_unprotected(&package)?;
     }
     let mut sanitized = document.clone();
+    sanitized.ids = Default::default();
     if options.categories.contains(&Sources) { sanitized.sources.clear(); sanitized.bindings.clear(); sanitized.report = None; }
     // Full ledger notes carry the same evidence, so either category removes the guided record.
     if options.categories.contains(&Sources) || options.categories.contains(&Notes) { sanitized.guided_record = None; }
