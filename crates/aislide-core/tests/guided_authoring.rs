@@ -4224,3 +4224,20 @@ fn a_part_that_a_batch_draws_twice_is_reported_as_it_leaves_it() {
         .map(|warning| warning["element_id"].as_str().unwrap()).collect();
     assert_eq!(named, [chart]);
 }
+
+/// The entries of a list get IDs above the numbers of the slides, in the document alone: the record of the input is what its author wrote.
+#[test]
+fn the_entries_of_a_guided_list_have_ids() {
+    let spec = json!({"version":1,"preset":"list/icon-rows","title":"Reasons","data":{"kind":"icon_rows","rows":[{"label":"Order","detail":"Everything has its place."},{"label":"Access","detail":"Everybody finds it."}]}});
+    let mut input = part_brief(spec);
+    input["slides"][0]["id"] = json!("s2");
+    input["authoring"]["ledger_notes"] = json!("none");
+    let created = execute_request(json!({"op":"create_guided_presentation","id":"entries","input":input})).unwrap();
+    let document = &created["document"];
+    let rows = document["parts"][0]["spec"]["data"]["rows"].as_array().unwrap();
+    assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), ["i3", "i4"]);
+    let children = document["deck"]["slides"][0]["elements"][4]["children"].as_array().unwrap();
+    assert!(children.iter().any(|child| child["id"] == "guided-part-1.i3.text"), "{:?}", children.iter().map(|child| &child["id"]).collect::<Vec<_>>());
+    assert!(document["guided_record"]["input"]["slides"][0]["part"]["data"]["rows"].as_array().unwrap().iter().all(|row| row.get("id").is_none()));
+    assert_eq!(document["parts"][0]["stale"], false);
+}

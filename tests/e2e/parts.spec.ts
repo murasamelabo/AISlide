@@ -99,6 +99,36 @@ test('code keeps its lines when it is changed in the fields of a part', async ({
   await expect(code).toHaveValue(`${example}!\nend`);
 });
 
+test('an entry that is added to a list of the deck gets an ID of its own', async ({ page }) => {
+  await openSample(page);
+  await page.getByRole('button', { name: 'Parts library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Parts library', exact: true });
+  await dialog.getByLabel('Part category', { exact: true }).selectOption('list');
+  await dialog.getByRole('button', { name: 'Numbered agenda', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Insert part', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const metadata = async () => {
+    await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
+    return JSON.parse(await dialog.getByLabel('Part metadata JSON', { exact: true }).inputValue()).items as { id?: string; label: string }[];
+  };
+  await page.getByRole('button', { name: 'Edit part data', exact: true }).click();
+  await expect(dialog.getByLabel('items 1 label', { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('items 1 id', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Add items', exact: true }).click();
+  await dialog.getByLabel('items 5 label', { exact: true }).fill('One more');
+  const given = await metadata();
+  expect(given.slice(0, 4).every(({ id }) => id)).toBe(true);
+  expect(given[4].id).toBeUndefined();
+  await dialog.getByRole('button', { name: 'Update part', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: 'Edit part data', exact: true }).click();
+  await expect(dialog.getByLabel('items 5 label', { exact: true })).toHaveValue('One more');
+  const kept = await metadata();
+  expect(kept.slice(0, 4)).toEqual(given.slice(0, 4));
+  expect(kept[4].id).toMatch(/^i\d+$/);
+  expect(new Set(kept.map(({ id }) => id)).size).toBe(5);
+});
+
 test('parts library inserts, updates and reopens editable metadata from one PPTX', async ({ page }) => {
   await openSample(page);
   await page.getByRole('button', { name: 'Parts library', exact: true }).click();

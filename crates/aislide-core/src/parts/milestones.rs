@@ -16,6 +16,8 @@ pub struct MilestoneEvent {
     #[schemars(length(min = 1, max = 40))] pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 100))] pub detail: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub emphasis: bool,
+    /// The name of this entry for later changes. Give it back with the entry; leave it out for a new one.
+    #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 16))] pub id: String,
 }
 
 /// `equal` sets the events at equal distances, `proportional` by the time between them.
@@ -188,13 +190,17 @@ pub(super) fn render(drawing: &mut Drawing, spec: &PartSpec, frame: [f64; 4], fi
         let (from, to) = if card.above { (axis - reach, axis) } else { (axis, axis + reach) };
         if event.emphasis {
             let wide = card.text + 2.0 * PADDING[0];
+            drawing.entry(&event.id, &["box"]);
             shape(drawing, Fill::solid("roundRect", &ground).rounded(corner(wide, extent)), [left + card.x, if card.above { from - extent } else { to }, wide, extent], None);
         }
+        drawing.entry(&event.id, &["line"]);
         line(drawing, [x, from], [x, to], if event.emphasis { "@accent1" } else { &quiet }, if event.emphasis { 3.0 } else { 1.5 }, false, false);
     }
+    drawing.frame(&["axis"]);
     line(drawing, [left, axis], [left + width, axis], "@accent1", 2.5, false, true);
     for (index, (event, card)) in events.iter().zip(&plan.cards).enumerate() {
         let x = left + card.x + MARKER / 2.0;
+        drawing.entry(&event.id, &["disc", "text"]);
         if event.emphasis { disc(drawing, [x, axis], STRONG, "@accent1", "@lt1", 2.0); } else { disc(drawing, [x, axis], MARKER - 3.0, "@lt1", "@accent1", 3.0); }
         let extent = card.height + 2.0 * PADDING[1];
         let y = if card.above { axis - AXIS_GAP - lift - extent } else { axis + AXIS_GAP + lift } + PADDING[1];

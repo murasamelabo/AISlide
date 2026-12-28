@@ -765,9 +765,16 @@ the part names its children:
 - **An ID stands for one node, edge or group.** Keep it when you change the words, and give a new entry an ID of its own. Numbering
   the nodes anew (`n1`, `n2`, …) after one was added in front leaves everything on another node; the update then warns with
   `GRAPH_IDS_RENUMBERED` where a label has the ID of another entry. An entry with another ID is a different one, so nothing is guessed.
-- A copy made with `edit_elements` (`duplicate`) or `edit_selection` (`paste`) has names under its own ID. A diagram that was detached and
-  ungrouped leaves its names on the slide, so another diagram there needs another ID.
-- A diagram in a deck that has a digest in these names (`part-…-ni-b`) gets the names above when it is updated. The settings of its
+- **Lists** (`list/icon-rows`, `list/agenda`, `flow/open-steps`, `vertical-flow/rail`, `flow/milestones`) name them after the part and the IDs of
+  their entries, as in `plan.i2.text` (`text`, `disc`, `icon`, `box`, `pill` for the note of an agenda item, `rule` below a row and `line` to the axis).
+  The line between two steps is `plan.i2.to.i3`, and what belongs to the part itself `plan.title`, `plan.subtitle`, `plan.band`,
+  `plan.message` or `plan.axis`. The core gives the IDs. Send them back with `update_part`, and settings, review comments and links stay with
+  their entry in other words and behind a new one; without IDs an entry is known only while its words stay the same. The answer names entries that were taken for new ones
+  (`PART_ENTRIES_NEW`) and labels with the ID of another entry (`PART_ENTRY_IDS_MOVED`). [The rules](../api.md#ids-of-the-entries-of-a-list)
+  are in the API guide.
+- A copy made with `edit_elements` (`duplicate`) or `edit_selection` (`paste`) has names under its own ID. A diagram or a list that was
+  detached and ungrouped leaves its names on the slide, so another one there needs another ID.
+- A diagram or a list in a deck that has a digest in these names (`part-…-ni-b`) gets the names above when it is updated. The settings of its
   children are dropped and reported at that update; make them again.
 - **Other parts**, also `flow/swimlane` and the architecture presets, have a digest of the definition in the names of their children, so
   a changed definition gives them new IDs and nothing can be matched: settings on children that are gone are

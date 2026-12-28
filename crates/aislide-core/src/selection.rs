@@ -112,7 +112,7 @@ pub fn apply(deck: &Deck, slide_id: &str, operation: &SelectionOperation, clipbo
         for root in &copied {
             let mut copy: Option<String> = None;
             for element in element_list(std::slice::from_ref(root)) {
-                let drawn = copy.as_deref().and_then(|copy| crate::graphs::copied_name(root.bounds().0, copy, element.bounds().0)).filter(|name| used.insert(name.clone()));
+                let drawn = copy.as_deref().and_then(|copy| crate::parts::entries::copied_name(root.bounds().0, copy, element.bounds().0)).filter(|name| used.insert(name.clone()));
                 let next = if let Some(name) = drawn { name } else {
                     loop {
                         let next = format!("{id_prefix}-{serial}");

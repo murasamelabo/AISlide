@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct EditorialStep {
     #[schemars(length(min = 1, max = 48))] pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 160))] pub detail: String,
+    /// The name of this entry for later changes. Give it back with the entry; leave it out for a new one.
+    #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 16))] pub id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -53,6 +55,7 @@ pub(super) fn validate(data: &PartData) -> Result<()> {
     match data {
         PartData::OpenSteps { steps, accent } => {
             if !(2..=5).contains(&steps.len()) { return Err(Error::Invalid("open steps require 2-5 items".into())); }
+            crate::ids::check_part(data)?;
             for step in steps {
                 field(&step.label, 48, "open step label", true)?;
                 field(&step.detail, 160, "open step detail", false)?;
@@ -61,6 +64,7 @@ pub(super) fn validate(data: &PartData) -> Result<()> {
         }
         PartData::RailSteps { steps, accent, body_size: size } => {
             if !(2..=5).contains(&steps.len()) { return Err(Error::Invalid("open steps require 2-5 items".into())); }
+            crate::ids::check_part(data)?;
             for step in steps {
                 field(&step.label, 48, "open step label", true)?;
                 field(&step.detail, 160, "open step detail", false)?;
@@ -150,8 +154,9 @@ fn open_steps(drawing: &mut Drawing, steps: &[EditorialStep], accent: &str, fram
     if column < 180.0 || height < 160.0 { return Err(too_small("open step labels")); }
     let axis = top + 24.0;
     let center = |index: usize| left + index as f64 * (column + gap) + column / 2.0;
-    for index in 0..steps.len() - 1 { line(drawing, [center(index) + 22.0, axis], [center(index + 1) - 22.0, axis], accent, true); }
+    for index in 0..steps.len() - 1 { drawing.between(&steps[index].id, &steps[index + 1].id); line(drawing, [center(index) + 22.0, axis], [center(index + 1) - 22.0, axis], accent, true); }
     for (index, step) in steps.iter().enumerate() {
+        drawing.entry(&step.id, &["disc", "text"]);
         marker(drawing, [center(index), axis], index + 1, accent);
         let content = Rich::default().add(&step.label, 18.0, "@dk1", true, 500).add(&step.detail, 16.0, "@dk2", false, 0).finish();
         drawing.name_next_at(format!("item {} (steps[{index}])", index + 1), format!("/data/steps/{index}"));
@@ -165,8 +170,9 @@ fn rail_steps(drawing: &mut Drawing, steps: &[EditorialStep], accent: &str, size
     let pitch = (height / steps.len() as f64).min(112.0);
     if width < 420.0 || pitch < 72.0 { return Err(too_small("vertical rail steps")); }
     let center = |index: usize| top + index as f64 * pitch + 22.0;
-    for index in 0..steps.len() - 1 { line(drawing, [left + 16.0, center(index) + 22.0], [left + 16.0, center(index + 1) - 22.0], accent, true); }
+    for index in 0..steps.len() - 1 { drawing.between(&steps[index].id, &steps[index + 1].id); line(drawing, [left + 16.0, center(index) + 22.0], [left + 16.0, center(index + 1) - 22.0], accent, true); }
     for (index, step) in steps.iter().enumerate() {
+        drawing.entry(&step.id, &["disc", "text"]);
         marker(drawing, [left + 16.0, center(index)], index + 1, accent);
         let content = Rich::default().add(&step.label, 18.0, "@dk1", true, 300).add(&step.detail, size, "@dk2", false, 0).finish();
         drawing.name_next_at(format!("item {} (steps[{index}])", index + 1), format!("/data/steps/{index}"));

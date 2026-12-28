@@ -1904,7 +1904,8 @@ fn what_is_set_on_a_text_goes_with_its_card() {
     cases.push(("public", "s1-step-1", "8", four.clone(), vec![("public", json!([five]), Some((0, 0)))]));
     cases.push(("public", "s1-detail-2", "8", five, vec![("public", json!([six]), Some((0, 0))), ("public", json!([four]), Some((0, 0)))]));
     let events = |cities: [&str; 2]| section("timeline", "The cities", &cities.map(|city| (city, "8")));
-    cases.push(("public", "s1-primary-", "8", events(["Osaka", "Kobe"]), vec![("public", json!([other, events(["Osaka", "Kobe"])]), Some((1, 0))), ("public", json!([events(["Kobe", "Osaka"])]), None)]));
+    // An event is known by its ID, so its number is the second one when the two change their places.
+    cases.push(("public", "s1-primary.", "8", events(["Osaka", "Kobe"]), vec![("public", json!([other, events(["Osaka", "Kobe"])]), Some((1, 0))), ("public", json!([events(["Kobe", "Osaka"])]), Some((0, 1)))]));
     cases.push(("public", "s1-attribution", "Osaka", quote("A voice", "It works."), vec![("public", json!([quote("What they say", "It works.")]), Some((0, 0))), ("public", json!([quote("A voice", "It is fast.")]), None)]));
     // The link may be on the line or on the whole text of an element that has no other line.
     let field = |slide: &Value, (id, line): (String, String), word: &str, whole: bool| if whole && element(slide, &id)["text"] == word { (id, "/text".to_owned()) } else { (id, line) };
@@ -2276,7 +2277,6 @@ fn a_diagram_is_the_same_only_if_its_boxes_and_arrows_are() {
     let moved = [
         (matrix([["800", ""], ["", "270"]]), matrix([["", "800"], ["", "270"]])), (lanes("800", ""), lanes("", "800")), (journey(["800", "", ""]), journey(["", "800", ""])), (plan(1), plan(2)),
         (graph([["a", "b", "800"], ["b", "c", ""]]), graph([["b", "c", "800"], ["a", "b", ""]])), (graph([["a", "b", "800"], ["b", "c", ""]]), graph([["a", "b", ""], ["b", "c", "800"]])),
-        (offices([0, 1], ""), offices([1, 2], "")),
     ];
     for (was, now) in &moved {
         let before = set(was);
@@ -2284,6 +2284,14 @@ fn a_diagram_is_the_same_only_if_its_boxes_and_arrows_are() {
         assert_eq!((places(&output["document"]), descriptions(&output["document"]), codes(&output)), (Vec::new(), Vec::new(), vec!["SLIDE_REVIEW_REMOVED", "SOURCE_BINDINGS_REMOVED"]), "{now}");
         assert!(unlinked(&output).starts_with(&format!("{count} of the {count} values")), "{}", unlinked(&output));
     }
+    // An entry of a list has a name of its own, so what is set on it stays when another entry gets the icon of the first one. The icon and the list itself are others.
+    let before = set(&offices([0, 1], ""));
+    let first = before["report"]["sections"][0]["items"][0]["id"].as_str().unwrap();
+    let lost = ["s1-primary".to_owned(), format!("s1-primary.{first}.disc"), format!("s1-primary.{first}.icon")];
+    let output = update(&before, json!([offices([1, 2], "")]));
+    let kept: Vec<_> = descriptions(&before).into_iter().filter(|[id, _]| !lost.contains(id)).collect();
+    assert_eq!(kept.len() + lost.len(), descriptions(&before).len());
+    assert_eq!((places(&output["document"]), descriptions(&output["document"]), codes(&output)), (places(&before), kept, vec!["SLIDE_REVIEW_REMOVED"]));
     // What each link and each description is about: the words of its element, and which one of those of its type with these words it is.
     let about = |document: &Value| {
         let slide = &document["deck"]["slides"][0];
@@ -2296,6 +2304,7 @@ fn a_diagram_is_the_same_only_if_its_boxes_and_arrows_are() {
     };
     let mut same: Vec<(Value, Value, &str)> = moved.iter().flat_map(|(was, _)| [(was.clone(), with(was.clone(), json!({"title": "December"})), "public"), (was.clone(), was.clone(), "trust")]).collect();
     same.extend([(steps(json!({})), steps(json!({"accent": "B3261E"})), "public"), (offices([0, 1], ""), offices([0, 1], " "), "public")]);
+    same.extend([(offices([0, 1], ""), with(offices([0, 1], ""), json!({"title": "December"})), "public"), (offices([0, 1], ""), offices([0, 1], ""), "trust")]);
     for (was, now, design) in &same {
         let before = set(was);
         let output = execute_request(json!({"op":"update_report","document":before,"expected_revision":before["revision"],"report":report(json!([now])),"design_preset":design})).unwrap_or_else(|error| panic!("{error}"));
@@ -2333,7 +2342,7 @@ fn a_mark_never_hides_words() {
 }
 
 /// Somebody has put a word right on the slide, or a text of their own beside the others. The section says what it said before, so all links are still there, and so
-/// are the descriptions of all other texts.
+/// are the descriptions of all other texts. An event has an ID, so its description is there as well.
 #[test]
 fn what_somebody_has_corrected_on_the_slide_ends_no_link() {
     let cities = [["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]];
@@ -2357,8 +2366,9 @@ fn what_somebody_has_corrected_on_the_slide_ends_no_link() {
         let text = element(slide, id)["text"].as_str().unwrap().replace(word, right);
         let corrected = edited(&before, vec![json!({"op":"replace","path":format!("{path}{field}"),"value":right}), json!({"op":"replace","path":format!("{path}/text"),"value":text})]);
         let output = renamed(&corrected, section);
-        let others = descriptions(&before).into_iter().filter(|[own, _]| own != id).collect::<Vec<_>>();
-        assert_eq!((places(&output["document"]), descriptions(&output["document"]), codes(&output)), (places(&before), others, vec!["SLIDE_REVIEW_REMOVED"]), "{design} {section}: {}", output["issues"]);
+        let others = descriptions(&before).into_iter().filter(|[own, _]| own != id || is_entry(own)).collect::<Vec<_>>();
+        let expected = if is_entry(id) { vec![] } else { vec!["SLIDE_REVIEW_REMOVED"] };
+        assert_eq!((places(&output["document"]), descriptions(&output["document"]), codes(&output)), (places(&before), others, expected), "{design} {section}: {}", output["issues"]);
     }
     // A design calls the caption of a picture and the name in a card like this.
     for (section, design, id) in [(&plan, "public", "s1-primary-caption"), (&columns, "public", "s1-column-2-label"), (&columns, "dynamic", "s1-column-2-label"), (&metrics, "public", "s1-column-2-detail")] {
@@ -2478,19 +2488,22 @@ fn unset(output: &Value) -> usize {
 /// The words of an element of the first slide.
 fn text(document: &Value, id: &str) -> Value { element(&document["deck"]["slides"][0], id)["text"].clone() }
 
-/// Each description that was on a text of `before` is on one with the same words now, or the answer names it as gone.
+/// Whether an element has the name of an entry of a list, such as `s1-primary.i2.text`.
+fn is_entry(id: &str) -> bool { id.split('.').count() == 3 }
+
+/// Each description that was on a text of `before` is on one with the same words now, or the answer names it as gone. That of an entry of a list is where it was.
 fn kept_or_named(before: &Value, output: &Value) {
     let (was, now) = (descriptions(before), descriptions(&output["document"]));
     for [id, words] in &now {
         let own = &was.iter().find(|[_, other]| other == words).unwrap()[0];
-        assert_eq!(text(&output["document"], id), text(before, own), "{words} is on {id}");
+        if is_entry(own) { assert_eq!(id, own, "{words}"); } else { assert_eq!(text(&output["document"], id), text(before, own), "{words} is on {id}"); }
     }
     assert_eq!(now.len() + unset(output), was.len(), "{}", output["issues"]);
 }
 
 /// Somebody corrects texts on a slide, writes one line more, empties a text or takes a card out. As long as only the title of the report changes, the slide says
 /// again what it said when it was made. So all links that are still there have their places again, whatever stands there by now. Only the texts that somebody has
-/// written lose their descriptions, which are named.
+/// written lose their descriptions, which are named. An event keeps its own, for it is known by its ID.
 #[test]
 fn whatever_somebody_has_written_on_a_slide_its_links_are_there_again() {
     let [tokyo, osaka, kobe] = [["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]];
@@ -2514,7 +2527,7 @@ fn whatever_somebody_has_written_on_a_slide_its_links_are_there_again() {
         let written = by_hand(&before, &lines, gone);
         let output = update(&written, json!([with(section.clone(), json!({"title": "Once more"}))]));
         assert_eq!((places(&output["document"]), unlinked(&output)), (places(&written), ""), "{design} {lines:?} {gone}: {section}");
-        let others: Vec<_> = descriptions(&written).into_iter().filter(|[id, _]| text(&written, id) == text(&before, id)).collect();
+        let others: Vec<_> = descriptions(&written).into_iter().filter(|[id, _]| is_entry(id) || text(&written, id) == text(&before, id)).collect();
         assert_eq!((descriptions(&output["document"]), unset(&output)), (others.clone(), descriptions(&written).len() - others.len()), "{design} {lines:?} {gone}: {section}");
     }
     // The title is no part of what the cards say, and it is as before when only another field changes.
@@ -2790,8 +2803,8 @@ fn a_line_that_somebody_has_added_does_not_take_the_place_of_another_one() {
 }
 
 /// Somebody puts another design on the slides and corrects a word in a diagram. The next slide draws the diagram in this design, where its parts have other names. All
-/// links are at their values again, and each text that nobody has written keeps its description. That of the corrected text is gone and named, and so is that of the
-/// diagram itself, which stays only where nothing was corrected.
+/// links are at their values again, and each text that nobody has written keeps its description. That of the corrected text is gone and named, unless it is an entry with an
+/// ID, and so is that of the diagram itself, which stays only where nothing was corrected.
 #[test]
 fn a_corrected_diagram_keeps_its_links_in_another_design() {
     let entries = [["Tokyo", "1280"], ["Osaka", "800"], ["Kobe", "270"]];
@@ -2808,7 +2821,7 @@ fn a_corrected_diagram_keeps_its_links_in_another_design() {
                 assert_eq!((places(&output["document"]), unlinked(&output)), (expected.clone(), ""), "{design} {lines:?}: {section}");
                 let kept: Vec<String> = descriptions(&output["document"]).into_iter().map(|[_, words]| words).collect();
                 for [id, words] in descriptions(&written) {
-                    let same = if id == group { lines.is_empty() } else { text(&written, &id) == text(&before, &id) };
+                    let same = if id == group { lines.is_empty() } else { is_entry(&id) || text(&written, &id) == text(&before, &id) };
                     assert_eq!(kept.contains(&words), same, "{design} {lines:?} {words}: {section}");
                 }
                 kept_or_named(&written, &output);
@@ -3519,4 +3532,104 @@ fn comments_stay_on_a_slide_that_somebody_has_corrected() {
         let sections = json!([say("Last year", &texts), team]);
         assert_eq!(commented_places(&update(&document, sections.clone()), 2), [Some(0), Some(1)], "{sections}");
     }
+}
+
+/// A slide with a list. The items of the report give its entries their IDs, and so do the entries of a chosen diagram.
+fn listed(layout: &str, items: &[(&str, &str)]) -> Value {
+    let entries: Vec<Value> = items.iter().map(|(id, label)| { let entry = item(label, &format!("{label} says why.")); if id.is_empty() { entry } else { with(entry, json!({"id": id})) } }).collect();
+    let slide = json!({"id": "s1", "title": "What we do", "layout": layout});
+    if layout == "diagram" { with(slide, json!({"part": {"preset": "list/icon-rows", "data": {"kind": "icon_rows", "rows": entries}}})) } else { with(slide, json!({"items": entries})) }
+}
+
+/// The section without IDs, as the author of a new report sends it.
+fn unnamed(mut section: Value) -> Value {
+    fn clear(value: &mut Value) { match value { Value::Object(fields) => { fields.remove("id"); fields.values_mut().for_each(clear); } Value::Array(list) => list.iter_mut().for_each(clear), _ => {} } }
+    clear(&mut section);
+    section
+}
+
+/// What is set on an entry stays with it in other words, behind a new one and without another one. A link stays only where its value is still there.
+#[test]
+fn what_is_set_on_an_entry_of_a_list_stays_with_its_id() {
+    for layout in ["agenda", "diagram"] {
+        let document = linked(&unnamed(listed(layout, &[("", "Plan"), ("", "Build"), ("", "Check")])), "trust", false);
+        let root = document["parts"][0]["element_id"].as_str().unwrap().to_owned();
+        let names = |entries: &[&str]| entries.iter().map(|entry| format!("{root}.{entry}.text")).collect::<Vec<_>>();
+        let of = |document: &Value| descriptions(document).into_iter().map(|[id, _]| id).filter(|id| id.ends_with(".text")).collect::<Vec<_>>();
+        assert_eq!(of(&document), names(&["i2", "i3", "i4"]), "{layout}");
+        let changed = listed(layout, &[("", "Order"), ("i2", "Plan"), ("i3", "Make")]);
+        let mut request = json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report(json!([changed])),"remove":["i4"],"successors":true});
+        let output = execute_request(request.clone()).unwrap_or_else(|error| panic!("{layout}: {error}"));
+        let after = &output["document"];
+        assert_eq!(of(after), names(&["i2", "i3"]), "{layout}: {}", output["issues"]);
+        for (entry, label) in [("i5", "Order"), ("i2", "Plan"), ("i3", "Make")] { assert!(text(after, &format!("{root}.{entry}.text")).as_str().unwrap().contains(label), "{layout} {entry}"); }
+        let successors = &output["successors"]["slide-1"]["elements"];
+        for name in names(&["i2", "i3"]) { assert_eq!(successors[&name], *name, "{layout}"); }
+        assert!(successors.get(&names(&["i4"])[0]).is_none(), "{layout}: {successors}");
+        // Every value of the second entry is still there, and none of the third one.
+        let count = |document: &Value, entry: &str| places(document).iter().filter(|[_, id, _]| *id == format!("{root}.{entry}.text")).count();
+        assert_eq!([count(after, "i2"), count(after, "i3")], [count(&document, "i2"), 0], "{layout}");
+        assert!(codes(&output).contains(&"SOURCE_BINDINGS_REMOVED"), "{layout}: {}", output["issues"]);
+
+        // An entry that is left out has to be named.
+        request["remove"] = json!([]);
+        let error = execute_request(request).unwrap_err().to_string();
+        assert!(error.contains("IDS_MISSING") && error.contains("i4 \"Check\""), "{layout}: {error}");
+        // On the slide alone no other entry takes the place of one from the report.
+        let mut spec = document["parts"][0]["spec"].clone();
+        let entry = &mut spec["data"][if layout == "agenda" { "items" } else { "rows" }][1];
+        *entry = json!({"label": "Make"});
+        let error = execute_request(json!({"op":"update_part","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","id":root,"spec":spec})).unwrap_err().to_string();
+        assert!(error.contains("IDS_MISSING") && error.contains("i3 \"Build\"") && error.contains("update_report"), "{layout}: {error}");
+        // Whoever counts the entries anew hears that all is on others now.
+        let output = sent(&document, json!([listed(layout, &[("i2", "Order"), ("i3", "Plan"), ("i4", "Build"), ("", "Check")])]), json!([])).unwrap();
+        let moved: Vec<&str> = output["issues"].as_array().unwrap().iter().filter(|issue| issue["code"] == "REPORT_ENTRY_IDS_MOVED").map(|issue| issue["message"].as_str().unwrap()).collect();
+        assert!(moved.len() == 1 && moved[0].contains("'Plan' was i2 and is i3"), "{layout}: {}", output["issues"]);
+    }
+}
+
+/// An agenda that takes the titles of the chapters knows each of them by the ID of its section.
+#[test]
+fn a_chapter_in_an_agenda_is_known_by_its_section() {
+    let sections = |second: &str| json!([{"title": "Contents", "layout": "agenda"}, {"title": "Where we stand", "layout": "section"}, {"title": second, "layout": "section"}]);
+    let made = document(&compiled(sections("Next steps"), "trust"), &report(sections("Next steps")));
+    let id = format!("{}.s3.text", made["parts"][0]["element_id"].as_str().unwrap());
+    let set = setting(&made, &id, json!({"description": "What comes last"}));
+    let output = update(&set, sections("What we decide"));
+    assert_eq!((descriptions(&output["document"]), codes(&output)), (vec![[id.clone(), "What comes last".to_owned()]], Vec::new()));
+    assert!(text(&output["document"], &id).as_str().unwrap().contains("What we decide"));
+}
+
+/// Five steps with a few words stand otherwise than five with long explanations, which a diagram draws. What leads from one step to the next is the same in both.
+#[test]
+fn the_description_of_a_line_stays_when_the_steps_become_a_diagram() {
+    let long = "This explanation goes on for a while because the matter has several sides, and each of them deserves a clause of its own before the reader moves on to another.";
+    let steps = |detail: &str| { let items = ["Measure", "Try", "Compare", "Decide", "Report"].map(|name| item(name, detail)); json!({"title": "Steps", "layout": "process", "items": items}) };
+    let before = made(&steps("One line."), "trust");
+    let lines = |document: &Value| ids(&document["deck"]["slides"][0]).into_iter().filter(|id| id.starts_with("s1-line-") || id.starts_with("s1-connector-") || id.contains(".to.")).collect::<Vec<_>>();
+    assert_eq!(lines(&before).len(), 4, "{:?}", ids(&before["deck"]["slides"][0]));
+    let set = lines(&before).iter().enumerate().fold(before.clone(), |document, (at, id)| setting(&document, id, json!({"description": format!("Way {at}")})));
+    let ways = |document: &Value| lines(document).into_iter().enumerate().map(|(at, id)| [id, format!("Way {at}")]).collect::<Vec<_>>();
+    let drawn = update(&set, json!([steps(&long[..156])]));
+    assert_eq!(lines(&drawn["document"]), ["s1-primary.i2.to.i3", "s1-primary.i3.to.i4", "s1-primary.i4.to.i5", "s1-primary.i5.to.i6"]);
+    assert_eq!((descriptions(&drawn["document"]), unset(&drawn)), (ways(&drawn["document"]), 0), "{}", drawn["issues"]);
+    let back = update(&drawn["document"], json!([steps("One line.")]));
+    assert_eq!((descriptions(&back["document"]), unset(&back)), (ways(&before), 0), "{}", back["issues"]);
+}
+
+/// The message below a list has no ID of its own, so another one is about something else, and what was said about the former one is named as gone.
+#[test]
+fn the_description_of_a_message_goes_with_its_words() {
+    let rows = |label: &str, message: &str| {
+        let mut section = listed("diagram", &[("", "Plan"), ("", label)]);
+        section["part"]["data"]["message"] = json!({"text": message});
+        unnamed(section)
+    };
+    let before = made(&rows("Build", "Two teams are enough."), "trust");
+    let root = before["parts"][0]["element_id"].as_str().unwrap().to_owned();
+    let [row, message] = ["i3.text", "message"].map(|own| format!("{root}.{own}"));
+    let set = setting(&setting(&before, &row, json!({"description": "The second step"})), &message, json!({"description": "The result"}));
+    let output = update(&set, json!([rows("Make", "Three teams are needed.")]));
+    assert_eq!((descriptions(&output["document"]), codes(&output)), (vec![[row, "The second step".to_owned()]], vec!["SLIDE_REVIEW_REMOVED"]), "{}", output["issues"]);
+    assert_eq!(unset(&output), 1);
 }

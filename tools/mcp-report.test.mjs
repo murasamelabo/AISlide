@@ -162,6 +162,34 @@ test('compile_report with a deck_id makes the slides of that deck anew, in its c
   });
 });
 
+test('the entries of a list have ids in the report and in the part, and keep them when they change', { timeout: 120000 }, async () => {
+  await realServer(async ({ call, refused }) => {
+    const plan = (rows) => ({ title: 'The plan', layout: 'diagram', part: { preset: 'list/icon-rows', data: { kind: 'icon_rows', rows } } });
+    const { deck_id, sections } = await call('compile_report', { report: { ...head, sections: [plan([item('Ask'), item('Approve')])] }, design_preset: 'trust' });
+    assert.deepEqual(sections, [{ id: 's1', part: ['i2', 'i3'] }]);
+    const again = (rows, more) => ({ deck_id, expected_revision: 0, report: { ...head, sections: [{ ...plan(rows), id: 's1' }] }, ...more });
+    assert.match(await refused('compile_report', again([item('Ask', { id: 'i2' }), item('Check')])), /IDS_MISSING.*i3 "Approve"/);
+    const made = await call('compile_report', again([item('Order'), item('Ask', { id: 'i2' }), item('Decide', { id: 'i3' })]));
+    assert.deepEqual(made.sections, [{ id: 's1', part: ['i4', 'i2', 'i3'] }]);
+    const { parts: [{ element_id, spec }], deck } = await call('get_document', { deck_id });
+    assert.deepEqual(spec.data.rows.map(({ id }) => id), ['i4', 'i2', 'i3']);
+    assert.match(all(deck.slides[0].elements).find(({ id }) => id === `${element_id}.i3.text`).text, /Decide/);
+
+    // A part that somebody adds by hand has ids as well. No other entry gets one that is used up.
+    const list = (items) => ({ version: 1, preset: 'list/agenda', title: 'Steps', data: { kind: 'agenda', items } });
+    const own = await call('create_presentation', { title: 'Synthetic steps' });
+    const change = (tool, expected_revision, items) => ({ name: tool, input: { deck_id: own.deck_id, expected_revision, slide_id: 'slide-1', id: 'steps', spec: list(items) } });
+    const send = ({ name, input }) => call(name, input);
+    const ids = async () => (await call('get_document', { deck_id: own.deck_id })).parts[0].spec.data.items.map(({ id }) => id);
+    await send(change('add_part', 0, [item('Ask'), item('Approve')]));
+    assert.deepEqual(await ids(), ['i1', 'i2']);
+    await send(change('update_part', 1, [item('Order'), item('Ask', { id: 'i1' }), item('Decide', { id: 'i2' })]));
+    assert.deepEqual(await ids(), ['i3', 'i1', 'i2']);
+    const { name, input } = change('update_part', 2, [item('Order'), item('Ask', { id: 'i9' })]);
+    assert.match(await refused(name, input), /ID_UNKNOWN/);
+  });
+});
+
 test('a report that was read without the bytes of its pictures can be changed and given back', { timeout: 120000 }, async () => {
   await realServer(async ({ call, picture }) => {
     const { asset_id } = await call('register_asset', { path: 'screen.png' });

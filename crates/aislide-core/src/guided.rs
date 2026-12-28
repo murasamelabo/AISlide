@@ -1130,6 +1130,9 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
     let mut slides=Vec::new();let mut parts=Vec::new();
     // Where the texts of each slide's part are in the input, by slide ID, for the layout check of the finished slides.
     let mut located=BTreeMap::new();
+    // The parts as the document keeps them: their entries have IDs, which the record of the input leaves out as its author did.
+    let mut specs:Vec<Option<PartSpec>>=input.slides.iter().map(|slide|slide.part.clone()).collect();
+    crate::ids::fill_parts(input.slides.iter().map(|slide|&slide.id),specs.iter_mut().flatten().map(|spec|&mut spec.data))?;
     // One slide's page and part. A slide that cannot be built is reported with its own ID and the others are still compiled.
     let build_slide=|index:usize,slide:&GuidedSlide|->std::result::Result<Built,SlideFailure> {
         let mut part=None;
@@ -1152,7 +1155,7 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
             }
         }
         crate::line_ends::pause(&mut elements[1],&design.theme)?;
-        if let Some(spec)=&slide.part {
+        if let Some(spec)=&specs[index] {
             let element_id=format!("guided-part-{}",index+1);
             let look=crate::parts::PartLook::of(Some(&design),720.0);
             let (created,declared)=crate::parts::with_look(look,||crate::graphs::with_decorative_pictures(||crate::parts::with_text_hint(part_text_hint(input,slide,authoring.as_ref()),||crate::parts::create_located(&element_id,spec,&design.theme))));
@@ -1214,9 +1217,9 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
         }}
         let notes=slide_notes(input,slide,&citations)?;
         let mut page=serde_json::from_value(json!({"id":slide.id,"title":slide.headline,"background":"@lt1","layout_id":LAYOUT_ID,"inherit_background":true,"elements":elements,"notes":notes}))?;
-        describe_visuals(&mut page,slide.part.as_ref(),DescriptionForm::of_language(&input.language))?;
+        describe_visuals(&mut page,specs[index].as_ref(),DescriptionForm::of_language(&input.language))?;
         crate::parts::state::declare_decoration(&mut page.review,&decorative);
-        if let (Some(spec),Some(part_element))=(slide.part.as_ref(),page.elements.get(4)) {
+        if let (Some(spec),Some(part_element))=(specs[index].as_ref(),page.elements.get(4)) {
             crate::parts::state::declare_table_headers(&mut page.review,spec,part_element);
         }
         Ok(Built{page,part,locations,warnings:notices})

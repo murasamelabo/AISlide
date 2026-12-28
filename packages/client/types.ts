@@ -295,7 +295,7 @@ export type Section = {
 }
 export type Report = { title: string; subtitle: string; period: string; source: string; sections: Section[] }
 export type Issue = { code: string; severity: string; message: string }
-export type Compiled = { deck: Deck; issues: Issue[]; /** The definitions of the diagrams, for `createDocument`. */ parts?: PartInstance[]; /** What `compile` answers with: the report with the IDs of its sections, items and metrics, for `createDocument`. */ report?: Report }
+export type Compiled = { deck: Deck; issues: Issue[]; /** The definitions of the diagrams, for `createDocument`. */ parts?: PartInstance[]; /** What `compile` answers with: the report with the IDs of its sections, items, metrics and entries of parts, for `createDocument`. */ report?: Report }
 export type Exported = { base64: string; filename: string }
 export type ProviderStatus = { configured: boolean; endpoint: string | null; model: string | null; remote: boolean; timeout_seconds: number; message: string }
 export type GeneratedReport = { report: Report; compiled: Compiled; provenance: { mode: 'model'; model: string; remote: boolean; source_sha256: string; elapsed_ms: number; verified: false; attempts: number } }
@@ -309,7 +309,7 @@ export type SourceDocument = { version: 1; id: string; name: string; format: Sou
 export type SourceBinding = { slide_id: string; element_id: string; field: string; source_id: string; source_sha256: string; locator: string; value: Scalar; raw_value: Scalar; transform: 'strict_numeric' | 'display_scalar'; stale: boolean }
 export type DataMapping = { title: string; period: string; table_index: number; category_column: number; value_columns: number[]; row_start: number; row_count: number; chart_kind: ChartData['kind'] }
 export type DataReport = { report: Report; compiled: Compiled; bindings: SourceBinding[] }
-export type AislideDocument = { version: 1; id: string; revision: number; hash: string; /** The IDs of removed slides, sections, items and metrics, which no other one gets: `s1` to `s<last>`, `i1` to `i<last>` and those in `retired`. */ ids?: { last: number; retired?: string[] }; deck: Deck; sources: SourceDocument[]; bindings: SourceBinding[]; references?: ReferenceState; parts?: PartInstance[]; report?: Report | null; guided_record?: GuidedRecord | null; /** `reading` tells how the original file was read. `2`: texts, shapes and backgrounds have what they take from the theme and the master. It is absent for a document of an earlier version, and for a file that both ways read the same. */ origin?: { base64: string; sha256: string; native: true; reading?: number } }
+export type AislideDocument = { version: 1; id: string; revision: number; hash: string; /** The IDs of removed slides, sections, items, metrics and entries of parts, which no other one gets: `s1` to `s<last>`, `i1` to `i<last>` and those in `retired`. */ ids?: { last: number; retired?: string[] }; deck: Deck; sources: SourceDocument[]; bindings: SourceBinding[]; references?: ReferenceState; parts?: PartInstance[]; report?: Report | null; guided_record?: GuidedRecord | null; /** `reading` tells how the original file was read. `2`: texts, shapes and backgrounds have what they take from the theme and the master. It is absent for a document of an earlier version, and for a file that both ways read the same. */ origin?: { base64: string; sha256: string; native: true; reading?: number } }
 export type LayoutReport = { engine: string; office_parity_verified: false; measurements: { slide_id: string; element_id: string; measured_height: number; height: number; overflow: boolean; missing_glyphs: number; fonts: string[] }[]; fonts: string[]; issues: Issue[] }
 export type Checkpoint = { format: 'aislide.project'; version: 3; pptx_sha256: string; document: AislideDocument }
 export type ProjectExport = Exported & { checkpoint: Checkpoint; checkpoint_filename: string }
@@ -357,15 +357,18 @@ export type ComparisonPanelItem = { text: string; icon?: GraphIcon | null }
 export type ComparisonPanel = { label: string; items: ComparisonPanelItem[]; fill?: string | null; heading_fill?: string | null; heading_color?: string | null; accent?: string | null; icon_fill?: string | null; body_size?: number | null }
 export type PartMessage = { text: string; detail?: string; fill?: string | null; color?: string | null }
 export type IconCard = { label: string; caption?: string; detail?: string; points?: string[]; tag?: string; icon?: GraphIcon | null; accent?: string | null }
-export type IconRow = { label: string; detail?: string; detail_emphasis?: string[]; icon?: GraphIcon | null; accent?: string | null }
-export type IconColumn = Omit<IconRow, 'detail_emphasis'>
+/** `id` is the name of the entry for later changes. Give it back with the entry, and leave it out for a new one. */
+export type IconRow = { id?: string; label: string; detail?: string; detail_emphasis?: string[]; icon?: GraphIcon | null; accent?: string | null }
+export type IconColumn = Omit<IconRow, 'id' | 'detail_emphasis'>
 export type ShiftRow = { from: string; to: string; caption?: string; detail?: string }
 export type StepCard = { label: string; detail?: string; points?: string[]; outcome?: string; image?: GraphIcon | null; icon?: GraphIcon | null }
-export type EditorialStep = { label: string; detail?: string }
+/** `id` as in `IconRow`. */
+export type EditorialStep = { id?: string; label: string; detail?: string }
 export type RoadmapPhase = { period: string; label: string; detail?: string; points?: string[]; outcome?: string }
 export type FactColumn = { value: string; label: string; unit?: string; detail?: string; qualifier?: string }
 export type ImageColumn = { image: GraphIcon; label: string; detail?: string; caption?: string }
-export type AgendaItem = { label: string; detail?: string; meta?: string }
+/** `id` as in `IconRow`. */
+export type AgendaItem = { id?: string; label: string; detail?: string; meta?: string }
 export type CalloutRegion = { x: number; y: number; width: number; height: number }
 export type Callout = { x: number; y: number; label: string; detail?: string; target_region?: CalloutRegion | null }
 export type KpiCard = { label: string; value: string; unit?: string; delta?: string; status?: 'neutral' | 'good' | 'bad'; accent?: string | null; comparison?: string }
@@ -394,8 +397,8 @@ export type ArchitectureRelation = { from: string; to: string; label?: string }
 export type ScheduleTask = { label: string; start: string; end: string; group?: string; status?: 'planned' | 'active' | 'done' | 'late'; progress?: number | null; owner?: string }
 /** A date on a schedule. `task` is the label of the task in whose row it stands; without one it stands above all tasks. */
 export type ScheduleMilestone = { label: string; date: string; task?: string }
-/** An event of `flow/milestones`. `date` is a day, a month (`YYYY-MM`) or, with equal spacing, any short text. */
-export type MilestoneEvent = { date: string; label: string; detail?: string; emphasis?: boolean }
+/** An event of `flow/milestones`. `date` is a day, a month (`YYYY-MM`) or, with equal spacing, any short text. `id` as in `IconRow`. */
+export type MilestoneEvent = { id?: string; date: string; label: string; detail?: string; emphasis?: boolean }
 /** A criterion of `matrix/checks` with one cell per column: `yes`, `partial`, `no` or `na` draws a mark, any other text of up to 12 characters is shown. */
 export type CheckRow = { label: string; cells: string[] }
 export type QuadrantAxis = { label: string; low?: string; high?: string }

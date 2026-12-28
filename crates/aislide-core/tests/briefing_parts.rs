@@ -773,8 +773,8 @@ fn issue61_schema_text_limits_match_what_the_validators_enforce() {
         for (owner, preset, pointer) in probes {
             for (property, schema) in owner["properties"].as_object().unwrap() {
                 let Some(maximum) = schema["maxLength"].as_u64() else { continue };
-                // The base64 bound is the decoder's byte limit, which the GraphIcon test checks separately.
-                if property == "base64" { continue; }
+                // The base64 bound is the decoder's byte limit, which the GraphIcon test checks separately. An ID is ASCII, and schema_bounds.rs checks its limit.
+                if property == "base64" || property == "id" { continue; }
                 let probe = |length: u64| {
                     let mut spec = example_of(preset);
                     if spec.pointer(pointer).is_none() {

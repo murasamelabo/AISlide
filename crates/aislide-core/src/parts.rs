@@ -17,6 +17,7 @@ mod dates;
 mod diagrams;
 mod editorial;
 mod enlarge;
+pub(crate) mod entries;
 mod figures;
 mod fit;
 mod look;
@@ -623,6 +624,10 @@ pub(crate) fn create_located(id: &str, spec: &PartSpec, theme: &crate::design::T
     valid_text(id,40)?; if id.is_empty() {return Err(Error::Invalid("part identity".into()).into());}
     crate::design::validate_theme(theme)?;
     let (category,variant)=validate_spec(spec)?;
+    // The entries of a part that belongs to no document are counted from 1.
+    let mut counted = crate::ids::has_gaps(&spec.data).then(|| spec.clone());
+    if let Some(counted) = &mut counted { crate::ids::fill_part(&mut counted.data, 0)?; }
+    let spec = counted.as_ref().unwrap_or(spec);
     if let PartData::Interactive { spec: interactive } = &spec.data {
         return crate::interactive::create(id,spec,interactive,&interactive.initial_state,theme).map(|element| (element, TextLocations::new())).map_err(PartFailure::from);
     }
@@ -1077,9 +1082,22 @@ pub(crate) fn fit_advice(spec: &PartSpec, pointer: &str, element: &Element, them
     process::fit_advice(spec, pointer, element, theme)
 }
 
-pub(crate) struct Drawing { prefix: String, pub elements: Vec<Element>, places: std::collections::BTreeMap<String, String>, pointers: std::collections::BTreeMap<String, String>, theme: Option<crate::design::Theme> }
+/// Elements are called by the `prefix` and their number. Those of a part with a `root` have the names of `entries`: `names` has them by the places of the elements.
+pub(crate) struct Drawing { prefix: String, root: Option<String>, names: std::collections::BTreeMap<usize, String>, pub elements: Vec<Element>, places: std::collections::BTreeMap<String, String>, pointers: std::collections::BTreeMap<String, String>, theme: Option<crate::design::Theme> }
 impl Drawing {
-    pub fn new(prefix: &str) -> Self { Self { prefix: prefix.into(), elements: Vec::new(), places: Default::default(), pointers: Default::default(), theme: None } }
+    pub fn new(prefix: &str) -> Self { Self { prefix: prefix.into(), root: None, names: Default::default(), elements: Vec::new(), places: Default::default(), pointers: Default::default(), theme: None } }
+    /// The drawing of the part `root`, whose elements get their names from `entry`, `frame` and `between`.
+    pub fn named(root: &str) -> Self { Self { root: Some(root.into()), ..Self::new(&format!("{root}.unnamed")) } }
+    fn call(&mut self, names: impl IntoIterator<Item = String>) {
+        let Some(root) = &self.root else { return; };
+        self.names.extend(names.into_iter().enumerate().map(|(index, own)| (self.elements.len() + index, format!("{root}.{own}"))));
+    }
+    /// The next elements are these of the entry `id`. Said right before they are drawn, for the names are those of their places.
+    pub fn entry(&mut self, id: &str, roles: &[&str]) { self.call(roles.iter().map(|role| format!("{id}.{role}"))); }
+    /// The next elements are these of the part itself.
+    pub fn frame(&mut self, roles: &[&str]) { self.call(roles.iter().map(|role| (*role).to_owned())); }
+    /// The next element leads from one entry to another.
+    pub fn between(&mut self, from: &str, to: &str) { self.call([format!("{from}.to.{to}")]); }
     /// Lets `accent_text` choose by contrast against the colors of this theme.
     pub fn with_theme(mut self, theme: &crate::design::Theme) -> Self { self.theme = Some(theme.clone()); self }
     /// `color` as the color of text of `size` and weight `bold` on `background`: kept while it meets WCAG 2 (3:1 for large text, 4.5:1
@@ -1106,7 +1124,7 @@ impl Drawing {
     pub fn locations(&self) -> TextLocations {
         self.pointers.iter().map(|(id, pointer)| (id.clone(), TextLocation { place: self.places.get(id).cloned().unwrap_or_default(), pointer: pointer.clone() })).collect()
     }
-    pub fn id(&self) -> String { format!("{}-{}", self.prefix, self.elements.len()) }
+    pub fn id(&self) -> String { self.names.get(&self.elements.len()).cloned().unwrap_or_else(|| format!("{}-{}", self.prefix, self.elements.len())) }
     pub fn text(&mut self, text: &str, bounds: [f64; 4], size: f64, color: &str, bold: bool, alignment: TextAlign) {
         let [x, y, width, height] = bounds;
         self.elements.push(Element::Text { visual: None, id: self.id(), x, y, width, height, text: text.into(), font_size: size, color: color.into(), bold, format: TextFormat { alignment, font_family: Some("@minor".into()), ..TextFormat::default() } });

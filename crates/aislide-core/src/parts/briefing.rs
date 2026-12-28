@@ -162,6 +162,8 @@ pub struct IconRow {
     #[serde(default, skip_serializing_if = "Vec::is_empty")] #[schemars(length(max = 4), inner(length(min = 1, max = 200)))] pub detail_emphasis: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub icon: Option<GraphIcon>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub accent: Option<String>,
+    /// The name of this entry for later changes. Give it back with the entry; leave it out for a new one.
+    #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 16))] pub id: String,
 }
 
 /// Splits `detail` into (text, emphasized) pieces at the first occurrence of each emphasis phrase.
@@ -213,6 +215,8 @@ pub struct AgendaItem {
     #[schemars(length(min = 1, max = 60))] pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 120))] pub detail: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 16))] pub meta: String,
+    /// The name of this entry for later changes. Give it back with the entry; leave it out for a new one.
+    #[serde(default, skip_serializing_if = "String::is_empty")] #[schemars(length(max = 16))] pub id: String,
 }
 
 /// `x` and `y` are 0-1 fractions of the source image, measured from its top-left corner.
@@ -355,7 +359,7 @@ pub(super) fn validate(data: &PartData) -> Result<()> {
             body_size(*size)?; message(band)?;
         }
         PartData::IconRows { rows, boxed: _, body_size: size, message: band } => {
-            count(rows.len(), 2, 6)?;
+            count(rows.len(), 2, 6)?; crate::ids::check_part(data)?;
             for row in rows { field(&row.label, 60, "row label", true)?; field(&row.detail, 200, "row detail", false)?; detail_pieces(&row.detail, &row.detail_emphasis)?; picture(&row.icon)?; colors(&[&row.accent])?; }
             body_size(*size)?; message(band)?;
         }
@@ -376,7 +380,7 @@ pub(super) fn validate(data: &PartData) -> Result<()> {
             colors(&[accent])?; body_size(*size)?; message(band)?;
         }
         PartData::Agenda { items, accent, body_size: size } => {
-            count(items.len(), 2, 7)?;
+            count(items.len(), 2, 7)?; crate::ids::check_part(data)?;
             for item in items {
                 field(&item.label, 60, "agenda label", true)?; field(&item.detail, 120, "agenda detail", false)?; field(&item.meta, 16, "agenda meta", false)?;
                 if item.meta.contains('\n') { return Err(Error::Invalid("agenda meta must be one line".into())); }
@@ -407,6 +411,7 @@ pub(super) fn validate(data: &PartData) -> Result<()> {
 
 /// The title band of a part that lays itself out in its frame.
 pub(super) fn heading(drawing: &mut Drawing, spec: &PartSpec, width: f64) {
+    drawing.frame(&["title", "subtitle"]);
     drawing.name_next_at("title".into(), "/title".into());
     drawing.text(&spec.title, [0.0, 0.0, width, 40.0], 28.0, "@dk1", true, TextAlign::Left);
     drawing.name_next_at("subtitle".into(), "/subtitle".into());
@@ -425,7 +430,7 @@ pub(super) fn create(id: &str, spec: &PartSpec, theme: &Theme) -> std::result::R
     if !refusals.is_empty() { return Err(PartFailure::Overflow(refusals)); }
     // The drawn texts that the preset names (for messages, and where each is in the spec as a JSON Pointer), by element ID.
     let build = |shrink: f64| -> Result<(Element, Vec<String>, super::TextLocations)> {
-        let mut drawing = Drawing::new(&prefix).with_theme(theme);
+        let mut drawing = if super::entries::draws(&spec.data) { Drawing::named(id) } else { Drawing::new(&prefix) }.with_theme(theme);
         if show_title { heading(&mut drawing, spec, width); }
         let body = [0.0, top, width, height - top];
         let flexible = if super::figures::render(&mut drawing, spec, body, theme)? { Vec::new() } else { render(&mut drawing, &spec.data, body, theme, shrink)? };
@@ -683,6 +688,7 @@ fn message_band(drawing: &mut Drawing, band: &PartMessage, frame: [f64; 4], radi
     let fill = band.fill.as_deref().unwrap_or("@dk1");
     let color = band.color.as_deref().unwrap_or("@lt1");
     let detail = if band.fill.is_some() { color } else { "@lt1" };
+    drawing.frame(&["band", "message"]);
     let ground = if radius > 0.0 { Fill::solid("roundRect", fill).rounded((radius.min(band_height / 2.0) / band_height.min(width) * 100_000.0).round() as i32) } else { Fill::solid("rect", fill) };
     shape(drawing, ground, [x, top, width, band_height], None);
     // Fitting the part to a slide takes a little of the space above and below the words, and a rounded band needs all of its 8 px.
@@ -703,10 +709,10 @@ fn icon_rows(drawing: &mut Drawing, rows: &[IconRow], boxed: bool, size: f64, fr
     for (index, row) in rows.iter().enumerate() {
         let y = top + index as f64 * (row_height + gap);
         let accent = row.accent.as_deref().unwrap_or("@accent1");
-        if boxed { shape(drawing, Fill::solid("roundRect", &pale).rounded(6000), [left, y, width, row_height], None); }
+        if boxed { drawing.entry(&row.id, &["box"]); shape(drawing, Fill::solid("roundRect", &pale).rounded(6000), [left, y, width, row_height], None); }
         let mut x = left + inset;
         if has_icon {
-            if let Some(value) = &row.icon { badge(drawing, value, [x, y + (row_height - diameter) / 2.0], diameter, &mix(accent, theme, 0.88))?; }
+            if let Some(value) = &row.icon { drawing.entry(&row.id, &["disc", "icon"]); badge(drawing, value, [x, y + (row_height - diameter) / 2.0], diameter, &mix(accent, theme, 0.88))?; }
             x += diameter + 16.0;
         }
         let ground = if boxed { pale.as_str() } else { "@lt1" };
@@ -720,9 +726,10 @@ fn icon_rows(drawing: &mut Drawing, rows: &[IconRow], boxed: bool, size: f64, fr
         } else {
             content.add_on(drawing, ground, &row.detail, size, "@dk2", false, 0);
         }
+        drawing.entry(&row.id, &["text"]);
         drawing.name_next_at(format!("item {} (rows[{index}])", index + 1), format!("/data/rows/{index}"));
         text(drawing, [x, y + 6.0, left + width - inset - x, row_height - 12.0], content.finish(), TextAlign::Left, VerticalAlign::Middle);
-        if !boxed && index + 1 < rows.len() { shape(drawing, Fill::solid("rect", &border), [x, y + row_height - 0.5, left + width - x, 1.0], None); }
+        if !boxed && index + 1 < rows.len() { drawing.entry(&row.id, &["rule"]); shape(drawing, Fill::solid("rect", &border), [x, y + row_height - 0.5, left + width - x, 1.0], None); }
     }
     Ok(Drawn { bottom: top + rows.len() as f64 * row_height + gap * (rows.len() - 1) as f64, flexible: Vec::new() })
 }
@@ -852,11 +859,13 @@ fn agenda(drawing: &mut Drawing, items: &[AgendaItem], fill: &str, size: f64, fr
         let y = top + index as f64 * row_height;
         let middle = y + row_height / 2.0;
         let number = label_on(drawing, fill, &format!("{:02}", index + 1), 15.0, "@lt1", true);
+        drawing.entry(&item.id, &["disc"]);
         shape(drawing, Fill::solid("ellipse", fill), [left, middle - diameter / 2.0, diameter, diameter], Some((number, TextAlign::Center, [0.0, 0.0, 0.0, 0.0])));
+        drawing.entry(&item.id, &["text"]);
         drawing.name_next_at(format!("item {} (items[{index}])", index + 1), format!("/data/items/{index}"));
         text(drawing, [text_left, y + 4.0, text_right - text_left, row_height - 8.0], Rich::default().add(&item.label, LABEL, "@dk1", true, 200).add(&item.detail, size, "@dk2", false, 0).finish(), TextAlign::Left, VerticalAlign::Middle);
-        if !item.meta.is_empty() { shape(drawing, Fill::solid("roundRect", &pale).rounded(50000), [left + width - meta_width, middle - meta_height / 2.0, meta_width, meta_height], Some((label(&item.meta, meta_size, "@dk2", false), TextAlign::Center, META_PADDING))); }
-        if index + 1 < items.len() { shape(drawing, Fill::solid("rect", &border), [text_left, y + row_height - 0.5, left + width - text_left, 1.0], None); }
+        if !item.meta.is_empty() { drawing.entry(&item.id, &["pill"]); shape(drawing, Fill::solid("roundRect", &pale).rounded(50000), [left + width - meta_width, middle - meta_height / 2.0, meta_width, meta_height], Some((label(&item.meta, meta_size, "@dk2", false), TextAlign::Center, META_PADDING))); }
+        if index + 1 < items.len() { drawing.entry(&item.id, &["rule"]); shape(drawing, Fill::solid("rect", &border), [text_left, y + row_height - 0.5, left + width - text_left, 1.0], None); }
     }
     Ok(Drawn { bottom: top + height, flexible: Vec::new() })
 }

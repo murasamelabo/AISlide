@@ -87,11 +87,16 @@ pub(crate) struct NativeRegenerationGuard<'a> {
     // The language of the deck where the document says it: that of its guided creation record. `update_part` writes the generated
     // descriptions of a part again in it (see `guided::rebuilt_description_form`).
     record_language: Option<&'a str>,
+    /// The highest number in the document, above which the entries of its parts get theirs, and the IDs of its report if that makes the slides. A deck that belongs to
+    /// no document has neither: its parts come with their IDs.
+    numbers: Option<(u64, BTreeSet<String>)>,
 }
 
 impl<'a> NativeRegenerationGuard<'a> {
     pub(crate) fn new(document: &'a Document) -> Self {
-        Self { record_language: document.guided_record.as_ref().map(|record| record.input.language.as_str()), ..Self::of(document.origin.as_ref()) }
+        let report = document.report.as_ref().filter(|report| document.origin.is_none() && crate::document::made_from(document, report));
+        let numbers = (document.ids.top(Some(&document.deck), document.report.as_ref(), &document.parts), report.into_iter().flat_map(crate::ids::of_report).cloned().collect());
+        Self { record_language: document.guided_record.as_ref().map(|record| record.input.language.as_str()), numbers: Some(numbers), ..Self::of(document.origin.as_ref()) }
     }
 
     /// The guard of a deck with the file that it was opened from, for a caller that has no document.
@@ -99,7 +104,18 @@ impl<'a> NativeRegenerationGuard<'a> {
 
     /// The guard of a deck that is made from nothing: there is no file behind it whose content could be lost.
     pub(crate) fn unbound() -> Self {
-        Self { origin: None, original: None, text_styles: Default::default(), checked: BTreeSet::new(), measured: true, record_language: None }
+        Self { origin: None, original: None, text_styles: Default::default(), checked: BTreeSet::new(), measured: true, record_language: None, numbers: None }
+    }
+
+    /// Settles the IDs of the entries of a part before it is drawn in the place of `known`, or as a new one (`ids::settle_part`). It is the part `id` of the
+    /// slide `page`, and `parts` are those of the deck. Only what the report has drawn has its entries: a copy and a part of one's own do not.
+    fn settle(&self, (page, id): (usize, &str), data: &mut super::PartData, known: Option<&super::PartData>, parts: &[PartInstance]) -> Result<Vec<(&'static str, String)>> {
+        let (top, none) = (crate::ids::Ids::default().top(None, None, parts), BTreeSet::new());
+        let Some((highest, reported)) = &self.numbers else { return crate::ids::settle_part(data, known, top, &none); };
+        crate::ids::check_part(data)?;
+        // A definition that was taken from another part has the numbers of that one.
+        if known.is_none() { crate::ids::unnumber(data); }
+        crate::ids::settle_part(data, known, top.max(*highest), if crate::report::designed_name(page, id).is_some() { reported } else { &none })
     }
 
     /// Whether the deck shows its file as PowerPoint does (`reading::Reading::Second`).
@@ -392,8 +408,8 @@ fn picture_alt_mut<'a>(element: &'a mut Element, id: &str) -> Option<&'a mut Str
 }
 
 /// What an update of a part does with the review state kept under the IDs of its children. A child that is still drawn under its ID keeps
-/// its accessibility settings, as each piece of a managed diagram does whose node, edge or group is still there. There a picture also keeps
-/// a description set with `set_accessibility` unless the definition's own `alt` changed.
+/// its accessibility settings, as each piece of a managed diagram or list does whose node, edge, group or entry is still there. There a picture
+/// also keeps a description set with `set_accessibility` unless the definition's own `alt` changed.
 /// Tables drawn in the same slot of a same-kind part carry over their `table_headers` policy under the new table ID. Settings of
 /// children or tables that are gone are dropped and returned so the caller can disclose them. Of the descriptions of the root group and
 /// charts, only those marked `generated` are written again from the new definition; the others are the user's and are kept.
@@ -645,12 +661,15 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
     // How guided creation finished the text of the part that is updated, and the size that the part is drawn again for: the size that it has,
     // unless the definition gives it another layout.
     let mut finish=None;
+    let mut entries=Vec::new();
+    if !update {native_guard.settle((page_index,id),&mut effective_spec.data,None,parts)?;}
     if update {
         let index=existing.ok_or_else(||Error::Invalid("part metadata missing".into()))?;
         if parts[index].stale {return Err(stale(&parts[index],(deck.width,deck.height)).into());}
         let current=slide.elements.iter().find(|element|element.bounds().0==id).ok_or_else(||Error::Conflict("part element missing".into()))?;
         if !render_matches(current,&parts[index].render_sha256) {return Err(Error::Conflict(format!("part metadata is stale after an earlier edit in this batch: {id} on slide {slide_id}. Update the part before that edit, or leave the edit out")).into());}
         if crate::model::element_list(std::slice::from_ref(current)).iter().any(|element|element.visual().is_some_and(|visual|visual.locked || visual.hidden)) {return Err(Error::Unsupported("unlock and show the managed part before updating".into()).into());}
+        entries=native_guard.settle((page_index,id),&mut effective_spec.data,Some(&parts[index].spec.data),parts)?;
         let same_layout=spec.layout.as_ref().is_none_or(|layout|parts[index].spec.layout.as_ref().is_some_and(|previous| [previous.x,previous.y,previous.width,previous.height]==[layout.x,layout.y,layout.width,layout.height]));
         if let (Some(rules),Element::Group {view_width,view_height,..})=(&parts[index].text_finish,current) {
             // Guided creation drew the part at its layout and then fitted it to the body of its slide: an update does the same.
@@ -759,6 +778,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
         if let (super::PartData::Diagram {graph:before},super::PartData::Diagram {graph:after})=(&parts[index].spec.data,&effective_spec.data) {
             warnings.extend(crate::graphs::renumbered(before,after).map(|message|crate::export_static::RenderWarning::on_slide("GRAPH_IDS_RENUMBERED",page_index,id,message)));
         }
+        warnings.extend(entries.into_iter().map(|(code,message)|crate::export_static::RenderWarning::on_slide(code,page_index,id,message)));
         declare_decoration(&mut slide.review,&declared);
         declare_table_headers(&mut slide.review,&effective_spec,&element);
         *current=element.clone();
