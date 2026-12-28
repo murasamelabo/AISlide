@@ -406,7 +406,7 @@ fn runs(element: &Value, into: &mut Vec<(f64, bool)>) {
 fn larger_text_takes_nothing_from_the_headings_and_the_other_text_of_a_part() {
     let catalog = execute_request(json!({"op":"part_catalog"})).unwrap();
     let before = document(Some("trust"));
-    for (preset, grows) in [("vertical-flow/focus", true), ("pyramid/balanced", true), ("infographic/labeled", true), ("ranking/balanced", true), ("puzzle/balanced", false), ("cycle/balanced", false)] {
+    for (preset, grows) in [("vertical-flow/focus", true), ("pyramid/balanced", true), ("ranking/balanced", true), ("puzzle/balanced", false), ("cycle/balanced", false)] {
         let mut spec = catalog["presets"].as_array().unwrap().iter().find(|entry| entry["id"] == preset).unwrap()["example"].clone();
         spec["title"] = json!(""); spec["subtitle"] = json!("");
         let result = compose(&before, &json!({"title":"図の確認","pattern":{"id":"split/2-1"},"slots":{"primary":{"kind":"part","show_title":false,"spec":spec},"support":text(&["図の読み方を一文で添える。"])}})).unwrap();
@@ -447,9 +447,9 @@ fn the_lines_of_a_part_end_where_a_reader_pauses_and_text_beside_it_stands_at_it
     let foot = part["children"].as_array().unwrap().iter().map(bottom).fold(0.0, f64::max);
     let ([_, top, _, height], [_, y, _, tall]) = (frame(part), frame(element(slide(&result), "c-lead")));
     assert!(foot < height * 0.8 && y == top && (tall - foot).abs() < 1.5, "the part is drawn down to {foot} of {height}px, the text stands in {tall}px");
-    // A ring around a center leaves as much room above as below. The middle of what it shows is that of its slot.
+    // Entries around a center leave as much room above as below. The middle of what it shows is that of its slot.
     let items = ["計画", "実行", "確認", "改善"].map(|label| json!({"label":label,"detail":""}));
-    let cycle = json!({"version":1,"preset":"radiation/focus","title":"","subtitle":"","data":{"kind":"items","items":items}});
+    let cycle = json!({"version":1,"preset":"radiation/balanced","title":"","subtitle":"","data":{"kind":"items","items":items}});
     let result = compose(&before, &json!({"title":"改善の回し方","pattern":{"id":"split/2-1"},"slots":{"primary":{"kind":"part","show_title":false,"spec":cycle},"support":text(&["確認で分かったことを次の計画に入れる。"])}})).unwrap();
     let (part, words) = (element(slide(&result), "c-primary"), element(slide(&result), "c-support"));
     let edge = |edge: fn(&Value) -> f64, pick: fn(f64, f64) -> f64| part["children"].as_array().unwrap().iter().map(edge).reduce(pick).unwrap();

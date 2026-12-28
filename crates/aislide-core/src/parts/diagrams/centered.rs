@@ -1,15 +1,15 @@
 ﻿//! Diagrams in which a word stands at the middle of the height of its box, a name next to what explains it, and in which no box stays empty
 //! because nobody gave an explanation. Trees and networks have their lines and boxes from `diagrams` and only their words from here.
 use super::{accent, count, display, filled_arrow, node_positions, Drawing, PartData, PartItem};
-use crate::{design::Theme, model::{Element, TextAlign::{self, Center, Left, Right}, TextFormat, VerticalAlign::{self, Bottom, Middle, Top}}, parts::{PartSpec, PartTask}, Error, Result};
+use crate::{design::Theme, model::{Element, TextAlign::{self, Center, Left, Right}, TextFormat, VerticalAlign::{self, Bottom, Middle, Top}}, parts::PartSpec, Error, Result};
 
 /// Whether the words of this preset stand in the middle of their boxes.
 pub(crate) fn applies(spec: &PartSpec) -> bool {
     let Some((category, variant)) = spec.preset.split_once('/') else { return false };
     let Some(variant) = ["balanced", "focus", "labeled"].iter().position(|known| *known == variant) else { return false };
     match category {
-        "correlation" | "flow" | "puzzle" | "pyramid" | "radiation" | "step" | "tree" | "triangle" | "venn" | "vertical-flow" => true,
-        "contrast" | "gantt-chart" | "matrix" => variant < 2,
+        "correlation" | "flow" | "gantt-chart" | "puzzle" | "pyramid" | "radiation" | "step" | "tree" | "triangle" | "venn" | "vertical-flow" => true,
+        "matrix" => variant < 2,
         "layer" => variant == 1,
         _ => false,
     }
@@ -19,8 +19,8 @@ pub(crate) fn applies(spec: &PartSpec) -> bool {
 pub(super) fn render(drawing: &mut Drawing, category: &str, variant: usize, data: &PartData, theme: &Theme) -> Option<Result<()>> {
     if variant > 2 { return None; }
     Some(match (category, data) {
-        ("matrix" | "contrast", _) if variant < 2 => cells(drawing, variant, data),
-        ("gantt-chart", PartData::Timeline { periods, tasks }) if variant < 2 => bars(drawing, periods, tasks, variant, theme),
+        ("matrix", _) if variant < 2 => cells(drawing, variant, data),
+        ("gantt-chart", _) => bars(drawing, variant, data, theme),
         ("flow", PartData::Items { items, .. }) => across(drawing, items, variant),
         ("vertical-flow", PartData::Items { items, .. }) => down(drawing, items, variant),
         ("radiation", PartData::Items { items, center }) => around(drawing, items, center, variant),
@@ -43,7 +43,8 @@ pub(super) fn words(drawing: &mut Drawing, text: &str, frame: [f64; 4], (size, c
 
 /// Bars over periods, each beside the name of its task. A percentage stands in the larger part of its bar: in what is done, or in what is left. Where that
 /// is too short for it, it stands behind the bar, or before one that ends at the last period.
-fn bars(drawing: &mut Drawing, periods: &[String], tasks: &[PartTask], variant: usize, theme: &Theme) -> Result<()> {
+fn bars(drawing: &mut Drawing, variant: usize, data: &PartData, theme: &Theme) -> Result<()> {
+    let PartData::Timeline { periods, tasks } = data else { return Err(Error::Invalid("timeline data required".into())); };
     let (column, row) = (832.0 / periods.len() as f64, 328.0 / tasks.len() as f64);
     let format = TextFormat { font_family: Some("@minor".into()), ..Default::default() };
     for (index, period) in periods.iter().enumerate() {
@@ -137,7 +138,6 @@ fn around(drawing: &mut Drawing, items: &[PartItem], center_label: &str, variant
     // Three lines at 14px, and two where a diagonal entry stands close to the one beside the center.
     let explained = if items.len() > 7 { 36.0 } else { 52.0 };
     let pitch = if items.len() > 6 { 408.0 / items.len() as f64 } else { 64.0 };
-    if variant == 1 { drawing.shape("ellipse", [center[0] - radius[0], center[1] - radius[1], radius[0] * 2.0, radius[1] * 2.0], "none", "@lt2"); }
     drawing.shape("ellipse", [center[0] - 96.0, center[1] - 42.0, 192.0, 84.0], "@lt1", "@accent1");
     words(drawing, center_label, [center[0] - 80.0, center[1] - 28.0, 160.0, 56.0], (18.0, "@dk1", "@lt1", true), Center, Middle);
     for (index, (item, [x, y])) in items.iter().zip(positions).enumerate() {
@@ -147,8 +147,6 @@ fn around(drawing: &mut Drawing, items: &[PartItem], center_label: &str, variant
         // The part of the way from the words to the center at which the spoke leaves their frame, and that at which it reaches the center.
         let (side, edge) = ((width / 2.0 + 8.0) / across.abs().max(0.01), if down > 0.0 { above } else { below } / down.abs().max(0.01));
         let (leaves, reaches) = (side.min(edge), 1.0 / ((across / 96.0).powi(2) + (down / 42.0).powi(2)).sqrt());
-        // The ring goes through the middle of the words.
-        if variant == 1 { drawing.rect([x - width / 2.0 - 8.0, y - above, width + 16.0, above + below], "@lt1"); }
         if leaves + reaches < 1.0 { drawing.line([center[0] + across * reaches, center[1] + down * reaches], [x - across * leaves, y - down * leaves], false, "@dk2"); }
         let alignment = if side > edge { Center } else if across > 0.0 { Left } else { Right };
         let (left, name) = (x - width / 2.0, accent(index));
@@ -195,7 +193,7 @@ fn corners(drawing: &mut Drawing, items: &[PartItem], center: &str, variant: usi
     for index in 0..3 {
         let next = corners[(index + 1) % 3];
         if variant == 1 { drawing.polygon(vec![middle, corners[index], next], "@lt2", &accent(index)); }
-        else { drawing.line(corners[index], next, variant == 2, &accent(index)); }
+        else { drawing.line(corners[index], next, false, &accent(index)); }
     }
     for (index, item) in items.iter().enumerate() {
         let (left, name) = (corners[index][0] - 132.0, accent(index));

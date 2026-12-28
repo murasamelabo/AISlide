@@ -505,7 +505,7 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
     const catalog = await call('part_catalog', { detail: 'full' });
     const defs = catalog.schema.$defs ?? catalog.schema.definitions;
     assert.ok(defs.IconColumn, 'schema defines IconColumn');
-    assert.equal(defs.IconColumn.properties.detail_emphasis.maxItems, 0, 'IconColumn accepts only legacy empty detail_emphasis');
+    assert.equal(defs.IconColumn.properties.detail_emphasis, undefined, 'IconColumn has no detail_emphasis');
     assert.equal(defs.IconColumn.properties.label.minLength, 1);
     assert.equal(defs.IconColumn.properties.label.maxLength, 48);
     assert.equal(defs.IconColumn.properties.detail.maxLength, 200);
@@ -538,23 +538,6 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
       assert.equal(variant.properties.body_size.maximum, 22, `${kind} maximum`);
     }
 
-    const legacy = await call('create_part', {
-      id: 'repro-icon-col',
-      spec: {
-        version: 1,
-        preset: 'list-horizontal/icon-columns',
-        title: 'Icon Columns',
-        subtitle: '',
-        data: {
-          kind: 'icon_columns',
-          items: [
-            { label: 'Item 1', detail: 'First item detail.', detail_emphasis: [] },
-            { label: 'Item 2', detail: 'Second item detail.', detail_emphasis: [] },
-          ],
-        },
-      },
-    });
-    assert.equal(legacy.type, 'group');
     const rejected = await client.callTool({
       name: 'create_part',
       arguments: {
@@ -661,23 +644,10 @@ test('issue61 part_catalog schema matches MCP input validation and core constrai
         const parsed = createPartSchema.safeParse({ id: 'catalog-ex', spec: preset.example });
         assert.equal(parsed.success, true, `preset ${preset.id} example failed MCP Zod validation: ${parsed.error?.message}`);
       }
-      // MCP's own input schema rejects a nonempty legacy emphasis before any core call; the empty array stays accepted.
+      // MCP's own input schema rejects an emphasis in a column before any core call.
       const columns = catalog.presets.find(preset => preset.example.data.kind === 'icon_columns').example;
-      const withEmphasis = phrases => ({ id: 'legacy', spec: { ...columns, data: { ...columns.data, items: columns.data.items.map((item, index) => index === 0 ? { ...item, detail_emphasis: phrases } : item) } } });
-      assert.equal(createPartSchema.safeParse(withEmphasis([])).success, true);
-      assert.equal(createPartSchema.safeParse(withEmphasis(['phrase'])).success, false);
-      // zod v4 `.meta()` must reach the published JSON Schema so clients see the legacy property as deprecated.
-      const advertised = [];
-      const visit = node => {
-        if (Array.isArray(node)) node.forEach(visit);
-        else if (node && typeof node === 'object') {
-          if (node.detail_emphasis?.maxItems === 0) advertised.push(node.detail_emphasis);
-          Object.values(node).forEach(visit);
-        }
-      };
-      visit(z.toJSONSchema(createPartSchema, { io: 'input' }));
-      assert.ok(advertised.length > 0, 'create_part publishes the legacy detail_emphasis property');
-      for (const schema of advertised) assert.equal(schema.deprecated, true, 'the legacy property is marked deprecated');
+      const withEmphasis = phrases => ({ id: 'columns', spec: { ...columns, data: { ...columns.data, items: columns.data.items.map((item, index) => index === 0 ? { ...item, detail_emphasis: phrases } : item) } } });
+      for (const phrases of [[], ['phrase']]) assert.equal(createPartSchema.safeParse(withEmphasis(phrases)).success, false);
     });
   } finally {
     await client.close();
@@ -3548,8 +3518,8 @@ test('managed batch MCP stub matrix corner labels share Unicode bounds and defau
     assert.equal(matrixSchema.required.includes('corner_label'), false);
     const guided = structuredClone(guidedExamples()[0]);
     const count = calls.length;
-    for (const category of ['matrix', 'contrast']) for (const variant of ['balanced', 'focus', 'labeled']) {
-      const spec = { ...base, preset: `${category}/${variant}` };
+    for (const variant of ['balanced', 'focus', 'labeled']) {
+      const spec = { ...base, preset: `matrix/${variant}` };
       const inputs = [
         ['create_part', part => ({ id: 'part', spec: part })],
         ...['add_part', 'update_part'].map(name => [name, part => ({ deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'part', spec: part })]),
@@ -3735,8 +3705,8 @@ test('managed batch MCP live 39 slides and 21 managed roots retain metadata thro
     const before = await call('get_session_recovery', { deck_id });
     const catalog = await call('part_catalog', { detail: 'full' });
     const presetIds = [
-      ...['matrix', 'contrast'].flatMap(category => ['balanced', 'focus', 'labeled'].map(variant => `${category}/${variant}`)),
-      ...['list-horizontal', 'vertical-bar-graph', 'horizontal-bar-graph', 'line-graph', 'pie-chart', 'tree', 'flow', 'vertical-flow', 'cycle', 'before-after', 'layer'].map(category => `${category}/balanced`),
+      ...['balanced', 'focus', 'labeled'].map(variant => `matrix/${variant}`),
+      ...['set', 'list-set', 'list-enumeration', 'list-horizontal', 'vertical-bar-graph', 'horizontal-bar-graph', 'line-graph', 'pie-chart', 'tree', 'flow', 'vertical-flow', 'cycle', 'before-after', 'layer'].map(category => `${category}/balanced`),
     ];
     assert.equal(presetIds.length, 17);
     const layout = { x: 64, y: 144, width: 1152, height: 512, show_title: false };
@@ -4504,7 +4474,7 @@ test('MCP open list recommendations render native text and keep failed edits ato
   try {
     await client.connect(transport);
     const catalog = await call('part_catalog', { detail: 'full' });
-    assert.equal(catalog.presets.length, 154);
+    assert.equal(catalog.presets.length, 145);
     for (const id of ['list/rows', 'list-horizontal/columns', 'list-enumeration/grid']) {
       const preset = catalog.presets.find(entry => entry.id === id);
       assert.equal(preset.recommended, true);
@@ -5645,21 +5615,10 @@ test('issue85 MCP part_catalog finds the relationship diagram by architecture an
     assert.ok(sequence.presets.some(preset => preset.id === 'flow/sequence'), JSON.stringify(sequence.presets.map(preset => preset.id)));
     assert.match(direct.presets[0].avoid_when, /flow\/sequence/);
     const { presets } = await requestCore({ op: 'part_catalog' });
-    const retired = presets.filter(preset => preset.deprecated);
     const listing = await catalog();
-    assert.equal(listing.total, presets.length - retired.length);
+    assert.equal(listing.total, presets.length);
     assert.equal(listing.presets.some(preset => preset.id === 'diagram/custom'), false, 'the paged listing stays the presets of the catalog');
     assert.equal(listing.next_offset, 12);
-    // A deprecated preset is found by nobody who looks around. Its ID still returns it, with the preset to use instead.
-    assert.ok(retired.length);
-    for (const { id, replacement } of retired) {
-      const found = await catalog({ query: id, limit: 50 });
-      assert.equal(found.presets.some(preset => preset.id === id), false, id);
-      const [named] = (await catalog({ preset_id: id })).presets;
-      assert.deepEqual([named.id, named.deprecated, named.replacement], [id, true, replacement]);
-      assert.equal(named.example.preset, id);
-      assert.ok(presets.some(preset => preset.id === replacement && !preset.deprecated), `${id} names a preset that is offered`);
-    }
     const everything = await catalog({ detail: 'full' });
     assert.equal(everything.presets.length, presets.length, 'the complete catalog keeps every preset');
   } finally { await client.close(); }

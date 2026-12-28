@@ -237,7 +237,7 @@ fn a_part_follows_one_design_after_another() {
 #[test]
 fn the_header_of_a_table_in_a_part_follows_a_pale_accent_and_comes_back() {
     let catalog = catalog();
-    let specs: Vec<Value> = ["matrix/labeled", "contrast/labeled"].iter().map(|id| placed(catalog.iter().find(|entry| entry["id"] == *id).unwrap())).collect();
+    let specs = [placed(catalog.iter().find(|entry| entry["id"] == "matrix/labeled").unwrap())];
     let own = theme("trust");
     let mut colors = own["colors"].clone();
     colors["accent1"] = json!("FFD54F");

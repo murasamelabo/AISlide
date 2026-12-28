@@ -3032,7 +3032,7 @@ fn issue144_guided_shift_rows_keep_the_padding_floor_after_the_part_is_fitted() 
 const ISSUE144_READING_OVERFLOW: &[&str] = &["venn/focus", "matrix/risk", "correlation/c4-container"];
 const ISSUE144_PROJECTION_OVERFLOW: &[&str] = &[
     "horizontal-bar-graph/bullet", "water-fall/variance", "map/balanced", "map/focus", "map/labeled", "puzzle/balanced", "puzzle/focus", "puzzle/labeled",
-    "radiation/balanced", "radiation/focus", "radiation/labeled", "venn/balanced", "venn/focus", "venn/labeled", "step/balanced", "step/focus", "step/labeled", "contrast/panels", "list-horizontal/icon-cards",
+    "radiation/balanced", "radiation/labeled", "venn/balanced", "venn/focus", "venn/labeled", "step/balanced", "step/focus", "step/labeled", "contrast/panels", "list-horizontal/icon-cards",
     "before-after/shift", "flow/cards", "list-enumeration/screenshot-callouts", "flow/roadmap", "matrix/raci", "matrix/risk", "tree/fishbone", "flow/swimlane", "flow/journey", "correlation/c4-container",
 ];
 

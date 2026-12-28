@@ -9,7 +9,6 @@ pub(super) fn render(drawing: &mut Drawing, category: &str, variant: usize, data
     match category {
         "tree" => tree(drawing,variant,data),
         "correlation" => network(drawing,variant,data),
-        "gantt-chart" => timeline(drawing,data),
         "map" => map(drawing,variant,data),
         _ => {
             let PartData::Items { items, center } = data else { return Err(Error::Invalid("this diagram requires labeled items".into())); };
@@ -171,8 +170,8 @@ fn quantities(drawing: &mut Drawing, items: &[PartItem], category: &str, variant
     if category=="grow" {if items.windows(2).any(|pair|pair[0].value<pair[1].value) {return Err(Error::Invalid("TAM >= SAM >= SOM is required".into()));} return market(drawing,&items,variant,maximum);}
     let slot=1080.0/items.len() as f64;
     for (index,item) in items.iter().enumerate() {let value=item.value.unwrap_or(0.0);let ratio=value/maximum;let shade=accent(index);let left=36.0+index as f64*slot;
-        if (category=="scale-contrast" && variant==1) || (category=="ranking" && variant!=1) {let top=100.0+index as f64*376.0/items.len() as f64;
-            let rank=items.iter().position(|candidate|candidate.value==item.value).unwrap_or(index)+1;let label=if category=="ranking" {format!("{rank:02}  {}",item.label)} else {item.label.clone()}; drawing.text(&label,[28.0,top,240.0,46.0],19.0,"@dk1",true,TextAlign::Left);
+        if category=="ranking" && variant!=1 {let top=100.0+index as f64*376.0/items.len() as f64;
+            let rank=items.iter().position(|candidate|candidate.value==item.value).unwrap_or(index)+1;drawing.text(&format!("{rank:02}  {}",item.label),[28.0,top,240.0,46.0],19.0,"@dk1",true,TextAlign::Left);
             if variant!=2 {drawing.rect([288.0,top+8.0,700.0*ratio,28.0],&shade);}else{drawing.rect([288.0,top+48.0,700.0,1.0],"@lt2");drawing.text(&item.detail,[288.0,top,660.0,44.0],17.0,"@dk2",false,TextAlign::Left);}
             drawing.text_on(&display(value),[1004.0,top,116.0,44.0],24.0,&shade,"@lt1",true,TextAlign::Right);
         } else {
@@ -187,19 +186,9 @@ fn quantities(drawing: &mut Drawing, items: &[PartItem], category: &str, variant
 
 fn market(drawing: &mut Drawing, items: &[PartItem], variant: usize, maximum: f64) -> Result<()> {
     for (index,item) in items.iter().enumerate() {let value=item.value.unwrap_or(0.0);let shade=accent(index);
-        if variant==2 {let top=112.0+index as f64*120.0;drawing.text_on(&item.label,[24.0,top,164.0,42.0],22.0,&shade,"@lt1",true,TextAlign::Left);drawing.rect([220.0,top+8.0,716.0*value/maximum,30.0],&shade);drawing.text(&display(value),[960.0,top,160.0,42.0],28.0,"@dk1",true,TextAlign::Right);drawing.text(&item.detail,[220.0,top+54.0,716.0,36.0],17.0,"@dk2",false,TextAlign::Left);}
-        else {let size=360.0*(value/maximum).sqrt();if size>0.0 {drawing.shape(if variant==0 {"ellipse"} else {"rect"},[360.0-size/2.0,472.0-size,size,size],"@lt1",&shade);}let top=116.0+index as f64*120.0;drawing.text_on(&format!("{}  {}",item.label,display(value)),[764.0,top,340.0,50.0],26.0,&shade,"@lt1",true,TextAlign::Left);drawing.text(&item.detail,[764.0,top+54.0,340.0,48.0],18.0,"@dk2",false,TextAlign::Left);}
+        let size=360.0*(value/maximum).sqrt();if size>0.0 {drawing.shape(if variant==0 {"ellipse"} else {"rect"},[360.0-size/2.0,472.0-size,size,size],"@lt1",&shade);}let top=116.0+index as f64*120.0;drawing.text_on(&format!("{}  {}",item.label,display(value)),[764.0,top,340.0,50.0],26.0,&shade,"@lt1",true,TextAlign::Left);drawing.text(&item.detail,[764.0,top+54.0,340.0,48.0],18.0,"@dk2",false,TextAlign::Left);
     }
     Ok(())
-}
-
-/// Bars over periods with a mark at the end of each. `centered` draws the other variants.
-fn timeline(drawing: &mut Drawing, data: &PartData) -> Result<()> {
-    let PartData::Timeline { periods,tasks }=data else {return Err(Error::Invalid("timeline data required".into()));};let column=832.0/periods.len() as f64;let row=328.0/tasks.len() as f64;
-    for (index,period) in periods.iter().enumerate() {let left=288.0+index as f64*column;drawing.text(period,[left,98.0,column,36.0],16.0,"@dk2",false,TextAlign::Center);drawing.rect([left,146.0,1.0,328.0],"@lt2");}
-    for (index,task) in tasks.iter().enumerate() {let top=148.0+index as f64*row;let left=288.0+task.start as f64*column;let width=(task.end-task.start) as f64*column;let shade=accent(index);drawing.text(&task.label,[24.0,top+8.0,238.0,row-8.0],18.0,"@dk1",true,TextAlign::Left);drawing.rect([left,top+10.0,width,row-20.0],&shade);
-        drawing.shape("diamond",[left+width-12.0,top+row/2.0-12.0,24.0,24.0],"@lt1",&shade);
-    } Ok(())
 }
 
 fn map(drawing: &mut Drawing, variant: usize, data: &PartData) -> Result<()> {

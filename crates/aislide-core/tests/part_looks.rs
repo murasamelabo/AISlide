@@ -64,7 +64,7 @@ fn steps(y: f64) -> Value {
 #[test]
 fn the_catalog_names_the_presets_that_follow_the_look() {
     // Nothing but thin lines and discs in every design, or a table like any other.
-    let alike = ["matrix/labeled", "contrast/labeled", "list/focus", "list-horizontal/focus", "list-enumeration/focus"];
+    let alike = ["matrix/labeled", "list/focus", "list-horizontal/focus", "list-enumeration/focus"];
     let mut named = [0; 3];
     for entry in catalog() {
         let (id, spec) = (entry["id"].as_str().unwrap(), &entry["example"]);
@@ -74,7 +74,7 @@ fn the_catalog_names_the_presets_that_follow_the_look() {
         assert_eq!(LOOKS.iter().any(|look| drawn(spec, look) != usual), marks[0] && !alike.contains(&id), "{id}: only boxes look different in another design");
         for (named, mark) in named.iter_mut().zip(marks) { *named += usize::from(mark); }
     }
-    assert_eq!(named, [29, 6, 37]);
+    assert_eq!(named, [28, 6, 33]);
 }
 
 #[test]

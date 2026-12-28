@@ -627,25 +627,6 @@ fn every_event_and_every_item_can_be_the_emphasized_one() {
     }
 }
 
-/// The presets that the catalog no longer offers still draw. Each names a preset that is offered and draws the same data; only the schedule
-/// asks for dates in place of named periods.
-#[test]
-fn a_deprecated_preset_still_draws_and_names_the_preset_to_use_instead() {
-    let catalog = catalog();
-    let retired: Vec<(&str, &str)> = catalog.iter().filter(|entry| entry["deprecated"] == true).map(|entry| (entry["id"].as_str().unwrap(), entry["replacement"].as_str().unwrap())).collect();
-    assert_eq!(retired.len(), 9, "{retired:?}");
-    for (id, replacement) in retired {
-        let old = entry(&catalog, id);
-        let new = entry(&catalog, replacement);
-        assert!(new["deprecated"].is_null() && old["recommended"].is_null(), "{id} -> {replacement}");
-        drawn(&old["example"]);
-        let mut moved = old["example"].clone();
-        moved["preset"] = json!(replacement);
-        if replacement == "gantt-chart/schedule" { assert!(create(&moved).is_err()); } else { drawn(&moved); }
-    }
-    assert!(catalog.iter().all(|entry| entry["deprecated"] == true || entry["replacement"].is_null()));
-}
-
 #[test]
 fn schedule_validation_names_the_task_and_the_date() {
     let base = || spec("gantt-chart/schedule", "Plan", json!({"kind":"schedule","tasks":[

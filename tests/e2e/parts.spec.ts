@@ -158,8 +158,6 @@ test('all catalog part previews render with visible content and fitted labels', 
   page.on('pageerror', (error) => errors.push(error.message));
   for (const preset of catalog.presets) {
     await dialog.getByLabel('Part category', { exact: true }).selectOption(preset.category);
-    // Documents keep a preset that is no longer offered, the library does not show it.
-    if (preset.deprecated) { await expect(dialog.getByRole('button', { name: preset.name, exact: true })).toHaveCount(0); continue; }
     await dialog.getByRole('button', { name: preset.name, exact: true }).click();
     await expect(dialog.getByRole('button', { name: 'Insert part', exact: true })).toBeEnabled();
     await expect(dialog.locator('.part-preview [role="status"]')).toHaveCount(0);
