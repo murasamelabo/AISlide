@@ -609,7 +609,6 @@ fn a_diagram_that_is_put_back_is_what_its_definition_draws() {
         let answer = request(json!({"op":"transaction","document":there,"transaction":{"expected_revision":there["revision"],"expected_hash":there["hash"],"operations":[{"op":"replace","path":path,"value":value}]}}));
         let back = answer["document"].clone();
         assert_eq!((state(&back, 0), state(&reopened(&back), 0)), ((false, None), (false, None)), "{name}");
-        request(json!({"op":"export_project","document":back}));
         assert_eq!(state(&renamed(&back, 0).unwrap(), 0), (false, None), "{name}");
         let undone = request(json!({"op":"undo_transaction","document":back,"expected_revision":back["revision"],"receipt":answer["receipt"]}))["document"].clone();
         assert_eq!((&undone["deck"], &undone["parts"]), (&there["deck"], &there["parts"]), "{name}");

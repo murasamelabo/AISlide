@@ -117,7 +117,7 @@ fn an_import_with_the_same_prefix_gives_no_id_again() {
 }
 
 #[test]
-fn a_saved_presentation_a_project_and_a_session_keep_the_ids() {
+fn a_saved_presentation_and_a_session_keep_the_ids() {
     let document = edited(&shortened(), json!([{"op":"insert","title":"New"}]));
     let document = edited(&document, json!([{"op":"remove","slide_id":"s1"}]));
     let kept = json!({"last":1,"retired":["slide-2"]});
@@ -130,9 +130,6 @@ fn a_saved_presentation_a_project_and_a_session_keep_the_ids() {
     refused(edit(&opened, json!([{"op":"insert","id":"slide-2","title":"Another"}])), "slide-2");
     let again = open(&save(&edited(&opened, json!([{"op":"insert","title":"Next"}]))));
     assert_eq!((ids(&again), &again["ids"]), (vec!["slide-1", "s2"], &kept));
-
-    let project = run(json!({"op":"export_project","document":document})).unwrap();
-    assert_eq!(run(json!({"op":"open_project","base64":project["base64"],"checkpoint":project["checkpoint"]})).unwrap()["ids"], kept);
 
     let removed = edit(&edited(&document, json!([{"op":"insert","id":"two","title":"Two"}])), json!([{"op":"remove","slide_id":"two"}])).unwrap();
     let envelope = json!({"format":"aislide.session","version":3,"capacity_profile":"large","document":removed["document"],"past":[removed["receipt"]],"future":[],"history_boundary":null});
@@ -322,10 +319,6 @@ fn a_saved_presentation_has_the_report_that_it_was_made_from() {
         let again = saving(opened);
         assert!(again["base64"] == saved["base64"], "a save without an edit");
         has_it(&again);
-        // The file of a project is one that somebody may give away too.
-        let project = run(json!({"op":"export_project","document":made})).unwrap();
-        has_it(&project);
-        assert_eq!(open(&project["base64"])["report"], made["report"], "{design:?}");
 
         let same = changed(opened, |_| {}).unwrap();
         assert_eq!((&same["document"]["hash"], &same["receipt"], &same["slides"]["kept"]), (&opened["hash"], &Value::Null, &json!(["s1", "s2", "s3", "s4"])), "{design:?}");

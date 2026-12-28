@@ -134,8 +134,6 @@ enum Request {
     EditTable { document: crate::document::Document, expected_revision: u64, slide_id: String, id: String, operations: Vec<crate::authoring_ops::TableOperation> },
     Transaction { document: crate::document::Document, transaction: crate::document::Transaction },
     UndoTransaction { document: crate::document::Document, expected_revision: u64, receipt: crate::document::UndoReceipt },
-    ExportProject { document: crate::document::Document },
-    OpenProject { base64: String, checkpoint: crate::document::Checkpoint },
     OpenPresentation { id: String, base64: String },
     ExportPresentation { document: crate::document::Document },
     ExportStatic { document: crate::document::Document, options: crate::export_static::ExportOptions },
@@ -216,14 +214,9 @@ fn parse_request(mut value: Value, profile: crate::limits::CapacityProfile, canc
     if let Some(encoded) = value.get("base64").and_then(Value::as_str) {
         crate::preflight::archive_admission(encoded, profile.limits().archive_bytes)?;
     }
-    if let Some(checkpoint) = value.get("checkpoint").filter(|_| value["op"] == "open_project") { crate::document::check_project_version(checkpoint)?; }
     if let Some(envelope) = value.get("envelope").filter(|_| value["op"] == "verify_session_recovery") { crate::document::check_session_version(envelope)?; }
     if let Some(object) = value.as_object_mut() { object.remove("capacity_profile"); }
-    for pointer in ["/document", "/checkpoint/document"] {
-        if let Some(document) = value.pointer_mut(pointer).and_then(Value::as_object_mut) {
-            document.insert("capacity_profile".into(), serde_json::to_value(profile)?);
-        }
-    }
+    if let Some(document) = value.get_mut("document").and_then(Value::as_object_mut) { document.insert("capacity_profile".into(), serde_json::to_value(profile)?); }
     Ok(serde_json::from_value(value)?)
 }
 
@@ -427,8 +420,6 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::EditTable { document, expected_revision, slide_id, id, operations } => Ok(serde_json::to_value(crate::authoring_ops::edit_table(&document, expected_revision, &slide_id, &id, operations)?)?),
         Request::Transaction { document, transaction } => Ok(serde_json::to_value(crate::authoring_ops::client_transaction(&document, transaction)?)?),
         Request::UndoTransaction { document, expected_revision, receipt } => Ok(serde_json::to_value(crate::document::undo(&document, expected_revision, receipt)?)?),
-        Request::ExportProject { document } => crate::document::export(&document),
-        Request::OpenProject { base64, checkpoint } => Ok(serde_json::to_value(crate::document::open(&base64, checkpoint)?)?),
         Request::OpenPresentation { id, base64 } => crate::document::open_presentation_with_profile(id, decode(&base64)?, profile),
         Request::ExportPresentation { document } => crate::document::export_presentation(&document),
         Request::PreviewPresentation { document, options } => Ok(serde_json::to_value(crate::export_static::preview_presentation(&document, &options)?)?),

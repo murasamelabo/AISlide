@@ -111,7 +111,7 @@ pub(crate) fn overflow(deck: &Deck, targets: &[(usize, String)]) -> Result<Vec<R
             if !measurement.overflow { continue; }
             let matched = ids.iter().any(|id| measurement.element_id == *id || measurement.element_id.starts_with(&format!("{id}[")));
             if !matched { continue; }
-            let message = format!("{} / {} needs {:.1}px height in a {:.1}px frame (blocks project export until shortened or resized)", measurement.slide_id, measurement.element_id, measurement.measured_height, measurement.height);
+            let message = format!("{} / {} needs {:.1}px height in a {:.1}px frame (blocks the export until shortened or resized)", measurement.slide_id, measurement.element_id, measurement.measured_height, measurement.height);
             warnings.push(RenderWarning::on_slide("TEXT_OVERFLOW", page, measurement.element_id, message));
         }
     }

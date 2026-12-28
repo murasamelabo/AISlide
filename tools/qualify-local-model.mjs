@@ -40,16 +40,15 @@ try {
     const document = await call('get_document', { deck_id: result.deck_id });
     await call('update_text', { deck_id: result.deck_id, slide_id: document.deck.slides[0].id, element_id: 'title', expected_revision: 0, text: 'Temporary MCP edit' });
     await call('undo', { deck_id: result.deck_id });
-    await call('export_project', { deck_id: result.deck_id, filename: 'mcp-report.pptx' });
+    await call('export_pptx', { deck_id: result.deck_id, filename: 'mcp-report.pptx' });
     generated = { report: document.report, compiled: { deck: document.deck, issues: result.issues }, provenance: result.provenance };
   } else generated = await requestCore({ op: 'generate', input });
   const client = new AislideClient(requestCore);
   const session = await client.createDocument({ id: 'real-local-model-proof', deck: generated.compiled.deck, report: generated.report });
   const layout = await requestCore({ op: 'measure_layout', deck: generated.compiled.deck });
-  const exported = await session.exportProject();
+  const exported = await session.exportPresentation();
   await writeFile(join(directory, 'model-result.json'), JSON.stringify(generated, null, 2), { flag: 'wx' });
   await writeFile(join(directory, 'report.pptx'), Buffer.from(exported.base64, 'base64'), { flag: 'wx' });
-  await writeFile(join(directory, 'report.aislide.json'), JSON.stringify(exported.checkpoint), { flag: 'wx' });
   await writeFile(join(directory, 'layout.json'), JSON.stringify(layout, null, 2), { flag: 'wx' });
   const charts = generated.compiled.deck.slides.flatMap((slide) => slide.elements).filter((element) => element.type === 'chart');
   const chartValuesMatch = charts.length === 1 && JSON.stringify(charts[0].categories) === JSON.stringify(['Q1', 'Q2', 'Q3', 'Q4']) && charts[0].series.length === 1 && JSON.stringify(charts[0].series[0].values) === JSON.stringify([10, 12, 11, 14]);

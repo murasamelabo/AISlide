@@ -45,9 +45,8 @@ assetSlide.elements.push({ type: 'text', id: 'asset-caption', x: 64, y: 260, wid
 assetSlide.notes += `\nAsset SHA-256: ${createHash('sha256').update(icon).digest('hex')}\nAsset path: apps/studio/src-tauri/icons/app.png`;
 const session = await client.createDocument({ id: 'world-bank-benchmark', deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings });
 const layout = await requestCore({ op: 'measure_layout', deck: session.document.deck });
-const exported = await session.exportProject();
+const exported = await session.exportPresentation();
 await writeFile(join(directory, 'report.pptx'), Buffer.from(exported.base64, 'base64'), { flag: 'wx' });
-await writeFile(join(directory, 'report.aislide.json'), JSON.stringify(exported.checkpoint), { flag: 'wx' });
 await writeFile(join(directory, 'report.scene.json'), JSON.stringify(session.document.deck), { flag: 'wx' });
 await writeFile(join(directory, 'layout.json'), JSON.stringify(layout, null, 2), { flag: 'wx' });
 const errors = layout.issues.filter((issue) => issue.severity === 'error');

@@ -153,10 +153,6 @@ pub struct TransactionResult {
     #[serde(skip_serializing_if = "Option::is_none")] pub text_replace: Option<crate::text_ops::TextReplaceReport>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Checkpoint { pub format: String, pub version: u32, pub pptx_sha256: String, pub document: Document }
-
 fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
 #[derive(Serialize)]
@@ -751,109 +747,60 @@ fn presentation(document: &Document) -> Result<Vec<u8>> {
     else { crate::pptx::export_pptx(&document.deck) }
 }
 
-pub fn export(document: &Document) -> Result<Value> {
+pub fn export_presentation(document: &Document) -> Result<Value> {
     let _keeping = crate::origin_cache::keeping();
-    export_internal(verify(document)?, true)
-}
-
-// Checkpoints keep other metadata in JSON, but the PPTX record must follow the document so a removed origin record does not reopen.
-fn with_provenance(bytes: Vec<u8>, document: &Document, checkpoint: bool, notes: &mut Vec<String>) -> Result<Vec<u8>> {
-    if !checkpoint || document.guided_record.is_some() || document.report.is_some() || (document.origin.is_some() && crate::provenance::has_input(&bytes)?) { crate::provenance::attach(bytes, document, notes) }
-    else { Ok(bytes) }
+    export_presentation_verified(verify(document)?)
 }
 
 /// The PPTX of a document with what there is to say about it, and the layout that was measured for it.
-fn written(document: &Document, checkpoint: bool) -> Result<((Vec<u8>, Vec<String>), Option<crate::layout::LayoutReport>)> {
+fn written(document: &Document) -> Result<((Vec<u8>, Vec<String>), Option<crate::layout::LayoutReport>)> {
     if document.bindings.iter().any(|binding| binding.stale) { return Err(Error::Conflict("source bindings are stale; undo data edits or explicitly remove/rebind affected citations before export".into())); }
     let layout = if document.origin.is_none() { Some(crate::layout::measure_visible_layout(&document.deck)?) } else { None };
     if let Some(issue) = layout.as_ref().and_then(|report| report.issues.iter().find(|issue| issue.severity == "error")) {
-        return Err(Error::Invalid(format!("project export blocked by {}: {}", issue.code, issue.message)));
+        return Err(Error::Invalid(format!("export blocked by {}: {}", issue.code, issue.message)));
     }
-    Ok((saved(document, checkpoint)?, layout))
+    Ok((saved(document)?, layout))
 }
 
 /// The PPTX of a document as it is, whatever room its texts have, and what there is to say about it.
-fn saved(document: &Document, checkpoint: bool) -> Result<(Vec<u8>, Vec<String>)> {
+fn saved(document: &Document) -> Result<(Vec<u8>, Vec<String>)> {
     let mut notes = Vec::new();
-    let bytes = { let _phase = crate::timing::span(crate::timing::Phase::Save); with_provenance(presentation(document)?, document, checkpoint, &mut notes)? };
+    let bytes = { let _phase = crate::timing::span(crate::timing::Phase::Save); crate::provenance::attach(presentation(document)?, document, &mut notes)? };
     if bytes.len() > document.capacity_profile.limits().archive_bytes { return Err(Error::Limit(format!("presentation exceeds {} byte binary budget", document.capacity_profile.limits().archive_bytes))); }
     Ok((bytes, notes))
 }
 
-fn export_internal(document: Verified<'_>, checkpoint: bool) -> Result<Value> {
+pub(crate) fn export_presentation_verified(document: Verified<'_>) -> Result<Value> {
     let document = document.document();
-    let ((bytes, notes), layout) = written(document, checkpoint)?;
+    let ((bytes, notes), layout) = written(document)?;
     let mut result = json!({"base64":STANDARD.encode(&bytes),"filename":"report.pptx","layout":layout});
     if !notes.is_empty() { result["warnings"] = json!(notes); }
-    if checkpoint {
-        result["checkpoint"] = json!({"format":PROJECT_FORMAT,"version":PROJECT_VERSION,"pptx_sha256":digest(&bytes),"document":document});
-        result["checkpoint_filename"] = json!("report.aislide.json");
-    }
     Ok(result)
 }
 
-const PROJECT_FORMAT: &str = "aislide.project";
-/// The version of the project files that are written and opened. It goes up when a document of the version before can no longer be read or means
-/// something else. That the writer makes other bytes of a document is no reason: a project is bound to its file by the hash of it.
-const PROJECT_VERSION: u32 = 3;
-
 const SESSION_FORMAT: &str = "aislide.session";
-/// The version of the copies of unsaved work. It goes up for the same reasons as the one of the project files. The list of the copies has a version of
-/// its own (`recovery::State`), which stays: a copy of another version is still in the list and can be discarded there.
+/// The version of the copies of unsaved work. It goes up when a document of the version before can no longer be read or means something else. The list of
+/// the copies has a version of its own (`recovery::State`), which stays: a copy of another version is still in the list and can be discarded there.
 const SESSION_VERSION: u32 = 3;
 
-/// Refuses what is not of version `current` of `format`. `none` begins the answer to something else; `earlier` and `later` say what another version is, and
-/// what to do with it. It takes the JSON as it came, since the document of another version may have fields that this one does not know, and an
-/// answer about such a field would help nobody.
-fn check_version(saved: &Value, format: &str, current: u32, none: &str, [earlier, later]: [[&str; 2]; 2]) -> Result<()> {
-    let version = saved["version"].as_u64().filter(|version| saved["format"] == format && *version > 0)
-        .ok_or_else(|| Error::Invalid(format!("{none} has the format {format} and a version")))?;
-    let [what, instead] = match version.cmp(&u64::from(current)) {
-        std::cmp::Ordering::Equal => return Ok(()),
-        std::cmp::Ordering::Less => earlier,
-        std::cmp::Ordering::Greater => later,
-    };
-    Err(Error::Unsupported(format!("{what} (version {version}), and this one opens version {current} only. {instead}")))
-}
-
-/// Refuses a checkpoint that is not of this version.
-pub(crate) fn check_project_version(checkpoint: &Value) -> Result<()> {
-    check_version(checkpoint, PROJECT_FORMAT, PROJECT_VERSION, "not an AISlide project: a checkpoint", [
-        ["PROJECT_FROM_EARLIER_VERSION: an earlier version of AISlide saved this project", "Instead, open the .pptx that was saved with it: it opens like any other presentation"],
-        ["PROJECT_FROM_LATER_VERSION: a later version of AISlide saved this project", "Open it with that version, or open the .pptx that was saved with it"],
-    ])
-}
-
-/// Refuses a copy of unsaved work that is not of this version.
+/// Refuses a copy of unsaved work that is not of this version, and says what to do with one of another version. It takes the JSON as it came, since the
+/// document of another version may have fields that this one does not know, and an answer about such a field would help nobody.
 pub(crate) fn check_session_version(envelope: &Value) -> Result<()> {
-    check_version(envelope, SESSION_FORMAT, SESSION_VERSION, "not a copy of unsaved AISlide work: an envelope", [
-        ["SESSION_FROM_EARLIER_VERSION: an earlier version of AISlide saved this copy of unsaved work", "Open the .pptx that was saved last, if there is one, or open the copy with the version that saved it. The copy is not changed"],
-        ["SESSION_FROM_LATER_VERSION: a later version of AISlide saved this copy of unsaved work", "Open it with that version. The copy is not changed"],
-    ])
-}
-
-pub fn open(base64: &str, checkpoint: Checkpoint) -> Result<Document> {
-    check_project_version(&json!({"format":checkpoint.format,"version":checkpoint.version}))?;
-    let bytes = STANDARD.decode(base64).map_err(|_| Error::Invalid("invalid project PPTX base64".into()))?;
-    if digest(&bytes) != checkpoint.pptx_sha256 { return Err(Error::Conflict("PPTX does not match this checkpoint".into())); }
-    verify(&checkpoint.document)?;
-    Ok(checkpoint.document)
-}
-
-pub fn export_presentation(document: &Document) -> Result<Value> {
-    let _keeping = crate::origin_cache::keeping();
-    export_internal(verify(document)?, false)
-}
-
-pub(crate) fn export_presentation_verified(document: Verified<'_>) -> Result<Value> {
-    export_internal(document, false)
+    let version = envelope["version"].as_u64().filter(|version| envelope["format"] == SESSION_FORMAT && *version > 0)
+        .ok_or_else(|| Error::Invalid(format!("not a copy of unsaved AISlide work: an envelope has the format {SESSION_FORMAT} and a version")))?;
+    let [what, instead] = match version.cmp(&u64::from(SESSION_VERSION)) {
+        std::cmp::Ordering::Equal => return Ok(()),
+        std::cmp::Ordering::Less => ["SESSION_FROM_EARLIER_VERSION: an earlier version of AISlide saved this copy of unsaved work", "Open the .pptx that was saved last, if there is one, or open the copy with the version that saved it. The copy is not changed"],
+        std::cmp::Ordering::Greater => ["SESSION_FROM_LATER_VERSION: a later version of AISlide saved this copy of unsaved work", "Open it with that version. The copy is not changed"],
+    };
+    Err(Error::Unsupported(format!("{what} (version {version}), and this one opens version {SESSION_VERSION} only. {instead}")))
 }
 
 /// The PPTX of a document that nobody has measured, with its record, and what there is to say about it. Like the low-level `export` of a deck it asks only whether the
 /// structure is right: a text that does not fit, or that has a character without a glyph, is in the file as it is.
 pub fn structural_bytes(document: &Document) -> Result<(Vec<u8>, Vec<String>)> {
     let _keeping = crate::origin_cache::keeping();
-    saved(verify(document)?.document(), false)
+    saved(verify(document)?.document())
 }
 
 #[cfg(test)]
@@ -1397,8 +1344,7 @@ mod tests {
     const SHADOW: &str = r#"<p:spPr><a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst></p:spPr>"#;
 
     /// An earlier version did not show a group with such an object, nor a text that follows its layout as a whole and is hidden, or has a shadow, nor one
-    /// whose first link leads to a file. A document of that version lacks them, and nobody removed them: a save leaves them in the file, and a project
-    /// that is bound to the file opens.
+    /// whose first link leads to a file. A document of that version lacks them, and nobody removed them: a save leaves them in the file.
     #[test]
     fn what_an_earlier_version_did_not_show_stays_in_the_file() {
         for degrees in [90, 84] { stays(sideways(degrees), ["Pair", "Shape 4"], ["<p:grpSp>", "</p:grpSp>"]); }
@@ -1428,8 +1374,6 @@ mod tests {
             let operations: Vec<crate::authoring_batch::Operation> = serde_json::from_value(json!([{"op":"set_frame","slide_id":document.deck.slides[0].id,"id":shown,"frame":{"x":300.0,"y":400.0,"width":200.0,"height":100.0}}])).unwrap();
             let edited = crate::authoring_batch::apply_operations(document, document.revision, &document.hash, &operations).unwrap().document;
             assert_eq!(group(&slide_xml(&edited)), group(&slide_xml(document)));
-            let project = export(&edited).unwrap();
-            assert_eq!(open(project["base64"].as_str().unwrap(), serde_json::from_value(project["checkpoint"].clone()).unwrap()).unwrap().hash, edited.hash);
         }
     }
 

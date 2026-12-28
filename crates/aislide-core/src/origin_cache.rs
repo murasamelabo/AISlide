@@ -239,7 +239,6 @@ mod tests {
                 ("detach_part", json!({"op":"detach_part","document":document,"expected_revision":document["revision"],"slide_id":part["slide_id"],"id":part["element_id"]})),
                 ("duplicate_slide", json!({"op":"edit_slides","document":document,"expected_revision":document["revision"],"operations":[{"op":"duplicate","slide_id":slide,"id":"copy"}]})),
                 ("export_presentation", json!({"op":"export_presentation","document":document})),
-                ("export_project", json!({"op":"export_project","document":document})),
                 ("inspect_document", json!({"op":"inspect_document","document":document})),
                 ("preview", json!({"op":"preview_presentation","document":document,"options":{"page_indices":[0],"max_dimension":320,"layout":"pages","format":"png"}})),
                 ("delivery", json!({"op":"prepare_delivery","document":document,"expected_revision":document["revision"],"expected_hash":document["hash"],"options":{"page_indices":[0]}})),
@@ -338,9 +337,6 @@ mod tests {
         let ((), saving) = counted(|| { crate::publication::publish_presentation(&changed, &directory.path().join("saved.pptx")).unwrap(); });
         assert_eq!(saving, counted(|| { let _request = keeping(); crate::document::export_presentation(&changed).unwrap(); }).1, "saving a presentation opens no more than a request does");
         assert!(!kept(), "saving a presentation");
-        let ((), saving) = counted(|| { crate::publication::publish_project(&changed, &directory.path().join("pair.pptx")).unwrap(); });
-        assert_eq!(saving, counted(|| { let _request = keeping(); crate::document::export(&changed).unwrap(); }).1, "saving a project opens no more than a request does");
-        assert!(!kept(), "saving a project");
         // A call within a request leaves what the request keeps.
         let request = keeping();
         crate::document::verify(&document).unwrap();

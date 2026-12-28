@@ -640,7 +640,7 @@ fn a_session_copy_of_another_version_is_refused_with_the_way_out() {
         let error = answer.unwrap_err();
         assert!(error.contains("SESSION_FROM_LATER_VERSION"), "{error}");
     }
-    for (field, value) in [("version", json!("2")), ("version", json!(null)), ("version", json!(0)), ("format", json!("aislide.project"))] {
+    for (field, value) in [("version", json!("2")), ("version", json!(null)), ("version", json!(0)), ("format", json!("aislide.other"))] {
         let mut other = envelope.clone();
         other[field] = value;
         for answer in answers(&other) {

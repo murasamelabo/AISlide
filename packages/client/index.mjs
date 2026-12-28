@@ -197,10 +197,6 @@ export class AislideClient {
     const document = await this.request({ ...input, op: 'new_document' }, options);
     return new DocumentSession(this.#transport, document, this.#options(options));
   }
-  async openProject({ base64, checkpoint }, options) {
-    const document = await this.request({ op: 'open_project', base64, checkpoint }, options);
-    return new DocumentSession(this.#transport, document, this.#options(options));
-  }
 }
 
 export class DocumentSession {
@@ -646,7 +642,6 @@ export class DocumentSession {
   }
   undo(options) { return this.#restore(this.#past, this.#future, options); }
   redo(options) { return this.#restore(this.#future, this.#past, options); }
-  exportProject(options = {}) { return this.#run(() => this.#request({ op: 'export_project', document: this.#document }, options), options); }
   exportPresentation(options = {}) { return this.#run(() => this.#request({ op: 'export_presentation', document: this.#document }, options), options); }
   exportPowerpointInteractive(input, options = {}) { return this.#run(() => this.#request({ op: 'export_powerpoint_interactive', document: this.#document, options: input }, options), options); }
   exportCopilotInteractive(input, options = {}) { return this.#run(() => this.#request({ ...input, op: 'export_copilot_interactive', document: this.#document }, options), options); }

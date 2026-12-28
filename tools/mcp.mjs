@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 import { requestCore as runCore, coreConcurrency, MAX_REQUEST_BYTES } from './core-client.mjs';
 import { CAPACITY_PROFILES, FONT_LIMITS } from '../packages/client/index.mjs';
 import { publishNewFile, publishNewBundle, BundlePublicationError, validatePlainFilename, validatePlainStem, normalizePlainFilename } from './atomic-output.mjs';
-import { publishProject } from './atomic-project.mjs';
 import { AislideClient } from '../packages/client/index.mjs';
 import { McpAssets } from './mcp-assets.mjs';
 import { searchLucideIcons, resolveLucideIcon } from './lucide-search.mjs';
@@ -1146,7 +1145,7 @@ function expandAssetReferences(input, name, rootMime, budget) {
 			const asset = assets.get(value.asset_id);
 			const { asset_id: _assetId, ...fields } = value;
 			if (fields.base64 !== undefined) throw new Error('Supply base64 or asset_id, not both');
-			const expectedFormat = root && (['open_pptx', 'inspect_pptx_fonts', 'open_project'].includes(name) ? 'pptx' : name === 'ingest_source' ? fields.format : ['import_template', 'inspect_template', 'inspect_master_source'].includes(name) ? fields.kind : undefined);
+			const expectedFormat = root && (['open_pptx', 'inspect_pptx_fonts'].includes(name) ? 'pptx' : name === 'ingest_source' ? fields.format : ['import_template', 'inspect_template', 'inspect_master_source'].includes(name) ? fields.kind : undefined);
 			if (expectedFormat && asset.format !== expectedFormat) throw new Error('Asset format does not match the requested input');
 			if (root && ['inspect_font', 'embed_font'].includes(name) && !['ttf', 'otf'].includes(asset.format)) throw new Error('Expected a registered TTF/OTF asset');
 			if (fields.mime_type !== undefined && fields.mime_type !== asset.mime_type) throw new Error('Asset MIME type mismatch');
@@ -1479,7 +1478,7 @@ function managedProgress(name, readOnly, extra) {
 }
 
 function register(name, description, inputSchema, readOnly, action, lenientShape) {
-	const selectsProfile = ['create_presentation', 'compile_report', 'open_pptx', 'open_project', 'import_template', 'inspect_template', 'inspect_master_source', 'create_guided_presentation', 'verify_recovery', 'recover_presentation'].includes(name);
+	const selectsProfile = ['create_presentation', 'compile_report', 'open_pptx', 'import_template', 'inspect_template', 'inspect_master_source', 'create_guided_presentation', 'verify_recovery', 'recover_presentation'].includes(name);
 	const selectsPages = ['preview_presentation', 'preflight_presentation', 'finalize_presentation'].includes(name);
 	if (selectsPages) description += ' Select pages with options.page_indices, e.g. options:{page_indices:[0]}; page_indices is not a top-level argument.';
 	const objectOf = shape => z.object({ ...shape, ...(selectsProfile ? { capacity_profile: capacityProfileSchema.optional() } : {}) }, {
@@ -2528,7 +2527,7 @@ register('get_document', 'Read the revisioned document, source hashes and field 
 	const document = getDeck(deck_id).view;
 	return binary === 'omit' ? withoutBinary(document) : document;
 });
-register('open_pptx', 'Open one standard unencrypted Open XML PPTX without a checkpoint. Current native XML is authoritative; embedded provenance is optional. Unknown parts are preserved and unsupported edits fail. Encrypted/protected OLE containers and legacy .ppt are rejected without removing protection.', { base64: archiveBase64 }, false, async ({ base64 }, signal, options) => {
+register('open_pptx', 'Open one standard unencrypted Open XML PPTX. Current native XML is authoritative; embedded provenance is optional. Unknown parts are preserved and unsupported edits fail. Encrypted/protected OLE containers and legacy .ppt are rejected without removing protection.', { base64: archiveBase64 }, false, async ({ base64 }, signal, options) => {
 	assertDeckCapacity();
 	const id = randomUUID(); const opened = await client.openPresentation(id, base64, options); storeHandle(decks, id, opened.session);
 	return { deck_id: id, revision: 0, slides: opened.session.slideCount, format: opened.format, warnings: opened.warnings };
@@ -2563,7 +2562,7 @@ register('validate_deck', 'Validate IDs, object types, text safety and page geom
         const { deck: _deck, ...summary } = result;
         return summary;
 });
-register('export_pptx', 'Save one native PPTX with its report, sources and parts inside; export_clean_copy leaves them out. No checkpoint. Uses the operator-approved --output-dir and never overwrites an existing file: a filename that is taken is refused, choose another. A plain .pptx filename is required.', { deck_id: handle, filename: filenameSchema }, false, async ({ deck_id, filename }, signal) => {
+register('export_pptx', 'Save one native PPTX with its report, sources and parts inside; export_clean_copy leaves them out. Uses the operator-approved --output-dir and never overwrites an existing file: a filename that is taken is refused, choose another. A plain .pptx filename is required.', { deck_id: handle, filename: filenameSchema }, false, async ({ deck_id, filename }, signal) => {
 	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
 	filename = normalizePlainFilename(filename);
 	const { base64, warnings } = await getDeck(deck_id).exportPresentation({ signal });
@@ -2660,17 +2659,6 @@ async function appendElement(deck_id, slide_id, element, signal) {
 register('add_diagram', 'Create and append a native group of labeled shapes and connected arrows through the shared core.', { deck_id: handle, slide_id: shortText, id: z.string().min(1).max(50), steps: z.array(z.string().max(80)).min(2).max(6) }, false, async ({ deck_id, slide_id, id, steps }, signal) => {
 	const { width, height } = getDeck(deck_id).view.deck;
 	return appendElement(deck_id, slide_id, await requestCore({ op: 'create_diagram', id, steps, page: { width, height } }, { signal }), signal);
-});
-register('export_project', 'Save a new PPTX and beside it a project file (.aislide.json) with the whole document, bound to that PPTX by its hash. Prefer export_pptx for single-file operation. Never overwrites files; pair publication is not crash-atomic.', { deck_id: handle, filename: filenameSchema }, false, async ({ deck_id, filename }, signal) => {
-	if (!outputDirectory) throw new Error('Saving requires --output-dir at server startup');
-	filename = normalizePlainFilename(filename);
-	const result = await getDeck(deck_id).exportProject({ signal });
-	return publishProject(outputDirectory, filename, result, signal);
-});
-register('open_project', 'Open a project file with exactly the PPTX that was saved with it. A project of an earlier version of AISlide is refused (PROJECT_FROM_EARLIER_VERSION): open its PPTX with open_pptx instead. Does not read paths, fetch content or ignore integrity failures.', { base64: archiveBase64, checkpoint: z.object({ format: z.literal('aislide.project'), version: z.number().int().describe('Current projects have version 3; the core explains why it refuses another one.'), pptx_sha256: z.string().length(64), document: z.record(z.string(), z.unknown()) }).strict() }, false, async (input, signal, options) => {
-	assertDeckCapacity();
-	const state = await client.openProject(input, options); const id = randomUUID(); storeHandle(decks, id, state);
-	return { deck_id: id, revision: state.revision, slides: state.slideCount };
 });
 
 server.registerResource('report-example', 'aislide://report/example', { mimeType: 'application/json' }, async () => ({ contents: [{ uri: 'aislide://report/example', mimeType: 'application/json', text: JSON.stringify(await requestCore({ op: 'sample' })) }] }));

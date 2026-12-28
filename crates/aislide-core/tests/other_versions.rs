@@ -108,10 +108,6 @@ fn the_first_edit_removes_the_record_of_another_version() {
         for path in ["ppt/_rels/presentation.xml.rels", "[Content_Types].xml"] { assert_eq!(package.text(path).unwrap().matches("aislide-provenance").count(), left.len(), "{what}: {path}"); }
         let again = opened(&saved);
         assert!(!again["warnings"].to_string().contains(CODE), "{what}: {}", again["warnings"]);
-        // The file of a project stays as it was opened while its slides do: what else is new is in the other file.
-        if what == "a new source" { continue; }
-        let project = run(json!({"op":"export_project","document":edited}));
-        assert!(records(&Package::open(decoded(&project)).unwrap()).iter().all(|(_, namespace)| *namespace == own), "{what}: project");
     }
 }
 

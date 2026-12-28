@@ -466,11 +466,6 @@ fn written(value: &Value) -> Result<Vec<u8>> {
     Ok(xml.into_bytes())
 }
 
-/// Whether the record of a file has the input that the presentation was made from.
-pub(crate) fn has_input(bytes: &[u8]) -> Result<bool> {
-    Ok(read_stored(&Package::open(bytes.to_vec())?)?.is_some_and(|(_, metadata)| metadata.guided_record.is_some() || metadata.report.is_some()))
-}
-
 // Finds the root element namespace without loading the whole part, so unrelated Custom XML stays opaque regardless of size.
 // The declaration is unescaped like an XML parser would, so `&#49;` or `&#x31;` spellings of the same URI still match.
 fn root_namespace(bytes: &[u8]) -> Option<String> {
