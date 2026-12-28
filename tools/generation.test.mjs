@@ -83,7 +83,8 @@ test('MCP model generation returns a validated draft and never accepts endpoint 
     const invalid = await client.callTool({ name: 'generate_report', arguments: { prompt: 'FAIL_INVALID_JSON', slide_count: 3 } });
     assert.equal(invalid.isError, true);
     const deck = await client.callTool({ name: 'get_deck', arguments: { deck_id: data.deck_id } });
-    assert.equal(JSON.parse(deck.content[0].text).slides.length, 3);
+    assert.deepEqual(JSON.parse(deck.content[0].text).slides.map((slide) => slide.id), data.slide_ids);
+    assert.equal(data.slide_ids.length, 3);
     const extra = await client.callTool({ name: 'generate_report', arguments: { prompt: 'test', slide_count: 3, endpoint: 'http://example.invalid' } });
     assert.equal(extra.isError, true);
   } finally {

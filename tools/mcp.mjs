@@ -2222,9 +2222,9 @@ if (review) {
 		? ' A request with parts names part_catalog presets: read each with part_catalog preset_id, then use it as the request says.' : '')
 		+ (result.comments?.some(comment => comment.status === 'open' && comment.thread.some(entry => entry.attachments))
 			? ' A request with attachments carries images that the user attached: follow one as a reference, or put it in the deck with register_review_attachments and the tool that its place_with names, as the request says; see an image again with get_review_attachments.' : '');
-	// A report that is changed for one comment gives the IDs in the others to other slides and elements.
+	// A report that is changed for one comment can give the IDs of elements in the others to other elements.
 	const reviewAnew = result => (result.comments?.filter(comment => comment.status === 'open').length > 1
-		? ' When you change the report for one of them (compile_report with deck_id), read the others again before you edit for them: the IDs in them belong to other slides and elements then.' : '');
+		? ' When you change the report for one of them (compile_report with deck_id), read the others again before you edit for them: the element IDs in them can belong to other elements then.' : '');
 	const attachmentId = z.string().regex(ATTACHMENT_ID);
 	// The images of review requests go with the comments as image content, as many as the response has room for: a tool response that holds
 	// images stays within 4 MiB, the text of the comments included. images names the attachment of each image in the order of the content;
@@ -2488,7 +2488,7 @@ register('generate_report', 'Ask the operator-configured OpenAI-compatible model
 	if (signal.aborted) throw new Error('Operation cancelled');
 	const id = randomUUID();
 	storeHandle(decks, id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report, ...(result.compiled.parts ? { parts: result.compiled.parts } : {}) }, { signal }));
-	return { deck_id: id, slides: result.compiled.deck.slides.length, revision: 0, issues: result.compiled.issues, provenance: result.provenance, ...planReceipt(plan_id, plan) };
+	return { deck_id: id, slides: result.compiled.deck.slides.length, slide_ids: result.compiled.deck.slides.map(slide => slide.id), revision: 0, issues: result.compiled.issues, provenance: result.provenance, ...planReceipt(plan_id, plan) };
 });
 // Where a part that draws a list has its entries.
 const partEntries = { icon_rows: 'rows', agenda: 'items', open_steps: 'steps', rail_steps: 'steps', milestones: 'events' };
@@ -2498,14 +2498,14 @@ const reportIds = report => report.sections.map(({ id, items, metrics, part }) =
 	return { id, ...Object.fromEntries(Object.entries(lists).filter(([, entries]) => entries?.length).map(([name, entries]) => [name, entries.map(entry => entry.id)])) };
 });
 
-register('compile_report', 'Make a whole deck from an outline in one call: one section per slide, its message as the title, and the layout of its content. Give a design_preset: public and trust are sober, minimal quiet, stylish and luxury elegant, pop and dynamic lively. Text that does not fit is refused by its field. Vary the layouts: a diagram for a relation, a chart or table with its highlight, dated events as a timeline, icons on items, dividers between chapters. Everything stays native and editable: look at it with preview_presentation, then refine slides with apply_operations. To change a deck that is made: get its report (get_document, binary "omit"), change it, and send it with its ids and deck_id. Without design_preset there are only the fixed structured layouts cover, metrics, table, columns, statement, chart and process, without items, highlights and pictures. For exact recreation use create_presentation and complete add_elements at their final frames instead.', { report: reportSchema, design_preset: designPresetId.optional().describe('Leave it out only for the plain fixed layouts, or to keep that of deck_id'), deck_id: handle.optional().describe('A deck of this tool whose slides the whole changed report makes anew. Edits on them since are lost; undo brings back up to 4 MiB of them. Slide and element IDs belong to others then: read them, and open review comments, again'), remove: z.array(z.string().max(40)).optional().describe('ids of deck_id that go'), expected_revision: mutationInput.expected_revision.optional().describe('Needed with deck_id'), plan_id: planArgument }, false, async ({ report, design_preset, deck_id, remove, expected_revision, plan_id }, signal, options) => {
+register('compile_report', 'Make a whole deck from an outline in one call: one section per slide, its message as the title, and the layout of its content. Give a design_preset: public and trust are sober, minimal quiet, stylish and luxury elegant, pop and dynamic lively. Text that does not fit is refused by its field. Vary the layouts: a diagram for a relation, a chart or table with its highlight, dated events as a timeline, icons on items, dividers between chapters. Everything stays native and editable: look at it with preview_presentation, then refine slides with apply_operations. To change a deck that is made: get its report (get_document, binary "omit"), change it, and send it with its ids and deck_id. Without design_preset there are only the fixed structured layouts cover, metrics, table, columns, statement, chart and process, without items, highlights and pictures. For exact recreation use create_presentation and complete add_elements at their final frames instead.', { report: reportSchema, design_preset: designPresetId.optional().describe('Leave it out only for the plain fixed layouts, or to keep that of deck_id'), deck_id: handle.optional().describe('A deck of this tool whose slides the whole changed report makes anew. Edits on them since are lost; undo brings back up to 4 MiB of them. Slide IDs stay, element IDs can belong to others: read them and open comments again'), remove: z.array(z.string().max(40)).optional().describe('ids of deck_id that go'), expected_revision: mutationInput.expected_revision.optional().describe('Needed with deck_id'), plan_id: planArgument }, false, async ({ report, design_preset, deck_id, remove, expected_revision, plan_id }, signal, options) => {
 	if (deck_id !== undefined) {
 		if (expected_revision === undefined) throw new Error('compile_report needs expected_revision with deck_id: the revision that the last answer about this deck gave');
 		const plan = plan_id === undefined ? undefined : storedPlan(plan_id);
 		const state = getDeck(deck_id);
 		const before = state.hash;
 		const { issues, successors } = await state.updateReport(report, { designPreset: design_preset, expectedRevision: expected_revision, remove, successors: Boolean(review), signal });
-		// The IDs of the slides and elements belong to others now, and the comments of the review page go with what they are about.
+		// The IDs of elements can belong to others now, and the comments of the review page go with what they are about.
 		review?.rebuilt(deck_id, before, state.hash, successors);
 		const { deck: { slides }, report: made } = state.view;
 		return editAnswer(deck_id, state, { slides: slides.length, slide_ids: slides.map(slide => slide.id), sections: reportIds(made), issues, ...planReceipt(plan_id, plan) });
@@ -2646,7 +2646,7 @@ register('compile_data_report', 'Create a twelve-slide report from explicitly se
 	const result = await client.dataReport(source, mapping, { signal });
 	const id = randomUUID();
 	storeHandle(decks, id, await client.createDocument({ id, deck: result.compiled.deck, report: result.report, sources: [source], bindings: result.bindings }, { signal }));
-	return { deck_id: id, revision: 0, slides: result.compiled.deck.slides.length, source_sha256: source.sha256, bindings: result.bindings.length, issues: result.compiled.issues, ...planReceipt(plan_id, plan) };
+	return { deck_id: id, revision: 0, slides: result.compiled.deck.slides.length, slide_ids: result.compiled.deck.slides.map(slide => slide.id), source_sha256: source.sha256, bindings: result.bindings.length, issues: result.compiled.issues, ...planReceipt(plan_id, plan) };
 });
 const patchSchema = z.array(z.object({ op: z.enum(['add', 'remove', 'replace', 'move', 'copy', 'test']), path: z.string().max(2048), from: z.string().max(2048).optional(), value: z.unknown().optional() }).strict()).min(1).max(128);
 register('apply_transaction', 'Apply an atomic JSON Patch to document content (deck, sources, bindings, report). Revision is required. Invalid geometry, paths, references or preconditions roll back the whole batch. Edits to bound values mark citations stale. The sections of a report are changed with compile_report and deck_id, which makes their slides too.', { deck_id: handle, expected_revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), operations: patchSchema }, false, async ({ deck_id, expected_revision, operations }, signal) => {

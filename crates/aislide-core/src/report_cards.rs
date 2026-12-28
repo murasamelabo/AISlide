@@ -23,8 +23,8 @@ pub(crate) fn made(document: &Document, asked: bool) -> Option<CompiledReport> {
     if !asked && document.bindings.is_empty() && !document.deck.slides.iter().any(asks) { return None; }
     let mut report = document.report.clone()?;
     crate::report_pictures::restore(&mut report, document).ok()?;
-    let designed = |(index, slide): (usize, &Slide)| element_list(&slide.elements).iter().any(|element| designed_name(index, element.bounds().0).is_some());
-    if document.deck.slides.iter().enumerate().any(designed) { return compile_like(&report, &document.deck, None).ok(); }
+    let designed = |slide: &Slide| element_list(&slide.elements).iter().any(|element| designed_name(&slide.id, element.bounds().0).is_some());
+    if document.deck.slides.iter().any(designed) { return compile_like(&report, &document.deck, None).ok(); }
     let mut compiled = compile_report(&report).ok()?;
     // Its slides can have a date, a footer or a number that was switched on for the deck since.
     let own = std::mem::replace(&mut compiled.deck.design, document.deck.design.clone());
@@ -39,19 +39,21 @@ pub(crate) fn made(document: &Document, asked: bool) -> Option<CompiledReport> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Place<'a> { Card(&'a str, Vec<usize>), Diagram(&'a str), Named(&'a str), Frame(&'static str, &'a str) }
 
-/// The name of the diagram that an element is in, and what it is called there. In a graph that is what its author calls it, as in `s2-primary.graph-n-client`, and in a list
+/// The name of the diagram that an element of a slide is in, and what it is called there. In a graph that is what its author calls it, as in `s2-primary.graph-n-client`, and in a list
 /// the ID of its entry with what it is of that, as in `s2-primary.i3.text`. In any other preset the digest of the definition stands between them, as in
 /// `s2-primary-4f0c2a9b1e-7`, or a word if there is something to click, as in `s2-primary-interactive-text-7`. A name like `note.title` can be that of any text, so what belongs to a
 /// list itself is known only in one that a report has made.
-fn in_diagram(id: &str) -> Option<(&str, &str)> {
-    let listed = || entries::drawn(id).filter(|(root, own)| !entries::key(own).is_empty() || crate::report::designed(root).is_some());
+fn in_diagram<'a>(slide: &str, id: &'a str) -> Option<(&'a str, &'a str)> {
+    let listed = || entries::drawn(id).filter(|(root, own)| !entries::key(own).is_empty() || designed_name(slide, root).is_some());
     if let Some(found) = crate::graphs::named(id).or_else(listed) { return Some(found); }
-    let mut from = 0;
-    for step in id.split('-') {
+    // The ID of the slide can look like a digest as well.
+    let start = designed_name(slide, id).map_or(0, |own| id.len() - own.len());
+    let mut from = start;
+    for step in id[start..].split('-') {
         let until = from + step.len();
         let own = id.get(until + 1..).unwrap_or_default();
         let digest = step.len() == 10 && step.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if from > 0 && (digest || step == "interactive" && clicked(own).is_some()) { return Some((&id[..from - 1], own)); }
+        if from > start && (digest || step == "interactive" && clicked(own).is_some()) { return Some((&id[..from - 1], own)); }
         from = until + 1;
     }
     None
@@ -61,19 +63,19 @@ fn in_diagram(id: &str) -> Option<(&str, &str)> {
 fn clicked(own: &str) -> Option<usize> { own.strip_prefix("text-").or_else(|| own.strip_prefix("rect-"))?.parse().ok() }
 
 /// What an element is called in its diagram. Any other one has its whole ID.
-fn own_name(id: &str) -> &str { in_diagram(id).map_or(id, |(_, own)| own) }
+fn own_name<'a>(slide: &str, id: &'a str) -> &'a str { in_diagram(slide, id).map_or(id, |(_, own)| own) }
 
 /// Where the element with this ID stands, and which one it is there: its role on a card, or its number in a diagram. A design names the kind and the numbers of a
-/// card behind the number of the slide: `s2-column-1` and `s2-column-1-head` are on one card, and so are `s2-label-3` and `s2-detail-3`. In the fixed layout the
+/// card behind the ID of the slide: `s2-column-1` and `s2-column-1-head` are on one card, and so are `s2-label-3` and `s2-detail-3`. In the fixed layout the
 /// metrics and the steps of a process have several elements, such as `metric-value-0`, and a text has a line above it. Any other ID, such as that of a copy, is a name of
 /// its own.
-fn place(index: usize, id: &str) -> (Place<'_>, usize) {
-    if let Some((name, own)) = in_diagram(id) { return (Place::Diagram(name), own.parse().ok().or_else(|| clicked(own)).unwrap_or(0)); }
-    let steps: Vec<&str> = id.split('-').collect();
+fn place<'a>(slide: &str, id: &'a str) -> (Place<'a>, usize) {
+    if let Some((name, own)) = in_diagram(slide, id) { return (Place::Diagram(name), own.parse().ok().or_else(|| clicked(own)).unwrap_or(0)); }
+    let named = designed_name(slide, id);
+    let steps: Vec<&str> = named.unwrap_or(id).split('-').collect();
     let number = |step: &&str| match *step { "left" => Some(0), "right" => Some(1), step => step.parse().ok() };
     let card = |kind, numbers, role: &[&str]| { let role = role.join("-"); ROLES.iter().position(|other| *other == role).map(|role| (Place::Card(kind, numbers), role)) };
-    let designed = steps[0].strip_prefix('s').is_some_and(|slide| slide.parse() == Ok(index + 1));
-    let own = &steps[usize::from(designed)..];
+    let (designed, own) = (named.is_some(), &steps[..]);
     // The numbers of the steps are the only ones in the frame that a card has. A design calls them markers where the steps stand in rows.
     let frame = |word: &&str| own.first() == Some(word) && own[1..].iter().all(|step| number(step).is_some()) || designed && *word == "number" && own.last() == Some(word);
     if let Some(word) = FRAME.into_iter().find(frame) { return (Place::Frame(if word == "marker" { "number" } else { word }, id), 0); }
@@ -108,15 +110,15 @@ fn place(index: usize, id: &str) -> (Place<'_>, usize) {
 fn leads(layout: Layout, own: &str) -> bool { own.starts_with("connector-") || layout == Layout::Process && own.starts_with("line-") }
 
 /// The message that is the title of its slide: on the last one that is the sentence from which the next steps follow.
-fn entitled(index: usize, slide: &Slide, layout: Layout) -> Option<&str> {
+fn entitled(slide: &Slide, layout: Layout) -> Option<&str> {
     if layout != Layout::Closing { return None; }
-    let [title, message] = ["title", "message"].map(|own| { let id = format!("s{}-{own}", index + 1); element_list(&slide.elements).into_iter().map(|element| element.bounds().0).find(|own| *own == id) });
+    let [title, message] = ["title", "message"].map(|own| { let id = format!("{}-{own}", slide.id); element_list(&slide.elements).into_iter().map(|element| element.bounds().0).find(|own| *own == id) });
     message.filter(|_| title.is_none())
 }
 
 /// Which metric of its slide a text belongs to, by its place, and whether it is the value, the label or the detail.
-pub(crate) fn figure(index: usize, id: &str) -> Option<(Place<'_>, &'static str)> {
-    match place(index, id) { (place @ Place::Card(..), role) if ["value", "label", "detail"].contains(&ROLES[role]) => Some((place, ROLES[role])), _ => None }
+pub(crate) fn figure<'a>(slide: &str, id: &'a str) -> Option<(Place<'a>, &'static str)> {
+    match place(slide, id) { (place @ Place::Card(..), role) if ["value", "label", "detail"].contains(&ROLES[role]) => Some((place, ROLES[role])), _ => None }
 }
 
 /// What a diagram is beside its words, for these do not tell when one of them belongs to something else: which box stands where, which arrow goes from where to
@@ -238,11 +240,11 @@ impl<'a> View<'a> {
         }).collect()
     }
 
-    /// Where the words of the elements that are on a card `now` were in what it said when it was made. The names of the elements tell where both have the same ones
+    /// Where the words of the elements that are on a card `now` of a slide were in what it said when it was made. The names of the elements tell where both have the same ones
     /// with words, and in a diagram that has kept its IDs or, in another design, most of its texts under their numbers. A design that the deck has got since may
     /// divide a card in another way. Then the order of the paragraphs tells if there are as many as before. Otherwise only the text of an element is known, and
     /// not its lines.
-    fn then(&self, now: &View<'a>) -> BTreeMap<&'a str, Words> {
+    fn then(&self, now: &View<'a>, slide: &str) -> BTreeMap<&'a str, Words> {
         let [was, is] = [&self.said, &now.said].map(|said| {
             let mut from = 0;
             said.split('\n').map(|line| { let start = from; from += line.len() + 1; start..start + line.len() }).collect::<Vec<_>>()
@@ -258,7 +260,7 @@ impl<'a> View<'a> {
         let in_order: BTreeMap<&str, Words> = now.parts.iter().map(|part| (part.element.bounds().0, (turned(&part.words), part.lines.iter().map(turned).collect()))).collect();
         let mut by_name: BTreeMap<&str, Words> = now.parts.iter().filter_map(|part| {
             let id = part.element.bounds().0;
-            let own = self.parts.iter().find(|other| own_name(other.element.bounds().0) == own_name(id))?;
+            let own = self.parts.iter().find(|other| own_name(slide, other.element.bounds().0) == own_name(slide, id))?;
             Some((id, (own.words.clone(), own.lines.clone())))
         }).collect();
         // How many lines say what they said then.
@@ -284,12 +286,12 @@ pub(crate) fn said(element: &Element) -> String {
 }
 
 /// What the cards of a slide say. `parts` are the managed parts of its deck.
-fn views<'a>(index: usize, slide: &'a Slide, section: &Section, parts: &[PartInstance]) -> BTreeMap<Place<'a>, View<'a>> {
+fn views<'a>(slide: &'a Slide, section: &Section, parts: &[PartInstance]) -> BTreeMap<Place<'a>, View<'a>> {
     let mut places: BTreeMap<Place<'a>, Vec<(usize, &'a Element)>> = BTreeMap::new();
-    let entitled = entitled(index, slide, section.layout);
+    let entitled = entitled(slide, section.layout);
     for element in element_list(&slide.elements).into_iter().filter(|element| !matches!(element, Element::Group { .. })) {
         let id = element.bounds().0;
-        let (place, at) = if Some(id) == entitled { (Place::Frame("title", id), 0) } else { place(index, id) };
+        let (place, at) = if Some(id) == entitled { (Place::Frame("title", id), 0) } else { place(&slide.id, id) };
         places.entry(place).or_default().push((at, element));
     }
     let holds = |part: &&PartInstance, id: &str| part.slide_id == slide.id && element_list(&slide.elements).iter().any(|group| {
@@ -330,10 +332,10 @@ impl<'a> Card<'a> {
     }
 }
 
-/// One of two slides: its place in the deck, its elements, and its cards in their order. `data` are its charts and tables that the report has made. The slide itself, the
+/// One of two slides: its place in the deck, its ID, its elements, and its cards in their order. `data` are its charts and tables that the report has made. The slide itself, the
 /// one that its report makes, and its layout are for `successors`. A slide is `halved` if its right half has a text about what stands in the left one.
 pub(crate) struct Side<'a> {
-    pub(crate) index: usize, pub(crate) elements: Vec<&'a Element>, ids: BTreeMap<&'a str, &'a Element>, cards: Vec<Card<'a>>, data: BTreeSet<&'a str>,
+    pub(crate) index: usize, pub(crate) id: &'a str, pub(crate) elements: Vec<&'a Element>, ids: BTreeMap<&'a str, &'a Element>, cards: Vec<Card<'a>>, data: BTreeSet<&'a str>,
     drawing: Drawing<'a>, first: Option<Drawing<'a>>, layout: Layout, halved: bool,
 }
 
@@ -341,10 +343,10 @@ impl<'a> Side<'a> {
     /// `parts` are the managed parts of the deck, and `made` is that deck as its report makes it. A slide has nothing there if the report has changed without it.
     pub(crate) fn of(index: usize, slide: &'a Slide, section: &Section, parts: &'a [PartInstance], made: Option<&'a CompiledReport>) -> Self {
         let made: Option<Drawing<'a>> = made.and_then(|made| Some((made.deck.slides.get(index).filter(|slide| !slide.elements.is_empty())?, &made.parts[..])));
-        let mut earlier = made.map(|(slide, parts)| views(index, slide, section, parts)).unwrap_or_default();
+        let mut earlier = made.map(|(slide, parts)| views(slide, section, parts)).unwrap_or_default();
         let elements = element_list(&slide.elements);
         let ids: BTreeMap<&str, &Element> = elements.iter().map(|element| (element.bounds().0, *element)).collect();
-        let mut cards: Vec<Card<'a>> = views(index, slide, section, parts).into_iter().map(|(place, view)| {
+        let mut cards: Vec<Card<'a>> = views(slide, section, parts).into_iter().map(|(place, view)| {
             let shared = |first: &View<'a>| view.parts.iter().any(|part| first.part(part.element.bounds().0).is_some());
             // The elements of a diagram can have other IDs in another design, and those of a preset have them as soon as its definition is another one.
             let elsewhere = |first: &View<'a>| first.parts.iter().any(|part| ids.contains_key(part.element.bounds().0));
@@ -357,7 +359,7 @@ impl<'a> Side<'a> {
                 // The deck may have had another design, which gives the same words to other elements.
                 _ => vec![view],
             };
-            let then = if let [first, now] = &views[..] { first.then(now) } else { BTreeMap::new() };
+            let then = if let [first, now] = &views[..] { first.then(now, &slide.id) } else { BTreeMap::new() };
             Card { place, views, then, gone: false }
         }).collect();
         // Of several cards that say the same, the second one stays the second when the first is gone.
@@ -366,7 +368,7 @@ impl<'a> Side<'a> {
         let first = made.map(|(slide, _)| element_list(&slide.elements)).unwrap_or_default();
         let data = first.into_iter().filter(|element| matches!(element, Element::Chart { .. } | Element::Table { .. })).map(|element| element.bounds().0).filter(|id| ids.contains_key(id)).collect();
         let halved = match section.layout { Layout::Image => true, Layout::Metrics => section.metrics.len() == 1, _ => false };
-        Self { index, ids, elements, cards, data, drawing: (slide, parts), first: made, layout: section.layout, halved }
+        Self { index, id: &slide.id, ids, elements, cards, data, drawing: (slide, parts), first: made, layout: section.layout, halved }
     }
 
     pub(crate) fn element(&self, id: &str) -> Option<&'a Element> { self.ids.get(id).copied() }
@@ -527,7 +529,7 @@ type Drawing<'a> = (&'a Slide, &'a [PartInstance]);
 /// A slide taken apart for `successors`: the texts of its frame by what they are and the numbers that count something, its units in the order of their lists, its arrows,
 /// its diagram if that shows neither a list nor a graph, and the rest. What is drawn for a list stands there as well, and in `entries` by its name.
 struct Sheet<'a> {
-    form: (Layout, Option<&'a str>), frame: BTreeMap<(&'a str, Option<usize>), Vec<&'a Element>>, units: Vec<Unit<'a>>, arrows: Vec<Arrow<'a>>, diagram: Diagram<'a>, others: Vec<&'a Element>, entries: Vec<Called<'a>>,
+    slide: &'a str, form: (Layout, Option<&'a str>), frame: BTreeMap<(&'a str, Option<usize>), Vec<&'a Element>>, units: Vec<Unit<'a>>, arrows: Vec<Arrow<'a>>, diagram: Diagram<'a>, others: Vec<&'a Element>, entries: Vec<Called<'a>>,
 }
 
 impl<'a> Sheet<'a> {
@@ -541,14 +543,14 @@ impl<'a> Sheet<'a> {
             let inside = all.iter().find_map(|element| match element { Element::Group { id, children, .. } if *id == part.element_id => Some(element_list(children)), _ => None });
             for child in inside.into_iter().flatten() { specs.entry(child.bounds().0).or_insert(&part.spec); }
         }
-        let entitled = entitled(side.index, slide, side.layout);
+        let entitled = entitled(slide, side.layout);
         let (mut frame, mut units, mut drawn, mut others) = (BTreeMap::<_, Vec<&'a Element>>::new(), Vec::new(), Vec::new(), Vec::new());
         let mut cards: BTreeMap<(Vec<usize>, &str), Vec<(usize, &'a Element)>> = BTreeMap::new();
         let mut graph: Vec<((List, &str), Vec<(usize, &'a Element)>)> = Vec::new();
         let (mut joined, mut steps, mut notes) = (Vec::new(), Vec::new(), Vec::new());
         for element in all.into_iter().filter(|element| belongs(element.bounds().0)) {
             let (id, spoken) = (element.bounds().0, !words(element).is_empty());
-            let (own, name) = (designed_name(side.index, id).unwrap_or(id), in_diagram(id).map(|(_, name)| name));
+            let (own, name) = (designed_name(side.id, id).unwrap_or(id), in_diagram(side.id, id).map(|(_, name)| name));
             let whole = name.is_some_and(|name| in_graph(name).is_none()) && !matches!(element, Element::Connector { start: Some(_), end: Some(_), .. });
             if !whole && !open(id) { continue; }
             if let Element::Connector { start: Some(start), end: Some(end), .. } = element {
@@ -564,7 +566,7 @@ impl<'a> Sheet<'a> {
             // The fixed layout counts from 0.
             let number = own.split('-').find_map(|step| step.parse::<usize>().ok()).map(|number| number + usize::from(own == id));
             let mut text = |name| units.push(Unit::new(List::Texts, name, None, vec![(role(""), element)]));
-            match place(side.index, id) {
+            match place(side.id, id) {
                 _ if matches!(element, Element::Group { .. } | Element::Table { .. } | Element::Chart { .. }) => others.push(element),
                 _ if leads(side.layout, own) => steps.extend(number.map(|number| (number, element))),
                 (Place::Frame(word, _), _) => { frame.entry((word, number)).or_default().push(element); }
@@ -602,7 +604,7 @@ impl<'a> Sheet<'a> {
         for element in listed {
             let id = element.bounds().0;
             let Some((root, own)) = entries::drawn(id) else { continue };
-            called.push((own, designed_name(side.index, root).is_some(), element));
+            called.push((own, designed_name(side.id, root).is_some(), element));
             if let Some((from, to)) = own.split_once(".to.") { between.push(([from, to].map(|entry| format!("{root}.{entry}.text")), element)); continue; }
             let at = match entries::role(own) {
                 Some("disc") if numeral(element).is_some() => { frame.entry(("number", numeral(element).map(|(_, number)| number))).or_default().push(element); continue; }
@@ -640,7 +642,7 @@ impl<'a> Sheet<'a> {
         let count = units.iter().filter(|unit| unit.list == List::Cards).count();
         arrows.extend(steps.into_iter().filter(|(number, _)| (1..count).contains(number)).map(|(number, element)| Arrow { name: None, ends: [number - 1, number], elements: vec![(ROLES.len(), element)] }));
         arrows.extend(between.into_iter().filter_map(|([from, to], element)| Some(Arrow { name: None, ends: [*home.get(from.as_str())?, *home.get(to.as_str())?], elements: vec![(ROLES.len(), element)] })));
-        Self { form: (side.layout, spec.map(|spec| spec.preset.as_str())), frame, units, arrows, diagram, others, entries: called }
+        Self { slide: side.id, form: (side.layout, spec.map(|spec| spec.preset.as_str())), frame, units, arrows, diagram, others, entries: called }
     }
 }
 
@@ -909,20 +911,21 @@ impl<'a> Found<'a> {
         }
         let same = was.form.1 == now.form.1 && ![was, now].iter().any(|sheet| sheet.diagram.drawn.is_empty());
         // A diagram that is followed as a whole knows itself where its numbers belong.
-        let whole = |element: &Element| same && in_diagram(element.bounds().0).is_some();
+        let whole = |element: &Element| same && in_diagram(was.slide, element.bounds().0).is_some();
         for (place, own) in &was.frame { for (own, next) in own.iter().zip(now.frame.get(place).into_iter().flatten()).filter(|(own, _)| !whole(own)) { self.link(own, next); } }
         if same { for (own, next) in was.diagram.follow(&now.diagram, &self.next, &self.taken, sure) { self.link(own, next); } }
         let pairs = Pairs::of(was, now, sure, &self.next, same);
         for (own, next) in was.units.iter().zip(&pairs.next).filter_map(|(own, next)| Some((own, &now.units[(*next)?]))) { self.inside(&own.view, &next.view); }
         // The only table, chart, picture or diagram of a slide is the same one whatever it shows, and so is the table or the chart in the diagram. Anything else without words
         // is known by its name.
-        let drawn = |element: &Element| in_diagram(element.bounds().0).is_some() || matches!(element, Element::Group { children, .. } if element_list(children).iter().any(|child| in_diagram(child.bounds().0).is_some()));
-        for own in was.others.iter().filter(|own| !sure || !drawn(own)) {
-            let alike = |other: &&'a Element| discriminant(*other) == discriminant(*own) && drawn(other) == drawn(own);
-            let only = |sheet: &Sheet<'a>| { let mut all = sheet.others.iter().copied().filter(alike); all.next().filter(|_| all.next().is_none()) };
-            let shows = drawn(own) || matches!(own, Element::Table { .. } | Element::Chart { .. } | Element::Picture { .. });
+        let drawn = |sheet: &Sheet<'a>, element: &Element| in_diagram(sheet.slide, element.bounds().0).is_some() || matches!(element, Element::Group { children, .. } if element_list(children).iter().any(|child| in_diagram(sheet.slide, child.bounds().0).is_some()));
+        for own in was.others.iter().filter(|own| !sure || !drawn(was, own)) {
+            let within = drawn(was, own);
+            let alike = |sheet: &Sheet<'a>, other: &Element| discriminant(other) == discriminant(*own) && drawn(sheet, other) == within;
+            let only = |sheet: &Sheet<'a>| { let mut all = sheet.others.iter().copied().filter(|other| alike(sheet, other)); all.next().filter(|_| all.next().is_none()) };
+            let shows = within || matches!(own, Element::Table { .. } | Element::Chart { .. } | Element::Picture { .. });
             let name = renamed(own.bounds().0);
-            let next = only(was).and(only(now)).filter(|_| shows).or_else(|| now.others.iter().copied().filter(alike).find(|other| other.bounds().0 == name));
+            let next = only(was).and(only(now)).filter(|_| shows).or_else(|| now.others.iter().copied().filter(|other| alike(now, other)).find(|other| other.bounds().0 == name));
             if let Some(next) = next { self.link(own, next); }
         }
         // The cover of a design has the period in a line with more.
@@ -957,7 +960,7 @@ impl<'a> Matched<'a> {
             for (left, card) in was.cards.iter().enumerate() {
                 let view = if last { card.views.len() - 1 } else { 0 };
                 // Of two texts with the same words the one that has kept its name is the same one.
-                let name = card.name().map(|name| renumbered(name, was.index, now.index));
+                let name = card.name().map(|name| renumbered(name, was.id, now.id));
                 let others = said.get(&card.known(view)).into_iter().flatten().filter(|right| card.is_like(view, &now.cards[**right], |own, other| own.told == other.told));
                 pairs.extend(others.map(|right| ((if card.gone { 2 } else { view }, name.as_deref() != now.cards[*right].name()), left, *right)));
             }
@@ -984,11 +987,11 @@ impl<'a> Matched<'a> {
     /// it any more. The name tells nothing (`None`) where the report did not make the entry, or where the changed slide has no list.
     fn entry(&self, id: &str) -> Option<Option<&'a Element>> {
         let own = entries::drawn(id).map(|(_, own)| own).filter(|_| entry(id).is_some())?;
-        let (element, place) = (self.was.element(id)?, renumbered(id, self.was.index, self.now.index));
+        let (element, place) = (self.was.element(id)?, renumbered(id, self.was.id, self.now.id));
         if let Some(next) = self.now.element(&place).filter(|next| kindred(element, next)) { return Some(Some(next)); }
         // A copy has a part of its own, which goes with the slide.
         if !element_list(&self.was.first.unwrap_or(self.was.drawing).0.elements).iter().any(|first| first.bounds().0 == id) { return None; }
-        let mut others = self.now.elements.iter().copied().filter(|other| { let id = other.bounds().0; designed_name(self.now.index, id).is_some() && entry(id).is_some() }).peekable();
+        let mut others = self.now.elements.iter().copied().filter(|other| { let id = other.bounds().0; designed_name(self.now.id, id).is_some() && entry(id).is_some() }).peekable();
         others.peek()?;
         Some(others.find(|other| entries::drawn(other.bounds().0).is_some_and(|(_, name)| name == own) && kindred(element, other)))
     }
@@ -1076,8 +1079,8 @@ impl<'a> Matched<'a> {
         let once = |side: &Side<'a>| { let mut found = side.elements.iter().copied().filter(alike); found.next().filter(|_| found.next().is_none()) };
         // What leads from one step to the next is called by its number, and these can have other places by now, or other names. What is said about it is about these two.
         // One design has a thin bar there and another one an arrow.
-        let joins = matches!(element, Element::Connector { start: Some(_), end: Some(_), .. }) || designed_name(self.was.index, id).is_some_and(|own| leads(self.was.layout, own));
-        if same && (joins && in_diagram(id).is_none() || entries::drawn(id).is_some_and(|(_, own)| own.contains(".to."))) {
+        let joins = matches!(element, Element::Connector { start: Some(_), end: Some(_), .. }) || designed_name(self.was.id, id).is_some_and(|own| leads(self.was.layout, own));
+        if same && (joins && in_diagram(self.was.id, id).is_none() || entries::drawn(id).is_some_and(|(_, own)| own.contains(".to."))) {
             let (next, steady) = self.followed();
             return next.get(id).filter(|next| steady.contains(next.as_str())).and_then(|next| self.now.element(next));
         }
@@ -1098,7 +1101,7 @@ impl<'a> Matched<'a> {
                 if !was.is_like(view, now, |own, other| own.preset == other.preset && own.shows(other)) || drawn(&own.parts) != drawn(others) { return None; }
                 own.parts.iter().position(|part| part.element.bounds().0 == id).map(|at| others[at].element).filter(icon)
             }),
-            None if data || picture || matches!(element, Element::Group { .. }) || in_diagram(id).is_some() => self.now.element(&renumbered(id, self.was.index, self.now.index)).filter(alike),
+            None if data || picture || matches!(element, Element::Group { .. }) || in_diagram(self.was.id, id).is_some() => self.now.element(&renumbered(id, self.was.id, self.now.id)).filter(alike),
             None => self.followed().0.get(id).and_then(|next| self.now.element(next)).filter(alike),
         };
         own.or_else(|| once(&self.was).and(once(&self.now)).filter(|_| data || picture))
@@ -1110,9 +1113,9 @@ impl<'a> Matched<'a> {
         let element = self.was.element(id)?;
         let framed = self.places.get(id).is_some_and(|card| matches!(self.was.cards[*card].place, Place::Frame(..)));
         let silent = |element: &Element| framed || !matches!(element, Element::Picture { .. } | Element::Group { .. }) && words(element).is_empty();
-        let own = renumbered(id, self.was.index, self.now.index);
+        let own = renumbered(id, self.was.id, self.now.id);
         // In a diagram with another definition it has the same number.
-        let same = |other: &&'a Element| in_diagram(&own).is_some_and(|own| in_diagram(other.bounds().0) == Some(own));
+        let same = |other: &&'a Element| in_diagram(self.now.id, &own).is_some_and(|own| in_diagram(self.now.id, other.bounds().0) == Some(own));
         let now = self.now.element(&own).or_else(|| self.entry(id).flatten()).or_else(|| self.now.elements.iter().copied().find(same));
         now.filter(|other| discriminant(*other) == discriminant(element) && silent(element) && silent(other))
     }
@@ -1120,7 +1123,7 @@ impl<'a> Matched<'a> {
     /// The order in which the changed slide is read if the old one was read as `read` says, and if it has an element in the place of each of these (`top`). Its cards are read
     /// in the order of the changed report. Only where somebody had put any of them in another order, and some stand elsewhere by now, all are read as before, wherever they are.
     pub(crate) fn order(&self, read: &[String], top: &[Element]) -> Option<Vec<String>> {
-        let places: Vec<String> = read.iter().map(|id| renumbered(id, self.was.index, self.now.index)).collect();
+        let places: Vec<String> = read.iter().map(|id| renumbered(id, self.was.id, self.now.id)).collect();
         let there: BTreeSet<&str> = top.iter().map(|element| element.bounds().0).collect();
         if places.len() != there.len() || !places.iter().all(|id| there.contains(id.as_str())) { return None; }
         let next = |id: &String| self.followed().0.get(id).map(String::as_str).filter(|next| there.contains(next));
@@ -1133,13 +1136,13 @@ impl<'a> Matched<'a> {
         let among = cards.iter().filter(|(card, moved)| *moved || kind(*card).is_some_and(|kind| kinds.contains(kind))).map(|(card, _)| *card);
         if among.filter(|card| seen.insert(*card)).collect::<Vec<_>>().is_sorted() { return Some(places); }
         // The number of a step stands in the frame of the slide, but it is read with its card.
-        let number = |index: usize, id: &str| matches!(place(index, id).0, Place::Frame("number", _)).then(|| id.split('-').filter_map(|step| step.parse().ok()).collect::<Vec<usize>>());
-        let (steps, own): (Vec<_>, Vec<_>) = read.iter().zip(&places).enumerate().partition(|(_, (id, _))| number(self.was.index, id).is_some());
+        let number = |slide: &str, id: &str| matches!(place(slide, id).0, Place::Frame("number", _)).then(|| designed_name(slide, id).unwrap_or(id).split('-').filter_map(|step| step.parse().ok()).collect::<Vec<usize>>());
+        let (steps, own): (Vec<_>, Vec<_>) = read.iter().zip(&places).enumerate().partition(|(_, (id, _))| number(self.was.id, id).is_some());
         let taken: BTreeSet<&str> = own.iter().filter_map(|(_, (id, _))| next(id)).collect();
         let mut free: Vec<&Element> = top.iter().filter(|element| !taken.contains(element.bounds().0)).collect();
         // What no old element has become is something new in its place, or the same part of a new card that takes the turn of one that is gone, or another line without words.
         let silent = |element: &Element| !matches!(element, Element::Picture { .. } | Element::Group { .. }) && words(element).is_empty();
-        let same_part = |own: &str, other: &str| matches!((place(self.was.index, own), place(self.now.index, other)), ((Place::Card(own, _), part), (Place::Card(other, _), another)) if own == other && part == another);
+        let same_part = |own: &str, other: &str| matches!((place(self.was.id, own), place(self.now.id, other)), ((Place::Card(own, _), part), (Place::Card(other, _), another)) if own == other && part == another);
         let (mut order, mut turns) = (vec![String::new(); read.len()], BTreeMap::new());
         for (turn, (id, place)) in own {
             let element = self.was.element(id)?;
@@ -1149,12 +1152,12 @@ impl<'a> Matched<'a> {
                 let at = at.or_else(|| free.iter().position(|other| kindred(element, other) && same_part(id, other.bounds().0))).or_else(|| free.iter().position(|other| silent(element) && silent(other)))?;
                 order[turn] = free.remove(at).bounds().0.to_owned();
             }
-            if let (true, (Place::Card(_, own), _), (Place::Card(_, now), _)) = (self.speaks(id), self::place(self.was.index, id), self::place(self.now.index, &order[turn])) { turns.insert(own, now); }
+            if let (true, (Place::Card(_, own), _), (Place::Card(_, now), _)) = (self.speaks(id), self::place(self.was.id, id), self::place(self.now.id, &order[turn])) { turns.insert(own, now); }
         }
         for (turn, (id, place)) in steps {
-            let own = number(self.was.index, id)?;
+            let own = number(self.was.id, id)?;
             let now = turns.get(&own).unwrap_or(&own);
-            let at = free.iter().position(|other| number(self.now.index, other.bounds().0).as_ref() == Some(now)).or_else(|| free.iter().position(|other| other.bounds().0 == place))?;
+            let at = free.iter().position(|other| number(self.now.id, other.bounds().0).as_ref() == Some(now)).or_else(|| free.iter().position(|other| other.bounds().0 == place))?;
             order[turn] = free.remove(at).bounds().0.to_owned();
         }
         free.is_empty().then_some(order)
@@ -1204,12 +1207,12 @@ impl<'a> Matched<'a> {
             let groups = was.elements.iter().filter_map(|element| match element { Element::Group { id, children, .. } if own.next.contains_key(id.as_str()) => Some(element_list(children)), _ => None });
             let inside: BTreeSet<&str> = groups.flatten().map(|child| child.bounds().0).collect();
             // What a corrected diagram consists of is known by its words: a preset has given it other IDs.
-            let redrawn = |id: &str| in_diagram(id).is_some_and(|(name, _)| inside.contains(id) || made.contains_key(name));
+            let redrawn = |id: &str| in_diagram(was.id, id).is_some_and(|(name, _)| inside.contains(id) || made.contains_key(name));
             // A deck that got another design by hand has the elements of the one before.
-            let reported = |id: &str| !redrawn(id) && (in_diagram(id).is_some() || !matches!(place(was.index, id).0, Place::Named(_)) || designed_name(was.index, id).is_some_and(|name| SPOKEN.contains(&name)));
+            let reported = |id: &str| !redrawn(id) && (in_diagram(was.id, id).is_some() || !matches!(place(was.id, id).0, Place::Named(_)) || designed_name(was.id, id).is_some_and(|name| SPOKEN.contains(&name)));
             for (sure, known) in [(false, &redrawn as &dyn Fn(&str) -> bool), (true, &reported)] {
                 let before = Sheet::of(was, was.drawing, known, &|id| !own.next.contains_key(id));
-                let after = Sheet::of(was, first, &|id| sure || in_diagram(id).is_some(), &|id| !own.taken.contains(id));
+                let after = Sheet::of(was, first, &|id| sure || in_diagram(was.id, id).is_some(), &|id| !own.taken.contains(id));
                 own.follow(&before, &after, &str::to_owned, sure);
             }
             if was.elements.iter().map(|element| element.bounds().0).any(|id| redrawn(id) && (corrected(id) || !made.contains_key(id))) { direct = self.direct(&redrawn, &loose); }
@@ -1222,7 +1225,7 @@ impl<'a> Matched<'a> {
         // An entry that somebody has added to a diagram is not one of the others with new words.
         let added = direct.iter().filter(|(id, _)| !own.next.contains_key(**id)).map(|(_, next)| *next).collect();
         let mut next = Found { taken: added, ..Found::default() };
-        next.follow(&before, &after, &|id| renumbered(id, was.index, now.index), false);
+        next.follow(&before, &after, &|id| renumbered(id, was.id, now.id), false);
         // What a diagram says on the slide counts more than what its report has said.
         let known: BTreeSet<&str> = direct.values().copied().collect();
         let others = own.next.iter().filter(|(id, _)| !direct.contains_key(**id)).filter_map(|(id, first)| Some((*id, *next.next.get(first)?))).filter(|(_, next)| !known.contains(next));
@@ -1234,7 +1237,7 @@ impl<'a> Matched<'a> {
     /// the changed one may have it. `redrawn` tells which elements are part of the diagram, and `loose` has the entries that were added.
     fn direct(&self, redrawn: &dyn Fn(&str) -> bool, loose: &BTreeSet<&'a str>) -> BTreeMap<&'a str, &'a str> {
         let (was, now) = (&self.was, &self.now);
-        let (all, drawn, renamed) = (|_: &str| true, |id: &str| in_diagram(id).is_some(), |id: &str| renumbered(id, was.index, now.index));
+        let (all, drawn, renamed) = (|_: &str| true, |id: &str| in_diagram(now.id, id).is_some(), |id: &str| renumbered(id, was.id, now.id));
         let [own, others] = [(was, redrawn), (now, &drawn as &dyn Fn(&str) -> bool)].map(|(side, part)| side.elements.iter().copied().filter(|element| part(element.bounds().0)).collect::<Vec<_>>());
         // The same definition gives the same elements with the same IDs. An arrow in a graph can have its ID and other ends by now, and what is said about it is about these two.
         let ends = |element: &'a Element| match element { Element::Connector { start, end, .. } => [start, end].map(|end| end.as_ref().map(|end| end.element_id.as_str())), _ => [None; 2] };
@@ -1273,13 +1276,20 @@ mod tests {
             // Copies, what stands on another slide and everything that somebody has named.
             ("s2-column-1-copy", (Place::Named("s2-column-1-copy"), 0)), ("s2-title-copy", (Place::Named("s2-title-copy"), 0)), ("s1-column-1", (Place::Named("s1-column-1"), 0)),
             ("copy-1a2b3c4d", (Place::Named("copy-1a2b3c4d"), 0)), ("s2", (Place::Named("s2"), 0)), ("-", (Place::Named("-"), 0)), ("metric-value-x", (Place::Named("metric-value-x"), 0)),
-        ] { assert_eq!(place(1, id), expected, "{id}"); }
+        ] { assert_eq!(place("s2", id), expected, "{id}"); }
+        // The ID of a section can look like a digest, or be the first word of a name in the fixed layouts.
+        for (slide, id, expected) in [
+            ("q-2026010203", "q-2026010203-title", (Place::Frame("title", "q-2026010203-title"), 0)), ("q-2026010203", "q-2026010203-primary-4f0c2a9b1e-7", (Place::Diagram("q-2026010203-primary"), 7)),
+            ("costs-2027", "costs-2027-column-1-head", card("column", &[1], "head")), ("costs", "costs-2027-column-1", (Place::Named("costs-2027-column-1"), 0)),
+            ("process", "process-text-1", card("process", &[1], "")),
+            ("body", "body-0", card("body", &[0], "")), ("number", "number-0", (Place::Frame("number", "number-0"), 0)), ("number", "number-number", (Place::Frame("number", "number-number"), 0)), ("data", "data-table", (Place::Named("data-table"), 0)),
+        ] { assert_eq!(place(slide, id), expected, "{slide}: {id}"); }
         for (id, expected) in [("s2-title", Some("title")), ("s2-primary.i3.text", Some("primary.i3.text")), ("s2-", Some("")), ("s12-title", None), ("s02-title", None), ("s-title", None), ("slide-2", None), ("s2.title", None), ("copy", None)] {
-            assert_eq!(designed_name(1, id), expected, "{id}");
+            assert_eq!(designed_name("s2", id), expected, "{id}");
         }
         // A diagram can have more elements than a card has roles.
         for (id, expected) in [("s2-column-1-value", Some((Place::Card("column", vec![1]), "value"))), ("s2-column-1", None), ("s2-primary-4f0c2a9b1e-57", None), ("mine-4f0c2a9b1e-1", None)] {
-            assert_eq!(figure(1, id), expected, "{id}");
+            assert_eq!(figure("s2", id), expected, "{id}");
         }
     }
 }

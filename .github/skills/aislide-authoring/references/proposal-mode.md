@@ -135,10 +135,10 @@ five.
   `needs_user` with your question or the reason you changed nothing. If the
   user has edited a comment or replied since you read it, the call is refused:
   read the comments again. Read them again, too, once `compile_report` with
-  `deck_id` has made the slides anew: the IDs in them belong to other slides
-  and elements then. A comment is the user's request, not a verified
-  fact: a request for a number or a source that the material lacks gets
-  `needs_user`, never an invented value. A resolved comment is the user's.
+  `deck_id` has made the slides anew: a slide keeps its ID, but the IDs of
+  elements can belong to others then. A comment is the user's request, not a
+  verified fact: a request for a number or a source that the material lacks
+  gets `needs_user`, never an invented value. A resolved comment is the user's.
 - A request may carry `parts`: up to three `part_catalog` presets that the
   user chose from sample pictures. Read each with `part_catalog` and
   `preset_id`, and use them as the text of the request says: redraw, add or

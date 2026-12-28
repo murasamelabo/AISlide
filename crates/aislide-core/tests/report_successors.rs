@@ -31,7 +31,7 @@ fn changed(document: &Value, section: &Value, design: Option<&str>) -> Value {
 
 /// The presentation after an edit by hand.
 fn edited(document: &Value, request: Value) -> Value {
-    let output = run(with(json!({"document": document, "expected_revision": document["revision"], "slide_id": "slide-1"}), request));
+    let output = run(with(json!({"document": document, "expected_revision": document["revision"], "slide_id": "s1"}), request));
     output.get("document").unwrap_or_else(|| &output["transaction"]["document"]).clone()
 }
 
@@ -67,7 +67,7 @@ fn told(element: &Value) -> String {
 
 /// Every element of the slide with its successor, by what they say. The one that has none has nothing behind it, and no two have the same one.
 fn goes(case: &str, document: &Value, output: &Value) -> Vec<[String; 2]> {
-    let (now, successors) = (elements(&output["document"]), output["successors"]["slide-1"]["elements"].as_object().unwrap_or_else(|| panic!("{case}: the slide is gone")));
+    let (now, successors) = (elements(&output["document"]), output["successors"]["s1"]["elements"].as_object().unwrap_or_else(|| panic!("{case}: the slide is gone")));
     let reached: BTreeSet<&str> = successors.values().map(|id| id.as_str().unwrap()).collect();
     assert_eq!(reached.len(), successors.len(), "{case}: two elements have the same successor: {successors:?}");
     let next = |id: &str| successors.get(id).map(|next| told(now.iter().find(|element| element["id"] == *next).unwrap_or_else(|| panic!("{case}: {next} is not on the slide"))));
@@ -97,7 +97,7 @@ fn picture(width: u32, height: u32, alt: &str) -> Value {
 /// pictures of an entry go along as its next form has.
 fn follow(case: &str, document: &Value, output: &Value, expected: &[[&str; 2]]) {
     goes(case, document, output);
-    let successors = &output["successors"]["slide-1"]["elements"];
+    let successors = &output["successors"]["s1"]["elements"];
     let about = |document: &Value, name: &str, field: &str| -> Vec<String> {
         let named = |text: &str| !name.is_empty() && text.split(|sign: char| !sign.is_alphanumeric()).any(|word| word == name);
         elements(document).into_iter().filter(|element| element[field].as_str().is_some_and(named)).map(|element| id(element).to_owned()).collect()
@@ -179,7 +179,7 @@ fn the_band_of_a_lane_goes_with_its_name() {
         let output = changed(&document, &swimlane(lanes), None);
         goes(case, &document, &output);
         for what in ["g-lane", "n-lane-label"] {
-            let found: Vec<Option<&str>> = (0..start.len()).map(|lane| output["successors"]["slide-1"]["elements"][part(&document, what, lane)].as_str()).collect();
+            let found: Vec<Option<&str>> = (0..start.len()).map(|lane| output["successors"]["s1"]["elements"][part(&document, what, lane)].as_str()).collect();
             let next: Vec<Option<String>> = expected.iter().map(|lane| lane.map(|lane| part(&output["document"], what, lane))).collect();
             assert_eq!(found, next.iter().map(Option::as_deref).collect::<Vec<_>>(), "{case}: {what}");
         }
@@ -350,7 +350,7 @@ fn the_slides_of_a_long_table_stay_when_it_gets_one_more() {
     let document = run(json!({"op": "new_document", "id": "report", "deck": compiled["deck"], "report": before}));
     let output = run(json!({"op": "update_report", "document": document, "expected_revision": document["revision"], "report": after, "successors": true}));
     let place = |slide: &str| output["document"]["deck"]["slides"].as_array().unwrap().iter().position(|next| next["id"] == output["successors"][slide]["slide_id"]);
-    assert_eq!(["slide-1", "slide-2", "slide-3"].map(place), [Some(0), Some(1), Some(2)]);
+    assert_eq!(["s1", "s2", "s3"].map(place), [Some(0), Some(1), Some(2)]);
 }
 
 /// In the layout without a design an element is named by its place alone, and so is a text beside the cards. Such a name tells nothing where the words are somewhere else.
@@ -522,7 +522,7 @@ fn an_icon_stays_with_its_card() {
     ] {
         let output = changed(&document, &columns(after), None);
         goes(case, &document, &output);
-        let found = [1, 2, 3].map(|number| output["successors"]["slide-1"]["elements"][format!("s1-column-{number}-icon")].as_str());
+        let found = [1, 2, 3].map(|number| output["successors"]["s1"]["elements"][format!("s1-column-{number}-icon")].as_str());
         assert_eq!(found, expected, "{case}");
     }
 }
@@ -582,7 +582,7 @@ fn what_stands_in_the_row_of_a_name_goes_with_it() {
         for after in [&[names, storage, access][..], &[names, access], &[order, storage, names, access]] {
             let output = changed(&document, &slide(after), None);
             goes(what, &document, &output);
-            let successors = &output["successors"]["slide-1"]["elements"];
+            let successors = &output["successors"]["s1"]["elements"];
             for name in [storage, names, access] {
                 let own = row(&document, name);
                 let next: Vec<Option<&str>> = own.iter().map(|id| successors[id].as_str()).collect();
@@ -654,7 +654,7 @@ fn words_that_stand_there_several_times_go_with_the_name_above_them() {
         goes(case, &document, &output);
         let now = written(&output["document"]);
         for (id, was) in written(&document) {
-            let next = output["successors"]["slide-1"]["elements"][&id].as_str().map(|next| now.iter().find(|(id, _)| id == next).unwrap_or_else(|| panic!("{case}: {next} says nothing")).1.clone());
+            let next = output["successors"]["s1"]["elements"][&id].as_str().map(|next| now.iter().find(|(id, _)| id == next).unwrap_or_else(|| panic!("{case}: {next} says nothing")).1.clone());
             assert_eq!(next, now.iter().find(|(_, next)| *next == was).map(|_| was.clone()), "{case}: {was:?}");
         }
     }
@@ -726,7 +726,7 @@ fn tasks(list: &[[&str; 4]]) -> Value {
 
 /// The elements of a diagram that are like this, each with the ID of its successor.
 fn reached<'a>(document: &'a Value, output: &'a Value, like: fn(&Value) -> bool) -> Vec<(&'a Value, Option<&'a str>)> {
-    let successors = &output["successors"]["slide-1"]["elements"];
+    let successors = &output["successors"]["s1"]["elements"];
     drawing(document).into_iter().filter(|element| like(element)).map(|element| (element, successors[id(element)].as_str())).collect()
 }
 
@@ -1113,7 +1113,7 @@ fn the_box_of_a_step_stays_when_its_explanation_goes_or_comes() {
     let cards = |second: Value| json!({"title": "Reasons", "layout": "columns", "items": [entry("Storage"), with(json!({"label": "Names"}), second), entry("Access")]});
     let document = made(&cards(json!({})), Some("dynamic"));
     let output = changed(&document, &cards(json!({"detail": "Names says why."})), None);
-    assert_eq!(output["successors"]["slide-1"]["elements"]["s1-column-2"], "s1-column-2");
+    assert_eq!(output["successors"]["s1"]["elements"]["s1-column-2"], "s1-column-2");
 }
 
 /// Marks have no words. Where one list gets another entry, or the value of a bar is zero and no bar is drawn, those that are left do not go to the next ones.
@@ -1204,7 +1204,7 @@ fn a_point_of_a_group_that_is_gone_is_none_of_a_new_group() {
             let output = changed(&document, &quarters(preset, points, after), None);
             let now = listed(&output["document"]);
             for (element, own) in listed(&document) {
-                let next = output["successors"]["slide-1"]["elements"][&element].as_str().map(|next| &now.iter().find(|(other, _)| other == next).unwrap().1);
+                let next = output["successors"]["s1"]["elements"][&element].as_str().map(|next| &now.iter().find(|(other, _)| other == next).unwrap().1);
                 assert_eq!(next, Some(&own).filter(|(heading, _)| after.contains(&heading.as_str())), "{preset}, {after:?}: {own:?}");
             }
         }
@@ -1234,7 +1234,7 @@ fn a_copy_takes_nothing_from_the_entries_of_the_report() {
     let corrected = edited(&copied, json!({"op": "update_part", "id": root, "spec": spec}));
     let output = changed(&corrected, &with(agenda(&NAMES[..3]), json!({"source": "The teams"})), None);
     goes("a copy behind the agenda", &corrected, &output);
-    let successors = output["successors"]["slide-1"]["elements"].as_object().unwrap();
+    let successors = output["successors"]["s1"]["elements"].as_object().unwrap();
     let within = format!("{}.", root.as_str().unwrap());
     let own: Vec<&str> = elements(&document).into_iter().map(id).filter(|name| name.starts_with(&within)).collect();
     assert!(own.len() > 6, "{own:?}");

@@ -221,7 +221,9 @@ fn a_copy_of_a_list_from_a_report_is_changed_on_its_own() {
     let document = run(json!({"op":"new_document","id":"report","deck":compiled["deck"],"report":compiled["report"],"parts":compiled["parts"]})).unwrap();
     let root = document["parts"][0]["element_id"].as_str().unwrap();
     assert_eq!(entries(&document, root), "i2 i3 i4");
-    let copied = run(json!({"op":"edit_elements","document":document,"expected_revision":document["revision"],"slide_id":"slide-1","operations":[{"op":"duplicate","id":root,"new_id":"copy"}]})).unwrap()["document"].clone();
+    // The slide has the ID of its section.
+    let update = |id: &str, spec: &Value| { let mut operation = update(id, spec); operation["slide_id"] = json!("s1"); operation };
+    let copied = run(json!({"op":"edit_elements","document":document,"expected_revision":document["revision"],"slide_id":"s1","operations":[{"op":"duplicate","id":root,"new_id":"copy"}]})).unwrap()["document"].clone();
     assert_eq!((entries(&copied, "copy").as_str(), copied["report"].is_object()), ("i2 i3 i4", true));
     let mut other = document["parts"][0]["spec"].clone();
     other["data"]["items"][1] = json!({"label":"Make"});

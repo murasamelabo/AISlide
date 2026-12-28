@@ -12,7 +12,7 @@ fn authored() -> Value {
     deck["design"]["theme"]["fonts"]["major"] = json!("Arial");
     let shape = execute_request(json!({"op":"create_object","id":"native-ellipse","kind":"shape","preset":"ellipse"})).unwrap();
     deck["slides"][1]["elements"].as_array_mut().unwrap().push(shape);
-    execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"slide-3","layout_id":"title-content"})).unwrap()
+    execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"s3","layout_id":"title-content"})).unwrap()
 }
 
 fn exported(deck: Value) -> Vec<u8> {

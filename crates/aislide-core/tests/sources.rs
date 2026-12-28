@@ -70,6 +70,14 @@ fn mapped_data_report_binds_chart_values_to_exact_source_cells() {
     let bindings = result["bindings"].as_array().unwrap();
     assert!(bindings.iter().any(|binding| binding["locator"] == "record:4/column:2" && binding["value"] == 12.0 && binding["source_id"] == source["id"]));
     assert!(bindings.iter().any(|binding| binding["element_id"] == "data-table" && binding["field"] == "/rows/3/1" && binding["locator"] == "record:4/column:2" && binding["value"] == "12"));
+    // Each of them names the slide by the ID of its section, and the value stands there.
+    let slides = result["compiled"]["deck"]["slides"].as_array().unwrap();
+    for binding in bindings {
+        let at = slides.iter().position(|slide| slide["id"] == binding["slide_id"]).unwrap_or_else(|| panic!("{binding}"));
+        assert_eq!(result["report"]["sections"][at]["id"], binding["slide_id"]);
+        let element = slides[at]["elements"].as_array().unwrap().iter().find(|element| element["id"] == binding["element_id"]).unwrap();
+        assert_eq!(element.pointer(binding["field"].as_str().unwrap()), Some(&binding["value"]), "{binding}");
+    }
     let mut changed = source.clone();
     changed["tables"][0]["rows"][0][1] = json!("999");
     assert!(execute_request(json!({"op":"data_report","source":changed,"mapping":mapping()})).is_err());

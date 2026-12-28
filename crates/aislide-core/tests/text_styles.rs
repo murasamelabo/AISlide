@@ -84,7 +84,7 @@ fn exported() -> &'static [u8] {
         let compiled = execute_request(json!({"op":"compile","report":execute_request(json!({"op":"sample"})).unwrap()})).unwrap();
         let mut deck = compiled["deck"].clone();
         deck["design"] = execute_request(json!({"op":"design_defaults"})).unwrap();
-        let deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"slide-3","layout_id":"title-content"})).unwrap();
+        let deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"s3","layout_id":"title-content"})).unwrap();
         STANDARD.decode(execute_request(json!({"op":"export","deck":deck})).unwrap()["base64"].as_str().unwrap()).unwrap()
     })
 }

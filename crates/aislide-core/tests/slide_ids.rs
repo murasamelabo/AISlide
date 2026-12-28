@@ -27,6 +27,8 @@ fn import(document: &Value, source: &Value) -> Value {
 
 fn ids(document: &Value) -> Vec<&str> { document["deck"]["slides"].as_array().unwrap().iter().map(|slide| slide["id"].as_str().unwrap()).collect() }
 
+fn section_ids(document: &Value) -> Vec<&str> { document["report"]["sections"].as_array().unwrap().iter().map(|section| section["id"].as_str().unwrap()).collect() }
+
 fn save(document: &Value) -> Value { run(json!({"op":"export_presentation","document":document})).unwrap()["base64"].clone() }
 
 fn open(base64: &Value) -> Value { run(json!({"op":"open_presentation","id":"opened","base64":base64})).unwrap()["document"].clone() }
@@ -188,24 +190,119 @@ fn a_report_gets_shorter_and_longer_again() {
         run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report,"remove":remove})).unwrap()["document"].clone()
     };
     let sections = made["report"]["sections"].as_array().unwrap();
-    let named = |document: &Value| document["report"]["sections"].as_array().unwrap().iter().map(|section| section["id"].clone()).collect::<Vec<_>>();
-    assert_eq!(named(&made), ["s1", "s5", "s9"]);
+    assert_eq!((ids(&made), section_ids(&made)), (vec!["s1", "s5", "s9"], vec!["s1", "s5", "s9"]));
     let short = update(&made, &sections[..2], json!(["s9"]));
-    assert_eq!((ids(&short), &short["ids"]), (vec!["slide-1", "slide-2"], &json!({"last":12,"retired":["slide-3"]})));
-    refused(edit(&short, json!([{"op":"insert","id":"slide-3","title":"Own"}])), "slide-3");
-    // The section is a new one, though its slide has the name that goes by the place.
+    assert_eq!((ids(&short), &short["ids"]), (vec!["s1", "s5"], &json!({"last":12})));
+    refused(edit(&short, json!([{"op":"insert","id":"s9","title":"Own"}])), "s9");
+    // The section is a new one, whatever it says and wherever it stands, and so is its slide.
     let long = update(&short, &[&sections[..2], &[serde_json::to_value(&report(3).sections[2]).unwrap()]].concat(), json!([]));
-    assert_eq!((ids(&long), &long["ids"], named(&long)), (vec!["slide-1", "slide-2", "slide-3"], &json!({"last":12}), vec![json!("s1"), json!("s5"), json!("s13")]));
+    assert_eq!((ids(&long), &long["ids"], section_ids(&long)), (vec!["s1", "s5", "s13"], &json!({"last":12}), vec!["s1", "s5", "s13"]));
     // The slides that are added by hand end the link to the report, and get none of its ids.
     let own = edited(&long, json!([{"op":"insert","title":"Own"}]));
     assert!(ids(&own).contains(&"s17") && own["report"].is_null(), "{:?}", ids(&own));
 
-    // A client can bring the slides together with their report. It is the same while the presentation has the slides of its report, and only then.
+    // A client that brings the slides together with their report does not bring the removed ones back.
     let bring = |document: &Value| transact(document, json!([{"op":"replace","path":"/deck","value":made["deck"]}, {"op":"add","path":"/report","value":made["report"]}]));
-    assert_eq!(ids(&bring(&short).unwrap()["document"]), ["slide-1", "slide-2", "slide-3"]);
-    let cut = edited(&made, json!([{"op":"remove","slide_id":"slide-3"}]));
+    let cut = edited(&made, json!([{"op":"remove","slide_id":"s9"}]));
     assert!(cut["report"].is_null());
-    refused(bring(&cut), "slide-3");
+    for (document, gone) in [(&short, "s9"), (&cut, "s1")] { let error = bring(document).unwrap_err(); assert!(error.contains(&format!("ID_RETIRED: \"{gone}\"")), "{error}"); }
+    assert_eq!(ids(&bring(&made).unwrap()["document"]), ["s1", "s5", "s9"]);
+}
+
+fn page(title: &str) -> Value { json!({"title":title,"layout":"statement","body":[format!("What there is to say about {title}.")]}) }
+
+fn written(sections: Value) -> Value { json!({"title":"Synthetic","subtitle":"","period":"2026","source":"Synthetic example","sections":sections}) }
+
+/// A presentation made from these sections in this design or in none, with the report as its author wrote it.
+fn reported(sections: Value, design: Option<&str>) -> Value {
+    let compiled = run(json!({"op":"compile","report":written(sections.clone()),"options":{"design_preset":design}})).unwrap();
+    run(json!({"op":"new_document","id":"report","deck":compiled["deck"],"report":written(sections),"parts":compiled.get("parts").cloned().unwrap_or(json!([]))})).unwrap()
+}
+
+/// The presentation after a change of its sections.
+fn changed(document: &Value, change: impl FnOnce(&mut Vec<Value>)) -> Result<Value, String> {
+    let mut report = document["report"].clone();
+    change(report["sections"].as_array_mut().unwrap());
+    run(json!({"op":"update_report","document":document,"expected_revision":document["revision"],"report":report}))
+}
+
+#[test]
+fn a_slide_of_a_report_keeps_its_id_and_its_comment_behind_a_new_one() {
+    for design in [None, Some("trust")] {
+        let made = reported(json!([page("Costs"), page("Team")]), design);
+        assert_eq!(ids(&made), ["s1", "s2"], "{design:?}");
+        let comment = json!({"id":"one","author":"Reviewer","initials":"R","timestamp":"2026-12-01T09:00:00Z","text":"Please check","x":10,"y":10});
+        let noted = run(json!({"op":"add_comment","document":made,"expected_revision":0,"slide_id":"s1","comment":comment})).unwrap()["document"].clone();
+        let output = changed(&noted, |sections| sections.insert(0, page("Dates"))).unwrap();
+        let document = &output["document"];
+        assert_eq!((ids(document), &document["deck"]["slides"][1]["title"]), (vec!["s3", "s1", "s2"], &json!("Costs")), "{design:?}");
+        assert_eq!(document["deck"]["slides"][1]["review"]["comments"][0]["id"], "one", "{design:?}");
+        let undone = undo(&output);
+        assert_eq!((ids(&undone["document"]), &undone["document"]["hash"]), (vec!["s1", "s2"], &noted["hash"]), "{design:?}");
+    }
+}
+
+#[test]
+fn the_name_of_a_section_is_the_id_of_its_slide() {
+    // The second name can be taken for what stands in the names of a diagram.
+    let named = |id: &str, title: &str| { let mut section = page(title); section["id"] = json!(id); section };
+    let made = reported(json!([named("costs-2027", "Costs"), named("q-2026010203", "Team")]), Some("trust"));
+    assert_eq!(ids(&made), ["costs-2027", "q-2026010203"]);
+    assert!(elements(&made, 0).contains(&"costs-2027-title") && elements(&made, 1).contains(&"q-2026010203-statement"), "{:?} {:?}", elements(&made, 0), elements(&made, 1));
+    let described = run(json!({"op":"set_accessibility","document":made,"expected_revision":0,"slide_id":"q-2026010203","element_id":"q-2026010203-statement","metadata":{"description":"Who is there"}})).unwrap()["document"].clone();
+    let turned = changed(&described, |sections| sections.reverse()).unwrap()["document"].clone();
+    assert_eq!((ids(&turned), &turned["deck"]["slides"][0]["review"]), (vec!["q-2026010203", "costs-2027"], &described["deck"]["slides"][1]["review"]));
+}
+
+#[test]
+fn only_the_slides_of_its_sections_belong_to_a_report() {
+    let made = reported(json!([page("Costs"), page("Team")]), Some("trust"));
+    // Its author has not given ids. It gets those that its slides have.
+    assert_eq!(section_ids(&made), ["s1", "s2"]);
+    assert!(changed(&made, |_| {}).is_ok());
+    let mut turned = made["deck"].clone();
+    turned["slides"].as_array_mut().unwrap().swap(0, 1);
+    for (deck, report) in [(deck("other")["deck"].clone(), written(json!([page("Costs")]))), (turned, made["report"].clone())] {
+        let document = run(json!({"op":"new_document","id":"other","deck":deck,"report":report})).unwrap();
+        let error = changed(&document, |_| {}).unwrap_err();
+        assert!(error.contains("this presentation was not made from a report, or an earlier version of AISlide made it"), "{error}");
+    }
+    // Slides of another origin do not come with other words for the report.
+    let mut other = made["report"].clone();
+    other["sections"][0]["title"] = json!("All costs");
+    let error = transact(&made, json!([{"op":"replace","path":"/deck","value":deck("own")["deck"]}, {"op":"replace","path":"/report","value":other}])).unwrap_err();
+    assert!(error.contains("REPORT_SECTIONS_ALONE") && error.contains("a report with slides of its own becomes a new document"), "{error}");
+}
+
+/// Studio opens a compiled report as a new presentation where the core says `ID_RETIRED`.
+#[test]
+fn slides_do_not_get_the_ids_of_a_report_that_did_not_make_the_ones_before() {
+    let made = reported(json!([page("Costs"), page("Team")]), Some("trust"));
+    let mut before = made["deck"].clone();
+    for (at, id) in ["slide-1", "slide-2"].into_iter().enumerate() { before["slides"][at]["id"] = json!(id); }
+    let document = run(json!({"op":"new_document","id":"before","deck":before,"report":made["report"]})).unwrap();
+    refused(transact(&document, json!([{"op":"replace","path":"/deck","value":made["deck"]}, {"op":"add","path":"/report","value":made["report"]}])), "s1");
+}
+
+#[test]
+fn a_transaction_can_bring_slides_with_a_report_that_has_no_ids() {
+    let report = written(json!([page("Costs"), page("Team")]));
+    let compiled = run(json!({"op":"compile","report":report})).unwrap();
+    let bring = |document: &Value| transact(document, json!([{"op":"replace","path":"/deck","value":compiled["deck"]}, {"op":"add","path":"/report","value":report}]));
+    let brought = bring(&deck("brought")).unwrap()["document"].clone();
+    assert_eq!((ids(&brought), &brought["report"]), (vec!["s1", "s2"], &compiled["report"]));
+    assert_eq!(ids(&changed(&brought, |sections| sections.insert(0, page("Dates"))).unwrap()["document"]), ["s3", "s1", "s2"]);
+    // Where one of these slides was removed, they do not come again.
+    let error = bring(&edited(&brought, json!([{"op":"remove","slide_id":"s2"}]))).unwrap_err();
+    assert!(error.contains("ID_RETIRED") && error.contains("make a new document"), "{error}");
+}
+
+#[test]
+fn a_saved_report_without_a_design_opens_with_the_ids_of_its_sections() {
+    let saved = save(&reported(json!([page("Costs"), page("Team")]), None));
+    let opened = open(&saved);
+    assert_eq!((ids(&opened), opened.get("ids")), (vec!["s1", "s2"], None));
+    assert_eq!(save(&opened), saved, "a save without an edit");
 }
 
 #[test]

@@ -963,7 +963,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 	// What the assistant reads about a comment: where it is now, and the thread. The version names the request that an answer is for.
 	// The path and the frame of an element are those of now, so that a group made since names it; an element that is gone keeps the path
 	// it had when the user commented. Its type and label stay those that the user saw. A comment on the whole deck names no slide, and one
-	// whose slide or element a rebuild of the deck left out names none either: another one may have the ID by now (settle).
+	// whose slide or element a rebuild of the deck left out names none either: another element may have the ID by now (settle).
 	function forAssistant(comment, slides) {
 		const deckWide = comment.slide_id === null;
 		const slide = deckWide ? undefined : slides.get(comment.slide_id);

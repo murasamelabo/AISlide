@@ -70,6 +70,58 @@ test('a draft with the IDs of removed slides becomes a new presentation', async 
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
 });
 
+test('a longer draft than the one before becomes a new presentation, for its slides would have the IDs of removed ones', async ({ page }) => {
+  const draft = async (slides: string) => {
+    await page.getByLabel('Slide count', { exact: true }).fill(slides);
+    await page.getByLabel('Brief', { exact: true }).fill('Prepare a concise data report');
+    await page.getByRole('button', { name: 'Generate draft', exact: true }).click();
+    await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
+  };
+  await draft('3');
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(3);
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Generate with AI', exact: true }).click();
+  await draft('4');
+  await page.getByRole('dialog', { name: 'Unsaved changes', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(4);
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+});
+
+test('a draft becomes a new presentation once the slides are no longer those of their report', async ({ page }) => {
+  await page.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  // All slides of the report are still there, but it is gone, and with it the IDs of its items.
+  await page.getByRole('button', { name: 'New slide', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(13);
+  await page.getByRole('button', { name: 'Generate with AI', exact: true }).click();
+  await page.getByLabel('Slide count', { exact: true }).fill('3');
+  await page.getByLabel('Brief', { exact: true }).fill('Prepare a concise data report');
+  await page.getByRole('button', { name: 'Generate draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Unsaved changes', exact: true }).getByRole('button', { name: 'Discard changes', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(3);
+  await expect(page.locator('.document-name strong')).toHaveText('Fixture-generated analysis');
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+});
+
+test('a draft becomes a new presentation where the report did not make the slides', async ({ page }) => {
+  await page.route('**/api/core', async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op !== 'new_document') return route.fallback();
+    body.deck.slides.forEach((slide: { id: string }, index: number) => { slide.id = `slide-${index + 1}`; });
+    await route.continue({ postData: JSON.stringify(body) });
+  });
+  await openSample(page);
+  await page.unroute('**/api/core');
+  await page.getByRole('button', { name: 'Generate with AI', exact: true }).click();
+  await page.getByLabel('Slide count', { exact: true }).fill('3');
+  await page.getByLabel('Brief', { exact: true }).fill('Prepare a concise data report');
+  await page.getByRole('button', { name: 'Generate draft', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(3);
+  await expect(page.locator('.document-name strong')).toHaveText('Fixture-generated analysis');
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+});
+
 test('invalid model output preserves the existing presentation', async ({ page }) => {
   await page.getByLabel('Brief', { exact: true }).fill('FAIL_INVALID_JSON');
   await page.getByRole('button', { name: 'Generate draft', exact: true }).click();

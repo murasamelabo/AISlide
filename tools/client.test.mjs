@@ -2363,25 +2363,25 @@ test('a changed report tells a caller who asks for it which slide and which elem
   }
   const updated = await session.updateReport(changed, { successors: true, remove });
   assert.deepEqual([sent.at(-1).successors, updated.document.hash, updated.issues.map(({ code }) => code)], [true, session.document.hash, ['FONT_PARITY_UNVERIFIED']]);
-  // The costs are on slide-2 now, where the training was, and the training is on no slide any more.
+  // The costs are on the second slide now, where the training was, under the ID that they had. The training is on no slide any more.
   const { successors } = updated;
-  assert.deepEqual([Object.keys(successors), successors['slide-1'].slide_id, successors['slide-2']], [['slide-1', 'slide-2'], 'slide-2', null]);
+  assert.deepEqual([Object.keys(successors), successors.s1.slide_id, successors.s2], [['s1', 's2'], 's1', null]);
   const texts = ({ elements }) => elements.filter(({ type, id }) => type === 'text' && !id.endsWith('-page')).map(({ id, text }) => [id, text]);
   const now = new Map(texts(updated.document.deck.slides[1]));
   assert.ok(texts(before[0]).some(([, text]) => text === 'Licenses are paid for each user.'));
-  assert.deepEqual(texts(before[0]).map(([id]) => now.get(successors['slide-1'].elements[id])), texts(before[0]).map(([, text]) => text));
+  assert.deepEqual(texts(before[0]).map(([id]) => now.get(successors.s1.elements[id])), texts(before[0]).map(([, text]) => text));
 
   // An undo and a redo over it say the same for their way, in a recovered session too, and other steps say nothing.
   assert.equal(session.remade, null);
-  await session.updateNotes('slide-1', 'Synthetic notes');
+  await session.updateNotes('s1', 'Synthetic notes');
   for (const history of [session, await client.recoverSession(session.recoveryEnvelope)]) {
     const said = [];
     for (const step of ['undo', 'undo', 'redo', 'redo']) { await history[step](); said.push(history.remade); }
     const [notes, back, there, again] = said;
-    assert.deepEqual([notes, again, there], [null, null, { names: { 'slide-1': successors['slide-1'] } }]);
-    assert.deepEqual([Object.keys(back.names), back.names['slide-2'].slide_id], [['slide-2'], 'slide-1']);
-    assert.deepEqual(Object.entries(back.names['slide-2'].elements).map(([id, former]) => [former, id]).sort(), Object.entries(successors['slide-1'].elements).sort());
-    await history.updateNotes('slide-1', 'Other notes');
+    assert.deepEqual([notes, again, there], [null, null, { names: { s1: successors.s1 } }]);
+    assert.deepEqual([Object.keys(back.names), back.names.s1.slide_id], [['s1'], 's1']);
+    assert.deepEqual(Object.entries(back.names.s1.elements).map(([id, former]) => [former, id]).sort(), Object.entries(successors.s1.elements).sort());
+    await history.updateNotes('s1', 'Other notes');
     assert.equal(history.remade, null);
   }
   // Without the successors the session knows only that there was a change of the report.

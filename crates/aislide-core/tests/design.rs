@@ -166,7 +166,7 @@ fn native_masters_layouts_and_theme_are_editable_package_parts() {
     design["theme"]["fonts"]["major"] = json!("Arial");
     design["masters"][0]["elements"] = json!([{"type":"text","id":"company-footer","x":64,"y":665,"width":700,"height":30,"text":"Company master","font_size":14,"color":"@accent1","bold":false}]);
     let deck = execute_request(json!({"op":"update_design","deck":sample(),"design":design})).unwrap();
-    let deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"slide-1","layout_id":"title-content"})).unwrap();
+    let deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"s1","layout_id":"title-content"})).unwrap();
     let exported = execute_request(json!({"op":"export","deck":deck})).unwrap();
     let package = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap();
     assert!(package.text("ppt/slideMasters/slideMaster1.xml").unwrap().contains("Company master"));
@@ -181,7 +181,7 @@ fn native_masters_layouts_and_theme_are_editable_package_parts() {
 fn layout_geometry_and_theme_binding_propagate_without_changing_text() {
     let design = execute_request(json!({"op":"design_defaults"})).unwrap();
     let deck = execute_request(json!({"op":"update_design","deck":sample(),"design":design})).unwrap();
-    let mut deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"slide-1","layout_id":"title-content"})).unwrap();
+    let mut deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"s1","layout_id":"title-content"})).unwrap();
     let text = deck["slides"][0]["elements"].as_array().unwrap().iter().find(|element| element["id"] == "title").unwrap()["text"].clone();
     let mut design = deck["design"].clone();
     design["layouts"][1]["elements"][0]["x"] = json!(120);
@@ -198,7 +198,7 @@ fn layout_geometry_and_theme_binding_propagate_without_changing_text() {
 fn a_slide_that_names_no_layout_follows_the_first_one() {
     let design = execute_request(json!({"op":"design_defaults"})).unwrap();
     let deck = execute_request(json!({"op":"update_design","deck":sample(),"design":design})).unwrap();
-    let mut deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"slide-1","layout_id":"title-content"})).unwrap();
+    let mut deck = execute_request(json!({"op":"assign_layout","deck":deck,"slide_id":"s1","layout_id":"title-content"})).unwrap();
     deck["design"]["layouts"].as_array_mut().unwrap().swap(0, 1);
     deck["slides"][0]["layout_id"] = json!(null);
     let find = |deck: &Value, id: &Value| deck["slides"][0]["elements"].as_array().unwrap().iter().find(|element| &element["id"] == id).unwrap().clone();

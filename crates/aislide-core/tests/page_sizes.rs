@@ -1089,7 +1089,7 @@ fn a_deck_without_a_design_gets_one_that_fits_its_page() {
         let deck = resized(&usual, page)["deck"].clone();
         let (across, down) = (f64::from(page[0]) / 1280.0, f64::from(page[1]) / 720.0);
         let number = json!({"master_id":"master-1","kind":"slide_number","reference_date":"2026-12-26"});
-        let made = [("a number", json!({"op":"set_design_field","deck":deck,"field":number})), ("a theme", json!({"op":"apply_theme","deck":deck,"theme":theme})), ("a layout", json!({"op":"assign_layout","deck":deck,"slide_id":"slide-1","layout_id":"blank"}))];
+        let made = [("a number", json!({"op":"set_design_field","deck":deck,"field":number})), ("a theme", json!({"op":"apply_theme","deck":deck,"theme":theme})), ("a layout", json!({"op":"assign_layout","deck":deck,"slide_id":"s1","layout_id":"blank"}))];
         for (what, change) in made {
             let deck = execute_request(change).unwrap_or_else(|error| panic!("{what} on {page:?}: {error}"));
             let found = title(&deck);
