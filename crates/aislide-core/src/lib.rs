@@ -38,6 +38,7 @@ mod chart_extended;
 mod chart_kind;
 mod chart_style;
 pub mod media;
+pub mod photos;
 pub mod visual;
 pub mod vector;
 pub mod geometry_ops;

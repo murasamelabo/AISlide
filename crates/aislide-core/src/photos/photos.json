@@ -1,0 +1,221 @@
+{
+  "version": 1, "origin": "Wikimedia Commons", "license": "CC0-1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "photos": [
+  {
+    "name": "meeting", "group": "business", "subject": { "en": "Meeting and decision", "ja": "会議と意思決定" },
+    "shows": { "en": "An empty meeting room with a long table and large windows", "ja": "長い机と大きな窓のある、誰もいない会議室" },
+    "mood": "calm", "tone": "light neutral", "focus": [0.5, 0.6], "calm": "none", "people": false,
+    "author": "Breather", "source": "https://commons.wikimedia.org/wiki/File:Minimalist_meeting_room_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-04-29: https://web.archive.org/web/20170429072714/https://unsplash.com/photos/BlEfS8-wzHM",
+    "original_sha256": "7221d88849aaad1bc44451b1c1d38504f089be27a2a9f657d0cf00a335d03bd2",
+    "sha256": "98f8a44800378b32198ea1ff4c0f8516bda3f726b3a47ab69f45d2fd5fa4ced8"
+  },
+  {
+    "name": "team", "group": "business", "subject": { "en": "Working together", "ja": "共同作業" },
+    "shows": { "en": "Two people with pencils over a sheet of notes, between two laptops", "ja": "ノートパソコンのそばで、鉛筆を手に一枚の紙を囲む二人の手元" },
+    "mood": "lively", "tone": "medium cool", "focus": [0.6, 0.5], "calm": "none", "people": true,
+    "author": "Helloquence", "source": "https://commons.wikimedia.org/wiki/File:Brainstorming_over_paper_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2016-10-21: https://web.archive.org/web/20161021115308/https://unsplash.com/photos/5fNmWej4tAA",
+    "original_sha256": "571995841d74310d1bb42cddba484f5991d6c840bfc7bf2a116afb9edd5e8235",
+    "sha256": "0dccda99afda6943b5014b24bfc5358460e2574d96da19baf48dda7d13ee369e"
+  },
+  {
+    "name": "desk", "group": "business", "subject": { "en": "Writing and planning", "ja": "執筆と企画" },
+    "shows": { "en": "A hand with a yellow pencil over an empty lined notebook", "ja": "罫線のノートに黄色い鉛筆を構えた手" },
+    "mood": "calm", "tone": "medium warm", "focus": [0.38, 0.45], "calm": "right", "people": true,
+    "author": "Thought Catalog", "source": "https://commons.wikimedia.org/wiki/File:Taking_notes_with_a_pencil_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-04-29: https://web.archive.org/web/20170429034405/https://unsplash.com/photos/RdmLSJR-tq8",
+    "original_sha256": "56f55a4eafe15400b3dbe20b5694c4d711579a9beddbd5f7c0b1d7f5c0e78ec7",
+    "sha256": "906c7a79847430d042b037ec30d0b780508ae61f8992d1ed457ac8447c8c2519"
+  },
+  {
+    "name": "office", "group": "business", "subject": { "en": "Company and head office", "ja": "企業と本社" },
+    "shows": { "en": "A glass facade seen from below, with clouds mirrored in it", "ja": "雲を映すガラス張りのビルを下から見上げた様子" },
+    "mood": "serious", "tone": "light cool", "focus": [0.5, 0.62], "calm": "none", "people": false,
+    "author": "Samuel Zeller", "source": "https://commons.wikimedia.org/wiki/File:Clouds_in_a_tall_glass_facade_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-04: https://web.archive.org/web/20170504050409/https://unsplash.com/photos/yi5wEVLrNc0",
+    "original_sha256": "9d7ec3c68955a6469e3510b231b0459f05f195797fa0d1f9201e4b5898dacad0",
+    "sha256": "de36e85a8686e2cb9d82bf9573713fde147be88bbd3ac6c8c63a2f757cff8b6f"
+  },
+  {
+    "name": "city", "group": "business", "subject": { "en": "City, market and region", "ja": "都市・市場・地域" },
+    "shows": { "en": "A city with towers seen from above on a calm afternoon", "ja": "穏やかな午後の、高い建物が立つ街の眺め" },
+    "mood": "calm", "tone": "medium cool", "focus": [0.5, 0.55], "calm": "top", "people": false,
+    "author": "Anthony DELANOIX", "source": "https://commons.wikimedia.org/wiki/File:Tranquil_afternoon_skyline_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2016-06-03: https://web.archive.org/web/20160603030015/https://unsplash.com/photos/02f3KC3zKPk",
+    "original_sha256": "3f5d38025d5193c4aebf857b53f6af82937979acbdebbd9e4a01cc9bec978b00",
+    "sha256": "a578aa0d00af0b60a37f3ba54b45fa7d6f24a84d54d9be52842da40d1f972e77"
+  },
+  {
+    "name": "technology", "group": "business", "subject": { "en": "IT, software and data", "ja": "IT・ソフトウェア・データ" },
+    "shows": { "en": "Lines of program code in many colors on a dark screen", "ja": "暗い画面に並ぶ、色分けされたプログラムの行" },
+    "mood": "serious", "tone": "dark cool", "focus": [0.62, 0.5], "calm": "left", "people": false,
+    "author": "Markus Spiske", "source": "https://commons.wikimedia.org/wiki/File:Code_on_computer_monitor_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-04-29: https://web.archive.org/web/20170429010646/https://unsplash.com/photos/Skf7HxARcoc",
+    "original_sha256": "3dc7c4b7a68a5fc144e9cf5fd23533eeb83b3509bcdc54becd7b1ed2dc660d5b",
+    "sha256": "ff6fd3e07871d292d0bfa7863567e9a3fe47dbeb7afadc9906030738e472386a"
+  },
+  {
+    "name": "finance", "group": "business", "subject": { "en": "Budget and accounting", "ja": "予算と経理" },
+    "shows": { "en": "A desk in slanting light with a calculator, a notebook and a laptop", "ja": "斜めの光が差す机の上の、電卓とノートとノートパソコン" },
+    "mood": "calm", "tone": "dark neutral", "focus": [0.48, 0.55], "calm": "top", "people": false,
+    "author": "unknown", "source": "https://commons.wikimedia.org/wiki/File:Desktop_with_laptop_and_calculator_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-05: https://web.archive.org/web/20170505083848/https://unsplash.com/photos/U_5BNLNfPn4",
+    "original_sha256": "af589f564954f165c05c138b03585c7bb92b824239adfe815416c78e0055f5b0",
+    "sha256": "e0af4661137dd8f877db9bb74acb1c368572e830ffabd227a805320cf992a8e4"
+  },
+  {
+    "name": "logistics", "group": "business", "subject": { "en": "Logistics and trade", "ja": "物流と貿易" },
+    "shows": { "en": "Rows of colored containers and a truck seen from above", "ja": "色とりどりのコンテナの列とトラックを真上から見た様子" },
+    "mood": "lively", "tone": "medium warm", "focus": [0.5, 0.5], "calm": "none", "people": false,
+    "author": "chuttersnap", "source": "https://commons.wikimedia.org/wiki/File:Shipping_terminal_in_Singapore_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-22: https://web.archive.org/web/20170522070216/https://unsplash.com/photos/9cCeS9Sg6nU",
+    "original_sha256": "2ac5357904117e9c0c74eeec04cd7ce65e2516975106d44efa7c65790e36e022",
+    "sha256": "8dc2cda3adce56b163ca56e9623b2bc9911c9ce66e9f73d01410cf2e93cdc6e3"
+  },
+  {
+    "name": "factory", "group": "business", "subject": { "en": "Manufacturing and maintenance", "ja": "製造と保全" },
+    "shows": { "en": "Sparks at a welding torch on dark metal", "ja": "黒い金属の上で火花を散らす溶接の炎" },
+    "mood": "serious", "tone": "dark warm", "focus": [0.48, 0.36], "calm": "left", "people": false,
+    "author": "Chetan Menaria", "source": "https://commons.wikimedia.org/wiki/File:Welder_at_work_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-04: https://web.archive.org/web/20170504070208/https://unsplash.com/photos/SBXETTZe768",
+    "original_sha256": "87e9e5c2e4728a9d75be599d12b09346a3b279b3c59ecbc99f1a890cbd21f965",
+    "sha256": "bbf0c558575c4248e6ccf7024f80486819753338cc3755c2b0e4b81686c252d6"
+  },
+  {
+    "name": "construction", "group": "business", "subject": { "en": "Construction and infrastructure", "ja": "建設とインフラ" },
+    "shows": { "en": "A large building site with an excavator seen from above", "ja": "ショベルカーのある広い建設現場を上から見た様子" },
+    "mood": "lively", "tone": "medium warm", "focus": [0.6, 0.5], "calm": "none", "people": false,
+    "author": "chuttersnap", "source": "https://commons.wikimedia.org/wiki/File:View_Above_Construction_Site_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-04-25: https://web.archive.org/web/20170425132200/https://unsplash.com/photos/NMrUtSA7094",
+    "original_sha256": "0cea038662bc7147d0bc284d81872f40be08910361e2bc046e6b3815a8960ff4",
+    "sha256": "1ac92d447347c7ebb9bbb9df43f8f84c1ff835ffd2c1422ff2b12c89e1085d9c"
+  },
+  {
+    "name": "shop", "group": "business", "subject": { "en": "Retail, goods and prices", "ja": "小売・商品・価格" },
+    "shows": { "en": "Fruit and vegetables in wooden crates with price tags", "ja": "値札の付いた木箱に並ぶ果物と野菜" },
+    "mood": "lively", "tone": "light warm", "focus": [0.4, 0.45], "calm": "none", "people": false,
+    "author": "Lukas Budimaier", "source": "https://commons.wikimedia.org/wiki/File:Vegetable_Market_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-03: https://web.archive.org/web/20170503064148/https://unsplash.com/photos/qUre9NsY_CM",
+    "original_sha256": "d1fe5295dff1d24a4f2aedebec685c02bf9b5a4b37c2833e8d9e43dc004316d1",
+    "sha256": "e1bcb1845a560244a8e9e0cbf43961902c995d42a641d26634187e30c9757d05"
+  },
+  {
+    "name": "cafe", "group": "business", "subject": { "en": "Shops, hospitality and service", "ja": "店舗・接客・サービス" },
+    "shows": { "en": "Stools at a wooden counter by the window of a cafe", "ja": "カフェの窓辺の、木のカウンターと椅子" },
+    "mood": "warm", "tone": "dark warm", "focus": [0.55, 0.55], "calm": "left", "people": false,
+    "author": "Ilham Hanifa", "source": "https://commons.wikimedia.org/wiki/File:Cozy_coffee_shop_corner_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-03: https://web.archive.org/web/20170503052701/https://unsplash.com/photos/AF7NL0Ctt9g",
+    "original_sha256": "88221f868d5a8b20f1445919dc13efc91162037b652a48e49c6d2a05e8911116",
+    "sha256": "82211c8c13f81163b9aaa394e44280bb33f0bb2bd177a54e0a03f2d882fedf99"
+  },
+  {
+    "name": "energy", "group": "business", "subject": { "en": "Energy and climate", "ja": "エネルギーと気候" },
+    "shows": { "en": "Wind turbines on a field at sunrise", "ja": "朝日の差す畑に立つ風力発電の風車" },
+    "mood": "warm", "tone": "dark warm", "focus": [0.42, 0.55], "calm": "top", "people": false,
+    "author": "Karsten Würth", "source": "https://commons.wikimedia.org/wiki/File:Wind_turbines_at_sunrise_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-01-30: https://web.archive.org/web/20170130131120/https://unsplash.com/photos/0w-uTa0Xz7w",
+    "original_sha256": "61b523ecb04b7efac319acf26709ff0f8e08a7f4679cb0516ee5e973ac3e3748",
+    "sha256": "c8a3a01e4deceb9960f4c73dfa1bcddb8c367b0526589b61a0a12709c8c1b7a2"
+  },
+  {
+    "name": "health", "group": "business", "subject": { "en": "Medicine and health", "ja": "医療と健康" },
+    "shows": { "en": "A stethoscope and a pen on a printed form", "ja": "書類の上に置かれた聴診器とペン" },
+    "mood": "calm", "tone": "light cool", "focus": [0.36, 0.6], "calm": "top", "people": false,
+    "author": "DarkoStojanovic", "source": "https://commons.wikimedia.org/wiki/File:Medical_Care.jpg",
+    "evidence": "Published under CC0 by 2014-12-25: https://web.archive.org/web/20141225194059/http://pixabay.com:80/en/medical-appointment-doctor-563427/",
+    "original_sha256": "4ea9876a21aa87044d662f650ec2e1df21fa7774ba552db2f55ff63d03383c1f",
+    "sha256": "9ae971e331734b6d2939fa620b83c536eb048c5f522352f8b7953b9ce7c9ea97"
+  },
+  {
+    "name": "sky", "group": "general", "subject": { "en": "Outlook and vision", "ja": "展望とビジョン" },
+    "shows": { "en": "The sun above clouds over a snowy plain", "ja": "雪の平野の上に広がる雲と太陽" },
+    "mood": "calm", "tone": "medium cool", "focus": [0.645, 0.4], "calm": "left", "people": false,
+    "author": "Anton Gudkov", "source": "https://commons.wikimedia.org/wiki/File:Sun_above_clouds_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-05: https://web.archive.org/web/20170505121132/https://unsplash.com/photos/jwfk2hlg7t4",
+    "original_sha256": "3915d0a7ef3a07b8237d64ff1af47c257e511f768960c4f4a90322f34818458e",
+    "sha256": "26dbdc5b03fb58083174b48c7dbe353c3eadf57d0fae346928c2ae9d63ea9555"
+  },
+  {
+    "name": "stars", "group": "general", "subject": { "en": "Discovery and science", "ja": "探究と科学" },
+    "shows": { "en": "A starry night sky above a rock face and firs", "ja": "岩壁と針葉樹の上に広がる星空" },
+    "mood": "calm", "tone": "dark cool", "focus": [0.6, 0.65], "calm": "top", "people": false,
+    "author": "Jordan McQueen", "source": "https://commons.wikimedia.org/wiki/File:Yosemite_cliff_under_stars_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2016-04-12: https://web.archive.org/web/20160412052801/https://unsplash.com/photos/DgEA7saT8FQ",
+    "original_sha256": "eefe67fd5461ffed6f6d4f55f22b73c8c86c908499bc8b62e1db65dd32841521",
+    "sha256": "575962ebc9fe8f891b4e400ff47ec7ab777e8b323efab92b1c7081731ccfa1b2"
+  },
+  {
+    "name": "sea", "group": "general", "subject": { "en": "Sea and change", "ja": "海と変化" },
+    "shows": { "en": "Blue-green waves with white foam seen from above", "ja": "白い泡の立つ青緑色の波を上から見た様子" },
+    "mood": "lively", "tone": "dark cool", "focus": [0.6, 0.4], "calm": "none", "people": false,
+    "author": "Tim Marshall", "source": "https://commons.wikimedia.org/wiki/File:Blue_ocean_rippling_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-05: https://web.archive.org/web/20170505094232/https://unsplash.com/photos/RHeZJxXNr90",
+    "original_sha256": "58e5770bf4ae16a30cccc7905a6ecbe804e168f576740bdfe5350952ba5c2e43",
+    "sha256": "bfcdf1f014dafac360be33d3855d5982871b625085654b6d20aafc495dc8aeda"
+  },
+  {
+    "name": "mountain", "group": "general", "subject": { "en": "Challenge and goal", "ja": "挑戦と目標" },
+    "shows": { "en": "A rocky peak in the clouds between steep slopes", "ja": "険しい斜面の間で雲に包まれる岩の峰" },
+    "mood": "serious", "tone": "medium cool", "focus": [0.57, 0.5], "calm": "top", "people": false,
+    "author": "Rosan Harmens", "source": "https://commons.wikimedia.org/wiki/File:Three_mountain_peaks_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-04-24: https://web.archive.org/web/20170424150234/https://unsplash.com/photos/TLJImI78VRg",
+    "original_sha256": "bb1945a64fd2d0a7ccd31a930bdb8a3b1b637dd7b351a7d9201d31f8a5f9c788",
+    "sha256": "d6fa1e9b2e278b6883e785dbd7f8a30f136ac42787bb16cc40e1a940e26786d3"
+  },
+  {
+    "name": "forest", "group": "general", "subject": { "en": "Nature and sustainability", "ja": "自然と持続可能性" },
+    "shows": { "en": "A forest on a slope under low fog", "ja": "低い霧のかかる斜面の森" },
+    "mood": "calm", "tone": "dark cool", "focus": [0.6, 0.5], "calm": "top", "people": false,
+    "author": "Nathan Anderson", "source": "https://commons.wikimedia.org/wiki/File:Dense_forest_under_fog_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-04-28: https://web.archive.org/web/20170428224815/https://unsplash.com/photos/qFjIV1MxDvE",
+    "original_sha256": "b3d4fa11215021249a7a459c2b1e8b94927651c2f830223ce41b984d4d0aa74b",
+    "sha256": "8fdecc456fce7e6b31c32239c54b14fed4f3be6821ea883043e916da25d77acf"
+  },
+  {
+    "name": "morning", "group": "general", "subject": { "en": "A new beginning", "ja": "新しい始まり" },
+    "shows": { "en": "The sun rising over misty meadows with single trees", "ja": "霧のかかる草原と木々の向こうに昇る朝日" },
+    "mood": "warm", "tone": "dark warm", "focus": [0.27, 0.4], "calm": "none", "people": false,
+    "author": "Dawid Zawiła", "source": "https://commons.wikimedia.org/wiki/File:Hopeful_Horizons_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-05: https://web.archive.org/web/20170505121001/https://unsplash.com/photos/-G3rw6Y02D0",
+    "original_sha256": "99800c8be2f86b21e41de5e34f51116d4fdbcb9e8a5f258660d15aaf99e1e5ce",
+    "sha256": "d6f2885e7431b9f2d69fd1d8fd1b93739ec63065d19b3750b1367e9ba4c7a490"
+  },
+  {
+    "name": "road", "group": "general", "subject": { "en": "Plan, journey and transition", "ja": "計画・道のり・移行" },
+    "shows": { "en": "A narrow road winding through fields in low light", "ja": "低い日差しの中、畑の間を曲がりながら続く細い道" },
+    "mood": "warm", "tone": "medium warm", "focus": [0.531, 0.42], "calm": "left", "people": false,
+    "author": "Antonio Grosz", "source": "https://commons.wikimedia.org/wiki/File:Winding_country_road_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-03: https://web.archive.org/web/20170503011902/https://unsplash.com/photos/cc-ohwrnrYU",
+    "original_sha256": "7268ffe1abb08d82ce9adaae300b490a064ef0cbbf10dbaca2d956c4032a711a",
+    "sha256": "c6a3b511e55d54dacb6970d37feff7b8397abc93f0afb5cb4f48d098c1a94f7f"
+  },
+  {
+    "name": "books", "group": "general", "subject": { "en": "Learning and research", "ja": "学習と研究" },
+    "shows": { "en": "Shelves full of books, slightly out of focus", "ja": "本がいっぱいに並ぶ、少しぼけた本棚" },
+    "mood": "calm", "tone": "medium warm", "focus": [0.5, 0.5], "calm": "none", "people": false,
+    "author": "Aleksi Tappura", "source": "https://commons.wikimedia.org/wiki/File:Uppsala_Library_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-05-04: https://web.archive.org/web/20170504031334/https://unsplash.com/photos/cJCQKSP2WC4",
+    "original_sha256": "6a96c1253c2fabdc0e5730cc9a767f5ea697c73b0741cc7f6314d01d02451104",
+    "sha256": "b180ff7345e612dd1f847b0b95d64cd20ff2c2c62936993650f48626d103b4f9"
+  },
+  {
+    "name": "community", "group": "general", "subject": { "en": "People and community", "ja": "仲間と地域" },
+    "shows": { "en": "Five people as silhouettes on a hill at sunset", "ja": "夕日を背に丘に立つ五人の人影" },
+    "mood": "warm", "tone": "light warm", "focus": [0.59, 0.75], "calm": "top", "people": true,
+    "author": "Nick Abrams", "source": "https://commons.wikimedia.org/wiki/File:Wasting_The_Day_Away_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-04-28: https://web.archive.org/web/20170428210845/https://unsplash.com/photos/IKtdqKatKPk",
+    "original_sha256": "b746356c5d01d7f6fcc10bb50ffad0295b7b36c486e4ac2c8a1bdcf4abf43908",
+    "sha256": "af9ae5395c57bc13a71d7e29e4bd12e21a8cd6d92806b47737d4e795dda0b26a"
+  },
+  {
+    "name": "food", "group": "general", "subject": { "en": "Food and harvest", "ja": "食と実り" },
+    "shows": { "en": "Fresh oranges with green leaves and drops of water", "ja": "水滴の付いた緑の葉と、新鮮なオレンジ" },
+    "mood": "lively", "tone": "medium warm", "focus": [0.5, 0.476], "calm": "none", "people": false,
+    "author": "Keilidh Ewan", "source": "https://commons.wikimedia.org/wiki/File:Orange_Fruit_(Unsplash).jpg",
+    "evidence": "Published under CC0 by 2017-04-24: https://web.archive.org/web/20170424135520/https://unsplash.com/photos/Zh6C3GydNBA",
+    "original_sha256": "df2be49abac2bc4dc6a75f0f8b4cd02162bfeeaf862bfdf1ba8831182125be75",
+    "sha256": "6c09073b2a6e7bfe6eddec54734cbc4b6b2f2849acb9c6ea35b0a88326b9b18e"
+  }
+  ]
+}

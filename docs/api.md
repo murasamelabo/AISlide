@@ -2098,7 +2098,7 @@ MCP keeps what it proposed, so that later calls name it by ID instead of sending
 
 The mode is off by default. `--proposal-mode on` at startup or `set_proposal_mode({mode:"on"})` turns it on for the server process; the choice is not saved. While the mode is on:
 
-- `propose_presentation`, `accept_proposal` and `set_proposal_mode` join the initial tool list: fourteen tools and about 49.8KB of serialized JSON instead of eleven and about 39.7KB. `set_proposal_mode` and `accept_proposal` are not marked read-only (`readOnlyHint:false`), because they change what the tools that start a deck accept: a client that asks before it runs a tool which changes state asks for them. A server started with the flag also says in its initialization instructions to propose first; a switch from the prompt returns that instruction in the tool result, because the instructions are fixed at initialization.
+- `propose_presentation`, `accept_proposal` and `set_proposal_mode` join the initial tool list: fourteen tools and about 50.6KB of serialized JSON instead of eleven and about 40.5KB. `set_proposal_mode` and `accept_proposal` are not marked read-only (`readOnlyHint:false`), because they change what the tools that start a deck accept: a client that asks before it runs a tool which changes state asks for them. A server started with the flag also says in its initialization instructions to propose first; a switch from the prompt returns that instruction in the tool result, because the instructions are fixed at initialization.
 - The tools that start a new deck require `plan_id`: `create_presentation`, `create_guided_presentation`, `compile_report`, `generate_report`, `compile_data_report` and `import_template`. Without it they answer with the steps to take and with how the user can turn the mode off. `compile_report` with `deck_id` changes a deck that exists and needs none. The requirement is that a plan exists: these tools do not check that what they build follows it.
 - Opening a file, recovery and every edit of an existing deck are unchanged.
 
@@ -2110,7 +2110,7 @@ The server keeps the 16 proposals made last and the 16 plans accepted last in me
 
 Review mode shows a deck to the user on a page of this machine, each slide as the core renders it, and collects the user's comments for the assistant: on an element, on a point, on a whole slide or on the whole deck. The assistant reads them, edits the deck with the usual tools and answers each comment; the page follows the edits by itself. A request can carry up to three part presets of `part_catalog`, which the user picks from sample pictures, and the assistant can answer a request for candidates with presets and the reason each fits. The first request of a comment can also carry up to three images that the user attaches, as a reference or as material; the assistant sees them with the request and can register them as assets. When the user wants no more changes, Finish review on the page tells the assistant so. It is an experiment of the MCP server: the page renders through the core's `preview_presentation`, and the comments never enter the presentation. Nothing in it calls a model. A comment is the user's request, not a verified fact, and the assistant's answer is its own statement, which nothing checks.
 
-The mode is off by default and is set at startup only: with `--review-mode on`, the first `open_review` starts the page server. There is no switch from the prompt, because the mode opens a local port, which is the operator's decision. With the mode on, the six tools below join the initial tool list: seventeen tools and about 48KB of serialized JSON instead of eleven and about 39.7KB, or twenty and about 58.1KB together with proposal mode. The initialization instructions then say when to open the review and which tool reads the comments, and `aislide://authoring/workflow` and `aislide://authoring/proposal-workflow` add the review to their steps. Without the flag the tools do not exist, and `discover_tools` does not list them.
+The mode is off by default and is set at startup only: with `--review-mode on`, the first `open_review` starts the page server. There is no switch from the prompt, because the mode opens a local port, which is the operator's decision. With the mode on, the six tools below join the initial tool list: seventeen tools and about 48.8KB of serialized JSON instead of eleven and about 40.5KB, or twenty and about 58.8KB together with proposal mode. The initialization instructions then say when to open the review and which tool reads the comments, and `aislide://authoring/workflow` and `aislide://authoring/proposal-workflow` add the review to their steps. Without the flag the tools do not exist, and `discover_tools` does not list them.
 
 | MCP tool | Inputs | Result |
 | --- | --- | --- |
@@ -2956,6 +2956,7 @@ Review operations `modern_comment`, `set_table_headers`, `check_accessibility`, 
 - `create_object`: `id`, `kind` (`text`, `shape`, `table`, `chart`, `line`, `arrow`), optional `preset`, `rows`, `columns`, `page:{width,height}`; returns a validated element. An object is made for a page of 1280x720. For another `page`, which `session.addObject` and MCP `add_object` take from the deck, it gets the same share of the sides of a smaller page, with its text at its size, and all of it is larger on a page that is larger in both directions. A table whose columns get too narrow for its words there has smaller letters, but none below 8px. Rows and columns that have no room on the page even so are refused, and the message asks for fewer of them. Shape presets are OOXML names from the catalog; chart presets are chart kinds. Tables are 1-12 rows by 1-8 columns and have the [look of composed tables](#the-look-of-new-tables). Factory chart values are synthetic, and a factory chart has the [look of new charts](authoring/chart-look.md).
 - `design_defaults`: no fields; returns a theme, one master and four layouts without changing a document.
 - `design_presets`: no fields; returns seven original `{id,name,design,rules}` presets, each with one master and 21 layouts: cover, section and statement without a picture and with one at each of three places, closing without one and at two, and six for content. Rules include side margin, gutter, heading/body sizes and named layout regions.
+- `preset_photos`: no fields; returns `{version,origin,license,license_url,photos}`, the [preset photos](#preset-photos) with all that the catalog says about each.
 - `design_tokens`: `deck`; returns the derived [design tokens](#design-tokens) without changing the deck.
 - `apply_design_preset`: `deck`, `preset_id`, optional `include_warnings`; accepts `public`, `minimal`, `stylish`, `pop`, `dynamic`, `trust` or `luxury`. Returns the deck, or `{deck,warnings}` with `include_warnings:true`. The warnings name texts that got smaller, do not fit or stay as they were (`PRESET_TEXT_REDUCED`, `PRESET_TEXT_OVERFLOW`, `PRESET_TEXT_KEPT`); the SDK keeps them in `session.renderWarnings` and MCP returns them as `renderWarnings`. Adds or replaces a verified dedicated preset master and its layouts, retaining original masters and slide content. The master and layouts that every new deck starts with make way when they are unchanged; slides on them move to the preset's layouts of the same name. A deck with version 1 of the templates moves to version 2 and keeps what was added to its master and layouts. A deck whose cover, section, statement and closing layouts have the drawings of an earlier version loses these, also with the preset that it has already. Texts that follow their layout take its new look, and [cover, section, statement and closing slides](#cover-section-statement-and-closing-slides) are set again. The colors of [parts](#parts-with-boxes) follow; other elements stay as they are. Foreign/edited templates, conflicting IDs and insufficient capacity fail before commit.
 - `update_design`: `deck`, `design`; validates the complete design and propagates inherited placeholder geometry/style while preserving text.
@@ -3122,7 +3123,7 @@ schema has to be read before `add_part`.
 A definition stands where it is used, or once in local `$defs` where a reference is
 shorter; schemas are generated lazily and cached. No cross-tool schema registry is
 assumed. The official SDK still validates calls against the original Zod schema. The
-initial list of eleven tools is about 39.7KB, and a test keeps it under 40KiB; the
+initial list of eleven tools is about 40.5KB, and a test keeps it under 40KiB; the
 list of `--tool-profile full` is about 1.31MB. The initial batch schema is about 17KB,
 2 to 22KB with one or two names in `only` (the longest is `compose_slide`), and about
 100KB complete; that of `add_part` is 3 to 5KB with one preset and 52KB complete. These
@@ -3171,6 +3172,27 @@ An unknown name is refused before anything is drawn or changed. One error lists 
 ```
 
 Fields that take a picture refuse a name: `image` of a step card or an image column, `screenshot_callouts`, the `image` block, `add_picture` and recipe images. `lucide_icon_assets` prepares an icon for them. Names belong to the MCP server; core, the CLI and the SDK take the picture.
+
+### Preset Photos
+
+AISlide brings 24 photos for the slides that open, divide and close a deck. They are from Wikimedia Commons, under CC0 1.0, which asks for no credit. The program holds them, so nothing is downloaded and nothing has to be set up. A picture takes one by its name:
+
+```json
+{ "asset_id": "photo:meeting", "alt": "" }
+{ "base64": "photo:meeting", "mime_type": "image/jpeg", "alt": "" }
+```
+
+The first form is for MCP, the second one for core, the CLI and the SDK. Business: `meeting`, `team`, `desk`, `office`, `city`, `technology`, `finance`, `logistics`, `factory`, `construction`, `shop`, `cafe`, `energy`, `health`. General: `sky`, `stars`, `sea`, `mountain`, `forest`, `morning`, `road`, `books`, `community`, `food`.
+
+A name stands wherever a request has a picture, an object with `base64` and `mime_type`: `image` of a report section, the `picture` and `image` blocks of `compose_slide`, `add_picture`, `create_picture`, `edit_image`, recipe images, and the pictures of parts and graphs. It takes none of the 32 places for assets, and `close_asset` refuses it. Fonts, archives and evidence files take no name. Core puts the bytes in before anything else reads the request, so a document, a saved PPTX and an Undo step hold an ordinary JPEG of 1920x1280 px and never the name; a file needs no AISlide to show it. A name inside a stored `document` is not looked up.
+
+- An unknown name is refused with its place and all names: `report.sections[0].image: there is no preset photo "warehouse"; there are meeting, team, ...`.
+- `focus` left out is the point that the catalog names for the photo. `alt` stays as given: empty for the mood alone, or what is to be seen, for which `shows` is a start.
+- The bytes count against the size of the request. Where they have no room, the first picture that does not fit is named.
+- `preset_photos` always returns all photos in the same order, and the caller chooses by the content. Over MCP each entry has `use`, the object to copy, with `group`, `subject`, `shows`, `mood`, `tone`, `calm` (the side with room for words: `left`, `right`, `top` or `none`), `people` and `author`. `origin` and `license` say where they are from, `own` says how an own picture gets into this server, and that it cannot where the server was started without `--asset-dir`. Core and SDK return the whole catalog: also `focus`, `source`, `evidence` of the license and the SHA-256 of the file and of its original.
+- A name never gets another picture, `focus` or `shows`, because a report that is sent again would change its slide. A better photo gets a new name, such as `meeting-2`. The SHA-256 finds a photo again in a deck.
+
+When `compile_report` makes a deck with a design preset that has a cover, a chapter page, a statement, a quote or a closing slide and a picture on none of them, its answer has one sentence in `hint`: no picture was chosen, and `preset_photos` lists fitting ones. It is no issue, and a changed report does not repeat it. [Which photo to choose](authoring/report-sections.md#choosing-a-picture) is in the guide.
 
 ### Local Asset Handles
 

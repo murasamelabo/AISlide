@@ -94,6 +94,8 @@ export class AislideClient {
   designDefaults(options?: RequestOptions): Promise<Design>
   designCapabilities(options?: RequestOptions): Promise<import('./types').DesignCapabilities>
   designPresets(options?: RequestOptions): Promise<DesignPreset[]>
+  /** The photos that come with AISlide. `photo:<name>` as the `base64` of a picture stands for one. */
+  presetPhotos(options?: RequestOptions): Promise<import('./types').PresetPhotoCatalog>
   /** Frames, spacing, type scale and color roles derived from the deck design; not persisted. */
   designTokens(deck: Deck, options?: RequestOptions): Promise<import('./types').DesignTokens>
   componentStyles(deck: Deck, profile: ComponentProfile, options?: RequestOptions): Promise<ComponentStyles>

@@ -276,6 +276,7 @@ export type ReportMetric = { /** As that of an item. */ id?: string; label: stri
 /** Boxes and arrows without coordinates, arranged along the arrows for the room on the slide. */
 export type ReportGraph = Pick<GraphLayoutInput, 'nodes' | 'edges' | 'groups' | 'direction' | 'columns'>
 export type ReportImage = {
+  /** The bytes of the picture, or a preset photo by name, such as `photo:meeting` with `image/jpeg` (see `PresetPhoto`). */
   base64: string; mime_type: 'image/png' | 'image/jpeg'
   /** May be empty where the picture is there for the mood alone, which an image section never is. */
   alt: string
@@ -617,6 +618,29 @@ export type GraphOperation =
 export type GraphCatalog = { version: 1; shapes: GraphNodeKind[]; ports: GraphPort[]; routes: GraphRoute[]; limits: { nodes: number; edges: number; groups: number; group_depth?: number; rendered_elements: number; waypoints_per_edge?: number }; canvas: { width: number; height: number; content_top: number; content_top_without_title?: number }; node_text?: { detail_max_length: number; detail_font_size_min: number; detail_font_size_max: number; heading_bold_default: boolean; text_align: string[]; [name: string]: unknown }; edge_layout?: { position: string; label_side: string; offset: string; offset_shapes: GraphNodeKind[]; manual: string; move: string; [name: string]: unknown }; schema: unknown; operation_schema: unknown; examples: { id: string; name: string; spec: GraphSpec }[] }
 
 export type SearchOptions = { query: string; case_sensitive?: boolean; whole_word?: boolean; include_notes?: boolean; include_masters?: boolean; max_matches?: number }
+/**
+ * A photo that comes with AISlide. `photo:<name>` stands for it as the `base64` of a picture, with `mime_type: 'image/jpeg'`, wherever a request takes one;
+ * the deck then holds the picture itself. A name never gets another picture, `focus` or `shows`.
+ */
+export type PresetPhoto = {
+  name: string; group: 'business' | 'general'
+  subject: { en: string; ja: string }
+  /** What is to be seen. */
+  shows: { en: string; ja: string }
+  mood: 'calm' | 'warm' | 'serious' | 'lively'
+  /** How light it is and how warm its colors are, such as `light neutral`. */
+  tone: string
+  /** The point that stays in view on a cover, section, statement, quote or closing slide where the caller names none. */
+  focus: [number, number]
+  /** The side with room for words. */
+  calm: 'left' | 'right' | 'top' | 'none'
+  people: boolean
+  author: string; source: string
+  /** Where the license can be looked up: a snapshot of the page, a review of it, or that the author gave the file to this project. */
+  evidence: string
+  original_sha256: string; sha256: string
+}
+export type PresetPhotoCatalog = { version: 1; origin: string; license: string; license_url: string; photos: PresetPhoto[] }
 export type ArchitectureIconProviderId = 'azure' | 'aws' | 'gcp'
 export type ArchitectureIconArchive = { id: string; url: string; sha256: string; bytes: number }
 export type ArchitectureIconProvider = { id: ArchitectureIconProviderId; name: string; terms_url: string; notice: string; archives: ArchitectureIconArchive[] }

@@ -29,7 +29,7 @@ const DENSITY: [f64; 2] = [0.86, 0.62];
 const MARGIN: f64 = 0.025;
 /// How the veil thins out behind that: the way to each place, in parts of its width, and what is left of it there. It begins and ends gently, because an
 /// edge would be seen on a light picture. At the right edge of the slide it is nothing.
-const FALL: [[f64; 2]; 5] = [[0.04, 0.93], [0.1, 0.65], [0.16, 0.33], [0.22, 0.11], [0.28, 0.03]];
+const FALL: [[f64; 2]; 7] = [[0.04, 0.965], [0.08, 0.86], [0.12, 0.66], [0.16, 0.41], [0.2, 0.19], [0.24, 0.06], [0.28, 0.015]];
 /// Two ends of the words that are nearer to each other than this are the same one. A file rounds places and sizes.
 const SAME_END: f64 = 0.002;
 
@@ -69,7 +69,7 @@ fn stops(source: &str, column: f64, theme: &Theme) -> Vec<GradientStop> {
     let rest = 1.0 - column;
     if rest > SAME_END {
         // There is less room for it where the words go nearly all the way across.
-        let squeezed = (rest * 0.8 / FALL[4][0]).min(1.0);
+        let squeezed = (rest * 0.8 / FALL[FALL.len() - 1][0]).min(1.0);
         places.extend(FALL.map(|[way, part]| (column + way * squeezed, end * part)));
         places.push((1.0, 0.0));
     }
@@ -190,9 +190,10 @@ fn radius(manner: &Manner, place: PicturePlace, scale: f64) -> f64 { if place ==
 pub(crate) fn elements(id: &str, block: &CompositionBlock, frame: Frame, place: PicturePlace, manner: &Manner, theme: &Theme, scale: f64) -> Result<Vec<Element>> {
     let CompositionBlock::Picture { base64, mime_type, alt, focus, .. } = block else { return Err(Error::Invalid(format!("the slot picture takes a picture block, not {}", block.kind_name()))); };
     valid_text(alt, 500)?;
-    let focus = focus.unwrap_or([0.5; 2]);
-    if focus.iter().any(|value| !(0.0..=1.0).contains(value)) { return Err(Error::Invalid("the focus of a picture is a point in parts of its width and its height, each from 0 to 1".into())); }
+    if focus.iter().flatten().any(|value| !(0.0..=1.0).contains(value)) { return Err(Error::Invalid("the focus of a picture is a point in parts of its width and its height, each from 0 to 1".into())); }
     let info = inspect_raster(base64, mime_type)?;
+    // A preset photo knows its own point.
+    let focus = focus.unwrap_or_else(|| crate::photos::by_hash(&info.sha256).map_or([0.5; 2], |photo| photo.focus));
     if u64::from(info.width) * u64::from(info.height) > PIXELS {
         return Err(Error::Limit(format!("the picture has {} x {} pixels, and a slide can show {PIXELS} of them; resize it to 2560 on its longest side, for example with prepare_assets", info.width, info.height)));
     }

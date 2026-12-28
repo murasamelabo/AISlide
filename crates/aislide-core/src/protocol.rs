@@ -24,6 +24,8 @@ enum Request {
     Compile { report: ReportInput, #[serde(default)] options: crate::report::CompileOptions },
     CreatePicture { id: String, base64: String, mime_type: String, alt: String, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
     InspectRaster { base64: String, mime_type: String },
+    /// The photos that a picture can be given by name (see `photos`).
+    PresetPhotos {},
     CreateAsset { id: String, base64: String, mime_type: String, alt: String, size: f64, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
     CreateDiagram { id: String, steps: Vec<String>, #[serde(default)] page: Option<crate::layout_patterns::Canvas> },
     GraphCatalog {},
@@ -210,7 +212,9 @@ fn checked_response(value: Value, profile: crate::limits::CapacityProfile) -> Re
 fn parse_request(mut value: Value, profile: crate::limits::CapacityProfile, cancellation: Option<&CancellationToken>) -> Result<Request> {
     let _phase = crate::timing::span(crate::timing::Phase::Parse);
     crate::preflight::value(&value, profile.limits(), cancellation)?;
-    crate::preflight::serialized_bytes(&value, profile.limits().request_bytes, "JSON request")?;
+    let limit = profile.limits().request_bytes;
+    let bytes = crate::preflight::serialized_bytes(&value, limit, "JSON request")?;
+    crate::photos::resolve(&mut value, limit - bytes)?;
     if let Some(encoded) = value.get("base64").and_then(Value::as_str) {
         crate::preflight::archive_admission(encoded, profile.limits().archive_bytes)?;
     }
@@ -241,6 +245,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
             Ok(serde_json::to_value(picture)?)
         }
         Request::InspectRaster { base64, mime_type } => Ok(serde_json::to_value(crate::media::inspect_raster(&base64, &mime_type)?)?),
+        Request::PresetPhotos {} => Ok(serde_json::to_value(crate::photos::catalog())?),
         Request::CreateAsset { id, base64, mime_type, alt, size, page } => {
             let mut asset = crate::media::create_asset(&id, base64, &mime_type, &alt, size)?;
             crate::canvas::place_asset(&mut asset, page)?;

@@ -28,7 +28,7 @@ With a design preset every section becomes a slide of that design. The author sa
 }
 ```
 
-Icons by name (`{"name":"list-checks"}`) and pictures by `asset_id` are for MCP. The core and the SDK take the drawn icon and the bytes of the picture.
+Icons by name (`{"name":"list-checks"}`) and pictures by `asset_id` are for MCP. The core, the command line and the SDK take the drawn icon and the bytes of the picture. A [preset photo](#preset-own-or-none) has a name everywhere.
 
 ## What A Section Takes
 
@@ -85,7 +85,7 @@ Series take the accents of the design in turn. A theme slot such as `@accent3` i
 
 ### Exchanging A Picture
 
-- In the report: send it with another `image` in the same section. Only that slide is made anew, and edits by hand on it stay as [below](#changing-the-report-later).
+- In the report: send it with another `image` in the same section, over MCP with `compile_report` and the `deck_id`. Only that slide is made anew, and edits by hand on it stay as [below](#changing-the-report-later).
 - On the slide: `apply_image_edit`, or "Replace picture" in Studio. The frame, the corners and the veil stay, and a picture of another shape is cut to the frame anew. When the report gets another `arrangement` later, this picture stays and goes to its new place.
 - In PowerPoint: "Change Picture". It is an ordinary picture. PowerPoint decides how the other one is cut, so look at it.
 - A slide without a picture: add `image` to its section. In PowerPoint choose the layout with the same name and "picture beside", "picture over the page" or "picture above" and click the icon in the empty place. An empty place is not printed and not shown. AISlide puts the veil on a slide that it makes; a picture put into the place of "picture over the page" in PowerPoint has none.
@@ -96,14 +96,22 @@ A deck that was made when the designs had a pattern on these slides keeps it, al
 
 In the template of somebody else the picture stands at the same places as an ordinary picture, and the words have the colors of ordinary text. The picture places of such a template are not used yet: put the picture there in PowerPoint.
 
+### Preset, Own Or None
+
+Decide this before you write the outline.
+
+- **Preset**: one of the 24 photos that come with AISlide, for a general subject. They are from Wikimedia Commons (CC0). Over MCP `"image": {"asset_id": "photo:meeting", "alt": ""}`, elsewhere `{"base64": "photo:meeting", "mime_type": "image/jpeg", "alt": ""}`. `preset_photos` says what each shows, its mood and tone, and where words can stand. No approval is needed; say at the end which photos the deck has and where they are from. The [names and rules](../api.md#preset-photos) are in the API contract.
+- **Own**: a file of the user, or one that an assistant makes or gets with the consent of the user. Take one where the user gave it, and ask for one where the deck is about a real place, product, site or person, for which a general photo would be mistaken. Over MCP it needs a server that was started with `--asset-dir` and the folder of the pictures; without that no file has a way in, and only a preset or none is left.
+- **None**: the user wants none, or nothing fits. The slides are made for that too.
+
 ### Choosing A Picture
 
 1. Take two or three scenes from the title and the subject, and search words for each: a place, a material, light, people at their work. Not a symbol: no handshakes, gears, puzzle pieces, light bulbs or arrows.
 2. Look for a quiet area where the words stand: on the left for `full`. For `half` and `band` any picture works whose subject survives the cut; say where it is with `focus`.
-3. Keep one tone within a deck, which suits the accent of the design: a strong blue photo beside a red cover fights with it. Use one arrangement for all chapter pages. They may share one picture.
-4. Take only pictures that the user has or has approved. Before each download name the picture, its source and its license, and ask. Never fetch one silently. Keep the credit in `source` or `notes`.
-5. `alt` says what is to be seen, not what it stands for. Leave it empty only for mere mood.
-6. Prepare it as JPEG with 1920 to 2560 px on the longest side and less than 1 MiB.
+3. Keep one tone within a deck, which suits the accent of the design: a strong blue photo beside a red cover fights with it. Use one arrangement for all chapter pages. Do not repeat a photo; leave a chapter page without one instead.
+4. A preset photo can be taken without asking. Otherwise take only pictures that the user has or has approved. Before each download name the picture, its source and its license, and ask. Never fetch one silently. Keep the credit in `source` or `notes`; a preset photo needs none.
+5. `alt` says what is to be seen, not what it stands for. Leave it empty only for mere mood, as with a preset photo. Never call a preset photo your office, your customer or the site in question: it sets a mood and proves nothing.
+6. Prepare an own one as JPEG with 1920 to 2560 px on the longest side and less than 1 MiB.
 7. Go without a picture where none fits, where the rights are not clear, or where the title needs the whole page. The slides are made for that.
 
 ## How A Section Finds Its Form

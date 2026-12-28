@@ -146,3 +146,24 @@ fn generate_does_not_overwrite_an_existing_destination() {
     assert!(!second.status.success());
     assert_eq!(std::fs::read(output).unwrap(), original);
 }
+
+/// `generate` reads its file without a request around it, and finds a preset photo by name all the same.
+#[test]
+fn generate_puts_a_preset_photo_in_the_place_of_its_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let generate = |name: &str| {
+        let [input, output] = ["json", "pptx"].map(|kind| directory.path().join(format!("{name}.{kind}")));
+        let image = serde_json::json!({"base64":format!("photo:{name}"),"mime_type":"image/jpeg","alt":""});
+        let report = serde_json::json!({"title":"Synthetic harbor","subtitle":"","period":"","source":"Synthetic example","sections":[{"title":"Synthetic harbor","layout":"cover","image":image}]});
+        std::fs::write(&input, serde_json::to_vec(&report).unwrap()).unwrap();
+        (Command::new(env!("CARGO_BIN_EXE_aislide")).arg("generate").arg(&input).arg(&output).args(["--design-preset", "trust"]).output().unwrap(), output)
+    };
+    let (generated, output) = generate("sea");
+    assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+    let package = aislide_core::package::Package::open(std::fs::read(output).unwrap()).unwrap();
+    let photo = aislide_core::photos::file("sea").unwrap();
+    assert!(package.parts().values().any(|bytes| bytes.as_slice() == photo), "the file holds the photo as it is");
+    let (refused, output) = generate("lighthouse");
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && !output.exists() && error.contains("report.sections[0].image: there is no preset photo"), "{error}");
+}

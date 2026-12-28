@@ -77,7 +77,9 @@ fn run() -> Result<()> {
         "sample" if args.len() == 1 => print_json(&execute_request(serde_json::json!({"op":"sample"}))?),
         "generate" if args.len() == 3 || (args.len() == 5 && args[3] == "--design-preset") => {
             let input = bounded_read(std::fs::File::open(&args[1])?, MAX_REQUEST_BYTES)?;
-            let report: ReportInput = serde_json::from_value(aislide_core::preflight::json(json_bytes(&input))?)?;
+            let mut request = serde_json::json!({"report":aislide_core::preflight::json(json_bytes(&input))?});
+            aislide_core::photos::resolve(&mut request, MAX_REQUEST_BYTES - input.len())?;
+            let report: ReportInput = serde_json::from_value(request["report"].take())?;
             let NewReport { compiled, report } = compile_new(report, &CompileOptions { design_preset: args.get(4).cloned() })?;
             let (slides, issues) = (compiled.deck.slides.len(), serde_json::to_value(&compiled.issues)?);
             // The report and the definitions of its diagrams are in the file, so that a diagram can be edited as one when it is opened again. Nothing but the
@@ -102,7 +104,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         "--help" | "help" => {
-            println!("AISlide\n  request                       JSON stdin -> JSON stdout\n  sample                        print the synthetic report input\n  generate input.json out.pptx [--design-preset ID]\n                                create a new native PPTX (no overwrite)\n  inspect file.pptx             inspect simple top-level text runs\n  --version                     print version and git commit");
+            println!("AISlide\n  request                       JSON stdin -> JSON stdout\n  sample                        print the synthetic report input\n  generate input.json out.pptx [--design-preset ID]\n                                create a new native PPTX (no overwrite); an image takes the\n                                bytes of a picture as base64, or a preset photo by name:\n                                {{\"base64\":\"photo:meeting\",\"mime_type\":\"image/jpeg\",\"alt\":\"\"}}\n                                ({{\"op\":\"preset_photos\"}} to request lists them)\n  inspect file.pptx             inspect simple top-level text runs\n  --version                     print version and git commit");
             Ok(())
         }
         _ => Err(Error::Invalid("unknown command or arguments; use --help".into())),

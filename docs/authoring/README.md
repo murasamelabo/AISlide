@@ -29,6 +29,10 @@ concept through the deck, and none where the label is a number or a date.
 icon in a color of the deck, and it keeps that color when the theme changes later.
 See [Icons By Name](../api.md#icons-by-name).
 
+Decide about photos before the outline of a new deck: a preset photo that fits
+the content (`preset_photos`), an own one, or none. See
+[Preset, Own Or None](report-sections.md#preset-own-or-none).
+
 Explicit user exclusions override this default: "text-only", "no diagrams",
 "no icons", "no charts" and page-specific restrictions need no setting toggle.
 A ban on icons does not ban other appropriate visuals. There is no minimum
@@ -238,7 +242,7 @@ Calls that do not depend on each other can be sent together: calls for different
 
 For ordinary freeform authoring, use `create_presentation`, `edit_slides`, and bounded `apply_operations` batches with final content/geometry. Compact mutation replies carry the next revision/hash. `list_decks` restores lost handles and last successful operations/exports and reports `max_decks`, the 8 decks that can stay open at once; `close_deck` frees a slot after the deck is exported. `get_deck_summary` returns small paginated slide or element indexes without core calls, image/source bytes, notes or rendering. This removes the need for a manual progress file or repeated full-document reads just to continue working. It does not persist across server restarts or determine whether content is complete.
 
-With operator-approved `--asset-dir` roots, `register_asset({path:"image.png"})` reads the file once. Use its `asset_id` in binary tools, `apply_operations` with `add_picture`, or graph `icon` values. Lucide icons need no handle in parts and graphs, which take them [by name](../api.md#icons-by-name). Prepared graph icons and catalog icon assets already return handles by default (unless `detail:"full"` is passed). `list_assets` recovers them and `close_asset` releases unused registry bytes. No arbitrary paths, external relationship fetching or source overwrite is enabled. See [local asset bounds and contracts](../api.md#local-asset-handles).
+With operator-approved `--asset-dir` roots, `register_asset({path:"image.png"})` reads the file once. Use its `asset_id` in binary tools, `apply_operations` with `add_picture`, or graph `icon` values. Lucide icons need no handle in parts and graphs, which take them [by name](../api.md#icons-by-name), and [preset photos](../api.md#preset-photos) such as `photo:meeting` need none either. Prepared graph icons and catalog icon assets already return handles by default (unless `detail:"full"` is passed). `list_assets` recovers them and `close_asset` releases unused registry bytes. No arbitrary paths, external relationship fetching or source overwrite is enabled. See [local asset bounds and contracts](../api.md#local-asset-handles).
 
 PNG/JPEG registration returns verified pixel `width`/`height`. Prefer `add_picture` with `fit:"contain"` for complete diagrams or `fit:"cover"` for an intentionally cropped frame; omitted fit preserves legacy stretching. `IMAGE_ASPECT_DISTORTED` warns when the local picture frame differs by over 5% from the cropped source ratio. It is a renderer warning, not a blocking error or a full audit of ancestor transforms. No visual warning is promised when all rendering/preflight is explicitly disabled.
 

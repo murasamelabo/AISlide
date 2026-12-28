@@ -1844,7 +1844,7 @@ pub fn guide() -> Value {
         "workflow": [
             "Write the brief from the user's instruction: record the instruction verbatim, and state only what the instruction or the user's material says. Leave a field out when you do not know it; the proposal then asks.",
             "List the points in the order they should appear. Give each the relation its content has; omit the relation when the material does not state one. Set quantities and image only when the values or the image are at hand.",
-            "Call propose_presentation. Show the user the outlines, the visual and alternatives of each slide and the information to supply, and ask the questions marked for the user.",
+            "Call propose_presentation. Show the user the outlines, the visual and alternatives of each slide and the information to supply, and ask the questions marked for the user. Say with them which picture opens the deck: a preset photo that fits, an own one or none.",
             "Change the brief and propose again until the user is content: add, remove, split or reorder points, set keep_order when the user gave the order, add exclusions the user asks for.",
             "Call accept_proposal with the outline the user chose, the visuals they changed and the slides they removed. Set confirmed_by_user only after the user chose. A visual that the brief rules out for a slide is refused with what to change, and so is a point whose items no visual holds on one slide: divide it in the brief or reduce its items first.",
             "Build the deck from the plan and keep its slide IDs. Keep every open item visible as an assumption or an unknown.",
