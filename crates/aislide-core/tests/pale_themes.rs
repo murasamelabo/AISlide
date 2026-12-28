@@ -163,6 +163,56 @@ fn a_color_that_somebody_chose_stays_in_a_pale_theme() {
     }
 }
 
+/// White that somebody wrote into the header of a table is told from the white that the header has by itself, which gets dark on a pale accent. So it is after
+/// another theme with a strong accent.
+#[test]
+fn a_white_header_that_somebody_chose_stays_white_in_a_pale_theme() {
+    let [(_, colors), ..] = palettes();
+    for design in [None, Some("trust")] {
+        let made = composed(setup(design, theme(design)));
+        let mut deck = made["deck"].clone();
+        let slide = deck["slides"].as_array_mut().unwrap().iter_mut().find(|slide| slide["id"] == "table").unwrap();
+        let table = slide["elements"].as_array_mut().unwrap().iter_mut().find(|element| element["id"] == "c-table").unwrap();
+        table["format"]["cells"].as_array_mut().unwrap().iter_mut().find(|cell| cell["row"] == 0 && cell["column"] == 1).unwrap()["style"]["text_style"]["color"] = json!("FFFFFF");
+        let own = request(json!({"op":"transaction","document":made,"transaction":{"expected_revision":made["revision"],"expected_hash":made["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}}))["document"].clone();
+        let strong = themed(&own, &painted(design, &theme(Some("public"))["colors"]));
+        assert_eq!([0, 1, 2].map(|column| header(element(&strong, "table", "c-table"), column)), [json!("@lt1"), json!("FFFFFF"), json!("@lt1")], "{design:?}");
+        for document in [&own, &strong] {
+            let next = themed(document, &painted(design, &colors));
+            assert_eq!(next["deck"]["design"]["theme"]["colors"]["lt1"], "FFFFFF");
+            assert_eq!([0, 1, 2].map(|column| header(element(&next, "table", "c-table"), column)), [json!("@dk1"), json!("FFFFFF"), json!("@dk1")], "{design:?}");
+        }
+    }
+}
+
+/// The name on a card has the ink where a pale accent cannot be read, and the accent again in a strong theme. The same dark color in digits is a choice, and stays.
+#[test]
+fn a_dark_name_that_somebody_chose_stays_dark_in_a_strong_theme() {
+    let [(_, colors), ..] = palettes();
+    let design = Some("minimal");
+    let made = composed(setup(design, painted(design, &colors)));
+    let name = |document: &Value| color(element(&themed(document, &theme(design)), "cards", "c-column-1"));
+    assert_eq!(name(&made), "@accent1");
+    let mut deck = made["deck"].clone();
+    let slide = deck["slides"].as_array_mut().unwrap().iter_mut().find(|slide| slide["id"] == "cards").unwrap();
+    let card = slide["elements"].as_array_mut().unwrap().iter_mut().find(|element| element["id"] == "c-column-1").unwrap();
+    card["format"]["paragraphs"][0]["runs"][0]["style"]["color"] = colors["dk1"].clone();
+    let own = request(json!({"op":"transaction","document":made,"transaction":{"expected_revision":made["revision"],"expected_hash":made["hash"],"operations":[{"op":"replace","path":"/deck","value":deck}]}}))["document"].clone();
+    assert_eq!(name(&own), colors["dk1"]);
+}
+
+/// The master of a new deck can have a pale theme of its own. A preset takes its slides to another master, whose accent is strong.
+#[test]
+fn a_header_gets_white_again_when_a_preset_takes_its_slide_from_a_pale_master() {
+    let [(_, colors), ..] = palettes();
+    let made = composed(setup(None, theme(None)));
+    let headers = |document: &Value| [0, 1, 2].map(|column| header(element(document, "table", "c-table"), column));
+    let own = redesigned(&made, json!({"op":"set_master_theme","master_id":"master-1","theme":painted(None, &colors)})).0;
+    assert_eq!(headers(&own), ["@dk1", "@dk1", "@dk1"]);
+    let next = redesigned(&own, json!({"op":"apply_design_preset","preset_id":"trust"})).0;
+    assert_eq!(headers(&next), ["@lt1", "@lt1", "@lt1"]);
+}
+
 /// A number, the number of a step and the name on a card have the accent. The dark ink that somebody gives them instead stays when a pale accent comes, for
 /// which composing would choose the same ink, and when a strong one comes back.
 #[test]

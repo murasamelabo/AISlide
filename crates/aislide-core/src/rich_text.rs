@@ -130,12 +130,26 @@ pub(crate) fn scale_run(size: &mut f64, factor: f64) { *size = (*size * factor).
 
 /// Scales what a paragraph measures beside its words: its margin, its indent, its tabs and its exact distances.
 pub(crate) fn scale_measures(paragraph: &mut RichParagraph, factor: f64) {
+    scale_indents(paragraph, factor);
+    scale_distances(paragraph, factor);
+}
+
+/// Scales the margin, the indent and the tabs of a paragraph.
+pub(crate) fn scale_indents(paragraph: &mut RichParagraph, factor: f64) {
     let tabs = paragraph.tabs.iter_mut().map(|tab| &mut tab.position);
     for value in [&mut paragraph.margin_left, &mut paragraph.indent].into_iter().flatten().chain(tabs) { *value = (f64::from(*value) * factor).round() as i32; }
+}
+
+/// Scales the exact distances of a paragraph.
+pub(crate) fn scale_distances(paragraph: &mut RichParagraph, factor: f64) {
     for (spacing, least) in [(&mut paragraph.line_spacing, 1), (&mut paragraph.space_before, 0), (&mut paragraph.space_after, 0)] {
         if let Some(spacing) = spacing { *spacing = spacing.scaled(factor, least); }
     }
 }
+
+/// The factor for the indents of a text that was scaled by `scaled` and may have been raised to a least size after that: from `before` it came to `after`.
+/// They get no smaller than the text does, and a text that is raised beyond its old size does not widen them.
+pub(crate) fn indent_factor(before: f64, after: f64, scaled: f64) -> f64 { scaled.max((after / before).min(1.0)) }
 
 /// What a line spacing of 100% is, as a multiple of the text size.
 pub(crate) const SINGLE: f64 = 1.0;

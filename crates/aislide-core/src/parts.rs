@@ -742,30 +742,15 @@ fn describe_element(element: &Element) -> String {
     }
 }
 
+/// Stretches an element of a drawing whose uppermost `content_top` px are gone. Texts and lines stay as they are.
 fn transform_layout_element(element: &mut Element, horizontal: f64, vertical: f64, content_top: f64) -> Result<()> {
     let top = aspect::frame(element)[1];
     if top < content_top {
         return Err(Error::Invalid(format!("part body crosses the removed title band: {} starts at y={top} but the band ends at y={content_top}; keep layout.show_title:true or remove that element", describe_element(element))));
     }
-    match element {
-        Element::Text { x, y, width, height, .. } | Element::Rect { x, y, width, height, .. }
-        | Element::Polygon { x, y, width, height, .. } | Element::Shape { x, y, width, height, .. }
-        | Element::Table { x, y, width, height, .. } | Element::Chart { x, y, width, height, .. }
-        | Element::Picture { x, y, width, height, .. } | Element::Connector { x, y, width, height, .. }
-        | Element::Group { x, y, width, height, .. } => {
-            *x *= horizontal; *y = (*y - content_top) * vertical;
-            *width *= horizontal; *height *= vertical;
-        }
-    }
-    match element {
-        Element::Group { width, height, view_width, view_height, children, .. } => {
-            for child in children { transform_layout_element(child, *width / *view_width, *height / *view_height, 0.0)?; }
-            *view_width = *width; *view_height = *height;
-        }
-        Element::Table { width, height, format, .. } => format.follow_frame(*width, *height),
-        _ => {}
-    }
-    Ok(())
+    offset_layout_element(element, 0.0, -content_top);
+    crate::selection::put(element, [horizontal, vertical], false);
+    crate::selection::stretch(element, &mut |child: &mut Element, scale| { crate::selection::put(child, scale, false); Ok(()) })
 }
 
 fn offset_layout_element(element: &mut Element, dx: f64, dy: f64) {
@@ -1158,6 +1143,30 @@ mod tests {
         if let Element::Text { y, .. } = &mut boundary { *y = 88.0; }
         transform_layout_element(&mut boundary, 1.0, 1.0, 88.0).unwrap();
         assert_eq!(aspect::frame(&boundary)[1], 0.0);
+    }
+
+    /// A layout stretches a drawing as every other place does that stretches frames alone: what lies on its side goes along its own sides, at every depth, the
+    /// tracks of a table add up to its frame, and texts and lines stay as they are.
+    #[test]
+    fn a_layout_stretches_the_frames_of_a_drawing_alone() {
+        let bar = |id: &str, rotation: f64| json!({"type":"shape","id":id,"x":20,"y":40,"width":100,"height":40,"preset":"rect","fill":"@lt2","stroke":"@dk1","stroke_width":2,"rotation":rotation,"text":"Words","font_size":20,"color":"@dk1","bold":false,
+            "format":{"padding":{"left":8,"right":8,"top":4,"bottom":4}}});
+        let mut group: Element = serde_json::from_value(json!({"type":"group","id":"group","x":0,"y":88,"width":400,"height":200,"view_width":400,"view_height":200,"children":[
+            bar("upright", 0.0), bar("on its side", 90.0),
+            {"type":"table","id":"table","x":200,"y":0,"width":200,"height":80,"rows":[["One","Two"]],"font_size":20,"format":{"column_widths":{"unit":"absolute","values":[150,50]}}},
+            {"type":"group","id":"inner","x":200,"y":100,"width":160,"height":100,"view_width":160,"view_height":100,"children":[bar("deep", 90.0)]},
+        ]})).unwrap();
+        let before = crate::model::element_list(std::slice::from_ref(&group)).into_iter().map(|element| serde_json::to_value(element).unwrap()).collect::<Vec<_>>();
+        transform_layout_element(&mut group, 0.5, 1.0, 88.0).unwrap();
+        let after = crate::model::element_list(std::slice::from_ref(&group)).into_iter().map(|element| serde_json::to_value(element).unwrap()).collect::<Vec<_>>();
+        let place = |id: &str| aspect::frame(crate::model::element_list(std::slice::from_ref(&group)).into_iter().find(|element| element.bounds().0 == id).unwrap());
+        assert_eq!((place("group"), place("inner")), ([0.0, 0.0, 200.0, 200.0], [100.0, 100.0, 80.0, 100.0]));
+        assert_eq!(place("upright"), [10.0, 40.0, 50.0, 40.0]);
+        // Drawn 40 px wide and 100 px high around (70, 60), and 20 px wide around (35, 60) now.
+        assert_eq!((place("on its side"), place("deep")), ([-15.0, 50.0, 100.0, 20.0], [-15.0, 50.0, 100.0, 20.0]));
+        for (before, after) in before.iter().zip(&after) { for field in ["font_size", "stroke_width"] { assert_eq!(before[field], after[field], "{field} of {}", before["id"]); } }
+        let table = after.iter().find(|element| element["id"] == "table").unwrap();
+        assert_eq!(table["format"]["column_widths"]["values"], json!([75.0, 25.0]));
     }
 
     #[test]

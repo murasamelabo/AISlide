@@ -103,7 +103,9 @@ pub(crate) fn taller_than_square(width: f64) -> f64 { width / (1.0 - SQUARE) + 1
 /// Whether a shape of this size counts as square (`classify`), whatever the area of its canvas.
 pub(crate) fn about_square(width: f64, height: f64) -> bool { square(width, height) }
 
+/// Gives an element that was stretched by these factors of its page or its group (`model::placed`) its form back, in the middle of its place.
 pub(crate) fn restore_marker(element: &mut Element, horizontal: f64, vertical: f64) {
+    let (horizontal, vertical) = if crate::native::lies_on_side(crate::model::turn(element), (horizontal, vertical)) { (vertical, horizontal) } else { (horizontal, vertical) };
     let scale = horizontal.min(vertical);
     if let Element::Picture { x, y, width, height, .. } | Element::Rect { x, y, width, height, .. } | Element::Shape { x, y, width, height, .. } = element {
         let (fitted_width, fitted_height) = (*width * scale / horizontal, *height * scale / vertical);

@@ -994,7 +994,7 @@ fn units_within(group: Node<'_, '_>, view: (f64, f64)) -> (f64, f64) {
 /// Gives an object, as the file has it, the frame that it has there where its group gets another size. The insets in the file stay the same.
 fn resize_with_group(element: &mut Element, scale: [f64; 2]) {
     let insets = crate::model::drawing_text_insets(element);
-    crate::selection::put(element, scale);
+    crate::selection::put(element, scale, false);
     let padding = insets.and_then(|insets| crate::model::frame_text_padding(element, &insets));
     if let (Element::Shape { format, .. }, Some(padding)) = (element, padding) { format.padding = Some(padding); }
 }

@@ -298,11 +298,8 @@ pub fn detach(document:&Document,expected_revision:u64,slide_id:&str,id:&str)->R
     crate::document::transact_verified(verified,Transaction {expected_revision,expected_hash:document.hash.clone(),operations:serde_json::from_value(json!([{"op":"remove","path":format!("/parts/{index}")}]))?})
 }
 
-/// Stretches a drawing to a canvas of another size. The labels, the numbers and the icons of a diagram need `parts::settle_fitted` afterwards.
-pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_height: f64) -> Result<super::aspect::Kept> {
-    let Element::Group { view_width, view_height, .. } = element else { return Ok(Default::default()); };
-    let horizontal = target_width / *view_width;
-    let vertical = target_height / *view_height;
+/// Scales a drawing to a canvas of another size (`scaling`). The labels, the numbers and the icons of a diagram need `parts::settle_fitted` afterwards.
+pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_height: f64) -> super::aspect::Kept {
     fn markers(element: &Element, area: f64, output: &mut BTreeMap<String, [f64; 4]>) {
         if super::aspect::is_marker(element, area) { output.insert(element.bounds().0.into(), super::aspect::frame(element)); }
         if let Element::Group { children, view_width, view_height, .. } = element {
@@ -311,57 +308,14 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
     }
     let mut marker_frames = BTreeMap::new();
     markers(element, 0.0, &mut marker_frames);
-    fn scale(value: &mut serde_json::Value, horizontal: f64, vertical: f64, markers: &BTreeMap<String, [f64; 4]>) -> Result<()> {
-        let uniform = if value["type"] == "picture" || value["id"].as_str().is_some_and(|id| markers.contains_key(id)) {
-            let coordinate = |name: &str| value.get(name).and_then(serde_json::Value::as_f64).ok_or_else(|| Error::Invalid(format!("part marker {name} is missing or invalid")));
-            Some((coordinate("x")?, coordinate("y")?, coordinate("width")?, coordinate("height")?))
-        } else { None };
-        for (field, factor) in [("x", horizontal), ("y", vertical), ("width", horizontal), ("height", vertical), ("view_width", horizontal), ("view_height", vertical)] {
-            if let Some(number) = value.get(field).and_then(serde_json::Value::as_f64) { value[field] = json!(number * factor); }
-        }
-        let factor = horizontal.min(vertical);
-        if let Some((x, y, width, height)) = uniform {
-            value["x"] = json!(x * horizontal + width * (horizontal - factor) / 2.0);
-            value["y"] = json!(y * vertical + height * (vertical - factor) / 2.0);
-            value["width"] = json!(width * factor); value["height"] = json!(height * factor);
-        }
-        if let Some(padding) = value.get_mut("format").and_then(|format| format.get_mut("padding")) {
-            let (horizontal, vertical) = if uniform.is_some() { (factor, factor) } else { (horizontal, vertical) };
-            for (field, factor) in [("left", horizontal), ("right", horizontal), ("top", vertical), ("bottom", vertical)] {
-                if let Some(number) = padding.get(field).and_then(serde_json::Value::as_f64) { padding[field] = json!(number * factor); }
-            }
-        }
-        if let Some(number) = value.get("font_size").and_then(serde_json::Value::as_f64) { value["font_size"] = json!((number * factor).clamp(8.0, 120.0)); }
-        // The text of a chart with a designed look has a size of its own; the text of any other chart is sized where it is drawn.
-        if let Some(number) = value.pointer("/options/style/text_size").and_then(serde_json::Value::as_f64) { value["options"]["style"]["text_size"] = json!((number * factor).clamp(8.0, 40.0)); }
-        // A size written on a run and a paragraph spacing in points are sizes of the same text and follow it (issue 143). The heading and
-        // the detail of a diagram node are such paragraphs: they kept the size of the unscaled drawing while their box and its padding
-        // shrank, so that text which fit the drawing no longer fit the box. A run outside 8-120px is not pulled into that range.
-        if let Some(paragraphs) = value.get_mut("format").and_then(|format| format.get_mut("paragraphs")).and_then(serde_json::Value::as_array_mut) {
-            for paragraph in paragraphs {
-                for run in paragraph.get_mut("runs").and_then(serde_json::Value::as_array_mut).into_iter().flatten() {
-                    if let Some(number) = run.get("style").and_then(|style| style.get("font_size")).and_then(serde_json::Value::as_f64) { run["style"]["font_size"] = json!((number * factor).clamp(number.min(8.0), number.max(120.0))); }
-                }
-                for field in ["line_spacing", "space_before", "space_after"] {
-                    let Some(spacing) = paragraph.get_mut(field).filter(|spacing| spacing["kind"] == "points") else { continue; };
-                    let own: crate::rich_text::Spacing = serde_json::from_value(spacing.take())?;
-                    *spacing = serde_json::to_value(own.scaled(factor, u32::from(field == "line_spacing")))?;
-                }
-            }
-        }
-        if let Some(number) = value.get("stroke_width").and_then(serde_json::Value::as_f64).filter(|number| *number > 0.0) { value["stroke_width"] = json!((number * factor).clamp(0.5, 20.0)); }
-        if value["type"] == "table" {
-            let mut table: Element = serde_json::from_value(value.take())?;
-            if let Element::Table { width, height, format, .. } = &mut table { format.follow_frame(*width, *height); format.scale_cells(horizontal, vertical, factor); }
-            *value = serde_json::to_value(table)?;
-        }
-        if let Some(children) = value.get_mut("children").and_then(serde_json::Value::as_array_mut) { for child in children { scale(child, horizontal, vertical, markers)?; } }
-        Ok(())
+    let Element::Group { view_width, view_height, children, .. } = element else { return Default::default(); };
+    let (horizontal, vertical) = (target_width / *view_width, target_height / *view_height);
+    for child in children {
+        let mut before = child.clone();
+        crate::scaling::scale(child, (horizontal, vertical), horizontal.min(vertical));
+        hold(&mut before, child, (horizontal, vertical), &marker_frames);
     }
-    let mut value = serde_json::to_value(&*element)?;
-    if let Some(children) = value.get_mut("children").and_then(serde_json::Value::as_array_mut) { for child in children { scale(child, horizontal, vertical, &marker_frames)?; } }
-    value["view_width"] = json!(target_width); value["view_height"] = json!(target_height);
-    *element = serde_json::from_value(value)?;
+    (*view_width, *view_height) = (target_width, target_height);
     fn follow(element: &mut Element, kept: &mut super::aspect::Kept) {
         let Element::Group { children, .. } = element else { return; };
         kept.lines.append(&mut super::aspect::follow_markers(children, &kept.places));
@@ -373,7 +327,33 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
         kept.places = marker_frames;
         follow(element, &mut kept);
     }
-    Ok(kept)
+    kept
+}
+
+/// What holds in a part when `scaling::scale` has scaled an element of it by `sides`; `before` is the element without that. Pictures and markers keep their form.
+/// A frame says 8-120px, and a run outside of that is not pulled into it. A line that is drawn stays at least half a pixel wide.
+fn hold(before: &mut Element, element: &mut Element, sides: (f64, f64), markers: &BTreeMap<String, [f64; 4]>) {
+    let even = sides.0.min(sides.1);
+    let kept = sides.0 != sides.1 && (matches!(element, Element::Picture { .. }) || markers.contains_key(element.bounds().0));
+    if kept { super::aspect::restore_marker(element, sides.0, sides.1); }
+    let run = |before: f64| (before * even).clamp(before.min(8.0), before.max(120.0));
+    match (before, &mut *element) {
+        (Element::Text { format: was, .. }, Element::Text { font_size, format, .. }) | (Element::Shape { format: was, .. }, Element::Shape { font_size, format, .. }) => {
+            *font_size = font_size.clamp(8.0, 120.0);
+            if let (true, Some(was), Some(padding)) = (kept, &was.padding, &mut format.padding) { padding.clone_from(was); padding.scale(even, even); }
+            let was = was.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).filter_map(|run| run.style.font_size);
+            for (size, was) in format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs).filter_map(|run| run.style.font_size.as_mut()).zip(was) { *size = run(was); }
+        }
+        (Element::Table { format: was, .. }, Element::Table { font_size, format, .. }) => {
+            *font_size = font_size.clamp(8.0, 120.0);
+            for (size, was) in format.run_sizes().zip(was.run_sizes()) { *size = run(*was); }
+        }
+        (Element::Group { children: was, .. }, Element::Group { children, .. }) => for (was, child) in was.iter_mut().zip(children) { hold(was, child, sides, markers); },
+        _ => {}
+    }
+    if let Element::Shape { stroke_width, .. } | Element::Polygon { stroke_width, .. } | Element::Connector { stroke_width, .. } = element {
+        *stroke_width = stroke_width.max(if *stroke_width > 0.0 { 0.5 } else { 0.0 });
+    }
 }
 
 /// The frame of a drawing of this size in the middle of its place, as large as it fits there.
@@ -749,7 +729,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
         if !larger {
             // Scaling the part into the region scaled the padding of its cards with it: every kind of part gets the 8px floor back where
             // its text still fits (issues 98 and 144), as guided creation does after fitting a part into the body frame.
-            resize_canvas(&mut element, target.0, target.1)?;
+            resize_canvas(&mut element, target.0, target.1);
             crate::graphs::restore_part_padding(&mut element, is_diagram, &slide_theme)?;
         }
         let overflows = super::layout_overflows(&element, &slide_theme)?;
@@ -780,7 +760,7 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
             if let Some(message)=crate::guided::finished_overflow(slide_id,&element,&effective_spec,rules,&locations,&slide_theme)? {return Err(Error::Invalid(message).into());}
         } else if effective_spec.layout.is_none() {
             if let (Some([width, height]), false) = (size, larger) {
-                let kept=resize_canvas(&mut element, width, height)?;
+                let kept=resize_canvas(&mut element, width, height);
                 super::settle_fitted(id,&effective_spec,&mut element,&kept,&slide_theme)?;
             }
             if let Element::Group{x,y,width,height,..}=&mut element {let bounds=target_frame.bounds();*x=bounds.1;*y=bounds.2;*width=bounds.3;*height=bounds.4;}
@@ -807,4 +787,44 @@ fn change_with_look(deck:&mut Deck,parts:&mut Vec<PartInstance>,slide_id:&str,id
     let instance=PartInstance {slide_id:slide_id.into(),element_id:id.into(),spec:effective_spec,render_sha256:render_hash(&element)?,native_sha256,stale:false,text_finish:finish.map(|(rules,..)|rules),text_up_to,look,scaled:None};
     if let Some(index)=existing {parts[index]=instance;} else {parts.push(instance);}
     Ok((dropped, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The drawing of a part goes with its canvas as everything does that is scaled, and has limits of its own: a frame says no less than 8 px, a run that is
+    /// smaller stays as it is, no line gets thinner than half a pixel, and a marker keeps its form.
+    #[test]
+    fn a_drawing_is_scaled_with_its_canvas_and_stays_readable() {
+        let format = |size: f64| json!({"padding":{"left":8,"right":8,"top":4,"bottom":4},"paragraphs":[{"bullet":"bullet","margin_left":171450,"indent":-171450,"tabs":[{"position":381000}],"space_after":{"kind":"points","value":600},"runs":[{"text":"Words","style":{"font_size":size}}]}]});
+        let shape = |id: &str, frame: [f64; 4], stroke: f64, size: f64| json!({"type":"shape","id":id,"x":frame[0],"y":frame[1],"width":frame[2],"height":frame[3],"preset":"rect","fill":"@lt2","stroke":"@dk1","stroke_width":stroke,"text":"Words","font_size":10,"color":"@dk1","bold":false,"format":format(size)});
+        let mut turned = shape("turned", [20.0, 40.0, 24.0, 24.0], 2.0, 300.0);
+        turned["rotation"] = json!(90);
+        let mut drawing: Element = serde_json::from_value(json!({"type":"group","id":"part","x":5,"y":6,"width":400,"height":200,"view_width":400,"view_height":200,"children":[
+            shape("card", [0.0, 0.0, 160.0, 40.0], 0.75, 24.0), shape("bare", [0.0, 50.0, 160.0, 40.0], 0.0, 6.0),
+            {"type":"group","id":"inner","x":200,"y":0,"width":200,"height":100,"view_width":200,"view_height":100,"children":[shape("marker", [100.0, 40.0, 24.0, 24.0], 2.0, 300.0), turned]},
+            {"type":"table","id":"table","x":0,"y":120,"width":200,"height":80,"rows":[["Words"]],"font_size":20,"format":{"cells":[{"row":0,"column":0,"style":{"text_format":{"paragraphs":format(24.0)["paragraphs"]}}}]}},
+        ]})).unwrap();
+        let kept = resize_canvas(&mut drawing, 200.0, 200.0);
+        let drawn = serde_json::to_value(&drawing).unwrap();
+        let found = |id: &str| crate::model::element_list(std::slice::from_ref(&drawing)).into_iter().find(|element| element.bounds().0 == id).map(|element| serde_json::to_value(element).unwrap()).unwrap();
+        let frame = |element: &serde_json::Value| ["x", "y", "width", "height"].map(|field| element[field].as_f64().unwrap());
+        assert_eq!((frame(&drawn), &drawn["view_width"], &drawn["view_height"]), ([5.0, 6.0, 400.0, 200.0], &json!(200.0), &json!(200.0)), "the caller places the part");
+        let (card, bare, marker) = (found("card"), found("bare"), found("marker"));
+        assert_eq!((frame(&card), &card["font_size"], &card["stroke_width"]), ([0.0, 0.0, 80.0, 40.0], &json!(8.0), &json!(0.5)));
+        assert_eq!(card["format"]["padding"], json!({"left":4.0,"right":4.0,"top":4.0,"bottom":4.0}));
+        assert_eq!(bare["stroke_width"], 0.0, "what has no line gets none");
+        // It is as wide as high in the middle of its place, which is 12 px wide and 24 px high now.
+        assert_eq!((frame(&marker), kept.places["marker"]), ([50.0, 46.0, 12.0, 12.0], [50.0, 40.0, 12.0, 24.0]));
+        assert_eq!(marker["format"]["padding"], json!({"left":4.0,"right":4.0,"top":2.0,"bottom":2.0}));
+        // The same holds for one on its side, whose width goes along the height of the canvas.
+        let turned = found("turned");
+        assert_eq!((frame(&turned), &turned["format"]["padding"]), ([10.0, 46.0, 12.0, 12.0], &marker["format"]["padding"]));
+        for (element, size) in [(&card["format"], 12.0), (&bare["format"], 6.0), (&marker["format"], 150.0), (&found("table")["format"]["cells"][0]["style"]["text_format"], 12.0)] {
+            let paragraph = &element["paragraphs"][0];
+            assert_eq!(paragraph["runs"][0]["style"]["font_size"], size, "{element}");
+            assert_eq!((&paragraph["margin_left"], &paragraph["indent"], &paragraph["tabs"][0]["position"], &paragraph["space_after"]["value"]), (&json!(85725), &json!(-85725), &json!(190500), &json!(300)), "{element}");
+        }
+    }
 }

@@ -646,6 +646,11 @@ fn dress(deck: Deck, preset_id: &str, by: f64, fields: &BTreeSet<(Option<String>
         let role = previous.strip_prefix("preset-").unwrap_or(previous);
         let next = format!("preset-{role}");
         if ids.contains(&next) {
+            // The master that the slide leaves can have a theme of its own, which nothing tells once the slide is on the other layout.
+            if let Some(own) = &deck.design {
+                let was = crate::design::layout_theme(own, slide.layout_id.as_deref());
+                crate::composition_table::settle_slide_inks(slide, [was, &design.theme]);
+            }
             slide.layout_id = Some(next);
             // A slide that was drawn on a page color of its own, such as the section slide of a deck without a preset, needs it for its text.
             let own_page = slide.hide_master_graphics && !slide.inherit_background && slide.background.starts_with('@') && slide.background != "@lt1";

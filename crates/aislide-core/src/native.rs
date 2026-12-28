@@ -1657,7 +1657,8 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
         if let Some(id) = design_identities.as_ref().and_then(|metadata| metadata.identity(path)) { return id.to_owned(); }
         if let Some(entry) = metadata.as_ref().and_then(|metadata| metadata.identities.iter().find(|entry| entry.part == path)) { return entry.id.clone(); }
         let mut id = fallback.clone(); let mut suffix = 1;
-        while metadata.as_ref().is_some_and(|metadata| metadata.identities.iter().any(|entry| entry.id == id)) { id = format!("{fallback}-native-{suffix}"); suffix += 1; }
+        // A slide that another program has added does not get the ID of one that was removed before.
+        while metadata.as_ref().is_some_and(|metadata| metadata.ids.gone(&id) || metadata.identities.iter().any(|entry| entry.id == id)) { id = format!("{fallback}-native-{suffix}"); suffix += 1; }
         id
     };
     let roots = relationship_targets(package, "", "officeDocument")?;

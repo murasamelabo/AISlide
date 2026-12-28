@@ -248,9 +248,10 @@ export type CleanCopyExport = Exported & { document: AislideDocument; inspection
 export type ReadingOrderResult = { document: AislideDocument; warnings: string[] }
 /** `hide_master_graphics` leaves the shapes of the layout and of the master out. */
 export type Slide = { id: string; title: string; background: string; elements: Element[]; notes: string; notes_paragraphs?: RichParagraph[]; layout_id?: string | null; inherit_background?: boolean; hide_master_graphics?: boolean; native_source_id?: string | null; review?: SlideReview | null }
+/** A slide that is inserted or copied without an `id` gets one that no slide of the presentation has or had. The ID of a removed slide is refused. */
 export type SlideOperation =
-  | { op: 'insert'; id: string; after?: string | null; title: string; layout_id?: string | null }
-  | { op: 'duplicate'; slide_id: string; id: string }
+  | { op: 'insert'; id?: string; after?: string | null; title: string; layout_id?: string | null }
+  | { op: 'duplicate'; slide_id: string; id?: string }
   | { op: 'remove'; slide_id: string }
   | { op: 'move'; slide_id: string; index: number }
   | { op: 'rename'; slide_id: string; title: string }
@@ -306,7 +307,7 @@ export type SourceDocument = { version: 1; id: string; name: string; format: Sou
 export type SourceBinding = { slide_id: string; element_id: string; field: string; source_id: string; source_sha256: string; locator: string; value: Scalar; raw_value: Scalar; transform: 'strict_numeric' | 'display_scalar'; stale: boolean }
 export type DataMapping = { title: string; period: string; table_index: number; category_column: number; value_columns: number[]; row_start: number; row_count: number; chart_kind: ChartData['kind'] }
 export type DataReport = { report: Report; compiled: Compiled; bindings: SourceBinding[] }
-export type AislideDocument = { version: 1; id: string; revision: number; hash: string; deck: Deck; sources: SourceDocument[]; bindings: SourceBinding[]; references?: ReferenceState; parts?: PartInstance[]; report?: Report | null; guided_record?: GuidedRecord | null; /** `reading` tells how the original file was read. `2`: texts, shapes and backgrounds have what they take from the theme and the master. It is absent for a document of an earlier version, and for a file that both ways read the same. */ origin?: { base64: string; sha256: string; native: true; reading?: number } }
+export type AislideDocument = { version: 1; id: string; revision: number; hash: string; /** The IDs of removed slides, which no other slide gets: `s1` to `s<last>`, `i1` to `i<last>` and those in `retired`. */ ids?: { last: number; retired?: string[] }; deck: Deck; sources: SourceDocument[]; bindings: SourceBinding[]; references?: ReferenceState; parts?: PartInstance[]; report?: Report | null; guided_record?: GuidedRecord | null; /** `reading` tells how the original file was read. `2`: texts, shapes and backgrounds have what they take from the theme and the master. It is absent for a document of an earlier version, and for a file that both ways read the same. */ origin?: { base64: string; sha256: string; native: true; reading?: number } }
 export type LayoutReport = { engine: string; office_parity_verified: false; measurements: { slide_id: string; element_id: string; measured_height: number; height: number; overflow: boolean; missing_glyphs: number; fonts: string[] }[]; fonts: string[]; issues: Issue[] }
 export type Checkpoint = { format: 'aislide.project'; version: 2; pptx_sha256: string; document: AislideDocument }
 export type ProjectExport = Exported & { checkpoint: Checkpoint; checkpoint_filename: string }

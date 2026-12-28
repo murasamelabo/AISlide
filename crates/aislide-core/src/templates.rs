@@ -48,6 +48,7 @@ fn convert(mut package: Package, expected: &str, target: &str) -> Result<Vec<u8>
     let mut edits = Vec::new(); set_attribute(&xml, entry, "ContentType", target, &mut edits)?;
     package.replace_part("[Content_Types].xml", apply(xml, edits)?)?;
     crate::provenance::remove_other_versions(&mut package)?;
+    crate::provenance::forget_removed(&mut package)?;
     package.save()
 }
 

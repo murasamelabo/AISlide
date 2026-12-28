@@ -1,4 +1,4 @@
-﻿use crate::{model::{Deck, Element, Slide, TextFormat, Placeholder, PlaceholderKind, valid_text, validate_deck}, Error, Result};
+﻿use crate::{model::{chart_format::ChartStyle, Deck, Element, Slide, TextFormat, Placeholder, PlaceholderKind, valid_text, validate_deck}, rich_text::{RichParagraph, RichRun, RunStyle}, table_format::{CellFormat, CellOutline, CellStyle}, visual::{Glow, Gradient, Shadow, VisualStyle}, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -324,6 +324,7 @@ pub(crate) fn update_design_showing(mut deck: Deck, mut design: Design, switched
     if let Some(previous) = &deck.design { keep_unset_fonts(&mut design, previous); }
     let previous = deck.design.replace(design);
     if let Some(previous) = &previous { crate::design_presets::settle_ink(&mut deck, previous)?; }
+    crate::composition_table::settle_inks(&mut deck, previous.as_ref().unwrap_or(&Design::default()));
     crate::fields::propagate_defaults(previous.as_ref(), &mut deck)?;
     let design = deck.design.take().ok_or_else(|| Error::Invalid("design missing".into()))?;
     for slide in &mut deck.slides {
@@ -411,45 +412,158 @@ pub(crate) fn put_on_layout(mut deck: Deck, slide_id: &str, layout_id: &str, pre
     validate_deck(&deck)?; Ok(deck)
 }
 
-/// The colors of an element that a theme can give: slots of the theme, or six digits. Those of the elements in a group are not among them.
-pub(crate) fn colors(element: &mut Element, run: &mut impl FnMut(&mut String)) {
-    // The first stop of a gradient is the fill of its shape.
-    if let Some(Some(visual)) = element.visual_mut() { visual.colors_mut().for_each(&mut *run); }
-    match element {
-        Element::Text { color, .. } | Element::Connector { color, .. } => run(color),
-        Element::Rect { fill, .. } => run(fill),
-        Element::Polygon { fill, stroke, .. } => { run(fill); run(stroke); }
-        Element::Shape { fill, stroke, color, .. } => { run(fill); run(stroke); run(color); }
-        Element::Chart { series, options, .. } => { for entry in series { run(&mut entry.color); } if let Some(color) = options.style.as_mut().and_then(|style| style.text_color.as_mut()) { run(color); } }
-        _ => {}
-    }
+/// What an element has a color for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ColorUse { Fill, Line, Text, Highlight, Bullet, Shadow, Glow, Series, ChartText, ChartFall, ChartLabel }
+
+/// Where an element has a color. No two colors of one element have the same place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ColorPlace {
+    pub role: ColorUse,
+    /// The row and the column of a cell in a table.
+    pub cell: Option<[usize; 2]>,
+    /// `None` for the element or the cell as a whole: its fill, its line, and what its words have unless they say otherwise. For words that do, the
+    /// paragraph and the run. For everything else that there can be several of, its number and 0: the stop of a gradient, the paragraph of a bullet,
+    /// the series or the label of a chart.
+    pub piece: Option<[usize; 2]>,
 }
 
+impl ColorPlace {
+    /// The background of a slide, a layout or a master.
+    pub(crate) const PAGE: Self = Self::whole(ColorUse::Fill);
+
+    const fn whole(role: ColorUse) -> Self { Self { role, cell: None, piece: None } }
+
+    const fn piece(role: ColorUse, at: usize) -> Self { Self { role, cell: None, piece: Some([at, 0]) } }
+}
+
+/// The walk over every color of an element, once to read them (`colors`) and once to change them (`colors_mut`). Each is a slot of the theme, six digits or
+/// `none`. Those of the elements in a group are not among them. The styles are taken apart whole, so that a new field of one has to be placed here.
+macro_rules! walk_colors { ($colors:ident, $effects:ident, $words:ident, $style:ident, $color:ty $(, $change:tt)?) => {
+    pub(crate) fn $colors<'a>(element: &'a $($change)? Element, run: &mut impl FnMut(ColorPlace, &'a $($change)? $color)) {
+        match element {
+            Element::Text { color, format, visual, .. } => { run(ColorPlace::whole(ColorUse::Text), color); $words(format, None, run); $effects(visual, run); }
+            Element::Rect { fill, visual, .. } => { run(ColorPlace::whole(ColorUse::Fill), fill); $effects(visual, run); }
+            Element::Polygon { fill, stroke, visual, .. } => { run(ColorPlace::whole(ColorUse::Fill), fill); run(ColorPlace::whole(ColorUse::Line), stroke); $effects(visual, run); }
+            Element::Shape { fill, stroke, color, format, visual, .. } => {
+                run(ColorPlace::whole(ColorUse::Fill), fill); run(ColorPlace::whole(ColorUse::Line), stroke); run(ColorPlace::whole(ColorUse::Text), color);
+                $words(format, None, run); $effects(visual, run);
+            }
+            Element::Connector { color, visual, .. } => { run(ColorPlace::whole(ColorUse::Line), color); $effects(visual, run); }
+            Element::Picture { visual, .. } | Element::Group { visual, .. } => $effects(visual, run),
+            Element::Table { format, .. } => for CellFormat { row, column, style } in &$($change)? format.cells {
+                let cell = Some([*row, *column]);
+                let CellStyle { fill, outline, text_style, text_format, padding: _, vertical: _ } = style;
+                if let Some(color) = fill { run(ColorPlace { role: ColorUse::Fill, cell, piece: None }, color); }
+                if let Some(CellOutline { color, width: _ }) = outline { run(ColorPlace { role: ColorUse::Line, cell, piece: None }, color); }
+                if let Some(style) = text_style { $style(style, cell, None, run); }
+                if let Some(format) = text_format { $words(format, cell, run); }
+            },
+            Element::Chart { series, options, .. } => {
+                for (at, entry) in (0..).zip(series) { run(ColorPlace::piece(ColorUse::Series, at), &$($change)? entry.color); }
+                if let Some(ChartStyle { text_color, fall_color, label_colors, text_size: _, gridlines: _, highlight: _, series_title: _ }) = &$($change)? options.style {
+                    if let Some(color) = text_color { run(ColorPlace::whole(ColorUse::ChartText), color); }
+                    if let Some(color) = fall_color { run(ColorPlace::whole(ColorUse::ChartFall), color); }
+                    if let Some(colors) = label_colors { for (at, color) in (0..).zip(colors) { run(ColorPlace::piece(ColorUse::ChartLabel, at), color); } }
+                }
+            }
+        }
+    }
+
+    fn $effects<'a>(visual: &'a $($change)? Option<VisualStyle>, run: &mut impl FnMut(ColorPlace, &'a $($change)? $color)) {
+        let Some(VisualStyle { gradient, shadow, glow, rotation: _, flip_h: _, flip_v: _, hidden: _, locked: _, opacity: _, soft_edge: _, reflection: _, text_warp: _, adjustments: _, picture_mask: _, path: _, connection_sites: _ }) = visual else { return; };
+        // The first stop of a gradient is the fill of its shape.
+        if let Some(Gradient::Linear { stops, angle: _ } | Gradient::Radial { stops, center: _ }) = gradient {
+            for (at, stop) in (0..).zip(stops) { run(ColorPlace::piece(ColorUse::Fill, at), &$($change)? stop.color); }
+        }
+        if let Some(Shadow { color, opacity: _, blur: _, distance: _, angle: _ }) = shadow { run(ColorPlace::whole(ColorUse::Shadow), color); }
+        if let Some(Glow { color, opacity: _, radius: _ }) = glow { run(ColorPlace::whole(ColorUse::Glow), color); }
+    }
+
+    fn $words<'a>(format: &'a $($change)? TextFormat, cell: Option<[usize; 2]>, run: &mut impl FnMut(ColorPlace, &'a $($change)? $color)) {
+        for (line, paragraph) in (0..).zip(&$($change)? format.paragraphs) {
+            let RichParagraph { runs, bullet_color, alignment: _, bullet: _, bullet_character: _, numbering: _, number_start: _, level: _, margin_left: _, indent: _, line_spacing: _, space_before: _, space_after: _, tabs: _, continued: _ } = paragraph;
+            if let Some(color) = bullet_color { run(ColorPlace { role: ColorUse::Bullet, cell, piece: Some([line, 0]) }, color); }
+            for (at, RichRun { style, text: _, field: _ }) in (0..).zip(runs) { $style(style, cell, Some([line, at]), run); }
+        }
+    }
+
+    fn $style<'a>(style: &'a $($change)? RunStyle, cell: Option<[usize; 2]>, piece: Option<[usize; 2]>, run: &mut impl FnMut(ColorPlace, &'a $($change)? $color)) {
+        let RunStyle { color, highlight, bold: _, italic: _, underline: _, font_size: _, font_family: _, baseline: _, language: _, alternative_language: _ } = style;
+        if let Some(color) = color { run(ColorPlace { role: ColorUse::Text, cell, piece }, color); }
+        if let Some(color) = highlight { run(ColorPlace { role: ColorUse::Highlight, cell, piece }, color); }
+    }
+} }
+walk_colors!(colors, effect_colors, word_colors, style_colors, str);
+walk_colors!(colors_mut, effect_colors_mut, word_colors_mut, style_colors_mut, String, mut);
+
+/// Every slide (0), layout (1) and master (2) of a deck with its ID, its background and its elements. The masters of notes and handouts are not visited: they
+/// have a theme of their own.
+fn deck_parts_mut(deck: &mut Deck, run: &mut impl FnMut((usize, &str), Option<&mut String>, &mut [Element])) {
+    for slide in &mut deck.slides { run((0, slide.id.as_str()), Some(&mut slide.background), &mut slide.elements); }
+    let Some(design) = &mut deck.design else { return; };
+    for layout in &mut design.layouts { run((1, layout.id.as_str()), layout.background.as_mut(), &mut layout.elements); }
+    for master in &mut design.masters { run((2, master.id.as_str()), Some(&mut master.background), &mut master.elements); }
+}
+
+/// Every color of the parts of `deck_parts_mut`, with the part and the element that has it, also one in a group. The background of a part has no element: its ID
+/// is empty.
+pub(crate) fn deck_colors_mut(deck: &mut Deck, run: &mut impl FnMut((usize, &str), &str, ColorPlace, &mut String)) {
+    fn visit(elements: &mut [Element], run: &mut impl FnMut(&str, ColorPlace, &mut String)) {
+        for element in elements {
+            let id = element.bounds().0.to_owned();
+            colors_mut(element, &mut |place, color| run(&id, place, color));
+            if let Element::Group { children, .. } = element { visit(children, run); }
+        }
+    }
+    deck_parts_mut(deck, &mut |part, background, elements| {
+        if let Some(color) = background { run(part, "", ColorPlace::PAGE, color); }
+        visit(elements, &mut |id, place, color| run(part, id, place, color));
+    });
+}
+
+/// Gives a deck another theme. Every color with the digits of a color of the theme before gets the name of its slot, and every text without a font that
+/// of the theme. Single words and the words of a cell that have the digits of `@lt1` or `@dk1` keep them: with the name they would be taken for the ink that
+/// composing chooses, and get another one. The fill of such a cell keeps its digits too, so that the words can still be read on it. A slide, a layout or a master whose master has a theme of its own stays as it is, and so do the masters of notes
+/// and handouts.
 pub fn apply_theme(mut deck: Deck, mut theme: Theme) -> Result<Deck> {
     validate_theme(&theme)?;
-    let previous = deck.design.as_ref().map(|design| design.theme.clone()).unwrap_or_default();
-    theme.fonts.after_edit(&previous.fonts);
-    let bind = |color: &mut String| { if let Some((key, _)) = previous.colors.iter().find(|(_, value)| value.eq_ignore_ascii_case(color)) { *color = format!("@{key}"); } };
-    fn visit(elements: &mut [Element], bind: &impl Fn(&mut String)) {
-        for element in elements { colors(element, &mut |color| bind(color)); match element {
-            // A shape without a font of its own has the one of the theme already.
-            Element::Text { format, bold, .. } => if format.font_family.is_none() { format.font_family = Some(if *bold { "@major" } else { "@minor" }.into()); },
-            Element::Group { children, .. } => visit(children, bind),
-            _ => {}
-        } }
-    }
-    let explicit_layouts: BTreeSet<_> = deck.design.as_ref().into_iter().flat_map(|design| design.layouts.iter().filter(move |layout| design.master_of(layout).is_some_and(|master| master.theme.is_some())).map(|layout| layout.id.clone())).collect();
-    // Before the colors below are bound to the theme: a color that somebody chose is still told from white there.
     let before = deck.design.clone().unwrap_or_default();
-    deck.design.get_or_insert_with(|| Design::starter((deck.width, deck.height))).theme = theme.clone();
+    theme.fonts.after_edit(&before.theme.fonts);
+    let owned = |layout: &SlideLayout| before.master_of(layout).is_some_and(|master| master.theme.is_some());
+    let apart: BTreeSet<(usize, String)> = deck.slides.iter().filter(|slide| before.layout_or_first(slide.layout_id.as_deref()).is_some_and(owned)).map(|slide| (0, slide.id.clone()))
+        .chain(before.layouts.iter().filter(|layout| owned(layout)).map(|layout| (1, layout.id.clone())))
+        .chain(before.masters.iter().filter(|master| master.theme.is_some()).map(|master| (2, master.id.clone()))).collect();
+    deck.design.get_or_insert_with(|| Design::starter((deck.width, deck.height))).theme = theme;
+    // Before the colors below are bound to the theme: a color that somebody chose is still told from white there.
     crate::design_presets::settle_ink(&mut deck, &before)?;
-    for slide in &mut deck.slides {
-        if deck.design.as_ref().and_then(|design| design.layout_or_first(slide.layout_id.as_deref())).is_some_and(|layout| explicit_layouts.contains(&layout.id)) { continue; }
-        bind(&mut slide.background); visit(&mut slide.elements, &bind);
+    let own_ink = |place: ColorPlace, color: &str| place.role == ColorUse::Text && (place.cell.is_some() || place.piece.is_some())
+        && ["lt1", "dk1"].iter().any(|slot| before.theme.colors.get(*slot).is_some_and(|value| value.eq_ignore_ascii_case(color)));
+    let bind = |place: ColorPlace, color: &mut String| {
+        // The core chooses the colors of labels by what they stand on.
+        if place.role == ColorUse::ChartLabel || own_ink(place, color) { return; }
+        if let Some((key, _)) = before.theme.colors.iter().find(|(_, value)| value.eq_ignore_ascii_case(color)) { *color = format!("@{key}"); }
+    };
+    fn visit(elements: &mut [Element], own_ink: &impl Fn(ColorPlace, &str) -> bool, bind: &impl Fn(ColorPlace, &mut String)) {
+        for element in elements {
+            let mut kept = BTreeSet::new();
+            colors(element, &mut |place, color| if place.cell.is_some() && own_ink(place, color) { kept.insert(place.cell); });
+            colors_mut(element, &mut |place, color| if place.role != ColorUse::Fill || !kept.contains(&place.cell) { bind(place, color); });
+            match element {
+                // A shape without a font of its own has the one of the theme already.
+                Element::Text { format, bold, .. } => if format.font_family.is_none() { format.font_family = Some(if *bold { "@major" } else { "@minor" }.into()); },
+                Element::Group { children, .. } => visit(children, own_ink, bind),
+                _ => {}
+            }
+        }
     }
-    let design = deck.design.get_or_insert_with(Design::default); design.theme = theme;
-    for master in design.masters.iter_mut().filter(|master| master.theme.is_none()) { bind(&mut master.background); visit(&mut master.elements, &bind); }
-    for layout in design.layouts.iter_mut().filter(|layout| !explicit_layouts.contains(&layout.id)) { if let Some(background) = &mut layout.background { bind(background); } visit(&mut layout.elements, &bind); }
+    deck_parts_mut(&mut deck, &mut |(kind, id), background, elements| {
+        if apart.contains(&(kind, id.to_owned())) { return; }
+        if let Some(color) = background { bind(ColorPlace::PAGE, color); }
+        visit(elements, &own_ink, &bind);
+    });
+    // After it: a cell whose fill had the digits of the accent color stands on the accent color of the new theme.
+    crate::composition_table::settle_inks(&mut deck, &before);
     validate_deck(&deck)?; Ok(deck)
 }
 
@@ -498,6 +612,7 @@ pub fn set_master_theme(mut deck: Deck, master_id: &str, theme: Option<Theme>) -
     let master = design.masters.iter_mut().find(|master| master.id == master_id).ok_or_else(|| Error::Invalid("master not found".into()))?;
     master.theme = theme.map(|mut theme| { theme.fonts.after_edit(master.theme.as_ref().map_or(&inherited, |previous| &previous.fonts)); theme });
     crate::design_presets::settle_ink(&mut deck, &before)?;
+    crate::composition_table::settle_inks(&mut deck, &before);
     validate_deck(&deck)?;
     Ok(deck)
 }
@@ -517,6 +632,47 @@ mod tests {
         assert!(design.master_of(&design.layouts[0]).is_none());
         design.layouts.clear();
         for id in [None, Some("section")] { assert_eq!(found(&design, id), None, "{id:?}"); }
+    }
+
+    /// The digits of each color in these elements are used once, so the text of an element tells how many it has.
+    #[test]
+    fn every_color_of_an_element_has_a_place_of_its_own() {
+        use serde_json::{json, Value};
+        let mut last = 0xA0_0000;
+        let mut color = || { last += 1; format!("{last:06X}") };
+        let mut words = || json!({"paragraphs":[
+            {"bullet":"bullet","bullet_color":color(),"runs":[{"text":"One","style":{"color":color(),"highlight":color()}},{"text":"two","style":{"color":color()}}]},
+            {"bullet":"bullet","bullet_color":color(),"runs":[{"text":"Three","style":{"highlight":color()}}]}]});
+        let formats: Vec<Value> = (0..3).map(|_| words()).collect();
+        let visual = json!({"gradient":{"kind":"linear","angle":0,"stops":[{"offset":0,"color":color(),"opacity":1},{"offset":1,"color":color(),"opacity":1}]},
+            "shadow":{"color":color(),"opacity":1,"blur":1,"distance":1,"angle":0},"glow":{"color":color(),"opacity":1,"radius":1}});
+        let elements = [
+            json!({"type":"text","text":"One","font_size":20,"bold":false,"color":color(),"format":formats[0],"visual":visual}),
+            json!({"type":"rect","fill":color(),"visual":visual}),
+            json!({"type":"polygon","points":[[0,0],[1,0],[1,1]],"fill":color(),"stroke":color(),"stroke_width":1,"visual":visual}),
+            json!({"type":"shape","preset":"rect","fill":color(),"stroke":color(),"stroke_width":1,"text":"One","font_size":20,"bold":false,"color":color(),"format":formats[1],"visual":visual}),
+            json!({"type":"connector","color":color(),"stroke_width":1,"arrow":false,"visual":visual}),
+            json!({"type":"picture","base64":"","mime_type":"image/png","alt":"","visual":visual}),
+            json!({"type":"group","view_width":1,"view_height":1,"children":[],"visual":visual}),
+            json!({"type":"chart","kind":"column","categories":["A"],"series":[{"name":"One","values":[1],"color":color()},{"name":"Two","values":[1],"color":color()}],
+                "options":{"style":{"text_color":color(),"fall_color":color(),"label_colors":[color(),color()]}}}),
+            json!({"type":"table","rows":[["One","Two"]],"font_size":20,"format":{"cells":[
+                {"row":0,"column":0,"style":{"fill":color(),"outline":{"color":color(),"width":1},"text_style":{"color":color(),"highlight":color()},"text_format":formats[2]}},
+                {"row":0,"column":1,"style":{"fill":color(),"text_style":{"color":color()}}}]}}),
+        ];
+        for mut value in elements {
+            for (field, number) in [("x", 0), ("y", 0), ("width", 100), ("height", 100)] { value[field] = json!(number); }
+            value["id"] = json!("element");
+            let kind = value["type"].clone();
+            let mut element: Element = serde_json::from_value(value).unwrap_or_else(|error| panic!("{kind}: {error}"));
+            let written = serde_json::to_string(&element).unwrap().matches("\"A0").count();
+            let (mut read, mut changed) = (Vec::new(), Vec::new());
+            colors(&element, &mut |place, color| read.push((place, color.to_owned())));
+            colors_mut(&mut element, &mut |place, color| changed.push((place, color.clone())));
+            assert!(written > 0 && read.len() == written, "{kind}: {read:?}");
+            assert_eq!(read, changed, "{kind}");
+            assert_eq!(read.iter().map(|(place, _)| place).collect::<BTreeSet<_>>().len(), written, "{kind}: {read:?}");
+        }
     }
 
     #[test]

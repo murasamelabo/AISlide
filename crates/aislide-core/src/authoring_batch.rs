@@ -82,38 +82,26 @@ fn target<'a>(elements: &'a mut [Element], id: &str) -> Result<&'a mut Element> 
     Err(Error::Invalid(format!("element not found: {id}")))
 }
 
-/// Gives an element another frame. `opened` tells that the deck shows a file as PowerPoint does: its shapes keep the insets of their texts.
+/// Gives an element another frame, and stretches a group with it where that has another size. `opened` tells that the deck shows a file as PowerPoint does:
+/// its shapes keep the insets of their texts.
 fn frame(element: &mut Element, destination: &Frame, opened: bool) -> Result<()> {
+    let (_, _, _, width, height) = element.bounds();
+    place(element, destination, opened)?;
+    if [width, height] == [destination.width, destination.height] { return Ok(()); }
+    crate::selection::stretch(element, &mut |child: &mut Element, scale| {
+        let [x, y, width, height] = crate::model::placed(child, (scale[0], scale[1]));
+        place(child, &Frame { x, y, width, height }, opened)
+    })
+}
+
+/// `frame` for the element alone.
+fn place(element: &mut Element, destination: &Frame, opened: bool) -> Result<()> {
     destination.validate(element)?;
     if element.visual().is_some_and(|visual| visual.locked || visual.hidden) { return Err(Error::Unsupported("unlock and show the target and its parent groups before editing".into())); }
     let (_, previous_x, previous_y, previous_width, previous_height) = element.bounds();
     if [previous_x, previous_y, previous_width, previous_height] == [destination.x, destination.y, destination.width, destination.height] { return Ok(()); }
-    match element {
-        Element::Text { format, .. } => format.inherit_layout = false,
-        Element::Group { width, height, view_width, view_height, children, .. } if *width != destination.width || *height != destination.height => {
-            let scale = (destination.width / *view_width, destination.height / *view_height);
-            for child in children {
-                let (_, x, y, width, height) = child.bounds();
-                let [x, y, width, height] = if crate::native::lies_on_side(crate::model::turn(child), scale) { crate::model::placed(child, scale) }
-                    else { [x * destination.width / *view_width, y * destination.height / *view_height, width * destination.width / *view_width, height * destination.height / *view_height] };
-                frame(child, &Frame { x, y, width, height }, opened)?;
-            }
-            *view_width = destination.width; *view_height = destination.height;
-        }
-        Element::Table { format, .. } => format.follow_frame(destination.width, destination.height),
-        _ => {}
-    }
-    let before = (opened && matches!(element, Element::Shape { .. })).then(|| element.clone());
-    match element {
-        Element::Text { x, y, width, height, .. } | Element::Rect { x, y, width, height, .. }
-        | Element::Polygon { x, y, width, height, .. } | Element::Shape { x, y, width, height, .. }
-        | Element::Table { x, y, width, height, .. } | Element::Chart { x, y, width, height, .. }
-        | Element::Picture { x, y, width, height, .. } | Element::Connector { x, y, width, height, .. }
-        | Element::Group { x, y, width, height, .. } => {
-            *x = destination.x; *y = destination.y; *width = destination.width; *height = destination.height;
-        }
-    }
-    if let Some(before) = &before { crate::selection::keep_insets(before, element); }
+    if let Element::Text { format, .. } = element { format.inherit_layout = false; }
+    crate::selection::set_frame(element, [destination.x, destination.y, destination.width, destination.height], opened);
     Ok(())
 }
 

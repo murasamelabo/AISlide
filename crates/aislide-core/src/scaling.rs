@@ -1,6 +1,7 @@
-﻿//! How an element gets larger or smaller with everything in it: with its page (`canvas`), with a selection or a group (`selection`), and in the XML of its file
-//! (`native_save`). What is measured against a frame, as a padding is, takes the factors of its two sides. What would look stretched takes one even factor: text,
-//! margins, indents, tabs, exact spacing and lines. Nothing here fails. Whether a text may get so small is for the caller to say.
+﻿//! How an element gets larger or smaller with everything in it: with its page (`canvas`), with a selection or a group (`selection`), with the canvas of the
+//! part that it is in (`parts::state`), and in the XML of its file (`native_save`). What is measured against a frame, as a padding is, takes the factors of its
+//! two sides. What would look stretched takes one even factor: text, margins, indents, tabs, exact spacing and lines. Nothing here fails. Whether a text may
+//! get so small is for the caller to say.
 
 use crate::{model::Element, rich_text::{RichParagraph, scale_frame, scale_measures, scale_run}};
 

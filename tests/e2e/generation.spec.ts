@@ -50,6 +50,26 @@ test('a design preset and output language reach generation and the draft keeps i
   await expect(page.locator('.document-name strong')).toHaveText('Fixture-generated analysis');
 });
 
+test('a draft with the IDs of removed slides becomes a new presentation', async ({ page }) => {
+  await page.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await page.getByRole('button', { name: /^Slide 3:/ }).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Delete slide', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(11);
+  await page.getByRole('button', { name: 'Generate with AI', exact: true }).click();
+  await page.getByLabel('Slide count', { exact: true }).fill('3');
+  await page.getByLabel('Brief', { exact: true }).fill('Prepare a concise data report');
+  await page.getByRole('button', { name: 'Generate draft', exact: true }).click();
+  const unsaved = page.getByRole('dialog', { name: 'Unsaved changes', exact: true });
+  await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
+  await unsaved.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Apply draft', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Apply draft', exact: true }).click();
+  await unsaved.getByRole('button', { name: 'Discard changes', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(3);
+  await expect(page.locator('.document-name strong')).toHaveText('Fixture-generated analysis');
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+});
+
 test('invalid model output preserves the existing presentation', async ({ page }) => {
   await page.getByLabel('Brief', { exact: true }).fill('FAIL_INVALID_JSON');
   await page.getByRole('button', { name: 'Generate draft', exact: true }).click();

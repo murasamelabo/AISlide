@@ -527,6 +527,36 @@ fn minimum_text(element:&mut Element,fixed:&BTreeSet<String>,small_diagram_annot
     match element {Element::Text{id,font_size,..}|Element::Shape{id,font_size,..}|Element::Table{id,font_size,..}=>if !small_diagram_annotations || !fixed.contains(id) {*font_size=font_size.max(12.0);},Element::Chart{options,..}=>if let Some(style)=options.style.as_mut() {style.text_size=style.text_size.max(12.0);},Element::Group{children,..}=>for child in children {minimum_text(child,fixed,small_diagram_annotations,fit);},_=>()}
 }
 
+/// The texts of a part with an indent or tabs, by their IDs: the size of each frame and its paragraphs.
+type Indented=BTreeMap<String,(f64,Vec<crate::rich_text::RichParagraph>)>;
+
+fn indented(element:&Element)->Indented {
+    crate::model::element_list(std::slice::from_ref(element)).into_iter().filter_map(|element|match element {
+        Element::Text{id,font_size,format,..}|Element::Shape{id,font_size,format,..}
+            if format.paragraphs.iter().any(|paragraph|paragraph.margin_left.is_some() || paragraph.indent.is_some() || !paragraph.tabs.is_empty())=>Some((id.clone(),(*font_size,format.paragraphs.clone()))),
+        _=>None,
+    }).collect()
+}
+
+/// Gives the texts of a part the indents that belong to their finished size. `drawn` has them as they were before the fit scaled them by `fit`
+/// (`rich_text::indent_factor`). A preset with boxes of its own measures its texts the same way (`parts::fit`).
+fn settle_indents(element:&mut Element,drawn:&Indented,fit:f64) {
+    fn size(paragraph:&crate::rich_text::RichParagraph,frame:f64)->f64 {paragraph.runs.first().and_then(|run|run.style.font_size).unwrap_or(frame)}
+    match element {
+        Element::Group{children,..}=>for child in children {settle_indents(child,drawn,fit);},
+        Element::Text{id,font_size,format,..}|Element::Shape{id,font_size,format,..}=>{
+            let Some((frame,paragraphs))=drawn.get(id.as_str()) else {return;};
+            for (paragraph,before) in format.paragraphs.iter_mut().zip(paragraphs) {
+                let factor=crate::rich_text::indent_factor(size(before,*frame),size(paragraph,*font_size),fit);
+                (paragraph.margin_left,paragraph.indent)=(before.margin_left,before.indent);
+                paragraph.tabs.clone_from(&before.tabs);
+                crate::rich_text::scale_indents(paragraph,factor);
+            }
+        }
+        _=>{}
+    }
+}
+
 /// Fits a part that was drawn on its own canvas to `width` x `height` and finishes its text as `finish` says; the caller places it. Guided
 /// creation and `update_part` share this, so that a changed part reads like the one that it replaces (issues 148 and 155).
 pub(crate) fn finish_part(element:&mut Element,element_id:&str,spec:&PartSpec,finish:&TextFinish,width:f64,height:f64,theme:&crate::design::Theme)->Result<()> {
@@ -538,7 +568,8 @@ pub(crate) fn finish_part(element:&mut Element,element_id:&str,spec:&PartSpec,fi
         *frame_width=width;*frame_height=height;
         fit=(width/ *view_width).min(height/ *view_height);
     }
-    let kept=crate::parts::state::resize_canvas(element,width,height)?;
+    let drawn=indented(element);
+    let kept=crate::parts::state::resize_canvas(element,width,height);
     crate::parts::settle_fitted(element_id,spec,element,&kept,theme)?;
     minimum_text(element,&fixed,matches!(spec.data,PartData::Diagram{..}),fit);
     match finish {
@@ -552,6 +583,7 @@ pub(crate) fn finish_part(element:&mut Element,element_id:&str,spec:&PartSpec,fi
         }
         TextFinish::Authored(settings)=>author_body(element,settings,1.0,height,&fixed),
     }
+    settle_indents(element,&drawn,fit);
     // Fitting the part scaled the padding of its cards with it, below the 8px that preflight asks of a card (a row of before-after/shift,
     // issue 144, like a diagram node, issue 98). Every kind of part gets the floor back, after the text has the size it ends up with, and
     // only where that text still fits.
@@ -1168,7 +1200,7 @@ fn build(input:&GuidedInput,id:&str,diagnostics:&mut Vec<Diagnostic>,warnings:&m
             let mut table=decision_table(&rows,table_top,table_height,closing);
             if let Some(settings)=&authoring {
                 if let Element::Group{x,width,..}=&mut table {*x=settings.margin;*width=body_width;}
-                crate::parts::state::resize_canvas(&mut table,body_width,table_height)?;
+                crate::parts::state::resize_canvas(&mut table,body_width,table_height);
             }
             elements.push(table);
             if closing {

@@ -341,6 +341,38 @@ fn colors_that_the_theme_does_not_have_are_named_in_a_deck_of_ones_own() {
     assert!(!codes(report["design_advice"].as_array().unwrap()).contains(&"COLORS_OUTSIDE_THEME"));
 }
 
+/// The cells of a table have colors as shapes do. What nobody sees is no color of the slide: behind a merged cell, on blank words, and in a line without a width.
+#[test]
+fn cells_and_words_outside_the_theme_are_named_where_they_show() {
+    let named = |elements: Vec<Value>| about(elements).into_iter().find(|piece| piece["code"] == "COLORS_OUTSIDE_THEME").map(|piece| piece["element_ids"].clone());
+    let tables = |format: &dyn Fn(&str) -> Value| ["C2189A", "0B7A9B", "C2189A"].iter().enumerate().map(|(index, color)| {
+        let mut table = table(&format!("table{index}"), [48.0 + 400.0 * index as f64, 140.0, 360.0, 440.0]);
+        table["format"] = format(color);
+        table
+    }).collect::<Vec<_>>();
+    let cell = |style: Value| json!({"cells":[{"row":1,"column":1,"style":style}]});
+    let words = |text: &str, style: Value| json!({"text_format":{"paragraphs":[{"runs":[{"text":text,"style":style}]}]}});
+    let all = Some(json!(["table0", "table1", "table2"]));
+    assert_eq!(named(tables(&|color| cell(json!({"fill":color})))), all);
+    assert_eq!(named(tables(&|color| cell(json!({"text_style":{"color":color}})))), all);
+    assert_eq!(named(tables(&|color| cell(words("120", json!({"color":color}))))), all);
+    assert_eq!(named(tables(&|color| cell(json!({"outline":{"color":color,"width":1}})))), all);
+    assert_eq!(named(tables(&|color| cell(json!({"outline":{"color":color,"width":0}})))), None);
+    let covered = |mut slides: Vec<Value>| { for table in &mut slides { table["rows"][1][1] = json!(""); } slides };
+    assert_eq!(named(covered(tables(&|color| json!({"merges":[{"row":1,"column":0,"row_span":1,"col_span":2}],"cells":[{"row":1,"column":1,"style":{"fill":color}}]})))), None);
+    // A shape says a color for its words also when it has none, and so does a space between two words.
+    let shapes = |change: &dyn Fn(&mut Value, &str)| ["C2189A", "0B7A9B", "C2189A"].iter().enumerate().map(|(index, color)| {
+        let mut shape = card(&format!("shape{index}"), [48.0 + 400.0 * index as f64, 140.0, 360.0, 440.0], "Two words");
+        change(&mut shape, color);
+        shape
+    }).collect::<Vec<_>>();
+    assert_eq!(named(shapes(&|shape, color| shape["color"] = json!(color))), Some(json!(["shape0", "shape1", "shape2"])));
+    assert_eq!(named(shapes(&|shape, color| { shape["color"] = json!(color); shape["text"] = json!(""); })), None);
+    assert_eq!(named(shapes(&|shape, color| shape["stroke"] = json!(color))), None);
+    assert_eq!(named(shapes(&|shape, color| shape["format"] = json!({"paragraphs":[{"runs":[{"text":"Two","style":{}},{"text":" ","style":{"color":color,"highlight":color}},{"text":"words","style":{}}]}]}))), None);
+    assert_eq!(named(shapes(&|shape, color| shape["format"] = json!({"paragraphs":[{"runs":[{"text":"Two ","style":{}},{"text":"words","style":{"highlight":color}}]}]}))), Some(json!(["shape0", "shape1", "shape2"])));
+}
+
 #[test]
 fn boxes_with_a_strong_line_along_one_edge_are_named() {
     let rect = |id: &str, frame: [f64; 4], fill: &str| json!({"type":"rect","id":id,"x":frame[0],"y":frame[1],"width":frame[2],"height":frame[3],"fill":fill});

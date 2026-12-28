@@ -254,7 +254,7 @@ fn modern_opaque_body_protection_external_refs_and_omission_are_safe() {
     let mut omitted = original.deck.clone(); omitted.slides[0].review.as_mut().unwrap().modern_threads = None;
     let omitted = transact(&original, omitted);
     assert_eq!(open(&save(&omitted)).deck.slides[0].review.as_ref().unwrap().modern_threads.as_ref().unwrap().len(), 1);
-    assert!(aislide_core::editing::slides(&original, original.revision, &[aislide_core::editing::SlideOperation::Duplicate { slide_id: "slide-1".into(), id: "copy".into() }]).is_err());
+    assert!(aislide_core::editing::slides(&original, original.revision, &[aislide_core::editing::SlideOperation::Duplicate { slide_id: "slide-1".into(), id: Some("copy".into()) }]).is_err());
     for path in ["_xmlsignatures/sig1.xml", "docMetadata/LabelInfo.xml", "ppt/comments/_rels/modern.xml.rels"] {
         let mut parts = Package::open(bytes.clone()).unwrap().parts().clone();
         let xml = if path.ends_with(".rels") { "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"external\" Type=\"urn:synthetic:link\" TargetMode=\"External\" Target=\"https://example.invalid/\"/></Relationships>" } else { "<sentinel/>" };
@@ -275,7 +275,7 @@ fn modern_guids_are_unique_across_slides_and_omitted_copy_is_rejected() {
     assert!(pptx::export_pptx(&next).is_err(), "duplicate modern GUIDs across slides must reject");
     let mut omitted = original.deck.clone(); omitted.slides[0].review.as_mut().unwrap().modern_threads = None;
     let omitted = transact(&original, omitted);
-    assert!(aislide_core::editing::slides(&omitted, omitted.revision, &[aislide_core::editing::SlideOperation::Duplicate { slide_id: "slide-1".into(), id: "copy".into() }]).is_err());
+    assert!(aislide_core::editing::slides(&omitted, omitted.revision, &[aislide_core::editing::SlideOperation::Duplicate { slide_id: "slide-1".into(), id: Some("copy".into()) }]).is_err());
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn native_comments_roundtrip_resolve_reply_remove_preserving_other_parts() {
 fn native_duplicate_comments_have_independent_indices() {
     let deck = comments::add(&deck(), "slide-1", comment("first")).unwrap();
     let original = open(&pptx::export_pptx(&deck).unwrap());
-    let duplicated = aislide_core::editing::slides(&original, original.revision, &[aislide_core::editing::SlideOperation::Duplicate { slide_id: "slide-1".into(), id: "copy".into() }]).unwrap().document;
+    let duplicated = aislide_core::editing::slides(&original, original.revision, &[aislide_core::editing::SlideOperation::Duplicate { slide_id: "slide-1".into(), id: Some("copy".into()) }]).unwrap().document;
     let copied = open(&save(&duplicated));
     let first = &copied.deck.slides[0].review.as_ref().unwrap().comments[0];
     let second = &copied.deck.slides[1].review.as_ref().unwrap().comments[0];
@@ -601,7 +601,7 @@ fn issue20_labelled_slide_without_comments_duplicates_without_changing_label() {
         let source = Package::from_parts(parts).unwrap().save().unwrap();
         let original = open(&source);
         assert_eq!(save(&original), source);
-        let duplicated = editing::slides(&original, original.revision, &[SlideOperation::Duplicate { slide_id: "slide-1".into(), id: "copy".into() }]);
+        let duplicated = editing::slides(&original, original.revision, &[SlideOperation::Duplicate { slide_id: "slide-1".into(), id: Some("copy".into()) }]);
         if with_comments {
             let error = match duplicated { Ok(_) => panic!("labelled comments must not be rewritten by duplication"), Err(error) => error };
             assert!(error.to_string().contains("slide duplication with comments"), "{error}");
@@ -647,7 +647,7 @@ fn issue20_slide_copy_retains_signature_and_edit_protection_guards() {
         }
         let source = Package::from_parts(parts).unwrap().save().unwrap();
         let original = open(&source);
-        let result = editing::slides(&original, original.revision, &[SlideOperation::Duplicate { slide_id: "slide-1".into(), id: "copy".into() }]);
+        let result = editing::slides(&original, original.revision, &[SlideOperation::Duplicate { slide_id: "slide-1".into(), id: Some("copy".into()) }]);
         assert!(result.is_err(), "protected slide copy accepted: {mode}");
         assert_eq!(save(&original), source, "source changed: {mode}");
     }
@@ -696,7 +696,7 @@ fn pr24_unrelated_opaque_parts_do_not_block_native_edits_or_copies() {
         assert_eq!(open(&saved).deck.slides[0].notes, "Edited synthetic notes");
         let restored = document::undo(&changed.document, changed.document.revision, changed.receipt.unwrap()).unwrap();
         assert_eq!(save(&restored.document), bytes);
-        let duplicated = editing::slides(&original, original.revision, &[SlideOperation::Duplicate { slide_id: "slide-1".into(), id: "copy".into() }]).unwrap();
+        let duplicated = editing::slides(&original, original.revision, &[SlideOperation::Duplicate { slide_id: "slide-1".into(), id: Some("copy".into()) }]).unwrap();
         assert_eq!(Package::open(save(&duplicated.document)).unwrap().part(path).unwrap(), payload);
         assert_eq!(save(&original), bytes);
     }
@@ -837,7 +837,7 @@ fn pr24_protection_scan_does_not_resolve_unrelated_relationship_targets() {
         assert_eq!(Package::open(save(&changed.document)).unwrap().part(path).unwrap(), payload);
         let restored = document::undo(&changed.document, changed.document.revision, changed.receipt.unwrap()).unwrap();
         assert_eq!(save(&restored.document), bytes);
-        let copied = editing::slides(&original, original.revision, &[SlideOperation::Duplicate { slide_id: "slide-1".into(), id: "copy".into() }]).unwrap();
+        let copied = editing::slides(&original, original.revision, &[SlideOperation::Duplicate { slide_id: "slide-1".into(), id: Some("copy".into()) }]).unwrap();
         assert_eq!(Package::open(save(&copied.document)).unwrap().part(path).unwrap(), payload);
 
         let signed = String::from_utf8(payload).unwrap().replace("urn:synthetic:attachment", &format!("{ns}/digital-signature/origin"));
