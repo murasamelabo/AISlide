@@ -46,7 +46,7 @@ fn relationships_in<'a>(names: impl IntoIterator<Item = &'a str>, part: impl Fn(
 }
 
 /// The last word of the kind of a relationship, such as `chart`. It is the same in all variants of the standard.
-fn kind(relation: &Relationship) -> &str { relation.kind.rsplit('/').next().unwrap_or("") }
+pub(crate) fn kind(relation: &Relationship) -> &str { relation.kind.rsplit('/').next().unwrap_or("") }
 
 /// The relationships that the XML of their owner names.
 fn named(owner: roxmltree::Node<'_, '_>) -> BTreeSet<String> {
@@ -109,7 +109,7 @@ pub(crate) fn shown(package: &Package, relations: &[Relationship], removed: &BTr
 }
 
 /// Takes the relationships `ids` out of the relationship parts that they are in.
-fn remove_relationships(package: &mut Package, ids: BTreeMap<String, BTreeSet<String>>) -> Result<()> {
+pub(crate) fn remove_relationships(package: &mut Package, ids: BTreeMap<String, BTreeSet<String>>) -> Result<()> {
     for (path, ids) in ids {
         let xml = package.text(&path)?.to_owned(); let parsed = parse(&xml)?;
         let edits = parsed.root_element().children().filter(|node| node.has_tag_name((REL, "Relationship")) && node.attribute("Id").is_some_and(|id| ids.contains(id))).map(|node| (node.range(), String::new())).collect();

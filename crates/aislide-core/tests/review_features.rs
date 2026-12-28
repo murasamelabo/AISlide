@@ -141,6 +141,29 @@ fn modern_status_reply_save_preserves_unknown_and_other_parts() {
 }
 
 #[test]
+fn modern_authors_named_only_in_a_reply_or_a_task_stay() {
+    use comments::modern::{self, Operation, Status};
+    const AUTHORS: [&str; 2] = ["{11111111-1111-4111-8111-111111111111}", "{22222222-2222-4222-8222-222222222222}"];
+    let plain = modern_fixture();
+    let mut package = Package::open(plain.clone()).unwrap();
+    let task = package.text("ppt/comments/modern.xml").unwrap().replace(" status=\"closed\"", &format!(" status=\"closed\" assignedTo=\"{}\"", AUTHORS[1]));
+    assert!(task.contains("assignedTo"));
+    package.replace_part("ppt/comments/modern.xml", task.into_bytes()).unwrap();
+    let assigned = package.save().unwrap();
+    let reopen = || Operation::SetStatus { comment_id: "{33333333-3333-4333-8333-333333333333}".into(), status: Status::Active };
+    let remove = || Operation::Remove { comment_id: "{44444444-4444-4444-8444-444444444444}".into() };
+    for (name, bytes, operation, authors) in [("reply", &plain, reopen(), 2), ("task", &assigned, remove(), 2), ("neither", &plain, remove(), 1)] {
+        let document = open(bytes);
+        let changed = aislide_core::authoring_ops::update_review(&document, document.revision, |deck| modern::apply(deck, "slide-1", operation)).unwrap().document;
+        let saved = save(&changed);
+        let package = Package::open(saved.clone()).unwrap();
+        let listed = package.text("ppt/authors/modern.xml").unwrap();
+        assert_eq!(AUTHORS.iter().filter(|id| listed.contains(**id)).count(), authors, "{name}");
+        assert_eq!(save(&open(&saved)), saved, "{name}");
+    }
+}
+
+#[test]
 fn modern_fresh_offline_writer_and_clean_copy_remove_exact_comment_links() {
     use comments::modern::{self, Anchor, Draft, Operation};
     let draft = Draft { author_name: "Offline local".into(), initials: None, created: "2026-09-19T11:00:00Z".into(), body: serde_json::from_value(json!([{"runs":[{"text":"Synthetic <&> rich", "style":{"bold":true}}]}])).unwrap() };

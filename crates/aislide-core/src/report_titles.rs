@@ -200,7 +200,7 @@ fn numbered(title: &str) -> Vec<String> {
 pub(crate) fn other_name(title: &str, other: &str) -> bool { other_words(title, other) || title.trim() != other.trim() && numbered(title) != numbered(other) }
 
 /// A title without its line ends and blanks, which a design sets as it has room.
-fn bare(title: &str) -> String { title.chars().map(usual).filter(|character| !character.is_whitespace()).collect() }
+pub(crate) fn bare(title: &str) -> String { title.chars().map(usual).filter(|character| !character.is_whitespace()).collect() }
 
 /// The title that stands on a slide by now.
 fn on_slide(slide: &Slide) -> Option<String> {
