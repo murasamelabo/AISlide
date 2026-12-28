@@ -250,11 +250,8 @@ fn refresh_captions(deck: &mut Deck, state: &mut ReferenceState) -> Result<()> {
     Ok(())
 }
 
-fn readable_links(theme: &crate::design::Theme, background: &str) -> Result<bool> {
-    for slot in ["@hlink", "@folHlink"] {
-        if crate::review::contrast_ratio(&crate::design::resolve_color(slot, Some(theme)), background)? < 4.5 { return Ok(false); }
-    }
-    Ok(true)
+fn readable_links(theme: &crate::design::Theme, background: &str) -> bool {
+    ["@hlink", "@folHlink"].into_iter().all(|slot| crate::design::contrast(slot, background, Some(theme)).is_some_and(|ratio| ratio >= 4.5))
 }
 
 fn footer_clear(deck: &Deck, page: usize, height: f64) -> Result<bool> {
@@ -385,7 +382,7 @@ fn arrange(document: &mut Document) -> Result<()> {
             total += label_height + url_height;
             footnotes.push((text, label_height, url_height, *entry));
         }
-        let use_footer = state.options.placement != Placement::Appendix && total <= height * 0.22 && readable_links(&theme, &background)? && footer_clear(&document.deck, page, total)?;
+        let use_footer = state.options.placement != Placement::Appendix && total <= height * 0.22 && readable_links(&theme, &background) && footer_clear(&document.deck, page, total)?;
         if use_footer {
             let mut top = height - 24.0 - total;
             for (index, (text, label_height, url_height, entry)) in footnotes.into_iter().enumerate() {
@@ -414,7 +411,7 @@ fn arrange(document: &mut Document) -> Result<()> {
             add(&mut document.deck.slides[page], &mut state, text_element("aislide-ref-marker".into(), text, x, top, width, needed, size, color, None))?;
         }
     }
-    if !appendix.is_empty() && !readable_links(&appendix_theme, "FFFFFF")? {
+    if !appendix.is_empty() && !readable_links(&appendix_theme, "FFFFFF") {
         return Err(Error::Unsupported("reference appendix requires theme hyperlink colors readable on white; adjust the chosen empty layout's theme".into()));
     }
     let caption_layout = if state.options.placement == Placement::AppendixOnly { Some(caption_metrics(width, size, &appendix_theme)?) } else { None };

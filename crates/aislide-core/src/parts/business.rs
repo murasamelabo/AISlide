@@ -1,4 +1,4 @@
-﻿use super::briefing::{field, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, BODY, SMALL};
+﻿use super::briefing::{channels, field, label, label_on, message, mix, shape, text, too_small, Drawn, Fill, Rich, BODY, SMALL};
 use super::{display, fit::Fit, look::current, signals::Signals, Drawing, PartData, PartMessage};
 use crate::{chart_style::{places, shown}, design::Theme, model::{chart_format::{AxisOptions, ChartAxis, ChartOptions}, ChartKind, ChartSeries, Element, TextAlign, VerticalAlign}, vector::{PathCommand, VectorPath}, visual::VisualStyle, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -266,10 +266,7 @@ fn signed(value: f64) -> String {
 }
 
 pub(super) fn darken(color: &str, theme: &Theme, black: f64) -> String {
-    let resolved = crate::design::resolve_color(color, Some(theme));
-    let value = u32::from_str_radix(&resolved, 16).unwrap_or(0x80_80_80);
-    let channel = |shift: u32| (f64::from((value >> shift) & 0xFF) * (1.0 - black)).round() as u8;
-    format!("{:02X}{:02X}{:02X}", channel(16), channel(8), channel(0))
+    channels(color, theme).iter().map(|channel| format!("{:02X}", (channel * (1.0 - black)).round() as u8)).collect()
 }
 
 pub(super) fn estimate(value: &str, size: f64) -> f64 { value.chars().map(|character| if character.is_ascii() { size * 0.62 } else { size * 1.05 }).sum() }

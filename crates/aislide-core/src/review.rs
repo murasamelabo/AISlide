@@ -335,18 +335,10 @@ pub struct AccessibilityReport { pub issues: Vec<AccessibilityIssue>, pub checke
 /// The contrast that WCAG 2 asks of text of this size at level AA: 3:1 of large text, 4.5:1 of any other.
 pub(crate) fn needed_contrast(size: f64, bold: bool) -> f64 { if size >= 24.0 || bold && size >= 56.0 / 3.0 { 3.0 } else { 4.5 } }
 
+/// The WCAG contrast of two colors in six hexadecimal digits. The name of a theme color is an error.
 pub fn contrast_ratio(foreground: &str, background: &str) -> Result<f64> {
-    fn luminance(color: &str) -> Result<f64> {
-        if color.len() != 6 || !color.bytes().all(|byte| byte.is_ascii_hexdigit()) { return Err(Error::Invalid("contrast requires resolved six-digit RGB".into())); }
-        let mut result = 0.0;
-        for (offset, weight) in [(0, 0.2126), (2, 0.7152), (4, 0.0722)] {
-            let channel = u8::from_str_radix(&color[offset..offset + 2], 16).map_err(|_| Error::Invalid("RGB channel".into()))? as f64 / 255.0;
-            result += weight * if channel <= 0.04045 { channel / 12.92 } else { ((channel + 0.055) / 1.055).powf(2.4) };
-        }
-        Ok(result)
-    }
-    let foreground = luminance(foreground)?; let background = luminance(background)?;
-    Ok((foreground.max(background) + 0.05) / (foreground.min(background) + 0.05))
+    let named = foreground.starts_with('@') || background.starts_with('@');
+    crate::design::contrast(foreground, background, None).filter(|_| !named).ok_or_else(|| Error::Invalid("contrast requires resolved six-digit RGB".into()))
 }
 
 pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
@@ -357,7 +349,6 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
         let backdrops = contrast::text_backdrops(deck, page);
         let reason = std::cell::Cell::new(None::<&'static str>);
         let slide_theme = crate::design::slide_theme(slide, deck.design.as_ref());
-        let resolve = |color: &str| crate::design::resolve_color(color, slide_theme);
         let mut issue = |code: &str, element: Option<&str>, status: &str, ratio, required| issues.push(AccessibilityIssue { code: code.into(), slide_id: slide.id.clone(), element_id: element.map(str::to_owned), status: status.into(), contrast_ratio: ratio, required_ratio: required, repair_target: if code.contains("alt_missing") { Some("alternative_text".into()) } else if code.starts_with("table_") { Some("table_headers".into()) } else { None }, reason: reason.take().map(str::to_owned) });
         if slide.title.trim().is_empty() { issue("title_missing", None, "finding", None, None); }
         if slide.review.as_ref().is_none_or(|review| review.reading_order.is_empty()) { issue("reading_order_review", None, "manual_review", None, None); }
@@ -416,15 +407,14 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
                                 contrast_unsupported += 1;
                                 continue;
                             }
-                            let background = resolve(fill);
                             let default_fg = crate::table_format::effective_default_color(row_index, style.fill.as_deref(), slide_theme);
                             let default_bold = row_index == 0;
                             let mut verified = true;
                             let mut check_cell = |fg: &str, size: f64, bold: bool| {
                                 let required = needed_contrast(size * element_scale, bold);
-                                match contrast_ratio(&resolve(fg), &background) {
-                                    Ok(ratio) if ratio < required => issue("text_contrast_low", Some(&cell_id), "finding", Some(ratio), Some(required)),
-                                    Err(_) => { verified = false; issue("contrast_color_unverified", Some(&cell_id), "unsupported", None, None); }
+                                match crate::design::contrast(fg, fill, slide_theme) {
+                                    Some(ratio) if ratio < required => issue("text_contrast_low", Some(&cell_id), "finding", Some(ratio), Some(required)),
+                                    None => { verified = false; issue("contrast_color_unverified", Some(&cell_id), "unsupported", None, None); }
                                     _ => {}
                                 }
                             };
@@ -449,14 +439,13 @@ pub fn check_accessibility(deck: &crate::model::Deck) -> AccessibilityReport {
                     match if styled { Backdrop::Unsupported(contrast::TEXT_STYLE) } else { site.map_or(Backdrop::Unsupported(contrast::UNSUPPORTED_BACKDROP), |site| site.backdrop.clone()) } {
                         Backdrop::Unsupported(why) => { reason.set(Some(why)); issue("contrast_background_unverified", Some(id), "unsupported", None, None); contrast_unsupported += 1; }
                         Backdrop::Solid(background) => {
-                            let background = resolve(&background);
                             let scale = site.map_or(1.0, |site| site.scale) * format.font_scale();
                             let mut verified = true;
                             let mut check = |color: &str, size: f64, bold: bool| {
                                 let required = needed_contrast(size * scale, bold);
-                                match contrast_ratio(&resolve(color), &background) {
-                                    Ok(ratio) if ratio < required => issue("text_contrast_low", Some(id), "finding", Some(ratio), Some(required)),
-                                    Err(_) => { verified = false; issue("contrast_color_unverified", Some(id), "unsupported", None, None) }
+                                match crate::design::contrast(color, &background, slide_theme) {
+                                    Some(ratio) if ratio < required => issue("text_contrast_low", Some(id), "finding", Some(ratio), Some(required)),
+                                    None => { verified = false; issue("contrast_color_unverified", Some(id), "unsupported", None, None) }
                                     _ => {}
                                 }
                             };

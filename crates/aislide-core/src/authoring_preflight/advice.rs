@@ -6,7 +6,7 @@
 //! has a limit that well-made slides keep, and a test on both sides of it.
 
 use super::{foot_line, Object};
-use crate::{balanced_lines::{class, pauses, Class, UNSOUND}, design::{hue, resolve_color, slide_theme, ColorPlace, ColorUse, Theme}, document::Document, model::{Bullet, Deck, Element, PlaceholderKind, Slide, TextFormat}, render::RenderedText, rich_text::RichRun};
+use crate::{balanced_lines::{class, pauses, Class, UNSOUND}, design::{contrast, hue, slide_theme, ColorPlace, ColorUse, Theme}, document::Document, model::{Bullet, Deck, Element, PlaceholderKind, Slide, TextFormat}, render::RenderedText, rich_text::RichRun};
 use kurbo::Rect;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -443,8 +443,8 @@ impl<'a> Adviser<'a> {
 		let mut places: Vec<(usize, &'a str)> = Vec::new();
 		for page in &self.pages {
 			let theme = slide_theme(page.slide, self.document.deck.design.as_ref()).unwrap_or(&plain);
-			let known: Vec<f64> = theme.colors.values().filter_map(|color| hue(color)).filter(|(_, strength)| *strength >= STRONG_COLOR / 2.0).map(|(hue, _)| hue).collect();
-			let foreign = |color: &&str| hue(color).is_some_and(|(hue, strength)| strength >= STRONG_COLOR && known.iter().all(|other| { let apart = (hue - other).abs(); apart.min(360.0 - apart) > SAME_HUE }));
+			let known: Vec<f64> = theme.colors.values().filter_map(|color| hue(color, None)).filter(|(_, strength)| *strength >= STRONG_COLOR / 2.0).map(|(hue, _)| hue).collect();
+			let foreign = |color: &&str| hue(color, Some(theme)).is_some_and(|(hue, strength)| strength >= STRONG_COLOR && known.iter().all(|other| { let apart = (hue - other).abs(); apart.min(360.0 - apart) > SAME_HUE }));
 			for (element, _) in &page.pieces {
 				let shown: Vec<String> = colors(element).into_iter().filter(foreign).map(str::to_uppercase).collect();
 				if !shown.is_empty() { places.push((page.index, element.bounds().0)); }
@@ -467,13 +467,12 @@ impl<'a> Adviser<'a> {
 		let mut places: Vec<(usize, &'a str)> = Vec::new();
 		for page in &self.pages {
 			let theme = slide_theme(page.slide, deck.design.as_ref()).unwrap_or(&plain);
-			let lines: Vec<(Rect, String)> = page.pieces.iter().filter_map(|(element, frame)| line(element, *frame)).filter(|(frame, _)| thin(*frame)).map(|(frame, color)| (frame, resolve_color(color, Some(theme)))).collect();
+			let lines: Vec<(Rect, &str)> = page.pieces.iter().filter_map(|(element, frame)| line(element, *frame)).filter(|(frame, _)| thin(*frame)).collect();
 			if lines.is_empty() { continue; }
 			for (element, frame) in &page.pieces {
 				if !surface(element, *frame, deck) || !page.texts.iter().any(|words| within(words.frame, *frame)) { continue; }
 				let fill = match element { Element::Rect { fill, .. } | Element::Shape { fill, .. } | Element::Polygon { fill, .. } if fill != "none" => fill, _ => &page.slide.background };
-				let fill = resolve_color(fill, Some(theme));
-				let seen = |color: &str| crate::review::contrast_ratio(color, &fill).is_ok_and(|ratio| ratio >= SEEN);
+				let seen = |color: &str| contrast(color, fill, Some(theme)).is_some_and(|ratio| ratio >= SEEN);
 				if lines.iter().any(|(place, color)| along_edge(*place, *frame) && seen(color)) { places.push((page.index, element.bounds().0)); }
 			}
 		}

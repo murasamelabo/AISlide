@@ -1077,7 +1077,7 @@ impl Drawing {
     /// fills; only text falls back. A palette whose accents all meet the ratio renders as before, and without a theme the color is kept.
     pub fn readable_color(&self, color: &str, background: &str, size: f64, bold: bool) -> String {
         let Some(theme) = &self.theme else { return color.into(); };
-        let ratio = |value: &str| crate::review::contrast_ratio(&crate::design::resolve_color(value, Some(theme)), &crate::design::resolve_color(background, Some(theme))).unwrap_or(f64::MAX);
+        let ratio = |value: &str| crate::design::contrast(value, background, Some(theme)).unwrap_or(f64::MAX);
         if ratio(color) >= crate::review::needed_contrast(size, bold) { return color.into(); }
         [color, "@dk1", "@lt1"].into_iter().reduce(|best, other| if ratio(other) > ratio(best) { other } else { best }).unwrap_or(color).into()
     }
@@ -1128,6 +1128,14 @@ pub(super) fn display(value: f64) -> String { if value.abs() >= 1e9 { format!("{
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_tint_or_a_shade_is_that_of_its_color_and_of_a_gray_where_there_is_none() {
+        let theme = crate::design::Theme::default();
+        assert_eq!((briefing::mix("@accent1", &theme, 0.88), business::darken("@accent1", &theme, 0.5)), ("E1F0EE".into(), "04403A".into()));
+        assert_eq!((briefing::mix("none", &theme, 0.0), business::darken("none", &theme, 0.0)), ("808080".into(), "808080".into()));
+        assert_eq!(Drawing::new("part").with_theme(&theme).readable_color("none", "@lt1", 14.0, false), "none");
+    }
 
     #[test]
     fn removed_title_band_rejects_crossing_body_without_mutating_it() {

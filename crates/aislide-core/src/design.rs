@@ -576,10 +576,9 @@ pub fn slide_background<'a>(slide: &'a Slide, design: Option<&'a Design>) -> &'a
     layout.and_then(|layout| layout.background.as_deref()).or_else(|| master.map(|master| master.background.as_str())).unwrap_or(&slide.background)
 }
 
-/// The hue of six hexadecimal digits in degrees, and how strong the color is: 0 for a gray, 1 for a pure one.
-pub(crate) fn hue(color: &str) -> Option<(f64, f64)> {
-    let value = u32::from_str_radix(color, 16).ok().filter(|_| color.len() == 6)?;
-    let [red, green, blue] = [16, 8, 0].map(|shift| f64::from(value >> shift & 0xFF) / 255.0);
+/// The hue of a color in degrees, and how strong the color is: 0 for a gray, 1 for a pure one.
+pub(crate) fn hue(color: &str, theme: Option<&Theme>) -> Option<(f64, f64)> {
+    let [red, green, blue] = crate::native_color::unit(rgb(color, theme)?);
     let most = red.max(green).max(blue);
     let strength = most - red.min(green).min(blue);
     if strength == 0.0 { return Some((0.0, 0.0)); }
@@ -589,6 +588,17 @@ pub(crate) fn hue(color: &str) -> Option<(f64, f64)> {
 
 pub fn resolve_color(value: &str, theme: Option<&Theme>) -> String {
     value.strip_prefix('@').and_then(|key| theme.and_then(|theme| theme.colors.get(key)).cloned().or_else(|| Theme::default().colors.get(key).cloned())).unwrap_or_else(|| value.into())
+}
+
+/// The channels of a color in a theme, and none for `none` and for what is no color.
+pub(crate) fn rgb(value: &str, theme: Option<&Theme>) -> Option<[u8; 3]> { crate::native_color::digits(&resolve_color(value, theme)) }
+
+/// The WCAG contrast of two colors in a theme, and none if one of them is no color.
+pub(crate) fn contrast(ink: &str, ground: &str, theme: Option<&Theme>) -> Option<f64> {
+    use crate::native_color::{linear, luminance, unit};
+    let light = |color: &str| rgb(color, theme).map(|channels| luminance(unit(channels).map(linear)));
+    let (ink, ground) = (light(ink)?, light(ground)?);
+    Some((ink.max(ground) + 0.05) / (ink.min(ground) + 0.05))
 }
 
 pub fn master_theme<'a>(design: &'a Design, master_id: &str) -> &'a Theme {
@@ -632,6 +642,22 @@ mod tests {
         assert!(design.master_of(&design.layouts[0]).is_none());
         design.layouts.clear();
         for id in [None, Some("section")] { assert_eq!(found(&design, id), None, "{id:?}"); }
+    }
+
+    #[test]
+    fn a_color_has_channels_and_a_contrast_in_its_theme() {
+        let mut theme = Theme::default(); theme.colors.insert("accent1".into(), "0a1B2c".into());
+        for (color, theme, expected) in [("0a1B2c", None, [10, 27, 44]), ("@accent1", Some(&theme), [10, 27, 44]), ("@accent1", None, [8, 127, 115])] {
+            assert_eq!(rgb(color, theme), Some(expected), "{color}");
+            assert_eq!(hue(color, theme), hue(&resolve_color(color, theme), None), "{color}");
+        }
+        for color in ["none", "", "FFF", "FFFFFF00", "+1+2+3", "12zz34", "\u{e9}\u{e9}\u{e9}", "@unknown"] {
+            assert_eq!((rgb(color, Some(&theme)), hue(color, None)), (None, None), "{color}");
+            assert_eq!((contrast(color, "FFFFFF", None), contrast("FFFFFF", color, None)), (None, None), "{color}");
+        }
+        for (ink, ground, expected) in [("000000", "FFFFFF", 21.0), ("767676", "@lt1", 4.542224959605253), ("@accent1", "@lt1", 4.890961284810686), ("@accent2", "@dk1", 3.7996156323661214)] {
+            for ratio in [contrast(ink, ground, None), contrast(ground, ink, None)] { assert!((ratio.unwrap() - expected).abs() < 1e-12, "{ink} on {ground}: {ratio:?}"); }
+        }
     }
 
     /// The digits of each color in these elements are used once, so the text of an element tells how many it has.

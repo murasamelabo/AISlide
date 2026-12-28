@@ -546,8 +546,7 @@ pub(crate) fn default_color(row: usize) -> &'static str { if row == 0 {"@lt1"} e
 pub(crate) fn effective_default_color(row: usize, fill: Option<&str>, theme: Option<&crate::design::Theme>) -> &'static str {
     let base = default_color(row);
     let Some(fill) = fill.filter(|value| *value != "none") else { return base; };
-    let bg = crate::design::resolve_color(fill, theme);
-    let ratio = |token: &str| crate::review::contrast_ratio(&crate::design::resolve_color(token, theme), &bg).ok();
+    let ratio = |token: &str| crate::design::contrast(token, fill, theme);
     if ratio(base).is_some_and(|value| value >= 4.5) { return base; }
     match (ratio("@dk1"), ratio("@lt1")) {
         (Some(dk), Some(lt)) => if dk > lt { "@dk1" } else if lt > dk { "@lt1" } else { base },

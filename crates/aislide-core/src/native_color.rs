@@ -53,16 +53,18 @@ impl Palette {
     pub(crate) fn scoped() -> Option<Self> { ACTIVE.with(Cell::get) }
 }
 
-fn digits(value: &str) -> Option<[u8; 3]> {
+pub(crate) fn digits(value: &str) -> Option<[u8; 3]> {
     if value.len() != 6 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) { return None; }
     let part = |index: usize| u8::from_str_radix(&value[index..index + 2], 16).ok();
     Some([part(0)?, part(2)?, part(4)?])
 }
 /// A value that is a half but for the last digits of its calculation goes up, as the half would.
 fn byte(value: f64) -> u8 { (value.clamp(0.0, 1.0) * 255.0 + 1e-6).round() as u8 }
-fn unit(value: [u8; 3]) -> Rgb { value.map(|value| f64::from(value) / 255.0) }
-fn linear(value: f64) -> f64 { if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) } }
+pub(crate) fn unit(value: [u8; 3]) -> Rgb { value.map(|value| f64::from(value) / 255.0) }
+pub(crate) fn linear(value: f64) -> f64 { if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) } }
 fn encoded(value: f64) -> f64 { if value <= 0.0031308 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 } }
+/// The luminance of linear light.
+pub(crate) fn luminance([red, green, blue]: Rgb) -> f64 { 0.2126 * red + 0.7152 * green + 0.0722 * blue }
 
 /// Hue, saturation and luminance, each from 0 to 1.
 fn hsl(rgb: Rgb) -> [f64; 3] {
@@ -212,7 +214,7 @@ impl Color {
                     Change::Shade => light.map(|part| part * value),
                     Change::Tint => light.map(|part| part * value + 1.0 - value),
                     Change::Inv => light.map(|part| 1.0 - part),
-                    _ => [0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2]; 3],
+                    _ => [luminance(light); 3],
                 }.map(|part| encoded(part.clamp(0.0, 1.0)));
                 continue;
             }

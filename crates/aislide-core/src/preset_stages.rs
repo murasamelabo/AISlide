@@ -6,10 +6,9 @@
 //! of the text frames, or one solid shape covers a frame whole. It lies inside the page, because the model refuses anything else, so a shape
 //! that seems to run off the edge is drawn as a path that ends there.
 use crate::{
-    design::{resolve_color, SlideLayout, Theme},
+    design::{contrast, SlideLayout, Theme},
     fields::{NUMBER_SIGN, PRESET_FOOTER, PRESET_NUMBER},
     model::{Element, Placeholder, PlaceholderKind, TextAlign, TextFormat, TextPadding, VerticalAlign},
-    review::contrast_ratio,
     vector::{PathCommand, VectorPath},
     visual::{Gradient, GradientStop, VisualStyle},
 };
@@ -59,7 +58,7 @@ pub(crate) struct Stage {
 /// The ink of words on the accent color: white, or the dark of the theme where its accent is too light for white. All words of a slide have the
 /// same one, so it has the contrast that the small ones among them need.
 pub(crate) fn ink(theme: &Theme) -> &'static str {
-    let ratio = |ink: &str| contrast_ratio(&resolve_color(ink, Some(theme)), &resolve_color("@accent1", Some(theme))).unwrap_or(1.0);
+    let ratio = |ink: &str| contrast(ink, "@accent1", Some(theme)).unwrap_or(1.0);
     if ratio("@lt1") < 4.5 && ratio("@dk1") > ratio("@lt1") { "@dk1" } else { "@lt1" }
 }
 
