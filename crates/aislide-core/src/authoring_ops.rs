@@ -9,9 +9,13 @@ fn check(document: &Document, expected_revision: u64) -> Result<Verified<'_>> {
     Ok(verified)
 }
 
+/// The edit that gives a document another deck.
+fn replacing(document: &Document, deck: Deck) -> Result<Transaction> {
+    Ok(Transaction { expected_revision: document.revision, expected_hash: document.hash.clone(), operations: serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck}]))? })
+}
+
 fn replace_deck(document: Verified<'_>, expected_revision: u64, deck: Deck) -> Result<TransactionResult> {
-    document::transact_verified(document, Transaction { expected_revision, expected_hash: document.hash.clone(),
-        operations: serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck}]))? })
+    document::transact_verified(document, Transaction { expected_revision, ..replacing(&document, deck)? })
 }
 
 pub fn update_review(document: &Document, expected_revision: u64, update: impl FnOnce(&Deck) -> Result<Deck>) -> Result<TransactionResult> {
@@ -19,6 +23,13 @@ pub fn update_review(document: &Document, expected_revision: u64, update: impl F
     let next = update(&document.deck)?;
     crate::comments::modern::validate_transition(&document.deck, &next)?;
     replace_deck(verified, expected_revision, next)
+}
+
+pub fn set_accessibility(document: &Document, expected_revision: u64, slide_id: &String, element_id: &String, metadata: Option<crate::review::ElementAccessibility>) -> Result<TransactionResult> {
+    let verified = check(document, expected_revision)?;
+    let deck = crate::review::set_accessibility(&document.deck, slide_id, element_id, metadata.clone())?;
+    let marked = crate::review::Marked::of(&deck, std::iter::once((slide_id, element_id, metadata.as_ref())));
+    document::transact_settled(verified, replacing(document, deck)?, |_, next| marked.keep(&mut next.deck))
 }
 
 pub fn review_transaction(document: &Document, transaction: Transaction) -> Result<TransactionResult> {
@@ -354,14 +365,14 @@ pub fn apply_image_edit(document: &Document, expected_revision: u64, slide_id: &
     update_element(document, expected_revision, slide_id, id, |mut element| {
         let info = crate::media::inspect_raster(&image.base64, &image.mime_type)?;
         if info.width != image.width || info.height != image.height { return Err(Error::Invalid("prepared image dimensions do not match its bytes".into())); }
-        let cut = crate::stage_picture::is_cut(&element);
         let Element::Picture { base64, mime_type, svg, .. } = &mut element else { return Err(Error::Unsupported("image application requires a picture".into())); };
-        let shape = |info: &crate::media::RasterInfo| f64::from(info.width) / f64::from(info.height);
-        // A smaller copy of the same picture has nearly the same shape.
-        let other = crate::media::inspect_raster(base64, mime_type).is_ok_and(|had| (shape(&had) / shape(&info) - 1.0).abs() > 0.01);
+        let had = crate::media::inspect_raster(base64, mime_type).ok().filter(|had| had.sha256 != info.sha256);
+        let other = had.as_ref().is_some_and(|had| !crate::media::alike([had, &info]));
+        // A preset photo knows its own point, and what the picture before it had in view says nothing about that.
+        let focus = had.and_then(|_| crate::photos::by_hash(&info.sha256)).map(|photo| photo.focus);
         *base64 = image.base64; *mime_type = image.mime_type; *svg = None;
-        // Another picture on a cover or a section slide fills the same frame, and is not squeezed into it.
-        if cut && other { crate::stage_picture::recut(&mut element); }
+        // Another picture fills the same frame, and is not squeezed into it.
+        if other || focus.is_some() { crate::stage_picture::recut(&mut element, focus); }
         Ok(element)
     })
 }

@@ -370,7 +370,7 @@ fn execute(request: Request, profile: crate::limits::CapacityProfile) -> Result<
         Request::ReplyComment { document, expected_revision, slide_id, parent_id, comment } => Ok(serde_json::to_value(crate::authoring_ops::update_review(&document, expected_revision, |deck| crate::comments::reply(deck, &slide_id, &parent_id, comment))?)?),
         Request::ResolveComment { document, expected_revision, slide_id, comment_id, resolved } => Ok(serde_json::to_value(crate::authoring_ops::update_review(&document, expected_revision, |deck| crate::comments::resolve(deck, &slide_id, &comment_id, resolved))?)?),
         Request::RemoveComment { document, expected_revision, slide_id, comment_id } => Ok(serde_json::to_value(crate::authoring_ops::update_review(&document, expected_revision, |deck| crate::comments::remove(deck, &slide_id, &comment_id))?)?),
-        Request::SetAccessibility { document, expected_revision, slide_id, element_id, metadata } => Ok(serde_json::to_value(crate::authoring_ops::update_review(&document, expected_revision, |deck| crate::review::set_accessibility(deck, &slide_id, &element_id, metadata))?)?),
+        Request::SetAccessibility { document, expected_revision, slide_id, element_id, metadata } => Ok(serde_json::to_value(crate::authoring_ops::set_accessibility(&document, expected_revision, &slide_id, &element_id, metadata)?)?),
         Request::SetReadingOrder { document, expected_revision, slide_id, order } => {
             let mut result = serde_json::to_value(crate::authoring_ops::update_review(&document, expected_revision, |deck| crate::review::set_reading_order(deck, &slide_id, order))?)?;
             result["warnings"] = json!(["Reading order also changes native z-order; review overlaps and visual appearance."]);

@@ -272,7 +272,7 @@ fn scale_elements(elements: &mut [Element], factors: (f64, f64)) {
         // Its frame gets another shape, and the picture is not to be stretched into it.
         let cut = factors.0 != factors.1 && crate::stage_picture::is_cut(element);
         crate::scaling::scale(element, factors, factors.0.min(factors.1));
-        if cut { crate::stage_picture::recut(element); }
+        if cut { crate::stage_picture::recut(element, None); }
     }
 }
 

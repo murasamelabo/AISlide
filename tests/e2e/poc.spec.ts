@@ -48,9 +48,10 @@ test('a raster picture is decoded, cropped and undoable', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Add picture', exact: true })).toBeVisible();
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Add picture', exact: true }).click();
+  await page.getByRole('button', { name: 'Choose file', exact: true }).click();
   await (await chooser).setFiles({ name: 'synthetic-pixels.png', mimeType: 'image/png', buffer: await sharp({ create: { width: 120, height: 80, channels: 3, background: '#087F73' } }).png().toBuffer() });
   const picture = page.locator('.slide-stage img');
-  await expect(picture).toHaveAttribute('alt', 'synthetic-pixels.png');
+  await expect(picture).toHaveAttribute('alt', '');
   expect(await picture.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBe(120);
   await page.getByLabel('Crop left (%)', { exact: true }).fill('10');
   await page.getByRole('button', { name: 'Apply changes', exact: true }).click();

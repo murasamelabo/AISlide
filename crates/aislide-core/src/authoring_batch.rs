@@ -580,7 +580,9 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
     } else { changed.into_iter().map(|index| json!({"op":"replace","path":format!("/deck/slides/{index}"),"value":deck.slides[index]})).collect() };
     if metadata_changed { patches.push(json!({"op":"add","path":"/parts","value":parts})); }
     if bindings_changed { patches.push(json!({"op":"add","path":"/bindings","value":bindings})); }
-    let mut result = document::transact_verified(verified, Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(patches))? })?;
+    let marked = crate::review::Marked::of(&deck, operations.iter().filter_map(|operation| match operation { Operation::SetAccessibility { slide_id, element_id, metadata } => Some((slide_id, element_id, metadata.as_ref())), _ => None }));
+    let transaction = Transaction { expected_revision, expected_hash: expected_hash.into(), operations: serde_json::from_value(json!(patches))? };
+    let mut result = document::transact_settled(verified, transaction, |_, next| marked.keep(&mut next.deck))?;
     result.removed = removals;
     crate::notices::answer(result, said)
 }
