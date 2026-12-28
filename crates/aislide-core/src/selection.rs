@@ -142,7 +142,9 @@ pub fn apply(deck: &Deck, slide_id: &str, operation: &SelectionOperation, clipbo
                 // Whether everything stays on the page is seen when each element has its place (`on_canvas`).
                 if *width <= 0.0 || *height <= 0.0 { return Err(Error::Invalid("resize requires a positive size".into())); }
                 let scale = [width / bounds[2], height / bounds[3]];
-                for index in selected { transform(&mut elements[index], [bounds[0], bounds[1]], [*x, *y], scale)?; }
+                // The size for one object is that of its own sides, also where it is turned. Several are stretched as the content of a group is.
+                let resize = if selected.len() == 1 { transform } else { follow };
+                for index in selected { resize(&mut elements[index], [bounds[0], bounds[1]], [*x, *y], scale)?; }
             }
             SelectionOperation::Align { alignment, relative_to, .. } => {
                 let frame = reference(bounds, *relative_to, deck);
@@ -195,7 +197,7 @@ pub fn apply(deck: &Deck, slide_id: &str, operation: &SelectionOperation, clipbo
                     };
                     let mut flattened = children.clone();
                     for child in &mut flattened {
-                        follow(child, [*x, *y], [width / view_width, height / view_height])?;
+                        follow(child, [0.0; 2], [*x, *y], [width / view_width, height / view_height])?;
                         detach(child);
                     }
                     elements.splice(index..=index, flattened);
@@ -338,7 +340,7 @@ pub(crate) fn transform(element: &mut Element, origin: [f64; 2], destination: [f
     on_canvas(element)?;
     if let Element::Group { width, height, view_width, view_height, children, .. } = element {
         let child_scale = [*width / *view_width, *height / *view_height];
-        for child in children { follow(child, [0.0, 0.0], child_scale)?; }
+        for child in children { follow(child, [0.0; 2], [0.0; 2], child_scale)?; }
         *view_width = *width; *view_height = *height;
     } else {
         let scalar = scale[0].min(scale[1]);
@@ -356,12 +358,12 @@ pub(crate) fn transform(element: &mut Element, origin: [f64; 2], destination: [f
     Ok(())
 }
 
-/// Scales an object with the group that it is in, whose corner comes to `corner`.
-fn follow(element: &mut Element, corner: [f64; 2], scale: [f64; 2]) -> Result<()> {
-    if !crate::native::lies_on_side(crate::model::turn(element), (scale[0], scale[1])) { return transform(element, [0.0, 0.0], corner, scale); }
+/// Scales an object with the group or the selection that it is in, whose corner comes from `origin` to `corner`. `scale` has the factors of the sides of that.
+fn follow(element: &mut Element, origin: [f64; 2], corner: [f64; 2], scale: [f64; 2]) -> Result<()> {
+    if !crate::native::lies_on_side(crate::model::turn(element), (scale[0], scale[1])) { return transform(element, origin, corner, scale); }
     let [x, y, _, _] = crate::model::placed(element, (scale[0], scale[1]));
     let (_, before_x, before_y, _, _) = element.bounds();
-    transform(element, [before_x, before_y], [corner[0] + x, corner[1] + y], [scale[1], scale[0]])
+    transform(element, [before_x, before_y], [corner[0] + x - origin[0] * scale[0], corner[1] + y - origin[1] * scale[1]], [scale[1], scale[0]])
 }
 
 /// Gives an element another frame, and changes nothing in it but the tracks of a table, which add up to its frame. In a deck that was `opened`, the insets of

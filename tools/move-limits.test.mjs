@@ -72,6 +72,8 @@ test('a turned object is as large as what is drawn of it has room, and a change 
   assert.deepEqual([sized(date, 300, 20), sized(date, 300, 100)], [[300, 20], [300, 62.4]]);
   // In a selection each element takes its share.
   assert.deepEqual(sized([side, shape('b', 300, 500, 200, 60)], 1110, 200), [1110, 200]);
+  // One on its side has its width along the height of the selection, so a higher selection does not take it over the right edge.
+  assert.deepEqual(sized([side, shape('b', 300, 500, 200, 60)], 1110, 400), [1110, 400]);
   // What lies beyond the page comes back to it. A line has no height that could be a share of one.
   assert.deepEqual(sized(shape('a', 1200, 80, 300, 40), 290, 40), [80, 40]);
   assert.deepEqual(sized({ type: 'connector', id: 'a', x: 100, y: 700, width: 300, height: 0 }, 300, 60), [300, 20]);

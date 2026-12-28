@@ -84,6 +84,19 @@ fn an_object_on_its_side_follows_its_group() {
     assert_eq!(loose.deck.slides[0].elements.iter().map(geometry).collect::<Vec<_>>(), [[190.0, 170.0, 100.0, 40.0], [500.0, 180.0, 200.0, 20.0]]);
 }
 
+/// Several objects are resized as they are in a group. The one on its side gets twice as wide as it is drawn, and what is drawn keeps its height.
+#[test]
+fn an_object_on_its_side_follows_the_selection_that_it_is_in() {
+    let bar = serde_json::from_value(json!({"type":"shape","id":"bar","x":120,"y":180,"width":100,"height":20,"preset":"rect","fill":"@accent1","stroke":"@dk1","stroke_width":0,"rotation":90,"text":"","font_size":24,"color":"@dk1","bold":false})).unwrap();
+    let source = deck(vec![rect("area", 100.0, 100.0, 400.0, 200.0), bar, rect("a", 300.0, 180.0, 100.0, 20.0)]);
+    let resize = |ids: Value| json!({"op":"resize","ids":ids,"x":50,"y":60,"width":800,"height":200});
+    let resized = run(&source, resize(json!(["area","bar","a"])));
+    assert_eq!(resized.deck.slides[0].elements.iter().map(geometry).collect::<Vec<_>>(), [[50.0, 60.0, 800.0, 200.0], [140.0, 130.0, 100.0, 40.0], [450.0, 140.0, 200.0, 20.0]]);
+    let grouped = run(&source, json!({"op":"group","ids":["area","bar","a"],"group_id":"group"}));
+    let loose = run(&run(&grouped.deck, resize(json!(["group"]))).deck, json!({"op":"ungroup","ids":["group"]}));
+    assert_eq!(serde_json::to_value(&resized.deck).unwrap(), serde_json::to_value(&loose.deck).unwrap());
+}
+
 #[test]
 fn selection_rejects_empty_duplicate_missing_and_nested_ids() {
     let group: Element = serde_json::from_value(json!({"type":"group","id":"group","x":0,"y":0,"width":200,"height":200,

@@ -5,7 +5,7 @@ import type { Design, Element, Slide, Theme, SelectionOperation, TableOperation 
 import { InlineEditor } from './InlineEditor'
 import { ShapeSurface } from './ShapeSurface'
 import { cssColor, displayFieldElement, mirroredShift, textStyle } from './design'
-import { moveLimits, sizeWithin } from './move-limits'
+import { moveLimits, sizeWithin, stretched } from './move-limits'
 import type { MenuPosition } from './ContextMenu'
 import { RichTextSurface } from './RichTextSurface'
 import { TableSurface } from './TableSurface'
@@ -224,7 +224,9 @@ export function SlideSurface({ slide, pageNumber, design, width = 1280, height =
       {slide.elements.map((element) => {
         const original = activePreview && transformSource?.elements.find((item) => item.id === element.id)
         const base = transformSource?.base
-        const temporary = original && activePreview && base ? { ...activePreview, x: activePreview.x + (original.x - base.x) * (activePreview.mode === 'resize' ? activePreview.width / Math.max(1, base.width) : 1), y: activePreview.y + (original.y - base.y) * (activePreview.mode === 'resize' ? activePreview.height / Math.max(1, base.height) : 1), width: original.width * (activePreview.mode === 'resize' ? activePreview.width / Math.max(1, base.width) : 1), height: original.height * (activePreview.mode === 'resize' ? activePreview.height / Math.max(1, base.height) : 1) } : null
+        const [across, down] = activePreview?.mode === 'resize' && base ? [activePreview.width / Math.max(1, base.width), activePreview.height / Math.max(1, base.height)] : [1, 1]
+        const place = original && base && stretched(original, { x: original.x - base.x, y: original.y - base.y }, across, down, (transformSource?.elements.length ?? 0) > 1)
+        const temporary = place && activePreview ? { ...activePreview, ...place, x: activePreview.x + place.x, y: activePreview.y + place.y } : null
         const locked = Boolean(visualOf(element)?.locked)
         const hidden = Boolean(visualOf(element)?.hidden)
         const prompt = onEdit && activeEditing?.id !== element.id ? promptOf(element) : null
