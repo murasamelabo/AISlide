@@ -1,13 +1,13 @@
 ﻿//! The files that a report was made from, when its slides are made anew. A link says from which cell of a file a value on a slide comes, and it names the
 //! slide, the element and the place in it. All of these can be others afterwards, so a link goes with its value: to where the changed report says the same.
 //! Where it says something else there is no link any more, and the caller is told so.
-use crate::{canonical::equal, data_report::{source_note, SourceBinding}, document::Document, model::{element_list, valid_text, Deck, Element, Issue}, report::{CompiledReport, Layout, ReportChart, ReportInput, Section}, report_cards::{self, figure, words, Matched, Side}, report_titles::{other_words, usual}, sources::SourceDocument, Result};
+use crate::{canonical::equal, data_report::{source_note, SourceBinding}, document::Document, model::{element_list, valid_text, Deck, Element, Issue}, report::{CompiledReport, Layout, ReportChart, ReportInput, Section}, report_names::{shown, Names, Side}, report_titles::{other_words, usual}, rich_text::paragraphs, sources::SourceDocument, Result};
 use serde_json::{json, Value};
 use std::{cell::{LazyCell, OnceCell}, cmp::Reverse, collections::{btree_map::Entry, BTreeMap, BTreeSet}, mem::discriminant};
 
 /// Gives each of the old ones a new one that no other has: the best pairs first, and of several that are as good the nearest. Two that could as well have the
 /// new one of each other stay in their order: with one more in front of them, the nearest is that of the next.
-pub(crate) fn paired<K: Ord>(old: usize, pairs: Vec<(K, usize, usize)>) -> Vec<Option<usize>> {
+fn paired<K: Ord>(old: usize, pairs: Vec<(K, usize, usize)>) -> Vec<Option<usize>> {
     let known: BTreeMap<(usize, usize), K> = pairs.into_iter().map(|(key, left, right)| ((left, right), key)).collect();
     let mut order: Vec<(&K, usize, usize, usize)> = known.iter().map(|((left, right), key)| (key, left.abs_diff(*right), *left, *right)).collect();
     order.sort();
@@ -38,18 +38,6 @@ fn in_common<'a, T: Ord>(left: &'a [T], right: &[T]) -> Vec<&'a T> {
         if right.get(at) == Some(entry) { common.push(entry); at += 1; }
     }
     common
-}
-
-/// Takes the fields out of a value, and out of all that it holds, for which `leave` answers yes.
-pub(crate) fn without(value: &mut Value, leave: &mut dyn FnMut(&str, &Value) -> bool) {
-    match value {
-        Value::Array(values) => values.iter_mut().for_each(|value| without(value, leave)),
-        Value::Object(fields) => {
-            fields.retain(|name, value| !leave(name, value));
-            fields.values_mut().for_each(|value| without(value, leave));
-        }
-        _ => {}
-    }
 }
 
 /// The columns with the names of the rows of each table in two reports, by its header, as far as the tables themselves tell. Those with the same header are read
@@ -149,29 +137,6 @@ fn in_chart(old: &ReportChart, new: &ReportChart) -> [Vec<Option<usize>>; 2] {
     let columns = |chart: &ReportChart, body: &[Vec<String>]| chart.series.iter().zip(body).map(|(series, values)| line(&series.name, values.iter().cloned())).collect::<Vec<_>>();
     let renamed = was == now;
     [lines(&rows(old, &was), &rows(new, &now), renamed), lines(&columns(old, &was), &columns(new, &now), renamed)]
-}
-
-/// The ID that an element of the slide `old` has on the slide `new`: a design puts the ID of the slide in front of it. Both are the same slide, unless a table has come to that of another section.
-pub(crate) fn renumbered(id: &str, old: &str, new: &str) -> String {
-    crate::report::designed_name(old, id).map_or_else(|| id.to_owned(), |rest| format!("{new}-{rest}"))
-}
-
-/// The place on the slide of each metric of its section, by its label and, of several with the same one, by its value.
-fn metrics<'a>(side: &Side<'a>, section: &Section) -> Vec<Option<report_cards::Place<'a>>> {
-    let mut tiles: BTreeMap<report_cards::Place, (bool, [String; 2])> = BTreeMap::new();
-    for (gone, element) in side.made() {
-        let Some((place, what)) = figure(side.id, element.bounds().0) else { continue };
-        let Some(at) = ["label", "value"].iter().position(|name| *name == what) else { continue };
-        let tile = tiles.entry(place).or_default();
-        (tile.0, tile.1[at]) = (gone, words(element));
-    }
-    let (tiles, mut pairs) = (tiles.into_iter().collect::<Vec<_>>(), Vec::new());
-    for (metric, given) in section.metrics.iter().enumerate() {
-        let [label, value] = [&given.label, &given.value].map(|text| text.split_whitespace().collect::<String>());
-        let known = tiles.iter().enumerate().filter(|(_, (_, (_, said)))| said[0] == label);
-        pairs.extend(known.map(|(at, (_, (gone, said)))| ((said[1] != value, *gone), metric, at)));
-    }
-    paired(section.metrics.len(), pairs).into_iter().map(|tile| tile.map(|tile| tiles[tile].0.clone())).collect()
 }
 
 /// Whether all entries have figures and the same letters beside them, as "1", "2026", "Q1" or "12 %" do. Many columns of a table have such entries.
@@ -515,48 +480,48 @@ fn moved(field: &str, [rows, columns]: &Lines) -> Option<String> {
     Some(path.join("/"))
 }
 
+/// An old slide with links and the new one that is read beside it, each by its place, and what their elements are called.
+struct Pair<'a> { was: usize, now: usize, names: Names<'a> }
+
+/// The words of a text without the spaces between them, by its lines.
+fn lines_of(element: &Element) -> Vec<String> {
+    match element {
+        Element::Text { text, format, .. } | Element::Shape { text, format, .. } => paragraphs(text, format).iter().map(|line| line.runs.iter().flat_map(|run| run.text.split_whitespace()).collect()).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Where the values of an element of the old slides are now: the slide that its own one is by now, what the old section gave to the element, the columns with
-/// the names of the rows if that is a table, whether the text of a metric is something else than its label, and the element that has them by its slide and its ID, with where its
-/// lines are if it is a chart or a table. The rows of a table may be on several slides. Any other text goes with its card (`on_card`), of which several elements
-/// may have the lines by now.
-struct Place { own: Option<usize>, was: Option<Value>, names: Vec<usize>, metric: Option<bool>, on_card: bool, now: Vec<(usize, String, Value, Option<Lines>)> }
+/// the names of the rows if that is a table, whether the text of a metric is something else than its label, and the charts or the tables that have them, by their slides and their IDs, with
+/// where their lines are. The rows of a table may be on several slides.
+struct Place { own: Option<usize>, was: Option<Value>, names: Vec<usize>, metric: Option<bool>, now: Vec<(usize, String, Value, Lines)> }
 
 impl Place {
-    fn of(document: &Document, deck: &Deck, pages: &mut Pages<'_>, slides: &Matched, cells: &Cells<'_>, binding: &SourceBinding) -> Result<Option<Self>> {
-        let (id, index, next) = (binding.element_id.as_str(), slides.was.index, slides.now.index);
+    fn of(document: &Document, deck: &Deck, pages: &mut Pages<'_>, slides: &Pair<'_>, cells: &Cells<'_>, binding: &SourceBinding) -> Result<Option<Self>> {
+        let (id, index, next) = (binding.element_id.as_str(), slides.was, slides.now);
         let (old, new) = (&pages.old[index], &pages.new[next]);
-        let Some(element) = slides.was.element(id) else { return Ok(None) };
-        let was = given(old, element).filter(|_| !slides.was.is_beside(element));
+        let side = &slides.names.was;
+        let Some(element) = side.element(id) else { return Ok(None) };
+        let was = given(old, element).filter(|_| side.is_reported(element));
         let names = if matches!(element, Element::Table { .. }) && !old.rows.is_empty() { pages.names(document, cells, index) } else { Vec::new() };
-        let text = matches!(element, Element::Text { .. } | Element::Shape { .. });
-        let metric = figure(slides.was.id, id).filter(|_| text && old.layout == Layout::Metrics);
-        let on_card = text && metric.is_none() && slides.speaks(id);
-        let now = if was.is_some() {
-            let lines = if let Element::Table { .. } = element { pages.lines(index, &names) } else { old.chart.iter().zip(&new.chart).map(|(old, new)| (next, in_chart(old, new))).collect() };
-            // The chart of a section has another ID in another design, but there is only one.
-            let element = |slide: usize| element_list(&deck.slides[slide].elements).into_iter().find(|other| discriminant(*other) == discriminant(element));
-            lines.into_iter().filter_map(|(slide, lines)| Some((slide, element(slide)?, Some(lines)))).collect()
-        } else {
-            let now = if let Some((place, what)) = &metric {
-                // The number of a metric says nothing without the label beside it. It may stand at another place, and has another ID in another design.
-                let known = metrics(&slides.was, old).iter().position(|other| other.as_ref() == Some(place));
-                let known = known.and_then(|metric| new.metrics.iter().position(|other| other.id == old.metrics[metric].id)).and_then(|metric| metrics(&slides.now, new).swap_remove(metric)).map(|place| (place, *what));
-                slides.now.elements.iter().find(|other| known.is_some() && figure(slides.now.id, other.bounds().0) == known).copied()
-            } else if on_card { None }
-            // A chart or a table in a diagram has the rest of it beside it. Anything else has no words.
-            else if !words(element).is_empty() { slides.again(id, None).into_iter().find(|(_, whole, _)| *whole).map(|(other, ..)| other) }
-            else { slides.counterpart(id, true) };
-            now.map(|now| (next, now, None)).into_iter().collect::<Vec<_>>()
+        let metric = shown(side.own(id)).map(|shown| shown.role).filter(|role| old.layout == Layout::Metrics && ["value", "label", "detail"].contains(role)).map(|role| role != "label");
+        let lines = match (&was, element) {
+            (None, _) => Vec::new(),
+            (_, Element::Table { .. }) => pages.lines(index, &names),
+            _ => old.chart.iter().zip(&new.chart).map(|(old, new)| (next, in_chart(old, new))).collect(),
         };
-        let now = now.into_iter().map(|(slide, now, lines)| Ok((slide, now.bounds().0.to_owned(), serde_json::to_value(now)?, lines))).collect::<Result<_>>()?;
-        Ok(Some(Self { own: pages.own[index], was, names, metric: metric.map(|(_, what)| what != "label"), on_card, now }))
+        // A slide shows only one chart or table of its section, whatever its design calls that.
+        let there = |slide: usize| element_list(&deck.slides[slide].elements).into_iter().find(|other| discriminant(*other) == discriminant(element));
+        let now = lines.into_iter().filter_map(|(slide, lines)| Some((slide, there(slide)?, lines)))
+            .map(|(slide, now, lines)| Ok((slide, now.bounds().0.to_owned(), serde_json::to_value(now)?, lines))).collect::<Result<_>>()?;
+        Ok(Some(Self { own: pages.own[index], was, names, metric, now }))
     }
 
     /// The new slide that a value is looked for on: the one with its row, if the table goes over several slides, or else what its own slide is by now.
     fn slide(&self, field: &str) -> Option<usize> {
         let row: Option<usize> = field.strip_prefix("/rows/").and_then(|rest| rest.split('/').next()?.parse().ok());
         let has_it = |lines: &Lines| row.and_then(|row| *lines[0].get(row)?).is_some();
-        self.now.iter().find(|(.., lines)| lines.as_ref().is_some_and(has_it)).map(|(slide, ..)| *slide).or(self.own)
+        self.now.iter().find(|(.., lines)| has_it(lines)).map(|(slide, ..)| *slide).or(self.own)
     }
 
     /// Whether a field is a value of a chart, a table or a metric that has a name beside it, and not such a name.
@@ -565,29 +530,59 @@ impl Place {
     }
 
     /// The element and the field that say now what the link is about.
-    fn follow(&self, slides: &Matched, binding: &SourceBinding) -> Result<Option<(String, String)>> {
-        const TEXT: &str = "/text";
+    fn follow(&self, slides: &Pair<'_>, binding: &SourceBinding) -> Result<Option<(String, String)>> {
         let says = |value: Option<&Value>| value.is_some_and(|value| equal(value, &binding.value));
-        let line = |line: usize, rest: &str| format!("/format/paragraphs/{line}/{rest}");
         let field = binding.field.as_str();
+        let Some(was) = &self.was else { return self.in_text(&slides.names, binding) };
         let Some(slide) = self.slide(field) else { return Ok(None) };
         // Somebody may have put another chart on the slide, or other numbers into it. These are gone with the slide.
-        if self.was.as_ref().is_some_and(|was| !says(was.pointer(field))) { return Ok(None); }
-        if self.on_card {
-            // The whole text of an element may be one of several lines of another by now, or the other way round.
-            let (own, rest) = match field.splitn(5, '/').collect::<Vec<_>>()[..] { ["", "format", "paragraphs", own, rest] => (own.parse().ok(), rest), _ => (None, "runs/0/text") };
-            // Where somebody has changed the card, or its design has, the value itself may be the only one that tells.
-            let value = binding.value.as_str().map(|value| value.split_whitespace().collect::<String>()).filter(|value| !value.is_empty());
-            for (element, whole, now) in slides.again(&binding.element_id, own).into_iter().chain(value.and_then(|value| slides.only(&binding.element_id, &value))) {
-                let (in_all, in_line) = (whole.then(|| if own.is_some() { TEXT } else { field }.to_owned()), now.map(|now| line(now, rest)));
-                let (fields, now) = (if own.is_some() { [in_line, in_all] } else { [in_all, in_line] }, serde_json::to_value(element)?);
-                if let Some(field) = fields.into_iter().flatten().find(|field| says(now.pointer(field))) { return Ok(Some((element.bounds().0.to_owned(), field))); }
-            }
+        if !says(was.pointer(field)) { return Ok(None); }
+        let Some((_, id, now, lines)) = self.now.iter().find(|(other, ..)| *other == slide) else { return Ok(None) };
+        Ok(moved(field, lines).filter(|field| says(now.pointer(field))).map(|field| (id.clone(), field)))
+    }
+
+    /// The same for a text. It is looked for by its name, and then in the other texts of its item, which a design divides otherwise: where several lines of these say it, it stays the first,
+    /// the second or the next one of them. A number of a metric is none of its label. Where all items are one text, the value has to be a line of this item and of no other.
+    fn in_text(&self, names: &Names<'_>, binding: &SourceBinding) -> Result<Option<(String, String)>> {
+        const TEXT: &str = "/text";
+        let (id, field) = (binding.element_id.as_str(), binding.field.as_str());
+        let Some(element) = names.was.element(id).filter(|_| names.was.slide.id == names.now.slide.id) else { return Ok(None) };
+        let says = |element: &Element, field: &str| -> Result<bool> { Ok(serde_json::to_value(element)?.pointer(field).is_some_and(|value| equal(value, &binding.value))) };
+        let (own, next) = (lines_of(element), names.next(id));
+        if let Some((next, same)) = next {
+            if (same || own.is_empty()) && lines_of(next).len() == own.len() && says(next, field)? { return Ok(Some((next.bounds().0.to_owned(), field.to_owned()))); }
+        }
+        // The whole text of an element may be one of several lines of another by now, or the other way round.
+        let (line, rest) = match field.splitn(5, '/').collect::<Vec<_>>()[..] { ["", "format", "paragraphs", line, rest] => (line.parse::<usize>().ok(), rest), _ => (None, "runs/0/text") };
+        let told = binding.value.as_str().unwrap_or_default();
+        let value: String = told.split_whitespace().collect();
+        if value.is_empty() { return Ok(None); }
+        let item = shown(names.was.own(id)).filter(|item| item.turn().is_some());
+        let (mut was, mut now) = match item {
+            Some(item) => (names.was.texts_of(item, self.metric.is_some()), names.now.texts_of(item, self.metric.is_some())),
+            None => (vec![element], next.into_iter().map(|(next, _)| next).collect()),
+        };
+        if line.is_none() && told.contains('\n') {
+            for text in now { if says(text, TEXT)? { return Ok(Some((text.bounds().0.to_owned(), TEXT.to_owned()))); } }
             return Ok(None);
         }
-        let Some((_, id, now, lines)) = self.now.iter().find(|(other, ..)| *other == slide) else { return Ok(None) };
-        let fields = match lines { Some(lines) => vec![moved(field, lines)], None => vec![Some(field.to_owned()), Some(TEXT.to_owned()), Some(line(0, "runs/0/text"))] };
-        Ok(fields.into_iter().flatten().find(|field| says(now.pointer(field))).map(|field| (id.clone(), field)))
+        let lines = |texts: &[&Element]| texts.iter().enumerate().flat_map(|(text, element)| lines_of(element).into_iter().enumerate().map(move |(line, words)| (text, line, words))).collect::<Vec<_>>();
+        if let Some((text, own)) = item.filter(|_| now.is_empty() && self.metric.is_none()).and_then(|item| names.now.shared(item)) {
+            if !own.contains(&value) || lines(&[text]).iter().filter(|(.., words)| *words == value).count() != 1 { return Ok(None); }
+            (was, now) = (Vec::new(), vec![text]);
+        }
+        // Somebody can have written other words in the lines before it. As long as the texts have as many lines as the report has made, these tell which one of them it is.
+        let (own, made) = (lines(&was), names.as_made(id, self.metric.is_some()).map(|made| lines(&made)).unwrap_or_default());
+        let count = |lines: &[(usize, usize, String)]| lines.iter().filter(|(.., words)| *words == value).count();
+        let before = own.iter().take_while(|(text, at, _)| (was[*text].bounds().0, *at) != (id, line.unwrap_or(0))).count();
+        // With a line more or less nobody can say which one of several was written anew.
+        if made.len() != own.len() && count(&made) > 1 && count(&made) != count(&own) { return Ok(None); }
+        let earlier = count(if made.len() == own.len() { &made[..before] } else { &own[..before] });
+        let Some((text, at, _)) = lines(&now).into_iter().filter(|(.., words)| *words == value).nth(earlier) else { return Ok(None) };
+        let text = now[text];
+        let (whole, part) = ((lines_of(text).len() == 1).then(|| TEXT.to_owned()), Some(format!("/format/paragraphs/{at}/{rest}")));
+        for field in (if line.is_some() { [part, whole] } else { [whole, part] }).into_iter().flatten() { if says(text, &field)? { return Ok(Some((text.bounds().0.to_owned(), field))); } }
+        Ok(None)
     }
 }
 
@@ -607,8 +602,9 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
     let mut slides = BTreeMap::new();
     for (index, slide) in document.deck.slides.iter().enumerate().filter(|(_, slide)| with_links.contains(slide.id.as_str())) {
         let Some(section) = pages.own.get(index).and_then(|own| own.or_else(|| pages.table[index][1].first().copied())) else { continue };
-        let [was, now] = [Side::of(index, slide, &before.sections[index], &document.parts, made), Side::of(section, &compiled.deck.slides[section], &report.sections[section], &compiled.parts, None)];
-        slides.insert(slide.id.as_str(), Matched::of(was, now));
+        let [was, now] = [Side::of(slide, &before.sections[index], &document.parts), Side::of(&compiled.deck.slides[section], &report.sections[section], &compiled.parts)];
+        let made = made.and_then(|made| Some(Side::of(made.deck.slides.get(index)?, &before.sections[index], &made.parts)));
+        slides.insert(slide.id.as_str(), Pair { was: index, now: section, names: Names::of(was, now, made) });
     }
     // The charts, the tables and the metrics of a slide with values that come from a file, with whether one of these is left.
     let mut valued: BTreeMap<(&str, &str), bool> = BTreeMap::new();
@@ -629,11 +625,14 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
     // The new slides where the links of each old one to each file stand by now, and the cells of each file that lose one.
     let mut linked: BTreeMap<(&str, &str), BTreeSet<usize>> = BTreeMap::new();
     let mut lost: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    // Two values can have come to one place, as where somebody has written a number twice. It has the link of the first one.
+    let mut taken: BTreeMap<(usize, String, String), (&str, &str, &str)> = BTreeMap::new();
     for (binding, element, section, next) in followed {
         // The names beside values that are all others say nothing about where these come from.
         let next = next.filter(|_| valued.get(&element) != Some(&false));
         let on = linked.entry((&binding.slide_id, &binding.source_id)).or_default();
-        if let Some((section, (element_id, field))) = section.zip(next) {
+        let own = (binding.slide_id.as_str(), binding.element_id.as_str(), binding.field.as_str());
+        if let Some((section, (element_id, field))) = section.zip(next).filter(|(section, (id, field))| *taken.entry((*section, id.clone(), field.clone())).or_insert(own) == own) {
             on.insert(section);
             kept.push(SourceBinding { slide_id: compiled.deck.slides[section].id.clone(), element_id, field, stale: false, ..binding.clone() });
         } else {

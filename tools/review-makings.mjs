@@ -1,7 +1,7 @@
-﻿// Where the comments of a review are once the slides of their deck were made anew. A changed report (compile_report with deck_id) names
-// every element of a slide by its place: after an item is put in front, "s2-column-1" is another card. An undo gives the names back to what had
-// them before, and a redo takes them again. So the place of a comment, its slide and its element, belongs to the step of its history at which
-// the deck is.
+﻿// Where the comments of a review are once the slides of their deck were made anew. A changed report (compile_report with deck_id) leaves an
+// element that shows an item its name, but another design has another element for the item, and what stands in a diagram that is another one by
+// now comes to the diagram itself. An undo gives the names back, and a redo takes them again. So the place of a comment, its slide and its
+// element, belongs to the step of its history at which the deck is.
 //
 // The place of every comment is kept for each step. An undo and a redo find a comment where it was at that step. Elsewhere its place follows
 // from the step before it: over the names that the core tells for the slides which are made anew, or for an undo or a redo over that, and as it
@@ -40,7 +40,7 @@ function renamed(names, place) {
 	// What a layout or the master draws has the name that it has there, on whatever slide.
 	const now = id => (!slide ? undefined : (place.element_layer ?? 'slide') === 'slide' ? slide.elements.get(id) : id);
 	const element_id = place.element_id === null ? null : now(place.element_id) ?? '';
-	return { ...place, slide_id: slide?.slide_id ?? '', element_id, element_path: element_id ? place.element_path.map(now).filter(Boolean) : [] };
+	return { ...place, slide_id: slide?.slide_id ?? '', element_id, element_path: element_id ? [...new Set(place.element_path.map(now).filter(Boolean))] : [] };
 }
 // How much of a place is there: 2 for all of it, 1 for the slide without the element.
 const found = ({ slide_id, element_id }) => (slide_id === '' ? 0 : element_id === '' ? 1 : 2);

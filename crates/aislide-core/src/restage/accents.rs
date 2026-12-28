@@ -47,9 +47,13 @@ pub(super) fn settle(previous: &Design, deck: &mut Deck, native: bool) {
                 Element::Shape { id, fill, .. } | Element::Rect { id, fill, .. } if id.strip_prefix(&start) == Some(name) => Some(fill.clone()),
                 _ => None,
             });
-            // The tile of a number, or what an emphasized sentence has below or above it.
-            let surface = match name.strip_suffix("-value") { Some(tile) => area(tile), None => area(&format!("{name}-surface")) };
-            let sentence = surface.is_some() || ["message", "decision", "caption"].contains(&name.as_str()) || area(&format!("{name}-separator")).is_some();
+            // The tile of a number, or what an emphasized sentence has below or above it. On the slide of a report all of these have the name of their item.
+            let beside = |what: &str| area(&format!("{name}-{what}")).or_else(|| area(&format!("{}.{what}", name.strip_suffix(".card")?)));
+            let surface = match name.strip_suffix("-value") {
+                Some(tile) => area(tile),
+                None => match name.strip_suffix(".value") { Some(item) => area(&format!("{item}.card")), None => beside("surface") },
+            };
+            let sentence = surface.is_some() || ["message", "decision", "caption"].contains(&name.as_str()) || beside("separator").is_some();
             let ground = surface.filter(|fill| fill != "none").unwrap_or_else(|| page.clone());
             turn(&mut slide.elements[index], &name, &ground, sentence.then_some(voice), themes, native);
         }
@@ -63,6 +67,9 @@ fn says(run: &RichRun, color: &str) -> bool { run.style.color.as_deref() == Some
 
 fn heavy(run: &RichRun) -> bool { run.style.bold == Some(true) }
 
+/// Whether an element is this of its tile or its card, by the name that composing or a report gives it.
+fn is(name: &str, what: &str) -> bool { name.strip_suffix(what).is_some_and(|front| front.ends_with(['-', '.'])) }
+
 /// The words of one element. `name` is its ID behind that of the composition, `ground` the color that they stand on, and `sentence` the accent
 /// that they have if they are an emphasized sentence, where they may be one.
 fn turn(element: &mut Element, name: &str, ground: &str, sentence: Option<&'static str>, themes: [&Theme; 2], native: bool) {
@@ -75,14 +82,14 @@ fn turn(element: &mut Element, name: &str, ground: &str, sentence: Option<&'stat
     // say the ink have it from somebody who has chosen it.
     let chosen = |color: &str, format: &mut TextFormat| color == INK && !native && runs(format).any(|run| says(run, INK));
     match element {
-        Element::Text { bold: true, color, format, .. } if name.ends_with("-value") && format.font_family.as_deref() == Some("@major") => {
+        Element::Text { bold: true, color, format, .. } if is(name, "value") && format.font_family.as_deref() == Some("@major") => {
             let Some(to) = next(color, ACCENT, ground, LARGE).filter(|_| !chosen(color, format)) else { return; };
             let repeated = runs(format).all(|run| says(run, color));
             for run in runs(format).filter(|run| repeated || to == INK && says(run, ACCENT)) { run.style.color = native.then(|| to.into()); }
             *color = to.into();
         }
         // On the head of a card the number stands on a disc in the color of the page.
-        Element::Shape { preset, fill, color, format, .. } if name.ends_with("-number") && preset == "ellipse" && fill == "@lt1" => {
+        Element::Shape { preset, fill, color, format, .. } if is(name, "number") && preset == "ellipse" && fill == "@lt1" => {
             let Some(to) = next(color, ACCENT, fill, NAME).filter(|_| !chosen(color, format)) else { return; };
             for run in runs(format).filter(|run| says(run, color)) { run.style.color = native.then(|| to.into()); }
             *color = to.into();

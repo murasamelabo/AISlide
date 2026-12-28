@@ -1,4 +1,4 @@
-﻿//! What tells the title of a slide from another one: whether both name the same with another number or date, and which numbers in them are names.
+﻿//! What tells the title of a slide from another one: whether both name the same with another number or date.
 use crate::{model::{element_list, Deck, Element, PlaceholderKind, Slide}, report::ReportInput};
 use std::{borrow::Cow, collections::BTreeSet};
 
@@ -22,32 +22,8 @@ const PLACES: [&str; 14] = ["号機", "号館", "号棟", "号室", "号", "番"
 /// What stands behind a number with 「第」 that belongs to the calendar or counts what comes again: 「第 2 回」 is the next one of the same.
 const TURNS: &str = "期季学週回次位部年月日";
 
-/// What has a number or a letter as its name, also in front of it, as in "Second floor".
-const HOUSES: [&str; 26] = [
-    "floor", "hall", "room", "building", "house", "office", "team", "group", "class", "shift", "line", "plant", "site", "store", "shop", "branch", "ward", "district", "division", "platform",
-    "track", "lane", "factory", "warehouse", "school", "gate",
-];
-
-/// What has a long number as its name. Behind any other word such a number is an amount.
-const FILES: [&str; 26] = [
-    "incident", "ticket", "case", "issue", "order", "room", "contract", "project", "invoice", "request", "change", "problem", "number", "article", "product", "batch", "flight", "claim", "patient",
-    "customer", "account", "machine", "vehicle", "案件", "障害", "部屋",
-];
-
-/// What has a letter in front of it as its name, as in 「A 社」.
-const LETTERED: [&str; 13] = ["社", "案", "棟", "班", "組", "店", "型", "群", "区", "室", "チーム", "コース", "プラン"];
-
 /// What a number in thousands or in millions has in front of its unit, as in 「410 百万円」.
 const SCALES: &str = "十百千万億兆";
-
-/// What stands behind such a sign is an amount, as in "Open tickets: 85" and "Revenue $85".
-const SIGNS: &str = ":([$€£¥￥+=~≈<>";
-
-/// Numbers in words that tell which one of several something is.
-const ORDER: [&str; 23] = [
-    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "twenty",
-    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
-];
 
 /// Words of more than three letters that stand in texts about anything.
 const GRAMMAR: [&str; 38] = [
@@ -143,70 +119,8 @@ fn named(text: &str) -> String {
 /// Whether two titles differ in more than a number or a date.
 pub(crate) fn other_words(title: &str, other: &str) -> bool { title.trim() != other.trim() && named(title) != named(other) }
 
-/// The number that the name of a period or a count begins with, in digits or in Japanese, and what stands behind it.
-fn figure(text: &str) -> (&str, &str) {
-    let text = text.trim_start_matches('第');
-    let end = |is: &dyn Fn(char) -> bool| text.find(|character: char| !is(character)).unwrap_or(text.len());
-    let (figure, unit) = text.split_at(end(&|character| character.is_ascii_digit()).max(end(&|character| NUMERALS.contains(character))));
-    (figure, unit.trim_matches([' ', '.', ',']))
-}
-
-/// Which one of several a number in words tells.
-fn ordinal(text: &str) -> Option<usize> { ORDER.iter().position(|word| *word == text).map(|at| match at { 0..=11 => at + 1, 12 => 20, _ => at - 12 }) }
-
-/// Whether it is one of the words from "first" on. "Three shops" are not the third one.
-fn is_ordinal(text: &str) -> bool { ORDER[13..].contains(&text) }
-
-/// The letter that is the name of something in a part of a title, as in "Plan A" and 「A 社の提案」.
-fn letter(part: &str) -> Option<String> {
-    let all: Vec<char> = part.chars().map(usual).collect();
-    let (is_word, before) = (|character: &char| character.is_ascii_alphanumeric(), |at: usize| all[..at].iter().collect::<String>());
-    all.iter().enumerate().filter(|(_, character)| character.is_ascii_uppercase()).find(|(at, _)| {
-        let rest = all[at + 1..].iter().collect::<String>();
-        let ends = rest.trim_start().chars().next().is_none_or(|next| !next.is_alphanumeric());
-        let behind = || matches!(words(&before(*at)).last(), Some(Word::Telling(_)));
-        !all[..*at].last().is_some_and(is_word) && !rest.starts_with(|next| is_word(&next)) && (LETTERED.iter().any(|name| rest.trim_start().starts_with(name)) || ends && behind())
-    }).map(|(_, letter)| letter.to_string())
-}
-
-/// The numbers and letters in a title that are names: those behind a word, as in "Hall 2", and those of rooms, chapters and the like, as in 「3 号室」 and 「第 2 工場」. An amount
-/// is none, as in "Response time 12 ms" and 「稼働率 85 パーセント」: no word is without a vowel, and one in katakana behind a number says what is counted.
-fn numbered(title: &str) -> Vec<String> {
-    let is_unit = |word: &str| word.starts_with(katakana) || word.is_ascii() && !word.contains(['a', 'e', 'i', 'o', 'u', 'y']);
-    title.split(|character| SIGNS.contains(character)).flat_map(|part| {
-        let all = words(part);
-        let text = |at: usize| match all.get(at) { Some(Word::Telling(text) | Word::Other(text)) => text.as_str(), _ => "" };
-        let is_file = |at: usize| FILES.contains(&text(at - 1)) || at > 1 && FILES.contains(&[text(at - 2), text(at - 1)].concat().as_str());
-        all.iter().enumerate().filter_map(|(at, word)| {
-            let Word::Period(name) = word else { return None };
-            let (figure, unit) = figure(name);
-            let alone = match all.get(at + 1) { Some(Word::Period(_)) => false, Some(Word::Telling(next) | Word::Other(next)) => !is_unit(next), None => true };
-            let behind = at > 0 && matches!(all[at - 1], Word::Telling(_)) && alone;
-            if let Some(number) = ordinal(name) { return (is_ordinal(name) && HOUSES.contains(&text(at + 1)) || behind && at + 1 == all.len()).then(|| number.to_string()); }
-            let is_name = match figure.chars().count() {
-                0 => false,
-                _ if PLACES.contains(&unit) || unit.starts_with('号') => true,
-                _ if name.starts_with('第') => unit.is_empty() && alone && !text(at + 1).starts_with(|next| TURNS.contains(next)),
-                1..=3 => unit.is_empty() && behind,
-                4 if ("1900".."2100").contains(&figure) => false,
-                _ => unit.is_empty() && behind && is_file(at),
-            };
-            is_name.then(|| figure.to_owned())
-        }).chain(letter(part)).collect::<Vec<_>>()
-    }).collect()
-}
-
-/// Whether a comment on a slide with one of these titles is on something else on one with the other: another name, or another number that is a name.
-pub(crate) fn other_name(title: &str, other: &str) -> bool { other_words(title, other) || title.trim() != other.trim() && numbered(title) != numbered(other) }
-
 /// A title without its line ends and blanks, which a design sets as it has room.
 pub(crate) fn bare(title: &str) -> String { title.chars().map(usual).filter(|character| !character.is_whitespace()).collect() }
-
-/// The title that stands on a slide by now.
-fn on_slide(slide: &Slide) -> Option<String> {
-    let designed = format!("{}-title", slide.id);
-    element_list(&slide.elements).into_iter().find_map(|element| match element { Element::Text { id, text, .. } if id == "title" || *id == designed => Some(bare(text)), _ => None })
-}
 
 /// Takes the titles of the report and of its sections from where only a program shows them, once the slides do not say them any more: from the names of the slides, which get
 /// the title that stands on them or their number, and from the properties of the file. Answers with the IDs of these slides and with the other title of the file, if it needs one.
@@ -234,24 +148,9 @@ pub(crate) fn forget(deck: &mut Deck, report: &ReportInput) -> (Vec<String>, Opt
     (renamed, deck.slides.first().filter(|_| hidden).map(|slide| slide.title.clone()))
 }
 
-/// Whether a slide has this title by now.
-pub(crate) fn has_title(slide: &Slide, title: &str) -> bool { on_slide(slide).is_some_and(|own| own == bare(title)) }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_number_can_be_a_name() {
-        for (title, expected) in [
-            ("Hall 2", &["2"][..]), ("Room 12: the plan", &["12"]), ("3 号室の使い方", &["3"]), ("三号館", &["三"]), ("Goals 2026", &[]), ("Sales rose by 12%", &[]), ("Top 5 shops", &[]), ("12 people in 3 teams", &[]), ("4 月の予定", &[]), ("第2四半期", &[]), ("June 3", &[]),
-            ("Phase 2: what comes next", &["2"]), ("Hall #2", &["2"]), ("Open tickets (85)", &[]), ("Cost per visit $85", &[]), ("Response time 12 ms", &[]), ("Uptime 98 %", &[]), ("営業利益 120百万円", &[]), ("稼働率 85 パーセント", &[]), ("会議室 3", &["3"]),
-            ("第2会議室の設備", &["2"]), ("2号店の売上", &["2"]), ("第1工場の稼働率", &["1"]), ("第 2 回の会議", &[]), ("第四季度重点", &[]), ("施策①", &["1"]), ("①概要", &[]), ("1. 概要", &[]), ("First floor", &["1"]), ("First results", &[]), ("Phase two", &["2"]),
-            ("Three shops look for a manager", &[]), ("Incident 4711", &["4711"]), ("Room 1204: heating", &["1204"]), ("Visitors 4711", &[]), ("Incident 2026", &[]), ("Plan A: rent a floor", &["A"]), ("A社の提案", &["A"]), ("Building A Better Office", &[]), ("IT 部門の案", &[]),
-        ] { assert_eq!(numbered(title), expected, "{title}"); }
-        // What the number of a chapter stands in front of is a word, and no unit.
-        assert_eq!((named("1. 概要"), named("①概要"), named("3 拠点の売上")), ("概 要".to_owned(), "概 要".to_owned(), "の 売 上".to_owned()));
-    }
 
     #[test]
     fn words_are_told_from_periods_and_numbers() {
@@ -260,13 +159,15 @@ mod tests {
             ("The visitors of 2026", "(the) visitor (of) [2026]"), ("Visitor and VISITORS, AI", "visitor (and) visitor ai"), ("Three shops in May", "[three] shop (in) [may]"), ("ＡＩ の使い方", "ai (の) 使 (い) 方"),
             ("40 件の申請", "[40 件] (の) 申 請"), ("売上 410 百万円", "売 上 [410 百万円]"), ("Up 98 %", "(up) [98 %]"), ("店舗は 12% 増", "店 舗 (は) [12%] 増"), ("二人で三回", "[二人] (で) [三回]"), ("一覧", "一 覧"), ("上半期と第2四半期", "[上半期] (と) [第2] [四半期]"), ("第二四半期", "[第二四半期]"), ("第 2 四半期", "[第2] [四半期]"), ("第四季度", "[第四] 季 度"), ("午前と午後", "[午前] (と) [午後]"), ("月曜の会議", "[月曜] (の) 会 議"), ("春の新人", "[春] (の) 新 人"),
         ] { assert_eq!(found(text), expected, "{text}"); }
+        // What the number of a chapter stands in front of is a word, and no unit.
+        assert_eq!((named("1. 概要"), named("①概要"), named("3 拠点の売上")), ("概 要".to_owned(), "概 要".to_owned(), "の 売 上".to_owned()));
     }
 
     #[test]
     fn a_date_or_an_amount_makes_no_other_title() {
-        for (title, other, words, name) in [
-            ("Costs", " Costs ", false, false), ("Sales of May", "Sales of June", false, false), ("Goals 2026", "Goals 2027", false, false), ("売上 410 百万円", "売上 433 百万円", false, false),
-            ("Hall 2", "Hall 3", false, true), ("第1工場", "第2工場", false, true), ("Costs", "Risks", true, true), ("費用", "売上", true, true),
-        ] { assert_eq!((other_words(title, other), other_name(title, other)), (words, name), "{title} {other}"); }
+        for (title, other, words) in [
+            ("Costs", " Costs ", false), ("Sales of May", "Sales of June", false), ("Goals 2026", "Goals 2027", false), ("売上 410 百万円", "売上 433 百万円", false),
+            ("Hall 2", "Hall 3", false), ("第1工場", "第2工場", false), ("Costs", "Risks", true), ("費用", "売上", true),
+        ] { assert_eq!(other_words(title, other), words, "{title} {other}"); }
     }
 }
