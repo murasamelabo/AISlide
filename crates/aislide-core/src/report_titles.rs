@@ -203,13 +203,13 @@ pub(crate) fn other_name(title: &str, other: &str) -> bool { other_words(title, 
 fn bare(title: &str) -> String { title.chars().map(usual).filter(|character| !character.is_whitespace()).collect() }
 
 /// The title that stands on a slide by now.
-fn on_slide(slide: &Slide, index: usize) -> Option<String> {
-    let designed = format!("s{}-title", index + 1);
+fn on_slide(slide: &Slide) -> Option<String> {
+    let designed = format!("{}-title", slide.id);
     element_list(&slide.elements).into_iter().find_map(|element| match element { Element::Text { id, text, .. } if id == "title" || *id == designed => Some(bare(text)), _ => None })
 }
 
 /// Whether a slide has this title by now.
-pub(crate) fn has_title(slide: &Slide, index: usize, title: &str) -> bool { on_slide(slide, index).is_some_and(|own| own == bare(title)) }
+pub(crate) fn has_title(slide: &Slide, title: &str) -> bool { on_slide(slide).is_some_and(|own| own == bare(title)) }
 
 #[cfg(test)]
 mod tests {

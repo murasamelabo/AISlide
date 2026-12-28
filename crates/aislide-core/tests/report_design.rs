@@ -91,7 +91,7 @@ fn every_preset_compiles_the_english_sample_into_pattern_slides() {
         assert!(metrics["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s3-column-1-value"));
         assert!(metrics["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s3-message"), "{preset} metric commentary sits in the message band");
         let table = &deck["slides"][3];
-        assert!(table["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s4-table" && element["type"] == "table"));
+        assert!(table["elements"].as_array().unwrap().iter().any(|element| element["id"] == "s7-table" && element["type"] == "table"));
     }
 }
 
@@ -108,8 +108,8 @@ fn every_preset_compiles_a_japanese_report_with_every_layout() {
         assert_eq!(chart["series"][0]["color"], "@accent1", "{preset} charts follow theme accents");
         let process = &deck["slides"][5];
         let ids: Vec<&str> = process["elements"].as_array().unwrap().iter().map(|element| element["id"].as_str().unwrap()).collect();
-        assert!(ids.contains(&"s6-step-4"), "{preset} process keeps four steps");
-        assert!(ids.contains(&"s6-connector-1") || ids.contains(&"s6-marker-1"), "{preset} process draws arrows or numbers");
+        assert!(ids.contains(&"s9-step-4"), "{preset} process keeps four steps");
+        assert!(ids.contains(&"s9-connector-1") || ids.contains(&"s9-marker-1"), "{preset} process draws arrows or numbers");
         assert!(output["issues"].as_array().unwrap().iter().any(|issue| issue["code"] == "FONT_PARITY_UNVERIFIED"));
     }
 }

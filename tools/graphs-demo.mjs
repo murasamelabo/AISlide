@@ -275,7 +275,7 @@ try {
   await call('apply_transaction', { deck_id: created.deck_id, expected_revision: document.revision, operations: document.deck.slides.map((_, index) => ({ op: 'replace', path: `/deck/slides/${index}/elements`, value: [] })) });
   for (const [index, spec] of specs.entries()) {
     document = await call('get_document', { deck_id: created.deck_id });
-    await call('add_graph', { deck_id: created.deck_id, expected_revision: document.revision, slide_id: `slide-${index + 1}`, id: `graph-${index + 1}`, spec });
+    await call('add_graph', { deck_id: created.deck_id, expected_revision: document.revision, slide_id: created.slide_ids[index], id: `graph-${index + 1}`, spec });
   }
   document = await call('get_document', { deck_id: created.deck_id });
   const counts = {};
@@ -287,7 +287,7 @@ try {
   assert.equal(original.subarray(0, 2).toString(), 'PK');
   const reopened = await call('open_pptx', { base64: original.toString('base64') });
   for (let index = 0; index < specs.length; index++) {
-    const graph = await call('get_graph', { deck_id: reopened.deck_id, slide_id: `slide-${index + 1}`, id: `graph-${index + 1}` });
+    const graph = await call('get_graph', { deck_id: reopened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
     assert.equal(graph.stale, false);
     assert.equal(graph.spec.nodes.length, specs[index].nodes.length);
     if (withIcons) assert.deepEqual(graph.spec.nodes.map((node) => node.icon), specs[index].nodes.map((node) => node.icon));
@@ -297,9 +297,9 @@ try {
   const operations = [{ op: 'move', ids: [specs[0].nodes[0].id], dx: 24, dy: 16 }];
   if (withIcons) operations.push({ op: 'put_node', node: { ...specs[0].nodes[0], x: specs[0].nodes[0].x + 24, y: specs[0].nodes[0].y + 16, icon: specs[0].nodes[1].icon } });
   const editStarted = performance.now();
-  await call('apply_graph', { deck_id: reopened.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'graph-1', operations });
+  await call('apply_graph', { deck_id: reopened.deck_id, expected_revision: 0, slide_id: created.slide_ids[0], id: 'graph-1', operations });
   const editMilliseconds = Math.round(performance.now() - editStarted);
-  const moved = await call('get_graph', { deck_id: reopened.deck_id, slide_id: 'slide-1', id: 'graph-1' });
+  const moved = await call('get_graph', { deck_id: reopened.deck_id, slide_id: created.slide_ids[0], id: 'graph-1' });
   assert.equal(moved.spec.nodes[0].x, specs[0].nodes[0].x + 24);
   assert.equal(moved.spec.nodes[0].y, specs[0].nodes[0].y + 16);
   assert.equal(moved.stale, false);
@@ -307,14 +307,14 @@ try {
   await call('export_pptx', { deck_id: reopened.deck_id, filename: 'architecture-graphs-edited.pptx' });
   const edited = await readFile(join(directory, 'architecture-graphs-edited.pptx'));
   const editedOpened = await call('open_pptx', { base64: edited.toString('base64') });
-  assert.equal((await call('get_graph', { deck_id: editedOpened.deck_id, slide_id: 'slide-1', id: 'graph-1' })).stale, false);
+  assert.equal((await call('get_graph', { deck_id: editedOpened.deck_id, slide_id: created.slide_ids[0], id: 'graph-1' })).stale, false);
   let editedGeometry;
   if (withCloudIcons) {
     const editedSpecs = structuredClone(specs);
     editedSpecs[0].nodes[0].x += 24;
     editedSpecs[0].nodes[0].y += 16;
     for (const [index, spec] of editedSpecs.entries()) {
-      const graph = await call('get_graph', { deck_id: editedOpened.deck_id, slide_id: `slide-${index + 1}`, id: `graph-${index + 1}` });
+      const graph = await call('get_graph', { deck_id: editedOpened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
       assert.equal(graph.stale, false);
       assertAuthored(graph.spec, spec);
     }
@@ -328,7 +328,7 @@ try {
   let cloudEvidence;
   if (withCloudIcons) {
     for (const [index, spec] of specs.entries()) {
-      const graph = await call('get_graph', { deck_id: reopened.deck_id, slide_id: `slide-${index + 1}`, id: `graph-${index + 1}` });
+      const graph = await call('get_graph', { deck_id: reopened.deck_id, slide_id: created.slide_ids[index], id: `graph-${index + 1}` });
       assert.equal(graph.stale, false);
       assertAuthored(graph.spec, spec);
     }

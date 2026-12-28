@@ -1288,9 +1288,9 @@ test('a comment on a node of a diagram stays on that node when apply_graph and u
   } finally { await deck.close(); }
 });
 
-// Sections of a synthetic report, and the deck that compile_report makes of some of them behind a cover, with its review page open. The slides
-// are slide-1, slide-2 and so on by their places, and their elements s2-title or s2-column-1. Once rebuild has made all slides anew from other
-// sections, these IDs belong to others.
+// Sections of a synthetic report, and the deck that compile_report makes of some of them behind a cover, with its review page open. Each slide
+// has the ID of its section, and its elements are s2-title or s2-column-1. Once rebuild has made all slides anew from other sections, the IDs of
+// the slides are the same, and those of the elements can belong to others.
 const statement = (title, text) => ({ title, layout: 'statement', body: [text] });
 const cards = (title, ...items) => ({ title, layout: 'columns', items: items.map(([label, detail]) => ({ label, detail })) });
 const steps = (title, ...labels) => ({ title, layout: 'process', items: labels.map(label => ({ label })) });
@@ -1368,19 +1368,20 @@ test('comments stay on what they are about when a changed report makes the slide
     const versions = new Map((await deck.listed()).map(({ id, version }) => [id, version]));
     const answer = (...ids) => deck.call('update_review_comments', { deck_id: deck.deck_id, updates: ids.map(id => ({ comment_id: id, version: versions.get(id), status: 'addressed', note: 'Synthetic answer' })) });
     const slideIds = async () => (await deck.read('/comments')).comments.map(({ slide_id }) => slide_id);
-    assert.deepEqual(await slideIds(), ['slide-2', 'slide-3', 'slide-4', 'slide-5', null, 'slide-2']);
+    const ids = ['s2', 's3', 's7', 's8', null, 's2'];
+    assert.deepEqual(await slideIds(), ids);
 
     // Every slide moves, the cards of one and the boxes of another change their order, and the card with the comment gets other words, as the
     // comment may have asked.
     await deck.rebuild(background, cycle('Requests', 'Check', 'Ask', 'Answer'), training, costs, cards('Offices', west, east, north, ['South', 'Moves in June']));
     const after = [['Costs', null], ['Offices', 'South Moves in June'], ['Requests', 'Check'], ['Training', null], [null, null], ['Costs', '']];
     assert.deepEqual(await deck.places(), after);
-    assert.deepEqual(await slideIds(), ['slide-5', 'slide-6', 'slide-3', 'slide-4', null, 'slide-5']);
+    assert.deepEqual(await slideIds(), ids);
     assert.equal((await deck.listed())[1].element.label, 'South Moves to a quieter street', 'the label is what the user saw');
     await answer('c1', 'c2');
     await deck.undo();
     assert.deepEqual(await deck.places(), before);
-    assert.deepEqual(await slideIds(), ['slide-2', 'slide-3', 'slide-4', 'slide-5', null, 'slide-2']);
+    assert.deepEqual(await slideIds(), ids);
     await answer('c3', 'c4');
     await deck.redo();
     assert.deepEqual(await deck.places(), after);
@@ -1409,17 +1410,18 @@ test('a comment on what a changed report leaves out names nothing in its place, 
     assert.deepEqual(before.map(({ target }) => target), ['slide', 'element', 'point', 'element', 'element']);
     assert.equal(before[4].element.path.length, 2);
 
-    // The slide about the costs, the step Check and the box Check are left out. The IDs of the first two are there again, but on the training
-    // and on the step Answer.
+    // The slide about the costs, the step Check and the box Check are left out. No other slide has the ID of the first one, but that of the step
+    // is there again, on the step Answer.
     await deck.rebuild(training, steps('Requests', 'Ask', 'Answer', 'File'), background, cycle('Approvals', 'Ask', 'Approve', 'Answer'));
-    const [, second, third] = (await deck.read('/layout')).slides;
-    assert.deepEqual([second.id, labelled(second, 'Two short lessons').id, third.id, labelled(third, 'Answer').id], [first.id, text.id, requests.id, step.id]);
+    const { slides } = await deck.read('/layout');
+    assert.ok(!slides.some(({ id }) => id === first.id));
+    assert.deepEqual([slides[2].id, labelled(slides[2], 'Answer').id], [requests.id, step.id]);
     const without = [...before.slice(0, 3).map(slideGone), ...before.slice(3).map(elementGone)];
     assert.deepEqual(await deck.listed(), without);
     assert.deepEqual(without[1].element, { id: null, layer: 'slide', path: [], type: 'text', label: 'Licenses are paid for each user.', exists: false, frame: null });
     assert.deepEqual(await deck.places(), [[null, null], [null, null], [null, null], ['Requests', null], ['Approvals', null]]);
     // null stands for a comment on the whole deck and for one on no element, so that the page can tell what is gone.
-    const heldWithout = [['', 'Costs', null, []], ['', 'Costs', '', []], ['', 'Costs', null, []], ['slide-3', 'Requests', '', []], ['slide-5', 'Approvals', '', []]];
+    const heldWithout = [['', 'Costs', null, []], ['', 'Costs', '', []], ['', 'Costs', null, []], ['s3', 'Requests', '', []], ['s9', 'Approvals', '', []]];
     assert.deepEqual(await held(), heldWithout);
     const saved = () => readFile(join(deck.directory, 'aislide-review', `${deck.deck_id}.json`), 'utf8').then(text => named(JSON.parse(text)), () => undefined);
     await until(async () => isDeepStrictEqual(await saved(), heldWithout), 'the comment file');
@@ -1605,7 +1607,7 @@ test('an undo over a rebuild from before a session was recovered takes the comme
       await deck.undo();
       assert.deepEqual(await deck.places(), before);
       await deck.undo();
-      assert.deepEqual((await deck.read('/layout')).slides.map(({ id, title }) => [id, title]), [['slide-1', 'Synthetic plan'], ['slide-2', 'Costs'], ['slide-3', 'Background'], ['slide-4', 'Training']]);
+      assert.deepEqual((await deck.read('/layout')).slides.map(({ id, title }) => [id, title]), [['s1', 'Synthetic plan'], ['s2', 'Costs'], ['s3', 'Background'], ['s4', 'Training']]);
       assert.deepEqual(await deck.places(), names ? before : [[null, null], [null, null]]);
       await deck.redo();
       assert.deepEqual(await deck.places(), before);
@@ -1798,7 +1800,7 @@ test('a page that shows the slides from before a rebuild gets the names that the
     const from = (...steps) => deck.read(`/layout?${steps.map(step => `from=${step}`).join('&')}`);
     const { names: { [shown.step]: names }, ...now } = await from(shown.step);
     const slideIds = names => Object.fromEntries(Object.entries(names).map(([id, { slide_id }]) => [id, slide_id]));
-    assert.deepEqual(slideIds(names), { 'slide-1': 'slide-1', 'slide-3': 'slide-4', 'slide-4': 'slide-3' }, 'the slide with the costs is gone');
+    assert.deepEqual(slideIds(names), { s1: 's1', s3: 's3', s7: 's7' }, 'the slide with the costs is gone');
     // Under its new name, each element says what it said, but for the page number. The card that was left out has no name.
     const own = ({ slides }, slide_id) => slides.find(({ id }) => id === slide_id).elements.filter(({ layer, label }) => layer === 'slide' && !/^\d+$/.test(label));
     for (const [id, { slide_id, elements }] of Object.entries(names)) {
@@ -1806,7 +1808,7 @@ test('a page that shows the slides from before a rebuild gets the names that the
       const kept = own(shown, id).filter(({ label }) => !label.startsWith('South'));
       assert.deepEqual(kept.map(item => labels.get(elements[item.id])), kept.map(({ label }) => label), id);
     }
-    assert.ok(!(labelled(shown.slides[2], 'South').id in names['slide-3'].elements));
+    assert.ok(!(labelled(shown.slides[2], 'South').id in names.s3.elements));
 
     // The names of the slides that it shows already are the same, and nothing is said about a step at which the deck never was.
     const { comments_version: version } = await deck.read('');
@@ -1814,36 +1816,36 @@ test('a page that shows the slides from before a rebuild gets the names that the
     assert.deepEqual(await from(now.step, shown.step, 'x', ''), { ...now, names: { [now.step]: null, [shown.step]: names, x: {}, '': {} } });
     assert.deepEqual(await deck.read('/comments'), { version, making: now.making, comments: [] });
 
-    // The user has chosen the target of a comment on a slide from before the rebuild. Its ID belongs to another slide now. Under its new ID
-    // too, the user is to see the slide first, for it can say something else.
+    // The user has chosen the target of a comment on a slide from before the rebuild. The slide has the same ID, but it can say something else
+    // now, so the user is to see it first.
     const [cover, , offices, lessons] = shown.slides;
     const saved = async (path, value) => {
       const reply = await deck.post(path, { text: 'Synthetic request', ...value });
       const { code, making: of, comment } = JSON.parse(reply.body);
       return [reply.status, code ?? of, comment?.slide_id];
     };
-    for (const [slide_id, { fingerprint }] of [[offices.id, offices], [lessons.id, lessons], [names[offices.id].slide_id, offices], [names[lessons.id].slide_id, lessons]]) {
+    for (const { id: slide_id, fingerprint } of [offices, lessons]) {
       assert.deepEqual(await saved('/comments', { slide_id, slide_fingerprint: fingerprint }), [409, 'slide_changed', undefined], slide_id);
     }
     assert.deepEqual((await deck.read('/comments')).comments, []);
-    assert.deepEqual(await saved('/comments', { slide_id: 'slide-4', slide_fingerprint: now.slides[3].fingerprint }), [201, now.making, 'slide-4']);
+    assert.deepEqual(await saved('/comments', { slide_id: 's3', slide_fingerprint: now.slides[3].fingerprint }), [201, now.making, 's3']);
     assert.deepEqual(await saved('/comments', { slide_id: cover.id, slide_fingerprint: cover.fingerprint }), [201, now.making, cover.id], 'the cover is as it was');
 
     // Over an undo, the names go the other way. The answer to a save says of which making its comment is, as the list does. A page takes the
     // slides and the comments of one number, which no other making of the deck has, although its slides are those from before the rebuild.
     await deck.undo();
     const { names: undone, ...back } = await from(now.step, shown.step);
-    assert.deepEqual(await saved('/comments/c1', { action: 'edit', version: 1 }), [200, back.making, 'slide-3']);
+    assert.deepEqual(await saved('/comments/c1', { action: 'edit', version: 1 }), [200, back.making, 's3']);
     assert.ok(shown.making < now.making && now.making < back.making);
-    assert.deepEqual([slideIds(undone[now.step]), undone[shown.step]], [{ 'slide-1': 'slide-1', 'slide-3': 'slide-4', 'slide-4': 'slide-3' }, null]);
-    assert.deepEqual((await deck.read('/comments')).comments.map(({ slide_id }) => slide_id), ['slide-3', 'slide-1']);
+    assert.deepEqual([slideIds(undone[now.step]), undone[shown.step]], [{ s1: 's1', s3: 's3', s7: 's7' }, null]);
+    assert.deepEqual((await deck.read('/comments')).comments.map(({ slide_id }) => slide_id), ['s3', 's1']);
     assert.deepEqual(back, { ...shown, making: back.making, revision: back.revision });
 
     // A page that reads the undo and another rebuild in one go finds the names of what the first rebuild had left out, too.
     await deck.rebuild(training, costs, cards('Offices', south, north, east));
     const { names: { [shown.step]: straight }, slides } = await from(now.step, shown.step);
-    assert.deepEqual(slideIds(straight), { 'slide-1': 'slide-1', 'slide-2': 'slide-3', 'slide-3': 'slide-4', 'slide-4': 'slide-2' });
-    assert.equal(straight['slide-3'].elements[labelled(shown.slides[2], 'South').id], labelled(slides[3], 'South').id);
+    assert.deepEqual(slideIds(straight), { s1: 's1', s2: 's2', s3: 's3', s7: 's7' });
+    assert.equal(straight.s3.elements[labelled(shown.slides[2], 'South').id], labelled(slides[3], 'South').id);
   } finally { await deck.close(); }
 });
 
@@ -1853,7 +1855,7 @@ test('a page that was open over a rebuild, and an edit by hand that gives the co
     const { deck_id, call } = deck;
     const shown = await deck.read('/layout');
     const [card, other] = ['North', 'South'].map(words => labelled(shown.slides[1], words).id);
-    await deck.comment({ slide_id: 'slide-2', element_id: card, element_layer: 'slide', text: 'Synthetic request' });
+    await deck.comment({ slide_id: 's2', element_id: card, element_layer: 'slide', text: 'Synthetic request' });
     const before = await call('get_document', { deck_id });
     await deck.rebuild(cards('Offices', south, north, east));
     const { revision } = await call('get_deck_summary', { deck_id });
@@ -1862,13 +1864,13 @@ test('a page that was open over a rebuild, and an edit by hand that gives the co
     assert.equal(now.hash, shown.hash, 'the content is that of before');
     // The comment stays on its card, whose words somebody has changed, and what the user is about to comment on goes the same way.
     const [{ slide_id, element_id }] = (await deck.read('/comments')).comments;
-    assert.deepEqual([slide_id, element_id], ['slide-2', other]);
-    const { [shown.step]: { 'slide-2': offices } } = now.names;
-    assert.deepEqual([offices.slide_id, offices.elements[card]], ['slide-2', other]);
+    assert.deepEqual([slide_id, element_id], ['s2', other]);
+    const { [shown.step]: { s2: offices } } = now.names;
+    assert.deepEqual([offices.slide_id, offices.elements[card]], ['s2', other]);
     await deck.undo();
     await deck.undo();
     const { names, step } = await deck.read(`/layout?from=${now.step}&from=${shown.step}`);
-    assert.deepEqual([step, names[shown.step], names[now.step]['slide-2'].elements[other]], [shown.step, null, card]);
+    assert.deepEqual([step, names[shown.step], names[now.step].s2.elements[other]], [shown.step, null, card]);
   } finally { await deck.close(); }
 });
 

@@ -5493,7 +5493,7 @@ test('MCP generates, edits and saves with the GUI closed', async () => {
     const report = await call('sample_report');
     const result = await call('compile_report', { report });
     assert.equal(result.slides, 12);
-    await call('update_text', { deck_id: result.deck_id, slide_id: 'slide-1', element_id: 'title', text: 'MCP edited title' });
+    await call('update_text', { deck_id: result.deck_id, slide_id: 's1', element_id: 'title', text: 'MCP edited title' });
     const deck = await call('get_deck', { deck_id: result.deck_id });
     assert.equal(deck.slides[0].elements.find((element) => element.id === 'title').text, 'MCP edited title');
     await call('export_pptx', { deck_id: result.deck_id, filename: 'test-report.pptx' });

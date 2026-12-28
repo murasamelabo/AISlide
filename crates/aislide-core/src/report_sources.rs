@@ -151,16 +151,16 @@ fn in_chart(old: &ReportChart, new: &ReportChart) -> [Vec<Option<usize>>; 2] {
     [lines(&rows(old, &was), &rows(new, &now), renamed), lines(&columns(old, &was), &columns(new, &now), renamed)]
 }
 
-/// The ID that an element of the slide `old` has on the slide `new`: a design puts the number of the slide into it.
-pub(crate) fn renumbered(id: &str, old: usize, new: usize) -> String {
-    crate::report::designed_name(old, id).map_or_else(|| id.to_owned(), |rest| format!("s{}-{rest}", new + 1))
+/// The ID that an element of the slide `old` has on the slide `new`: a design puts the ID of the slide in front of it. Both are the same slide, unless a table has come to that of another section.
+pub(crate) fn renumbered(id: &str, old: &str, new: &str) -> String {
+    crate::report::designed_name(old, id).map_or_else(|| id.to_owned(), |rest| format!("{new}-{rest}"))
 }
 
 /// The place on the slide of each metric of its section, by its label and, of several with the same one, by its value.
 fn metrics<'a>(side: &Side<'a>, section: &Section) -> Vec<Option<report_cards::Place<'a>>> {
     let mut tiles: BTreeMap<report_cards::Place, (bool, [String; 2])> = BTreeMap::new();
     for (gone, element) in side.made() {
-        let Some((place, what)) = figure(side.index, element.bounds().0) else { continue };
+        let Some((place, what)) = figure(side.id, element.bounds().0) else { continue };
         let Some(at) = ["label", "value"].iter().position(|name| *name == what) else { continue };
         let tile = tiles.entry(place).or_default();
         (tile.0, tile.1[at]) = (gone, words(element));
@@ -529,7 +529,7 @@ impl Place {
         let was = given(old, element).filter(|_| !slides.was.is_beside(element));
         let names = if matches!(element, Element::Table { .. }) && !old.rows.is_empty() { pages.names(document, cells, index) } else { Vec::new() };
         let text = matches!(element, Element::Text { .. } | Element::Shape { .. });
-        let metric = figure(slides.was.index, id).filter(|_| text && old.layout == Layout::Metrics);
+        let metric = figure(slides.was.id, id).filter(|_| text && old.layout == Layout::Metrics);
         let on_card = text && metric.is_none() && slides.speaks(id);
         let now = if was.is_some() {
             let lines = if let Element::Table { .. } = element { pages.lines(index, &names) } else { old.chart.iter().zip(&new.chart).map(|(old, new)| (next, in_chart(old, new))).collect() };
@@ -541,7 +541,7 @@ impl Place {
                 // The number of a metric says nothing without the label beside it. It may stand at another place, and has another ID in another design.
                 let known = metrics(&slides.was, old).iter().position(|other| other.as_ref() == Some(place));
                 let known = known.and_then(|metric| new.metrics.iter().position(|other| other.id == old.metrics[metric].id)).and_then(|metric| metrics(&slides.now, new).swap_remove(metric)).map(|place| (place, *what));
-                slides.now.elements.iter().find(|other| known.is_some() && figure(next, other.bounds().0) == known).copied()
+                slides.now.elements.iter().find(|other| known.is_some() && figure(slides.now.id, other.bounds().0) == known).copied()
             } else if on_card { None }
             // A chart or a table in a diagram has the rest of it beside it. Anything else has no words.
             else if !words(element).is_empty() { slides.again(id, None).into_iter().find(|(_, whole, _)| *whole).map(|(other, ..)| other) }

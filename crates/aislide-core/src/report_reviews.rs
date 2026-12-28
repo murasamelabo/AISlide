@@ -52,7 +52,7 @@ fn describe(elements: &mut [Element], id: &str, words: &str) {
 #[serde(deny_unknown_fields)]
 pub struct Successor { pub slide_id: String, pub elements: BTreeMap<String, String> }
 
-/// The same names the other way round: by the ID that a slide has now, the one that it had before. No two slides and no two elements become the same one.
+/// The same names the other way round: by the ID that each element has now, the one that it had before. No two slides and no two elements become the same one.
 pub(crate) fn backwards<'a>(names: impl IntoIterator<Item = (&'a String, &'a Successor)>) -> BTreeMap<String, Successor> {
     names.into_iter().map(|(id, now)| (now.slide_id.clone(), Successor { slide_id: id.clone(), elements: now.elements.iter().map(|(id, now)| (now.clone(), id.clone())).collect() })).collect()
 }
@@ -112,7 +112,7 @@ pub(crate) fn carry(Document { deck, parts, .. }: &Document, made: Option<&Compi
             // A title with the date of the next report is the same one. Where a slide with such a title stays, as that of one week among several, it is another one.
             let both = |now: &str| title.trim() != now.trim() && before.iter().any(|one| !other_words(&one.title, title) && report.iter().any(|other| other.title.trim() == one.title.trim()));
             match next.map(|new| (new, report[new].title.as_str())) {
-                Some((new, now)) if (other_name(title, now) || both(now)) && !has_title(slide, old, now) => moved.push(format!("{comments} from {} to {}", entitled(old, title, moved.len()), entitled(new, now, moved.len()))),
+                Some((new, now)) if (other_name(title, now) || both(now)) && !has_title(slide, now) => moved.push(format!("{comments} from {} to {}", entitled(old, title, moved.len()), entitled(new, now, moved.len()))),
                 Some(_) => {}
                 None => gone.push(format!("{comments} on {}", entitled(old, title, gone.len()))),
             }

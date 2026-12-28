@@ -38,7 +38,7 @@ try {
     };
     const result = await call('generate_report', input);
     const document = await call('get_document', { deck_id: result.deck_id });
-    await call('update_text', { deck_id: result.deck_id, slide_id: 'slide-1', element_id: 'title', expected_revision: 0, text: 'Temporary MCP edit' });
+    await call('update_text', { deck_id: result.deck_id, slide_id: document.deck.slides[0].id, element_id: 'title', expected_revision: 0, text: 'Temporary MCP edit' });
     await call('undo', { deck_id: result.deck_id });
     await call('export_project', { deck_id: result.deck_id, filename: 'mcp-report.pptx' });
     generated = { report: document.report, compiled: { deck: document.deck, issues: result.issues }, provenance: result.provenance };

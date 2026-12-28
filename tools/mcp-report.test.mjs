@@ -133,7 +133,7 @@ test('compile_report with a deck_id makes the slides of that deck anew, in its c
     const shown = async () => { const { design, slides } = await call('get_deck', { deck_id }); return [design.masters[0].name, design.theme.colors.accent1, slides.length, (await Promise.all(picturesIn(slides[0].elements).map(ink)))[0]]; };
     // The deck keeps the accent that somebody chose, also where the call names its design as the first one did.
     const made = await call('compile_report', again({ expected_revision: 1, design_preset: 'trust' }));
-    assert.deepEqual([made.deck_id, made.slides, made.slide_ids, made.revision, made.issues.map(({ code }) => code)], [deck_id, 2, ['slide-1', 'slide-2'], 2, ['FONT_PARITY_UNVERIFIED']]);
+    assert.deepEqual([made.deck_id, made.slides, made.slide_ids, made.revision, made.issues.map(({ code }) => code)], [deck_id, 2, ['s1', 's4'], 2, ['FONT_PARITY_UNVERIFIED']]);
     assert.deepEqual(await shown(), ['Trusted report', '7A2E8C', 2, '7A2E8C']);
     const { colors } = (await call('design_presets', { preset_id: 'public' })).presets[0].design.theme;
     assert.deepEqual(made.sections, [{ id, items }, { id: 's4', items: ['i5', 'i6'] }]);

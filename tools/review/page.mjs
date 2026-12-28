@@ -195,7 +195,7 @@ let deckState = null;
 let layout = null;
 let comments = [];
 let commentsVersion = -1;
-// The making of the slides that the comments name (layout.making): the names of slides and elements change with each rebuild of the deck
+// The making of the slides that the comments name (layout.making): the names of elements can change with each rebuild of the deck
 // from its report, so the page shows slides and comments of the same making only.
 let commentsMaking = null;
 // The comments that the page holds as changed by a save of its own since the last read of the list, each with the version of the list
@@ -1920,7 +1920,7 @@ const editingShown = () => Boolean(editing) && Boolean($('comments').querySelect
 // composition go on undisturbed. A form that the user is not in holds nothing back: it is drawn again, with its text.
 const typingInForm = () => editingShown() && $('comments').querySelector('form.inline').contains(document.activeElement);
 
-// The deck was made anew from its report, which gives its slides and elements other names, or an undo or a redo went over that. What the
+// The deck was made anew from its report, which can give its elements other names, or an undo or a redo went over that. What the
 // page keeps of them goes along: the slide that it shows, the target of the comment being written, and the comment that a form is open on.
 // The comments come with their new names. `next` is the layout just read, and `names` tells by the ID of each step of the deck that the page
 // has names of what its slides and elements are called now, or null when that is the same. Two steps can have the same content and other names.

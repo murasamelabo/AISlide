@@ -392,9 +392,8 @@ impl Setting<'_> {
 
     /// Sets one section on the last slide of the deck, which has nothing on it yet, and says what it had to leave out.
     fn content(&self, deck: &mut Deck, parts: &mut Vec<PartInstance>, section: &Section, index: usize) -> Result<Vec<Issue>> {
-        let (id, name) = (format!("s{}", index + 1), deck.slides[index].id.clone());
-        let source = foot_line(self.report, section);
-        let chrome = Chrome { title: &section.title, footer: if stands_alone(section) { "" } else { &source }, number: Some((&name, index + 1)), layouts: self.layouts };
+        let (id, source) = (&section.id, foot_line(self.report, section));
+        let chrome = Chrome { title: &section.title, footer: if stands_alone(section) { "" } else { &source }, number: Some((id, index + 1)), layouts: self.layouts };
         let (blank, kept) = (deck.slides[index].clone(), parts.len());
         let mut failure = None;
         // The first way whose text is large enough, or else the one that has the largest.
@@ -405,8 +404,8 @@ impl Setting<'_> {
         for (candidate, dense) in candidates.iter().map(|candidate| (candidate, false)).chain(densely) {
             deck.slides[index] = blank.clone();
             parts.truncate(kept);
-            let placed = build_with(self.tokens, self.theme, &id, &chrome, &candidate.choice, &candidate.slots, dense)
-                .and_then(|built| place(deck, parts, index, &id, built, self.tokens.layout_id.clone(), self.tokens, self.theme, &mut NativeRegenerationGuard::unbound()));
+            let placed = build_with(self.tokens, self.theme, id, &chrome, &candidate.choice, &candidate.slots, dense)
+                .and_then(|built| place(deck, parts, index, id, built, self.tokens.layout_id.clone(), self.tokens, self.theme, &mut NativeRegenerationGuard::unbound()));
             match placed {
                 Ok(()) => {
                     let size = smallest(&deck.slides[index].elements, 1.0, false);
@@ -429,13 +428,14 @@ impl Setting<'_> {
         let Some((pattern, error)) = failure else { return Error::Invalid(format!("{path} has nothing to show")); };
         if let Error::Limit(reason) = error { return Error::Limit(format!("{path}: {reason}")); }
         let reason = error.to_string().replace("Invalid input: ", "").replace("Unsupported: ", "");
-        if reason.contains(&format!("overflows s{}-footer ", index + 1)) {
+        let overflows = |name: &str| reason.contains(&format!("overflows {}-{name} ", section.id));
+        if overflows("footer") {
             return Error::Invalid(if section.source.trim().is_empty() { format!("report.title does not fit the foot of the slides in the {} design; shorten it", self.preset) } else { format!("{path}.source does not fit the foot of the slide in the {} design; shorten it", self.preset) });
         }
-        if reason.contains(&format!("overflows s{}-subtitle ", index + 1)) {
+        if overflows("subtitle") {
             return Error::Invalid(format!("{path}.body has more than the two lines that stand below the title of this slide in the {} design; shorten it, or give the slide after it what is left", self.preset));
         }
-        if reason.contains(&format!("overflows s{}-title ", index + 1)) {
+        if overflows("title") {
             // The slides that carry one message set their title at the size of its length, so no number of characters can be named there.
             let room = if matches!(section.layout, Layout::Section | Layout::Statement | Layout::Quote | Layout::Closing) { String::new() } else {
                 let script = if crate::composition_rhythm::east_asian(&section.title) { &self.tokens.scripts.east_asian } else { &self.tokens.scripts.latin };
@@ -452,7 +452,7 @@ impl Setting<'_> {
 
     /// The cover of a report: its subtitle, and on the date line its period and the first body line of the section.
     fn cover(&self, section: &Section, index: usize) -> Result<Built> {
-        let (id, preset) = (format!("s{}", index + 1), self.preset);
+        let (id, preset) = (&section.id, self.preset);
         let mut slots = Slots::from([slot("title", CompositionBlock::Statement { text: section.title.clone() })]);
         if !self.report.subtitle.trim().is_empty() { slots.extend([slot("subtitle", CompositionBlock::Text { paragraphs: lines(self.report.subtitle.trim()) })]); }
         let line = [self.report.period.trim(), section.body.first().map_or("", |entry| entry.trim())].into_iter().filter(|entry| !entry.is_empty()).collect::<Vec<_>>().join(" | ");
@@ -461,7 +461,7 @@ impl Setting<'_> {
         if line.chars().count() > 200 { return Err(crowded()); }
         if !line.is_empty() { slots.extend([slot("meta", CompositionBlock::Label { text: line })]); }
         let chrome = Chrome { title: &section.title, footer: "", number: None, layouts: self.layouts };
-        let composed = crate::composition_stage::compose(crate::preset_stages::Kind::Cover, self.tokens, self.theme, &id, &chrome, &slots, Vec::new(), None).and_then(|staged| match crate::layout::first_overflow(&staged.elements, self.theme)? {
+        let composed = crate::composition_stage::compose(crate::preset_stages::Kind::Cover, self.tokens, self.theme, id, &chrome, &slots, Vec::new(), None).and_then(|staged| match crate::layout::first_overflow(&staged.elements, self.theme)? {
             Some(element) => Err(overflow(&element, None)),
             None => Ok(Built { elements: staged.elements, parts: Vec::new(), part_text: None, box_text: self.tokens.type_scale.body, layout_id: staged.layout_id, background: staged.background, decorative: Vec::new() }),
         });
@@ -601,12 +601,12 @@ fn arrange(report: &ReportInput, mut deck: Deck, tokens: &DesignTokens, reason: 
         crate::report::validate_section(index, section)?;
         check_icons(section, index)?;
         issues.extend(unused(index, section, true));
-        let blank = slide(report, section, index);
+        let blank = slide(report, section);
         // The notes of a section without a body begin with its source.
         deck.slides.push(Slide { background: "@lt1".into(), inherit_background: true, notes: blank.notes.trim_start().into(), ..blank });
         if section.layout == Layout::Cover {
             let built = setting.cover(section, index)?;
-            place(&mut deck, &mut parts, index, &format!("s{}", index + 1), built, tokens.layout_id.clone(), tokens, theme, &mut NativeRegenerationGuard::unbound())?;
+            place(&mut deck, &mut parts, index, &section.id, built, tokens.layout_id.clone(), tokens, theme, &mut NativeRegenerationGuard::unbound())?;
         } else { issues.extend(setting.content(&mut deck, &mut parts, section, index)?); }
     }
     crate::chart_style::complete_deck(&mut deck);

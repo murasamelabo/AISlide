@@ -1,7 +1,7 @@
 ﻿// Where the comments of a review are once the slides of their deck were made anew. A changed report (compile_report with deck_id) names
-// every slide and every element by its place: after a slide is put in front, "slide-2" is another slide, and "s2-column-1" another card. An
-// undo gives the names back to what had them before, and a redo takes them again. So the place of a comment, its slide and its element,
-// belongs to the step of its history at which the deck is.
+// every element of a slide by its place: after an item is put in front, "s2-column-1" is another card. An undo gives the names back to what had
+// them before, and a redo takes them again. So the place of a comment, its slide and its element, belongs to the step of its history at which
+// the deck is.
 //
 // The place of every comment is kept for each step. An undo and a redo find a comment where it was at that step. Elsewhere its place follows
 // from the step before it: over the names that the core tells for the slides which are made anew, or for an undo or a redo over that, and as it

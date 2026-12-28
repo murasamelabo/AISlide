@@ -394,22 +394,21 @@ fn notes(report: &ReportInput, section: &Section) -> String {
     if given.windows(own.len()).any(|lines| lines == own) { said } else { format!("{said}\n\n{source}") }
 }
 
-/// The ID of the slide that a section becomes.
-pub(crate) fn slide_id(index: usize) -> String { format!("slide-{}", index + 1) }
+/// What the design of a report calls an element of the slide with the ID `slide`, such as `column-1` for `s2-column-1`. An element that somebody has drawn or copied there has no such
+/// name.
+pub(crate) fn designed_name<'a>(slide: &str, id: &'a str) -> Option<&'a str> { id.strip_prefix(slide)?.strip_prefix('-').filter(|_| !is_fixed(id)) }
 
-/// What the design of a report calls an element of the slide `index`, such as `column-1` for `s2-column-1`. An element that somebody has drawn or copied there has no such name.
-pub(crate) fn designed_name(index: usize, id: &str) -> Option<&str> { designed(id).filter(|(slide, _)| *slide == index).map(|(_, own)| own) }
-
-/// The slide for which a report has named an element, and the name behind its number.
-pub(crate) fn designed(id: &str) -> Option<(usize, &str)> {
-    let (slide, own) = id.strip_prefix('s')?.split_once('-')?;
-    if slide.starts_with('0') || !slide.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
-    Some((slide.parse::<usize>().ok()? - 1, own))
+/// Whether an element has one of the names with a hyphen that the fixed layouts give. The ID of a section can be the first word of such a name, as `data` is in `data-table`,
+/// but not `metric` (`ids::check_report`).
+fn is_fixed(id: &str) -> bool {
+    const NAMES: [&str; 5] = ["footer-rule", "coral-rule", "data-table", "data-chart", "statement-area"];
+    const COUNTED: [&str; 6] = ["number", "rule", "body", "process-node", "process-text", "process-link"];
+    NAMES.contains(&id) || id.rsplit_once('-').is_some_and(|(name, number)| COUNTED.contains(&name) && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-/// A slide of a report before anything is on it.
-pub(crate) fn slide(report: &ReportInput, section: &Section, index: usize) -> Slide {
-    Slide { id: slide_id(index), title: section.title.clone(), background: "FFFFFF".into(), elements: Vec::new(), notes: notes(report, section), notes_paragraphs: Vec::new(), layout_id: None, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None }
+/// A slide of a report before anything is on it. It has the ID of its section, which has one by then (`ids::filled`).
+pub(crate) fn slide(report: &ReportInput, section: &Section) -> Slide {
+    Slide { id: section.id.clone(), title: section.title.clone(), background: "FFFFFF".into(), elements: Vec::new(), notes: notes(report, section), notes_paragraphs: Vec::new(), layout_id: None, inherit_background: false, hide_master_graphics: false, native_source_id: None, review: None }
 }
 
 pub(crate) fn font_parity_issue() -> Issue {
@@ -447,7 +446,7 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&st
         if deck.design.is_none() { crate::canvas::fit_templates(&mut chosen.design, page); shell.design = Some(chosen.design); }
         else {
             // A preset is applied to slides, of which this deck has none yet.
-            shell.slides.extend(report.sections.first().map(|section| Slide { title: "Blank".into(), notes: String::new(), ..slide(report, section, 0) }));
+            shell.slides.extend(report.sections.first().map(|section| Slide { title: "Blank".into(), notes: String::new(), ..slide(report, section) }));
             shell = crate::design_presets::apply(shell, preset)?;
             shell.slides.clear();
         }
@@ -500,6 +499,8 @@ fn complete(deck: &mut Deck, before: &Deck) -> Result<()> {
 
 pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
     validate_header(report)?;
+    let filled = crate::ids::filled(report)?;
+    let report = &*filled;
     let (mut slides, mut issues) = (Vec::new(), vec![font_parity_issue()]);
     for (index, section) in report.sections.iter().enumerate() {
         validate_section(index, section)?;
@@ -578,7 +579,7 @@ pub fn compile_report(report: &ReportInput) -> Result<CompiledReport> {
             Layout::Section | Layout::Agenda | Layout::Quote | Layout::Timeline | Layout::Image | Layout::Diagram | Layout::Closing => {}
         }
         if let Some(title) = elements.iter_mut().find(|element| element.bounds().0 == "title") { crate::line_ends::pause(title, &Default::default())?; }
-        slides.push(Slide { elements, ..slide(report, section, index) });
+        slides.push(Slide { elements, ..slide(report, section) });
     }
     let deck = Deck { version: 1, title: report.title.clone(), width: 1280, height: 720, slides, design: None, embedded_fonts: Vec::new(), auxiliary_design: None };
     validate_deck(&deck)?;

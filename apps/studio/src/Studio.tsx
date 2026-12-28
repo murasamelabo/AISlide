@@ -445,12 +445,11 @@ export default function Studio() {
     setDocumentState(await session.current.replaceDeck(next, options))
     setStatus('Unsaved changes')
   }
-  // A report gives its slides the IDs of their places. Where the document has removed slides with these IDs, and its own report no longer says its slides, the
-  // core refuses them, and the report becomes a new document.
+  // A report that was compiled by itself counts its IDs from 1. Where one of them is used up in this document, the core refuses it with `ID_RETIRED` or `SLIDE_ID_RETIRED`, and
+  // the report becomes a new document.
   async function applyReport(next: Deck, options: Pick<ReplaceOptions, 'sources' | 'bindings' | 'report'>, label: string) {
     const done = () => { changeSlide(0); setStatus(label); setModal(null) }
-    const retired = documentState?.ids?.retired ?? []
-    if (report || !next.slides.some((entry) => retired.includes(entry.id))) { await apply(next, options); done(); return }
+    try { await apply(next, options); done(); return } catch (reason) { if (!String(reason).includes('ID_RETIRED')) throw reason }
     const start = async () => {
       session.current = await client.createDocument({ id: crypto.randomUUID(), deck: next, ...options }, { capacityProfile }); setDocumentState(session.current.document)
       setSavedHash(null); setFilename('report.pptx'); done()

@@ -80,16 +80,6 @@ pub(crate) fn of_report(report: &ReportInput) -> impl Iterator<Item = &String> {
     report.sections.iter().flat_map(|section| once(&section.id).chain(entries(section).map(|(id, _)| id))).filter(|id| !id.is_empty())
 }
 
-/// Whether a section is another one than `before`: it has another ID and says something else. Where only the IDs differ, the same report was compiled a second time.
-pub(crate) fn is_another(section: &Section, before: &Section) -> Result<bool> {
-    if section.id == before.id { return Ok(false); }
-    let said = |section: &Section| {
-        let mut section = section.clone();
-        of_section(&mut section).for_each(|(_, id)| id.clear());
-        serde_json::to_value(section)
-    };
-    Ok(said(section)? != said(before)?)
-}
 
 /// Whether a section, an item, a metric or an entry of a part can have this ID. It stands in the names of what is drawn (`parts::entries`), where `to` is a word between
 /// two of them.
@@ -97,10 +87,12 @@ pub(crate) fn check_id(id: &str) -> bool {
     id.len() <= MAX_ID && id.starts_with(|first: char| first.is_ascii_lowercase()) && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') && !is_numbered(id, "slide-") && id != "to"
 }
 
-fn invalid(id: &str, what: &str) -> Error { Error::Invalid(format!("ID_INVALID: \"{}\" cannot be the id of {what}; an id must be 1-{MAX_ID} ASCII small letters, digits and hyphens, the first one a letter, but neither slide-1, which is the name of a slide, nor the word to", start(id))) }
+fn invalid(id: &str, what: &str) -> Error { Error::Invalid(format!("ID_INVALID: \"{}\" cannot be the id of {what}; an id must be 1-{MAX_ID} ASCII small letters, digits and hyphens, the first one a letter, but neither slide-1, which is the name of a slide, nor the word to, nor metric for a section", start(id))) }
 
-/// Checks the IDs that a report has. One that has none is taken as it is: the core gives it one when the report is compiled, stored or changed.
+/// Checks the IDs that a report has. One that has none is taken as it is: the core gives it one when the report is compiled, stored or changed. No section is called `metric`, for
+/// a design would give the texts of its slide names such as `metric-label-1`, which are those of the fixed layouts.
 pub(crate) fn check_report(report: &ReportInput) -> Result<()> {
+    if let Some(section) = report.sections.iter().find(|section| section.id == "metric") { return Err(invalid(&section.id, "a section")); }
     let mut known = BTreeSet::new();
     for id in of_report(report) {
         if !check_id(id) { return Err(invalid(id, "a section, an item, a metric or an entry of a part")); }
@@ -304,8 +296,10 @@ pub(crate) fn check_update(known: &ReportInput, report: &ReportInput, remove: &[
     Err(Error::Invalid(format!("IDS_MISSING: nothing was changed, for these ids are neither in the report nor in remove: {left}. Give each of them back with its section, item or metric, or name it in remove; a section in remove takes its items and metrics along. The report has {}", all())))
 }
 
-/// The report with the IDs that it gets with its document, for the names of what its slides show.
+/// The report with an ID for each section, item, metric and entry that has none. The same report always gets the same ones: those of its slides are the ones of its sections, and
+/// what a slide shows is called by them.
 pub(crate) fn filled(report: &ReportInput) -> Result<Cow<'_, ReportInput>> {
+    check_report(report)?;
     if report.sections.iter().all(|section| !section.id.is_empty() && entries(section).all(|(id, _)| !id.is_empty())) { return Ok(Cow::Borrowed(report)); }
     let mut report = report.clone();
     Ids::default().fill(&mut report, None, &[])?;
@@ -364,13 +358,12 @@ impl Ids {
         Ok(())
     }
 
-    /// Takes in a report that came with the slides that it makes, in the place of the report `before`. It was compiled without knowing this document, so the
-    /// numbers in it that are used up here become new ones. What `before` has as well stays what it is.
+    /// Takes in a report that somebody has written into the document in the place of the report `before`, and gives IDs to what has none. What `before` has as well stays what it
+    /// is, and an ID that is gone is refused: the slides that came with the report have it too.
     pub(crate) fn adopt(&self, report: &mut ReportInput, before: Option<&ReportInput>, deck: &Deck, parts: &[PartInstance]) -> Result<()> {
         let known: BTreeSet<&String> = before.into_iter().flat_map(of_report).collect();
-        for (_, id) in report.sections.iter_mut().flat_map(of_section).filter(|(_, id)| !id.is_empty() && !known.contains(&**id) && self.gone(id)) {
-            if number(id).is_none() { return Err(Error::Conflict(format!("ID_RETIRED: \"{id}\" was removed; leave id out for a new section, item or metric. Undo brings a removed one back with its id"))); }
-            id.clear();
+        if let Some(id) = of_report(report).find(|id| !known.contains(id) && self.gone(id)) {
+            return Err(Error::Conflict(format!("ID_RETIRED: \"{id}\" was removed, or its number is used up in this document; leave id out for a new section, item or metric, and make a new document of a report that was compiled by itself. Undo brings a removed one back with its id")));
         }
         self.without_report(before).fill(report, Some(deck), parts)
     }
@@ -474,16 +467,6 @@ mod tests {
         assert!(matches!(Ids { last: MAX_NUMBER, retired: Vec::new() }.fill(&mut report(json!([{}])), None, &[]), Err(Error::Limit(_))));
     }
 
-    #[test]
-    fn a_section_is_another_one_if_its_id_and_its_words_are_others() {
-        let known = json!({"id": "s1", "title": "Costs", "items": [{"id": "i2", "label": "Rent"}]});
-        for (section, expected) in [
-            (known.clone(), false), (json!({"id": "s1", "title": "Risks"}), false), (json!({"id": "s4", "title": "Costs", "items": [{"id": "i5", "label": "Rent"}]}), false),
-            (json!({"id": "s4", "title": "Costs", "items": [{"id": "i2", "label": "Power"}]}), true), (json!({"title": "Risks"}), true),
-        ] {
-            assert_eq!(is_another(&report(json!([section])).sections[0], &report(json!([known])).sections[0]).unwrap(), expected, "{section}");
-        }
-    }
 
     #[test]
     fn a_name_is_no_number_and_is_there_once() {
@@ -494,6 +477,9 @@ mod tests {
                 assert!(error.contains(code), "{id}: {error}");
             }
         }
+        // The slide of a section has its ID, and an item or a metric stands on no slide of its own.
+        assert!(check_names(&report(json!([{"id": "metric"}]))).unwrap_err().to_string().contains("ID_INVALID"));
+        for sections in [json!([{"items": [{"id": "metric"}]}]), json!([{"metrics": [{"id": "metric"}]}])] { check_names(&report(sections)).unwrap(); }
         // What the core has given comes back with a compiled report.
         check_report(&report(json!([{"id": "s1", "items": [{"id": "i2"}]}]))).unwrap();
         for sections in [json!([{"id": "costs"}, {"id": "costs"}]), json!([{"id": "costs", "items": [{"id": "costs"}]}]), json!([{"items": [{"id": "rent"}]}, {"metrics": [{"id": "rent"}]}])] {
@@ -530,10 +516,12 @@ mod tests {
     fn a_report_from_elsewhere_gets_no_id_that_is_gone() {
         let ids = Ids { last: 6, retired: vec!["plan".into()] };
         let before = report(json!([{"id": "s1", "items": [{"id": "i2"}]}, {"id": "costs"}]));
-        let mut other = report(json!([{"id": "s1", "items": [{"id": "i2"}, {"id": "i3"}]}, {"id": "s4"}, {"id": "s8"}, {}]));
+        let mut other = report(json!([{"id": "s1", "items": [{"id": "i2"}, {}]}, {"id": "costs"}, {"id": "s8"}, {}]));
         ids.adopt(&mut other, Some(&before), &deck(&["slide-1"]), &[]).unwrap();
-        assert_eq!(given(&other), "s1 i2 i9 s10 s8 s11");
-        assert!(ids.adopt(&mut report(json!([{"id": "plan"}])), Some(&before), &deck(&[]), &[]).unwrap_err().to_string().contains("ID_RETIRED"));
+        assert_eq!(given(&other), "s1 i2 i9 costs s8 s10");
+        for sections in [json!([{"id": "plan"}]), json!([{"id": "s4"}]), json!([{"id": "s1", "items": [{"id": "i3"}]}])] {
+            assert!(ids.adopt(&mut report(sections.clone()), Some(&before), &deck(&[]), &[]).unwrap_err().to_string().contains("ID_RETIRED"), "{sections}");
+        }
     }
 
     /// An agenda with these labels and ids, written as `i1:Plan`, or `Plan` for one without.

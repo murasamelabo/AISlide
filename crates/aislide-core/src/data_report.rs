@@ -58,15 +58,16 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping) -> Result<Dat
         section("Selected data scope", Layout::Metrics, vec!["Counts describe the selected input rectangle, not business outcomes.".into()]),
     ];
     sections[2].metrics = [Metric { label: "Rows selected".into(), value: mapping.row_count.to_string(), ..Default::default() }, Metric { label: "Numeric series".into(), value: series.len().to_string(), ..Default::default() }, Metric { label: "Provided values".into(), value: (mapping.row_count * series.len()).to_string(), ..Default::default() }].into();
-    let mut bindings = Vec::new();
+    // The links of each section, whose slide has its ID as soon as the report is complete.
+    let mut linked: Vec<(usize, SourceBinding)> = Vec::new();
     for (position, (title, kind)) in [("Provided values by category", mapping.chart_kind), ("Ordered values", ChartKind::Line), ("Category comparison", ChartKind::Bar)].into_iter().enumerate() {
         let mut slide = section(title, Layout::Chart, vec![format!("{} / {}. Same source values; no causal inference.", source.name, table.name)]);
         slide.chart = Some(ReportChart { kind, categories: categories.clone(), series: series.clone(), options: Default::default() });
         for (row_index, row) in selected.iter().enumerate() {
             for (series_index, column) in mapping.value_columns.iter().enumerate() {
-                bindings.push(SourceBinding { slide_id: format!("slide-{}", position + 4), element_id: "data-chart".into(), field: format!("/series/{series_index}/values/{row_index}"), source_id: source.id.clone(), source_sha256: source.sha256.clone(), locator: table.locators[mapping.row_start + row_index][*column].clone(), value: json!(series[series_index].values[row_index]), raw_value: row[*column].clone(), transform: "strict_numeric".into(), stale: false });
+                linked.push((position + 3, SourceBinding { slide_id: String::new(), element_id: "data-chart".into(), field: format!("/series/{series_index}/values/{row_index}"), source_id: source.id.clone(), source_sha256: source.sha256.clone(), locator: table.locators[mapping.row_start + row_index][*column].clone(), value: json!(series[series_index].values[row_index]), raw_value: row[*column].clone(), transform: "strict_numeric".into(), stale: false }));
             }
-            bindings.push(SourceBinding { slide_id: format!("slide-{}", position + 4), element_id: "data-chart".into(), field: format!("/categories/{row_index}"), source_id: source.id.clone(), source_sha256: source.sha256.clone(), locator: table.locators[mapping.row_start + row_index][mapping.category_column].clone(), value: json!(categories[row_index]), raw_value: row[mapping.category_column].clone(), transform: "display_scalar".into(), stale: false });
+            linked.push((position + 3, SourceBinding { slide_id: String::new(), element_id: "data-chart".into(), field: format!("/categories/{row_index}"), source_id: source.id.clone(), source_sha256: source.sha256.clone(), locator: table.locators[mapping.row_start + row_index][mapping.category_column].clone(), value: json!(categories[row_index]), raw_value: row[mapping.category_column].clone(), transform: "display_scalar".into(), stale: false }));
         }
         sections.push(slide);
     }
@@ -79,8 +80,8 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping) -> Result<Dat
             slide.rows.extend(selected.iter().skip(start).take(11).map(|row| selected_columns.iter().map(|column| display(&row[*column])).collect()));
             for (row_index, row) in selected.iter().enumerate().skip(start).take(11) {
                 for (output_column, column) in selected_columns.iter().enumerate() {
-                    bindings.push(SourceBinding { slide_id: format!("slide-{}", sections.len() + 1), element_id: "data-table".into(), field: format!("/rows/{}/{}", row_index - start + 1, output_column),
-                        source_id: source.id.clone(), source_sha256: source.sha256.clone(), locator: table.locators[mapping.row_start + row_index][*column].clone(), value: json!(display(&row[*column])), raw_value: row[*column].clone(), transform: "display_scalar".into(), stale: false });
+                    linked.push((sections.len(), SourceBinding { slide_id: String::new(), element_id: "data-table".into(), field: format!("/rows/{}/{}", row_index - start + 1, output_column),
+                        source_id: source.id.clone(), source_sha256: source.sha256.clone(), locator: table.locators[mapping.row_start + row_index][*column].clone(), value: json!(display(&row[*column])), raw_value: row[*column].clone(), transform: "display_scalar".into(), stale: false }));
                 }
             }
             sections.push(slide);
@@ -91,9 +92,10 @@ pub fn data_report(source: &SourceDocument, mapping: &DataMapping) -> Result<Dat
     sections.push(section("From source to presentation", Layout::Process, vec!["Read source".into(), "Map fields".into(), "Validate values".into(), "Export a copy".into()]));
     sections.push(section("Interpretation limits", Layout::Statement, vec!["These slides show provided input values. Patterns, causes and recommendations require domain review.".into(), "A connecting line follows source row order; it does not establish a time series.".into()]));
     sections.push(section("Source identity", Layout::Statement, vec![source.name.clone(), format!("SHA-256:\n{}", source.sha256), "Source-byte and extracted-content hashes support integrity checks, not authentication or fact verification.".into()]));
-    let mut report = ReportInput { title: mapping.title.clone(), subtitle: source.name.clone(), period: mapping.period.clone(), source: format!("{} / SHA-256 {} / input data not independently verified", source.name, source.sha256), sections };
+    let report = ReportInput { title: mapping.title.clone(), subtitle: source.name.clone(), period: mapping.period.clone(), source: format!("{} / SHA-256 {} / input data not independently verified", source.name, source.sha256), sections };
+    let report = crate::ids::filled(&report)?.into_owned();
     let mut compiled = compile_report(&report)?;
-    crate::ids::Ids::default().fill(&mut report, Some(&compiled.deck), &[])?;
+    let bindings = linked.into_iter().map(|(section, binding)| SourceBinding { slide_id: report.sections[section].id.clone(), ..binding }).collect();
     let selection = format!("table {}, rows {}-{}, category column {}, numeric columns {:?}", table.name, mapping.row_start + 1, end, mapping.category_column + 1, mapping.value_columns.iter().map(|column| column + 1).collect::<Vec<_>>());
     for slide in &mut compiled.deck.slides { slide.notes.push_str(&source_note(source, &selection)); }
     crate::model::validate_deck(&compiled.deck)?;
