@@ -1708,7 +1708,7 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
         let targets = relationship_targets(package, path, "slideLayout")?;
         let layout = targets.values().next().and_then(|path| layout_parts.iter().position(|entry| &entry.path == path)).map(|position| &design.layouts[position]).ok_or_else(|| Error::Unsupported("slide layout unavailable".into()))?;
         let id = identity(path, format!("slide-{}", index + 1));
-        let slide_theme = design.masters.iter().find(|m| m.id == layout.master_id).and_then(|m| m.theme.as_ref()).unwrap_or(&design.theme);
+        let slide_theme = crate::design::master_theme(&design, &layout.master_id);
         let (name, background, elements, binding) = read_slide(package, path, id.clone(), scale, layout, crate::design_presets::is_second(layout), &mut warnings, metadata.as_ref(), canvas, slide_theme, styles)?;
         let xml = parse(package.text(path)?)?;
         let note_targets = relationship_targets(package, path, "notesSlide")?;

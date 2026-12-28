@@ -235,7 +235,8 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
             CompositionBlock::Comparison { rows, columns, cells, corner_label } => (Some(PartSpec { version: 1, preset: "matrix/balanced".into(), title: String::new(), subtitle: String::new(), data: PartData::Matrix { rows: rows.clone(), columns: columns.clone(), cells: cells.clone(), corner_label: corner_label.clone() }, layout: None }), None),
             CompositionBlock::Graph { input } => {
                 let fallback = crate::design::Theme::default();
-                let theme = crate::design::slide_theme(&deck.slides[index], deck.design.as_ref()).unwrap_or(&fallback);
+                // The slide names no layout once it is composed.
+                let theme = deck.design.as_ref().map_or(&fallback, |design| crate::design::layout_theme(design, None));
                 let graph = crate::graphs::layout_graph_on(input, &crate::graphs::Stage { frame: Some([frame[2], frame[3]]), band: !input.title.trim().is_empty(), text: style.body_size, theme, known: true })?;
                 (Some(PartSpec { version: 1, preset: "diagram/custom".into(), title: graph.title.clone(), subtitle: graph.subtitle.clone(), data: PartData::Diagram { graph }, layout: None }), None)
             }

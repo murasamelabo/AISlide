@@ -249,6 +249,32 @@ fn composition_blocks_keep_padding_fonts_and_content_and_reject_overflow() {
     reject_atomic(&before, invalid, "padding");
 }
 
+/// A slide that is composed of blocks is on no layout afterwards, so what it shows does not depend on the layout that it had.
+#[test]
+fn a_composed_graph_is_measured_with_the_fonts_that_its_slide_gets() {
+    let mut deck = original()["deck"].clone();
+    let mut design = execute_request(json!({"op":"design_defaults"})).unwrap();
+    let mut theme = design["theme"].clone();
+    theme["fonts"]["minor"] = json!("Courier New");
+    design["masters"].as_array_mut().unwrap().push(json!({"id":"second","name":"Second","background":"@lt1","elements":[],"theme":theme}));
+    design["layouts"].as_array_mut().unwrap().push(json!({"id":"second-layout","name":"Second layout","master_id":"second","elements":[]}));
+    deck["design"] = design;
+    let composed = |layout: &str, first: &str| {
+        let mut deck = deck.clone();
+        deck["slides"][0]["layout_id"] = json!(layout);
+        deck["design"]["layouts"].as_array_mut().unwrap().sort_by_key(|entry| entry["id"] != first);
+        let document = execute_request(json!({"op":"new_document","id":"fonts","deck":deck})).unwrap();
+        let changed = execute_request(request(&document, json!([{"op":"compose_slide","slide_id":"slide-1","id":"blocks","spec":{"title":"Synthetic graph","blocks":[
+            {"kind":"graph","input":{"version":1,"title":"","show_title":false,"nodes":[{"id":"source","label":"Warehouse management","detail":"Illustrative inventory list"},{"id":"target","label":"Maintenance planning"}],"edges":[{"id":"flow","source":"source","target":"target","label":"Weekly"}]}}
+        ]}}]))).unwrap();
+        (changed["document"]["deck"]["slides"][0]["elements"].clone(), changed["document"]["parts"][0]["spec"].clone())
+    };
+    let first = deck["design"]["layouts"][0]["id"].as_str().unwrap();
+    let usual = composed("blank", first);
+    assert_eq!(composed("second-layout", first), usual);
+    assert_ne!(composed("blank", "second-layout").1, usual.1, "another font needs other boxes");
+}
+
 fn sequential_managed(document: &Value, operation: &Value) -> Value {
     let mut single = operation.clone();
     single["document"] = document.clone();

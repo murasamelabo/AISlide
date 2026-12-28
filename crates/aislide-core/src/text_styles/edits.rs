@@ -40,8 +40,7 @@ impl Saved {
 }
 
 fn layout<'a>(design: Option<&'a Design>, slide: &Slide) -> Option<&'a SlideLayout> {
-    let layouts = &design?.layouts;
-    slide.layout_id.as_ref().and_then(|id| layouts.iter().find(|layout| &layout.id == id)).or_else(|| layouts.first())
+    design?.layout_or_first(slide.layout_id.as_deref())
 }
 
 /// The element of a layout or a master that gives a placeholder its style.

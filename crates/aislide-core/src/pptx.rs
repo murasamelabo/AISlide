@@ -726,7 +726,7 @@ pub fn export_pptx(deck: &Deck) -> Result<Vec<u8>> {
         decorate_part(&mut parts, &path, &flat_elements, &ids)?;
         overrides.push((path, "slide"));
         let extras = resource_parts(&mut parts, &flat_elements, &mut chart_number, &mut picture_number, &mut extra_types, None, &mut media)?;
-        let layout_number = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().position(|layout| &layout.id == id)).unwrap_or(0) + 1;
+        let layout_number = design.layout_or_first(slide.layout_id.as_deref()).and_then(|own| design.layouts.iter().position(|layout| layout.id == own.id)).unwrap_or(0) + 1;
         let mut slide_relationships = vec![("rId1", "slideLayout", format!("../slideLayouts/slideLayout{layout_number}.xml")), ("rId2", "notesSlide", format!("../notesSlides/notesSlide{number}.xml"))];
         slide_relationships.extend(extras.iter().map(|(id, kind, target)| (id.as_str(), *kind, target.clone())));
         parts.insert(format!("ppt/slides/_rels/slide{number}.xml.rels"), rels(&slide_relationships));

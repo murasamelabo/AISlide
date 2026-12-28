@@ -579,7 +579,8 @@ pub(crate) fn compile_in(report: &ReportInput, deck: Deck) -> Result<CompiledRep
 fn arrange(report: &ReportInput, mut deck: Deck, tokens: &DesignTokens, reason: Option<&str>) -> Result<CompiledReport> {
     deck.title = report.title.clone();
     let design = deck.design.clone().ok_or_else(|| Error::Invalid("the presentation has no design".into()))?;
-    let setting = Setting { report, preset: tokens.source.strip_prefix("preset:").unwrap_or("present"), tokens, theme: &design.theme, layouts: &design.layouts };
+    let theme = crate::design::layout_theme(&design, tokens.layout_id.as_deref());
+    let setting = Setting { report, preset: tokens.source.strip_prefix("preset:").unwrap_or("present"), tokens, theme, layouts: &design.layouts };
     let (mut parts, mut issues) = (Vec::new(), vec![crate::report::font_parity_issue()]);
     if tokens.setting == crate::design_tokens::Setting::Foreign {
         let message = match reason {
@@ -597,7 +598,7 @@ fn arrange(report: &ReportInput, mut deck: Deck, tokens: &DesignTokens, reason: 
         deck.slides.push(Slide { background: "@lt1".into(), inherit_background: true, notes: blank.notes.trim_start().into(), ..blank });
         if section.layout == Layout::Cover {
             let built = setting.cover(section, index)?;
-            place(&mut deck, &mut parts, index, &format!("s{}", index + 1), built, tokens.layout_id.clone(), tokens, &design.theme, &mut NativeRegenerationGuard::unbound())?;
+            place(&mut deck, &mut parts, index, &format!("s{}", index + 1), built, tokens.layout_id.clone(), tokens, theme, &mut NativeRegenerationGuard::unbound())?;
         } else { issues.extend(setting.content(&mut deck, &mut parts, section, index)?); }
     }
     crate::chart_style::complete_deck(&mut deck);

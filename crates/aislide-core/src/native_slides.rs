@@ -70,8 +70,8 @@ fn clone_slide(package: &mut Package, original: &NativePart, path: &str, id: &st
 #[allow(clippy::too_many_arguments)]
 fn insert_slide(package: &mut Package, layouts: &[NativePart], deck: &Deck, slide: &Slide, path: &str, main: &str, scale: (f64, f64), reading: crate::reading::Reading) -> Result<NativePart> {
     let design = deck.design.as_ref().ok_or_else(|| Error::Invalid("native design missing".into()))?;
-    let layout_id = slide.layout_id.as_ref().unwrap_or(&design.layouts[0].id);
-    let layout = layouts.iter().find(|layout| &layout.id == layout_id).ok_or_else(|| Error::Invalid("native layout missing".into()))?;
+    let own = design.layout_or_first(slide.layout_id.as_deref()).ok_or_else(|| Error::Invalid("native layout missing".into()))?;
+    let layout = layouts.iter().find(|layout| layout.id == own.id).ok_or_else(|| Error::Invalid("native layout missing".into()))?;
     let blank = Slide { id: slide.id.clone(), elements: Vec::new(), layout_id: None, native_source_id: None, review: None, ..slide.clone() };
     let generated = Package::open(crate::pptx::export_pptx(&Deck { slides: vec![blank], design: None, ..deck.clone() })?)?;
     let styles = crate::text_styles::TextStyles::default();
@@ -95,9 +95,9 @@ fn insert_slide(package: &mut Package, layouts: &[NativePart], deck: &Deck, slid
     package.add_part(relations_path(path), relationships.into_bytes())?;
     let resources = resource_changes(package, &binding, &[], &slide.elements, &ids)?;
     let mut elements = String::new();
-    let around = crate::native_text::Surroundings { styles: &styles, package: &*package, path, scale, page: (deck.width, deck.height), styled: reading == crate::reading::Reading::Second, moved: false, templates: design.layouts.iter().find(|layout| &layout.id == layout_id).map_or(&[], |layout| layout.elements.as_slice()) };
+    let around = crate::native_text::Surroundings { styles: &styles, package: &*package, path, scale, page: (deck.width, deck.height), styled: reading == crate::reading::Reading::Second, moved: false, templates: &own.elements };
     for element in &slide.elements {
-        let xml = remap_resources(scaled_element(element, &ids, &design.theme, scale)?, &resources)?;
+        let xml = remap_resources(scaled_element(element, &ids, theme, scale)?, &resources)?;
         elements.push_str(&crate::native_text::compose(xml, element, &around)?);
     }
     let mut edits = Vec::new(); insert_child(&xml, tree, &elements, None, &mut edits)?;

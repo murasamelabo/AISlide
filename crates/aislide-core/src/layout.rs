@@ -283,7 +283,7 @@ fn measure_layout_scope(deck: &Deck, visible_only: bool, spare: f64) -> Result<L
         let mut active_layouts = BTreeSet::new();
         let mut active_masters = BTreeSet::new();
         for slide in &deck.slides {
-            if let Some(layout) = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first()) {
+            if let Some(layout) = design.layout_or_first(slide.layout_id.as_deref()) {
                 if slide.hide_master_graphics { continue; }
                 active_layouts.insert(&layout.id);
                 if !layout.hides_master() { active_masters.insert(&layout.master_id); }

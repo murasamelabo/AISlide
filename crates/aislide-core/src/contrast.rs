@@ -65,7 +65,7 @@ struct Context { transform: Affine, faded: bool, hidden: bool }
 pub(crate) fn text_backdrops(deck: &Deck, page: usize) -> BTreeMap<String, TextBackdrop> {
     let Some(slide) = deck.slides.get(page) else { return BTreeMap::new(); };
     let layers = crate::render::slide_layers(deck, slide);
-    let background = crate::design::rendered_background(slide, deck.design.as_ref());
+    let background = crate::design::slide_background(slide, deck.design.as_ref());
     let mut painters = Vec::new();
     let mut sites = Vec::new();
     let context = Context { transform: Affine::IDENTITY, faded: false, hidden: false };
