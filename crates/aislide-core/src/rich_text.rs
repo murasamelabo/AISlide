@@ -24,6 +24,14 @@ pub struct RichRun { pub text: String, pub style: RunStyle, #[serde(skip_seriali
 #[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Spacing { Percent(u32), Points(u32) }
 
+impl Spacing {
+    /// The distance that goes with a text of another size. One in percent does so by itself. One in points is in hundredths of a point, up to 1584 pt. `least` is
+    /// 1 for the lines of a paragraph, whose distance is never nothing, and 0 for the room around it.
+    pub(crate) fn scaled(self, factor: f64, least: u32) -> Self {
+        match self { Self::Points(value) => Self::Points(((f64::from(value) * factor).round() as u32).clamp(least, 158_400)), percent => percent }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabAlign { #[default] Left, Center, Right, Decimal }
@@ -119,6 +127,15 @@ pub(crate) fn scale_frame(size: &mut f64, paragraphs: &[RichParagraph], factor: 
 
 /// Scales the size of a run, which stops at the largest one that a run can have.
 pub(crate) fn scale_run(size: &mut f64, factor: f64) { *size = (*size * factor).min(400.0); }
+
+/// Scales what a paragraph measures beside its words: its margin, its indent, its tabs and its exact distances.
+pub(crate) fn scale_measures(paragraph: &mut RichParagraph, factor: f64) {
+    let tabs = paragraph.tabs.iter_mut().map(|tab| &mut tab.position);
+    for value in [&mut paragraph.margin_left, &mut paragraph.indent].into_iter().flatten().chain(tabs) { *value = (f64::from(*value) * factor).round() as i32; }
+    for (spacing, least) in [(&mut paragraph.line_spacing, 1), (&mut paragraph.space_before, 0), (&mut paragraph.space_after, 0)] {
+        if let Some(spacing) = spacing { *spacing = spacing.scaled(factor, least); }
+    }
+}
 
 /// The largest size of a paragraph and the height of its lines. `reduction` is what a spacing in percent loses in a text that PowerPoint
 /// shrank to fit its frame (`autofit`).

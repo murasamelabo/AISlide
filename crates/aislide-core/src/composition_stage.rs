@@ -91,7 +91,7 @@ pub(crate) fn follow_size(before: &Deck, after: &mut Deck) -> bool {
             let Some((was, had)) = previous.elements.iter().find(|previous| previous.bounds().0 == element.bounds().0).and_then(pitched) else { continue; };
             if size == was || pitch != had || !composed(was, had) { continue; }
             let Element::Text { format, .. } = element else { continue; };
-            for line in &mut format.paragraphs { if let Some(Spacing::Points(value)) = &mut line.line_spacing { *value = ((f64::from(had) * size / was).round() as u32).clamp(1, 158_400); } }
+            for line in &mut format.paragraphs { if let Some(spacing) = &mut line.line_spacing { *spacing = spacing.scaled(size / was, 1); } }
             any = true;
         }
     }

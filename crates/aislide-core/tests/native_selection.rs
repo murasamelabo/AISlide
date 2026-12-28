@@ -447,3 +447,25 @@ fn native_ungroup_rejects_unmodeled_group_nonvisual_metadata() {
         "slide_id":document["deck"]["slides"][0]["id"],"operation":{"op":"ungroup","ids":["existing"]}}));
     assert!(result.is_err()); assert_eq!(save(&document),original);
 }
+
+/// A group with a table keeps the size that it has within itself in the file, so its texts are scaled where it comes apart. One that is only wider leaves the
+/// letters as they are, and with them the room of a bullet and the tabs.
+#[test]
+fn an_indent_in_a_wider_group_stays_with_its_text() {
+    let mut package = fixture(json!([{"type":"group","id":"group","x":100,"y":100,"width":400,"height":120,"view_width":200,"view_height":120,"children":[text("label"), cell()]}]));
+    mixed_runs(&mut package);
+    let indented = r#"<a:pPr marL="190500" indent="-190500"><a:tabLst><a:tab pos="381000" algn="l"/></a:tabLst></a:pPr>"#;
+    let xml = package.text(SLIDE).unwrap().replacen(r#"<a:pPr marL="12700"/>"#, indented, 1);
+    package.replace_part(SLIDE, xml.into_bytes()).unwrap();
+    let document = open(&package.save().unwrap());
+    let before = &document["deck"]["slides"][0]["elements"][0];
+    assert_eq!((before["width"].as_f64(), before["view_width"].as_f64()), (Some(400.0), Some(200.0)));
+    let output = save(&select(&document, json!({"op":"ungroup","ids":["group"]}))["transaction"]["document"]);
+    let package = Package::open(output.clone()).unwrap();
+    let xml = package.text(SLIDE).unwrap();
+    assert!(xml.contains(indented), "{xml}");
+    assert!(xml.contains("sz=\"1500\" b=\"1\"") && xml.contains("sz=\"1800\" i=\"1\""), "{xml}");
+    let label = &open(&output)["deck"]["slides"][0]["elements"][0];
+    assert_eq!((label["width"].as_f64(), label["height"].as_f64()), (Some(240.0), Some(60.0)));
+    assert_eq!(label["format"]["paragraphs"], before["children"][0]["format"]["paragraphs"]);
+}

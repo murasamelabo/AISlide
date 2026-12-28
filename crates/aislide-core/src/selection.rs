@@ -1,7 +1,7 @@
 ﻿//! Pure structural selection mechanics, not a native XML clipboard or a transaction.
 //! `apply` validates input and a cloned candidate; callers own revision/history, part
 //! metadata, bindings, and native preservation. Never commit without reviewing effects.
-//! Resize uses independent coordinate scales and their minimum for fonts/strokes.
+//! Resize uses independent coordinate scales, and their minimum for fonts, strokes, indents, tabs and exact spacing (`scaling`).
 //! Ungroup removes one selected group level and normalizes descendant view spaces.
 //! Paste offsets are relative to the original slide coordinates, never clamped.
 //! Generate the operation contract with `schemars::schema_for!(SelectionOperation)`;
@@ -325,6 +325,8 @@ fn on_canvas(element: &Element) -> Result<()> {
     Ok(())
 }
 
+/// Scales an element whose place is measured from `origin` and comes to be measured from `destination`. `scale` has the factors of its own sides. A group gets
+/// the size of its frame within itself, at every depth.
 pub(crate) fn transform(element: &mut Element, origin: [f64; 2], destination: [f64; 2], scale: [f64; 2]) -> Result<()> {
     finite(&scale)?;
     if scale.iter().any(|value| *value <= 0.0) { return Err(Error::Invalid("selection scale must be positive".into())); }
@@ -334,27 +336,20 @@ pub(crate) fn transform(element: &mut Element, origin: [f64; 2], destination: [f
     *width *= scale[0]; *height *= scale[1];
     finite(&[*x, *y, *width, *height])?;
     on_canvas(element)?;
-    let scalar = scale[0].min(scale[1]);
-    match element {
-        Element::Group { width, height, view_width, view_height, children, .. } => {
-            let child_scale = [*width / *view_width, *height / *view_height];
-            for child in children { follow(child, [0.0, 0.0], child_scale)?; }
-            *view_width = *width; *view_height = *height;
+    if let Element::Group { width, height, view_width, view_height, children, .. } = element {
+        let child_scale = [*width / *view_width, *height / *view_height];
+        for child in children { follow(child, [0.0, 0.0], child_scale)?; }
+        *view_width = *width; *view_height = *height;
+    } else {
+        let scalar = scale[0].min(scale[1]);
+        // The words of a cell get no smaller than a table can say, and those that are so already stay as they are.
+        let least: Vec<f64> = if let Element::Table { format, .. } = element { format.run_sizes().map(|size| size.min(8.0)).collect() } else { Vec::new() };
+        crate::scaling::contents(element, (scale[0], scale[1]), scalar);
+        match element {
+            Element::Table { format, .. } => for (size, least) in format.run_sizes().zip(least) { *size = size.max(least); },
+            Element::Text { format, .. } | Element::Shape { format, .. } => readable(format, scalar)?,
+            _ => {}
         }
-        Element::Text { font_size, format, .. } => { crate::rich_text::scale_frame(font_size, &format.paragraphs, scalar); scale_paragraphs(format, scale)?; readable(format, scalar)?; }
-        Element::Table { width, height, font_size, format, .. } => {
-            *font_size *= scalar;
-            format.follow_frame(*width, *height);
-            // The words of a cell get no smaller than a table can say, and those that are so already stay as they are.
-            let least: Vec<_> = format.run_sizes().map(|size| size.min(8.0)).collect();
-            format.scale_cells(scale[0], scale[1], scalar);
-            for text in format.cell_texts() { scale_paragraphs(text, scale)?; }
-            for (size, least) in format.run_sizes().zip(least) { *size = size.max(least); }
-        }
-        Element::Shape { font_size, stroke_width, format, .. } => { crate::rich_text::scale_frame(font_size, &format.paragraphs, scalar); *stroke_width *= scalar; scale_paragraphs(format, scale)?; readable(format, scalar)?; }
-        Element::Polygon { stroke_width, .. } | Element::Connector { stroke_width, .. } => *stroke_width *= scalar,
-        Element::Chart { options, .. } => if let Some(style) = options.style.as_mut() { style.text_size = (style.text_size * scalar).clamp(8.0, 40.0); },
-        Element::Rect { .. } | Element::Picture { .. } => {}
     }
     detach(element);
     crate::canvas::say_in_words(std::slice::from_mut(element));
@@ -484,30 +479,6 @@ pub(crate) fn settle_groups(before: &Deck, deck: &mut Deck, managed: [&dyn Fn(&s
 fn readable(format: &TextFormat, scalar: f64) -> Result<()> {
     let small = format.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).any(|run| run.style.font_size.is_some_and(|size| size < 8.0));
     if small && scalar < 1.0 { return Err(Error::Invalid("scaled run font size must be at least 8 pixels".into())); }
-    Ok(())
-}
-
-/// Scales the text of a frame with it, and what is measured from its edges.
-fn scale_paragraphs(format: &mut TextFormat, scale: [f64; 2]) -> Result<()> {
-    let scalar = scale[0].min(scale[1]);
-    if let Some(padding) = &mut format.padding { padding.scale(scale[0], scale[1]); }
-    let integer = |value: i32, factor: f64| -> Result<i32> {
-        let result = (f64::from(value) * factor).round();
-        if !result.is_finite() || result < i32::MIN as f64 || result > i32::MAX as f64 { return Err(Error::Limit("scaled paragraph geometry overflows".into())); }
-        Ok(result as i32)
-    };
-    for paragraph in &mut format.paragraphs {
-        for size in paragraph.runs.iter_mut().filter_map(|run| run.style.font_size.as_mut()) { crate::rich_text::scale_run(size, scalar); }
-        for value in [&mut paragraph.margin_left, &mut paragraph.indent].into_iter().flatten() { *value = integer(*value, scale[0])?; }
-        for tab in &mut paragraph.tabs { tab.position = integer(tab.position, scale[0])?; }
-        for spacing in [&mut paragraph.line_spacing, &mut paragraph.space_before, &mut paragraph.space_after].into_iter().flatten() {
-            if let crate::rich_text::Spacing::Points(value) = spacing {
-                let result = (f64::from(*value) * scalar).round();
-                if !result.is_finite() || !(0.0..=158400.0).contains(&result) { return Err(Error::Limit("scaled paragraph spacing out of range".into())); }
-                *value = result as u32;
-            }
-        }
-    }
     Ok(())
 }
 

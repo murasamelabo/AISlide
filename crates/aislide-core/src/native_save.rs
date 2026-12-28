@@ -1616,6 +1616,10 @@ fn selection_scaled_style(xml: &str, node: Node<'_, '_>, old: &Element, next: &E
     // Preset text rectangles do not always scale linearly, and a text may have its insets from its parents, so a padding is written from the result.
     let padded = crate::model::drawing_text_insets(next).is_some() || insets(old) != insets(next);
     if let Some(body) = child(node, P, "txBody").filter(|_| padded) { text_padding_changes(xml, body, next, edits)?; }
+    // A line of the file may be thinner or thicker than one of the model, which has the end of its range for it. The line is scaled from there, and stops at
+    // the ends of that range too. The model does not have the line around a text.
+    let ((thinnest, widest), own) = (crate::scaling::strokes(next), child(node, P, "spPr").filter(|_| !matches!(next, Element::Text { .. })));
+    let bounded = |width: f64| width.clamp(thinnest * 9525.0, widest * 9525.0);
     for current in node.descendants().filter(|current| current.tag_name().namespace() == Some(A) && !current.ancestors().take_while(|ancestor| *ancestor != node).any(|ancestor| ancestor.tag_name().name() == "extLst")) {
         if ["r", "fld"].contains(&current.tag_name().name()) && child(current, A, "rPr").and_then(|properties| properties.attribute("sz")).is_none() {
             return Err(Error::Unsupported("scaled native ungroup requires explicit run font sizes".into()));
@@ -1623,15 +1627,20 @@ fn selection_scaled_style(xml: &str, node: Node<'_, '_>, old: &Element, next: &E
         for attribute in current.attributes().filter(|attribute| attribute.namespace().is_none()) {
             let factor = match (current.tag_name().name(), attribute.name()) {
                 ("bodyPr", "lIns" | "rIns" | "tIns" | "bIns") if padded => continue,
-                ("rPr" | "defRPr" | "endParaRPr", "sz" | "kern" | "spc") | ("spcPts", "val") | ("ln", "w") => scalar,
-                ("pPr", "marL" | "marR" | "indent") | ("tab", "pos") | ("bodyPr", "lIns" | "rIns") => scale[0],
+                ("rPr" | "defRPr" | "endParaRPr", "sz" | "kern" | "spc") | ("spcPts", "val") | ("ln", "w") | ("pPr", "marL" | "marR" | "indent") | ("tab", "pos") => scalar,
+                ("bodyPr", "lIns" | "rIns") => scale[0],
                 ("bodyPr", "tIns" | "bIns") => scale[1],
                 _ => continue,
             };
-            let value = attribute.value().parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| Error::Unsupported("native group style dimension".into()))? * factor;
+            let value = attribute.value().parse::<f64>().ok().filter(|value| value.is_finite()).ok_or_else(|| Error::Unsupported("native group style dimension".into()))?;
+            let value = if attribute.name() == "w" && current.parent() == own { bounded(bounded(value) * factor) } else { value * factor };
             if !value.is_finite() || value.abs() > i32::MAX as f64 { return Err(Error::Limit("native group style dimension overflow".into())); }
-            // As the model has it: a run stops at the largest size that one can have.
-            let value = if attribute.name() == "sz" { value.min(400.0 * 75.0) } else { value };
+            // As the model has it: a run stops at the largest size that one can have, and exact spacing at the ends of its range (`Spacing::scaled`).
+            let value = match attribute.name() {
+                "sz" => value.min(400.0 * 75.0),
+                "val" => value.clamp(if current.parent().is_some_and(|parent| parent.has_tag_name((A, "lnSpc"))) { 1.0 } else { 0.0 }, 158_400.0),
+                _ => value,
+            };
             edits.push((attribute.range_value(), value.round().to_string()));
         }
     }
