@@ -151,7 +151,7 @@ fn check_slide(source: &Source, id: &str) -> Result<()> {
     let deck = &source.native.deck;
     let slide = deck.slides.iter().find(|slide| slide.id == id).ok_or_else(|| Error::Invalid("source slide not found".into()))?;
     let design = deck.design.as_ref().ok_or_else(|| Error::Unsupported("source has no slide masters".into()))?;
-    let layout = design.layouts.iter().find(|layout| Some(&layout.id) == slide.layout_id.as_ref()).ok_or_else(|| Error::Unsupported("source slide layout is missing".into()))?;
+    let layout = design.layout_or_first(slide.layout_id.as_deref()).ok_or_else(|| Error::Unsupported("source slide layout is missing".into()))?;
     check_master(source, &layout.master_id)?;
     let part = source.native.slides.iter().find(|part| part.id == id).ok_or_else(|| Error::Invalid("source slide binding missing".into()))?;
     let lp = source.native.layouts.iter().find(|p| p.id == layout.id).ok_or_else(|| Error::Invalid("source layout binding missing".into()))?;
@@ -160,7 +160,7 @@ fn check_slide(source: &Source, id: &str) -> Result<()> {
         return Err(Error::Unsupported("source slide color map remaps shared layout or master artwork".into()));
     }
     check_part(source, part, &slide.elements, crate::design::master_theme(design, &layout.master_id), Some(crate::native::try_part_color_map(&source.package, &lp.path)?))?;
-    let master = design.masters.iter().find(|master| master.id == layout.master_id).ok_or_else(|| Error::Invalid("source master missing".into()))?;
+    let master = design.master_of(layout).ok_or_else(|| Error::Invalid("source master missing".into()))?;
     sample_elements(slide, master, layout)?;
     Ok(())
 }
@@ -272,8 +272,8 @@ fn candidate(document: document::Verified<'_>, revision: u64, hash: &str, input:
             ImportMode::Slides => {
                 check_slide(&source, id)?;
                 let slide = source.native.deck.slides.iter().find(|slide| &slide.id == id).ok_or_else(|| Error::Invalid("source slide not found".into()))?;
-                let layout = source_design.layouts.iter().find(|layout| Some(&layout.id) == slide.layout_id.as_ref()).ok_or_else(|| Error::Invalid("source layout missing".into()))?;
-                let master = source_design.masters.iter().find(|master| master.id == layout.master_id).ok_or_else(|| Error::Invalid("source master missing".into()))?;
+                let layout = source_design.layout_or_first(slide.layout_id.as_deref()).ok_or_else(|| Error::Invalid("source layout missing".into()))?;
+                let master = source_design.master_of(layout).ok_or_else(|| Error::Invalid("source master missing".into()))?;
                 let elements = sample_elements(slide, master, layout)?;
                 let layout_id = format!("{}-l{}", input.prefix, layout_ids.len() + 1);
                 let background = crate::design::slide_background(slide, Some(source_design)).to_owned();

@@ -102,6 +102,14 @@ impl Design {
         });
         self.layouts.iter().find(|layout| layout.is_blank()).or_else(|| self.layouts.iter().find(unasked))
     }
+
+    /// The layout of a slide that names this one, or the first one for a slide that names none. The PPTX puts the slide on the same layout.
+    pub(crate) fn layout_or_first(&self, id: Option<&str>) -> Option<&SlideLayout> {
+        id.and_then(|id| self.layouts.iter().find(|layout| layout.id == id)).or_else(|| self.layouts.first())
+    }
+
+    /// The master of a layout.
+    pub(crate) fn master_of(&self, layout: &SlideLayout) -> Option<&Master> { self.masters.iter().find(|master| master.id == layout.master_id) }
 }
 
 impl Default for Theme {
@@ -205,7 +213,7 @@ pub(crate) fn rescale(paragraphs: &mut [crate::rich_text::RichParagraph], height
         let numeral = own > 120.0;
         let (from, to) = if numeral { heights } else if own > 0.0 && paragraph.runs.iter().all(|run| run.style.font_size.is_some()) { continue } else { sizes };
         if from == to { continue; }
-        if let Some(crate::rich_text::Spacing::Points(value)) = &mut paragraph.line_spacing { *value = ((f64::from(*value) * to / from).round() as u32).clamp(1, 158_400); }
+        if let Some(spacing) = &mut paragraph.line_spacing { *spacing = spacing.scaled(to / from, 1); }
         if numeral { for size in paragraph.runs.iter_mut().filter_map(|run| run.style.font_size.as_mut()) { *size = (*size * to / from).clamp(1.0, 400.0); } }
     }
 }
@@ -267,7 +275,7 @@ pub(crate) fn follow_layout(elements: &mut [Element], layout: &SlideLayout, rewr
 }
 
 pub(crate) fn validate_inheritance(slide: &Slide, design: Option<&Design>) -> Result<()> {
-    let layout = design.and_then(|design| slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first()));
+    let layout = design.and_then(|design| design.layout_or_first(slide.layout_id.as_deref()));
     let mut placeholders = BTreeSet::new();
     for element in &slide.elements {
         if let Element::Text { format, .. } = element {
@@ -303,8 +311,7 @@ pub(crate) fn follow(element: &mut Element, layout: &SlideLayout) {
 pub(crate) fn follow_layouts(deck: &mut Deck) {
     let Some(design) = &deck.design else { return; };
     for slide in &mut deck.slides {
-        let named = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id));
-        let Some(layout) = named.or_else(|| design.layouts.first()) else { continue; };
+        let Some(layout) = design.layout_or_first(slide.layout_id.as_deref()) else { continue; };
         for element in &mut slide.elements { follow(element, layout); }
     }
 }
@@ -320,7 +327,7 @@ pub(crate) fn update_design_showing(mut deck: Deck, mut design: Design, switched
     crate::fields::propagate_defaults(previous.as_ref(), &mut deck)?;
     let design = deck.design.take().ok_or_else(|| Error::Invalid("design missing".into()))?;
     for slide in &mut deck.slides {
-        if let Some(layout) = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)) {
+        if let Some(layout) = design.layout_or_first(slide.layout_id.as_deref()) {
             for element in &mut slide.elements {
                 if let Element::Text { format, .. } = element {
                     if format.inherit_layout {
@@ -431,14 +438,13 @@ pub fn apply_theme(mut deck: Deck, mut theme: Theme) -> Result<Deck> {
             _ => {}
         } }
     }
-    let explicit_layouts: BTreeSet<_> = deck.design.as_ref().into_iter().flat_map(|design| design.layouts.iter().filter(|layout| design.masters.iter().any(|master| master.id == layout.master_id && master.theme.is_some())).map(|layout| layout.id.clone())).collect();
-    let default_layout = deck.design.as_ref().and_then(|design| design.layouts.first()).map(|layout| layout.id.clone());
+    let explicit_layouts: BTreeSet<_> = deck.design.as_ref().into_iter().flat_map(|design| design.layouts.iter().filter(move |layout| design.master_of(layout).is_some_and(|master| master.theme.is_some())).map(|layout| layout.id.clone())).collect();
     // Before the colors below are bound to the theme: a color that somebody chose is still told from white there.
     let before = deck.design.clone().unwrap_or_default();
     deck.design.get_or_insert_with(|| Design::starter((deck.width, deck.height))).theme = theme.clone();
     crate::design_presets::settle_ink(&mut deck, &before)?;
     for slide in &mut deck.slides {
-        if slide.layout_id.as_ref().or(default_layout.as_ref()).is_some_and(|id| explicit_layouts.contains(id)) { continue; }
+        if deck.design.as_ref().and_then(|design| design.layout_or_first(slide.layout_id.as_deref())).is_some_and(|layout| explicit_layouts.contains(&layout.id)) { continue; }
         bind(&mut slide.background); visit(&mut slide.elements, &bind);
     }
     let design = deck.design.get_or_insert_with(Design::default); design.theme = theme;
@@ -447,17 +453,12 @@ pub fn apply_theme(mut deck: Deck, mut theme: Theme) -> Result<Deck> {
     validate_deck(&deck)?; Ok(deck)
 }
 
-pub fn slide_background<'a>(slide: &'a Slide, design: Option<&'a Design>) -> &'a str {
-    if slide.inherit_background { if let Some(design) = design { if let Some(layout) = slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)) { return layout.background.as_deref().or_else(|| design.masters.iter().find(|master| master.id == layout.master_id).map(|master| master.background.as_str())).unwrap_or(&slide.background); } } }
-    &slide.background
-}
-
-/// The background the renderer paints: the slide's own or, when it inherits, its layout's, else that layout's master's. As for
+/// The background that a slide shows: its own or, when it inherits, its layout's, else that layout's master's. As for
 /// `slide_theme`, a slide without a layout of its own uses the first layout.
-pub(crate) fn rendered_background<'a>(slide: &'a Slide, design: Option<&'a Design>) -> &'a str {
+pub fn slide_background<'a>(slide: &'a Slide, design: Option<&'a Design>) -> &'a str {
     if !slide.inherit_background { return &slide.background; }
-    let layout = design.and_then(|design| slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first()));
-    let master = layout.and_then(|layout| design?.masters.iter().find(|master| master.id == layout.master_id));
+    let layout = design.and_then(|design| design.layout_or_first(slide.layout_id.as_deref()));
+    let master = design.zip(layout).and_then(|(design, layout)| design.master_of(layout));
     layout.and_then(|layout| layout.background.as_deref()).or_else(|| master.map(|master| master.background.as_str())).unwrap_or(&slide.background)
 }
 
@@ -486,8 +487,7 @@ pub fn slide_theme<'a>(slide: &Slide, design: Option<&'a Design>) -> Option<&'a 
 
 /// The theme of the slides that name this layout, or none.
 pub(crate) fn layout_theme<'a>(design: &'a Design, id: Option<&str>) -> &'a Theme {
-    let layout = id.and_then(|id| design.layouts.iter().find(|layout| layout.id == id)).or_else(|| design.layouts.first());
-    layout.map_or(&design.theme, |layout| master_theme(design, &layout.master_id))
+    design.layout_or_first(id).map_or(&design.theme, |layout| master_theme(design, &layout.master_id))
 }
 
 pub fn set_master_theme(mut deck: Deck, master_id: &str, theme: Option<Theme>) -> Result<Deck> {
@@ -505,6 +505,19 @@ pub fn set_master_theme(mut deck: Deck, master_id: &str, theme: Option<Theme>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slide_has_the_layout_that_it_names_or_the_first_one() {
+        let mut design = Design::default();
+        let found = |design: &Design, id: Option<&str>| design.layout_or_first(id).map(|layout| layout.id.clone());
+        assert_eq!(found(&design, Some("section")).as_deref(), Some("section"));
+        for id in [None, Some("unknown")] { assert_eq!(found(&design, id).as_deref(), Some("blank"), "{id:?}"); }
+        assert_eq!(design.master_of(&design.layouts[0]).map(|master| master.id.as_str()), Some("master-1"));
+        design.layouts[0].master_id = "unknown".into();
+        assert!(design.master_of(&design.layouts[0]).is_none());
+        design.layouts.clear();
+        for id in [None, Some("section")] { assert_eq!(found(&design, id), None, "{id:?}"); }
+    }
 
     #[test]
     fn color_slot_resolves_through_the_active_scope() {

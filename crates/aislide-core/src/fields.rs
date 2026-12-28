@@ -575,17 +575,12 @@ pub(crate) fn shows(deck: &crate::model::Deck, template: &crate::model::Element)
     special(template).is_some_and(|placeholder| deck.slides.iter().any(|slide| has_kind(&slide.elements, placeholder.kind)))
 }
 
-/// The layout that a slide has its fields from: its own, or the first one for a slide that names none.
-fn layout_of<'a>(design: &'a crate::design::Design, slide: &crate::model::Slide) -> Option<&'a crate::design::SlideLayout> {
-    slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id)).or_else(|| design.layouts.first())
-}
-
 /// Takes the date, the footer and the number off a slide that has nothing else on it, and tells of which kinds they were. A new slide has them as soon as they are switched
 /// on for the deck, and is an empty one all the same. `None` is for a slide with something of its own, which stays as it is. That can also be one of the three, if somebody
 /// has moved it, or given it another look or other words than the layout has.
 pub(crate) fn emptied(slide: &mut crate::model::Slide, design: Option<&crate::design::Design>) -> Option<Vec<crate::model::PlaceholderKind>> {
     use crate::model::Element;
-    let layout = design.and_then(|design| layout_of(design, slide));
+    let layout = design.and_then(|design| design.layout_or_first(slide.layout_id.as_deref()));
     let said = |element: &Element| {
         let Element::Text { text, format, .. } = element else { return None; };
         let mut paragraphs = format.paragraphs.clone();
@@ -642,7 +637,7 @@ pub(crate) fn materialize(deck: &mut crate::model::Deck, previous: Option<&crate
     let mut puts = Puts { design, page, known: Default::default() };
     for (index, slide) in deck.slides.iter_mut().enumerate() {
         let mut new = false;
-        let layout = layout_of(design, slide).ok_or_else(|| Error::Invalid("layout missing".into()))?;
+        let layout = design.layout_or_first(slide.layout_id.as_deref()).ok_or_else(|| Error::Invalid("layout missing".into()))?;
         // A footer without words, as after the one of the deck was cleared, would only leave an empty text box.
         slide.elements.retain(|element| !(matches!(element, Element::Text { text, .. } if text.is_empty()) && layout.elements.iter().any(|template| offered(template) && special(template) == special(element))));
         for template in layout.elements.iter().filter(|element| special(element).is_some() && !offered(element)) {
@@ -697,7 +692,7 @@ impl<'a> Puts<'a> {
     fn placed(&mut self, layout: &'a crate::design::SlideLayout, template: &'a crate::model::Element) -> bool {
         let (design, page, top) = (self.design, self.page, frame(template)[1]);
         layout.elements.iter().filter(|other| special(other).is_some() && (frame(other)[1] - top).abs() < 0.1).all(|other| from_preset(other) || *self.known.entry((layout.id.as_str(), other.bounds().0))
-            .or_insert_with(|| design.masters.iter().find(|master| master.id == layout.master_id).is_some_and(|master| as_put(page, master, Some(layout), other))))
+            .or_insert_with(|| design.master_of(layout).is_some_and(|master| as_put(page, master, Some(layout), other))))
     }
 
     /// Moves the date, the footer and the number of a slide that follow its layout off the content that stands there, such as a chart that fills the page or a footer that was
@@ -772,7 +767,7 @@ pub(crate) fn complete(deck: &mut crate::model::Deck, slides: std::ops::Range<us
     let mut puts = Puts::new(design, deck.width, deck.height);
     for index in slides {
         let slide = &mut deck.slides[index];
-        let Some(layout) = layout_of(design, slide) else { continue; };
+        let Some(layout) = design.layout_or_first(slide.layout_id.as_deref()) else { continue; };
         let shown = |template: &&Element| !offered(template) && !matches!(template, Element::Text { text, .. } if text.is_empty()) && wanted(layout, template);
         let mut missing: Vec<&Element> = ORDER.into_iter().filter(|kind| !has_kind(&slide.elements, *kind)).filter_map(|kind| furniture(&layout.elements, kind).filter(shown)).collect();
         let (first, brought) = (slide.elements.len(), kept(slide));
@@ -1074,7 +1069,7 @@ pub(crate) fn step_back(deck: &mut crate::model::Deck) -> Result<Moved> {
     let mut puts = Puts::new(design, deck.width, deck.height);
     let stand = |element: &Element| (frame(element), match element { Element::Text { format, .. } => (format.alignment, format.vertical), _ => Default::default() });
     for slide in &mut deck.slides {
-        let Some(layout) = layout_of(design, slide) else { continue; };
+        let Some(layout) = design.layout_or_first(slide.layout_id.as_deref()) else { continue; };
         let mut moved: Vec<(usize, &Element)> = Vec::new();
         for (at, element) in slide.elements.iter().enumerate().filter(|(_, element)| special(element).is_some() && !follows(element)) {
             let template = layout.elements.iter().find(|template| special(template) == special(element));
@@ -1130,7 +1125,7 @@ pub(crate) fn step_aside_from(deck: &mut crate::model::Deck, moved: &Moved) {
         puts.known.extend(own.map(|element| ((layout.id.as_str(), element.bounds().0), true)));
     }
     for slide in &mut deck.slides {
-        let Some(layout) = layout_of(design, slide) else { continue; };
+        let Some(layout) = design.layout_or_first(slide.layout_id.as_deref()) else { continue; };
         let one = |element: &crate::model::Element| follows(element) && special(element).is_some_and(|placeholder| templates.contains(&(layout.id.clone(), placeholder.index)));
         if slide.elements.iter().any(one) { puts.settle(slide, layout); }
         for (_, was) in moved.were.iter().filter(|(owner, _)| *owner == slide.id) {
@@ -1186,7 +1181,7 @@ pub(crate) fn settle_added(design: &mut crate::design::Design, slides: &mut [cra
             let place = place(page, &design.masters[master], layout.map(|at| &design.layouts[at]), kind);
             let stays = place.holds(&element);
             if !stays { place.set(&mut element); }
-            room &= place.clear && !matches!(crate::layout::first_overflow(std::slice::from_ref(&element), &design.theme), Ok(Some(_)));
+            room &= place.clear && !matches!(crate::layout::first_overflow(std::slice::from_ref(&element), crate::design::master_theme(design, "preset-master")), Ok(Some(_)));
             list(design, master, layout).push(element.clone());
             if !stays { settled.push((index, element)); }
         }
@@ -1264,9 +1259,8 @@ pub fn set_design_field(mut deck: crate::model::Deck, field: DesignField) -> Res
     for layout in design.layouts.iter_mut().filter(|layout| layouts.contains(&layout.id)) {
         for element in layout.elements.iter_mut().filter(|element| counterpart(&layout.id, element)) { set_value_on(&format!("layout {}", layout.id), element, &text, native)?; }
     }
-    let default_layout = design.layouts.first().map(|layout| layout.id.as_str());
-    for slide in deck.slides.iter_mut().filter(|slide| slide.layout_id.as_deref().or(default_layout).is_some_and(|id| layouts.contains(id))) {
-        let layout = slide.layout_id.as_deref().or(default_layout).unwrap_or_default();
+    for slide in &mut deck.slides {
+        let Some(layout) = design.layout_or_first(slide.layout_id.as_deref()).map(|layout| layout.id.as_str()).filter(|id| layouts.contains(*id)) else { continue; };
         let before = footers.get(layout);
         let bound = |element: &Element| counterpart(layout, element)
             && before.is_none_or(|before| matches!(element, Element::Text { text, .. } if text == before));
@@ -1337,8 +1331,8 @@ pub(crate) fn propagate_defaults(previous: Option<&crate::design::Design>, deck:
         }
     }
     for slide in &mut deck.slides {
-        let id = slide.layout_id.as_ref().or_else(|| design.layouts.first().map(|layout| &layout.id));
-        if let (Some(old), Some(new)) = (previous.layouts.iter().find(|layout| Some(&layout.id) == id), design.layouts.iter().find(|layout| Some(&layout.id) == id)) {
+        let Some(new) = design.layout_or_first(slide.layout_id.as_deref()) else { continue; };
+        if let Some(old) = previous.layouts.iter().find(|layout| layout.id == new.id) {
             propagate(&old.elements, &new.elements, &mut slide.elements)?;
         }
     }

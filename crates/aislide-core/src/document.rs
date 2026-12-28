@@ -1104,6 +1104,34 @@ mod tests {
         assert_eq!(rounded(json!(file.slides[0].elements[..2])), rounded(json!(document.deck.slides[0].elements[..2])));
     }
 
+    /// What is scaled beside a new group is written in the XML of its file by the rules of the model: a line stops at the widths that it can have, and the room of
+    /// a bullet and the tabs go with the letters, not with the width of the frame.
+    #[test]
+    fn a_document_of_the_first_reading_scales_lines_and_indents_as_the_model_does() {
+        use crate::model::Element;
+        let look = r#"<a:solidFill><a:srgbClr val="DDEEFF"/></a:solidFill>"#;
+        let line = |width: u32| format!(r#"<a:ln w="{width}"><a:solidFill><a:srgbClr val="123456"/></a:solidFill></a:ln>"#);
+        let indented = r#"<a:pPr marL="190500" indent="-190500"><a:tabLst><a:tab pos="381000" algn="l"/></a:tabLst></a:pPr>"#;
+        let words = format!(r#"<p:txBody><a:bodyPr/><a:lstStyle/><a:p>{indented}<a:r><a:rPr lang="en-US" sz="2400"/><a:t>Words</a:t></a:r></a:p></p:txBody>"#);
+        let connector = format!(r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="3" name="Line 3"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="952500" y="952500"/><a:ext cx="1905000" cy="952500"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom>{}</p:spPr></p:cxnSp>"#, line(9_525));
+        let bytes = drawn(&(boxed(2, "", "rect", &format!("{look}{}", line(95_250)), "", &words) + &connector + &boxed(4, r#" txBox="1""#, "rect", "", "", &words) + &boxed(5, "", "roundRect", look, "", WORDS) + &boxed(6, "", "ellipse", look, "", WORDS)), &[]);
+        let document = opened_before(&bytes, |deck| {
+            let elements = &mut deck.slides[0].elements;
+            assert!(matches!(&elements[..3], [Element::Shape { .. }, Element::Connector { .. }, Element::Text { .. }]), "{elements:?}");
+            for (element, scale) in elements.iter_mut().zip([[3.0, 3.0], [0.4, 0.4], [2.0, 1.0]]) {
+                let (_, x, y, ..) = element.bounds();
+                crate::selection::transform(element, [x, y], [x, y], scale).unwrap();
+            }
+            assert!(matches!(&elements[..2], [Element::Shape { stroke_width: thick, .. }, Element::Connector { stroke_width: thin, .. }] if (*thick, *thin) == (20.0, 0.5)), "{elements:?}");
+            let mut children = elements.split_off(3);
+            for child in &mut children { if let Element::Shape { x, y, .. } = child { (*x, *y) = (0.0, 0.0); } }
+            elements.push(Element::Group { id: "group".into(), x: 100.0, y: 100.0, width: 200.0, height: 100.0, view_width: 200.0, view_height: 100.0, children, visual: None });
+        });
+        verify(&document).unwrap();
+        let xml = slide_xml(&document);
+        for written in [line(190_500), line(4_763), indented.to_owned()] { assert!(xml.contains(&written), "{written}\n{xml}"); }
+    }
+
     /// An earlier version read a color of a theme without what the file changes of it, and left the change with a new color. The old color is
     /// no edit now, and a new color takes the place of the whole one.
     #[test]

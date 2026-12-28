@@ -14,7 +14,7 @@ use crate::{
     export_static::RenderWarning,
     line_ends::{anew, divided, same_fonts},
     model::{Deck, Element, TextFormat},
-    rich_text::{append, bare, paragraphs, RichParagraph, RunStyle, Spacing},
+    rich_text::{append, bare, paragraphs, RichParagraph, RunStyle},
     Error, Result,
 };
 
@@ -168,7 +168,7 @@ impl Text<'_> {
         *font_size = (framed * self.by).min(LARGEST);
         let mut next = next.into_iter();
         for line in &mut lines {
-            if let Some(Spacing::Points(value)) = &mut line.line_spacing { *value = ((f64::from(*value) * to / self.size).round() as u32).clamp(1, 158_400); }
+            if let Some(spacing) = &mut line.line_spacing { *spacing = spacing.scaled(to / self.size, 1); }
             let mut runs = Vec::new();
             for run in &line.runs {
                 for character in run.text.chars() {

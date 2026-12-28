@@ -66,7 +66,7 @@ fn scale_templates(design: &mut Design, factors: (f64, f64), uniform: f64, least
     for elements in design.masters.iter_mut().map(|master| &mut master.elements).chain(design.layouts.iter_mut().map(|layout| &mut layout.elements)) {
         for element in elements {
             let least = least(element);
-            scale_elements_with_styles(std::slice::from_mut(element), factors, uniform);
+            crate::scaling::scale(element, factors, uniform);
             limit_font_sizes(std::slice::from_mut(element), least);
         }
     }
@@ -133,7 +133,10 @@ pub(crate) fn to_usual(deck: &Deck) -> Deck {
     let (factors, uniform) = ((1.0 / across, 1.0 / down), 1.0 / across.min(down));
     let mut usual = deck.clone();
     (usual.width, usual.height) = USUAL;
-    for slide in &mut usual.slides { scale_elements_with_styles(&mut slide.elements, factors, uniform); hold_font_sizes(&mut slide.elements, *RUN_SIZES.start()); }
+    for slide in &mut usual.slides {
+        for element in &mut slide.elements { crate::scaling::scale(element, factors, uniform); }
+        hold_font_sizes(&mut slide.elements, *RUN_SIZES.start());
+    }
     if let Some(design) = &mut usual.design { scale_templates(design, factors, uniform, |_| *RUN_SIZES.start()); }
     // Sizes are compared with those of the templates there, and 56 px must not come back as 56.00000000000001.
     let elements = usual.slides.iter_mut().map(|slide| &mut slide.elements);
@@ -265,7 +268,7 @@ fn set_font_sizes(elements: &mut [Element], change: &dyn Fn(f64, std::ops::Range
 }
 
 fn scale_elements(elements: &mut [Element], factors: (f64, f64)) {
-    scale_elements_with_styles(elements, factors, factors.0.min(factors.1));
+    for element in elements { crate::scaling::scale(element, factors, factors.0.min(factors.1)); }
 }
 
 /// The frame of an element, to change it.
@@ -281,56 +284,6 @@ fn sides(element: &mut Element) -> [&mut f64; 4] {
 
 fn set_sides(element: &mut Element, place: [f64; 4]) {
     for (side, value) in sides(element).into_iter().zip(place) { *side = value; }
-}
-
-/// Scales the frames by `factors` and with them what is measured against a frame, as the padding of a text is. Everything that would look
-/// stretched, like text and lines, takes the `uniform` factor.
-fn scale_elements_with_styles(elements: &mut [Element], factors: (f64, f64), uniform: f64) {
-    for element in elements {
-        let place = crate::model::placed(element, factors);
-        // What is measured along the sides of an object on its side takes the factors of these.
-        let factors = if crate::native::lies_on_side(crate::model::turn(element), factors) { (factors.1, factors.0) } else { factors };
-        set_sides(element, place);
-        match element {
-            Element::Text { font_size, format, .. } | Element::Shape { font_size, format, .. } => {
-                crate::rich_text::scale_frame(font_size, &format.paragraphs, uniform);
-                scale_paragraphs(&mut format.paragraphs, uniform);
-                if let Some(padding) = &mut format.padding { padding.scale(factors.0, factors.1); }
-            }
-            Element::Table { width, height, font_size, format, .. } => {
-                *font_size *= uniform;
-                format.follow_frame(*width, *height);
-                format.scale_cells(factors.0, factors.1, uniform);
-                for text in format.cell_texts() { scale_paragraphs(&mut text.paragraphs, uniform); }
-            }
-            Element::Chart { options, .. } => if let Some(style) = &mut options.style { style.text_size = (style.text_size * uniform).clamp(8.0, 40.0); },
-            Element::Group { view_width, view_height, children, .. } => {
-                // The size of a group within itself goes along, so that it stays as large as its frame. PowerPoint leaves text and lines alone
-                // where the two differ, and a preview would scale the text a second time.
-                let view = (*view_width * factors.0, *view_height * factors.1);
-                let factors = if [view.0, view.1].iter().all(|size| (1.0..=4096.0).contains(size)) { (*view_width, *view_height) = view; factors } else { (1.0, 1.0) };
-                scale_elements_with_styles(children, factors, uniform);
-            }
-            _ => {}
-        }
-        // A line stops at the ends of the range that it can have, as a line of a file does that is thinner or thicker.
-        match element {
-            Element::Shape { stroke_width, .. } | Element::Polygon { stroke_width, .. } => *stroke_width = (*stroke_width * uniform).min(20.0),
-            Element::Connector { stroke_width, .. } => *stroke_width = (*stroke_width * uniform).clamp(0.5, 20.0),
-            _ => {}
-        }
-    }
-}
-
-fn scale_paragraphs(paragraphs: &mut [crate::rich_text::RichParagraph], uniform: f64) {
-    for paragraph in paragraphs {
-        for run in &mut paragraph.runs { if let Some(size) = &mut run.style.font_size { crate::rich_text::scale_run(size, uniform); } }
-        for value in [&mut paragraph.margin_left, &mut paragraph.indent].into_iter().flatten() { *value = (f64::from(*value) * uniform).round() as i32; }
-        for tab in &mut paragraph.tabs { tab.position = (f64::from(tab.position) * uniform).round() as i32; }
-        for spacing in [&mut paragraph.line_spacing, &mut paragraph.space_before, &mut paragraph.space_after].into_iter().flatten() {
-            if let crate::rich_text::Spacing::Points(value) = spacing { *value = (f64::from(*value) * uniform).round() as u32; }
-        }
-    }
 }
 
 pub(crate) fn physical_size(package: &Package, main: &str) -> Result<(u64, u64)> {

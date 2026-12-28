@@ -218,7 +218,7 @@ pub fn apply_format(mut deck: Deck, slide_id: &str, ids: &[String], style: &Form
     if let FormatSnapshot::Text(style) = style { return apply_text(deck,slide_id,ids,style); }
     let FormatSnapshot::Object(style) = style else { unreachable!() };
     if ids.is_empty() || ids.len() > 128 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() { return Err(Error::Limit("format painter requires 1-128 unique targets".into())); }
-    let page = deck.slides.iter().find(|slide| slide.id == slide_id).map(|slide| (crate::design::slide_theme(slide, deck.design.as_ref()).cloned().unwrap_or_default(), crate::design::rendered_background(slide, deck.design.as_ref()).to_owned())).unwrap_or_default();
+    let page = deck.slides.iter().find(|slide| slide.id == slide_id).map(|slide| (crate::design::slide_theme(slide, deck.design.as_ref()).cloned().unwrap_or_default(), crate::design::slide_background(slide, deck.design.as_ref()).to_owned())).unwrap_or_default();
     let slide = deck.slides.iter_mut().find(|slide| slide.id == slide_id).ok_or_else(|| Error::Invalid("format target slide not found".into()))?;
     for id in ids {
         let element = slide.elements.iter_mut().find(|element| element.bounds().0 == id).ok_or_else(|| Error::Invalid(format!("format target not found: {id}")))?;

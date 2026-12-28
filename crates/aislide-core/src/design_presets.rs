@@ -410,8 +410,7 @@ pub(crate) fn settle_ink(deck: &mut Deck, previous: &Design) -> Result<()> {
     }
     for page in 0..deck.slides.len() {
         let slide = &mut deck.slides[page];
-        let layout = match &slide.layout_id { Some(id) => design.layouts.iter().find(|layout| &layout.id == id), None => design.layouts.first() };
-        let Some((layout, (had, now))) = layout.and_then(|layout| Some((layout, inks.get(&layout.master_id)?))) else { continue; };
+        let Some((layout, (had, now))) = design.layout_or_first(slide.layout_id.as_deref()).and_then(|layout| Some((layout, inks.get(&layout.master_id)?))) else { continue; };
         for element in &mut slide.elements { crate::design::follow(element, layout); }
         if had != now {
             for element in &mut slide.elements {

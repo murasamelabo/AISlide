@@ -190,11 +190,8 @@ pub(crate) fn render_layers(deck: &Deck, page_index: usize) -> Result<Vec<(Strin
 /// The master, layout and slide content of `slide` in the order they are painted. A slide that hides the background graphics shows neither the
 /// shapes of its master nor those of its layout; a layout that hides them shows its own.
 pub(crate) fn slide_layers<'a>(deck: &'a Deck, slide: &'a crate::model::Slide) -> Vec<(String, &'a [Element])> {
-    let layout = deck.design.as_ref().and_then(|design| {
-        slide.layout_id.as_ref().and_then(|id| design.layouts.iter().find(|layout| &layout.id == id))
-            .or_else(|| design.layouts.first())
-    });
-    let master = layout.and_then(|layout| deck.design.as_ref()?.masters.iter().find(|master| master.id == layout.master_id));
+    let layout = deck.design.as_ref().and_then(|design| design.layout_or_first(slide.layout_id.as_deref()));
+    let master = deck.design.as_ref().zip(layout).and_then(|(design, layout)| design.master_of(layout));
     master.filter(|_| !slide.hide_master_graphics && !layout.is_some_and(|layout| layout.hides_master())).map(|master| (format!("master:{}", master.id), master.elements.as_slice())).into_iter()
         .chain(layout.filter(|_| !slide.hide_master_graphics).map(|layout| (format!("layout:{}", layout.id), layout.elements.as_slice())))
         .chain(std::iter::once(("slide".into(), slide.elements.as_slice()))).collect()
@@ -341,7 +338,7 @@ pub(crate) fn render_with_effect_policy(
         .writer
         .write_attribute("viewBox", &format!("0 0 {} {}", deck.width, deck.height));
     if !transparent {
-        let background = crate::design::rendered_background(slide, deck.design.as_ref());
+        let background = crate::design::slide_background(slide, deck.design.as_ref());
         scene.rectangle(
             [0.0, 0.0, deck.width as f64, deck.height as f64],
             &scene.color(background),

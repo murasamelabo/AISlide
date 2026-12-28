@@ -61,7 +61,7 @@ fn import_layout(
     used: &mut BTreeSet<String>,
     prefix: &str,
 ) -> Result<String> {
-    let master = source.masters.iter().find(|master| master.id == layout.master_id)
+    let master = source.master_of(layout)
         .ok_or_else(|| Error::Invalid("source layout master missing".into()))?;
     let theme = crate::design::master_theme(source, &master.id);
     let key = master_key(master, theme)?;
@@ -205,10 +205,7 @@ pub fn import(
     let mut layout_mapping: BTreeMap<String, String> = BTreeMap::new();
     let mut imported = Vec::with_capacity(selected.len());
     for slide in selected {
-        let layout = match &slide.layout_id {
-            Some(id) => source_design.layouts.iter().find(|layout| &layout.id == id),
-            None => source_design.layouts.first(),
-        }.ok_or_else(|| Error::Invalid("selected source slide layout missing".into()))?;
+        let layout = source_design.layout_or_first(slide.layout_id.as_deref()).ok_or_else(|| Error::Invalid("selected source slide layout missing".into()))?;
         let layout_id = match layout_mapping.get(&layout.id) {
             Some(id) => id.clone(),
             None => {

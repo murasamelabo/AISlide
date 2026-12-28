@@ -171,9 +171,9 @@ impl Look {
     /// stays within those that a run can have.
     fn scaled(mut self, factor: f64) -> Self {
         let measure = |value: i32| (f64::from(value) * factor).round() as i32;
-        let spacing = |spacing: Option<Spacing>| spacing.map(|spacing| match spacing { Spacing::Points(value) => Spacing::Points((f64::from(value) * factor).round() as u32), percent => percent });
+        let spacing = |spacing: Option<Spacing>, least: u32| spacing.map(|spacing| spacing.scaled(factor, least));
         (self.margin, self.indent) = (measure(self.margin), measure(self.indent));
-        (self.line, self.before, self.after) = (spacing(self.line), spacing(self.before), spacing(self.after));
+        (self.line, self.before, self.after) = (spacing(self.line, 1), spacing(self.before, 0), spacing(self.after, 0));
         for tab in &mut self.tabs { tab.position = measure(tab.position); }
         self.run.font_size = self.run.font_size.map(|size| (size * factor).clamp(8.0, 400.0));
         self
