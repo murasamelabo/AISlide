@@ -1175,6 +1175,33 @@ test('issue22 MCP discovers bounded metadata detach without raw patch paths', as
   });
 });
 
+test('MCP answers of all kinds of edits carry what the core said about the edit', async () => {
+  await feedbackMcpFixture(async ({ call, fixture }) => {
+    const { deck_id } = await call('create_presentation', { title: 'Synthetic notices' });
+    const warnings = [{ code: 'MANAGED_PART_STALE', page_index: 0, element_id: 'part', scope: 'slide', message: 'Synthetic stale part' }];
+    const removed = [{ slide_id: 'slide-1', requested: ['shape'], cascaded: [] }];
+    const dropped = [{ slide_id: 'slide-1', part_id: 'part', element_id: 'child', kind: 'accessibility', reason: 'Synthetic reason' }];
+    const said = { render_warnings: warnings, diagnostics: { status: 'complete', findings: [] }, removed, dropped_review: dropped };
+    fixture.onRequest = async request => ({ document: { ...request.document, revision: request.document.revision + 1, hash: 'b'.repeat(64) }, receipt: { inverse: [] }, ...said });
+    const graph = { version: 1, title: '', show_title: false, columns: 2, nodes: [{ id: 'source', label: 'Source' }, { id: 'target', label: 'Target' }], edges: [{ id: 'flow', source: 'source', target: 'target' }] };
+    let revision = 0;
+    for (const [tool, input] of [
+      ['compose_slide', { slide_id: 'slide-1', id: 'c', spec: { title: 'Synthetic flow', blocks: [{ kind: 'graph', input: graph }] } }],
+      ['apply_text_assist', { slide_id: 'slide-1', id: 'text', expected_text: 'Before', candidate: { text: 'After', source_sha256: 'c'.repeat(64) } }],
+      ['apply_transaction', { operations: [{ op: 'replace', path: '/deck/title', value: 'Other' }] }],
+      ['edit_elements', { slide_id: 'slide-1', operations: [{ op: 'remove', id: 'shape' }] }],
+      ['update_notes', { slide_id: 'slide-1', notes: 'Synthetic notes' }],
+    ]) {
+      const answer = await call(tool, { deck_id, expected_revision: revision++, ...input });
+      const at = { revision, hash: 'b'.repeat(64), status: 'complete' };
+      assert.deepEqual([answer.revision, answer.hash], [revision, at.hash], tool);
+      assert.deepEqual([answer.renderWarnings, answer.graphDiagnostics, answer.removedElements, answer.droppedReview], [{ ...at, warnings }, { ...at, findings: [] }, { ...at, removed }, { ...at, dropped }], tool);
+    }
+    delete said.render_warnings; delete said.diagnostics; delete said.removed; delete said.dropped_review;
+    assert.deepEqual(Object.keys(await call('update_notes', { deck_id, expected_revision: revision, slide_id: 'slide-1', notes: 'Other notes' })), ['deck_id', 'revision', 'hash']);
+  });
+});
+
 test('issue16 MCP returns creation effect warnings outside graph diagnostics', async () => {
   await feedbackMcpFixture(async ({ call, fixture }) => {
     const created = await call('create_presentation', { title: 'Synthetic effects' });

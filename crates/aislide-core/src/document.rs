@@ -526,8 +526,15 @@ pub fn transact_verified(document: Verified<'_>, transaction: Transaction) -> Re
     transact_settled(document, transaction, |_, _| {})
 }
 
-/// `transact_verified` with one more step over the edited document before it is checked and sealed: `settle(previous, next)`.
+/// `transact_verified` with one more step over the edited document before it is checked and sealed: `settle(previous, next)`. Its answer names the
+/// managed parts that the edit has made stale, other than by the size of their page.
 pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction, settle: impl Fn(&Document, &mut Document)) -> Result<TransactionResult> {
+    let mut result = settled(document, transaction, settle)?;
+    crate::notices::warn_of_stale_parts(document.document(), &mut result);
+    Ok(result)
+}
+
+fn settled(document: Verified<'_>, transaction: Transaction, settle: impl Fn(&Document, &mut Document)) -> Result<TransactionResult> {
     use crate::selection::Resizing;
     let once = |resizing: Option<Resizing>, lines: bool| {
         let (resized, set) = (std::cell::Cell::new(false), std::cell::Cell::new(false));

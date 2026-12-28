@@ -1,4 +1,4 @@
-﻿use crate::{document::{self, Document, Transaction, TransactionResult, Verified}, export_static::Owner, model::Deck, text_ops, Error, Result};
+﻿use crate::{document::{self, Document, Transaction, TransactionResult, Verified}, export_static::{Owner, RenderWarning}, model::Deck, notices::{self, Said}, text_ops, Error, Result};
 use serde_json::json;
 use serde::{Deserialize, Serialize};
 use crate::{model::{Element, element_list}, rich_text::{RichParagraph, RunStyle}, selection::{ElementBundle, SelectionOperation, SelectionEffects}, table_format::{self, TableFormat, TableFormatPatch, CellStyle, CellStylePatch, MergeRegion}};
@@ -113,72 +113,19 @@ pub fn refresh_fields_with_options(document: &Document, expected_revision: u64, 
     replace_deck(verified, expected_revision, deck)
 }
 
-fn overflow_warnings_for_targets(deck: &Deck, targets: &[(usize, String)]) -> Result<Vec<crate::export_static::RenderWarning>> {
-    if targets.is_empty() { return Ok(Vec::new()); }
-    let mut by_page: std::collections::BTreeMap<usize, std::collections::BTreeSet<&str>> = std::collections::BTreeMap::new();
-    for (page, id) in targets { by_page.entry(*page).or_default().insert(id.as_str()); }
-    let mut warnings = Vec::new();
-    for (page, ids) in by_page {
-        let Some(slide) = deck.slides.get(page) else { continue; };
-        let single = Deck { slides: vec![slide.clone()], ..deck.clone() };
-        let report = crate::layout::measure_visible_layout(&single)?;
-        for measurement in report.measurements {
-            if !measurement.overflow { continue; }
-            let matched = ids.iter().any(|id| measurement.element_id == *id || measurement.element_id.starts_with(&format!("{id}[")));
-            if !matched { continue; }
-            warnings.push(crate::export_static::RenderWarning {
-                code: "TEXT_OVERFLOW".into(),
-                page_index: page,
-                element_id: measurement.element_id.clone(),
-                element_ids: Vec::new(),
-                scope: Some("slide".into()),
-                message: format!("{} / {} needs {:.1}px height in a {:.1}px frame (blocks project export until shortened or resized)", measurement.slide_id, measurement.element_id, measurement.measured_height, measurement.height),
-            });
-        }
-    }
-    Ok(warnings)
-}
-
-fn newly_stale_parts(before: &Document, after: &Document) -> Vec<text_ops::StalePartNotice> {
-    let was_stale: std::collections::BTreeSet<(&str, &str)> = before.parts.iter()
-        .filter(|part| part.edited())
-        .map(|part| (part.slide_id.as_str(), part.element_id.as_str()))
-        .collect();
-    after.parts.iter()
-        .filter(|part| part.edited() && !was_stale.contains(&(part.slide_id.as_str(), part.element_id.as_str())))
-        .map(|part| text_ops::StalePartNotice { slide_id: part.slide_id.clone(), part_id: part.element_id.clone() })
-        .collect()
-}
-
-fn append_stale_part_warnings(deck: &Deck, stale: &[text_ops::StalePartNotice], out: &mut Vec<crate::export_static::RenderWarning>) {
-    for entry in stale {
-        let page_index = deck.slides.iter().position(|slide| slide.id == entry.slide_id).unwrap_or(0);
-        out.push(crate::export_static::RenderWarning {
-            code: "MANAGED_PART_STALE".into(),
-            page_index,
-            element_id: entry.part_id.clone(),
-            element_ids: Vec::new(),
-            scope: Some("slide".into()),
-            message: format!("Managed part '{}' on slide '{}' became stale after direct text edit; update_part will reject until undone or detached (use skip_managed_parts: true or update_part to keep parts managed)", entry.part_id, entry.slide_id),
-        });
-    }
-}
-
 pub fn replace_text(document: &Document, expected_revision: u64, options: &text_ops::ReplaceOptions) -> Result<TransactionResult> {
     let verified = check(document, expected_revision)?;
     let (mut next_deck, mut report, edited_targets) = text_ops::replace_with_report(document.deck.clone(), &document.parts, options)?;
     crate::line_ends::follow(&document.deck, &mut next_deck)?;
     let mut result = replace_deck(verified, expected_revision, next_deck)?;
     // A text that shrinks to fit its frame has its new scale only now.
-    let overflow = overflow_warnings_for_targets(&result.document.deck, &edited_targets)?;
+    let overflow = notices::overflow(&result.document.deck, &edited_targets)?;
     if options.on_overflow == text_ops::OverflowPolicy::Error && !overflow.is_empty() {
         let details = overflow.iter().map(|w| format!("{} ({})", w.element_id, w.message)).collect::<Vec<_>>().join("; ");
         return Err(Error::Invalid(format!("replace_text rejected by on_overflow=error due to TEXT_OVERFLOW: {details}")));
     }
-    let stale = newly_stale_parts(document, &result.document);
-    append_stale_part_warnings(&result.document.deck, &stale, &mut result.render_warnings);
     result.render_warnings.extend(overflow);
-    report.stale_parts = stale;
+    report.stale_parts = notices::stale_parts(document, &result.document);
     result.text_replace = Some(report);
     Ok(result)
 }
@@ -189,12 +136,12 @@ pub fn replace_font(document: &Document, expected_revision: u64, from: &str, to:
     let refusal = match replace_deck(verified, expected_revision, next.clone()) { Err(Error::Unsupported(message)) => message, done => return done };
     let kept = keep_refused(document, &mut next)?;
     if kept.is_empty() { return Err(Error::Unsupported(refusal)); }
-    let mut result = replace_deck(verified, expected_revision, next)?;
-    result.render_warnings.extend(kept.into_iter().take(256).map(|(page_index, element_id, owner)| crate::export_static::RenderWarning {
+    let result = replace_deck(verified, expected_revision, next)?;
+    let notices = kept.into_iter().take(256).map(|(page_index, element_id, owner)| RenderWarning {
         message: format!("PowerPoint gave the text of {element_id} {} formatting that AISlide cannot write anew, so it keeps the font {from}; change it in PowerPoint", owner.words),
         code: "FONT_TEXT_KEPT".into(), page_index, element_id, element_ids: Vec::new(), scope: Some(owner.scope),
-    }));
-    Ok(result)
+    }).collect();
+    notices::answer(result, Said { notices, ..Default::default() })
 }
 
 /// Puts the texts of an opened file back as they were for which a save refuses what `next` makes of them, because PowerPoint has given them something that
@@ -268,14 +215,11 @@ pub fn apply_format(document: &Document, expected_revision: u64, slide_id: &str,
     let verified = check(document, expected_revision)?;
     let deck = crate::proofing::apply_format(document.deck.clone(), slide_id, ids, style)?;
     let mixed = crate::proofing::mixed_text_targets(&document.deck, slide_id, ids, style);
-    let mut result = replace_deck(verified, expected_revision, deck)?;
-    if let Some(page_index) = document.deck.slides.iter().position(|slide| slide.id == slide_id) {
-        result.render_warnings.extend(mixed.into_iter().map(|element_id| crate::export_static::RenderWarning {
-            code: "FORMAT_PAINTER_RUNS_UNIFIED".into(), page_index, element_id, element_ids: Vec::new(), scope: Some("slide".into()),
-            message: "Text format painting unifies supplied style properties across mixed runs. For appearance-only edits, use kind:\"filled\" or apply_operations set_surface/set_effects to retain rich text formatting.".into(),
-        }));
-    }
-    Ok(result)
+    let result = replace_deck(verified, expected_revision, deck)?;
+    let page_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).unwrap_or(0);
+    let notices = mixed.into_iter().map(|element_id| RenderWarning::on_slide("FORMAT_PAINTER_RUNS_UNIFIED", page_index, element_id,
+        "Text format painting unifies supplied style properties across mixed runs. For appearance-only edits, use kind:\"filled\" or apply_operations set_surface/set_effects to retain rich text formatting.".into())).collect();
+    notices::answer(result, Said { notices, ..Default::default() })
 }
 
 pub fn set_proofing_language(document: &Document, expected_revision: u64, slide_id: &str, id: &str, language: &str) -> Result<TransactionResult> {
@@ -300,30 +244,18 @@ pub fn set_proofing_language(document: &Document, expected_revision: u64, slide_
 pub fn replace_text_content(document: &Document, expected_revision: u64, slide_id: &str, id: &str, text: String) -> Result<TransactionResult> {
     let page_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).unwrap_or(0);
     let mut style_warnings = Vec::new();
-    let mut result = update_element(document, expected_revision, slide_id, id, |element| {
+    let result = update_element(document, expected_revision, slide_id, id, |element| {
         let (updated, warnings) = crate::rich_text::replace_text_content_with_warnings(element, text)?;
         style_warnings = warnings;
         Ok(updated)
     })?;
-    for warning in style_warnings {
-        result.render_warnings.push(crate::export_static::RenderWarning {
-            code: "RICH_TEXT_STYLE_INHERITED".into(),
-            page_index,
-            element_id: id.into(),
-            element_ids: Vec::new(),
-            scope: Some("slide".into()),
-            message: warning.message,
-        });
-    }
-    let stale = newly_stale_parts(document, &result.document);
-    append_stale_part_warnings(&result.document.deck, &stale, &mut result.render_warnings);
-    result.render_warnings.extend(overflow_warnings_for_targets(&result.document.deck, &[(page_index, id.to_owned())])?);
-    Ok(result)
+    let mut said = Said::default();
+    said.words(slide_id, page_index, id, style_warnings);
+    notices::answer(result, said)
 }
 
 pub fn update_paragraphs(document: &Document, expected_revision: u64, slide_id: &str, id: &str, mut paragraphs: Vec<RichParagraph>) -> Result<TransactionResult> {
-    let page_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).unwrap_or(0);
-    let mut result = update_element(document, expected_revision, slide_id, id, |mut element| {
+    let result = update_element(document, expected_revision, slide_id, id, |mut element| {
         crate::rich_text::validate_paragraphs(&paragraphs)?;
         let (text, format) = match &mut element {
             Element::Text { text, format, .. } | Element::Shape { text, format, .. } => (text, format),
@@ -336,10 +268,7 @@ pub fn update_paragraphs(document: &Document, expected_revision: u64, slide_id: 
         crate::rich_text::validate_element(&element)?;
         Ok(element)
     })?;
-    let stale = newly_stale_parts(document, &result.document);
-    append_stale_part_warnings(&result.document.deck, &stale, &mut result.render_warnings);
-    result.render_warnings.extend(overflow_warnings_for_targets(&result.document.deck, &[(page_index, id.to_owned())])?);
-    Ok(result)
+    notices::answer(result, Said { texts: [(slide_id.to_owned(), id.to_owned())].into(), ..Default::default() })
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -360,8 +289,8 @@ pub enum TableOperation {
 
 pub fn edit_table(document: &Document, expected_revision: u64, slide_id: &str, id: &str, operations: Vec<TableOperation>) -> Result<TransactionResult> {
     let page_index = document.deck.slides.iter().position(|slide| slide.id == slide_id).unwrap_or(0);
-    let mut warnings: Vec<crate::export_static::RenderWarning> = Vec::new();
-    let mut result = update_element(document, expected_revision, slide_id, id, |mut element| {
+    let mut notices = Vec::new();
+    let result = update_element(document, expected_revision, slide_id, id, |mut element| {
         if operations.is_empty() || operations.len() > 128 { return Err(Error::Limit("table editing requires 1-128 operations".into())); }
         for operation in operations {
             element = match operation {
@@ -373,14 +302,8 @@ pub fn edit_table(document: &Document, expected_revision: u64, slide_id: &str, i
                         for cell in &before_cells {
                             let cleared = table_format::cleared_cell_style_fields(&cell.style, &after.cell_style(cell.row, cell.column));
                             if !cleared.is_empty() {
-                                warnings.push(crate::export_static::RenderWarning {
-                                    code: "TABLE_STYLE_CLEARED".into(),
-                                    page_index,
-                                    element_id: format!("{id}[{},{}]", cell.row, cell.column),
-                                    element_ids: Vec::new(),
-                                    scope: Some("slide".into()),
-                                    message: format!("replace_format cleared explicit style properties on cell ({}, {}): {}", cell.row, cell.column, cleared.join(", ")),
-                                });
+                                notices.push(RenderWarning::on_slide("TABLE_STYLE_CLEARED", page_index, format!("{id}[{},{}]", cell.row, cell.column),
+                                    format!("replace_format cleared explicit style properties on cell ({}, {}): {}", cell.row, cell.column, cleared.join(", "))));
                             }
                         }
                     }
@@ -393,14 +316,8 @@ pub fn edit_table(document: &Document, expected_revision: u64, slide_id: &str, i
                     if let Element::Table { format: after, .. } = &next {
                         let cleared = table_format::cleared_cell_style_fields(&before_style, &after.cell_style(row, column));
                         if !cleared.is_empty() {
-                            warnings.push(crate::export_static::RenderWarning {
-                                code: "TABLE_STYLE_CLEARED".into(),
-                                page_index,
-                                element_id: format!("{id}[{row},{column}]"),
-                                element_ids: Vec::new(),
-                                scope: Some("slide".into()),
-                                message: format!("replace_cell_style cleared explicit style properties on cell ({row}, {column}): {}", cleared.join(", ")),
-                            });
+                            notices.push(RenderWarning::on_slide("TABLE_STYLE_CLEARED", page_index, format!("{id}[{row},{column}]"),
+                                format!("replace_cell_style cleared explicit style properties on cell ({row}, {column}): {}", cleared.join(", "))));
                         }
                     }
                     next
@@ -416,8 +333,7 @@ pub fn edit_table(document: &Document, expected_revision: u64, slide_id: &str, i
         }
         Ok(element)
     })?;
-    result.render_warnings.extend(warnings);
-    Ok(result)
+    notices::answer(result, Said { notices, ..Default::default() })
 }
 
 pub fn resize_canvas(document: &Document, expected_revision: u64, width: u32, height: u32, mode: crate::canvas::ResizeMode) -> Result<TransactionResult> {

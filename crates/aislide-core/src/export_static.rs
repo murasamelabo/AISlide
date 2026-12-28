@@ -515,6 +515,13 @@ pub struct RenderWarning {
     pub message: String,
 }
 
+impl RenderWarning {
+    /// A warning about one element of a slide.
+    pub(crate) fn on_slide(code: &str, page_index: usize, element_id: impl Into<String>, message: String) -> Self {
+        Self { code: code.into(), page_index, element_id: element_id.into(), element_ids: Vec::new(), scope: Some("slide".into()), message }
+    }
+}
+
 /// Where the elements stand that a warning is about: its `scope`, and the words for its message. A layout or a master is on several pages, and the
 /// `page_index` of its warning is only one of them.
 pub(crate) struct Owner { pub scope: String, pub words: String }

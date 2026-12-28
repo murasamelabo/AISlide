@@ -117,8 +117,7 @@ pub fn prepare_delivery(document: &Document, expected_revision: u64, expected_ha
             bundle.add("preview", suffix, &image.mime_type, pages, STANDARD.decode(&image.base64).map_err(|_| Error::Invalid("preview encoding".into()))?, Some((image.width, image.height)))?;
         }
     }
-    let mut warning_keys = BTreeSet::new();
-    render_warnings.retain(|warning| warning_keys.insert((warning.page_index, warning.element_id.clone(), warning.element_ids.clone(), warning.scope.clone(), warning.code.clone(), warning.message.clone())));
+    crate::notices::once(&mut render_warnings);
     if options.notes {
         let mut notes = format!("\u{feff}{}\n\nDocument: {}\nRevision: {}\nContent SHA-256: {}\n\nSpeaker notes and evidence are user-authored; not independently verified.\n", document.deck.title, document.id, document.revision, document.hash);
         for (index, slide) in document.deck.slides.iter().enumerate() {

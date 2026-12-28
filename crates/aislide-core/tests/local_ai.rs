@@ -100,3 +100,14 @@ fn real_u2netp_segments_a_synthetic_still_life() {
     assert_eq!(result.image.width,320);
     assert_eq!(result.image.mime_type,"image/png");
 }
+
+#[test]
+fn text_assist_says_that_the_new_words_do_not_fit() {
+    let mut deck = text_document()["deck"].clone();
+    (deck["slides"][0]["elements"][0]["width"], deck["slides"][0]["elements"][0]["height"]) = (json!(300), json!(80));
+    let document = execute_request(json!({"op":"new_document","id":"room","deck":deck})).unwrap();
+    let expected = document["deck"]["slides"][0]["elements"][0]["text"].as_str().unwrap();
+    let candidate = json!({"text":format!("This is a test.\nSecond paragraph{}.", " with many more words".repeat(8)),"source_sha256":format!("{:x}",Sha256::digest(expected.as_bytes()))});
+    let result = execute_request(json!({"op":"apply_text_assist","document":document,"expected_revision":0,"slide_id":"slide","id":"text","expected_text":expected,"candidate":candidate})).unwrap();
+    assert!(result["render_warnings"].as_array().unwrap().iter().any(|warning| warning["code"] == "TEXT_OVERFLOW" && warning["element_id"] == "text"), "{}", result["render_warnings"]);
+}

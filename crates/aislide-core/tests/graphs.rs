@@ -2734,3 +2734,17 @@ fn issue159_a_layout_that_reduces_a_detail_is_reported() {
         for code in ["GRAPH_NODE_DETAIL_SHRUNK", "GRAPH_NODE_LABEL_SHRUNK"] { assert_eq!(preflight_codes(document, code).len(), 1, "{code}"); }
     }
 }
+
+#[test]
+fn a_revision_keeps_the_diagnostics_of_the_diagram_that_it_leaves() {
+    let mut spec = boundary_feedback_graph();
+    let document = execute_request(json!({"op":"create_presentation","id":"revised-graph","title":"Diagnostics"})).unwrap();
+    let document = execute_request(json!({"op":"insert_graph","document":document,"expected_revision":0,"slide_id":"slide-1","id":"flow","spec":spec})).unwrap()["document"].clone();
+    spec["nodes"][0]["label"] = json!("Origin");
+    let mut request = json!({"op":"preview_slide_revision","document":document,"expected_revision":1,"expected_hash":document["hash"],"slide_id":"slide-1","edits":[{"op":"update_graph","id":"flow","spec":spec}]});
+    let preview = execute_request(request.clone()).unwrap();
+    request["op"] = json!("apply_slide_revision"); request["candidate_hash"] = preview["candidate_hash"].clone();
+    let applied = execute_request(request).unwrap();
+    assert!(applied["diagnostics"]["findings"].as_array().unwrap().iter().any(|finding| finding["code"] == "GRAPH_LABEL_BORDER_OVERLAP" && finding["graph_id"] == "flow"), "{}", applied["diagnostics"]);
+    assert_eq!(preview["diagnostics"], applied["diagnostics"]);
+}

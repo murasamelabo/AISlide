@@ -1485,7 +1485,7 @@ The shared core additionally exposes the following bounded read/preview/apply op
 | --- | --- | --- |
 | `preview_presentation` | `document`, optional `options:{page_indices,max_dimension,layout,max_output_bytes,format,overflow,preflight}` | `revision`, `hash`, requested/actual max dimension, quality-reduction flag, ordered page IDs/image coordinates, PNG/JPEG images with base64/size/SHA-256 and renderer warnings; with `preflight:true` also the preflight of the drawn pages |
 | `preflight_presentation` | `document`, optional `options:{page_indices,min_font_size,include_inherited,include_preview_notices}` | At most 256 findings with IDs/scopes/bounds/evidence/suggestions (`findings_left_out` counts the rest), and `design_advice`; no mutation |
-| `preview_slide_revision` | `document`, `expected_revision`, `expected_hash`, `slide_id`, `edits`, optional `max_dimension` | Base/candidate hashes, before/after previews, affected IDs and stale part/source impact; no mutation |
+| `preview_slide_revision` | `document`, `expected_revision`, `expected_hash`, `slide_id`, `edits`, optional `max_dimension` | Base/candidate hashes, before/after previews, affected IDs, stale part/source impact and what the edits have to say (`render_warnings`, `dropped_review`, `diagnostics`); no mutation |
 | `apply_slide_revision` | Same base and edits, plus `candidate_hash`, without `max_dimension` | Normal atomic transaction result with one inverse Undo receipt |
 
 Previews use the existing shared static renderer with 2MiB encoded/4MiB wire budgets, 160-1600px edges and 1-8 selected pages. `format` is `png` (default) or `jpeg` (quality 90, lossy). `overflow` is `shrink` (default) or `error`. Only encoded-byte overflow retries at the original size, then floor(75%) and floor(56.25%), minimum 160px, at most three distinct attempts. All pages are retained; other errors do not trigger retry. `requested_max_dimension`, `actual_max_dimension` and `quality_reduced` disclose dimension reduction, accompanied by `PREVIEW_DOWNSCALED`. JPEG selection itself is not a dimension reduction. Strict `overflow:"error"` forbids shrinking. Exhaustion returns suggestions, not partial pages or a promised resolution that will fit. Before/after images reserve 1MiB each. No network fetch, automatic font installation or file write is performed. Stale bindings are reported for inspection; export still rejects them. Diagnostics remain heuristics, not Office parity or full accessibility certification.
@@ -1718,9 +1718,25 @@ Typed `apply_operations`, including `add_elements`, returns optional
 `1280 / max(width,height)`, without rendering. If prediction exceeds its own
 analysis limit, `EFFECT_ANALYSIS_UNAVAILABLE` keeps the edit accepted and makes
 the missing analysis explicit; actual rendering still enforces that limit.
-SDK `session.renderWarnings` and MCP typed-edit responses expose a separate
-`renderWarnings:{revision,hash,status,warnings}` snapshot. Status is `complete`
-or `unavailable`; later accepted edits and Undo/Redo clear stale snapshots.
+
+Every edit except Undo and Redo also names the managed parts that it made stale
+(`MANAGED_PART_STALE`). `resize_canvas` with `scale` makes every part that it
+changes stale without naming it. `replace_text`, `replace_text_content`,
+`update_paragraphs`, `set_rich_text`, `apply_text_assist` and the revision edit
+`replace_text` name the texts whose new words do not fit (`TEXT_OVERFLOW`);
+`edit_table` and raw transactions do not measure. The answer speaks of the document that the
+whole call leaves: it has nothing about elements that a later step removed, and
+no overflow that a later step made room for. `preview_slide_revision` returns
+the `render_warnings`, `dropped_review` and `diagnostics` that
+`apply_slide_revision` will return.
+
+SDK `session.renderWarnings` and the MCP answers of the tools that edit a deck,
+except `set_references`, expose a separate `renderWarnings:{revision,hash,status,warnings,omitted?}`
+snapshot. Status is `complete`, `partial` when there are more than 256 warnings,
+or `unavailable` when the answer cannot be read. A `partial` snapshot has the
+first 256, and `omitted` counts the others. After a change of the theme, the
+preset or the design, the warnings of the edit come first and those about the
+new look after them. Later accepted edits and Undo/Redo clear stale snapshots.
 Warnings are not persisted, and absence of warnings does not certify rendering
 or Office visual parity.
 
