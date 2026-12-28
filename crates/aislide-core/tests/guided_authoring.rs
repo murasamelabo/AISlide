@@ -850,7 +850,7 @@ fn guided_ledger_notes_budgets_remain_independent_and_reject_invalid_modes() {
 
 /// The document as it comes back from a copy of unsaved work.
 fn from_session_copy(document:&aislide_core::document::Document)->aislide_core::document::Document {
-    let envelope=json!({"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null});
+    let envelope=json!({"format":"aislide.session","version":4,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null});
     serde_json::from_value(execute_request(json!({"op":"verify_session_recovery","envelope":envelope})).unwrap()["document"].clone()).unwrap()
 }
 
@@ -870,7 +870,7 @@ fn guided_ledger_notes_record_is_bounded_hashed_and_recoverable() {
     ])).unwrap()}).unwrap();
     let receipt=changed.receipt.clone().unwrap();
     assert_eq!(changed.document.guided_record.as_ref().unwrap().input.slides[0].headline,original.guided_record.as_ref().unwrap().input.slides[0].headline);
-    document::verify_session_recovery(SessionRecovery{format:"aislide.session".into(),version:3,capacity_profile:original.capacity_profile,document:changed.document.clone(),past:vec![receipt.clone()],future:Vec::new(),history_boundary:None}).unwrap();
+    document::verify_session_recovery(SessionRecovery{format:"aislide.session".into(),version:4,capacity_profile:original.capacity_profile,document:changed.document.clone(),past:vec![receipt.clone()],future:Vec::new(),history_boundary:None}).unwrap();
     let undone=document::undo(&changed.document,changed.document.revision,receipt).unwrap();
     assert_eq!(undone.document.hash,original.hash);
     let mut tampered=original.clone();tampered.guided_record.as_mut().unwrap().input.title="Tampered outside a transaction".into();

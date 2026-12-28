@@ -16,7 +16,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet}, mem::discriminant};
 
-/// What an element can be of its item. Those of the first six have words, in the order in which they are read.
+/// What an element can be of its item. Those of the first six have words, in the order in which they are read. tools/review/places.mjs has the same words.
 const ROLES: [&str; 14] = ["head", "label", "value", "card", "text", "detail", "number", "icon", "icon-disc", "surface", "separator", "area", "rule", "node"];
 
 /// The places on a slide that show its body, by how the section is set. The first one can also have all items as one text.
@@ -346,16 +346,6 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// Where something is now that somebody has said about an element, as in a comment: at this element, at its item where that is shown otherwise, also in one text with the others, or at the
-    /// whole diagram if this has another definition. An item that is gone has no place, and neither has what somebody has drawn or a table in whose place there is a chart.
-    pub(crate) fn place_of(&self, id: &str) -> Option<&'a Element> {
-        if let Some((next, _)) = self.next(id) { return Some(next); }
-        if !self.is_made(id) { return None; }
-        if let Some(shown) = shown(self.was.own(id)) { return self.now.of_item(shown).first().copied().or_else(|| self.now.shared(shown).map(|(text, _)| text)); }
-        let drawn = self.was.inside.contains(id) || self.made.as_ref().is_some_and(|made| made.inside.contains(id));
-        self.now.owns.get("primary").copied().filter(|next| drawn && matches!(next, Element::Group { .. }))
-    }
-
     /// The element for which something still holds that is set on a former one: a description, or the mark of a decoration. A text of an item is the same one in other words, but not a value, and any
     /// other text has to say the same. So has a table, a chart, a picture and a diagram. A decoration is not read out, so it must not have got words.
     pub(crate) fn keeps(&self, id: &str, set: &ElementAccessibility) -> Option<&'a Element> {
@@ -487,20 +477,21 @@ mod tests {
     fn what_somebody_has_drawn_is_nothing_of_the_report() {
         let [was, now, made] = [json!([text("s2-i3.card", "Rent"), text("s2-message", "Ask them"), text("s2-i3.card-copy", "Rent")]), json!([text("s2-i3.card", "Rent"), text("s2-message", "Rent goes up")]), json!([text("s2-i3.card", "Rent")])].map(|elements| slide("s2", elements));
         let names = names(&was, &now, Some(&made), Layout::Columns);
-        assert_eq!(["s2-i3.card", "s2-message", "s2-i3.card-copy"].map(|id| names.place_of(id).map(|next| next.bounds().0)), [Some("s2-i3.card"), None, None]);
+        assert_eq!(["s2-i3.card", "s2-message", "s2-i3.card-copy"].map(|id| names.next(id).map(|(next, _)| next.bounds().0)), [Some("s2-i3.card"), None, None]);
     }
 
-    /// Beside a picture all items can be one text, and the body another one. What was said about one of them is still about something there, but nothing goes there from an item that is gone.
+    /// Beside a picture all items can be one text, and the body another one. An item is found in it by its words, but the text is not the element that the item had, and nothing of an item that is
+    /// gone is in it.
     #[test]
-    fn an_item_that_shares_a_text_has_a_place() {
+    fn an_item_that_shares_a_text_is_found_in_it() {
         let item = |id: &str, label: &str, detail: &str| ReportItem { id: id.into(), label: label.into(), detail: detail.into(), ..Default::default() };
         let section = Section { items: vec![item("i3", "Rent", "800 a month"), item("i4", "Power", "270")], body: vec!["Rent: it goes up".into()], ..Section::new("Costs", Layout::Image) };
         let line = format!("s2-{}.card", line_ids(&section.body)[0]);
         let was = slide("s2", json!([text("s2-i3.card", "Rent\n800 a month"), text("s2-i4.card", "Power\n270"), text("s2-i5.card", "Water\n90"), text(&line, "Rent\nit goes up")]));
         let now = slide("s2", json!([text("s2-support", "Rent\n800 a month\nPower\n270"), text("s2-message", "Rent: it goes up")]));
         let names = Names::of(Side::of(&was, &section, &[]), Side::of(&now, &section, &[]), None);
-        let places = ["s2-i3.card", "s2-i4.card", "s2-i5.card", line.as_str()].map(|id| names.place_of(id).map(|next| next.bounds().0));
-        assert_eq!(places, [Some("s2-support"), Some("s2-support"), None, Some("s2-message")]);
+        let texts = ["s2-i3.card", "s2-i4.card", "s2-i5.card", line.as_str()].map(|id| shown(names.was.own(id)).and_then(|of| names.now.shared(of)).map(|(text, _)| text.bounds().0));
+        assert_eq!(texts, [Some("s2-support"), Some("s2-support"), None, Some("s2-message")]);
         assert!(names.next("s2-i3.card").is_none());
     }
 

@@ -719,11 +719,11 @@ test('what cannot be read beside the document of an answer does not undo an edit
   const changed = { ...first, revision: 1, hash: 'b'.repeat(64) };
   let reads = 0;
   const locked = (value, ...names) => Object.defineProperties({ ...value }, Object.fromEntries(names.map(name => [name, { enumerable: true, get() { reads += 1; throw new Error('Metadata accessor'); } }])));
-  const everything = ['diagnostics', 'render_warnings', 'removed', 'dropped_review', 'text_replace', 'publication', 'warnings', 'issues', 'slides', 'overwritten', 'kept_edits', 'successors'];
+  const everything = ['diagnostics', 'render_warnings', 'removed', 'dropped_review', 'text_replace', 'publication', 'warnings', 'issues', 'slides', 'overwritten', 'kept_edits'];
   const redesigns = ['update_design', 'apply_theme', 'set_master_theme', 'apply_design_preset'];
   const edits = {
     transact: [[]], applyOperations: [[]], updateNotes: ['slide-1', 'Synthetic notes'], updateDesign: [{}], applyTheme: [{}], setMasterTheme: ['master', {}], applyDesignPreset: ['trust'], setDesignField: [{}],
-    addObject: ['slide-1', {}], replaceText: [{}], setReferences: [{}], setReadingOrder: ['slide-1', []], updateReport: [{}, { successors: true }], refreshFields: ['2027-01-15'],
+    addObject: ['slide-1', {}], replaceText: [{}], setReferences: [{}], setReadingOrder: ['slide-1', []], updateReport: [{}], refreshFields: ['2027-01-15'],
   };
   for (const [method, input] of Object.entries(edits)) {
     const session = new DocumentSession(async ({ op }) => (redesigns.includes(op) ? locked({ deck: first.deck }, 'warnings') : locked({ document: changed, receipt: { inverse: [] } }, ...everything)), first);
@@ -2372,52 +2372,6 @@ test('a deck from an outline keeps its report, and a changed report makes the sl
 
   const plain = await client.createDocument({ id: 'plain', deck: (await client.request({ op: 'compile', report: await client.request({ op: 'sample' }) })).deck });
   await assert.rejects(() => plain.updateReport(report), /was not made from a report/);
-});
-
-test('a changed report tells a caller who asks for it which slide and which element each of the former ones is by now', async () => {
-  const sent = [];
-  const client = new AislideClient(async (request, options) => { sent.push(request); return requestCore(request, options); });
-  const statement = (title, text) => ({ title, layout: 'statement', body: [text] });
-  const [costs, training, background] = [statement('Costs', 'Licenses are paid for each user.'), statement('Training', 'Two short lessons show the new form.'), statement('Background', 'The old tool ends in June.')];
-  const report = { title: 'Synthetic plan', subtitle: '', period: 'January 2027', source: 'Synthetic example', sections: [costs, training] };
-  const { deck, parts, report: first } = await client.request({ op: 'compile', report, options: { design_preset: 'trust' } });
-  const session = await client.createDocument({ id: 'successors', deck, report: first, parts });
-  const before = session.document.deck.slides;
-  const changed = { ...first, sections: [background, first.sections[0]] };
-  const remove = [first.sections[1].id];
-  // Neither the request nor the answer has them unasked.
-  for (const options of [{}, { designPreset: 'trust' }, { successors: false }]) {
-    const updated = await session.updateReport(changed, { ...options, remove });
-    assert.deepEqual([Object.keys(updated).sort(), 'successors' in sent.at(-1)], [['document', 'issues', 'keptEdits', 'overwritten', 'slides'], false]);
-    await session.undo();
-  }
-  const updated = await session.updateReport(changed, { successors: true, remove });
-  assert.deepEqual([sent.at(-1).successors, updated.document.hash, updated.issues.map(({ code }) => code)], [true, session.document.hash, ['FONT_PARITY_UNVERIFIED']]);
-  // The costs are on the second slide now, where the training was, under the ID that they had. The training is on no slide any more.
-  const { successors } = updated;
-  assert.deepEqual([Object.keys(successors), successors.s1.slide_id, successors.s2], [['s1', 's2'], 's1', null]);
-  const texts = ({ elements }) => elements.filter(({ type, id }) => type === 'text' && !id.endsWith('-page')).map(({ id, text }) => [id, text]);
-  const now = new Map(texts(updated.document.deck.slides[1]));
-  assert.ok(texts(before[0]).some(([, text]) => text === 'Licenses are paid for each user.'));
-  assert.deepEqual(texts(before[0]).map(([id]) => now.get(successors.s1.elements[id])), texts(before[0]).map(([, text]) => text));
-
-  // An undo and a redo over it say the same for their way, in a recovered session too, and other steps say nothing.
-  assert.equal(session.remade, null);
-  await session.updateNotes('s1', 'Synthetic notes');
-  for (const history of [session, await client.recoverSession(session.recoveryEnvelope)]) {
-    const said = [];
-    for (const step of ['undo', 'undo', 'redo', 'redo']) { await history[step](); said.push(history.remade); }
-    const [notes, back, there, again] = said;
-    assert.deepEqual([notes, again, there], [null, null, { names: { s1: successors.s1 } }]);
-    assert.deepEqual([Object.keys(back.names), back.names.s1.slide_id], [['s1'], 's1']);
-    assert.deepEqual(Object.entries(back.names.s1.elements).map(([id, former]) => [former, id]).sort(), Object.entries(successors.s1.elements).sort());
-    await history.updateNotes('s1', 'Other notes');
-    assert.equal(history.remade, null);
-  }
-  // Without the successors the session knows only that there was a change of the report.
-  await session.updateReport({ ...session.document.report, subtitle: 'Synthetic subtitle' });
-  await session.undo();
-  assert.deepEqual(session.remade, {});
 });
 
 test('a report with many photos can be changed and undone', async () => {

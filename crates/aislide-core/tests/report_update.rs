@@ -327,12 +327,13 @@ fn another_design_makes_all_slides_of_the_report_anew_and_dresses_the_others() {
         let noted = drawn(&inserted(&start, "s1", "own"), "own", "Ask the teams");
         let comment = json!({"id": "one", "author": "Reviewer", "initials": "R", "timestamp": "2026-12-01T09:00:00Z", "text": "Please check", "x": 10, "y": 10});
         let noted = run(json!({"op": "add_comment", "document": noted, "expected_revision": noted["revision"], "slide_id": "own", "comment": comment}))["document"].clone();
-        let output = answer(&noted, json!({"design_preset": "public", "successors": true}), |_| {}).unwrap_or_else(|error| panic!("{what}: {error}"));
+        let output = answer(&noted, json!({"design_preset": "public"}), |_| {}).unwrap_or_else(|error| panic!("{what}: {error}"));
         let after = &output["document"];
         assert_eq!((ids(after), &output["slides"]["remade"], &output["slides"]["own"]), (vec!["s1", "own", "s2"], &json!(["s1", "s2"]), &json!(["own"])), "{what}");
         let layouts: Vec<&Value> = after["deck"]["design"]["layouts"].as_array().unwrap().iter().map(|layout| &layout["id"]).collect();
         assert!(slides(after).iter().all(|slide| layouts.contains(&&slide["layout_id"])), "{what}: {layouts:?}");
-        assert_eq!((&slides(after)[1]["review"]["comments"][0]["id"], &output["successors"]["own"]["elements"]["by-hand"]), (&json!("one"), &json!("by-hand")), "{what}");
+        assert_eq!(slides(after)[1]["review"]["comments"][0]["id"], "one", "{what}");
+        assert!(slides(after)[1]["elements"].as_array().unwrap().iter().any(|element| element["id"] == "by-hand"), "{what}");
         // The name of the design that the deck has by now is no other one.
         let same = answer(after, json!({"design_preset": "public"}), |_| {}).unwrap();
         assert_eq!(same["document"]["hash"], after["hash"], "{what}");
@@ -645,9 +646,9 @@ fn something_drawn_stays_and_is_named_where_it_covers_something_new() {
     let note = json!({"type": "text", "id": "by-hand", "x": 960.0, "y": 300.0, "width": 200.0, "height": 40.0, "text": "Ask the teams", "font_size": 16.0, "color": "202525", "bold": false});
     let noted = with_elements(&start, elements(&start).iter().cloned().chain([note.clone()]).collect());
     for document in [open(&save(&noted)), noted] {
-        let output = answer(&document, json!({"successors": true}), |report| report["sections"][0]["title"] = json!("Our costs")).unwrap();
+        let output = answer(&document, json!({}), |report| report["sections"][0]["title"] = json!("Our costs")).unwrap();
         assert!(lost(&output) == NOTHING && codes(&output).is_empty(), "{}", output["issues"]);
-        assert_eq!(output["successors"]["s1"]["elements"]["by-hand"], "by-hand");
+        assert!(elements(&output["document"]).iter().any(|element| element["id"] == "by-hand"));
         let output = update(&document, |report| report["sections"][0]["items"].as_array_mut().unwrap().push(json!({"label": "Water", "detail": "It falls."})));
         assert!(codes(&output) == ["SLIDE_EDITS_OVERLAP"] && output["issues"].to_string().contains("slide 1 \\\"Costs\\\" (by-hand). Look at a preview"), "{}", output["issues"]);
         assert_eq!(texts(&saves(&output["document"]), 0).iter().filter(|text| *text == "Ask the teams").count(), 1);

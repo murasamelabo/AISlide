@@ -16,7 +16,7 @@ import type { DictionaryImport, ProofingDictionary, ProofTextInput, ProofResult,
 import type { TextAssistInput, TextAssistance, ApplyTextAssistInput, SegmentedImage, SegmentationStatus, ProviderStatus } from './types'
 export type RequestOptions = { signal?: AbortSignal; capacityProfile?: CapacityProfile }
 export type CapacityProfile = 'legacy' | 'standard' | 'large'
-export type SessionRecovery = { format: 'aislide.session'; version: 3; capacity_profile: CapacityProfile; document: AislideDocument; past: import('./types').UndoReceipt[]; future: import('./types').UndoReceipt[]; history_boundary: 'history_limit' | null }
+export type SessionRecovery = { format: 'aislide.session'; version: 4; capacity_profile: CapacityProfile; document: AislideDocument; past: import('./types').UndoReceipt[]; future: import('./types').UndoReceipt[]; history_boundary: 'history_limit' | null }
 export type CapacityLimits = Readonly<{ slides: number; elements_per_slide: number; elements_total: number; group_depth: number; document_bytes: number; request_bytes: number; archive_bytes: number; image_encoded_bytes: number; unique_images: number; raster_work_bytes: number; json_nodes: number; json_depth: number }>
 export const CAPACITY_PROFILES: Readonly<Record<CapacityProfile, CapacityLimits>>
 export const FONT_LIMITS: Readonly<{ face_bytes: number; total_bytes: number; faces: number }>
@@ -162,8 +162,6 @@ export class DocumentSession {
   readonly removedElements: import('./types').RemovedElementsSnapshot | null
   /** Set by the latest accepted operation only: null unless regenerating a part dropped child review settings (table_headers or accessibility) whose targets are no longer drawn. */
   readonly droppedReview: import('./types').DroppedReviewSnapshot | null
-  /** Set by `undo` and `redo` only: null unless the step went over a changed report (`updateReport`), so that an element of a slide that was made anew may have another ID now. */
-  readonly remade: import('./types').Remade | null
   getSummary(options?: { offset?: number; limit?: number; slideId?: string }): SessionSummary
   transact(operations: PatchOperation[], options?: TransactionOptions): Promise<AislideDocument>
   /** 1..128 typed operations, one core transaction and Undo per changed batch. Prefer add_part/add_graph for regenerable metadata; add_elements is unmanaged. add_graph accepts layout here only; update_graph retains its existing PartLayout. Core capacity and 128 total metadata entries still apply. */
@@ -189,8 +187,8 @@ export class DocumentSession {
   /** Imports selected authored source slides with matching canvas in one Undo. Native source documents fail closed. */
   importSlides(source: AislideDocument, input: SlideImportInput, options?: AuthoringOptions): Promise<AislideDocument>
   replaceDeck(deck: Deck, options?: ReplaceOptions): Promise<AislideDocument>
-  /** Changes the report, also in an opened presentation: the slides of its changed sections are made anew, in the design that the deck has by now, or all of them in that of another `designPreset`. The others stay as they are, and so do slides that were added. `slides` tells which is which, `keptEdits` which edits stay on the slides made anew, for the report says the same there as before, and `overwritten` which are replaced; one Undo. The report has the `id` of each section, item and metric that stays, or `remove` names it; without `id` one is new. Values from cells of a source keep their bindings where the report still has them. Each slide has the ID of its section. With `successors` the answer also tells by the ID of each former slide where a comment on each of its elements belongs now, without those that are gone, or null where the slide is gone. */
-  updateReport(report: Report, options?: TransactionOptions & { designPreset?: string; remove?: string[]; successors?: boolean }): Promise<{ document: AislideDocument; issues: import('./types').Issue[]; slides: import('./types').SlideChanges; overwritten: import('./types').ReportEdit[]; keptEdits: import('./types').ReportEdit[]; successors?: Record<string, { slide_id: string; elements: Partial<Record<string, string>> } | null> }>
+  /** Changes the report, also in an opened presentation: the slides of its changed sections are made anew, in the design that the deck has by now, or all of them in that of another `designPreset`. The others stay as they are, and so do slides that were added. `slides` tells which is which, `keptEdits` which edits stay on the slides made anew, for the report says the same there as before, and `overwritten` which are replaced; one Undo. The report has the `id` of each section, item and metric that stays, or `remove` names it; without `id` one is new. Values from cells of a source keep their bindings where the report still has them. Each slide has the ID of its section. */
+  updateReport(report: Report, options?: TransactionOptions & { designPreset?: string; remove?: string[] }): Promise<{ document: AislideDocument; issues: import('./types').Issue[]; slides: import('./types').SlideChanges; overwritten: import('./types').ReportEdit[]; keptEdits: import('./types').ReportEdit[] }>
   updateDesign(design: Design, options?: TransactionOptions): Promise<AislideDocument>
   setMasterTheme(masterId: string, theme: Theme | null, options?: TransactionOptions): Promise<AislideDocument>
   setDesignField(field: import('./types').DesignField, options?: TransactionOptions): Promise<AislideDocument>

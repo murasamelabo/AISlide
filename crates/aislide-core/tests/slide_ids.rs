@@ -132,7 +132,7 @@ fn a_saved_presentation_and_a_session_keep_the_ids() {
     assert_eq!((ids(&again), &again["ids"]), (vec!["slide-1", "s2"], &kept));
 
     let removed = edit(&edited(&document, json!([{"op":"insert","id":"two","title":"Two"}])), json!([{"op":"remove","slide_id":"two"}])).unwrap();
-    let envelope = json!({"format":"aislide.session","version":3,"capacity_profile":"large","document":removed["document"],"past":[removed["receipt"]],"future":[],"history_boundary":null});
+    let envelope = json!({"format":"aislide.session","version":4,"capacity_profile":"large","document":removed["document"],"past":[removed["receipt"]],"future":[],"history_boundary":null});
     assert_eq!(run(json!({"op":"verify_session_recovery","envelope":envelope})).unwrap()["document"]["ids"], json!({"last":1,"retired":["slide-2","two"]}));
 }
 

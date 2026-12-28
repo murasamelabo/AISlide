@@ -1,4 +1,4 @@
-﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::{Arrangement, ReportInput}, report_reviews::{made, successors, Successor}, report_update::{self, Edit, SlideChanges}, sources::{SourceDocument, validate_source}, Error, Result};
+﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::{Arrangement, ReportInput}, report_reviews::made, report_update::{self, Edit, SlideChanges}, sources::{SourceDocument, validate_source}, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use json_patch::Patch;
 use serde::{Deserialize, Serialize};
@@ -55,26 +55,6 @@ pub struct Transaction { pub expected_revision: u64, pub expected_hash: String, 
 #[serde(deny_unknown_fields)]
 pub struct UndoReceipt {
     pub document_id: String, pub after_hash: String, pub inverse: Patch,
-    /// Set where `update_report` has made slides of changed sections anew between the content that the receipt takes back and the one that it leads to.
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub remade: Option<Remade>,
-}
-
-/// Slides that are made anew because their sections have changed keep their IDs, and so does what shows an item, but in another arrangement an element can have another one. The other slides
-/// stay as they are. `names` tells by the ID of each slide in the content that the receipt takes back that slide in the one that the receipt leads to, and where a comment on each of its
-/// elements belongs there. What is not there is left out. Without `names`, nobody has asked `update_report` for the `successors`, and all that is known is that the report has changed.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Remade { #[serde(default, skip_serializing_if = "Option::is_none")] pub names: Option<BTreeMap<String, Successor>> }
-
-impl Remade {
-    fn check(&self) -> Result<()> {
-        self.names.iter().flatten().flat_map(|(id, now)| [id, &now.slide_id].into_iter().chain(now.elements.iter().flat_map(|(id, now)| [id, now]))).try_for_each(|name| valid_text(name, 80))
-    }
-
-    /// For a receipt that takes back the content of `back` and leads to `to`. `asked`: somebody wants the names.
-    fn between(back: &Document, to: &Document, asked: bool, made: Option<&crate::report::CompiledReport>) -> Self {
-        Self { names: asked.then(|| successors(back, to, made).into_iter().filter_map(|(id, now)| Some((id, now?))).collect()) }
-    }
 }
 
 pub const MAX_HISTORY_BYTES: usize = 4 * crate::limits::MIB;
@@ -117,7 +97,7 @@ pub fn verify_session_recovery(mut envelope: SessionRecovery) -> Result<SessionR
                 }
             }
             disposable.revision = 0;
-            disposable = taken_back(&disposable, 0, receipt.clone())?.document;
+            disposable = undo(&disposable, 0, receipt.clone())?.document;
         }
     }
     Ok(envelope)
@@ -387,8 +367,6 @@ pub fn create_with_parts(id: String, mut deck: Deck, parts: Vec<crate::parts::st
 
 /// A document with a changed report. The slides of the sections that say something else were made anew, and `slides` tells what became of each one. `issues` is what the compiler has to say,
 /// `overwritten` the first of what somebody had changed on these slides and the report has replaced, and `kept_edits` the first of what stays there although the report says something else.
-/// `successors` tells a caller that has asked for it which of the former slides are still there, and where a comment on each of their elements belongs by now: on the element of the same name, or
-/// on the one that shows the same in another arrangement.
 #[derive(Serialize)]
 pub struct ReportUpdate {
     #[serde(flatten)]
@@ -399,15 +377,13 @@ pub struct ReportUpdate {
     pub overwritten: Vec<Edit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kept_edits: Vec<Edit>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub successors: Option<BTreeMap<String, Option<Successor>>>,
 }
 
 /// Changes the report of a document, also of an opened one, and makes the slides of the sections anew that say something else by now, in the design that the document has or in that of another
 /// preset, which makes all of them anew. The other slides stay as they are, with everything that was edited on them, and so do those that somebody has added (`report_update`). What was
 /// edited on a slide that is made anew stays where the report says the same as before (`report_merge`), and the rest is replaced, in one step that can be undone. Each section, item, metric and entry
 /// of a part is known by its ID: the changed report has it, or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they are about (`report_reviews`).
-pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], design_preset: Option<&str>, asked: bool) -> Result<ReportUpdate> {
+pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], design_preset: Option<&str>) -> Result<ReportUpdate> {
     let _keeping = crate::origin_cache::keeping();
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
@@ -450,14 +426,11 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
         change("/bindings", serde_json::to_value(&bindings)?),
     ]))?;
     let anew = || slides.remade.iter().chain(&slides.added).cloned().collect::<Vec<_>>().join(", ");
-    let mut transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations }).map_err(|error| match error {
+    let transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations }).map_err(|error| match error {
         Error::Unsupported(message) if document.origin.is_some() => Error::Unsupported(format!("REPORT_SLIDES_HELD: nothing was changed, for the file has something that cannot be kept when a slide or its notes are made anew: {message}. Slides made anew: {}. Give the section of that slide back as it was, change the slide in PowerPoint, or send the section without its id and the ids that it had in remove, which makes a new slide", anew())),
         error => error,
     })?;
-    let successors = asked.then(|| successors(document, &transaction.document, made));
-    // The history of a session outlives the caller who gets the successors, for the session can be recovered. What somebody has drawn has the same name on both sides.
-    if let Some(receipt) = &mut transaction.receipt { receipt.remade = Some(Remade::between(&transaction.document, document, asked, None)); }
-    Ok(ReportUpdate { transaction, issues: compiled.issues, slides, overwritten, kept_edits: merged.kept, successors })
+    Ok(ReportUpdate { transaction, issues: compiled.issues, slides, overwritten, kept_edits: merged.kept })
 }
 
 /// A document as its seal left it. It cannot be changed while it is held this way, and verifying a document straight after its seal
@@ -721,26 +694,13 @@ fn commit(document: Verified<'_>, transaction: &Transaction, settle: impl FnOnce
     }
     let changes = serde_json::to_value(&transaction.operations)?.as_array().into_iter().flatten().filter_map(|operation| operation["path"].as_str().map(String::from)).collect();
     crate::receipt_media::name(&mut inverse, &updated_content);
-    let receipt = UndoReceipt { document_id: updated.id.clone(), after_hash: updated.hash.clone(), inverse, remade: None };
+    let receipt = UndoReceipt { document_id: updated.id.clone(), after_hash: updated.hash.clone(), inverse };
     Ok(TransactionResult { document: updated, receipt: Some(receipt), changes, diagnostics: None, render_warnings: Vec::new(), removed: Vec::new(), dropped_review: Vec::new(), text_replace: None })
 }
 
-pub fn undo(document: &Document, expected_revision: u64, receipt: UndoReceipt) -> Result<TransactionResult> {
-    let asked = receipt.remade.as_ref().map(|remade| remade.names.is_some());
-    let mut result = taken_back(document, expected_revision, receipt)?;
-    // Several elements can have come to one, so the names for the other direction do not follow from those that the receipt had.
-    if let Some((asked, receipt)) = asked.zip(result.receipt.as_mut()) {
-        let made = if asked { made(&result.document, Arrangement::Designed) } else { None };
-        receipt.remade = Some(Remade::between(&result.document, document, asked, made.as_ref()));
-    }
-    Ok(result)
-}
-
-/// The document as it was before the step of the receipt. The new receipt does not say yet whether the slides were made anew between the two.
-fn taken_back(document: &Document, expected_revision: u64, mut receipt: UndoReceipt) -> Result<TransactionResult> {
+pub fn undo(document: &Document, expected_revision: u64, mut receipt: UndoReceipt) -> Result<TransactionResult> {
     if document.id != receipt.document_id || document.hash != receipt.after_hash { return Err(Error::Conflict("undo receipt does not match current document content".into())); }
     crate::receipt_media::complete(&mut receipt.inverse, document.capacity_profile.limits().document_bytes, || Ok(serde_json::to_value(content_ref(document))?))?;
-    if let Some(remade) = &receipt.remade { remade.check()?; }
     commit(verify(document)?, &Transaction { expected_revision, expected_hash: receipt.after_hash, operations: receipt.inverse }, |_, _, _| Ok(()))
 }
 
@@ -786,7 +746,7 @@ pub(crate) fn export_presentation_verified(document: Verified<'_>) -> Result<Val
 const SESSION_FORMAT: &str = "aislide.session";
 /// The version of the copies of unsaved work. It goes up when a document of the version before can no longer be read or means something else. The list of
 /// the copies has a version of its own (`recovery::State`), which stays: a copy of another version is still in the list and can be discarded there.
-const SESSION_VERSION: u32 = 3;
+const SESSION_VERSION: u32 = 4;
 
 /// Refuses a copy of unsaved work that is not of this version, and says what to do with one of another version. It takes the JSON as it came, since the
 /// document of another version may have fields that this one does not know, and an answer about such a field would help nobody.
