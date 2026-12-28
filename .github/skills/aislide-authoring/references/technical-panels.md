@@ -234,9 +234,10 @@ it across slots. When `fits` is false, follow `fallback` or split the content.
 
 Open, divide and close a deck with `compose_slide` and the patterns
 `structure/cover`, `structure/section`, `focus/statement`, `text/quote` and
-`structure/closing`. Art, sizes and line breaks come from the design of the
+`structure/closing`. Grounds, sizes and line breaks come from the design of the
 deck, so do not draw a cover by hand. Put the date, organization or presenter in
-`meta` and a chapter number in `number`, and leave an optional slot out rather
+`meta`, a chapter number in `number` and a photo as a `picture` block in
+`picture` ([how to choose one](visual-selection.md#photos-on-covers-and-chapter-pages)), and leave an optional slot out rather
 than inventing text for it. The other slides get their numbers by themselves.
 
 On a content slide `compose_slide` chooses the heights of the boxes, the text

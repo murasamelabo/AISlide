@@ -1,4 +1,4 @@
-﻿use crate::{graphs::{GraphDirection, GraphEdge, GraphIcon, GraphLayoutGroup, GraphLayoutNode}, model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, element_list, valid_text, validate_deck, validate_rows}, parts::{state::PartInstance, PartData}, report_design::line_ids, Error, Result};
+﻿use crate::{composition::PicturePlace, graphs::{GraphDirection, GraphEdge, GraphIcon, GraphLayoutGroup, GraphLayoutNode}, model::{Deck, Slide, Element, Issue, ChartKind, ChartSeries, ChartOptions, element_list, valid_text, validate_deck, validate_rows}, parts::{state::PartInstance, PartData}, report_design::line_ids, Error, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -115,10 +115,17 @@ pub struct ReportGraph {
 pub struct ReportImage {
     pub base64: String,
     pub mime_type: String,
-    /// What the picture shows, for readers who do not see it.
+    /// What the picture shows, for readers who do not see it. On a slide that opens, divides or closes the deck it may be empty: the picture is there for
+    /// the mood alone then.
     pub alt: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub caption: String,
+    /// Where the picture of a cover, a section, a statement, a quote or a closing section stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrangement: Option<PicturePlace>,
+    /// The point of such a picture that stays in view where it is cut to its frame, in parts of its width and its height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -146,6 +153,9 @@ impl Layout {
 
     /// The name with its article, as in `an agenda`.
     fn named(self) -> String { format!("{} {}", if matches!(self, Self::Agenda | Self::Image) { "an" } else { "a" }, self.name()) }
+
+    /// Whether the slide opens, divides or closes the deck, or has one sentence, and can have a picture for that.
+    pub(crate) fn staged(self) -> bool { matches!(self, Self::Cover | Self::Section | Self::Statement | Self::Quote | Self::Closing) }
 
     /// Whether the layout is there without a design.
     pub(crate) fn fixed(self) -> bool { matches!(self, Self::Cover | Self::Metrics | Self::Table | Self::Columns | Self::Statement | Self::Chart | Self::Process) }
@@ -323,8 +333,15 @@ fn validate_visual(path: &str, section: &Section) -> Result<()> {
     }
     match (&section.image, section.layout == Layout::Image) {
         (None, true) => Err(Error::Invalid(format!("{path}.image: an image section requires a picture"))),
-        (Some(_), false) => Err(Error::Invalid(format!("{path}.image: {name} section shows no picture; use the layout image"))),
+        (Some(image), false) if section.layout.staged() => {
+            validate_text_at(&image.alt, 500, &format!("{path}.image.alt"))?;
+            if !image.caption.is_empty() { return Err(Error::Invalid(format!("{path}.image.caption: {name} section shows no caption; name the source of the picture in source or in notes"))); }
+            if image.focus.is_some_and(|focus| focus.iter().any(|value| !(0.0..=1.0).contains(value))) { return Err(Error::Invalid(format!("{path}.image.focus: it is a point in parts of the width and the height of the picture, each from 0 to 1"))); }
+            Ok(())
+        }
+        (Some(_), false) => Err(Error::Invalid(format!("{path}.image: {name} section shows no picture; use the layout image, or put it on a cover, section, statement, quote or closing section"))),
         (Some(image), true) => {
+            if image.arrangement.is_some() || image.focus.is_some() { return Err(Error::Invalid(format!("{path}.image: arrangement and focus are for the picture of a cover, section, statement, quote or closing section; an image section arranges its picture by its form"))); }
             validate_text_at(&image.alt, 500, &format!("{path}.image.alt"))?;
             if image.alt.trim().is_empty() { return Err(Error::Invalid(format!("{path}.image.alt: say what the picture shows"))); }
             validate_text_at(&image.caption, 200, &format!("{path}.image.caption"))
@@ -367,6 +384,7 @@ pub(crate) fn beyond_fixed(index: usize, section: &Section) -> Option<String> {
     Some(if !section.layout.fixed() { format!("{path}.layout: {} section", section.layout.named()) }
         else if !section.items.is_empty() { format!("{path}.items: a list of items") }
         else if section.highlight.is_some() { format!("{path}.highlight: a highlight") }
+        else if section.image.is_some() { format!("{path}.image: a picture") }
         else if let Some(metric) = section.metrics.iter().position(|metric| !metric.detail.is_empty() || metric.icon.is_some()) { format!("{path}.metrics[{metric}]: a metric with a detail or an icon") }
         else { return None; })
 }

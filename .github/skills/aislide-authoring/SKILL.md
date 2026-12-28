@@ -83,7 +83,7 @@ Skills do not connect MCP. Label synthetic data.
 
 ## Select And Review The Expression
 
-Follow [visual defaults](references/visual-selection.md).
+Follow [visual defaults](references/visual-selection.md), also for cover/chapter photos.
 Explicit user exclusions override this default.
 Record question, relation, primary visual, selected/rejected reasons, emphasis and
 style roles. `recommend_recipes` accepts goal/dimensions/position need; inspect
@@ -93,4 +93,4 @@ role consistency, not just overflow. Never infer facts or edit managed children.
 ## Further Detail
 
 Source docs: `<repo>/docs/api.md`, `<repo>/docs/authoring/README.md`.
-User installs cannot assume repo-relative paths.
+User installs lack them.

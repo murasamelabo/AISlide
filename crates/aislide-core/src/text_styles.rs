@@ -513,7 +513,7 @@ fn placeholder(shape: Node<'_, '_>) -> Option<(Class, u32)> {
 }
 
 fn placeholder_of(placeholder: &Placeholder) -> (Class, u32) {
-    let class = match placeholder.kind { PlaceholderKind::Title => Class::Title, PlaceholderKind::Body | PlaceholderKind::Subtitle => Class::Body, PlaceholderKind::Date => Class::Date, PlaceholderKind::Footer => Class::Footer, PlaceholderKind::SlideNumber => Class::SlideNumber };
+    let class = match placeholder.kind { PlaceholderKind::Title => Class::Title, PlaceholderKind::Body | PlaceholderKind::Subtitle | PlaceholderKind::Picture => Class::Body, PlaceholderKind::Date => Class::Date, PlaceholderKind::Footer => Class::Footer, PlaceholderKind::SlideNumber => Class::SlideNumber };
     (class, placeholder.index)
 }
 

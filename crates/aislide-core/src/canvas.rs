@@ -268,7 +268,12 @@ fn set_font_sizes(elements: &mut [Element], change: &dyn Fn(f64, std::ops::Range
 }
 
 fn scale_elements(elements: &mut [Element], factors: (f64, f64)) {
-    for element in elements { crate::scaling::scale(element, factors, factors.0.min(factors.1)); }
+    for element in elements {
+        // Its frame gets another shape, and the picture is not to be stretched into it.
+        let cut = factors.0 != factors.1 && crate::stage_picture::is_cut(element);
+        crate::scaling::scale(element, factors, factors.0.min(factors.1));
+        if cut { crate::stage_picture::recut(element); }
+    }
 }
 
 /// The frame of an element, to change it.

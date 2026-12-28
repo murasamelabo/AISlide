@@ -65,8 +65,9 @@ export function pathData(path: VectorPath, width: number, height: number): strin
   }).join(' ')
 }
 
-export function pictureMask(mask: VisualStyle['picture_mask'], width: number, height: number): string | undefined {
-  return mask ? `path("${shapeParts(mask === 'round_rect' ? 'roundRect' : mask, width, height)[0].d}")` : undefined
+export function pictureMask(visual: VisualStyle | null | undefined, width: number, height: number): string | undefined {
+  const mask = visual?.picture_mask
+  return mask ? `path("${shapeParts(mask === 'round_rect' ? 'roundRect' : mask, width, height, visual?.adjustments)[0].d}")` : undefined
 }
 
 export function svgImageSource(svg: string): string {

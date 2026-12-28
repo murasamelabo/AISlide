@@ -58,6 +58,27 @@ pub(crate) fn icon_raster(base64: String, mime_type: &str) -> Result<(String, St
     Ok((data, mime_type.into()))
 }
 
+/// The most pixels of a picture that a page with it can still be drawn with: a preview and a check hold 32 MiB of them.
+pub(crate) const PIXELS: u64 = 8 * 1024 * 1024;
+
+/// How many times its own size a picture may be shown before it looks blurred.
+pub(crate) const ENLARGED: f64 = 1.5;
+
+/// The part of a picture of this size that fills a frame of that one, with the point `focus` (in parts of the width and the height) as near to the
+/// middle of the frame as the edges of the picture allow.
+pub(crate) fn cover([wide, tall]: [f64; 2], [width, height]: [f64; 2], focus: [f64; 2]) -> crate::model::Crop {
+    let (picture, frame) = (wide / tall, width / height);
+    let cut = |share: f64, at: f64| { let spare = 1.0 - share; let first = (at - share / 2.0).clamp(0.0, spare); [first, (spare - first).max(0.0)] };
+    if picture > frame { let [left, right] = cut(frame / picture, focus[0]); crate::model::Crop { left, right, ..Default::default() } }
+    else { let [top, bottom] = cut(picture / frame, focus[1]); crate::model::Crop { top, bottom, ..Default::default() } }
+}
+
+/// How many times its own size a picture is shown in a frame of this size, and the pixels of it that are shown there.
+pub(crate) fn enlarged([wide, tall]: [f64; 2], crop: &crate::model::Crop, [width, height]: [f64; 2]) -> (f64, [f64; 2]) {
+    let shown = [wide * (1.0 - crop.left - crop.right), tall * (1.0 - crop.top - crop.bottom)].map(|pixels| pixels.max(1.0));
+    ((width / shown[0]).min(height / shown[1]), shown)
+}
+
 /// Whether two small pictures are the same drawing, each of them in a color of its own, as the icons are that every design has in its colors.
 pub(crate) fn redrawn(one: &str, other: &str) -> bool {
     // An icon takes a few kilobytes.

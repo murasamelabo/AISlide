@@ -450,14 +450,20 @@ pub(crate) fn pauses(text: &str) -> Vec<(usize, f64)> { let text = Text::new(tex
 
 /// Lines of `text` for a frame `width` wide. A text that fits on one line stays whole, and one that cannot be arranged in `limit` lines
 /// comes back as its author wrote it, for the engine to wrap. `measure` gives the width of a piece of the text.
-pub(crate) fn arrange(text: &str, width: f64, limit: usize, measure: &dyn Fn(&str) -> Result<f64>) -> Result<Lines> {
+pub(crate) fn arrange(text: &str, width: f64, limit: usize, measure: &dyn Fn(&str) -> Result<f64>) -> Result<Lines> { set(text, width, limit, false, measure) }
+
+/// The same for the headline of a slide that opens, divides or closes a deck. It has the page for itself, so lines of very different length are seen
+/// first: of the places where a reader may pause it takes those that make its lines about equally long. It has as many lines as `arrange` gives it.
+pub(crate) fn arrange_evenly(text: &str, width: f64, limit: usize, measure: &dyn Fn(&str) -> Result<f64>) -> Result<Lines> { set(text, width, limit, true, measure) }
+
+fn set(text: &str, width: f64, limit: usize, even: bool, measure: &dyn Fn(&str) -> Result<f64>) -> Result<Lines> {
     let authored: Vec<&str> = text.split('\n').map(|line| line.trim_end_matches('\r')).collect();
     let limit = limit.saturating_sub(authored.len() - 1);
     let mut all = Lines { lines: Vec::new(), sound: true, broken: 0 };
     for line in authored {
         let shown = line.trim_end();
         if line.trim().is_empty() || taken(shown, measure(shown)?, measure)? <= width * EXACT { all.lines.push(line.to_owned()); continue; }
-        let part = divide(line, width, limit, measure)?.unwrap_or_else(|| Lines { lines: vec![line.to_owned()], sound: false, broken: 0 });
+        let part = divide(line, width, limit, even, measure)?.unwrap_or_else(|| Lines { lines: vec![line.to_owned()], sound: false, broken: 0 });
         all.lines.extend(part.lines);
         all.sound &= part.sound;
         all.broken += part.broken;
@@ -465,7 +471,7 @@ pub(crate) fn arrange(text: &str, width: f64, limit: usize, measure: &dyn Fn(&st
     Ok(all)
 }
 
-fn divide(line: &str, width: f64, limit: usize, measure: &dyn Fn(&str) -> Result<f64>) -> Result<Option<Lines>> {
+fn divide(line: &str, width: f64, limit: usize, even: bool, measure: &dyn Fn(&str) -> Result<f64>) -> Result<Option<Lines>> {
     let room = width * EXACT;
     let text = Text::new(line);
     if limit < 2 { return Ok(None); }
@@ -504,12 +510,16 @@ fn divide(line: &str, width: f64, limit: usize, measure: &dyn Fn(&str) -> Result
     let mut needed = None;
     for lines in least..=limit.min(count).min(least + 2) {
         if needed.is_some_and(|needed| lines > needed + 1) { break; }
-        let Some((cost, breaks)) = balance(&pieces, &starts, &ends, &tails, room, width, lines) else { continue; };
+        let Some((cost, breaks)) = balance(&pieces, &starts, &ends, &tails, room, width, lines, false) else { continue; };
         let cost = cost + EXTRA_LINE * (lines - *needed.get_or_insert(lines)) as f64;
         if chosen.as_ref().is_none_or(|(best, _)| cost < *best) { chosen = Some((cost, breaks)); }
     }
-    let Some((_, breaks)) = chosen else { return Ok(None); };
-    let sound = breaks.iter().all(|end| pieces[end - 1].cost < UNSOUND);
+    let Some((_, mut breaks)) = chosen else { return Ok(None); };
+    let sound = |breaks: &[usize]| breaks.iter().all(|end| pieces[end - 1].cost < UNSOUND);
+    if even && sound(&breaks) {
+        if let Some((_, other)) = balance(&pieces, &starts, &ends, &tails, room, width, breaks.len(), true).filter(|(_, other)| sound(other)) { breaks = other; }
+    }
+    let sound = sound(&breaks);
     let broken = breaks.iter().map(|end| pieces[end - 1].cost).map(|cost| usize::from(cost >= POOR) + usize::from(cost >= TORN)).sum();
     let mut parts = Vec::with_capacity(breaks.len());
     let mut first = 0;
@@ -522,10 +532,13 @@ fn divide(line: &str, width: f64, limit: usize, measure: &dyn Fn(&str) -> Result
     Ok(Some(Lines { lines: parts, sound, broken }))
 }
 
-/// The cheapest way to set the pieces in this many lines: its cost, and for each line the index of the piece after its last one.
-fn balance(pieces: &[Piece], starts: &[[f64; 2]], ends: &[[f64; 2]], tails: &[f64], room: f64, width: f64, lines: usize) -> Option<(f64, Vec<usize>)> {
+/// The cheapest way to set the pieces in this many lines: its cost, and for each line the index of the piece after its last one. How uneven the lines
+/// are goes by the width of the frame, or by the lines themselves where they have to be `even`: a short title in a wide frame is seen without its frame.
+#[allow(clippy::too_many_arguments)]
+fn balance(pieces: &[Piece], starts: &[[f64; 2]], ends: &[[f64; 2]], tails: &[f64], room: f64, width: f64, lines: usize, even: bool) -> Option<(f64, Vec<usize>)> {
     let count = pieces.len();
     let average = ends[count - 1][0] / lines as f64;
+    let measure = if even { average } else { width };
     let mut best: Vec<Vec<Option<(f64, usize)>>> = vec![vec![None; count + 1]; lines + 1];
     best[0][0] = Some((0.0, 0));
     for line in 1..=lines {
@@ -537,8 +550,8 @@ fn balance(pieces: &[Piece], starts: &[[f64; 2]], ends: &[[f64; 2]], tails: &[f6
                 if reach - starts[start][1] > room + 1e-9 { break; }
                 let length = ends[end - 1][0] - starts[start][0];
                 let Some((before, _)) = best[line - 1][start] else { continue; };
-                let mut cost = before + EVENNESS * ((length - average) / width).powi(2);
-                if end < count { cost += pieces[end - 1].cost; }
+                let mut cost = before + EVENNESS * ((length - average) / measure).powi(2);
+                if end < count { cost += pieces[end - 1].cost + if even && pieces[end - 1].cost >= UNSOUND { POOR } else { 0.0 }; }
                 // A short word alone at the end is what this module is there to avoid.
                 else if length < average * 0.4 { cost += 6.0; }
                 if best[line][end].is_none_or(|(known, _)| cost < known) { best[line][end] = Some((cost, start)); }
@@ -577,6 +590,28 @@ mod tests {
             ("探し物をしていた時間が、そのままお客さまと話す時間に変わりました。", 23.0, "探し物をしていた時間が、 / そのままお客さまと話す時間に変わりました。"),
         ] {
             assert_eq!(lines(text, width), expected);
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_headline_are_about_equally_long() {
+        let even = |text: &str, width: f64| arrange_evenly(text, width, 4, &em).unwrap().lines.join(" / ");
+        for (text, width, usual, expected) in [
+            ("社内問い合わせ窓口の見直し", 11.8, "社内問い合わせ窓口の / 見直し", "社内問い合わせ / 窓口の見直し"),
+            // Where the lines are even already they stay, and a word stays whole however long it makes its line.
+            ("質問した人が、答えを自分で探せるようにする", 14.0, "質問した人が、答えを / 自分で探せるようにする", "質問した人が、答えを / 自分で探せるようにする"),
+            ("Renewing internal search for everyone", 19.0, "Renewing internal / search for everyone", "Renewing internal / search for everyone"),
+            ("カスタマーサクセスの計画", 11.0, "カスタマーサクセスの / 計画", "カスタマーサクセスの / 計画"),
+            ("社内ナレッジ検索", 7.0, "社内ナレッジ / 検索", "社内ナレッジ / 検索"),
+        ] {
+            assert_eq!((lines(text, width), even(text, width)), (usual.to_owned(), expected.to_owned()));
+        }
+        // It has no other number of lines than usual, and none that ends inside a word.
+        for text in ["全社ナレッジ検索基盤の刷新と生成AI活用に向けた段階導入の計画", "働き方改革の推進と生産性向上に関する施策のご提案", "A phased plan to renew company-wide search with generative AI"] {
+            for width in [11.5, 13.5, 16.0, 20.0] {
+                let [usual, even] = [arrange(text, width, 4, &em).unwrap(), arrange_evenly(text, width, 4, &em).unwrap()];
+                assert_eq!((usual.lines.len(), usual.sound), (even.lines.len(), even.sound), "{text} {width}");
+            }
         }
     }
 

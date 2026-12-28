@@ -26,9 +26,9 @@ const BODY: [&str; 9] = ["support", "message", "lead-message", "decision", "body
 const FRAME: [&str; 5] = ["title", "footer", "page", "period", "number"];
 
 /// The words of which a design makes the names of its places, such as `primary-caption`. The number of a piece can stand behind them.
-const PLACES: [&str; 35] = [
+const PLACES: [&str; 37] = [
     "title", "subtitle", "meta", "number", "statement", "quote", "message", "attribution", "lead", "footer", "page", "period", "support", "decision", "body", "context", "evidence", "primary", "label",
-    "surface", "separator", "caption", "mark", "head", "icon", "disc", "art", "band", "accent", "line", "divider", "connector", "date", "area", "rule",
+    "surface", "separator", "caption", "mark", "head", "icon", "disc", "art", "band", "accent", "line", "divider", "connector", "date", "area", "rule", "picture", "veil",
 ];
 
 /// Gives the elements of a slide other names. `name` tells that of an element by the one that it has, or nothing if it stays. The arrows between them and what is set on them go along.

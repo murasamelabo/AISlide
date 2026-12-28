@@ -63,6 +63,7 @@ mod composition_fit;
 mod composition_pattern;
 mod composition_rhythm;
 mod composition_stage;
+mod stage_picture;
 mod composition_table;
 mod balanced_lines;
 pub mod layout_patterns;

@@ -219,7 +219,9 @@ fn tables_images_bands_and_full_page_patterns_compose_natively() {
     let result = compose(&before, json!({"title":"\u{7b2c}2\u{7ae0} \u{691c}\u{8a3c}","pattern":{"id":"structure/section"},"slots":{"number":{"kind":"label","text":"02"}}})).unwrap();
     let composed = slide(&result);
     let title = element(composed, "c-title");
-    assert_eq!(title["font_size"], tokens["type_scale"]["display"], "a section title is display text");
+    let layout = before["deck"]["design"]["layouts"].as_array().unwrap().iter().find(|layout| layout["id"] == composed["layout_id"]).unwrap();
+    assert_eq!(title["font_size"], element(layout, "title")["font_size"], "a section title has the size of its layout");
+    assert!(title["font_size"].as_f64().unwrap() > tokens["type_scale"]["display"].as_f64().unwrap(), "it is larger than other display text, because it has the page for itself");
     assert!(within(frame(title), token_frame(&tokens, "full_page")));
     assert_eq!(composed["elements"].as_array().unwrap().iter().filter(|element| element["id"] == "c-title").count(), 1);
 
@@ -229,7 +231,7 @@ fn tables_images_bands_and_full_page_patterns_compose_natively() {
     assert_eq!(composed["layout_id"], "blank");
     assert_eq!(composed["hide_master_graphics"], true, "unknown masters stay hidden as in block mode");
     let tokens = self::tokens(&plain);
-    assert_eq!(element(composed, "c-statement")["font_size"], tokens["type_scale"]["display"], "the statement is the headline of its slide");
+    assert_eq!(element(composed, "c-statement")["font_size"], 80.0, "the statement is the headline of its slide and has the page for itself");
     assert!(element(composed, "c-title")["font_size"].as_f64().unwrap() * 2.0 < tokens["type_scale"]["display"].as_f64().unwrap(), "and the title the label above it");
     assert_round_trip(&result);
 }
@@ -258,7 +260,7 @@ fn pattern_mode_rejects_ambiguous_or_unfitting_input_atomically() {
     let three = json!({"column-1":card("A","a"),"column-2":card("B","b"),"column-3":card("C","c")});
     let mut extra = three.clone(); extra["column-4"] = card("D", "d");
     let mut missing = three.clone(); missing.as_object_mut().unwrap().remove("column-3");
-    let long = "Synthetic words that keep going without stopping. ".repeat(8);
+    let long = "止まらずに続いていく見本の文。".repeat(20);
     for (spec, message) in [
         (base(json!({"id":"columns/3"}), extra), "has no slot column-4"),
         (base(json!({"id":"columns/3"}), missing), "requires slots column-3"),

@@ -165,6 +165,29 @@ headline. Retain caveats, provide meaningful alt text/reading order, and never
 use color alone to convey a distinction. No font shrinking or dropped content
 to squeeze in an unnecessary figure.
 
+## Photos On Covers And Chapter Pages
+
+A cover, section, statement, quote or closing section of a report takes an
+`image`, and the patterns that make such slides a `picture` block in the slot
+`picture`, with `arrangement` (`half` beside the words, `full` under them, `band`
+above them) and `focus` (`[x,y]`, the point that stays in view), in every design.
+Without one the slides are large type on the ground of the design, which is a
+finished look too.
+
+- Take two or three scenes from the title and search words for each: a place, a
+  material, light, people at their work. No handshakes, gears, puzzle pieces or
+  other symbols.
+- `full` needs a quiet area on the left, where the words stand. A long title goes
+  below the picture (`band`).
+- One tone within a deck that suits the accent of the design, and one arrangement
+  for all chapter pages. They may share a picture.
+- Use only pictures that the user has or has approved. Name the picture, its source
+  and its license and ask before each download; never fetch one silently. Keep the
+  credit in `source` or `notes`.
+- `alt` says what is to be seen. Leave it empty only where the picture is mere mood.
+- Prepare a JPEG of 1920-2560 px on the longest side, less than 1 MiB.
+- Go without where none fits, the rights are unclear or the title needs the page.
+
 ## Acceptance Cases
 
 These are synthetic evaluation inputs, not user facts or prescribed outlines.

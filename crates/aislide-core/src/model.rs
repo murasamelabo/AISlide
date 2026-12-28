@@ -85,7 +85,10 @@ pub enum VerticalAlign { #[default] Top, Middle, Bottom }
 pub enum Bullet { #[default] None, Bullet, Numbered }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PlaceholderKind { Title, Body, Subtitle, Footer, Date, SlideNumber }
+pub enum PlaceholderKind { Title, Body, Subtitle, Footer, Date, SlideNumber,
+    /// The place of a picture. Only a layout has one, as a text without words.
+    Picture,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Placeholder { pub kind: PlaceholderKind, pub index: u32 }

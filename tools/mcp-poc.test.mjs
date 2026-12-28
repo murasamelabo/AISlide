@@ -217,7 +217,7 @@ test('MCP design presets share the native catalog and guarded application', asyn
     await client.connect(transport);
     const { presets } = await call('design_presets');
     assert.equal(presets.length, 7);
-    assert.ok(presets.every((preset) => preset.design.theme.fonts.major && preset.design.layouts.length === 10 && preset.design.layouts.every((layout) => layout.name && !('elements' in layout))), 'the list is for choosing, so it leaves out the shapes');
+    assert.ok(presets.every((preset) => preset.design.theme.fonts.major && preset.design.layouts.length === 21 && preset.design.layouts.every((layout) => layout.name && !('elements' in layout))), 'the list is for choosing, so it leaves out the shapes');
     assert.ok(JSON.stringify(presets).length < 32_768, `${JSON.stringify(presets).length} characters are a lot to read for a choice of seven`);
     const complete = (await call('design_presets', { preset_id: 'trust' })).presets;
     assert.deepEqual([complete.length, complete[0].id, complete[0].design.layouts.every((layout) => Array.isArray(layout.elements))], [1, 'trust', true]);
@@ -229,7 +229,7 @@ test('MCP design presets share the native catalog and guarded application', asyn
     assert.equal((await call('get_deck', { deck_id })).design.masters.length, 1);
     // The answer names a text for which the next preset has too little room.
     const long = await call('create_presentation', { title: 'Long title', setup: { design_preset: 'trust' } });
-    const spec = { title: '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画のご説明', pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] } } };
+    const spec = { title: '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画と、来年度に必要な体制と費用についてのご説明とお願い', pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] } } };
     const composed = await call('compose_slide', { deck_id: long.deck_id, expected_revision: 0, slide_id: 'slide-1', id: 'c', spec });
     const { renderWarnings } = await call('apply_design_preset', { deck_id: long.deck_id, expected_revision: composed.revision, preset_id: 'dynamic' });
     assert.deepEqual(renderWarnings.warnings.map(({ code, page_index, element_id }) => [code, page_index, element_id]), [['PRESET_TEXT_REDUCED', 0, 'c-title']]);

@@ -9,7 +9,7 @@ const client = new AislideClient(requestCore);
 await mkdir('.artifacts', { recursive: true });
 const directory = await mkdtemp(resolve('.artifacts/master-presets-'));
 const records = [];
-const slides = 10;
+const slides = 21;
 const parts = await client.partCatalog();
 const flow = parts.presets.find((entry) => entry.id === 'flow/balanced').example;
 for (const preset of await client.designPresets()) {
@@ -34,7 +34,7 @@ for (const preset of await client.designPresets()) {
   const bytes = Buffer.from(exported.base64, 'base64');
   const opened = (await client.openPresentation(`verify-${preset.id}`, exported.base64)).session;
   assert.equal(opened.document.deck.slides.length, slides);
-  assert.equal(opened.document.deck.design.layouts.length, 10);
+  assert.equal(opened.document.deck.design.layouts.length, 21);
   assert.equal(opened.document.parts[0].stale, false);
   await opened.applyDesignPreset(preset.id);
   const filename = `${preset.id}.pptx`;

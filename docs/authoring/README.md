@@ -183,8 +183,9 @@ Design presets are optional styles, not a prerequisite for these paths.
 `compose_slide` pattern mode and preset report compilation. The patterns
 `structure/cover`, `structure/section`, `focus/statement`, `text/quote` and
 `structure/closing` open, divide and close a deck in the look of its preset,
-and in the theme colors without one
-([details](../api.md#cover-section-statement-and-closing-slides)). On the
+and in the theme colors without one, with a picture in their slot `picture` if
+there is one ([how to choose it](report-sections.md#pictures-on-covers-and-chapter-pages),
+[details](../api.md#cover-section-statement-and-closing-slides)). On the
 slides between them the content decides how tall the boxes, how large the text
 and how far apart the lines are, so give the words and the relationship, not
 sizes or blank lines
@@ -1128,7 +1129,7 @@ sample slides retain visible master/layout artwork and their own modeled
 elements; they do not become additional ordinary presentation slides.
 
 The source and destination must have the same scene dimensions. Imports stay
-within the document's existing limits of eight masters and 32 layouts, plus
+within the document's existing limits of eight masters and 48 layouts, plus
 its selected archive/document capacity profile. Changing the file, mode,
 selection, name or active document invalidates the preview. Cancel, stale
 revision/hash, and rejected input leave the presentation and Undo unchanged.

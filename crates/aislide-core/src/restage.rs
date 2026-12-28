@@ -5,7 +5,8 @@
 //! without a placeholder below others. So the texts of such a slide are composed again from their words, once as the previous preset had them
 //! and once for the new one. A text that is as the previous preset made it becomes what the new one makes of it. Where it differs from that,
 //! somebody changed it, and what they changed stays. The same goes for a changed text in any other placeholder of a preset, such as a footer.
-//! A text for which the new preset has too little room gets smaller, and the answer says so.
+//! A text for which the new preset has too little room gets smaller, and the answer says so. A picture of such a slide gets the frame, the corners and
+//! the veil of the new preset where it still has those of the previous one.
 //!
 //! The title of a content slide follows its layout, but the ends of its lines do not. With any change of the design they are set anew.
 mod accents;
@@ -14,7 +15,7 @@ mod loose;
 use crate::{
     composition::CompositionBlock,
     composition_pattern::{lines, overflowing, Chrome},
-    composition_stage::{compose, composed},
+    composition_stage::{compose, composed, least_title, title_sizes, Kept, Staged},
     design::{slide_theme, Design, SlideLayout, Theme},
     design_tokens::{DesignTokens, Setting},
     document::ImportedOrigin,
@@ -23,7 +24,8 @@ use crate::{
     line_ends::{alike, authored, divide, join, same_fonts},
     model::{Bullet, Deck, Element, Placeholder, PlaceholderKind, TextFormat},
     parts::state::PartInstance,
-    preset_stages::{Kind, ATTRIBUTION, MAIN, META, NUMERAL, TITLE},
+    composition::PicturePlace,
+    preset_stages::{manner, picture_frame, Kind, ATTRIBUTION, MAIN, META, NUMERAL, TITLE},
     rich_text::{append, bare, paragraphs, plain_text, RichParagraph, RichRun, RunStyle, OPEN},
     Error, Result,
 };
@@ -80,11 +82,12 @@ impl Role {
     fn leads(self, kind: Kind) -> bool { self == Role::Headline || self == Role::Title && matches!(kind, Kind::Cover | Kind::Section) }
 }
 
-/// The texts of a slide on a layout of the previous preset, before the change. The rest of the slide is not needed, and pictures are large.
+/// The texts of a slide on a layout of the previous preset, before the change. The rest of the slide is not needed, and pictures are large. A slide that
+/// was drawn with a picture, because the deck had no layout for it, is none of these: it brings its own design.
 pub(crate) struct Page { index: usize, layout_id: String, texts: Vec<Element> }
 
 pub(crate) fn remember(deck: &Deck) -> Vec<Page> {
-    deck.slides.iter().enumerate().filter_map(|(index, slide)| {
+    deck.slides.iter().enumerate().filter(|(_, slide)| !(slide.hide_master_graphics && slide.elements.iter().any(crate::stage_picture::is_picture))).filter_map(|(index, slide)| {
         let layout_id = slide.layout_id.clone().filter(|id| id.starts_with("preset-"))?;
         Some(Page { index, layout_id, texts: slide.elements.iter().filter(|element| matches!(element, Element::Text { .. })).cloned().collect() })
     }).collect()
@@ -118,6 +121,7 @@ pub(crate) fn redesign(deck: Deck, origin: Option<&ImportedOrigin>, parts: &[Par
         let found = loose::settle(&loose, &previous, &mut deck, &warnings)?;
         warnings.extend(found);
         crate::composition_table::follow(&tables, &mut deck);
+        crate::stage_picture::settle_all(&mut deck);
         if let (Some(texts), Some(groups)) = (texts, groups) {
             let found = overflowing_texts(&texts, &deck, &warnings)?;
             warnings.extend(found);
@@ -266,7 +270,12 @@ pub(crate) fn restage(pages: &[Page], previous: &Design, deck: &mut Deck, by: f6
 fn turn(page: &Page, elements: &mut [Element], sides: [&Side<'_>; 2], layouts: [&SlideLayout; 2], by: f64) -> Result<Vec<RenderWarning>> {
     let [old, new] = sides;
     let mut warnings = Vec::new();
-    let mut set = match Kind::ALL.into_iter().find(|kind| kind.layout_id() == page.layout_id) { Some(kind) => stage(kind, page, elements, sides, layouts)?, None => BTreeMap::new() };
+    let staged = Kind::of(&page.layout_id);
+    let mut frames = layouts.map(|layout| picture_frame(&layout.elements));
+    let mut set = match staged { Some((kind, place)) => stage(kind, place, page, elements, sides, layouts, &mut frames)?, None => BTreeMap::new() };
+    if let (Some((_, Some(place))), [Some(was), Some(now)]) = (staged, frames) {
+        crate::stage_picture::turn(elements, [was, now], place, &manner(new.tokens.source.strip_prefix("preset:").unwrap_or("")), new.theme);
+    }
     for was in &page.texts {
         let id = was.bounds().0;
         let Some(now) = elements.iter_mut().find(|element| element.bounds().0 == id) else { continue; };
@@ -370,6 +379,10 @@ fn roles(kind: Kind, texts: &[Element]) -> BTreeMap<Role, usize> {
 #[derive(Clone)]
 struct Scene {
     kind: Kind,
+    /// Where the slide has a picture. It is none of the words.
+    place: Option<PicturePlace>,
+    /// Whether somebody gave the title its size, which the layout then has. Composing takes no other one.
+    sized: bool,
     words: BTreeMap<Role, String>,
     /// Whether the headline is the title of the slide as well, because both say the same.
     entitled: bool,
@@ -378,15 +391,15 @@ struct Scene {
 /// The texts of a scene in one design, and what that design had no room for: the sizes before and after of a text that had to get smaller, and
 /// the texts that fit at no size that can be read.
 #[derive(Clone, Default)]
-struct Set { texts: BTreeMap<Role, Element>, reduced: BTreeMap<Role, (f64, f64)>, crowded: BTreeSet<Role> }
+struct Set { texts: BTreeMap<Role, Element>, reduced: BTreeMap<Role, (f64, f64)>, crowded: BTreeSet<Role>, picture: Option<Frame> }
 
 impl Scene {
     /// The words that composing was given for these texts, and what it made of them. The lines inside a paragraph come from composing as a rule.
     /// Where it would set others, somebody typed the breaks, and they belong to the words.
-    fn read(kind: Kind, page: &Page, at: &BTreeMap<Role, usize>, side: &Side<'_>, layout: &SlideLayout) -> Result<Option<(Self, Set)>> {
+    fn read(kind: Kind, place: Option<PicturePlace>, page: &Page, at: &BTreeMap<Role, usize>, side: &Side<'_>, layout: &SlideLayout) -> Result<Option<(Self, Set)>> {
         let written: BTreeMap<Role, &str> = at.iter().map(|(role, index)| (*role, words(&page.texts[*index]))).collect();
         let mut scene = Self {
-            kind,
+            kind, place, sized: false,
             words: at.iter().map(|(role, index)| (*role, authored(&page.texts[*index]))).collect(),
             entitled: !at.contains_key(&Role::Title) && at.get(&Role::Headline).is_some_and(|index| placeholder(&page.texts[*index]) == Some(TITLE)),
         };
@@ -400,7 +413,7 @@ impl Scene {
         }
     }
 
-    fn compose(&self, theme: &Theme, layout: &SlideLayout, tokens: &DesignTokens) -> Result<Vec<Element>> {
+    fn compose(&self, theme: &Theme, layout: &SlideLayout, tokens: &DesignTokens) -> Result<Staged> {
         let words = |role: Role| self.words.get(&role).map(String::as_str);
         // Composing needs a title and a headline. Nobody sees one that the slide does not have.
         let needed = |role: Role| words(role).unwrap_or("-");
@@ -411,7 +424,7 @@ impl Scene {
         let (slot, text) = match self.kind { Kind::Cover | Kind::Section => ("title", needed(Role::Title)), Kind::Statement => ("statement", needed(Role::Headline)), Kind::Closing => ("message", needed(Role::Headline)) };
         blocks.insert(slot.to_owned(), match words(Role::Source) { Some(source) => CompositionBlock::Quote { text: text.into(), attribution: source.into() }, None => CompositionBlock::Statement { text: text.into() } });
         let chrome = Chrome { title: needed(if self.entitled { Role::Headline } else { Role::Title }), footer: words(Role::Footer).unwrap_or_default(), number: None, layouts: std::slice::from_ref(layout) };
-        Ok(compose(self.kind, tokens, theme, SCENE, &chrome, &blocks, Vec::new(), None)?.elements)
+        compose(self.kind, Kept { place: self.place, sized: self.sized }, tokens, theme, SCENE, &chrome, &blocks, Vec::new(), None)
     }
 
     /// These texts in a design: at its own sizes where they fit, else as much smaller as they need. `None` where there is no room for any words.
@@ -424,14 +437,14 @@ impl Scene {
             if text.chars().count() > most { set.crowded.insert(*role); *text = "-".into(); }
         }
         loop {
-            let staged = scene.compose(side.theme, &layout, &tokens).and_then(|elements| Ok((crate::layout::first_overflow(&elements, side.theme)?, elements)));
+            let staged = scene.compose(side.theme, &layout, &tokens).and_then(|staged| Ok((crate::layout::first_overflow(&staged.elements, side.theme)?, staged)));
             let crowded = match staged {
-                Ok((None, elements)) => { set.texts = elements.into_iter().filter_map(|element| Some((role(element.bounds().0)?, element))).collect(); return Ok(Some(set)); }
+                Ok((None, staged)) => { set.picture = staged.picture; set.texts = staged.elements.into_iter().filter_map(|element| Some((role(element.bounds().0)?, element))).collect(); return Ok(Some(set)); }
                 Ok((Some(id), _)) => role(&id),
                 Err(error) => match overflowing(&error) { Some(id) => role(id), None => return Err(error) },
             };
             let Some(role) = crowded else { return Ok(None); };
-            match smaller(self.kind, role, &mut layout, &mut tokens) {
+            match smaller(self.kind, role, self.sized, &mut layout, &mut tokens) {
                 Some((from, to)) => set.reduced.entry(role).or_insert((from, to)).1 = to,
                 None if set.crowded.insert(role) => { scene.words.insert(role, "-".into()); }
                 None => return Ok(None),
@@ -444,10 +457,11 @@ impl Scene {
 fn step(size: f64) -> f64 { (size * 0.47).floor() * 2.0 }
 
 /// Makes the size from which composing sets a text one step smaller, and gives it before and after. `None` at the last one that can be read.
-fn smaller(kind: Kind, role: Role, layout: &mut SlideLayout, tokens: &mut DesignTokens) -> Option<(f64, f64)> {
+fn smaller(kind: Kind, role: Role, sized: bool, layout: &mut SlideLayout, tokens: &mut DesignTokens) -> Option<(f64, f64)> {
     let least = if role.leads(kind) { SMALLEST_HEADLINE } else { tokens.type_scale.minimum };
-    // Composing tries a headline at the sizes of a title and of a statement by itself.
-    let most = if role == Role::Headline { tokens.type_scale.statement } else { f64::INFINITY };
+    // Composing tries a headline at the sizes of a title and of a statement by itself, and a title at smaller ones too.
+    let pictured = Kind::of(&layout.id).is_some_and(|(_, place)| place.is_some());
+    let most = if role == Role::Headline { tokens.type_scale.statement } else if role == Role::Title && role.leads(kind) && !sized { least_title(f64::INFINITY, tokens, pictured) } else { f64::INFINITY };
     let size = if role == Role::Footer || role == Role::Source && kind == Kind::Closing { &mut tokens.type_scale.caption } else {
         let index = role.placeholder()?;
         // The digits of a section are as large as their frame is high.
@@ -691,10 +705,12 @@ fn hold(element: &mut Element, layout: &SlideLayout) -> Result<()> {
 
 /// The texts of a slide that opens, divides or closes the deck, for the new preset: by ID, each with its sizes before and after if it had to get
 /// smaller. `now` is the slide as its new layout has it.
-fn stage(kind: Kind, page: &Page, now: &[Element], [old, new]: [&Side<'_>; 2], [before, after]: [&SlideLayout; 2]) -> Result<BTreeMap<String, (Element, Option<(f64, f64)>)>> {
+/// `frames` are those of the picture in both, which a title of several lines makes lower.
+#[allow(clippy::type_complexity)]
+fn stage(kind: Kind, place: Option<PicturePlace>, page: &Page, now: &[Element], [old, new]: [&Side<'_>; 2], [before, after]: [&SlideLayout; 2], frames: &mut [Option<Frame>; 2]) -> Result<BTreeMap<String, (Element, Option<(f64, f64)>)>> {
     let at = roles(kind, &page.texts);
     let mut settled = BTreeMap::new();
-    let Some((scene, made)) = Scene::read(kind, page, &at, old, before)? else { return Ok(settled); };
+    let Some((scene, made)) = Scene::read(kind, place, page, &at, old, before)? else { return Ok(settled); };
     let texts: BTreeMap<Role, (&Element, &Element, &Element)> = at.iter().filter_map(|(role, index)| {
         let own = &page.texts[*index];
         Some((*role, (own, made.texts.get(role)?, now.iter().find(|element| element.bounds().0 == own.bounds().0)?)))
@@ -706,8 +722,9 @@ fn stage(kind: Kind, page: &Page, now: &[Element], [old, new]: [&Side<'_>; 2], [
         let offered = before.elements.iter().find(|template| role.placeholder().is_some() && placeholder(template) == role.placeholder());
         let Changes { whole, marks } = Changes::between(own, made)?;
         let changes = Changes { whole: recolored(whole, own, now), marks };
-        // Composing sets a headline in one of three sizes.
-        let usual = |own: &f64| offered.is_some_and(|template| size(template) == *own) || *role == Role::Headline && [old.tokens.type_scale.title, old.tokens.type_scale.statement].contains(own);
+        // Composing sets a headline in one of a few sizes, and so it does with a title.
+        let usual = |own: &f64| offered.is_some_and(|template| size(template) == *own || *role == Role::Title && role.leads(kind) && title_sizes(size(template), &old.tokens, place.is_some()).contains(own))
+            || *role == Role::Headline && [old.tokens.type_scale.display, old.tokens.type_scale.title, old.tokens.type_scale.statement].contains(own);
         let size = changes.whole.font_size.filter(|own| !usual(own));
         let frame = Some(frame(own)).filter(|own| !in_place(kind, *role, *own, frame(made), offered.map(frame), edited));
         edits.insert(*role, Edit { changes, size, frame });
@@ -723,16 +740,21 @@ fn stage(kind: Kind, page: &Page, now: &[Element], [old, new]: [&Side<'_>; 2], [
             dress(template, &edit.changes.whole);
             keep(own, made, now, template, true);
             let Element::Text { x, y, width, height, font_size, .. } = template else { continue; };
-            if let Some(size) = edit.size.filter(|_| *role != Role::Number) { *font_size = size.min(120.0); }
+            if let Some(size) = edit.size.filter(|_| *role != Role::Number) {
+                *font_size = size.min(120.0);
+                scene.sized |= *role == Role::Title && role.leads(kind);
+            }
             if let Some(frame) = edit.frame.filter(|_| places && role.anchored()) {
                 // A title that was put above or beside the large digits has their room as well.
-                if *role == Role::Title && frame[1] < crate::composition_stage::TITLE_TOP + crate::preset_stages::NUMERAL_SIZE { scene.words.remove(&Role::Number); }
+                let digits = after.elements.iter().find(|template| placeholder(template) == Some(NUMERAL)).map_or(0.0, |template| template.bounds().4);
+                if *role == Role::Title && frame[1] < crate::composition_stage::TITLE_TOP + digits { scene.words.remove(&Role::Number); }
                 [*x, *y, *width, *height] = frame;
             }
         }
         if crate::canonical::bytes(&layout)? == crate::canonical::bytes(after)? { Ok(None) } else { scene.set(new, &layout) }
     };
     let Some(plain) = scene.set(new, after)? else { return Ok(settled); };
+    *frames = [made.picture.or(frames[0]), plain.picture.or(frames[1])];
     let dressed = composed(false)?;
     let placed = if texts.keys().any(|role| shifted(*role)) { composed(true)? } else { None };
     for (role, edit) in &edits {

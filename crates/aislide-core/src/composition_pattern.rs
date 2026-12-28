@@ -5,11 +5,13 @@ use crate::{
     composition::{CompositionBlock, CompositionSpec, CompositionStyle, PatternChoice},
     composition_fit::{Body, Heights},
     composition_rhythm::{text_format, Look},
+    composition_stage::Foot,
     design::{SlideLayout, Theme},
     design_tokens::{DesignTokens, Setting},
     layout_patterns::{Frame, PlacedSlot, ResolveOptions, Traits},
     model::{Deck, Element, Placeholder, PlaceholderKind, TextAlign, TextFormat, VerticalAlign, valid_text},
     parts::{PartData, PartFit, PartLayout, PartSpec},
+    preset_stages::NUMBER_FIRST,
     rich_text::{RichParagraph, RichRun, RunStyle},
     Error, Result,
 };
@@ -27,7 +29,9 @@ pub(crate) struct Built {
     pub layout_id: Option<String>,
     /// Page color of a slide that carries its own design.
     pub background: Option<String>,
-    /// Pictures that say nothing a reader has to know: icons beside a label that names what they show.
+    /// Whether the slide leaves out the shapes of its layout and its master, though others of the deck show them.
+    pub hide_master: bool,
+    /// Pictures that say nothing a reader has to know: icons beside a label that names what they show, and a photo without a description.
     pub decorative: Vec<String>,
 }
 
@@ -214,29 +218,39 @@ pub(crate) fn fitted(mut line: Element, minimum: f64, up: bool, theme: &Theme) -
 /// The footer and the slide number. They fill the placeholders of the layout, those of the preset or some that were set up in the deck;
 /// without them, or for a component profile that has frames of its own, they stand on the footer line of the design tokens. A source line stands there
 /// too beside a footer that was set up in the deck, which says the same on all slides.
-fn furniture(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, layout: Option<&SlideLayout>) -> Result<Vec<Element>> {
-    let offered = |kind| layout.and_then(|layout| crate::fields::furniture(&layout.elements, kind))
+fn furniture(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_>, layout: Option<&SlideLayout>, foot: Option<Foot>) -> Result<Vec<Element>> {
+    let ready = |kind| layout.and_then(|layout| crate::fields::furniture(&layout.elements, kind))
         .filter(|template| match tokens.setting { Setting::Second => tokens.source.starts_with("preset:") || !crate::fields::from_preset(template), Setting::Plain => true, _ => false });
-    let caption = Look { size: tokens.type_scale.caption, color: tokens.colors.muted, bold: false, major: false, align: TextAlign::Left, vertical: VerticalAlign::Middle };
+    // Beside a picture that is drawn on the slide they end with the words, and not where the layout has them.
+    let offered = |kind| ready(kind).filter(|_| foot.is_none());
+    let caption = Look { size: tokens.type_scale.caption, color: foot.map_or(tokens.colors.muted, |foot| foot.color), bold: false, major: false, align: TextAlign::Left, vertical: VerticalAlign::Middle };
     let mut elements = Vec::new();
-    let [x, y, whole, height] = frame_of(tokens.frames.footer);
+    let [mut x, y, mut whole, height] = frame_of(tokens.frames.footer);
+    if let Some(foot) = foot { (x, whole) = (foot.left, foot.width); }
     let mut width = whole;
     // Whoever takes the number out of a layout of our designs wants none on its slides.
-    let removed = tokens.setting == Setting::Second && tokens.source.starts_with("preset:") && layout.is_some() && offered(PlaceholderKind::SlideNumber).is_none();
+    let removed = tokens.setting == Setting::Second && tokens.source.starts_with("preset:") && layout.is_some() && ready(PlaceholderKind::SlideNumber).is_none();
     let number = match chrome.number.filter(|_| !removed) {
         Some((slide, number)) => Some(if let Some(template) = offered(PlaceholderKind::SlideNumber) {
             // The source line ends before a number that stands behind it in its row.
-            let (_, left, top, _, tall) = template.bounds();
-            if left > x + whole / 2.0 && top < y + height && y < top + tall { width = whole.min(left - 16.0 - x); }
+            let (_, left, top, across, tall) = template.bounds();
+            if top < y + height && y < top + tall {
+                if left > x + whole / 2.0 { width = whole.min(left - 16.0 - x); }
+                // One in front of it moves its beginning.
+                else if (left - x).abs() < 1.0 { let taken = across + NUMBER_FIRST[1] * crate::design_tokens::scale(tokens.canvas); x += taken; width -= taken; }
+            }
             let mut element = crate::fields::instantiate(template, &format!("slide:{slide}"), number);
             if let Element::Text { id: name, format, .. } = &mut element { *name = format!("{id}-page"); format.inherit_layout = true; }
             element
         } else {
-            let size = (96.0 * crate::design_tokens::scale(tokens.canvas)).round();
-            width -= size + 16.0;
+            let numbered = foot.is_some_and(|foot| foot.numbered);
+            let [size, gap] = if numbered { NUMBER_FIRST } else { [96.0, 16.0] }.map(|value| (value * crate::design_tokens::scale(tokens.canvas)).round());
+            width -= size + gap;
+            let left = if numbered { x } else { x + width + gap };
+            if numbered { x += size + gap; }
             let paragraphs = vec![crate::fields::slide_number(&format!("slide:{slide}"), &format!("{id}-page"), &number.to_string())];
             // The briefing profile sets its source line smaller than 16, which is too small for a number that people look for.
-            let mut element = text(format!("{id}-page"), [x + width + 16.0, y, size, height], paragraphs, Look { size: caption.size.max(16.0), align: TextAlign::Right, ..caption })?;
+            let mut element = text(format!("{id}-page"), [left, y, size, height], paragraphs, Look { size: caption.size.max(16.0), align: if numbered { TextAlign::Left } else { TextAlign::Right }, ..caption })?;
             if let Element::Text { format, .. } = &mut element { format.placeholder = Some(Placeholder { kind: PlaceholderKind::SlideNumber, index: crate::preset_stages::NUMBER }); }
             element
         }),
@@ -290,6 +304,16 @@ fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_
     valid_text(chrome.footer, 200)?;
     if slots.len() > 32 { return Err(Error::Limit("pattern composition accepts at most 32 slots".into())); }
     let traits = crate::layout_patterns::traits(&choice.id)?;
+    let kind = crate::composition_stage::kind(&choice.id);
+    // The picture of a slide that opens, divides or closes the deck is part of its design, and no slot of the pattern has it.
+    let (picture, slots) = match slots.get("picture").filter(|block| kind.is_some() || matches!(block, CompositionBlock::Picture { .. })) {
+        Some(_) if kind.is_none() => return Err(crate::stage_picture::misplaced("picture")),
+        Some(_) if tokens.setting == Setting::First => return Err(Error::Unsupported("the design of this presentation is from a version without pictures on such slides; apply its design preset again".into())),
+        Some(block) if !matches!(block, CompositionBlock::Picture { .. }) => return Err(Error::Invalid(format!("slot picture takes a picture block; a {} block is none", block.kind_name()))),
+        Some(block) => { let mut others = slots.clone(); others.remove("picture"); (Some(block), std::borrow::Cow::Owned(others)) }
+        None => (None, std::borrow::Cow::Borrowed(slots)),
+    };
+    let slots = &*slots;
     let body = if traits.full_page { tokens.frames.full_page } else { tokens.frames.body };
     let options = ResolveOptions { mirror: choice.mirror, message_band: choice.message_band, lead: choice.lead, count: infer_count(choice, &traits, slots, body, tokens), narrow_names: give.narrow_names, ..Default::default() };
     let placed = crate::layout_patterns::placement(&choice.id, tokens.canvas, Some(body), Some(tokens.gaps), &options)?;
@@ -327,29 +351,30 @@ fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_
     let issues: Vec<String> = placed.iter().filter(|slot| slot.frame[2] + 8.0 < least(slot) && (!slot.optional || blocks.contains_key(&slot.id))).map(|slot| format!("{} is {}px wide but a {} slot needs {}px", slot.id, slot.frame[2], slot.kind, slot.min[0])).collect();
     if !issues.is_empty() { return Err(Error::Invalid(format!("{} does not fit the design body ({}); {}", choice.id, issues.join("; "), advice(traits.fallback)))); }
     let paired = paired_table_size(&blocks, &placed, tokens, theme)?;
-    let kind = crate::composition_stage::kind(&choice.id);
+    if let Some(picture) = picture { blocks.insert("picture".into(), picture.clone()); }
     let staged = match kind.filter(|_| tokens.setting != Setting::First) {
-        Some(kind) => crate::composition_stage::compose(kind, tokens, theme, id, chrome, &blocks, placed, traits.fallback)?,
-        None => crate::composition_stage::Staged { elements: Vec::new(), layout_id: tokens.layout_id.clone(), background: None, rest: placed },
+        Some(kind) => crate::composition_stage::compose(kind, Default::default(), tokens, theme, id, chrome, &blocks, placed, traits.fallback)?,
+        None => crate::composition_stage::Staged { layout_id: tokens.layout_id.clone(), rest: placed, ..Default::default() },
     };
     let layout = staged.layout_id.as_ref().and_then(|id| chrome.layouts.iter().find(|layout| &layout.id == id));
     let mut elements = staged.elements;
     if elements.is_empty() && !traits.full_page { elements.push(heading(tokens, theme, id, chrome.title, layout)?); }
     // A deck with the first templates keeps its opening, section and closing slides as they were.
     let heights = match kind { None => Heights::Settled, Some(_) if tokens.setting == Setting::First => Heights::Given, Some(_) => Heights::Row };
-    let (mut parts, mut decorative) = (Vec::new(), Vec::new());
+    let (mut parts, mut decorative) = (Vec::new(), staged.decorative);
     if !staged.rest.is_empty() {
         let body = Body { tokens, theme, id, choice, options: &options, frame: frame_of(body), blocks: &blocks, slots: &staged.rest, heights, fallback: traits.fallback, paired, attributed: attribution_slot, dense: give.dense_tables, small_names: give.small_names };
         let (composed, declared) = crate::graphs::with_decorative_pictures(|| body.compose());
         let (drawn, managed) = composed?;
         // Ways to set the slide that were given up have noted their icons as well, under the same IDs.
-        decorative = declared.into_iter().filter(|id| drawn.iter().any(|element| element.bounds().0 == id)).collect::<BTreeSet<_>>().into_iter().collect();
+        decorative.extend(declared.into_iter().filter(|id| drawn.iter().any(|element| element.bounds().0 == id)).collect::<BTreeSet<_>>());
         elements.extend(drawn);
         parts = managed;
     }
     // A cover or section slide has no number, and its stage has placed the footer.
-    if !traits.full_page { elements.extend(furniture(tokens, theme, id, chrome, layout)?); }
-    else if tokens.setting == Setting::First { elements.extend(furniture(tokens, theme, id, &Chrome { number: None, ..*chrome }, layout)?); }
+    if !traits.full_page { elements.extend(furniture(tokens, theme, id, chrome, layout, staged.foot)?); }
+    else if tokens.setting == Setting::First { elements.extend(furniture(tokens, theme, id, &Chrome { number: None, ..*chrome }, layout, None)?); }
+    crate::stage_picture::settle(&mut elements, theme);
     if let Some(element) = crate::layout::first_overflow(&elements, theme)? { return Err(overflow(&element, traits.fallback)); }
     // Diagrams of the briefing profile have sizes of their own that its slides are planned for, and the names in a layer diagram keep the size of
     // the table that repeats them.
@@ -357,7 +382,7 @@ fn build_once(tokens: &DesignTokens, theme: &Theme, id: &str, chrome: &Chrome<'_
     let box_text = if paired.is_some() { PAIRED.min(tokens.type_scale.body) } else { tokens.type_scale.body };
     // On a very large page a title or a number is larger than a frame can say.
     crate::canvas::say_in_words(&mut elements);
-    Ok(Built { elements, parts, part_text, box_text, layout_id: staged.layout_id, background: staged.background, decorative })
+    Ok(Built { elements, parts, part_text, box_text, layout_id: staged.layout_id, background: staged.background, hide_master: staged.hide_master, decorative })
 }
 
 /// `compose_slide` in pattern mode: fills a new empty slide and registers its managed parts.
@@ -374,13 +399,13 @@ pub(crate) fn compose(deck: &mut Deck, parts: &mut Vec<crate::parts::state::Part
     let chrome = Chrome { title: &spec.title, footer: &spec.footer, number: numbered.then_some((slide_id, index + 1)), layouts: deck.design.as_ref().map_or(&[], |design| &design.layouts) };
     let built = build(&tokens, &theme, id, &chrome, choice, &spec.slots)?;
     deck.slides[index].title = spec.title.clone();
-    place(deck, parts, index, id, built, layout_id, &tokens, &theme, native_guard)?;
+    place(deck, parts, index, built, layout_id, &tokens, &theme, native_guard)?;
     crate::composition::complete(deck, index, &shown, spec)
 }
 
 /// Puts what `build` has made on the slide at `index`, which has nothing on it, registers the parts, measures the slide as it then is and describes it (`guided::describe`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn place(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, index: usize, id: &str, built: Built, layout_id: Option<String>, tokens: &DesignTokens, theme: &Theme, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<()> {
+pub(crate) fn place(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartInstance>, index: usize, built: Built, layout_id: Option<String>, tokens: &DesignTokens, theme: &Theme, native_guard: &mut crate::parts::state::NativeRegenerationGuard<'_>) -> Result<()> {
     let slide = &mut deck.slides[index];
     let slide_id = slide.id.clone();
     slide.layout_id = built.layout_id.or(layout_id);
@@ -389,12 +414,9 @@ pub(crate) fn place(deck: &mut Deck, parts: &mut Vec<crate::parts::state::PartIn
     // A composed section slide has the accent color as page color and keeps it when its elements are removed. The marks of a content slide
     // have the same color, so the next content on that slide gets the paper back.
     else if tokens.setting == Setting::Plain && slide.background == "@accent1" { slide.background = "@lt1".into(); }
-    slide.hide_master_graphics = !tokens.master_graphics;
+    slide.hide_master_graphics = built.hide_master || !tokens.master_graphics;
     slide.elements = built.elements;
-    let art = format!("{id}-art");
-    let mut decorative = built.decorative;
-    if slide.elements.iter().any(|element| element.bounds().0 == art) { decorative.push(art); }
-    crate::parts::state::declare_decoration(&mut slide.review, &decorative);
+    crate::parts::state::declare_decoration(&mut slide.review, &built.decorative);
     for (part_id, part) in built.parts {
         let text = if crate::parts::sizes_itself(&part) { Some(built.box_text) } else { built.part_text };
         crate::parts::state::change_with_text(deck, parts, &slide_id, &part_id, &part, false, text, native_guard)?;

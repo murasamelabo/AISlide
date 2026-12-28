@@ -49,7 +49,6 @@ const ALONG: f64 = 0.8;
 const SEEN: f64 = 2.0;
 /// The nearest that words come to the edge of the page.
 const EDGE: f64 = 16.0;
-const ENLARGED: f64 = 1.5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Advice {
@@ -305,7 +304,7 @@ fn title_of(slide: &Slide, texts: &[Words<'_>], height: f64) -> Option<usize> {
 /// Whether the layout of a slide says that it is a cover, a divider, a statement or a closing slide.
 fn staged(deck: &Deck, slide: &Slide) -> bool {
 	let Some(id) = &slide.layout_id else { return false; };
-	if let Some(kind) = id.strip_prefix("preset-") { return matches!(kind, "cover" | "section" | "statement" | "closing"); }
+	if id.starts_with("preset-") { return crate::preset_stages::Kind::of(id).is_some(); }
 	let name = deck.design.as_ref().and_then(|design| design.layouts.iter().find(|layout| &layout.id == id)).map(|layout| layout.name.to_lowercase()).unwrap_or_default();
 	["title slide", "section header", "タイトル スライド", "セクション見出し", "cover", "closing"].iter().any(|kind| name.contains(kind))
 }
@@ -518,11 +517,16 @@ impl<'a> Adviser<'a> {
 		for (element, frame) in &page.own {
 			let Element::Picture { id, base64, mime_type, crop, .. } = element else { continue; };
 			let Ok(info) = crate::media::inspect_raster(base64, mime_type) else { continue; };
-			let shown = [f64::from(info.width) * (1.0 - crop.left - crop.right), f64::from(info.height) * (1.0 - crop.top - crop.bottom)].map(|pixels| pixels.max(1.0));
-			let enlarged = (frame.width() / shown[0]).min(frame.height() / shown[1]);
-			if enlarged > ENLARGED && frame.width().min(frame.height()) >= 96.0 {
+			let (enlarged, shown) = crate::media::enlarged([f64::from(info.width), f64::from(info.height)], crop, [frame.width(), frame.height()]);
+			if enlarged > crate::media::ENLARGED && frame.width().min(frame.height()) >= 96.0 {
 				said.push(("PICTURE_ENLARGED", vec![id.as_str()], format!("{id} is shown at {enlarged:.1} times its own size ({:.0} x {:.0} pixels), so it looks blurred", shown[0], shown[1]), vec!["Use a larger version of the picture, or show it smaller"]));
 			}
+		}
+		let usual = Theme::default();
+		let beyond = crate::stage_picture::beyond(&page.slide.elements, slide_theme(page.slide, deck.design.as_ref()).unwrap_or(&usual));
+		if !beyond.is_empty() {
+			said.push(("WORDS_BEYOND_VEIL", beyond, "Words on the picture reach farther than the dark veil under them is dense, so a light picture makes them hard to read".into(),
+				vec!["Change the words or their place with AISlide, which lets the veil go along with them", "Break the line earlier, or make the dark part of the veil wider"]));
 		}
 		for (code, elements, message, suggestions) in said { self.say(code, &[index], &elements, message, &suggestions); }
 	}

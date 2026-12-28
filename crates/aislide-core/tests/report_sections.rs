@@ -355,7 +355,8 @@ fn the_sentences_on_cards_end_their_lines_between_words() {
 #[test]
 fn running_text_has_room_for_the_lines_that_keep_its_words_whole() {
     let body = ["必要な資料がどこにあるのかを人に尋ねて回ることがなくなり、午前中に提案書の下書きまで終えられる日が増えました。同じ資料を作り直すこともほとんどありません。",
-        "閲覧の権限は文書の種類と所属の組み合わせで決まり、例外は部門長の承認を受けたうえで期限を付けて記録し、期限が来たら自動で元に戻す決まりとする。"];
+        "閲覧の権限は文書の種類と所属の組み合わせで決まり、例外は部門長の承認を受けたうえで期限を付けて記録し、期限が来たら自動で元に戻す決まりとする。",
+        "この決まりは、来年度の初めに見直す。"];
     for preset in ["trust", "public"] {
         let output = compiled(json!([{"title":"前提","layout":"statement","body":body}]), preset);
         let text = element(&output["deck"]["slides"][0], "s1-body");
@@ -937,7 +938,7 @@ fn a_design_with_changed_layouts_keeps_its_arrangement() {
         &lower,
         &|design| { let title = placeholder(design, "preset-title-only", "title"); title["font_size"] = json!(36.0); },
         &|design| { let title = placeholder(design, "preset-cover", "title"); title["y"] = json!(number(&title["y"]) - 24.0); },
-        &|design| list(design, "preset-section").retain(|element| element["type"] == "text"),
+        &|design| list(design, "preset-closing").retain(|element| element["type"] == "text"),
         &|design| design["masters"][0]["background"] = json!("F7F9FC"),
     ];
     for (index, change) in changes.into_iter().enumerate() {
@@ -3203,9 +3204,9 @@ fn a_closing_slide_has_room_for_four_points() {
             assert_eq!(shown(slide, "card").len(), if count > 2 { count } else { 0 }, "{preset} {count}: {:?}", ids(slide));
         }
     }
-    // A divider has the two lines and no more, and says so.
+    // A divider has no room for a third line, and says so.
     let error = refusal(json!({"title": "Part one", "layout": "section", "body": &points[..3]}));
-    assert!(error.contains("report.sections[0].body has more than the two lines that stand below the title"), "{error}");
+    assert!(error.contains("report.sections[0].body has more lines than there is room for below the title"), "{error}");
 }
 
 /// Steps and tiles that composing sets have no gaps and no margins that a review would complain about, also where their texts are not equally long.
@@ -3727,8 +3728,8 @@ fn the_bars_of_a_report_run_as_it_says() {
 fn comments_stay_on_a_slide_that_somebody_has_corrected() {
     let say = |title: &str, texts: &[&str]| json!({"title": title, "layout": "statement", "body": texts});
     let team = say("Team", &["Five people work on it."]);
-    let (rent, end) = ("The rent has gone up by 9%.", "The contract ends in June.");
-    for (was, now) in [([rent, end], [rent, "The contract ends in July."]), ([rent, end], ["The rent has fallen by 9%.", end]), ([rent, end], ["The rent has gone up by 10%.", "The contract ends in July."]), (["家賃は 9% 上がりました。", "契約は 6 月に終わります。"], ["家賃は 8% 上がりました。", "契約は 7 月に終わります。"])] {
+    let (rent, end) = ("Rent has gone up by 9%.", "The contract ends in June.");
+    for (was, now) in [([rent, end], [rent, "The contract ends in July."]), ([rent, end], ["Rent has fallen by 9%.", end]), ([rent, end], ["Rent has gone up by 10%.", "The contract ends in July."]), (["家賃は 9% 上がりました。", "契約は 6 月に終わります。"], ["家賃は 8% 上がりました。", "契約は 7 月に終わります。"])] {
         let made = commented(&json!([say("What we know", &was), team]));
         let mut edited = made.clone();
         for (was, now) in was.iter().zip(now).filter(|(was, now)| *was != now) {

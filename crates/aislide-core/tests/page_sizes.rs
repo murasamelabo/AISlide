@@ -209,7 +209,7 @@ fn a_design_comes_to_a_page_of_any_size_as_to_the_usual_one() {
                     // The deck is known as one of this design again, also after it was saved.
                     let (next, _) = designed(&if saved { changed } else { reopened(&changed) }, "public");
                     let ids = |list: &Value| list.as_array().unwrap().iter().map(|entry| entry["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-                    assert_eq!((ids(&next["deck"]["design"]["masters"]), next["deck"]["design"]["layouts"].as_array().unwrap().len()), (vec!["preset-master".to_owned()], 10), "{name}, saved {saved}");
+                    assert_eq!((ids(&next["deck"]["design"]["masters"]), next["deck"]["design"]["layouts"].as_array().unwrap().len()), (vec!["preset-master".to_owned()], 21), "{name}, saved {saved}");
                 }
             }
         }

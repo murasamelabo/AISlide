@@ -161,7 +161,7 @@ fn an_edit_of_some_words_leaves_the_other_line_ends_to_composing() {
         // The second line end stood in the words that were replaced.
         assert_eq!(lines(&found_and_replaced(&document, "し、担当者が考える", "して、担当者が話す"), page, "c-statement"), "利用者が答えに/早くたどり着けるようにして、/担当者が話す時間を取り戻す");
         // A shorter sentence needs two lines only.
-        assert_eq!(lines(&found_and_replaced(&document, "し、担当者が考える", "して、担当者の"), page, "c-statement"), "利用者が答えに早くたどり着ける/ようにして、担当者の時間を取り戻す");
+        assert_eq!(lines(&found_and_replaced(&document, "し、担当者が考える時間を取り戻す", "する"), page, "c-statement"), "利用者が答えに/早くたどり着けるようにする");
         // Somebody took out a line end that has nothing to do with the words that changed, or typed one.
         for parts in [&[first, "早くたどり着けるようにし、担当者が考える時間を取り戻す"][..], &["利用者が答えに早くたどり着けるようにし、", "担当者が悩む時間を取り戻す"], &[first, second, "担当者が", "悩む時間を取り戻す"]] {
             assert_eq!(set(parts), parts.join("/"));
@@ -238,7 +238,7 @@ fn an_edit_ends_the_lines_of_a_name_on_a_card_anew() {
 fn an_edit_ends_the_lines_of_the_large_sentences_anew() {
     let cover = json!({"title":"問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らす刷新計画のご説明","pattern":{"id":"structure/cover"},"slots":{"subtitle":{"kind":"text","paragraphs":[{"runs":[{"text":"情報部門"}]}]}}});
     for document in both(&deck("trust", &[("cover", cover), ("statement", statement())])) {
-        assert_eq!(lines(&document, "cover", "c-title"), "問い合わせ対応を/一つの窓口にまとめ、/回答までの時間を半分に/減らす刷新計画のご説明");
+        assert_eq!(lines(&document, "cover", "c-title"), "問い合わせ対応を一つの窓口に/まとめ、回答までの時間を/半分に減らす刷新計画のご説明");
         assert_eq!(lines(&found_and_replaced(&document, "刷新計画のご説明", "計画"), "cover", "c-title"), "問い合わせ対応を一つの/窓口にまとめ、回答までの/時間を半分に減らす計画");
         assert_eq!(lines(&document, "statement", "c-statement"), "利用者が答えに/早くたどり着けるようにし、/担当者が考える時間を取り戻す");
         let other = restyled(&document, "luxury");

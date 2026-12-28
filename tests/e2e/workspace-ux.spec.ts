@@ -241,7 +241,7 @@ test('all seven master presets have fitted native previews and accessible contro
       expect(await page.evaluate(async () => { await document.fonts.load('16px "IBM Plex Sans"'); return [...document.fonts].some((font) => font.family.replaceAll('"', '') === 'IBM Plex Sans' && font.status === 'loaded'); })).toBe(true);
     }
     const layouts = await dialog.getByLabel('Preset preview layout', { exact: true }).locator('option').evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
-    expect(layouts).toHaveLength(10);
+    expect(layouts).toHaveLength(21);
     for (const layout of layouts) {
       await dialog.getByLabel('Preset preview layout', { exact: true }).selectOption(layout);
       await page.evaluate(() => document.fonts.ready);

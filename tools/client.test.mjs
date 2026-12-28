@@ -1940,8 +1940,8 @@ test('design preset SDK shares native layouts, preservation, revision guards and
     const opened = (await client.openPresentation(`reopen-${preset.id}`, exported.base64)).session;
     assert.equal(opened.document.deck.design.theme.colors.accent1, preset.design.theme.colors.accent1);
     assert.equal(opened.document.deck.slides[0].layout_id, 'preset-cover');
-    assert.equal(opened.document.deck.design.layouts.length, 10);
-    assert.equal(opened.document.deck.slides.length, 10);
+    assert.equal(opened.document.deck.design.layouts.length, 21);
+    assert.equal(opened.document.deck.slides.length, 21);
     await opened.applyDesignPreset('minimal');
     assert.equal(opened.document.deck.slides[0].elements.find((entry) => entry.id === 'title').text, 'Presentation title');
   }
@@ -1950,7 +1950,7 @@ test('design preset SDK shares native layouts, preservation, revision guards and
 test('a design preset names the texts for which it has too little room', async () => {
   const client = new AislideClient(requestCore);
   const session = await client.createPresentation('preset-room', 'Room', { setup: { design_preset: 'trust' } });
-  await session.applyOperations([{ op: 'compose_slide', slide_id: 'slide-1', id: 'c', spec: { title: '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画のご説明', pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] } } } }]);
+  await session.applyOperations([{ op: 'compose_slide', slide_id: 'slide-1', id: 'c', spec: { title: '全社の問い合わせ対応を一つの窓口にまとめ、回答までの時間を半分に減らすための三年間の刷新計画と、来年度に必要な体制と費用についてのご説明とお願い', pattern: { id: 'structure/cover' }, slots: { subtitle: { kind: 'text', paragraphs: [{ runs: [{ text: '承認のお願い' }] }] } } } }]);
   const composed = session.document;
   await session.applyDesignPreset('minimal');
   assert.equal(session.renderWarnings, null, 'nothing to say about a preset that has the room');

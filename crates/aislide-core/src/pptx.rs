@@ -421,11 +421,12 @@ fn shape(writer: &mut XmlWriter, element: &Element, id: usize, ids: &BTreeMap<&s
     writer.start_element("p:sp");
     writer.start_element("p:nvSpPr");
     empty(writer, "p:cNvPr", &[("id", &id.to_string()), ("name", name)]);
-    empty(writer, "p:cNvSpPr", if matches!(element, Element::Text { .. }) { &[("txBox", "1")] } else { &[] });
+    if crate::preset_stages::is_picture_place(element) { writer.start_element("p:cNvSpPr"); empty(writer, "a:spLocks", &[("noGrp", "1")]); writer.end_element(); }
+    else { empty(writer, "p:cNvSpPr", if matches!(element, Element::Text { .. }) { &[("txBox", "1")] } else { &[] }); }
     writer.start_element("p:nvPr");
     if let Element::Text { format, .. } = element {
         if let Some(placeholder) = &format.placeholder {
-            empty(writer, "p:ph", &[("type", match placeholder.kind { PlaceholderKind::Title => "title", PlaceholderKind::Body => "body", PlaceholderKind::Subtitle => "subTitle", PlaceholderKind::Footer => "ftr", PlaceholderKind::Date => "dt", PlaceholderKind::SlideNumber => "sldNum" }), ("idx", &placeholder.index.to_string())]);
+            empty(writer, "p:ph", &[("type", match placeholder.kind { PlaceholderKind::Title => "title", PlaceholderKind::Body => "body", PlaceholderKind::Subtitle => "subTitle", PlaceholderKind::Footer => "ftr", PlaceholderKind::Date => "dt", PlaceholderKind::SlideNumber => "sldNum", PlaceholderKind::Picture => "pic" }), ("idx", &placeholder.index.to_string())]);
         }
     }
     writer.end_element();

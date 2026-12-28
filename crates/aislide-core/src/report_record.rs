@@ -143,7 +143,7 @@ mod tests {
         let sections = pictures.iter().enumerate().map(|(at, base64)| {
             let mut section = section(&format!("s{}", at + 1), "Picture");
             section.layout = Layout::Image;
-            section.image = Some(crate::report::ReportImage { base64: base64.clone(), mime_type: "image/png".into(), alt: "Synthetic".into(), caption: String::new() });
+            section.image = Some(crate::report::ReportImage { base64: base64.clone(), mime_type: "image/png".into(), alt: "Synthetic".into(), caption: String::new(), arrangement: None, focus: None });
             section
         }).collect();
         let (document, notes, record) = saved(report(sections));

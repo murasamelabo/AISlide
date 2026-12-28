@@ -237,6 +237,7 @@ pub(crate) fn check(slot: &PlacedSlot, block: &CompositionBlock, blocks: &Blocks
         }
         CompositionBlock::Label { text } => required(text, 200, "a label")?,
         CompositionBlock::Image { alt, caption, .. } => { required(alt, 500, "image alt text")?; valid_text(caption, 200)?; }
+        CompositionBlock::Picture { .. } => return Err(crate::stage_picture::misplaced(&slot.id)),
         CompositionBlock::Table { rows, highlight } => {
             validate_rows(rows)?;
             if let Some(column) = highlight.filter(|column| *column == 0 || *column >= rows[0].len()) { return Err(Error::Invalid(format!("table highlight {column} is not one of the columns behind the first; they are counted from 0, and this table has {}", rows[0].len()))); }
@@ -367,7 +368,7 @@ impl<'a> Page<'a> {
             }
             CompositionBlock::Table { rows, highlight } => Asked::of(self.table(slot, rows, *highlight)?.need()),
             CompositionBlock::Chart { .. } | CompositionBlock::Steps { .. } | CompositionBlock::Comparison { .. } | CompositionBlock::Graph { .. } | CompositionBlock::Part { .. } => filling(),
-            CompositionBlock::Statement { .. } | CompositionBlock::Quote { .. } => filling(),
+            CompositionBlock::Statement { .. } | CompositionBlock::Quote { .. } | CompositionBlock::Picture { .. } => filling(),
         })
     }
 
@@ -712,6 +713,7 @@ impl<'a> Page<'a> {
                 elements.push(picture);
                 if below > 0.0 { elements.push(self.caption(format!("{id}-caption"), [frame[0], y + height + self.caption_gap(), frame[2], below - self.caption_gap()], [x, width], caption)?); }
             }
+            CompositionBlock::Picture { .. } => return Err(crate::stage_picture::misplaced(&slot.id)),
             CompositionBlock::Table { rows, highlight } => elements.push(self.table(slot, rows, *highlight)?.element(id, frame, rows, self.theme)?),
             CompositionBlock::Chart { chart } => {
                 let mut chart = chart.clone();
@@ -824,8 +826,7 @@ impl<'a> Page<'a> {
         let (picture, room) = (wide / tall, frame[2] / frame[3]);
         let cut = lost(picture, room);
         let (bounds, crop) = if fit == ImageFit::Cover || fit == ImageFit::Auto && cut <= spare(mime_type) + 1e-6 {
-            let trim = cut / 2.0;
-            (frame, if picture > room { Crop { left: trim, right: trim, ..Default::default() } } else { Crop { top: trim, bottom: trim, ..Default::default() } })
+            (frame, crate::media::cover([wide, tall], [frame[2], frame[3]], [0.5; 2]))
         } else {
             let scale = (frame[2] / wide).min(frame[3] / tall);
             let (width, height) = (wide * scale, tall * scale);
