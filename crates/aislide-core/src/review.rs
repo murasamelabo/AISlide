@@ -795,7 +795,7 @@ fn current_package(document: &crate::document::Document) -> Result<crate::packag
     use base64::Engine;
     let bytes = if let Some(origin) = &document.origin {
         let bytes = base64::engine::general_purpose::STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("origin encoding".into()))?;
-        if origin.native { crate::native::save(bytes, crate::reading::Reading::of(origin), &document.deck, &document.parts)? } else { crate::import::save_import(bytes, &document.deck)? }
+        crate::native::save(bytes, crate::reading::Reading::of(origin), &document.deck, &document.parts)?
     } else { crate::pptx::export_pptx(&document.deck)? };
     crate::package::Package::open(crate::provenance::attach(bytes, document)?)
 }

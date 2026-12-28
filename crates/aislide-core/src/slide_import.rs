@@ -185,7 +185,7 @@ pub fn import(
     reserve_ids(&document.deck, &mut used);
     used.extend(document.parts.iter().map(|part| part.slide_id.clone()));
     used.extend(document.bindings.iter().map(|binding| binding.slide_id.clone()));
-    if let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) {
+    if let Some(origin) = &document.origin {
         let bytes = STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("target origin base64".into()))?;
         reserve_ids(&crate::origin_cache::Origin::new(bytes).native()?.1.deck, &mut used);
     }

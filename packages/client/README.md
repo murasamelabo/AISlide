@@ -409,6 +409,6 @@ Everything edited on the slides since is replaced, in one step that `undo` takes
 
 `exportProject()` rejects stale source bindings and measured text errors in newly authored documents. It returns PPTX base64 and a hash-bound checkpoint, but does not itself write to disk. The native application and MCP use create-new publication. Browser downloads can require permission for multiple files.
 
-`importPresentation(id, base64)` returns a session retaining the original archive, approximate-preview warnings and per-object writable fields. Edits outside the supported fields fail before state commits. Imported documents cannot detach or change their origin within a transaction; create a new document for authoring.
+`openPresentation(id, base64)` returns a session that keeps the original archive, and the warnings of the reader. Edits that the file cannot take fail before state commits. An opened document cannot detach or change its origin within a transaction; create a new document for authoring.
 
 Sources and checkpoints can contain private input data. Store them with the same care as the source presentation. Unkeyed SHA-256 hashes prove neither identity nor factual truth. `openProject()` opens a project with exactly the PPTX that was saved with it, and only one of the current project version. For a project of an earlier version, open its PPTX with `openPresentation()`.

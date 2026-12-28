@@ -716,14 +716,12 @@ fn issue118_profile_image_budgets_scale_and_over_budget_imports_warn_and_block_g
     // 5 * 2049 * 4096 * 4 = 167,854,080 bytes (> 128 MiB standard, < 256 MiB large).
     let raster_large = execute_request(json!({"op":"new_document","capacity_profile":"large","id":"raster-large","deck":raster_deck})).unwrap();
     let raster_pptx = execute_request(json!({"op":"export_presentation","capacity_profile":"large","document":raster_large})).unwrap();
-    // open_presentation and import_document under standard succeed with an over-budget warning naming capacity_profile=standard and crossing location.
+    // open_presentation under standard succeeds with an over-budget warning naming capacity_profile=standard and crossing location.
     let opened = execute_request(json!({"op":"open_presentation","capacity_profile":"standard","id":"raster-std","base64":raster_pptx["base64"]})).unwrap();
     assert!(opened["warnings"].as_array().unwrap().iter().any(|w| {
         let s = w.as_str().unwrap_or("");
         s.contains("image budget") && s.contains("capacity_profile=standard") && s.contains("big-3")
     }), "{opened}");
-    let imported = execute_request(json!({"op":"import_document","capacity_profile":"standard","id":"raster-imp","base64":raster_pptx["base64"]})).unwrap();
-    assert!(imported["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or("").contains("image budget")), "{imported}");
 
     // Text edits on the over-budget opened presentation succeed because image usage does not increase.
     let text_edited = execute_request(json!({"op":"transaction","capacity_profile":"standard","document":opened["document"],"transaction":{

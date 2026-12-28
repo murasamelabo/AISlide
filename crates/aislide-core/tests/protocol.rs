@@ -13,6 +13,24 @@ fn shared_protocol_compiles_exports_and_inspects() {
 }
 
 #[test]
+fn package_manifest_accounts_for_opaque_payloads() {
+    use aislide_core::package::Package;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let report = execute_request(json!({"op":"sample"})).unwrap();
+    let compiled = execute_request(json!({"op":"compile","report":report})).unwrap();
+    let exported = execute_request(json!({"op":"export","deck":compiled["deck"]})).unwrap();
+    let mut parts = Package::open(STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap()).unwrap().parts().clone();
+    parts.insert("ppt/opaque/preserved.bin".into(), vec![0, 1, 254, 255]);
+    let count = parts.len();
+    let bytes = Package::from_parts(parts).unwrap().save().unwrap();
+    let manifest = execute_request(json!({"op":"package_manifest","base64":STANDARD.encode(bytes)})).unwrap();
+    let opaque = manifest["parts"].as_array().unwrap().iter().find(|part| part["path"] == "ppt/opaque/preserved.bin").unwrap();
+    assert_eq!(opaque["bytes"], 4);
+    assert_eq!(opaque["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(manifest["parts"].as_array().unwrap().len(), count);
+}
+
+#[test]
 fn protocol_rejects_unknown_operations_fields_and_malformed_base64() {
     for value in [json!({"op":"shell","command":"anything"}), json!({"op":"sample","path":"secret"}), json!({"op":"inspect","base64":"!invalid!"})] {
         assert!(execute_request(value).is_err());

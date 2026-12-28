@@ -1968,7 +1968,7 @@ fn unrelated_custom_xml_stays_opaque_for_project_export_and_native_open() {
     let plain=plain_pptx();
     let vendor=format!("<v:data xmlns:v=\"urn:synthetic:vendor\">{}</v:data>","x".repeat(2*1024*1024+64)).into_bytes();
     let bytes=with_custom_xml(plain,"customXml/vendor1.xml",vendor.clone());
-    let imported:Document=serde_json::from_value(document::import_document("vendor-import".into(),bytes.clone()).unwrap()["document"].clone()).unwrap();
+    let imported:Document=serde_json::from_value(document::open_presentation("vendor-plain".into(),bytes).unwrap()["document"].clone()).unwrap();
     assert!(imported.guided_record.is_none());
     let project=document::export(&imported).unwrap();
     let restored=document::open(project["base64"].as_str().unwrap(),serde_json::from_value(project["checkpoint"].clone()).unwrap()).unwrap();
@@ -1998,10 +1998,8 @@ fn invalid_aislide_owned_custom_xml_is_still_rejected() {
         ("customXml/aislide-provenance1.xml",b"not xml".to_vec(),""),
     ] {
         let bytes=with_custom_xml(plain.clone(),path,xml);
-        let error=document::open_presentation("owned-invalid".into(),bytes.clone()).unwrap_err().to_string();
+        let error=document::open_presentation("owned-invalid".into(),bytes).unwrap_err().to_string();
         assert!(error.contains(message),"{path}: {error}");
-        let imported:document::Document=serde_json::from_value(document::import_document("owned-invalid-import".into(),bytes).unwrap()["document"].clone()).unwrap();
-        assert!(document::export(&imported).is_err(),"{path}");
     }
 }
 

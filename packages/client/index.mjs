@@ -167,11 +167,7 @@ export class AislideClient {
   }
   async openPresentation(id, base64, options) {
     const result = await this.request({ op: 'open_presentation', id, base64 }, options);
-    return { session: new DocumentSession(this.#transport, result.document, this.#options(options)), warnings: result.warnings, objects: result.objects, format: result.format };
-  }
-  async importPresentation(id, base64, options) {
-    const result = await this.request({ op: 'import_document', id, base64 }, options);
-    return { session: new DocumentSession(this.#transport, result.document, this.#options(options)), warnings: result.warnings, objects: result.objects };
+    return { session: new DocumentSession(this.#transport, result.document, this.#options(options)), warnings: result.warnings, format: result.format };
   }
   async createDocument(input, options) {
     const document = await this.request({ ...input, op: 'new_document' }, options);

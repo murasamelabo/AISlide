@@ -141,7 +141,7 @@ pub fn slides(document: &Document, expected_revision: u64, operations: &[SlideOp
                 if deck.slides.iter().any(|slide| &slide.id == id) { return Err(Error::Conflict("slide ID already exists".into())); }
                 let index = locate(slide_id)?;
                 let mut copied = deck.slides[index].clone(); copied.id = id.clone();
-                if let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) {
+                if let Some(origin) = &document.origin {
                     let opened = crate::origin_cache::Origin::new(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &origin.base64).map_err(|_| Error::Invalid("origin base64".into()))?);
                     opened.package()?;
                     if copied.native_source_id.is_none() && opened.native()?.1.slides.iter().any(|slide| &slide.id == slide_id) { copied.native_source_id = Some(slide_id.clone()); }

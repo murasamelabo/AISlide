@@ -27,7 +27,7 @@ export function coreTimeout(request, encodedBytes = 0) {
   const documentBudget = units > 1 ? Math.min(180_000, 20_000 + units * 10_000) : 20_000;
   const recoveryBudget = bytes > 4 * 1048576 || ['verify_session_recovery', 'prepare_recovery', 'verify_recovery_record'].includes(request?.op) ? 120_000 : 20_000;
   const pages = Math.max(1, Math.min(8, Array.isArray(request?.options?.page_indices) ? request.options.page_indices.length : work.slides || 1));
-  const operationBudget = request?.op === 'preview_presentation' ? 60_000 + (pages - 1) * 5_000 : ['open_presentation', 'import_document'].includes(request?.op) ? 60_000 : 20_000;
+  const operationBudget = request?.op === 'preview_presentation' ? 60_000 + (pages - 1) * 5_000 : request?.op === 'open_presentation' ? 60_000 : 20_000;
   const compositeBudget = ['preview_slide_revision', 'preview_recipe', 'prepare_delivery'].includes(request?.op) ? 120_000 : 20_000;
   const base = Math.max(documentBudget, recoveryBudget, operationBudget, compositeBudget);
   const managed = request?.op === 'apply_operations' && Array.isArray(request.operations)
@@ -40,7 +40,7 @@ export function coreTimeoutMessage(request, limit, elapsedMs) {
   const elapsed = (Math.round(elapsedMs / 100) / 10).toFixed(1);
   const timing = `timed out after ${elapsed} seconds elapsed (configured limit ${limit / 1000} seconds)`;
   if (request?.op === 'preview_presentation') return `Core preview ${timing}; preview interrupted; no document changes`;
-  if (['open_presentation', 'import_document'].includes(request?.op)) return `Core PPTX open ${timing}; no presentation was opened; existing documents were not changed`;
+  if (request?.op === 'open_presentation') return `Core PPTX open ${timing}; no presentation was opened; existing documents were not changed`;
   if (['measure_layout', 'preflight_presentation', 'preview_slide_revision', 'preview_recipe', 'prepare_delivery', 'validate', 'validate_document', 'check_accessibility', 'render_element_preview', 'compute_chart_presentation', 'export_static'].includes(request?.op)) return `Core read-only operation ${timing}; no document changes`;
   return `Core operation ${timing}; the session was not committed`;
 }

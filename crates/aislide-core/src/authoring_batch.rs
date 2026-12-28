@@ -504,7 +504,7 @@ fn apply(
                 .filter(|id| removed.contains(*id) && !explicit_roots.contains(*id)).map(str::to_owned).collect();
             removals.push(crate::document::RemovedElements { slide_id: slide_id.clone(), requested: ids.clone(), cascaded });
             slide.elements = candidate;
-            // Native slides (document.origin.native) are further checked by native_save::patch_elements
+            // The slides of an opened presentation are further checked by native_save::patch_elements
             // during document::transact for retained XML spid/timing/animation and stCxn/endCxn references;
             // references::refresh also rejects removal of owned citation elements.
             parts.retain(|part| part.slide_id != *slide_id || !removed.contains(&part.element_id));
@@ -550,7 +550,7 @@ pub(crate) fn apply_operations_verified(verified: document::Verified<'_>, expect
     let mut caption = crate::chart_style::Caption::default();
     let _asked = crate::chart_style::Asked::note(named_charts(operations));
     for (index, operation) in operations.iter().enumerate() {
-        if matches!(operation, Operation::ComposeSlide { .. }) && document.origin.as_ref().is_some_and(|origin| origin.native) {
+        if matches!(operation, Operation::ComposeSlide { .. }) && document.origin.is_some() {
             return Err(Error::Unsupported("compose_slide requires a new empty slide in a generated document; use explicit edits for imported presentations".into()));
         }
         let context = match operation {

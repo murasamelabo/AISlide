@@ -616,6 +616,19 @@ fn original_ten_defaults_and_noop_are_preserved() {
     }
 }
 
+/// An opened chart says where its horizontal bars begin, and the file does not. That is no change of the chart, which can still be moved.
+#[test]
+fn a_bar_chart_of_an_opened_file_can_be_moved() {
+    let document = open(&package(scene("bar")));
+    let options = json!({"category_axis":{"reverse":false}});
+    assert_eq!(document["deck"]["slides"][0]["elements"][0]["options"], options);
+    let changed = replace(&document, "/deck/slides/0/elements/0/x", json!(100)).unwrap();
+    let saved = execute_request(json!({"op":"export_presentation","document":changed["document"]})).unwrap();
+    let again = open(&Package::open(STANDARD.decode(saved["base64"].as_str().unwrap()).unwrap()).unwrap());
+    assert_eq!(again["deck"]["slides"][0]["elements"][0]["x"], 100.0);
+    assert_eq!(again["deck"]["slides"][0]["elements"][0]["options"], options);
+}
+
 #[test]
 fn external_workbook_or_unmodeled_style_is_never_replaced() {
     for workbook_change in [true, false] {

@@ -565,6 +565,53 @@ fn unknown_package_parts_survive_supported_single_file_edits() {
 }
 
 #[test]
+fn an_opened_document_keeps_its_origin_in_transactions_and_projects() {
+    let mut parts = Package::open(exported(authored())).unwrap().parts().clone();
+    parts.insert("ppt/opaque/vendor.bin".into(), vec![0, 17, 254, 255]);
+    let bytes = Package::from_parts(parts).unwrap().save().unwrap();
+    let document = execute_request(json!({"op":"open_presentation","id":"origin","base64":STANDARD.encode(&bytes)})).unwrap()["document"].clone();
+    let project = execute_request(json!({"op":"export_project","document":document})).unwrap();
+    assert_eq!(STANDARD.decode(project["base64"].as_str().unwrap()).unwrap(), bytes);
+    let detached = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"remove","path":"/origin"}]}})).unwrap_err().to_string();
+    assert!(detached.contains("import origin cannot be attached, detached or replaced"), "{detached}");
+    let restored = execute_request(json!({"op":"open_project","base64":project["base64"],"checkpoint":project["checkpoint"]})).unwrap();
+    assert_eq!(restored, document);
+}
+
+/// Earlier versions had a second reader of PPTX files. Its documents say `native:false`, or nothing.
+#[test]
+fn a_document_of_the_reader_of_earlier_versions_is_refused_and_told_the_way_out() {
+    let document = execute_request(json!({"op":"open_presentation","id":"earlier","base64":STANDARD.encode(exported(authored()))})).unwrap()["document"].clone();
+    let project = execute_request(json!({"op":"export_project","document":document})).unwrap();
+    let requests = |document: &Value| {
+        let mut checkpoint = project["checkpoint"].clone();
+        checkpoint["document"] = document.clone();
+        let (deck, origin) = (&document["deck"], &document["origin"]);
+        let design = &deck["design"];
+        [
+            json!({"op":"verify_recovery","document":document}),
+            json!({"op":"export_presentation","document":document}),
+            json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],"operations":[{"op":"replace","path":"/deck/title","value":"Another title"}]}}),
+            json!({"op":"open_project","base64":project["base64"],"checkpoint":checkpoint}),
+            json!({"op":"apply_design_preset","deck":deck,"origin":origin,"preset_id":"trust"}),
+            json!({"op":"update_design","deck":deck,"origin":origin,"design":design}),
+            json!({"op":"apply_theme","deck":deck,"origin":origin,"theme":design["theme"]}),
+            json!({"op":"set_master_theme","deck":deck,"origin":origin,"master_id":design["masters"][0]["id"],"theme":design["theme"]}),
+        ]
+    };
+    for request in requests(&document) { if let Err(error) = execute_request(request.clone()) { panic!("{}: {error}", request["op"]); } }
+    let (mut stated, mut absent) = (document.clone(), document.clone());
+    stated["origin"]["native"] = json!(false);
+    absent["origin"].as_object_mut().unwrap().remove("native").unwrap();
+    for earlier in [stated, absent] {
+        for request in requests(&earlier) {
+            let error = execute_request(request.clone()).unwrap_err().to_string();
+            assert!(error.contains("ORIGIN_FROM_EARLIER_VERSION") && error.contains("open_presentation"), "{}: {error}", request["op"]);
+        }
+    }
+}
+
+#[test]
 fn protected_or_legacy_containers_are_identified_before_zip_or_checkpoint_errors() {
     let bytes = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0];
     let error = execute_request(json!({"op":"open_presentation","id":"protected","base64":STANDARD.encode(bytes)})).unwrap_err().to_string();

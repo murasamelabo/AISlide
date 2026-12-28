@@ -31,7 +31,10 @@ pub struct Document {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportedOrigin {
-    pub base64: String, pub sha256: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub native: bool,
+    pub base64: String, pub sha256: String,
+    /// Always true. It is absent or false only in a document that an earlier version made with another reader of PPTX files, and such a document
+    /// is refused (`check_origin`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub native: bool,
     /// Which reading of the file the deck is, where that makes a difference: 2 where texts, shapes, placeholders and backgrounds have what
     /// they take from their theme, master and layout. Absent for a deck that every version reads the same, and for a document that an earlier
     /// version opened: there a text without a size has 18 pt, and a shape without a fill of its own is white.
@@ -235,12 +238,20 @@ fn seal_with_previous(document: &mut Document, previous: Option<&Deck>) -> Resul
     Ok(())
 }
 
+/// Refuses a document whose deck comes from another reader of its file than the one of this version. Comparing it with what this version reads would
+/// take every difference between the two readers for an edit.
+pub(crate) fn check_origin(origin: Option<&ImportedOrigin>) -> Result<()> {
+    if origin.is_none_or(|origin| origin.native) { return Ok(()); }
+    Err(Error::Unsupported("ORIGIN_FROM_EARLIER_VERSION: an earlier version of AISlide made this document from its .pptx in a way that this version does not know. Instead, open that .pptx with open_presentation (MCP: open_pptx)".into()))
+}
+
 /// Checks a document and returns the hash of its content. `parts` and `bindings` stand for the lists of the document (its own are not
 /// read): their `stale` marks are set here and enter the hash. `verify` passes copies of the two lists, so that it can check a document
 /// that it only borrows without copying the deck, the pictures and the original package.
 fn seal_content(document: &Document, parts: &mut [crate::parts::state::PartInstance], bindings: &mut [SourceBinding], admission: Admission) -> Result<String> {
     #[cfg(test)]
     SEALS.with(|count| count.set(count.get() + 1));
+    check_origin(document.origin.as_ref())?;
     valid_text(&document.id, 80)?;
     if document.version != 1 || document.id.is_empty() || document.revision > MAX_REVISION || document.sources.len() > 8 || bindings.len() > 4096 { return Err(Error::Invalid("document version, identity, revision or resource count is invalid".into())); }
     let allow_existing_over = document.origin.is_some();
@@ -265,7 +276,7 @@ fn seal_content(document: &Document, parts: &mut [crate::parts::state::PartInsta
         let decoded = crate::preflight::decode_origin(&origin.base64, document.capacity_profile.limits().archive_bytes, decoded)?;
         if decoded.sha256() != origin.sha256 { return Err(Error::Conflict("import origin hash mismatch".into())); }
         if !(1..=crate::reading::CURRENT).contains(&origin.reading) { return Err(Error::Unsupported("the document reads its original file in a way that this version of AISlide does not know; open it with the version that saved it, or a later one".into())); }
-        if origin.native { crate::native::save_origin(&decoded, crate::reading::Reading::of(origin), &document.deck, parts)?; } else { crate::import::save_import_origin(&decoded, &document.deck)?; }
+        crate::native::save_origin(&decoded, crate::reading::Reading::of(origin), &document.deck, parts)?;
     }
     if let Some(report) = &document.report { crate::report::validate(report)?; }
     let mut ids = BTreeSet::new();
@@ -434,19 +445,6 @@ pub(crate) fn create_sealed(id: String, deck: Deck, sources: Vec<SourceDocument>
     create(id, deck, sources, bindings, report).map(Sealed)
 }
 
-pub fn import_document(id: String, bytes: Vec<u8>) -> Result<Value> {
-    import_document_with_profile(id, bytes, crate::limits::CapacityProfile::default())
-}
-
-pub fn import_document_with_profile(id: String, bytes: Vec<u8>, capacity_profile: crate::limits::CapacityProfile) -> Result<Value> {
-    if bytes.len() > capacity_profile.limits().archive_bytes { return Err(Error::Limit("selected profile archive budget".into())); }
-    let imported = crate::import::import_pptx_with_profile(bytes.clone(), capacity_profile)?;
-    let mut document = Document { capacity_profile, version: 1, id, revision: 0, hash: String::new(), deck: imported.deck, sources: Vec::new(), bindings: Vec::new(), references: None, parts: Vec::new(), report: None, guided_record: None,
-        origin: Some(ImportedOrigin { base64: STANDARD.encode(&bytes), sha256: digest(&bytes), native: false, reading: crate::reading::first() }) };
-    seal(&mut document)?;
-    Ok(json!({"document":document,"warnings":imported.warnings,"objects":imported.objects}))
-}
-
 pub fn open_presentation(id: String, bytes: Vec<u8>) -> Result<Value> {
     open_presentation_with_profile(id, bytes, crate::limits::CapacityProfile::default())
 }
@@ -498,7 +496,7 @@ fn open_as(id: &str, opened: &crate::origin_cache::Origin, capacity_profile: cra
     let mut document = Document { capacity_profile, version: 1, id: id.to_owned(), revision: 0, hash: String::new(), deck: imported.deck, sources, bindings, references, parts, report: None, guided_record,
         origin: Some(ImportedOrigin { base64: STANDARD.encode(opened.bytes().as_slice()), sha256: opened.sha256().to_owned(), native: true, reading }) };
     seal(&mut document)?;
-    Ok(json!({"document":document,"warnings":imported.warnings,"objects":[],"format":"open_xml_pptx"}))
+    Ok(json!({"document":document,"warnings":imported.warnings,"format":"open_xml_pptx"}))
 }
 
 /// An edit by somebody who writes into the document itself (`complete_writing`).
@@ -539,7 +537,7 @@ pub(crate) fn transact_settled(document: Verified<'_>, transaction: Transaction,
             if lines { set.set(crate::composition_stage::follow_size(&document.deck, deck) | crate::line_ends::follow(&document.deck, deck)?); }
             crate::parts::themes::follow(document, deck, &mut next.parts)?;
             crate::table_format::follow_frames(&document.deck, deck);
-            if let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) { crate::native::settle_hidden(origin, &document.deck, deck)?; }
+            if let Some(origin) = &document.origin { crate::native::settle_hidden(origin, &document.deck, deck)?; }
             if lines && crate::composition_table::follow(&document.deck, deck) { set.set(true); }
             crate::chart_style::settle_deck(document, deck)?;
             if let Some(origin) = second {
@@ -647,7 +645,7 @@ pub fn undo(document: &Document, expected_revision: u64, mut receipt: UndoReceip
 fn presentation(document: &Document) -> Result<Vec<u8>> {
     if let Some(origin) = &document.origin {
         let bytes = STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("invalid imported origin".into()))?;
-        if origin.native { crate::native::save(bytes, crate::reading::Reading::of(origin), &document.deck, &document.parts) } else { crate::import::save_import(bytes, &document.deck) }
+        crate::native::save(bytes, crate::reading::Reading::of(origin), &document.deck, &document.parts)
     }
     else { crate::pptx::export_pptx(&document.deck) }
 }

@@ -33,7 +33,7 @@ fn normalize(value: &mut Value) {
     }
 }
 
-pub(crate) fn value(input: &impl Serialize) -> Result<Value> { let mut result = serde_json::to_value(input)?; normalize(&mut result); Ok(result) }
+fn value(input: &impl Serialize) -> Result<Value> { let mut result = serde_json::to_value(input)?; normalize(&mut result); Ok(result) }
 pub(crate) fn bytes(input: &impl Serialize) -> Result<Vec<u8>> { Ok(serde_json::to_vec(&value(input)?)?) }
 pub(crate) fn equal(left: &Value, right: &Value) -> bool {
     let mut left = left.clone(); let mut right = right.clone(); normalize(&mut left); normalize(&mut right); left == right

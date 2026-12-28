@@ -753,7 +753,6 @@ export default function Studio() {
   const hasOrigin = Boolean(documentState?.origin)
   // Another design leaves alone what the file does not let the core write anew, and needs the file to know it.
   const file = documentState?.origin ? { origin: documentState.origin, parts: documentState.parts } : {}
-  const importedMode = hasOrigin && !documentState?.origin?.native
   const closeModal = () => { if (!busy && !recoveryWorking) { setModal(null); setError('') } }
   function menuCommands(context: { kind: 'file' | 'canvas' | 'slide' | 'element'; slideId?: string; id?: string }): MenuCommand[] {
   const fileCommands: MenuCommand[] = [
@@ -769,12 +768,12 @@ export default function Studio() {
   if (context?.kind === 'slide' && contextSlide && deck) {
     const index = deck.slides.indexOf(contextSlide)
     contextCommands = [
-      { label: 'New slide', icon: Plus, action: () => newSlide(contextSlide.id), disabled: importedMode || deck.slides.length >= 32 },
-      { label: 'Duplicate slide', icon: Copy, action: () => duplicateSlide(contextSlide.id), disabled: importedMode || deck.slides.length >= 32 },
+      { label: 'New slide', icon: Plus, action: () => newSlide(contextSlide.id), disabled: deck.slides.length >= 32 },
+      { label: 'Duplicate slide', icon: Copy, action: () => duplicateSlide(contextSlide.id), disabled: deck.slides.length >= 32 },
       { label: 'Rename slide', icon: Pencil, action: () => setNameDialog({ kind: 'slide', value: contextSlide.title, slideId: contextSlide.id }) },
-      { label: 'Move slide up', icon: ArrowUp, action: () => slidesCommand([{ op: 'move', slide_id: contextSlide.id, index: index - 1 }]), disabled: importedMode || index === 0, separator: true },
-      { label: 'Move slide down', icon: ArrowDown, action: () => slidesCommand([{ op: 'move', slide_id: contextSlide.id, index: index + 1 }]), disabled: importedMode || index === deck.slides.length - 1 },
-      { label: 'Delete slide', icon: Trash2, action: () => slidesCommand([{ op: 'remove', slide_id: contextSlide.id }]), disabled: importedMode || deck.slides.length === 1, danger: true, separator: true },
+      { label: 'Move slide up', icon: ArrowUp, action: () => slidesCommand([{ op: 'move', slide_id: contextSlide.id, index: index - 1 }]), disabled: index === 0, separator: true },
+      { label: 'Move slide down', icon: ArrowDown, action: () => slidesCommand([{ op: 'move', slide_id: contextSlide.id, index: index + 1 }]), disabled: index === deck.slides.length - 1 },
+      { label: 'Delete slide', icon: Trash2, action: () => slidesCommand([{ op: 'remove', slide_id: contextSlide.id }]), disabled: deck.slides.length === 1, danger: true, separator: true },
     ]
   } else if (context?.kind === 'element' && contextSlide && contextElement) {
     const index = contextSlide.elements.indexOf(contextElement)
@@ -783,7 +782,7 @@ export default function Studio() {
       { label: 'Edit content', icon: Pencil, disabled: !['text', 'shape', 'table', 'group'].includes(contextElement.type), action: () => setEditRequest({ id: contextElement.id, slideId: contextSlide.id, sequence: Date.now() }) },
       { label: 'Properties', icon: PanelRight, action: () => { setSelected(contextElement.id); setShowInspector(true) } },
       ...(part ? [{ label: part.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data', icon: Blocks, action: () => editMetadata(part), disabled: part.stale }] : []),
-      { label: 'Duplicate element', icon: Copy, action: () => duplicateElement(contextSlide.id, contextElement.id), disabled: importedMode, separator: true },
+      { label: 'Duplicate element', icon: Copy, action: () => duplicateElement(contextSlide.id, contextElement.id), separator: true },
       { label: 'Bring to front', icon: ArrowUpToLine, action: () => elementsCommand(contextSlide.id, [{ op: 'order', id: contextElement.id, index: contextSlide.elements.length - 1 }], contextElement.id), disabled: index === contextSlide.elements.length - 1 },
       { label: 'Send to back', icon: ArrowDownToLine, action: () => elementsCommand(contextSlide.id, [{ op: 'order', id: contextElement.id, index: 0 }], contextElement.id), disabled: index === 0 },
       { label: 'Delete element', icon: Trash2, action: () => elementsCommand(contextSlide.id, [{ op: 'remove', id: contextElement.id }]), danger: true, separator: true },
@@ -791,12 +790,12 @@ export default function Studio() {
   } else if (context?.kind === 'canvas') contextCommands = [
     { label: 'Add text', icon: Type, action: () => addElement('text') },
     { label: 'Add rectangle', icon: Square, action: () => addElement('rect') },
-    { label: 'Insert icons', icon: Sticker, action: () => setModal('assets'), disabled: importedMode },
+    { label: 'Insert icons', icon: Sticker, action: () => setModal('assets') },
     { label: 'Add picture', icon: ImagePlus, action: () => { pictureTarget.current = null; pictureInput.current?.click() } },
-    { label: 'Insert objects', icon: Shapes, action: () => void run(async () => { setCatalog(await client.objectCatalog()); setModal('insert') }), disabled: importedMode },
-    { label: 'Architecture diagram', icon: Network, action: () => void run(async () => { setGraphCatalog(await client.graphCatalog()); setPartEditing(null); setModal('graph') }), disabled: importedMode },
-    { label: 'Parts library', icon: Blocks, action: () => void run(() => openParts(null)), disabled: importedMode },
-    { label: 'New slide', icon: Plus, action: () => newSlide(), separator: true, disabled: importedMode || (deck?.slides.length ?? 0) >= 32 },
+    { label: 'Insert objects', icon: Shapes, action: () => void run(async () => { setCatalog(await client.objectCatalog()); setModal('insert') }) },
+    { label: 'Architecture diagram', icon: Network, action: () => void run(async () => { setGraphCatalog(await client.graphCatalog()); setPartEditing(null); setModal('graph') }) },
+    { label: 'Parts library', icon: Blocks, action: () => void run(() => openParts(null)) },
+    { label: 'New slide', icon: Plus, action: () => newSlide(), separator: true, disabled: (deck?.slides.length ?? 0) >= 32 },
     ...fileCommands.map((command, index) => ({ ...command, separator: index === 0 })),
   ]
   return contextElement && visualOf(contextElement)?.locked ? contextCommands.map((command) => ({ ...command, disabled: command.disabled || command.label !== 'Properties' })) : contextCommands
@@ -809,7 +808,7 @@ export default function Studio() {
       <div className="header-actions">
         <Tool label="File operations" disabled={disable} onClick={() => { const anchor = document.activeElement as HTMLElement; const bounds = anchor.getBoundingClientRect(); openContext('file', { x: bounds.left, y: bounds.bottom, anchor }) }}><Menu size={18} /></Tool>
         <Tool label="New presentation" disabled={disable} onClick={() => replacePresentation(newPresentation)}><FilePlus2 size={18} /></Tool>
-        <Tool label="Sources" disabled={disable || importedMode} onClick={() => setModal('sources')}><Database size={18} /></Tool>
+        <Tool label="Sources" disabled={disable} onClick={() => setModal('sources')}><Database size={18} /></Tool>
         <Tool className="secondary" label="Generate with AI" disabled={disable || hasOrigin} onClick={() => void run(async () => { setProvider(await core<ProviderStatus>({ op: 'provider_status' })); if (!designChoices.length) setDesignChoices((await core<DesignPreset[]>({ op: 'design_presets' })).map(({ id, name }) => ({ id, name }))); setModal('generate') })}><Sparkles size={20} /><span>Generate</span></Tool>
         <Tool className="secondary" label="Report data" disabled={disable || hasOrigin || !report} onClick={() => { setReportJson(JSON.stringify(report, null, 2)); setNotes([]); setError(''); setModal('report') }}><FileJson2 size={20} /><span>Report data</span></Tool>
         <Tool label="Open PPTX" disabled={disable} onClick={() => nativeInput.current?.click()}><FolderOpen size={19} /></Tool>
@@ -846,13 +845,13 @@ export default function Studio() {
       <div className="ribbon-group"><Tool label="Undo" disabled={disable || !historyState.undo} onClick={undo}><Undo2 size={18} /></Tool><Tool label="Redo" disabled={disable || !historyState.redo} onClick={redo}><Redo2 size={18} /></Tool></div>
       <div className="ribbon-group" role="group" aria-label="Editing and review"><Tool label="Find and replace" disabled={disable} onClick={openTextTools}><Search /></Tool><Tool label="Advanced object settings" disabled={disable || !element || selectionLocked || selectedIds.length > 1} onClick={() => openEditingPanel('object-tools')}><SlidersHorizontal /></Tool><Tool label="Review document" disabled={disable} onClick={() => openEditingPanel('review')}><MessageSquare /></Tool><Tool label="Document setup" disabled={disable} onClick={() => openEditingPanel('setup')}><Settings2 /></Tool></div>
       <div className="ribbon-group"><Tool label="Add text" disabled={disable} onClick={() => addElement('text')}><Type size={19} /></Tool><Tool label="Add rectangle" disabled={disable} onClick={() => addElement('rect')}><Square size={18} /></Tool><Tool label="Add chart" disabled={disable} onClick={() => addElement('chart')}><ChartNoAxesCombined size={18} /></Tool>
-        <Tool label="Insert objects" disabled={disable || importedMode} onClick={() => void run(async () => { setCatalog(await core<ObjectCatalog>({ op: 'object_catalog' })); setModal('insert') })}><Shapes size={18} /></Tool>
-        <Tool label="Parts library" disabled={disable || importedMode} onClick={() => void run(() => openParts(null))}><Blocks size={18} /></Tool>
-        <Tool label="Interactive part" disabled={disable || importedMode} onClick={() => void run(async () => { setPartCatalog(await client.partCatalog()); setPartEditing(null); setModal('interactive') })}><Presentation size={18} /></Tool>
+        <Tool label="Insert objects" disabled={disable} onClick={() => void run(async () => { setCatalog(await core<ObjectCatalog>({ op: 'object_catalog' })); setModal('insert') })}><Shapes size={18} /></Tool>
+        <Tool label="Parts library" disabled={disable} onClick={() => void run(() => openParts(null))}><Blocks size={18} /></Tool>
+        <Tool label="Interactive part" disabled={disable} onClick={() => void run(async () => { setPartCatalog(await client.partCatalog()); setPartEditing(null); setModal('interactive') })}><Presentation size={18} /></Tool>
         <Tool label="PowerPoint interactive export" disabled={disable || !documentState?.parts?.some(part => part.spec.data.kind === 'interactive')} onClick={() => setModal('office-export')}><FileOutput size={18} /></Tool>
         <Tool label="Add picture" disabled={disable} onClick={() => { pictureTarget.current = null; pictureInput.current?.click() }}><ImagePlus size={18} /></Tool>
-        <Tool label="Insert icons" disabled={disable || importedMode} onClick={() => setModal('assets')}><Sticker size={18} /></Tool>
-        <Tool label="Architecture diagram" disabled={disable || importedMode} onClick={() => void run(async () => { setGraphCatalog(await client.graphCatalog()); setPartEditing(null); setModal('graph') })}><Network size={18} /></Tool>
+        <Tool label="Insert icons" disabled={disable} onClick={() => setModal('assets')}><Sticker size={18} /></Tool>
+        <Tool label="Architecture diagram" disabled={disable} onClick={() => void run(async () => { setGraphCatalog(await client.graphCatalog()); setPartEditing(null); setModal('graph') })}><Network size={18} /></Tool>
         <Tool label="Add process diagram" disabled={disable} onClick={() => void run(async () => {
           if (!deck || !slide) return
           const next = await core<Element>({ op: 'create_diagram', id: `process-${crypto.randomUUID().slice(0, 8)}`, steps: ['Collect', 'Verify', 'Publish'], page: { width: deck.width, height: deck.height } })
@@ -872,19 +871,19 @@ export default function Studio() {
           setSelected(next.id)
         })
       }} />
-      <div className="ribbon-group"><Tool label="New slide" disabled={disable || importedMode || (deck?.slides.length ?? 0) >= 32} onClick={() => newSlide()}><Plus size={18} /></Tool><Tool label="Duplicate slide" disabled={disable || !slide || importedMode || (deck?.slides.length ?? 0) >= 32} onClick={() => duplicateSlide()}><Copy size={18} /></Tool><Tool label="Delete element" disabled={disable || !selected || selectionLocked} onClick={removeSelection}><Trash2 size={18} /></Tool></div>
+      <div className="ribbon-group"><Tool label="New slide" disabled={disable || (deck?.slides.length ?? 0) >= 32} onClick={() => newSlide()}><Plus size={18} /></Tool><Tool label="Duplicate slide" disabled={disable || !slide || (deck?.slides.length ?? 0) >= 32} onClick={() => duplicateSlide()}><Copy size={18} /></Tool><Tool label="Delete element" disabled={disable || !selected || selectionLocked} onClick={removeSelection}><Trash2 size={18} /></Tool></div>
       <span className="ribbon-space" />
-      <Tool label="Edit theme" disabled={disable || importedMode} onClick={() => void run(async () => { setDesignDefaults(deck?.design ?? await core<Design>({ op: 'design_defaults' })); setModal('theme') })}><Palette size={18} /></Tool>
-      <Tool label="Edit masters and layouts" disabled={disable || importedMode} onClick={() => void run(async () => { setDesignDefaults(deck?.design ?? await core<Design>({ op: 'design_defaults' })); setModal('design') })}><LayoutTemplate size={18} /></Tool>
-      <Tool label="Import masters" disabled={disable || hasDrafts || importedMode} onClick={() => setModal('master-import')}><FileInput size={18} /></Tool>
-      {deck?.design && slide && <><select aria-label="Slide layout" className="layout-select" disabled={disable || importedMode} value={slide.layout_id ?? deck.design.layouts[0].id} onChange={(event) => { const layout_id = event.target.value; void run(async () => apply(await core<Deck>({ op: 'assign_layout', deck, slide_id: slide.id, layout_id }))) }}>{deck.design.layouts.map((layout) => <option key={layout.id} value={layout.id}>{layout.name}</option>)}</select><Tool label="Reset layout" disabled={disable || importedMode || !slide.layout_id} onClick={() => void run(async () => apply(await core<Deck>({ op: 'assign_layout', deck, slide_id: slide.id, layout_id: slide.layout_id })))}><RotateCcw size={18} /></Tool></>}
+      <Tool label="Edit theme" disabled={disable} onClick={() => void run(async () => { setDesignDefaults(deck?.design ?? await core<Design>({ op: 'design_defaults' })); setModal('theme') })}><Palette size={18} /></Tool>
+      <Tool label="Edit masters and layouts" disabled={disable} onClick={() => void run(async () => { setDesignDefaults(deck?.design ?? await core<Design>({ op: 'design_defaults' })); setModal('design') })}><LayoutTemplate size={18} /></Tool>
+      <Tool label="Import masters" disabled={disable || hasDrafts} onClick={() => setModal('master-import')}><FileInput size={18} /></Tool>
+      {deck?.design && slide && <><select aria-label="Slide layout" className="layout-select" disabled={disable} value={slide.layout_id ?? deck.design.layouts[0].id} onChange={(event) => { const layout_id = event.target.value; void run(async () => apply(await core<Deck>({ op: 'assign_layout', deck, slide_id: slide.id, layout_id }))) }}>{deck.design.layouts.map((layout) => <option key={layout.id} value={layout.id}>{layout.name}</option>)}</select><Tool label="Reset layout" disabled={disable || !slide.layout_id} onClick={() => void run(async () => apply(await core<Deck>({ op: 'assign_layout', deck, slide_id: slide.id, layout_id: slide.layout_id })))}><RotateCcw size={18} /></Tool></>}
       <Tool label="New report" disabled={disable} onClick={() => replacePresentation(async () => {
         const report = await core<Report>({ op: 'sample' }); const result = await core<Compiled>({ op: 'compile', report })
         session.current = await client.createDocument({ id: crypto.randomUUID(), deck: result.deck, report }, { capacityProfile }); setDocumentState(session.current.document)
         setSavedHash(null); setFilename('sample-report.pptx'); setImportWarnings([]); changeSlide(0); setStatus('New synthetic report')
       })}><Presentation size={18} /></Tool>
       <Tool label="Validate layout" disabled={disable} onClick={() => void run(async () => { setLayoutReport(await core<LayoutReport>({ op: 'measure_layout', deck })); setModal('layout') })}><ScanLine size={18} /></Tool>
-      <Tool label="Fonts" disabled={disable || hasDrafts || importedMode} onClick={() => setModal('fonts')}><Type size={18} /></Tool>
+      <Tool label="Fonts" disabled={disable || hasDrafts} onClick={() => setModal('fonts')}><Type size={18} /></Tool>
       <Tool label="PPTX details" disabled={disable || !hasOrigin} onClick={() => setModal('import')}><AlertCircle size={18} /></Tool>
     </div>
 
@@ -938,7 +937,7 @@ export default function Studio() {
           {selectedPart && <div className="part-data-action"><button className="secondary" aria-label={selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'} disabled={busy || selectedPart.stale} onClick={() => editMetadata(selectedPart)}><Blocks size={16} />{selectedPart.spec.data.kind === 'diagram' ? 'Edit graph' : 'Edit part data'}</button>{selectedPart.stale && <p>{staleReason(selectedPart)}</p>}</div>}
           {element && selectedIds.length === 1 ? <><div className="selection-heading"><strong>{element.id}</strong><span>{element.type}</span></div><Properties key={JSON.stringify(element)} element={element} theme={deck?.design?.theme} width={deck?.width ?? 1280} height={deck?.height ?? 720} busy={busy || selectionLocked || Boolean(visualOf(element)?.hidden)} onTextBusy={setPropertiesWorking} onDraftChange={setPropertiesDraft} onApply={async (value) => editOnSlide(value.type === 'text' && value.format?.inherit_layout ? { ...value, format: { ...value.format, inherit_layout: false } } : value)} onReplaceImage={() => { pictureTarget.current = element.id; pictureInput.current?.click() }} /></> : <div className="empty-properties"><Layers size={24} /><p>{selectedIds.length ? `${selectedIds.length} elements selected` : 'No element selected'}</p></div>}
           {slide && deck && <div className="slide-design-properties"><ColorField label="Slide background" value={slide.background} theme={deck.design?.theme} onChange={(background) => void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, background, inherit_background: false } : entry) }))} />{deck.design && <><label className="checkbox"><input type="checkbox" disabled={busy} checked={Boolean(slide.inherit_background)} onChange={(event) => { const inherit_background = event.target.checked; void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, inherit_background } : entry) })) }} />Use layout background</label><label className="checkbox"><input type="checkbox" disabled={busy} checked={!slide.hide_master_graphics} onChange={(event) => { const hide_master_graphics = !event.target.checked; void run(() => apply({ ...deck, slides: deck.slides.map((entry) => entry.id === slide.id ? { ...entry, hide_master_graphics } : entry) })) }} />Show master graphics</label></>}</div>}
-          <div className="slide-order"><span>Slide order</span><Tool label="Move slide up" disabled={disable || importedMode || slideIndex === 0} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex - 1 }]) }}><ArrowUp size={16} /></Tool><Tool label="Move slide down" disabled={disable || importedMode || !deck || slideIndex >= deck.slides.length - 1} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex + 1 }]) }}><ArrowDown size={16} /></Tool></div>
+          <div className="slide-order"><span>Slide order</span><Tool label="Move slide up" disabled={disable || slideIndex === 0} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex - 1 }]) }}><ArrowUp size={16} /></Tool><Tool label="Move slide down" disabled={disable || !deck || slideIndex >= deck.slides.length - 1} onClick={() => { if (slide) slidesCommand([{ op: 'move', slide_id: slide.id, index: slideIndex + 1 }]) }}><ArrowDown size={16} /></Tool></div>
         </> : <div className="notes-panel"><h3>Speaker notes & sources</h3><Tool label="Edit speaker notes" disabled={disable} onClick={() => openEditingPanel('review')}><Pencil /></Tool>{slide?.notes_paragraphs?.length ? slide.notes_paragraphs.map((paragraph, index) => <p key={index} style={{ textAlign: paragraph.alignment ?? 'left' }}>{paragraph.runs.map((run, index) => <span key={index} style={{ fontWeight: run.style?.bold ? 700 : 400, fontStyle: run.style?.italic ? 'italic' : 'normal', textDecoration: run.style?.underline ? 'underline' : 'none' }}>{run.text}</span>)}</p>) : <p>{slide?.notes}</p>}</div>}
         <div className="validation-note"><AlertCircle size={16} /><span>Office text layout unverified</span></div>
         {panel === 'notes' && slide && deck?.auxiliary_design?.notes_master && <details><summary>Notes page</summary><NotesPagePreview slide={slide} auxiliary={deck.auxiliary_design} pageNumber={slideIndex + 1} /></details>}

@@ -236,7 +236,7 @@ pub(crate) fn approximations(source: &NativeDeck) -> Result<Vec<String>> {
 }
 
 fn origin_index(document: &Document) -> Result<Option<Arc<ProjectionIndex>>> {
-    let Some(origin) = document.origin.as_ref().filter(|origin| origin.native) else { return Ok(None); };
+    let Some(origin) = &document.origin else { return Ok(None); };
     let reading = Reading::of(origin);
     if let Some(index) = cached(&key(&origin.sha256, reading)) { return Ok(Some(index)); }
     let decoded = crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_| Error::Invalid("native origin encoding".into()))?);

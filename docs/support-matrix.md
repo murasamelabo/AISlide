@@ -2,7 +2,7 @@
 
 The independently implemented exporter follows public OPC/OOXML specifications using generic XML/ZIP libraries. This matrix describes actual support, not universal compatibility.
 
-**The current normal workflow is one standard, unencrypted PPTX.** `open_presentation` reads current native XML, not a cached scene. Studio, SDK and MCP share bounded editing in the Rust core. No-op saves preserve original bytes; supported edits preserve non-target payloads, while unrepresentable replacements fail closed. Warnings must remain visible: a successful preview is not a fidelity score. The older `import_pptx` table is retained separately below.
+**The current normal workflow is one standard, unencrypted PPTX.** `open_presentation` reads current native XML, not a cached scene. Studio, SDK and MCP share bounded editing in the Rust core. No-op saves preserve original bytes; supported edits preserve non-target payloads, while unrepresentable replacements fail closed. Warnings must remain visible: a successful preview is not a fidelity score.
 
 ## Current Single-File Path
 
@@ -29,27 +29,6 @@ The documented bounded implementations are complete. Fixture-specific Office res
 Current text and shape rendering includes modeled mixed runs and effects. Preset outlines, their adjustments and text areas follow the definitions of ECMA-376; Office theme effects remain approximate where not represented. Pie/doughnut require one nonnegative series with positive total; scatter X coordinates must be finite numeric categories. Factory values remain explicitly synthetic.
 
 Authored placeholders follow layout geometry and modeled formatting. Manual geometry/style edits detach inheritance; text-only edits preserve it where representable. Layout reset retains matching text, and switching/deleting templates preserves obsolete placeholder content as freeform objects. Unrelated objects are not reflowed. `set_design_field` creates real slide-number/date/footer content; supported native-reopened fields retain semantic inheritance without replacing instance UUIDs, caches or unknown extensions. See [fields and themes](authoring/master-fields-themes.md).
-
-## Legacy Import Path
-
-The following table is the historical `import_pptx` preview/preservation path and its then-current exporter baseline. Its chart counts and read-only restrictions are **not** the current `open_presentation` support matrix.
-
-| Surface | Create/export | Import preview | Non-destructive import edit |
-| --- | --- | --- | --- |
-| Text | Native text/shape text; multiline, fonts, bold/italic/underline, alignment, bullets/numbering and inert authored hyperlinks | Direct geometry and text; mixed formatting approximated | Top-level single plain run per paragraph; same paragraph count; geometry |
-| Rectangles | Native shapes and fill | Direct rectangles | Geometry only |
-| Preset shapes | 40 native presets, editable text, fill/outline, rotation | Not a full preset/style importer | Unsupported edits rejected; original parts retained |
-| Tables | Native editable cells; bounded rectangular data | Text and first-run size; theme/style approximation | Geometry only; original cells/styles preserved |
-| Charts | Native column/bar/line/pie/doughnut/area/scatter/stacked column/stacked bar/100% stacked column plus embedded editable XLSX | Original bar/column/line cache subset; other kinds may be omitted or approximated | Geometry only; original chart/workbook preserved |
-| Pictures | PNG/JPEG, alt text, crop and geometry | Bounded embedded PNG/JPEG | Geometry only; original image preserved |
-| Groups | Native nested groups, maximum depth 8 | Zero-origin supported transforms | Read-only; preserved |
-| Connectors | Native lines/arrows with sibling shape references | Supported line geometry and references | Read-only; preserved |
-| Masters/themes | 1-8 native masters, 1-32 layouts, common text/shapes/pictures, placeholders; twelve theme color slots and heading/body/script fonts | Inherited master content may be absent | Imported design parts preserved, not editable |
-| SmartArt, OLE, audio/video, effects, unknown extensions | Not authored | Preserved but not executed; may be absent from preview | No editing or activation |
-| Slide ordering | New scenes support reorder/duplicate | Original order resolved through root slide list | Original package slide structure is read-only |
-| Notes | Native speaker notes and source attribution | Best-effort plain text | Original notes preserved |
-
-Legacy import warnings must also remain visible. Zero supported visual objects can still be a successful preservation import. Unsupported edits reject instead of silently regenerating a lossy copy. The current scope is the table above and the linked feature contracts.
 
 ## Workspace Operations
 

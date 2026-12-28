@@ -1942,7 +1942,7 @@ pub(crate) fn save_origin(origin: &crate::origin_cache::Origin, reading: Reading
     if unchanged == changed { return Ok(std::sync::Arc::clone(origin.bytes())); }
     let managed = crate::parts::state::native_parts(parts, &package, original);
     if !managed.is_empty() || reading != Reading::First { changed = crate::origin_cache::digest(format!("{changed}{managed:?}{reading:?}").as_bytes()); }
-    if let Some(saved) = origin.saved(true, &changed) { return Ok(saved); }
+    if let Some(saved) = origin.saved(&changed) { return Ok(saved); }
     #[cfg(test)]
     WRITES.with(|count| count.set(count.get() + 1));
     // Writing prepares the deck as read for the edits, so it works on its own copy.
@@ -1976,6 +1976,6 @@ pub(crate) fn save_origin(origin: &crate::origin_cache::Origin, reading: Reading
     }
     let slides = match shown { Some(shown) => shown.expect(&mut original, &source, &compatible)?, None => BTreeMap::new() };
     let saved = std::sync::Arc::new(crate::native_save::save(&mut package, &original, &slides, &compatible, &managed, reading)?);
-    origin.remember_saved(true, changed, &saved);
+    origin.remember_saved(changed, &saved);
     Ok(saved)
 }

@@ -71,7 +71,6 @@ pub mod slide_import;
 pub mod delivery;
 pub mod render;
 pub mod export_static;
-pub mod import;
 pub mod extraction;
 pub mod publication;
 pub mod design;

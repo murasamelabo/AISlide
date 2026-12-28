@@ -56,7 +56,7 @@ fn cancel_recovery_request(window: tauri::WebviewWindow, gate: tauri::State<'_, 
 
 #[tauri::command]
 async fn core_request(window: tauri::WebviewWindow, gate: tauri::State<'_, RequestGate>, request: serde_json::Value, operation_id: Option<String>) -> Result<serde_json::Value, String> {
-    let guard = gate.begin_request(window.label(), operation_id.as_deref().unwrap_or("legacy"), &request)?;
+    let guard = gate.begin_request(window.label(), operation_id.as_deref().unwrap_or("unnamed"), &request)?;
     guard.execute_owned(request).await
 }
 

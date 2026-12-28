@@ -443,7 +443,7 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
     let references = document.references.as_ref().map(|state| crate::references::exported_state(state, &document.deck, &native.deck)).transpose()?;
     let metadata = Metadata { sources: document.sources.clone(), bindings: document.bindings.clone(), identities, parts, references, guided_record: document.guided_record.clone() };
     if existing.as_ref().is_some_and(|(_, old)| crate::canonical::bytes(old).ok() == crate::canonical::bytes(&metadata).ok()) { return Ok(bytes); }
-    if keep_unchanged && document.origin.as_ref().is_some_and(|origin| origin.native && origin.sha256 == format!("{:x}", Sha256::digest(&bytes))) {
+    if keep_unchanged && document.origin.as_ref().is_some_and(|origin| origin.sha256 == format!("{:x}", Sha256::digest(&bytes))) {
         if let Some((_, old)) = &stored {
             // The unchanged presentation keeps its record when the document differs from it only by what opening left out: definitions
             // that it could not read, or whose images it could not put back within the same budget.
