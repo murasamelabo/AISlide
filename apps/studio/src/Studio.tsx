@@ -825,7 +825,7 @@ export default function Studio() {
         <Tool label="New presentation" disabled={disable} onClick={() => replacePresentation(newPresentation)}><FilePlus2 size={18} /></Tool>
         <Tool label="Sources" disabled={disable} onClick={() => setModal('sources')}><Database size={18} /></Tool>
         <Tool className="secondary" label="Generate with AI" disabled={disable || hasOrigin} onClick={() => void run(async () => { setProvider(await core<ProviderStatus>({ op: 'provider_status' })); if (!designChoices.length) setDesignChoices((await core<DesignPreset[]>({ op: 'design_presets' })).map(({ id, name }) => ({ id, name }))); setModal('generate') })}><Sparkles size={20} /><span>Generate</span></Tool>
-        <Tool className="secondary" label="Report data" disabled={disable || hasOrigin || !report} onClick={() => { setReportJson(JSON.stringify(report, null, 2)); setNotes([]); setError(''); setModal('report') }}><FileJson2 size={20} /><span>Report data</span></Tool>
+        <Tool className="secondary" label="Report data" disabled={disable || !report} onClick={() => { setReportJson(JSON.stringify(report, null, 2)); setNotes([]); setError(''); setModal('report') }}><FileJson2 size={20} /><span>Report data</span></Tool>
         <Tool label="Open PPTX" disabled={disable} onClick={() => nativeInput.current?.click()}><FolderOpen size={19} /></Tool>
         <Tool label="Inspect PPTX" disabled={disable} onClick={() => pptxInput.current?.click()}><FileInput size={19} /></Tool>
         <Tool className="primary" label="Save PPTX" disabled={disable} onClick={() => void run(async () => { await savePresentation() })}><Save size={20} /><span>Save .pptx</span></Tool>
@@ -1048,9 +1048,9 @@ export default function Studio() {
 
     {modal === 'report' && <Modal title="Report data" onClose={closeModal}>
       <label className="field report-field">Report JSON<textarea aria-label="Report JSON" className="code-input" value={reportJson} onChange={(event) => setReportJson(event.target.value)} rows={19} spellCheck={false} /></label>
-      <p id="report-replaces" className="report-note">Compiling the report makes all slides anew and replaces changes made on the slides. Undo brings them back unless they take more than 4 MiB, as several photos can.</p>
+      <p id="report-replaces" className="report-note">Compiling the report makes the slides of changed sections anew and replaces changes made on them. Other slides stay. Undo brings the changes back unless they take more than 4 MiB, as several photos can.</p>
       {error && <p className="error modal-error" role="alert">{error}</p>}
-      {notes.length > 0 && <section className="source-form" role="status" aria-label="Report notes"><p className="warning">The slides have been made, but they do not show everything as the report has it:</p><IssueList issues={notes} /></section>}
+      {notes.length > 0 && <section className="source-form" role="status" aria-label="Report notes"><p className="warning">The slides have been made. Please note:</p><IssueList issues={notes} /></section>}
       <div className="modal-actions"><label className="secondary upload-label"><FolderOpen size={16} />Open JSON<input type="file" accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void run(async () => { if (file.size > 2 * 1024 * 1024) throw new Error('JSON must be smaller than 2 MiB'); setReportJson((await file.text()).replace(/^\uFEFF/, '')) }) }} /></label><button className="primary" disabled={busy} aria-describedby="report-replaces" onClick={() => void run(compileReport)}><Check size={16} />Compile report</button></div>
     </Modal>}
 

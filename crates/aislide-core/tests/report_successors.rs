@@ -1,4 +1,4 @@
-﻿//! Where a comment on each element of a slide belongs, after a change of the report has made the slides anew. Whoever keeps something about the elements outside of the
+﻿//! Where a comment on each element of a slide belongs, after a change of the report has made the slide anew. Whoever keeps something about the elements outside of the
 //! presentation, as a review does with its comments, finds them again that way. At a wrong place a comment is worse than one that is named as gone, so an element
 //! has no successor where its item is gone, and neither has one that somebody has drawn.
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -160,19 +160,21 @@ fn an_element_is_known_after_an_edit_by_hand() {
     let (storage, names, access) = (["Storage", "Many places"], ["Names", "Versions look alike"], ["Access", "Two days"]);
     let of = |document: &Value, name: &str| elements(document).into_iter().find(|element| told(element).starts_with(name)).map(|element| id(element).to_owned()).unwrap();
     let write = |document: &Value, id: &str, text: &str| edited(document, json!({"op": "replace_text_content", "id": id, "text": text}));
+    // With a source at its foot the slide is made anew, and all else is as before.
+    let sourced = |section: &Value| with(section.clone(), json!({"source": "The teams"}));
 
     // Another design by hand. The title of the next steps has the ID there that the message has here.
     let budget = "We need the budget in June";
     let steps = ["Choose the two teams with the most files", "Sign a contract for the first year"].map(|label| json!({"label": label, "detail": format!("{label}, as the board has decided it in May after two long meetings"), "date": "by June"}));
     let section = json!({"title": "Next steps", "layout": "closing", "body": [budget], "items": steps});
     let document = restyled(&made(&section, Some("public")), "minimal");
-    expect("next steps in another design", &document, &changed(&document, &section, None), &[["Next steps", "Next steps"], [budget, budget]]);
+    expect("next steps in another design", &document, &changed(&document, &with(section, json!({"title": "What comes next"})), None), &[["Next steps", "What comes next"], [budget, budget]]);
 
     // A box more in the editor of a graph.
     let flow = json!({"title": "Flow", "layout": "diagram", "graph": {"nodes": [{"id": "a", "label": "Documents"}, {"id": "b", "label": "Index"}, {"id": "c", "label": "Answers"}], "edges": [{"id": "ab", "source": "a", "target": "b"}, {"id": "bc", "source": "b", "target": "c"}]}});
     let document = made(&flow, Some("trust"));
     let more = edited(&document, json!({"op": "apply_graph", "id": document["parts"][0]["element_id"], "operations": [{"op": "put_node", "node": {"id": "d", "label": "Archive", "x": 400, "y": 260}}]}));
-    expect("a box more", &more, &changed(&more, &flow, None), &[["(group primary)", "(group primary)"], ["Documents", "Documents"], ["Index", "Index"], ["Answers", "Answers"], ["Archive", ""], ["(connector ab)", "(connector ab)"], ["(connector bc)", "(connector bc)"]]);
+    expect("a box more", &more, &changed(&more, &sourced(&flow), None), &[["(group primary)", "(group primary)"], ["Documents", "Documents"], ["Index", "Index"], ["Answers", "Answers"], ["Archive", ""], ["(connector ab)", "(connector ab)"], ["(connector bc)", "(connector bc)"]]);
 
     // Another word for a box in the editor, and in the report a box more in front. The one with another word is the same one by its ID.
     let spec: Value = serde_json::from_str(&document["parts"][0]["spec"].to_string().replace("\"Index\"", "\"Guide\"")).unwrap();
@@ -197,8 +199,13 @@ fn an_element_is_known_after_an_edit_by_hand() {
 
     // Two cards whose words have changed their places on the slide alone. Each of them is still the one of its item.
     let turned = write(&write(&document, &of(&document, "Storage"), "Names\nVersions look alike"), &of(&document, "Names"), "Storage\nMany places");
-    let output = changed(&turned, &named(&[storage, names, access], "columns"), None);
+    let output = changed(&turned, &sourced(&named(&[storage, names, access], "columns")), None);
     expect("words that have changed their places", &turned, &output, &[["Names Versions look alike", "Storage Many places"], ["Storage Many places", "Names Versions look alike"]]);
+    // The slide of an unchanged section stays, and so does everything on it, also what somebody has drawn there.
+    let own = drawn(&turned, "note", json!({"type": "text", "text": "Ask the teams", "font_size": 18, "color": "202525", "bold": false}));
+    let output = changed(&own, &named(&[storage, names, access], "columns"), None);
+    assert_eq!(output["document"]["hash"], own["hash"]);
+    expect("the same section", &own, &output, &[["Names Versions look alike", "Names Versions look alike"], ["Ask the teams", "Ask the teams"]]);
 }
 
 /// What somebody has drawn was never in the report. So nothing on the new slide is the same, and nothing that the report had loses its place to it.

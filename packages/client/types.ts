@@ -318,9 +318,13 @@ export type Checkpoint = { format: 'aislide.project'; version: 3; pptx_sha256: s
 export type ProjectExport = Exported & { checkpoint: Checkpoint; checkpoint_filename: string }
 export type PresentationExport = Exported & { layout: LayoutReport | null }
 export type PatchOperation = { op: 'add' | 'remove' | 'replace' | 'move' | 'copy' | 'test'; path: string; value?: unknown; from?: string }
-export type UndoReceipt = { document_id: string; after_hash: string; inverse: PatchOperation[]; /** Set where `update_report` has made all slides anew between the two contents. */ remade?: Remade }
+export type UndoReceipt = { document_id: string; after_hash: string; inverse: PatchOperation[]; /** Set where `update_report` has changed the report between the two contents. */ remade?: Remade }
 /** By the ID that each slide had before the step: the slide that it is after it, and by the IDs of its elements where a comment on each of them belongs there. What is not there any more is left out. Without `names`, nobody asked `update_report` for the `successors`. */
 export type Remade = { names?: Record<string, { slide_id: string; elements: Partial<Record<string, string>> }> }
+/** What a changed report did to the slides, by their IDs: `kept` as they were, `remade` for a changed section, `added` for a new one, `removed` with its section. `own` are those that somebody has added. */
+export type SlideChanges = { kept: string[]; remade: string[]; added: string[]; removed: string[]; own: string[] }
+/** An edit by hand that a changed report has replaced. An answer lists the first 50, and its issue `SLIDE_EDITS_REPLACED` counts all of them. `text` and `content` said something else than the report, `added` was not of the report, and `removed` is there again. `was` is how it began, or what it was. */
+export type OverwrittenEdit = { slide_id: string; element_id?: string; what: 'text' | 'content' | 'added' | 'removed' | 'notes'; was: string }
 
 export type Frame = Omit<Bounds, 'id'>
 export type Crop = { left?: number; top?: number; right?: number; bottom?: number }

@@ -258,7 +258,7 @@ fn native_fields_reject_invalid_dates_stale_requests_and_partial_candidates_atom
     assert!(authoring_ops::refresh_fields(&original, 9, "2026-09-17").is_err());
     let mut forged = original.clone(); forged.deck.title = "tampered".into();
     assert!(authoring_ops::refresh_fields(&forged, 0, "2026-09-17").is_err());
-    for mutation in ["identity", "kind", "style", "unknown_cache", "late_type", "invalid_model"] {
+    for mutation in ["identity", "kind", "style", "unknown_cache", "late_cache", "invalid_model"] {
         let mut candidate = fields::refresh(&original.deck, "2026-09-17").unwrap();
         let Element::Text { text, format, .. } = &mut candidate.slides[0].elements[0] else { panic!() };
         match mutation {
@@ -270,13 +270,69 @@ fn native_fields_reject_invalid_dates_stale_requests_and_partial_candidates_atom
             _ => {}
         }
         *text = aislide_core::rich_text::plain_text(&format.paragraphs);
-        if mutation == "late_type" {
-            let id = candidate.slides[1].elements[1].bounds().0.to_owned();
-            candidate.slides[1].elements[1] = Element::Rect { id, x:0.0, y:0.0, width:100.0, height:100.0, fill:"FFFFFF".into(), visual:None };
+        if mutation == "late_cache" {
+            let Element::Text { text, format, .. } = &mut candidate.slides[1].elements[0] else { panic!() };
+            format.paragraphs[0].runs[5].text = "overwritten".into();
+            *text = aislide_core::rich_text::plain_text(&format.paragraphs);
         }
-        let transaction = documents::Transaction { expected_revision:0, expected_hash:original.hash.clone(), operations:serde_json::from_value(json!([{"op":"replace","path":"/deck","value":candidate}])).unwrap() };
-        assert!(documents::transact(&original, transaction).is_err(), "{mutation}");
+        assert!(documents::transact(&original, replacing_deck(&original, &candidate)).is_err(), "{mutation}");
         assert_eq!(save_field_fixture(&original), bytes, "{mutation}");
+    }
+}
+
+fn replacing_deck(document: &aislide_core::document::Document, deck: &aislide_core::model::Deck) -> aislide_core::document::Transaction {
+    let operations = serde_json::from_value(json!([{"op":"replace","path":"/deck","value":deck}])).unwrap();
+    aislide_core::document::Transaction { expected_revision:document.revision, expected_hash:document.hash.clone(), operations }
+}
+
+/// An element of another kind is another shape in the place of the former one, as if that one was removed. All others keep what the file has of them.
+#[test]
+fn native_fields_stay_beside_an_element_of_another_kind() {
+    use aislide_core::{document as documents, fields, model::Element, package::Package};
+    let bytes = native_field_fixture(); let original = open_field_fixture(&bytes);
+    let mut candidate = fields::refresh(&original.deck, "2026-09-17").unwrap();
+    let id = candidate.slides[1].elements[1].bounds().0.to_owned();
+    candidate.slides[1].elements[1] = Element::Rect { id:id.clone(), x:0.0, y:0.0, width:100.0, height:100.0, fill:"FFFFFF".into(), visual:None };
+    let changed = documents::transact(&original, replacing_deck(&original, &candidate)).unwrap();
+    let saved = save_field_fixture(&changed.document);
+    let reopened = open_field_fixture(&saved);
+    assert!(matches!(&reopened.deck.slides[1].elements[1], Element::Rect { id: other, .. } if *other == id));
+    let (before, after) = (Package::open(bytes).unwrap(), Package::open(saved).unwrap());
+    let field_text = |package: &Package, path: &str| {
+        let xml = package.text(path).unwrap();
+        let parsed = roxmltree::Document::parse(xml).unwrap();
+        let shape = parsed.descendants().find(|node| node.tag_name().name() == "sp").unwrap();
+        without_supported_caches(xml)[shape.range().start..].split("</p:sp>").next().unwrap().to_owned()
+    };
+    for path in ["ppt/slides/slide1.xml", "ppt/slides/slide2.xml"] { assert_eq!(field_text(&before, path), field_text(&after, path), "{path}"); }
+}
+
+/// A text with a number that this program has written itself takes another style in a file. What something else has given the field is not lost for it.
+#[test]
+fn a_text_with_a_field_takes_another_style_unless_the_field_has_something_unknown() {
+    use aislide_core::{document as documents, model::Element, package::Package};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut deck = document()["deck"].clone();
+    let body = &mut deck["slides"][0]["elements"][0];
+    body["text"] = json!("Page 1");
+    body["format"] = json!({"paragraphs":[{"runs":[{"text":"Page "},{"text":"1","field":{"id":"{00112233-4455-6677-8899-AABBCCDDEE01}","kind":"slidenum"}}]}]});
+    let exported = execute_request(json!({"op":"export","deck":deck})).unwrap();
+    let own = STANDARD.decode(exported["base64"].as_str().unwrap()).unwrap();
+    let mut package = Package::open(own.clone()).unwrap();
+    let xml = package.text("ppt/slides/slide1.xml").unwrap().replace("<a:fld ", "<a:fld xmlns:v=\"urn:field-test\" v:unknown=\"keep\" ");
+    package.replace_part("ppt/slides/slide1.xml", xml.into_bytes()).unwrap();
+    for (bytes, known) in [(own, true), (package.save().unwrap(), false)] {
+        let original = open_field_fixture(&bytes);
+        let mut candidate = original.deck.clone();
+        let Element::Text { format, .. } = &mut candidate.slides[0].elements[0] else { panic!() };
+        for run in &mut format.paragraphs[0].runs { run.style.italic = Some(true); }
+        let changed = documents::transact(&original, replacing_deck(&original, &candidate));
+        assert_eq!(changed.is_ok(), known);
+        let Ok(changed) = changed else { continue; };
+        let reopened = open_field_fixture(&save_field_fixture(&changed.document));
+        let Element::Text { format, .. } = &reopened.deck.slides[0].elements[0] else { panic!() };
+        let runs = &format.paragraphs[0].runs;
+        assert!(runs.iter().all(|run| run.style.italic == Some(true)) && runs[1].field.as_ref().is_some_and(|field| field.kind == "slidenum"));
     }
 }
 

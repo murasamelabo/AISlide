@@ -627,14 +627,15 @@ fn connected(graph: &ReportGraph) -> GraphLayoutInput {
 
 pub(crate) fn compile(report: &ReportInput, preset: &str) -> Result<CompiledReport> {
     let design = crate::design_presets::preset(preset)?.design;
-    compile_in(report, Deck { version: 1, title: String::new(), width: 1280, height: 720, slides: Vec::new(), design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None })
+    compile_in(report, Deck { version: 1, title: String::new(), width: 1280, height: 720, slides: Vec::new(), design: Some(design), embedded_fonts: Vec::new(), auxiliary_design: None }, false)
 }
 
-/// Compiles onto the pages of a deck without slides that has a design, for example that of a preset with the colors of a company.
-pub(crate) fn compile_in(report: &ReportInput, deck: Deck) -> Result<CompiledReport> {
+/// Compiles onto the pages of a deck without slides that has a design, for example that of a preset with the colors of a company. `plain` as in `report::Arrangement`.
+pub(crate) fn compile_in(report: &ReportInput, deck: Deck, plain: bool) -> Result<CompiledReport> {
     crate::report::validate_header(report)?;
     let tokens = crate::design_tokens::resolve(&deck)?;
     let Some(own) = crate::design_tokens::of_edited(&deck, &tokens) else { return arrange(report, deck, &tokens, None); };
+    if plain { return arrange(report, deck, &tokens, None); }
     // The plain arrangement has room for texts that have none in the layouts as somebody has changed them. A report that is wrong is wrong in both.
     arrange(report, deck.clone(), &own, None).or_else(|error| {
         let reason = match &error { Error::Invalid(reason) => reason.clone(), other => other.to_string() };
@@ -670,7 +671,7 @@ fn arrange(report: &ReportInput, mut deck: Deck, tokens: &DesignTokens, reason: 
     }
     crate::chart_style::complete_deck(&mut deck);
     validate_deck(&deck)?;
-    Ok(CompiledReport { deck, issues, parts })
+    Ok(CompiledReport { deck, issues, parts, cramped: reason.is_some() })
 }
 
 #[cfg(test)]

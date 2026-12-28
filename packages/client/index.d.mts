@@ -163,7 +163,7 @@ export class DocumentSession {
   readonly removedElements: import('./types').RemovedElementsSnapshot | null
   /** Set by the latest accepted operation only: null unless regenerating a part dropped child review settings (table_headers or accessibility) whose targets are no longer drawn. */
   readonly droppedReview: import('./types').DroppedReviewSnapshot | null
-  /** Set by `undo` and `redo` only: null unless the step went over slides that `updateReport` had made anew, so that an element may have another ID now. */
+  /** Set by `undo` and `redo` only: null unless the step went over a changed report (`updateReport`), so that an element of a slide that was made anew may have another ID now. */
   readonly remade: import('./types').Remade | null
   getSummary(options?: { offset?: number; limit?: number; slideId?: string }): SessionSummary
   transact(operations: PatchOperation[], options?: TransactionOptions): Promise<AislideDocument>
@@ -190,8 +190,8 @@ export class DocumentSession {
   /** Imports selected authored source slides with matching canvas in one Undo. Native source documents fail closed. */
   importSlides(source: AislideDocument, input: SlideImportInput, options?: AuthoringOptions): Promise<AislideDocument>
   replaceDeck(deck: Deck, options?: ReplaceOptions): Promise<AislideDocument>
-  /** Makes all slides anew from a changed report, in the design that the deck has by now or in that of `designPreset`. What was edited on them since is replaced; one Undo. The report has the `id` of each section, item and metric that stays, or `remove` names it; without `id` one is new. Values from cells of a source keep their bindings where the report still has them. Each slide has the ID of its section. With `successors` the answer also tells by the ID of each former slide where a comment on each of its elements belongs now, without those that are gone, or null where the slide is gone. */
-  updateReport(report: Report, options?: TransactionOptions & { designPreset?: string; remove?: string[]; successors?: boolean }): Promise<{ document: AislideDocument; issues: import('./types').Issue[]; successors?: Record<string, { slide_id: string; elements: Partial<Record<string, string>> } | null> }>
+  /** Changes the report, also in an opened presentation: the slides of its changed sections are made anew, in the design that the deck has by now, or all of them in that of another `designPreset`. The others stay as they are, and so do slides that were added. `slides` tells which is which, and `overwritten` which edits on the slides made anew are replaced; one Undo. The report has the `id` of each section, item and metric that stays, or `remove` names it; without `id` one is new. Values from cells of a source keep their bindings where the report still has them. Each slide has the ID of its section. With `successors` the answer also tells by the ID of each former slide where a comment on each of its elements belongs now, without those that are gone, or null where the slide is gone. */
+  updateReport(report: Report, options?: TransactionOptions & { designPreset?: string; remove?: string[]; successors?: boolean }): Promise<{ document: AislideDocument; issues: import('./types').Issue[]; slides: import('./types').SlideChanges; overwritten: import('./types').OverwrittenEdit[]; successors?: Record<string, { slide_id: string; elements: Partial<Record<string, string>> } | null> }>
   updateDesign(design: Design, options?: TransactionOptions): Promise<AislideDocument>
   setMasterTheme(masterId: string, theme: Theme | null, options?: TransactionOptions): Promise<AislideDocument>
   setDesignField(field: import('./types').DesignField, options?: TransactionOptions): Promise<AislideDocument>

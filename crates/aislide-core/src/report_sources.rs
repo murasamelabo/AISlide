@@ -1,7 +1,7 @@
 ﻿//! The files that a report was made from, when its slides are made anew. A link says from which cell of a file a value on a slide comes, and it names the
 //! slide, the element and the place in it. All of these can be others afterwards, so a link goes with its value: to where the changed report says the same.
 //! Where it says something else there is no link any more, and the caller is told so.
-use crate::{canonical::equal, data_report::{source_note, SourceBinding}, document::Document, model::{element_list, valid_text, Deck, Element, Issue}, report::{CompiledReport, Layout, ReportChart, ReportInput, Section}, report_names::{shown, Names, Side}, report_titles::{other_words, usual}, rich_text::paragraphs, sources::SourceDocument, Result};
+use crate::{canonical::equal, data_report::{source_note, SourceBinding}, document::Document, model::{element_list, valid_text, Deck, Element, Issue}, report::{CompiledReport, Layout, ReportChart, ReportInput, Section}, report_names::{shown, Names, Side}, report_titles::{other_words, usual}, report_update::Former, rich_text::paragraphs, sources::SourceDocument, Result};
 use serde_json::{json, Value};
 use std::{cell::{LazyCell, OnceCell}, cmp::Reverse, collections::{btree_map::Entry, BTreeMap, BTreeSet}, mem::discriminant};
 
@@ -424,7 +424,7 @@ impl<'a> Pages<'a> {
     fn names(&mut self, document: &Document, cells: &Cells<'_>, index: usize) -> Vec<usize> {
         let (reports, table) = ([self.old, self.new], &self.table[index]);
         self.names.entry(table[0][0]).or_insert_with(|| {
-            let slides: BTreeSet<&str> = table[0].iter().map(|page| document.deck.slides[*page].id.as_str()).collect();
+            let slides: BTreeSet<&str> = table[0].iter().map(|page| reports[0][*page].id.as_str()).collect();
             let header = &reports[0][index].rows[0];
             let links: BTreeSet<(usize, bool, usize)> = document.bindings.iter().filter(|binding| slides.contains(binding.slide_id.as_str())).filter_map(|binding| {
                 let column = binding.field.strip_prefix("/rows/")?.split('/').nth(1)?.parse().ok().filter(|column| *column < header.len())?;
@@ -591,24 +591,38 @@ fn selection<'a>(notes: &'a str, source: &SourceDocument) -> Option<&'a str> {
     notes.rsplit_once(&format!("\n\nSource ID: {}\nSelection: ", source.id)).and_then(|(_, rest)| rest.lines().next())
 }
 
+/// Notes without the lines that name the files.
+pub(crate) fn without_files(notes: &str, sources: &[SourceDocument]) -> String {
+    let mut notes = notes.to_owned();
+    for source in sources {
+        let lines = selection(&notes, source).map(|selection| source_note(source, selection));
+        if let Some(lines) = lines { notes = notes.replacen(&lines, "", 1); }
+    }
+    notes
+}
+
 /// The links of a document, which was made from the report `before` and looked like `made` then, that still hold for the slides that its changed report has become.
-/// `which` tells which one of these each slide is. They name the files in their notes as the old ones did, and the issues tell which links are gone.
-pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: &ReportInput, report: &ReportInput, compiled: &mut CompiledReport, which: &[Option<usize>]) -> Result<Vec<SourceBinding>> {
+/// `former` tells which one of these each slide of a section is. The new ones name the files in their notes as the old ones did, and the issues tell which links are gone. A slide that
+/// stays, and one that somebody has added, has its links as they are.
+pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: &ReportInput, report: &ReportInput, compiled: &mut CompiledReport, former: &[Former<'_>]) -> Result<Vec<SourceBinding>> {
     if document.sources.is_empty() { return Ok(Vec::new()); }
-    let mut pages = Pages::of(&before.sections, &report.sections, which);
-    let (cells, mut places, mut kept, mut followed) = (Cells::of(document), BTreeMap::new(), Vec::new(), Vec::new());
+    let mut pages = Pages::of(&before.sections, &report.sections, &former.iter().map(|former| former.next).collect::<Vec<_>>());
+    let (cells, mut places, mut kept, mut followed) = (Cells::of(document), BTreeMap::new(), BTreeMap::new(), Vec::new());
+    let staying: BTreeSet<usize> = former.iter().filter(|former| former.stays).filter_map(|former| former.next).collect();
+    let anew: BTreeSet<&str> = former.iter().filter(|former| !former.stays).map(|former| former.slide.id.as_str()).collect();
     // What stands where on the slides with links that the changed report still has. One that is gone may have had rows that others of its table have now.
     let with_links: BTreeSet<&str> = document.bindings.iter().map(|binding| binding.slide_id.as_str()).collect();
     let mut slides = BTreeMap::new();
-    for (index, slide) in document.deck.slides.iter().enumerate().filter(|(_, slide)| with_links.contains(slide.id.as_str())) {
+    for (index, slide) in former.iter().enumerate().filter(|(_, former)| !former.stays && with_links.contains(former.slide.id.as_str())).map(|(index, former)| (index, former.slide)) {
         let Some(section) = pages.own.get(index).and_then(|own| own.or_else(|| pages.table[index][1].first().copied())) else { continue };
         let [was, now] = [Side::of(slide, &before.sections[index], &document.parts), Side::of(&compiled.deck.slides[section], &report.sections[section], &compiled.parts)];
-        let made = made.and_then(|made| Some(Side::of(made.deck.slides.get(index)?, &before.sections[index], &made.parts)));
+        let made = made.and_then(|made| Some(Side::of(made.deck.slides.iter().find(|made| made.id == slide.id)?, &before.sections[index], &made.parts)));
         slides.insert(slide.id.as_str(), Pair { was: index, now: section, names: Names::of(was, now, made) });
     }
     // The charts, the tables and the metrics of a slide with values that come from a file, with whether one of these is left.
     let mut valued: BTreeMap<(&str, &str), bool> = BTreeMap::new();
-    for binding in &document.bindings {
+    for (at, binding) in document.bindings.iter().enumerate() {
+        if !anew.contains(binding.slide_id.as_str()) { kept.insert(at, binding.clone()); continue; }
         let element = (binding.slide_id.as_str(), binding.element_id.as_str());
         let slide = slides.get(element.0);
         let place = match (places.entry(element), slide) {
@@ -620,21 +634,22 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
         // Each text of a metric is an element of its own, and an ID is never empty.
         let element = if place.as_ref().is_some_and(|place| place.metric.is_some()) { (element.0, "") } else { element };
         if place.as_ref().is_some_and(|place| place.beside_a_name(&binding.field)) { *valued.entry(element).or_default() |= next.is_some(); }
-        followed.push((binding, element, place.as_ref().and_then(|place| place.slide(&binding.field)), next));
+        followed.push((at, binding, element, place.as_ref().and_then(|place| place.slide(&binding.field)), next));
     }
     // The new slides where the links of each old one to each file stand by now, and the cells of each file that lose one.
     let mut linked: BTreeMap<(&str, &str), BTreeSet<usize>> = BTreeMap::new();
     let mut lost: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     // Two values can have come to one place, as where somebody has written a number twice. It has the link of the first one.
     let mut taken: BTreeMap<(usize, String, String), (&str, &str, &str)> = BTreeMap::new();
-    for (binding, element, section, next) in followed {
+    for (at, binding, element, section, next) in followed {
         // The names beside values that are all others say nothing about where these come from.
         let next = next.filter(|_| valued.get(&element) != Some(&false));
         let on = linked.entry((&binding.slide_id, &binding.source_id)).or_default();
         let own = (binding.slide_id.as_str(), binding.element_id.as_str(), binding.field.as_str());
-        if let Some((section, (element_id, field))) = section.zip(next).filter(|(section, (id, field))| *taken.entry((*section, id.clone(), field.clone())).or_insert(own) == own) {
+        // On a slide that stays somebody can have changed what its section says.
+        if let Some((section, (element_id, field))) = section.filter(|section| !staying.contains(section)).zip(next).filter(|(section, (id, field))| *taken.entry((*section, id.clone(), field.clone())).or_insert(own) == own) {
             on.insert(section);
-            kept.push(SourceBinding { slide_id: compiled.deck.slides[section].id.clone(), element_id, field, stale: false, ..binding.clone() });
+            kept.insert(at, SourceBinding { slide_id: compiled.deck.slides[section].id.clone(), element_id, field, stale: false, ..binding.clone() });
         } else {
             let section = section.map(|section| format!(" in report.sections[{section}]"));
             lost.entry(&binding.source_id).or_default().push(format!("{}{}", binding.locator, section.unwrap_or_default()));
@@ -643,7 +658,8 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
     for source in &document.sources {
         // The lines that name the file go with the links. Those of a slide that had none go with the slide. Rows of several slides can stand on one by now.
         let mut noted = BTreeSet::new();
-        for (slide, own) in document.deck.slides.iter().zip(&pages.own) {
+        for (former, own) in former.iter().zip(&pages.own).filter(|(former, _)| !(former.stays && former.noted)) {
+            let slide = former.slide;
             let Some(selection) = selection(&slide.notes, source) else { continue };
             for section in linked.get(&(slide.id.as_str(), source.id.as_str())).cloned().unwrap_or_else(|| own.iter().copied().collect()) {
                 let notes = &mut compiled.deck.slides[section].notes;
@@ -659,7 +675,7 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
         let (first, more) = (cells.iter().take(3).cloned().collect::<Vec<_>>().join(", "), if cells.len() > 3 { format!(" and {} more", cells.len() - 3) } else { String::new() });
         compiled.issues.push(Issue { severity: "warning".into(), code: "SOURCE_BINDINGS_REMOVED".into(), message: format!("{} of the {all} values that come from cells of {} are not linked to them any more, for the changed report has others in their place or beside them, names them otherwise or leaves them out, or a slide has them with a number in front or on two lines: {first}{more}. The file itself stays in the presentation", cells.len(), source.name) });
     }
-    Ok(kept)
+    Ok(kept.into_values().collect())
 }
 
 #[cfg(test)]

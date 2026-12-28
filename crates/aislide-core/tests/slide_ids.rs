@@ -327,8 +327,8 @@ fn a_saved_presentation_has_the_report_that_it_was_made_from() {
         has_it(&project);
         assert_eq!(open(&project["base64"])["report"], made["report"], "{design:?}");
 
-        let error = changed(opened, |_| {}).unwrap_err();
-        assert!(error.contains("REPORT_IN_OPENED_FILE") && error.contains("as a new presentation"), "{error}");
+        let same = changed(opened, |_| {}).unwrap();
+        assert_eq!((&same["document"]["hash"], &same["receipt"], &same["slides"]["kept"]), (&opened["hash"], &Value::Null, &json!(["s1", "s2", "s3", "s4"])), "{design:?}");
         // A slide that is added has no number of the report, and leaves the sections as they are.
         let more = edited(opened, json!([{"op":"insert","after":"s1","title":"Own"}]));
         assert_eq!((ids(&more), &more["report"]), (vec!["s1", "s5", "s2", "s3", "s4"], &made["report"]));
@@ -361,6 +361,19 @@ fn a_report_follows_the_slides_that_powerpoint_has_moved_and_deleted() {
     assert!(!told(&changed)[0].contains("s4"), "{}", changed["warnings"]);
     let again = opening(&changed["base64"]);
     assert_eq!((section_ids(&again["document"]), &again["document"]["ids"], told(&again)), (vec!["s1", "s3", "s2"], &json!({"last":4}), vec![]));
+    // A changed section changes its own slide in the file and nothing else there. The copy, which is none of the report, stays behind the slide that it stands behind.
+    let mut other = document["report"].clone();
+    other["sections"][1]["title"] = json!("Three of them");
+    let output = run(json!({"op":"update_report","document":document,"expected_revision":0,"report":other})).unwrap();
+    assert_eq!((ids(&output["document"]), &output["slides"]), (ids(document), &json!({"kept":["s1","s2"],"remade":["s3"],"added":[],"removed":[],"own":["slide-3"]})));
+    let (was, now) = (unpacked(&file), unpacked(&save(&output["document"])));
+    assert_eq!(numbers(&now), [256, 258, 260, 257]);
+    for (slide, same) in [(1, true), (2, false), (3, true), (4, true)] {
+        let path = format!("ppt/slides/slide{slide}.xml");
+        assert_eq!(was.part(&path).unwrap() == now.part(&path).unwrap(), same, "{path}");
+    }
+    assert!(now.text("ppt/slides/slide3.xml").unwrap().contains("creationId"));
+
     // Where no slide of the report is left, neither is the report.
     let answer = opening(&by_powerpoint(&save(&four_pages(None)), &[(256, 260)]));
     assert!(answer["document"].get("report").is_none() && answer["warnings"].to_string().contains("No section is left"), "{}", answer["warnings"]);

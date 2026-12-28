@@ -4,7 +4,7 @@ use crate::{document::Document, limits::CapacityLimits, model::{element_list, De
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}};
+use std::{borrow::Cow, cell::RefCell, collections::{BTreeMap, BTreeSet}};
 
 /// The room that a document keeps for what sealing and the next small edits add, before its report may hold a picture that no slide shows.
 pub(crate) const RESERVE: usize = 64 * 1024;
@@ -70,10 +70,10 @@ pub(crate) fn missing(report: &ReportInput, deck: &Deck) -> Result<Vec<Section>>
     Ok(sections)
 }
 
-/// Names the pictures of the report that a slide of `deck` shows. One that no slide shows stays as it is.
+/// Names the pictures of the report that a slide of `deck` shows. One that no slide shows stays at the first place that has it, and is named at the others.
 pub(crate) fn name(report: &mut ReportInput, deck: &Deck) -> Result<()> {
-    let shown = pictures(deck);
-    let named = match naming(report, |base64| shown.contains(base64))? { Cow::Owned(named) => named, Cow::Borrowed(_) => return Ok(()) };
+    let (shown, held) = (pictures(deck), RefCell::new(BTreeSet::new()));
+    let named = match naming(report, |base64| shown.contains(base64) || !held.borrow_mut().insert(base64.to_owned()))? { Cow::Owned(named) => named, Cow::Borrowed(_) => return Ok(()) };
     *report = named;
     Ok(())
 }

@@ -67,8 +67,8 @@ row, or to the right end of a line that stands there, if it leaves the room. Wha
 no such place stays where it was. The next design preset and a page of another size
 look for these places again. `assign_layout` puts the fields at the places of the layout.
 
-The date, the footer and the number of the deck stay on all slides when
-`update_report` makes these anew from a changed report. A slide that has nothing else
+The date, the footer and the number of the deck stay on the slides that
+`update_report` makes anew from a changed report. A slide that has nothing else
 is still an empty one for `compose_slide` and the recipes, and has them again once it is
 filled, unless the content leaves them no room. One that is filled with a layout pattern
 has them in any case, except for the footer and the number on a cover or a section

@@ -26,6 +26,7 @@ mod report_record;
 mod report_reviews;
 mod report_sources;
 mod report_titles;
+mod report_update;
 mod receipt_media;
 pub mod pptx;
 pub mod protocol;

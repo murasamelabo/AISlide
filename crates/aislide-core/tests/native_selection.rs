@@ -226,6 +226,10 @@ fn native_grouping_rejects_opaque_gaps_and_ungroup_rejects_unmapped_children() {
     let error = execute_request(json!({"op":"edit_selection","document":document,"expected_revision":0,"slide_id":document["deck"]["slides"][0]["id"],
         "operation":{"op":"ungroup","ids":["group"]}})).unwrap_err().to_string();
     assert!(error.contains("group group holds opaque, which AISlide cannot show and keeps in the PPTX. The group cannot be taken apart"), "{error}");
+    // Nor by an object of another kind with the ID of the group, beside what the group held.
+    let error = execute_request(json!({"op":"transaction","document":document,"transaction":{"expected_revision":0,"expected_hash":document["hash"],
+        "operations":[{"op":"replace","path":"/deck/slides/0/elements","value":[rect("a",20.0), rect("group",160.0)]}]}})).unwrap_err().to_string();
+    assert!(error.contains("The group cannot be taken apart"), "{error}");
     assert_eq!(save(&document), original);
     // The deck is the same as before, so an earlier version opens the document too. A warning says that something is there.
     let opened = execute_request(json!({"op":"open_presentation","id":"native","base64":STANDARD.encode(&original)})).unwrap();

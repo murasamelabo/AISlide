@@ -31,7 +31,7 @@ test('invalid report does not discard the open deck', async ({ page }) => {
   await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
 });
 
-test('changed report data makes the slides anew, and one undo brings the others back', async ({ page }) => {
+test('changed report data makes the slide of its section anew, and one undo brings the others back', async ({ page }) => {
   await openSample(page);
   const slides = page.getByRole('button', { name: /^Slide \d+:/ });
   await expect(slides).toHaveCount(12);
@@ -42,13 +42,32 @@ test('changed report data makes the slides anew, and one undo brings the others 
   report.sections.pop();
   await field.fill(JSON.stringify(report));
   const compile = page.getByRole('button', { name: 'Compile report', exact: true });
-  await expect(compile).toHaveAccessibleDescription('Compiling the report makes all slides anew and replaces changes made on the slides. Undo brings them back unless they take more than 4 MiB, as several photos can.');
+  await expect(compile).toHaveAccessibleDescription('Compiling the report makes the slides of changed sections anew and replaces changes made on them. Other slides stay. Undo brings the changes back unless they take more than 4 MiB, as several photos can.');
   await compile.click();
   await expect(slides).toHaveCount(11);
   await expect(page.locator('.slide-stage').getByText('Changed in the report', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(slides).toHaveCount(12);
   await expect(page.locator('.slide-stage').getByText('Changed in the report', { exact: true })).toHaveCount(0);
+});
+
+test('the report of an opened file can be changed', async ({ page }) => {
+  await openSample(page);
+  const headers = { Origin: new URL(page.url()).origin };
+  const core = async (data: object) => (await page.request.post('/api/core', { headers, data })).json();
+  const { deck, report, parts } = await core({ op: 'compile', report: await core({ op: 'sample' }), options: { design_preset: 'trust' } });
+  const document = await core({ op: 'new_document', id: 'saved', deck, report, parts: parts ?? [] });
+  const { base64 } = await core({ op: 'export_presentation', document });
+  await page.getByLabel('Open PPTX file', { exact: true }).setInputFiles({ name: 'saved.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: Buffer.from(base64, 'base64') });
+  await expect(page.locator('.document-name')).toContainText('saved.pptx');
+  await page.getByRole('button', { name: 'Report data', exact: true }).click();
+  const field = page.getByLabel('Report JSON', { exact: true });
+  const changed = JSON.parse(await field.inputValue());
+  changed.sections[0].title = 'Changed in the report';
+  await field.fill(JSON.stringify(changed));
+  await page.getByRole('button', { name: 'Compile report', exact: true }).click();
+  await expect(page.locator('.slide-stage').getByText('Changed in the report', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Slide \d+:/ })).toHaveCount(12);
 });
 
 test('what the slides do not show of a report is said beside it', async ({ page }) => {

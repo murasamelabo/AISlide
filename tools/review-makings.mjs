@@ -1,6 +1,7 @@
-﻿// Where the comments of a review are once the slides of their deck were made anew. A changed report (compile_report with deck_id) leaves an
-// element that shows an item its name, but another design has another element for the item, and what stands in a diagram that is another one by
-// now comes to the diagram itself. An undo gives the names back, and a redo takes them again. So the place of a comment, its slide and its
+﻿// Where the comments of a review are once slides of their deck were made anew. A changed report (compile_report with deck_id) leaves the slides
+// of unchanged sections as they are. On a slide that is made anew an element that shows an item has its name, but another design has another
+// element for the item, and what stands in a diagram that is another one by now comes to the diagram itself. An undo gives the names back, and
+// a redo takes them again. So the place of a comment, its slide and its
 // element, belongs to the step of its history at which the deck is.
 //
 // The place of every comment is kept for each step. An undo and a redo find a comment where it was at that step. Elsewhere its place follows

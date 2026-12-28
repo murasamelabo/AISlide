@@ -1546,7 +1546,7 @@ export function createReviewService({ outputDirectory, deck, render, parts, asse
 			}
 			for (const waiter of [...review.waiters]) waiter.fail(new Error('The deck was closed'));
 		},
-		// Called at once when the slides of a deck were made anew from its report: before and after are the hashes of its content, and successors
+		// Called at once when the report of a deck has changed, and with it the slides of its changed sections: before and after are the hashes of its content, and successors
 		// tells what became of its slides and elements (review-makings.mjs).
 		rebuilt(deck_id, before, after, successors) {
 			if (!histories.has(deck_id)) histories.set(deck_id, createMakings(before));

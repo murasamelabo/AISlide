@@ -2495,20 +2495,20 @@ const reportIds = report => report.sections.map(({ id, items, metrics, part }) =
 	return { id, ...Object.fromEntries(Object.entries(lists).filter(([, entries]) => entries?.length).map(([name, entries]) => [name, entries.map(entry => entry.id)])) };
 });
 
-register('compile_report', 'Make a whole deck from an outline in one call: one section per slide, its message as the title, and the layout of its content. Give a design_preset: public and trust are sober, minimal quiet, stylish and luxury elegant, pop and dynamic lively. Text that does not fit is refused by its field. Vary the layouts: a diagram for a relation, a chart or table with its highlight, dated events as a timeline, icons on items, dividers between chapters. Everything stays native and editable: look at it with preview_presentation, then refine slides with apply_operations. To change a deck that is made: get its report (get_document, binary "omit"), change it, and send it with its ids and deck_id. Without design_preset there are only the fixed structured layouts cover, metrics, table, columns, statement, chart and process, without items, highlights and pictures. For exact recreation use create_presentation and complete add_elements at their final frames instead.', { report: reportSchema, design_preset: designPresetId.optional().describe('Leave it out only for the plain fixed layouts, or to keep that of deck_id'), deck_id: handle.optional().describe('A deck of this tool whose slides the whole changed report makes anew. Edits on them since are lost; undo brings back up to 4 MiB of them. Slide IDs stay, element IDs can be new: read them and open comments again'), remove: z.array(z.string().max(40)).optional().describe('ids of deck_id that go'), expected_revision: mutationInput.expected_revision.optional().describe('Needed with deck_id'), plan_id: planArgument }, false, async ({ report, design_preset, deck_id, remove, expected_revision, plan_id }, signal, options) => {
+register('compile_report', 'Make a whole deck from an outline in one call: one section per slide, its message as the title, and the layout of its content. Give a design_preset: public and trust are sober, minimal quiet, stylish and luxury elegant, pop and dynamic lively. Text that does not fit is refused by its field. Vary the layouts: a diagram for a relation, a chart or table with its highlight, dated events as a timeline, icons on items, dividers between chapters. Everything stays native and editable: look at it with preview_presentation, then refine slides with apply_operations. To change a deck that is made: get its report (get_document, binary "omit"), change it, and send it with its ids and deck_id. Without design_preset there are only the fixed structured layouts cover, metrics, table, columns, statement, chart and process, without items, highlights and pictures. For exact recreation use create_presentation and complete add_elements at their final frames instead.', { report: reportSchema, design_preset: designPresetId.optional().describe('Leave it out only for the plain fixed layouts, or to keep that of deck_id'), deck_id: handle.optional().describe('A deck made from a report, also an opened one. Slides of changed sections are made anew and lose edits (overwritten); undo brings back up to 4 MiB. Slide IDs stay, element IDs can be new: read them and open comments again'), remove: z.array(z.string().max(40)).optional().describe('ids of deck_id that go'), expected_revision: mutationInput.expected_revision.optional().describe('Needed with deck_id'), plan_id: planArgument }, false, async ({ report, design_preset, deck_id, remove, expected_revision, plan_id }, signal, options) => {
 	if (deck_id !== undefined) {
 		if (expected_revision === undefined) throw new Error('compile_report needs expected_revision with deck_id: the revision that the last answer about this deck gave');
 		const plan = plan_id === undefined ? undefined : storedPlan(plan_id);
 		const state = getDeck(deck_id);
 		const before = state.hash;
-		const { issues, successors } = await state.updateReport(report, { designPreset: design_preset, expectedRevision: expected_revision, remove, successors: Boolean(review), signal });
+		const { issues, slides: changes, overwritten, successors } = await state.updateReport(report, { designPreset: design_preset, expectedRevision: expected_revision, remove, successors: Boolean(review), signal });
 		// The comments of the review page go with what they are about, which can have another element in another arrangement.
 		review?.rebuilt(deck_id, before, state.hash, successors);
 		const { deck: { slides }, report: made } = state.view;
-		return editAnswer(deck_id, state, { slides: slides.length, slide_ids: slides.map(slide => slide.id), sections: reportIds(made), issues, ...planReceipt(plan_id, plan) });
+		return editAnswer(deck_id, state, { slides: slides.length, slide_ids: slides.map(slide => slide.id), changes, ...(overwritten.length ? { overwritten } : {}), sections: reportIds(made), issues, ...planReceipt(plan_id, plan) });
 	}
 	if (remove !== undefined) throw new Error('remove belongs to deck_id, the deck that has these ids; leave it out for a new deck');
-	if (expected_revision !== undefined) throw new Error('expected_revision belongs to deck_id, the deck whose slides are to be made anew; leave it out for a new deck');
+	if (expected_revision !== undefined) throw new Error('expected_revision belongs to deck_id, the deck whose report is to be changed; leave it out for a new deck');
 	const plan = planFor(plan_id, 'compile_report');
 	assertDeckCapacity();
 	const result = await client.request({ op: 'compile', report, ...(design_preset ? { options: { design_preset } } : {}) }, options);
@@ -2547,7 +2547,7 @@ register('update_text', 'Set a text element without re-layout. The geometry stay
 });
 // What undo and redo leave: the state that the next edit starts from, and whether there is another step to take.
 const historyState = deck_id => { const { revision, hash, can_undo, can_redo } = getDeck(deck_id).getSummary({ limit: 0 }); return { deck_id, revision, hash, can_undo, can_redo }; };
-// step: undo or redo. The comments of the review page go back to where they were, also over slides that were made anew.
+// step: undo or redo. The comments of the review page go back to where they were, also over a changed report.
 async function restore(deck_id, step, signal) {
 	const state = getDeck(deck_id);
 	const before = state.view;

@@ -1,4 +1,4 @@
-﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::ReportInput, report_reviews::{made, successors, Successor}, sources::{SourceDocument, validate_source}, Error, Result};
+﻿use crate::{data_report::SourceBinding, model::{Deck, element_list, valid_text}, report::{Arrangement, ReportInput}, report_reviews::{made, successors, Successor}, report_update::{self, Overwritten, SlideChanges}, sources::{SourceDocument, validate_source}, Error, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use json_patch::Patch;
 use serde::{Deserialize, Serialize};
@@ -55,13 +55,13 @@ pub struct Transaction { pub expected_revision: u64, pub expected_hash: String, 
 #[serde(deny_unknown_fields)]
 pub struct UndoReceipt {
     pub document_id: String, pub after_hash: String, pub inverse: Patch,
-    /// Set where `update_report` has made all slides anew between the content that the receipt takes back and the one that it leads to.
+    /// Set where `update_report` has made slides of changed sections anew between the content that the receipt takes back and the one that it leads to.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub remade: Option<Remade>,
 }
 
-/// Slides that are made anew keep their IDs, and so does what shows an item, but in another arrangement an element can have another one. `names` tells by the ID of each slide in the content
-/// that the receipt takes back that slide in the one that the receipt leads to, and where a comment on each of its elements belongs there. What is not there is left out. Without
-/// `names`, nobody has asked `update_report` for the `successors`, and all that is known is that the slides were made anew.
+/// Slides that are made anew because their sections have changed keep their IDs, and so does what shows an item, but in another arrangement an element can have another one. The other slides
+/// stay as they are. `names` tells by the ID of each slide in the content that the receipt takes back that slide in the one that the receipt leads to, and where a comment on each of its
+/// elements belongs there. What is not there is left out. Without `names`, nobody has asked `update_report` for the `successors`, and all that is known is that the report has changed.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Remade { #[serde(default, skip_serializing_if = "Option::is_none")] pub names: Option<BTreeMap<String, Successor>> }
@@ -389,30 +389,32 @@ pub fn create_with_parts(id: String, mut deck: Deck, parts: Vec<crate::parts::st
     seal(&mut document)?; Ok(document)
 }
 
-/// A document whose slides were made anew from its report, and what the compiler has to say about them. `successors` tells a caller that has asked for it which of the
-/// former slides are still there, and where a comment on each of their elements belongs by now: on the element of the same name, or on the one that shows the same in another arrangement.
+/// A document with a changed report. The slides of the sections that say something else were made anew, and `slides` tells what became of each one. `issues` is what the compiler has to say,
+/// and `overwritten` the first of what somebody had changed on these slides. `successors` tells a caller that has asked for it which of the former slides are still there, and where a comment on each of
+/// their elements belongs by now: on the element of the same name, or on the one that shows the same in another arrangement.
 #[derive(Serialize)]
 pub struct ReportUpdate {
     #[serde(flatten)]
     pub transaction: TransactionResult,
     pub issues: Vec<crate::model::Issue>,
+    pub slides: SlideChanges,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overwritten: Vec<Overwritten>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub successors: Option<BTreeMap<String, Option<Successor>>>,
 }
 
-/// Makes the slides of a document anew from a changed report, in the design that the document has by now or in that of another preset.
-/// Everything that was edited on the slides since is replaced, in one step that can be undone. Each section, item, metric and entry of a part is known by its ID: the
-/// changed report has it, or `remove` names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they
-/// are about (`report_reviews`).
+/// Changes the report of a document, also of an opened one, and makes the slides of the sections anew that say something else by now, in the design that the document has or in that of another
+/// preset, which makes all of them anew. The other slides stay as they are, with everything that was edited on them, and so do those that somebody has added (`report_update`). What was
+/// edited on a slide that is made anew is replaced, in one step that can be undone. Each section, item, metric and entry of a part is known by its ID: the changed report has it, or `remove`
+/// names it. The links to the cells of source files go with their values (`report_sources`), and comments and settings with what they are about (`report_reviews`).
 pub fn update_report(document: &Document, expected_revision: u64, mut report: ReportInput, remove: &[String], design_preset: Option<&str>, asked: bool) -> Result<ReportUpdate> {
+    let _keeping = crate::origin_cache::keeping();
     let verified = verify(document)?;
     if document.revision != expected_revision { return Err(Error::Conflict("stale document revision".into())); }
-    if document.origin.is_some() && document.report.is_some() {
-        return Err(Error::Invalid("REPORT_IN_OPENED_FILE: the file has the report that this presentation was made from, but the slides of an opened file cannot be made anew from it. Change the slides themselves, or compile the report as a new presentation, without its ids and with its pictures themselves".into()));
-    }
-    // All slides are replaced. A caller may have given a report to other slides.
+    // A caller may have given a report to other slides.
     let Some(before) = linked(document) else {
-        return Err(Error::Invalid("this presentation was not made from a report, or an earlier version of AISlide made it, or its slides are not those of the report, for example because one was added, or its file does not have the report; compile the report as a new presentation, without the ids that it has got here".into()));
+        return Err(Error::Invalid("this presentation was not made from a report, or an earlier version of AISlide made it, or its slides are not those of the report, for example because one was replaced or moved, or its file does not have the report; compile the report as a new presentation, without the ids that it has got here".into()));
     };
     // The report does not have the marks on the slides that cite them, nor the pages that list them.
     if document.references.is_some() {
@@ -421,24 +423,40 @@ pub fn update_report(document: &Document, expected_revision: u64, mut report: Re
     crate::ids::check_update(before, &report, remove, &document.ids)?;
     document.ids.without_report(Some(before)).fill(&mut report, Some(&document.deck), &document.parts)?;
     crate::report_pictures::restore(&mut report, document)?;
-    let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset)?;
+    let mut compiled = crate::report::compile_like(&report, &document.deck, design_preset, Arrangement::Own)?;
     compiled.issues.extend(crate::ids::moved_in_report(before, &report).map(|message| crate::model::Issue { severity: "warning".into(), code: "REPORT_ENTRY_IDS_MOVED".into(), message }));
-    crate::report_pictures::name(&mut report, &compiled.deck)?;
-    let made = made(document, asked);
+    let made = made(document, Arrangement::Designed);
+    let made = made.as_ref();
     let [before, after] = [crate::report_pictures::by_name(before)?, crate::report_pictures::by_name(&report)?];
-    let slides: Vec<Option<usize>> = before.sections.iter().map(|section| after.sections.iter().position(|other| other.id == section.id)).collect();
-    crate::report_reviews::carry(document, made.as_ref(), &before.sections, &after.sections, &mut compiled, &slides);
-    let bindings = crate::report_sources::carry(document, made.as_ref(), &before, &after, &mut compiled, &slides)?;
+    let former = report_update::former(document, [&before, &after], &report, made, &compiled, design_preset)?;
+    let order = report_update::order(document, &former, after.sections.len());
+    let slides = report_update::changes(document, &after, &former, &order);
+    let places: Vec<usize> = order.iter().enumerate().filter(|(_, stand)| matches!(stand, report_update::Stand::Section(_))).map(|(place, _)| place).collect();
+    let mut overwritten = report_update::overwritten(&former, made, &compiled, &document.sources);
+    report_update::warn(&before, &former, made, &overwritten, &mut compiled.issues);
+    overwritten.truncate(report_update::MOST);
+    report_update::keep_notes(document, &before, &former, made, &mut compiled);
+    crate::report_reviews::carry(document, made, &before.sections, &after.sections, &mut compiled, &former, &places);
+    let bindings = crate::report_sources::carry(document, made, &before, &after, &mut compiled, &former)?;
+    crate::parts::state::replace_native(document, &mut compiled)?;
+    let (deck, parts) = report_update::assemble(document, &mut compiled, &former, &order, before.title != after.title, design_preset)?;
+    drop((before, after));
+    // What a slide shows is the slides as they are now: somebody can have taken a picture off one that stays.
+    crate::report_pictures::name(&mut report, &deck)?;
     let change = |path: &str, value: Value| json!({"op":"add","path":path,"value":value});
     let operations = serde_json::from_value(json!([
-        change("/deck", serde_json::to_value(&compiled.deck)?), change("/parts", serde_json::to_value(&compiled.parts)?), change("/report", serde_json::to_value(&report)?),
+        change("/deck", serde_json::to_value(&deck)?), change("/parts", serde_json::to_value(&parts)?), change("/report", serde_json::to_value(&report)?),
         change("/bindings", serde_json::to_value(&bindings)?),
     ]))?;
-    let mut transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations })?;
-    let successors = asked.then(|| successors(document, &transaction.document, made.as_ref()));
+    let anew = || slides.remade.iter().chain(&slides.added).cloned().collect::<Vec<_>>().join(", ");
+    let mut transaction = transact_verified(verified, Transaction { expected_revision, expected_hash: document.hash.clone(), operations }).map_err(|error| match error {
+        Error::Unsupported(message) if document.origin.is_some() => Error::Unsupported(format!("REPORT_SLIDES_HELD: nothing was changed, for the file has something that cannot be kept when a slide or its notes are made anew: {message}. Slides made anew: {}. Give the section of that slide back as it was, change the slide in PowerPoint, or send the section without its id and the ids that it had in remove, which makes a new slide", anew())),
+        error => error,
+    })?;
+    let successors = asked.then(|| successors(document, &transaction.document, made));
     // The history of a session outlives the caller who gets the successors, for the session can be recovered. On the new slides there is nothing yet that somebody has drawn.
     if let Some(receipt) = &mut transaction.receipt { receipt.remade = Some(Remade::between(&transaction.document, document, asked, None)); }
-    Ok(ReportUpdate { transaction, issues: compiled.issues, successors })
+    Ok(ReportUpdate { transaction, issues: compiled.issues, slides, overwritten, successors })
 }
 
 /// A document as its seal left it. It cannot be changed while it is held this way, and verifying a document straight after its seal
@@ -520,7 +538,10 @@ pub(crate) fn changed_together(document: &Document, next: &Document) -> Result<(
         if serde_json::to_value(&followed.sections)? == serde_json::to_value(&after.sections)? { return Ok(()); }
     }
     let changed = serde_json::to_value(&document.deck.slides)? != serde_json::to_value(&next.deck.slides)?;
-    if changed && (linked(document).is_none() || linked(next).is_some()) { return Ok(()); }
+    // A section comes and goes with its slide. A slide that stays without one would look like one that somebody has added.
+    let alone = |report: &ReportInput, other: &ReportInput, deck: &Deck| report.sections.iter().any(|section| !other.sections.iter().any(|other| other.id == section.id) && deck.slides.iter().any(|slide| slide.id == section.id));
+    let together = || linked(next).is_some() && !alone(before, after, &next.deck) && !alone(after, before, &document.deck);
+    if changed && (linked(document).is_none() || together()) { return Ok(()); }
     Err(Error::Conflict("REPORT_SECTIONS_ALONE: this changes the sections of the report and not the slides that were made from them, or gives the slides other ids than the sections have, in their order; update_report (compile_report with deck_id) changes both together, and a report with slides of its own becomes a new document".into()))
 }
 
@@ -605,10 +626,14 @@ fn authored(document: &Document) -> impl Iterator<Item = &String> {
     document.deck.slides.iter().map(|slide| &slide.id).filter(|id| document.references.as_ref().is_none_or(|references| !references.slides.contains(id)))
 }
 
-/// The report of a document whose slides are those that it makes: each of them has the ID of its section, in the same order. `update_report` can change only such a one.
-pub(crate) fn linked(document: &Document) -> Option<&ReportInput> { paired(document).filter(|_| document.origin.is_none()) }
+/// The report of a document, also of an opened one, each section of which has a slide with its ID, in the same order. Others may stand between these. `update_report` can change only such a
+/// one.
+pub(crate) fn linked(document: &Document) -> Option<&ReportInput> {
+    let mut slides = authored(document);
+    document.report.as_ref().filter(|report| !report.sections.is_empty() && report.sections.iter().all(|section| slides.any(|id| *id == section.id)))
+}
 
-/// The report of a document, also of an opened one, whose slides have the IDs of its sections, in the same order.
+/// The report of a document that has no other slides than those with the IDs of its sections, in the same order.
 fn paired(document: &Document) -> Option<&ReportInput> {
     document.report.as_ref().filter(|report| authored(document).eq(report.sections.iter().map(|section| &section.id)))
 }
@@ -704,7 +729,7 @@ pub fn undo(document: &Document, expected_revision: u64, receipt: UndoReceipt) -
     let mut result = taken_back(document, expected_revision, receipt)?;
     // Several elements can have come to one, so the names for the other direction do not follow from those that the receipt had.
     if let Some((asked, receipt)) = asked.zip(result.receipt.as_mut()) {
-        let made = if asked { made(&result.document, true) } else { None };
+        let made = if asked { made(&result.document, Arrangement::Designed) } else { None };
         receipt.remade = Some(Remade::between(&result.document, document, asked, made.as_ref()));
     }
     Ok(result)

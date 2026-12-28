@@ -73,7 +73,7 @@ pub(crate) fn shown(own: &str) -> Option<Shown<'_>> {
 }
 
 /// What an element says by itself: its words without the spaces and the line breaks between them, its cells or its values.
-fn words(element: &Element) -> String {
+pub(crate) fn words(element: &Element) -> String {
     match element {
         Element::Text { text, .. } | Element::Shape { text, .. } => text.split_whitespace().collect(),
         Element::Table { rows, .. } => json!(rows).to_string(),
