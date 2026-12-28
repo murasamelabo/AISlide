@@ -2,7 +2,7 @@
 //! no areas, an emphasized sentence, the number of a step on the head of its card. Where the accent is too pale or too bright to be read there,
 //! composing takes the ink of the theme instead. So does a change of the theme, and the next theme whose accent can be read gives it back to these
 //! words. A color that somebody else has chosen stays. For the header of a table, which stands on the accent color, see
-//! `composition_table::settle_ink`. The thin frame of a card is a gray that is worked out from the theme, and it goes with them.
+//! `composition_table::settle_inks`. The thin frame of a card is a gray that is worked out from the theme, and it goes with them.
 use crate::{
     composition_blocks::{contrast, LARGE, NAME},
     composition_stage::start,
@@ -31,7 +31,6 @@ pub(super) fn settle(previous: &Design, deck: &mut Deck, native: bool) {
     for slide in &mut deck.slides {
         let themes = [previous, &design].map(|design| slide_theme(slide, Some(design)).unwrap_or(&usual));
         if themes[0].colors == themes[1].colors { continue; }
-        for table in slide.elements.iter_mut().filter(|element| matches!(element, Element::Table { .. })) { crate::composition_table::settle_ink(table, themes); }
         let Some(start) = start(&slide.elements).map(|start| format!("{start}-")) else { continue; };
         let [frame, other] = themes.map(crate::parts::border);
         for element in &mut slide.elements {

@@ -7,7 +7,7 @@
 //! Generate the operation contract with `schemars::schema_for!(SelectionOperation)`;
 //! the separate serde `ElementBundle` carries structural elements and source theme.
 
-use crate::{design::{Theme, resolve_color, slide_theme}, model::{Deck, Element, TextFormat, TextPadding, element_list, validate_deck, valid_text}, Error, Result};
+use crate::{design::{ColorUse, Theme, colors_mut, resolve_color, slide_theme}, model::{Deck, Element, TextFormat, TextPadding, element_list, validate_deck, valid_text}, Error, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -524,32 +524,33 @@ fn explicit_font(family: Option<&str>, theme: &Theme) -> Result<String> {
 fn freeze_font(format: &mut TextFormat, theme: &Theme) -> Result<()> {
     format.font_family = Some(explicit_font(format.font_family.as_deref(), theme)?);
     format.placeholder = None; format.inherit_layout = false;
-    for paragraph in &mut format.paragraphs {
-        if let Some(color) = &mut paragraph.bullet_color { *color = resolve_color(color, Some(theme)); }
-        for run in &mut paragraph.runs {
-            if run.style.font_family.is_some() { run.style.font_family = Some(explicit_font(run.style.font_family.as_deref(), theme)?); }
-            for color in [&mut run.style.color, &mut run.style.highlight].into_iter().flatten() { *color = resolve_color(color, Some(theme)); }
-        }
+    for run in format.paragraphs.iter_mut().flat_map(|paragraph| &mut paragraph.runs) {
+        if run.style.font_family.is_some() { run.style.font_family = Some(explicit_font(run.style.font_family.as_deref(), theme)?); }
     }
     Ok(())
 }
 
+/// The slots that a table takes for its fills and its words where it says no colors. It comes only to a page with the same ones (`compatible_theme`).
+const TABLE_SLOTS: [&str; 4] = ["lt1", "dk1", "accent1", "lt2"];
+
 fn freeze_formatting(elements: &mut [Element], theme: &Theme) -> Result<()> {
-    let resolve = |color: &mut String| { *color = resolve_color(color, Some(theme)); };
     for element in elements {
-        if let Some(Some(visual)) = element.visual_mut() { visual.colors_mut().for_each(resolve); }
+        // The steps of a waterfall and the branches of a hierarchy take the accents of the theme, which the page of the copy has too. A color in
+        // six digits would be that of all of them.
+        let accents = matches!(&*element, Element::Chart { kind, categories, series, options, .. } if crate::chart_style::takes_accents(*kind, categories, series, options));
+        colors_mut(element, &mut |place, color| {
+            let stays = match place.role {
+                ColorUse::Series => accents,
+                // A chart comes only to a page with the same theme colors, and there its style is settled for the page.
+                ColorUse::ChartText | ColorUse::ChartFall | ColorUse::ChartLabel => true,
+                _ => place.cell.is_some() && color.strip_prefix('@').is_some_and(|slot| TABLE_SLOTS.contains(&slot)),
+            };
+            if !stays { *color = resolve_color(color, Some(theme)); }
+        });
         match element {
-            Element::Text { color, format, .. } => { resolve(color); freeze_font(format, theme)?; }
-            Element::Rect { fill, .. } => resolve(fill),
-            Element::Polygon { fill, stroke, .. } => { resolve(fill); resolve(stroke); }
-            Element::Shape { fill, stroke, color, format, .. } => { resolve(fill); resolve(stroke); resolve(color); freeze_font(format, theme)?; }
-            // The steps of a waterfall and the branches of a hierarchy take the accents of the theme, which the page of the copy has too. A color in
-            // six digits would be that of all of them.
-            Element::Chart { kind, categories, series, options, .. } if crate::chart_style::takes_accents(*kind, categories, series, options) => {}
-            Element::Chart { series, .. } => { for series in series { resolve(&mut series.color); } }
-            Element::Connector { color, .. } => resolve(color),
+            Element::Text { format, .. } | Element::Shape { format, .. } => freeze_font(format, theme)?,
             Element::Group { children, .. } => freeze_formatting(children, theme)?,
-            Element::Table { .. } | Element::Picture { .. } => {}
+            _ => {}
         }
     }
     Ok(())
@@ -561,7 +562,7 @@ fn compatible_theme(elements: &[Element], source: &Theme, target: &Theme) -> Res
     for element in element_list(elements) {
         let compatible = match element {
             Element::Text { .. } | Element::Shape { .. } => scripts_match,
-            Element::Table { .. } => scripts_match && source.fonts.minor == target.fonts.minor && colors_match(&["lt1", "dk1", "accent1", "lt2"]),
+            Element::Table { .. } => scripts_match && source.fonts.minor == target.fonts.minor && colors_match(&TABLE_SLOTS),
             Element::Chart { .. } => scripts_match && source.fonts.major == target.fonts.major && source.fonts.minor == target.fonts.minor && colors_match(&crate::design::COLOR_KEYS),
             _ => true,
         };
