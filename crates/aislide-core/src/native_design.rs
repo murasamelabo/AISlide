@@ -1,11 +1,15 @@
-﻿use crate::{design::SlideLayout, model::Deck, native::{NativeDeck, NativePart, P, R, REL, child, relations_path}, native_save::{apply, insert_child}, package::Package, pptx::{parse, relationship_targets, resolve}, Error, Result};
+﻿use crate::{design::SlideLayout, model::Deck, native::{NativeDeck, NativePart, P, R, REL, child, relations_path}, native_save::{apply, insert_child}, package::Package, pptx::{parse, relationship_targets, resolve, FIRST_DESIGN_NUMBER}, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 const CT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
-const NS: &str = "urn:aislide:design:1";
+/// What the namespaces of the design metadata of all versions begin with. Only that of this version is read, and an edit of the masters and layouts
+/// puts it in the place of any other.
+const FAMILY: &str = "urn:aislide:design:";
+pub(crate) const NS: &str = "urn:aislide:design:2";
 
 pub(crate) struct Topology { pub masters: Vec<NativePart>, pub layouts: Vec<NativePart> }
 
+/// The IDs of the masters and layouts that the presentation still has, each with the path of its part, in the order of the design.
 pub(crate) struct Identities { pub masters: Vec<(String, String)>, pub layouts: Vec<(String, String)> }
 
 impl Identities {
@@ -13,15 +17,14 @@ impl Identities {
         self.masters.iter().chain(&self.layouts).find(|(_, part)| part == path).map(|(id, _)| id.as_str())
     }
 
-    pub(crate) fn order(&self, masters: &[NativePart], layouts: &mut Vec<SlideLayout>, parts: &mut Vec<NativePart>) -> Result<()> {
-        if self.masters.iter().map(|(id, path)| (id, path)).ne(masters.iter().map(|part| (&part.id, &part.path)))
-            || self.layouts.len() != parts.len() || self.layouts.iter().any(|(id, path)| !parts.iter().any(|part| &part.id == id && &part.path == path)) {
-            return Err(Error::Conflict("native design metadata no longer matches the declared topology".into()));
-        }
-        let positions: BTreeMap<_, _> = self.layouts.iter().enumerate().map(|(index, (id, _))| (id.as_str(), index)).collect();
-        layouts.sort_by_key(|layout| positions[layout.id.as_str()]);
-        parts.sort_by_key(|part| positions[part.id.as_str()]);
-        Ok(())
+    /// Whether a master or a layout has this ID.
+    pub(crate) fn has(&self, id: &str) -> bool { self.masters.iter().chain(&self.layouts).any(|(other, _)| other == id) }
+
+    /// Puts the layouts into the order of the design. Those that another program added come last.
+    pub(crate) fn order(&self, layouts: &mut [SlideLayout], parts: &mut [NativePart]) {
+        let position = |path: Option<&str>| self.layouts.iter().position(|(_, listed)| Some(listed.as_str()) == path).unwrap_or(usize::MAX);
+        layouts.sort_by_key(|layout| position(layout.source_id.as_deref()));
+        parts.sort_by_key(|part| position(Some(part.path.as_str())));
     }
 }
 
@@ -32,30 +35,39 @@ pub(crate) fn read_identities(package: &Package, main: &str) -> Result<Option<Id
     if entries.len() > 1 { return Err(Error::Invalid("duplicate native design metadata".into())); }
     let Some(entry) = entries.first() else { return Ok(None) };
     let root = child(*entry, NS, "design").ok_or_else(|| Error::Invalid("native design metadata missing".into()))?;
-    let mut result = Identities { masters: vec![], layouts: vec![] };
-    let mut paths = BTreeSet::new();
+    let mut masters: Vec<(String, u32)> = Vec::new(); let mut layouts: Vec<(String, u32)> = Vec::new();
+    let mut numbers = BTreeSet::new();
     for node in root.children().filter(|node| node.is_element()) {
-        let entries = if node.has_tag_name((NS, "master")) { &mut result.masters } else if node.has_tag_name((NS, "layout")) { &mut result.layouts } else { return Err(Error::Unsupported("native design metadata element".into())); };
+        let entries = if node.has_tag_name((NS, "master")) { &mut masters } else if node.has_tag_name((NS, "layout")) { &mut layouts } else { return Err(Error::Unsupported("native design metadata element".into())); };
         let id = node.attribute("id").ok_or_else(|| Error::Invalid("native design identity missing".into()))?;
-        let path = node.attribute("part").ok_or_else(|| Error::Invalid("native design part missing".into()))?;
+        let numeric = number(node).ok_or_else(|| Error::Invalid("native design number missing".into()))?;
         crate::model::valid_text(id, 80)?;
-        if id.is_empty() || entries.iter().any(|(other, _)| other == id) || !paths.insert(path.to_owned()) || resolve("", path)? != path || !package.part_names().contains(path) { return Err(Error::Invalid("invalid native design identity or part".into())); }
-        entries.push((id.into(), path.into()));
+        if id.is_empty() || entries.iter().any(|(other, _)| other == id) || !numbers.insert(numeric) { return Err(Error::Invalid("invalid native design identity or number".into())); }
+        entries.push((id.into(), numeric));
     }
-    if result.masters.is_empty() || result.masters.len() > 8 || result.layouts.is_empty() || result.layouts.len() > 32 { return Err(Error::Limit("native design metadata limits".into())); }
-    Ok(Some(result))
+    if masters.len() > 8 || layouts.len() > 32 { return Err(Error::Limit("native design metadata limits".into())); }
+    let parts: BTreeMap<u32, String> = crate::pptx::numbers(package)?.into_iter().map(|(path, numeric)| (numeric, path)).collect();
+    let present = |entries: Vec<(String, u32)>| -> Vec<(String, String)> { entries.into_iter().filter_map(|(id, numeric)| parts.get(&numeric).map(|path| (id, path.clone()))).collect() };
+    Ok(Some(Identities { masters: present(masters), layouts: present(layouts) }))
 }
 
-fn write_identities(package: &mut Package, main: &str, topology: &Topology) -> Result<()> {
+/// The number of a master or a layout in the design metadata.
+pub(crate) fn number(entry: roxmltree::Node<'_, '_>) -> Option<u32> {
+    entry.attribute("number").and_then(|number| number.parse().ok()).filter(|number| *number >= FIRST_DESIGN_NUMBER)
+}
+
+/// `numeric` has the number of each part by its path.
+fn write_identities(package: &mut Package, main: &str, topology: &Topology, numeric: &BTreeMap<String, u32>) -> Result<()> {
     let mut body = String::new();
     for (tag, parts) in [("master", &topology.masters), ("layout", &topology.layouts)] {
-        for part in parts { body.push_str(&format!("<d:{tag} id=\"{}\" part=\"{}\"/>", quick_xml::escape::escape(&part.id), quick_xml::escape::escape(&part.path))); }
+        for part in parts { body.push_str(&format!("<d:{tag} id=\"{}\" number=\"{}\"/>", quick_xml::escape::escape(&part.id), numeric[&part.path])); }
     }
     let fragment = format!("<p:ext xmlns:p=\"{P}\" uri=\"{NS}\"><d:design xmlns:d=\"{NS}\">{body}</d:design></p:ext>");
     let xml = package.text(main)?.to_owned(); let parsed = parse(&xml)?; let mut edits = Vec::new();
     if let Some(list) = child(parsed.root_element(), P, "extLst") {
-        if let Some(old) = list.children().find(|node| node.has_tag_name((P, "ext")) && node.attribute("uri") == Some(NS)) { edits.push((old.range(), fragment)); }
-        else { insert_child(&xml, list, &fragment, None, &mut edits)?; }
+        let old = list.children().filter(|node| node.has_tag_name((P, "ext")) && node.attribute("uri").is_some_and(|uri| uri.starts_with(FAMILY)));
+        edits.extend(old.enumerate().map(|(index, node)| (node.range(), if index == 0 { fragment.clone() } else { String::new() })));
+        if edits.is_empty() { insert_child(&xml, list, &fragment, None, &mut edits)?; }
     } else { insert_child(&xml, parsed.root_element(), &format!("<p:extLst xmlns:p=\"{P}\">{fragment}</p:extLst>"), None, &mut edits)?; }
     package.replace_part(main, apply(xml, edits)?)
 }
@@ -165,7 +177,7 @@ pub(crate) fn prepare(package: &mut Package, original: &NativeDeck, deck: &Deck,
     for (source, name, kind) in std::iter::once((main, "sldMasterId", "slideMaster")).chain(original.masters.iter().map(|part| (part.path.as_str(), "sldLayoutId", "slideLayout"))) {
         let parsed = parse(package.text(source)?)?; let targets = relationship_targets(package, source, kind)?;
         for node in child(parsed.root_element(), P, if kind == "slideMaster" { "sldMasterIdLst" } else { "sldLayoutIdLst" }).into_iter().flat_map(|list| list.children()).filter(|node| node.has_tag_name((P, name))) {
-            let number = node.attribute("id").and_then(|id| id.parse::<u32>().ok()).filter(|id| *id >= 2147483648).ok_or_else(|| Error::Invalid("native design numeric ID".into()))?;
+            let number = node.attribute("id").and_then(|id| id.parse::<u32>().ok()).filter(|id| *id >= FIRST_DESIGN_NUMBER).ok_or_else(|| Error::Invalid("native design numeric ID".into()))?;
             let path = node.attribute((R, "id")).and_then(|id| targets.get(id)).ok_or_else(|| Error::Invalid("native design relationship missing".into()))?;
             if !used.insert(number) || numeric.insert(path.clone(), number).is_some() { return Err(Error::Invalid("colliding native design numeric IDs or duplicate parts".into())); }
             rows.insert(path.clone(), isolated_row(package.text(source)?, node)?);
@@ -190,7 +202,9 @@ pub(crate) fn prepare(package: &mut Package, original: &NativeDeck, deck: &Deck,
         package.add_part(relations_path(&path), format!("<Relationships xmlns=\"{REL}\"/>").into_bytes())?;
         add_type(package, &path, "slideLayout")?; topology.layouts.push(binding(&[], &layout.id, path));
     }
-    let mut next = 2147483648u32;
+    // The number of a part that is gone goes to no other one while the record names it.
+    used.extend(original.metadata.iter().flat_map(|metadata| &metadata.identities).map(|identity| identity.number));
+    let mut next = FIRST_DESIGN_NUMBER;
     for part in topology.masters.iter().chain(&topology.layouts) {
         if numeric.contains_key(&part.path) { continue; }
         while used.contains(&next) { next = next.checked_add(1).ok_or_else(|| Error::Limit("native design numeric IDs exhausted".into()))?; }
@@ -218,7 +232,7 @@ pub(crate) fn prepare(package: &mut Package, original: &NativeDeck, deck: &Deck,
         if before != after || !original.masters.iter().any(|part| part.id == master.id) { replace_list(package, &master.path, "sldLayoutIdLst", &entries)?; }
         retain_relations(package, &master.path, "slideLayout", &keep)?;
     }
-    write_identities(package, main, &topology)?;
+    write_identities(package, main, &topology, &numeric)?;
     Ok(topology)
 }
 

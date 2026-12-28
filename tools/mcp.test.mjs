@@ -3349,7 +3349,7 @@ test('issue72 every deck-creating tool reports the same open-deck limit and how 
 
     const report = { title: 'Synthetic', subtitle: '', period: '', source: 'Synthetic fixture', sections: [{ title: 'Statement', layout: 'statement', body: ['Synthetic'] }] };
     const mapping = { title: 'Synthetic', period: 'Synthetic', table_index: 0, category_column: 0, value_columns: [1], row_start: 0, row_count: 1, chart_kind: 'column' };
-    const checkpoint = { format: 'aislide.project', version: 2, pptx_sha256: 'a'.repeat(64), document: {} };
+    const checkpoint = { format: 'aislide.project', version: 3, pptx_sha256: 'a'.repeat(64), document: {} };
     const attempts = {
       create_presentation: { title: 'Synthetic 9' },
       create_guided_presentation: { input: guidedExamples()[0] },

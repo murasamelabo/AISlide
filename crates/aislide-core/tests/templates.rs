@@ -6,7 +6,7 @@ const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const CT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
-const PROVENANCE: &str = "urn:aislide:provenance:2";
+const PROVENANCE: &str = "urn:aislide:provenance:3";
 
 #[test]
 fn selected_template_layouts_expose_source_ids_and_accept_document_names() {
@@ -112,8 +112,8 @@ fn synthetic_source(layout_count: usize, slide_count: usize) -> Vec<u8> {
         let path = format!("ppt/slideMasters/slideMaster{number}.xml");
         let id = if number == 1 { "brand-a" } else { "brand-b" };
         main_rels.push_str(&format!("<Relationship Id=\"rIdMaster{number}\" Type=\"{R}/slideMaster\" Target=\"/{path}\"/>"));
-        identity_rows.push_str(&format!("<d:master id=\"{id}\" part=\"{path}\"/>"));
-        identities.push(serde_json::json!({"id":id,"part":path,"objects":{}}));
+        identity_rows.push_str(&format!("<d:master id=\"{id}\" number=\"{}\"/>", 2147483647u64 + number));
+        identities.push(serde_json::json!({"id":id,"number":2147483647u64 + number,"objects":{}}));
         let range = if number == 1 { 1..=13 } else { 14..=layout_count };
         let rows = range.clone().map(|layout| format!("<p:sldLayoutId id=\"{}\" r:id=\"rIdLayout{layout}\"/>", 2147483650u64 + layout as u64)).collect::<String>();
         let mut master = Package::from_parts(parts.clone()).unwrap();
@@ -134,8 +134,8 @@ fn synthetic_source(layout_count: usize, slide_count: usize) -> Vec<u8> {
         let master = if number <= 13 { 1 } else { 2 };
         parts.insert(format!("ppt/slideLayouts/_rels/slideLayout{number}.xml.rels"), format!("<Relationships xmlns=\"{REL}\"><Relationship Id=\"rIdMaster\" Type=\"{R}/slideMaster\" Target=\"../slideMasters/slideMaster{master}.xml\"/></Relationships>").into_bytes());
         if number > 2 { extra_types.push_str(&format!("<Override PartName=\"/{path}\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml\"/>")); }
-        identity_rows.push_str(&format!("<d:layout id=\"source-layout-{number}\" part=\"{path}\"/>"));
-        identities.push(serde_json::json!({"id":format!("source-layout-{number}"),"part":path,"objects":{}}));
+        identity_rows.push_str(&format!("<d:layout id=\"source-layout-{number}\" number=\"{}\"/>", 2147483650u64 + number as u64));
+        identities.push(serde_json::json!({"id":format!("source-layout-{number}"),"number":2147483650u64 + number as u64,"objects":{}}));
     }
     for number in 1..=slide_count {
         let path = format!("ppt/slides/slide{number}.xml");
@@ -144,7 +144,7 @@ fn synthetic_source(layout_count: usize, slide_count: usize) -> Vec<u8> {
         parts.insert(format!("ppt/slides/_rels/slide{number}.xml.rels"), format!("<Relationships xmlns=\"{REL}\"><Relationship Id=\"rId1\" Type=\"{R}/slideLayout\" Target=\"../slideLayouts/slideLayout{layout}.xml\"/></Relationships>").into_bytes());
         main_rels.push_str(&format!("<Relationship Id=\"rId{number}\" Type=\"{R}/slide\" Target=\"/{path}\"/>"));
         if number > 1 { extra_types.push_str(&format!("<Override PartName=\"/{path}\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>")); }
-        identities.push(serde_json::json!({"id":format!("sample-{number}"),"part":path,"objects":{}}));
+        identities.push(serde_json::json!({"id":format!("sample-{number}"),"number":255 + number,"objects":{}}));
     }
     main_rels.push_str(&format!("<Relationship Id=\"rIdMetadata\" Type=\"{R}/customXml\" Target=\"/customXml/aislide-provenance1.xml\"/><Relationship Id=\"rIdVendor\" Type=\"{R}/customXml\" Target=\"/customXml/vendor.xml\"/></Relationships>"));
     parts.insert("ppt/_rels/presentation.xml.rels".into(), main_rels.into_bytes());
@@ -155,7 +155,7 @@ fn synthetic_source(layout_count: usize, slide_count: usize) -> Vec<u8> {
     extra_types.push_str("<Override PartName=\"/customXml/vendor.xml\" ContentType=\"application/xml\"/>");
     types.insert_str(types.rfind("</").unwrap(), &extra_types); parts.insert("[Content_Types].xml".into(), types.into_bytes());
     let mut xml = String::from_utf8(parts["ppt/presentation.xml"].clone()).unwrap();
-    xml.insert_str(xml.rfind("</").unwrap(), &format!("<p:extLst><p:ext uri=\"urn:aislide:design:1\"><d:design xmlns:d=\"urn:aislide:design:1\">{identity_rows}</d:design></p:ext></p:extLst>"));
+    xml.insert_str(xml.rfind("</").unwrap(), &format!("<p:extLst><p:ext uri=\"urn:aislide:design:2\"><d:design xmlns:d=\"urn:aislide:design:2\">{identity_rows}</d:design></p:ext></p:extLst>"));
     parts.insert("ppt/presentation.xml".into(), xml.into_bytes());
     Package::from_parts(parts).unwrap().save().unwrap()
 }
@@ -450,11 +450,28 @@ fn selected_package_relationships_and_known_identity_topology_remain_consistent(
     }
     let mut package = Package::open(bytes).unwrap();
     let path = "ppt/presentation.xml";
-    let xml = package.text(path).unwrap().replace("id=\"source-layout-118\" part=\"ppt/slideLayouts/slideLayout118.xml\"", "id=\"source-layout-118\" part=\"ppt/slideLayouts/slideLayout117.xml\"");
+    let xml = package.text(path).unwrap().replace("id=\"source-layout-118\" number=\"2147483768\"", "id=\"source-layout-118\" number=\"2147483767\"");
     package.replace_part(path, xml.into_bytes()).unwrap();
     let bytes = package.save().unwrap();
     assert!(templates::inspect_potx(bytes.clone()).is_err());
     assert!(templates::load_potx_with_options("bad-identities".into(), bytes, &options).is_err());
+}
+
+/// The design metadata does not name what PowerPoint adds to a template. Where only that is taken over, nothing of the metadata is left.
+#[test]
+fn a_selection_of_layouts_that_powerpoint_added_leaves_the_design_metadata_out() {
+    let mut package = Package::open(oversized_source()).unwrap();
+    let path = "ppt/presentation.xml";
+    let mut xml = package.text(path).unwrap().to_owned();
+    let mut added = vec!["<d:master id=\"brand-a\" number=\"2147483648\"/>".to_owned()];
+    added.extend((1..=13).map(|number| format!("<d:layout id=\"source-layout-{number}\" number=\"{}\"/>", 2147483650u64 + number)));
+    for entry in added { assert!(xml.contains(&entry)); xml = xml.replace(&entry, ""); }
+    package.replace_part(path, xml.into_bytes()).unwrap();
+    let options = templates::TemplateImportOptions { include_sample_slides:false, layout_names:vec!["Layout 004".into()], ..Default::default() };
+    let imported = templates::load_potx_with_options("added".into(), package.save().unwrap(), &options).unwrap();
+    assert_eq!(imported.deck.design.as_ref().unwrap().layouts.len(), 1);
+    assert!(!exported_package(&imported).text(path).unwrap().contains("urn:aislide:design"));
+    assert_editable(&imported);
 }
 
 #[test]

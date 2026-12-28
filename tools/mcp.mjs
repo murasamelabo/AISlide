@@ -2663,7 +2663,7 @@ register('export_project', 'Save a new PPTX and beside it a project file (.aisli
 	const result = await getDeck(deck_id).exportProject({ signal });
 	return publishProject(outputDirectory, filename, result, signal);
 });
-register('open_project', 'Open a project file with exactly the PPTX that was saved with it. A project of an earlier version of AISlide is refused (PROJECT_FROM_EARLIER_VERSION): open its PPTX with open_pptx instead. Does not read paths, fetch content or ignore integrity failures.', { base64: archiveBase64, checkpoint: z.object({ format: z.literal('aislide.project'), version: z.number().int().describe('Current projects have version 2; the core explains why it refuses another one.'), pptx_sha256: z.string().length(64), document: z.record(z.string(), z.unknown()) }).strict() }, false, async (input, signal, options) => {
+register('open_project', 'Open a project file with exactly the PPTX that was saved with it. A project of an earlier version of AISlide is refused (PROJECT_FROM_EARLIER_VERSION): open its PPTX with open_pptx instead. Does not read paths, fetch content or ignore integrity failures.', { base64: archiveBase64, checkpoint: z.object({ format: z.literal('aislide.project'), version: z.number().int().describe('Current projects have version 3; the core explains why it refuses another one.'), pptx_sha256: z.string().length(64), document: z.record(z.string(), z.unknown()) }).strict() }, false, async (input, signal, options) => {
 	assertDeckCapacity();
 	const state = await client.openProject(input, options); const id = randomUUID(); storeHandle(decks, id, state);
 	return { deck_id: id, revision: state.revision, slides: state.slideCount };

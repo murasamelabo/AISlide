@@ -1,12 +1,9 @@
 ﻿use super::{TemplateImportOptions, CT, POTX, PPTX};
-use crate::{native::{child, relations_path, A, P, R, REL}, native_save::{apply, insert_child}, package::Package, pptx::{parse, relationship_targets, resolve}, provenance::NS as PROVENANCE, Error, Result};
+use crate::{native::{child, relations_path, A, P, R, REL}, native_design::NS as DESIGN, native_save::{apply, insert_child}, package::Package, pptx::{parse, relationship_targets, resolve}, provenance::{NS as PROVENANCE, P14}, Error, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-
-const DESIGN: &str = "urn:aislide:design:1";
-const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 
 #[derive(Clone, Serialize)]
 struct Master { id: String, name: String }
@@ -119,18 +116,13 @@ fn validate_design_identities(package: &Package, topology: &Topology) -> Result<
         if parsed.descendants().any(|node| node.has_tag_name((DESIGN, "design"))) { return Err(Error::Invalid("empty or misplaced native design metadata".into())); }
         return Ok(());
     }
-    let mut masters = Vec::new(); let mut layouts = BTreeSet::new(); let mut ids = BTreeSet::new();
+    let mut numbers = BTreeSet::new(); let mut ids = BTreeSet::new();
     for entry in entries {
         let id = entry.attribute("id").ok_or_else(|| Error::Invalid("native design identity missing".into()))?;
-        let path = entry.attribute("part").ok_or_else(|| Error::Invalid("native design part missing".into()))?;
+        let number = crate::native_design::number(entry).ok_or_else(|| Error::Invalid("native design number missing".into()))?;
         crate::model::valid_text(id, 80)?;
-        if id.is_empty() || !ids.insert(id) || resolve("", path)? != path { return Err(Error::Invalid("duplicate or invalid native design identity".into())); }
-        if entry.has_tag_name((DESIGN, "master")) { masters.push(path); }
-        else if entry.has_tag_name((DESIGN, "layout")) { if !layouts.insert(path) { return Err(Error::Invalid("duplicate native design part".into())); } }
-        else { return Err(Error::Unsupported("native design metadata element".into())); }
-    }
-    if masters.iter().copied().ne(topology.masters.iter().map(|master| master.id.as_str())) || layouts != topology.layouts.iter().map(|layout| layout.id.as_str()).collect() {
-        return Err(Error::Conflict("native design metadata no longer matches declared template topology".into()));
+        if id.is_empty() || !ids.insert(id) || !numbers.insert(number) { return Err(Error::Invalid("duplicate or invalid native design identity".into())); }
+        if !entry.has_tag_name((DESIGN, "master")) && !entry.has_tag_name((DESIGN, "layout")) { return Err(Error::Unsupported("native design metadata element".into())); }
     }
     Ok(())
 }
@@ -260,16 +252,16 @@ fn retain_list(package: &mut Package, source: &str, list_name: &str, item: &str,
 }
 
 fn reconcile_metadata(package: &mut Package, topology: &Topology, keep: &BTreeSet<String>, keep_samples: bool) -> Result<()> {
+    let excluded: BTreeSet<u32> = crate::pptx::numbers(package)?.into_iter().filter(|(path, _)| !keep.contains(path)).map(|(_, number)| number).collect();
     if let Some((path, metadata)) = crate::provenance::read(package)? {
         if !keep_samples && (metadata.references.is_some() || metadata.guided_record.is_some()) { return Err(Error::Unsupported("sample removal with managed references or a guided record is not supported".into())); }
-        let active: BTreeSet<_> = topology.masters.iter().map(|master| master.id.as_str()).chain(topology.layouts.iter().map(|layout| layout.id.as_str())).chain(topology.slides.iter().map(|(path, _)| path.as_str())).collect();
-        let removed_slides: BTreeSet<_> = metadata.identities.iter().filter(|identity| topology.slides.iter().any(|(path, _)| path == &identity.part) && !keep_samples).map(|identity| identity.id.as_str()).collect();
+        let removed_slides: BTreeSet<_> = metadata.identities.iter().filter(|identity| identity.is_slide() && !keep_samples).map(|identity| identity.id.as_str()).collect();
         if !keep_samples && metadata.bindings.iter().any(|binding| !removed_slides.contains(binding.slide_id.as_str())) { return Err(Error::Unsupported("sample removal requires bound slide identities in template metadata".into())); }
         if !keep_samples && metadata.parts.iter().any(|part| !removed_slides.contains(part.slide_id.as_str())) { return Err(Error::Unsupported("sample removal requires managed part slide identities in template metadata".into())); }
         let xml = package.text(&path)?.to_owned(); let parsed = parse(&xml)?; let mut edits = Vec::new();
         let root = child(parsed.root_element(), PROVENANCE, "object").ok_or_else(|| Error::Invalid("template provenance object missing".into()))?;
         for (field, flags) in [
-            ("identities", metadata.identities.iter().map(|identity| !active.contains(identity.part.as_str()) || keep.contains(&identity.part)).collect::<Vec<_>>()),
+            ("identities", metadata.identities.iter().map(|identity| if identity.is_slide() { keep_samples } else { !excluded.contains(&identity.number) }).collect::<Vec<_>>()),
             ("bindings", metadata.bindings.iter().map(|_| keep_samples).collect()),
             ("parts", metadata.parts.iter().map(|_| keep_samples).collect()),
         ] {
@@ -282,7 +274,11 @@ fn reconcile_metadata(package: &mut Package, topology: &Topology, keep: &BTreeSe
         if !edits.is_empty() { package.replace_part(&path, apply(xml, edits)?)?; }
     }
     let xml = package.text(&topology.main)?.to_owned(); let parsed = parse(&xml)?;
-    let edits = design_entries(&parsed)?.into_iter().filter(|entry| entry.attribute("part").is_some_and(|part| !keep.contains(part))).map(|node| (node.range(), String::new())).collect::<Vec<_>>();
+    let entries = design_entries(&parsed)?;
+    let mut removed: Vec<_> = entries.iter().copied().filter(|entry| crate::native_design::number(*entry).is_some_and(|number| excluded.contains(&number))).collect();
+    // Design metadata without an entry would be refused.
+    if removed.len() == entries.len() { removed = entries.first().and_then(|entry| entry.parent()?.parent()).into_iter().collect(); }
+    let edits = removed.into_iter().map(|node| (node.range(), String::new())).collect::<Vec<_>>();
     if !edits.is_empty() { package.replace_part(&topology.main, apply(xml, edits)?)?; }
     Ok(())
 }

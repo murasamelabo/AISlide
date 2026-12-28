@@ -33,7 +33,7 @@ impl Saved {
         let bytes = native::save_origin(opened, Reading::Second, before, parts)?;
         let mut stage = Stage::new(if std::sync::Arc::ptr_eq(&bytes, opened.bytes()) { opened.package()? } else { Package::open_shared(bytes)? }, &native.layouts);
         let main = crate::pptx::relationship_targets(&stage.package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
-        if let Some(identities) = crate::native_design::read_identities(&stage.package, &main)? { stage.layouts = identities.layouts.into_iter().collect(); }
+        if let Some(identities) = crate::native_design::read_identities(&stage.package, &main)? { stage.layouts.extend(identities.layouts); }
         let slides = crate::pptx::slide_paths(&stage.package)?;
         Ok(Self { stage, slides })
     }

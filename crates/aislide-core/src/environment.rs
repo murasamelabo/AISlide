@@ -94,6 +94,7 @@ impl Shown {
         let main = crate::pptx::relationship_targets(&package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
         let topology = crate::native_design::prepare(&mut package, native, deck, &main)?;
         crate::native_design::patch_themes(&mut package, design, &topology.masters, !native.first)?;
+        let record = native.metadata.as_ref().map(|metadata| crate::provenance::Record::of(&package, metadata)).transpose()?;
         let canvas = (native.deck.width, native.deck.height);
         let scale = crate::native::page_scale(&package, &main, canvas)?;
         let styles = TextStyles::default();
@@ -102,13 +103,13 @@ impl Shown {
         let part = |background, mut elements: Vec<Element>| { leave_pictures(&mut elements); Arc::new(Part { background, elements }) };
         let mut result = Self::default();
         for binding in native.masters.iter().filter(|binding| environment.masters.contains_key(&binding.id)) {
-            let (_, background, elements, _) = crate::native::read_part(&package, &binding.path, binding.id.clone(), scale, &[], &mut Vec::new(), native.metadata.as_ref(), canvas, master_theme(design, &binding.id), Some(&styles))?;
+            let (_, background, elements, _) = crate::native::read_part(&package, &binding.path, binding.id.clone(), scale, &[], &mut Vec::new(), record.as_ref(), canvas, master_theme(design, &binding.id), Some(&styles))?;
             result.masters.insert(binding.id.clone(), part(background, elements));
         }
         for binding in &native.layouts {
             let Some(layout) = design.layouts.iter().find(|layout| layout.id == binding.id).filter(|layout| environment.affects(layout)) else { continue };
             let master = result.masters.get(&layout.master_id).map(|part| part.elements.as_slice()).or_else(|| old.masters.iter().find(|master| master.id == layout.master_id).map(|master| master.elements.as_slice()));
-            let (_, background, elements, _) = crate::native::read_part(&package, &binding.path, binding.id.clone(), scale, master.unwrap_or_default(), &mut Vec::new(), native.metadata.as_ref(), canvas, master_theme(design, &layout.master_id), Some(&styles))?;
+            let (_, background, elements, _) = crate::native::read_part(&package, &binding.path, binding.id.clone(), scale, master.unwrap_or_default(), &mut Vec::new(), record.as_ref(), canvas, master_theme(design, &layout.master_id), Some(&styles))?;
             result.layouts.insert(binding.id.clone(), part(background, elements));
         }
         for slide in &deck.slides {
@@ -122,7 +123,7 @@ impl Shown {
             if let Some(part) = result.layouts.get(&layout.id) { layout.elements = part.elements.clone(); }
             // A text that did not follow its layout when the file was read does not begin to because the slide has another one.
             let follows = crate::design_presets::is_second(&layout) && old.layout_or_first(before.layout_id.as_deref()).is_some_and(crate::design_presets::is_second);
-            let read = |package: &Package, styles: &TextStyles| crate::native::read_slide(package, &binding.path, slide.id.clone(), scale, &layout, follows, &mut Vec::new(), native.metadata.as_ref(), canvas, master_theme(design, &layout.master_id), Some(styles));
+            let read = |package: &Package, styles: &TextStyles| crate::native::read_slide(package, &binding.path, slide.id.clone(), scale, &layout, follows, &mut Vec::new(), record.as_ref(), canvas, master_theme(design, &layout.master_id), Some(styles));
             let (_, background, elements, _) = if moved {
                 let mut package = package.clone();
                 let target = topology.layouts.iter().find(|part| part.id == layout.id).ok_or_else(|| Error::Unsupported("native slide layout missing".into()))?;

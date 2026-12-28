@@ -150,7 +150,9 @@ pub(crate) fn prepare(package: &mut Package, original: &NativeDeck, deck: &Deck,
     let relation_path = relations_path(main); let relationships = package.text(&relation_path)?.to_owned(); let rels = parse(&relationships)?;
     let resolved = relationship_targets(package, main, "slide")?;
     let mut used: BTreeSet<String> = rels.root_element().children().filter_map(|node| node.attribute("Id").map(str::to_owned)).collect();
-    let mut next_id = list.children().filter_map(|node| node.attribute("id").and_then(|value| value.parse::<u32>().ok())).max().unwrap_or(255);
+    // The number of a slide that is gone goes to no other one while the record names it.
+    let recorded = original.metadata.iter().flat_map(|metadata| &metadata.identities).filter(|identity| identity.is_slide()).map(|identity| identity.number);
+    let mut next_id = list.children().filter_map(|node| node.attribute("id").and_then(|value| value.parse::<u32>().ok())).chain(recorded).fold(255, u32::max);
     let mut entries = String::new(); let mut extra = String::new(); let mut bindings = Vec::new(); let mut counter = 1;
     for slide in &deck.slides {
         if let Some(binding) = original.slides.iter().find(|part| part.id == slide.id) {
@@ -168,7 +170,7 @@ pub(crate) fn prepare(package: &mut Package, original: &NativeDeck, deck: &Deck,
         } else { insert_slide(package, layouts, deck, slide, &path, main, scale, reading)? };
         add_type(package, &path, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml")?;
         let relation = loop { let candidate = format!("rIdAislideSlide{counter}"); counter += 1; if used.insert(candidate.clone()) { break candidate; } };
-        next_id = next_id.checked_add(1).filter(|id| *id < 2147483648).ok_or_else(|| Error::Limit("native slide IDs exhausted".into()))?;
+        next_id = next_id.checked_add(1).filter(|id| *id < crate::pptx::FIRST_DESIGN_NUMBER).ok_or_else(|| Error::Limit("native slide IDs exhausted".into()))?;
         extra.push_str(&format!("<Relationship xmlns=\"{REL}\" Id=\"{relation}\" Type=\"{R}/slide\" Target=\"/{path}\"/>"));
         entries.push_str(&format!("<p:sldId xmlns:p=\"{P}\" xmlns:r=\"{R}\" id=\"{next_id}\" r:id=\"{relation}\"/>"));
         bindings.push(binding);

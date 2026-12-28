@@ -1215,3 +1215,104 @@ fn a_document_names_the_reading_of_its_notes_master() {
         assert_eq!(changed.text(path).unwrap(), xml, "{what}: after an edit of a slide");
     }
 }
+
+/// A saved file with a master of its own before the others, which has the layouts `brand-layout`, with a shape, and `brand-second`. The parts of all three
+/// have the names that PowerPoint gives them.
+fn branded() -> Vec<u8> {
+    let original = open(save(&source()));
+    let mut deck = original.deck.clone();
+    let design = deck.design.as_mut().unwrap();
+    design.masters.push(Master { id: "brand-master".into(), name: "Brand master".into(), background: "@accent1".into(), elements: vec![], theme: None });
+    for (id, elements) in [("brand-second", vec![]), ("brand-layout", vec![aislide_core::model::Element::Rect { visual: None, id: "band".into(), x: 0.0, y: 0.0, width: 1280.0, height: 20.0, fill: "@accent2".into() }])] {
+        design.layouts.insert(0, SlideLayout { id: id.into(), name: format!("Name of {id}"), master_id: "brand-master".into(), source_id: None, background: None, hide_master_graphics: None, elements });
+    }
+    let package = Package::open(save(&change(&original, deck).document)).unwrap();
+    let names = [("aislide-master-1.xml", "slideMaster2.xml"), ("aislide-layout-1.xml", "slideLayout5.xml"), ("aislide-layout-2.xml", "slideLayout6.xml")];
+    let renamed = |text: &str| names.iter().fold(text.to_owned(), |text, (from, to)| text.replace(from, to));
+    for (_, to) in names { assert!(!package.parts().keys().any(|path| path.ends_with(to))); }
+    let parts = package.parts().iter().map(|(path, bytes)| {
+        let relations = path.ends_with(".rels") || path == "[Content_Types].xml";
+        (renamed(path), if relations { renamed(std::str::from_utf8(bytes).unwrap()).into_bytes() } else { bytes.clone() })
+    }).collect();
+    Package::from_parts(parts).unwrap().save().unwrap()
+}
+
+fn layout_ids(document: &Document) -> Vec<&str> { document.deck.design.as_ref().unwrap().layouts.iter().map(|layout| layout.id.as_str()).collect() }
+
+/// The numbers of the layouts by the paths of their parts.
+fn layout_numbers(package: &Package) -> std::collections::BTreeMap<String, u32> {
+    let mut numbers = std::collections::BTreeMap::new();
+    for master in package.parts().keys().filter(|path| path.starts_with("ppt/slideMasters/") && path.ends_with(".xml")) {
+        let relations = package.text(&format!("ppt/slideMasters/_rels/{}.rels", master.rsplit('/').next().unwrap())).unwrap();
+        let relations = roxmltree::Document::parse(relations).unwrap();
+        let parsed = roxmltree::Document::parse(package.text(master).unwrap()).unwrap();
+        for row in parsed.descendants().filter(|node| node.tag_name().name() == "sldLayoutId") {
+            let id = row.attributes().find(|attribute| attribute.name() == "id" && attribute.namespace().is_some()).unwrap().value();
+            let target = relations.descendants().find(|node| node.attribute("Id") == Some(id)).unwrap().attribute("Target").unwrap();
+            numbers.insert(format!("ppt/slideLayouts/{}", target.rsplit('/').next().unwrap()), row.attribute("id").unwrap().parse().unwrap());
+        }
+    }
+    numbers
+}
+
+#[test]
+fn masters_and_layouts_keep_ids_and_order_under_the_file_names_of_powerpoint() {
+    let file = branded();
+    let document = open(file.clone());
+    assert_eq!(document.deck.design.as_ref().unwrap().masters.iter().map(|master| master.id.as_str()).collect::<Vec<_>>()[1], "brand-master");
+    let ids = layout_ids(&document);
+    assert_eq!((ids.len(), &ids[..2]), (6, &["brand-layout", "brand-second"][..]));
+    assert_eq!(ids[2..], layout_ids(&open(save(&source())))[..]);
+    assert_eq!(document.deck.design.as_ref().unwrap().layouts[0].source_id.as_deref(), Some("ppt/slideLayouts/slideLayout5.xml"));
+    assert_eq!(save(&document), file, "a save without an edit");
+}
+
+#[test]
+fn a_layout_that_powerpoint_deleted_is_gone_and_its_number_with_it() {
+    let package = Package::open(branded()).unwrap();
+    let mut parts = package.parts().clone();
+    // The slide stands on the first layout, and PowerPoint deletes none that is in use.
+    let path = package.parts().keys().find(|path| path.starts_with("ppt/slideLayouts/slideLayout") && package.text(path).unwrap().contains("Name of brand-second")).unwrap().clone();
+    let number = layout_numbers(&package)[&path];
+    let name = path.rsplit('/').next().unwrap().to_owned();
+    let without = |xml: &str, gone: &dyn Fn(&roxmltree::Node) -> bool| {
+        let range = roxmltree::Document::parse(xml).unwrap().descendants().find(|node| gone(node)).unwrap().range();
+        format!("{}{}", &xml[..range.start], &xml[range.end..])
+    };
+    for (path, xml) in [
+        ("[Content_Types].xml", without(package.text("[Content_Types].xml").unwrap(), &|node| node.attribute("PartName").is_some_and(|part| part.ends_with(&format!("/{name}"))))),
+        ("ppt/slideMasters/slideMaster2.xml", without(package.text("ppt/slideMasters/slideMaster2.xml").unwrap(), &|node| node.tag_name().name() == "sldLayoutId" && node.attribute("id") == Some(number.to_string().as_str()))),
+        ("ppt/slideMasters/_rels/slideMaster2.xml.rels", without(package.text("ppt/slideMasters/_rels/slideMaster2.xml.rels").unwrap(), &|node| node.attribute("Target").is_some_and(|target| target.ends_with(&format!("/{name}"))))),
+    ] { parts.insert(path.to_owned(), xml.into_bytes()); }
+    parts.retain(|part, _| *part != path && *part != format!("ppt/slideLayouts/_rels/{name}.rels"));
+    let file = Package::from_parts(parts).unwrap().save().unwrap();
+    let document = open(file.clone());
+    let ids = layout_ids(&document);
+    assert_eq!((ids.len(), ids[0]), (5, "brand-layout"));
+    assert_eq!(save(&document), file, "a save without an edit");
+
+    let mut deck = document.deck.clone();
+    deck.design.as_mut().unwrap().layouts.push(SlideLayout { id: "another".into(), name: "Another".into(), master_id: "brand-master".into(), source_id: None, background: None, hide_master_graphics: None,
+        elements: vec![aislide_core::model::Element::Rect { visual: None, id: "another-band".into(), x: 0.0, y: 0.0, width: 1280.0, height: 20.0, fill: "@accent2".into() }] });
+    let saved = save(&change(&document, deck).document);
+    assert!(!layout_numbers(&Package::open(saved.clone()).unwrap()).values().any(|other| *other == number));
+    let again = open(saved);
+    assert_eq!(layout_ids(&again), [&layout_ids(&document)[..], &["another"]].concat());
+    assert_eq!(again.deck.design.as_ref().unwrap().layouts[5].elements[0].bounds().0, "another-band");
+}
+
+/// Another program can delete a layout and give its number to a new one.
+#[test]
+fn a_layout_with_the_number_of_another_one_does_not_get_its_id() {
+    let mut package = Package::open(branded()).unwrap();
+    let path = package.parts().keys().find(|path| path.starts_with("ppt/slideLayouts/slideLayout") && package.text(path).unwrap().contains("name=\"band\"")).unwrap().clone();
+    let created = "<p:extLst><p:ext uri=\"{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}\"><p14:creationId xmlns:p14=\"http://schemas.microsoft.com/office/powerpoint/2010/main\" val=\"7\"/></p:ext></p:extLst></p:cSld>";
+    let xml = package.text(&path).unwrap().replace("name=\"band\"", "name=\"Foreign\"").replace("</p:cSld>", created);
+    package.replace_part(&path, xml.into_bytes()).unwrap();
+    let file = package.save().unwrap();
+    let document = open(file.clone());
+    let layout = &document.deck.design.as_ref().unwrap().layouts[0];
+    assert_eq!((layout.name.as_str(), layout.elements[0].bounds().0), ("Name of brand-layout", "Foreign"));
+    assert!(layout_ids(&document).iter().all(|id| *id != "brand-layout"));
+    assert_eq!(save(&document), file, "a save without an edit");
+}

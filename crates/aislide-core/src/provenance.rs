@@ -1,4 +1,4 @@
-﻿use crate::{data_report::SourceBinding, document::Document, native::{child, R, REL, relations_path}, native_save::{apply, insert_child}, package::Package, pptx::{empty, parse, relationship_targets}, sources::SourceDocument, Error, Result};
+﻿use crate::{data_report::SourceBinding, document::Document, native::{child, NativePart, P, R, REL, relations_path}, native_save::{apply, insert_child}, package::Package, pptx::{empty, parse, relationship_targets}, sources::SourceDocument, Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,9 @@ use xmlwriter::{Options, XmlWriter};
 const FAMILY: &str = "urn:aislide:provenance:";
 /// The record that this version writes and reads. Its number goes up when a record of the version before can no longer be read. A file with a record of
 /// another version opens like any other presentation (`OTHER_VERSION`), and that record goes with the first edit (`remove_other_versions`).
-pub(crate) const NS: &str = "urn:aislide:provenance:2";
+pub(crate) const NS: &str = "urn:aislide:provenance:3";
+/// The namespace of what PowerPoint 2010 added.
+pub(crate) const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 // Each JSON level adds a value element and a field element below the root, so 30 levels fit the 64-level XML reader limit.
 pub(crate) const MAX_VALUE_DEPTH: usize = 30;
@@ -200,12 +202,115 @@ fn size_error(metadata: &Value, total: usize) -> Error {
         parts.len(), if largest.is_empty() { "none".into() } else { largest.join("; ") }, if sections.is_empty() { "none".into() } else { sections.join(", ") }))
 }
 
+/// What the record says of a slide, a master or a layout: its ID, and those of its objects by their numbers in the part. `number` is the one that the
+/// presentation gives it (`pptx::numbers`), and `creation` what PowerPoint writes into a part so that it can be told from others.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Identity { pub part: String, pub id: String, pub objects: BTreeMap<String, String> }
+pub(crate) struct Identity { pub number: u32, #[serde(default,skip_serializing_if="Option::is_none")] pub creation: Option<u32>, pub id: String, pub objects: BTreeMap<String, String> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Metadata { pub sources: Vec<SourceDocument>, pub bindings: Vec<SourceBinding>, pub identities: Vec<Identity>, #[serde(default,skip_serializing_if="Vec::is_empty")] pub parts: Vec<crate::parts::state::PartInstance>, #[serde(default,skip_serializing_if="Option::is_none")] pub references: Option<crate::references::ReferenceState>, #[serde(default,skip_serializing_if="Option::is_none")] pub guided_record: Option<crate::guided::GuidedRecord>, #[serde(default,skip_serializing_if="crate::ids::Ids::is_empty")] pub ids: crate::ids::Ids }
+
+/// What a file says of one of its slides, masters and layouts. `written` is the creation ID that the part has. One that two parts have, as after a copy,
+/// tells neither of them from the other, and `creation` is then absent. So is `names` where the shapes of the part cannot be told apart.
+struct Mark { number: u32, written: Option<u32>, creation: Option<u32>, names: Option<BTreeMap<String, String>> }
+
+/// The slides, masters and layouts of `package` that have a number of their own, by the path of the part.
+fn marks(package: &Package) -> Result<BTreeMap<String, Mark>> {
+    let mut marks = BTreeMap::new();
+    for (path, number) in crate::pptx::numbers(package)? {
+        let parsed = parse(package.text(&path)?)?;
+        let common = child(parsed.root_element(), P, "cSld");
+        let written = common.and_then(|common| child(common, P, "extLst")).into_iter().flat_map(|list| list.children()).find_map(|entry| child(entry, P14, "creationId"))
+            .and_then(|node| node.attribute("val")).and_then(|value| value.parse().ok());
+        let names = common.and_then(|common| child(common, P, "spTree")).and_then(|tree| crate::native::names(tree, None).ok());
+        marks.insert(path, Mark { number, written, creation: None, names });
+    }
+    let mut found: BTreeMap<u32, usize> = BTreeMap::new();
+    for written in marks.values().filter_map(|mark| mark.written) { *found.entry(written).or_default() += 1; }
+    for mark in marks.values_mut() { mark.creation = mark.written.filter(|written| found[written] == 1); }
+    Ok(marks)
+}
+
+impl Identity {
+    /// What the record says of a part of a saved file. A part without a number of its own could not be found again, so there is nothing to say.
+    fn of(marks: &BTreeMap<String, Mark>, part: &NativePart, id: &str) -> Option<Self> {
+        let mark = marks.get(&part.path)?;
+        Some(Self { number: mark.number, creation: mark.creation, id: id.to_owned(), objects: part.nodes.iter().map(|(id, numeric)| (numeric.clone(), id.clone())).collect() })
+    }
+
+    /// Whether this is a slide, and not a master or a layout.
+    pub(crate) fn is_slide(&self) -> bool { self.number < crate::pptx::FIRST_DESIGN_NUMBER }
+
+    /// How many shapes of a part have the number and the name that they have here.
+    fn shared(&self, names: &BTreeMap<String, String>) -> usize {
+        names.iter().filter(|(numeric, id)| self.objects.get(*numeric) == Some(*id)).count()
+    }
+}
+
+/// The record of a file beside the parts of the file that it names.
+pub(crate) struct Record<'a> { pub metadata: &'a Metadata, entries: BTreeMap<String, Option<&'a Identity>> }
+
+impl<'a> Record<'a> {
+    pub(crate) fn of(package: &Package, metadata: &'a Metadata) -> Result<Self> {
+        if metadata.identities.is_empty() { return Ok(Self { metadata, entries: BTreeMap::new() }); }
+        let entries = marks(package)?.into_iter().filter_map(|(path, mark)| {
+            let mut named = metadata.identities.iter().filter(|identity| identity.number == mark.number);
+            let (Some(identity), None) = (named.next(), named.next()) else { return None; };
+            Some((path, metadata.recognizes(identity, &mark).then_some(identity)))
+        }).collect();
+        Ok(Self { metadata, entries })
+    }
+
+    /// What the record says of the part at `path`.
+    pub(crate) fn entry(&self, path: &str) -> Option<&'a Identity> { self.entries.get(path).copied().flatten() }
+
+    /// Whether the part at `path` is another one than the record has under its number.
+    pub(crate) fn another(&self, path: &str) -> bool { matches!(self.entries.get(path), Some(None)) }
+
+    /// The IDs of the slides that the record names and the file still has.
+    fn slides(&self) -> BTreeSet<String> { self.entries.values().flatten().filter(|identity| identity.is_slide()).map(|identity| identity.id.clone()).collect() }
+}
+
+/// The code of what `Metadata::settle` says.
+const SLIDES_REMOVED: &str = "SLIDES_REMOVED_ELSEWHERE";
+
+impl Metadata {
+    /// Whether the part with the number of `identity` is still the same one: a program can give the number of a removed part to a new one. Two creation IDs
+    /// decide it. Where only one is known, the shapes do: one has to fit `identity`, or both have none, and no other part of its kind may fit better.
+    /// Where none is known, no program that writes them has saved the file, and it is enough that the shapes are not those of another part.
+    fn recognizes(&self, identity: &Identity, mark: &Mark) -> bool {
+        if identity.creation.is_some() && identity.creation == mark.written { return true; }
+        if identity.creation.is_some() && mark.creation.is_some() { return false; }
+        let unknown = identity.creation.is_none() && mark.creation.is_none();
+        let Some(names) = &mark.names else { return unknown; };
+        let own = identity.shared(names);
+        let others = self.identities.iter().filter(|other| other.number != identity.number && other.is_slide() == identity.is_slide());
+        let best = if own < names.len() { others.map(|other| other.shared(names)).max().unwrap_or(0) } else { 0 };
+        if unknown { own > 0 || best == 0 } else { (own > 0 || (identity.objects.is_empty() && names.is_empty())) && best <= own }
+    }
+
+    /// Takes out what the record has of slides that are not among `live`, the IDs of the slides of the file. Their IDs are then those of removed slides,
+    /// except for pages of references, whose IDs come again. Answers with a warning where more than the IDs went.
+    pub(crate) fn settle(&mut self, live: &BTreeSet<String>) -> Option<String> {
+        let pages = self.references.as_ref().map(|state| state.slides.clone()).unwrap_or_default();
+        let gone: Vec<String> = self.identities.iter().filter(|identity| identity.is_slide() && !live.contains(&identity.id)).map(|identity| identity.id.clone()).collect();
+        self.identities.retain(|identity| !identity.is_slide() || live.contains(&identity.id));
+        for id in &gone { if !pages.contains(id) { self.ids.retire(id); } }
+        let parts: Vec<String> = self.parts.iter().filter(|part| !live.contains(&part.slide_id)).map(|part| format!("{}/{}", part.slide_id, part.element_id)).collect();
+        self.parts.retain(|part| live.contains(&part.slide_id));
+        let bound: BTreeSet<String> = self.bindings.iter().filter(|binding| !live.contains(&binding.slide_id)).map(|binding| binding.slide_id.clone()).collect();
+        self.bindings.retain(|binding| live.contains(&binding.slide_id));
+        let page = pages.iter().find(|page| !live.contains(*page));
+        if page.is_some() { self.references = None; }
+        if let Some(state) = &mut self.references { state.elements.retain(|element| live.contains(&element.slide_id)); }
+        let mut lost = Vec::new();
+        if !parts.is_empty() { lost.push(format!("parts {}", parts.join(", "))); }
+        if !bound.is_empty() { lost.push(format!("source bindings of {}", bound.into_iter().collect::<Vec<_>>().join(", "))); }
+        if let Some(page) = page { lost.push(format!("the managed references, whose page {page} is gone (their texts on other slides, and their other pages, are ordinary content now)")); }
+        (!lost.is_empty()).then(|| format!("{SLIDES_REMOVED}: slides that the record names are not in this file, so the document does not have what belongs to them: {}", lost.join("; ")))
+    }
+}
 
 // Character references keep CR, and whitespace in attributes, out of XML end-of-line and attribute-value normalization.
 fn escape(text: &str, attribute: bool) -> String {
@@ -347,15 +452,16 @@ pub(crate) fn remove_other_versions(package: &mut Package) -> Result<()> {
     crate::package_use::remove_parts(package, &others)
 }
 
-/// Takes the IDs of removed slides out of the record. A template and a document made from one are new: these slides were never in them.
+/// Takes removed slides out of the record: their IDs, and what belongs to those that another program removed. A template and a document made from one
+/// are new: these slides were never in them.
 pub(crate) fn forget_removed(package: &mut Package) -> Result<()> {
-    let Some((path, metadata)) = read_stored(package)? else { return Ok(()); };
-    if metadata.ids.is_empty() { return Ok(()); }
-    let xml = package.text(&path)?.to_owned(); let parsed = parse(&xml)?;
-    let edits = child(parsed.root_element(), NS, "object").into_iter().flat_map(|object| object.children())
-        .filter(|node| node.has_tag_name((NS, "field")) && node.attribute("name") == Some("ids"))
-        .map(|node| (node.range(), String::new())).collect::<Vec<_>>();
-    package.replace_part(&path, apply(xml, edits)?)
+    let Some((path, mut metadata)) = read_stored(package)? else { return Ok(()); };
+    let live = Record::of(package, &metadata)?.slides();
+    if metadata.ids.is_empty() && metadata.identities.iter().all(|identity| !identity.is_slide() || live.contains(&identity.id)) { return Ok(()); }
+    metadata.settle(&live);
+    metadata.ids = Default::default();
+    let encoded = encode(&metadata, package)?;
+    package.replace_part(&path, encoded)
 }
 
 /// What opening a presentation with a record of another version says.
@@ -438,11 +544,11 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
     // An opened file that is written without a change stays as it is, also where a slide was added and taken back since.
     let unchanged = keep_unchanged && document.origin.as_ref().is_some_and(|origin| origin.sha256 == format!("{:x}", Sha256::digest(&bytes)));
     if document.sources.is_empty() && document.bindings.is_empty() && document.parts.is_empty() && document.references.is_none() && document.guided_record.is_none() && existing.is_none() && !different_ids && (unchanged || document.ids.is_empty()) { return Ok(bytes); }
-    let mut identities = Vec::new();
-    for (part, slide) in native.slides.iter().zip(&document.deck.slides) { identities.push(Identity { part: part.path.clone(), id: slide.id.clone(), objects: part.nodes.iter().map(|(id, numeric)| (numeric.clone(), id.clone())).collect() }); }
+    let marks = marks(&package)?;
+    let mut identities: Vec<Identity> = native.slides.iter().zip(&document.deck.slides).filter_map(|(part, slide)| Identity::of(&marks, part, &slide.id)).collect();
     if let Some(design) = document.deck.design.as_ref().or(native.deck.design.as_ref()) {
-        for (part, master) in native.masters.iter().zip(&design.masters) { identities.push(Identity { part: part.path.clone(), id: master.id.clone(), objects: part.nodes.iter().map(|(id, numeric)| (numeric.clone(), id.clone())).collect() }); }
-        for (part, layout) in native.layouts.iter().zip(&design.layouts) { identities.push(Identity { part: part.path.clone(), id: layout.id.clone(), objects: part.nodes.iter().map(|(id, numeric)| (numeric.clone(), id.clone())).collect() }); }
+        identities.extend(native.masters.iter().zip(&design.masters).filter_map(|(part, master)| Identity::of(&marks, part, &master.id)));
+        identities.extend(native.layouts.iter().zip(&design.layouts).filter_map(|(part, layout)| Identity::of(&marks, part, &layout.id)));
     }
     let mut parts=document.parts.clone();
     for part in &mut parts {
@@ -459,14 +565,18 @@ fn attach_record(bytes: Vec<u8>, document: &Document, keep_unchanged: bool) -> R
     if existing.as_ref().is_some_and(|(_, old)| crate::canonical::bytes(old).ok() == crate::canonical::bytes(&metadata).ok()) { return Ok(bytes); }
     if unchanged {
         if let Some((_, old)) = &stored {
-            // The unchanged presentation keeps its record when the document differs from it only by what opening left out: definitions
-            // that it could not read, or whose images it could not put back within the same budget.
+            // The unchanged presentation keeps its record when the document differs from it only by what opening left out: what belongs to
+            // slides that are gone, and definitions that it could not read, or whose images it could not put back within the same budget.
             let mut readable = old.clone();
-            restore_media(&mut readable, &package, opening_budget(document.capacity_profile, &native.deck, old, bytes.len())?)?;
+            readable.settle(&native.deck.slides.iter().map(|slide| slide.id.clone()).collect());
+            let budget = opening_budget(document.capacity_profile, &native.deck, &readable, bytes.len())?;
+            restore_media(&mut readable, &package, budget)?;
             readable.parts = crate::parts::state::imported_parts(readable.parts, &mut Vec::new())?;
             if native.differs { renew_parts(&mut readable.parts, &native.deck, || crate::native::read_first(&package).ok().map(std::sync::Arc::new))?; }
             readable.guided_record = crate::guided::imported_record(readable.guided_record, &mut Vec::new());
             readable.ids = metadata.ids.clone();
+            // Another program changes the names of shapes and adds creation IDs. That is no edit of the document.
+            if !different_ids { readable.identities = metadata.identities.clone(); }
             if crate::canonical::bytes(&readable)? == crate::canonical::bytes(&metadata)? { return Ok(bytes); }
         }
     }

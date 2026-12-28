@@ -51,19 +51,19 @@ fn written_by(package: &Package, rewrite: &dyn Fn(&str) -> String) -> Vec<u8> {
     package.save().unwrap()
 }
 
-fn version(number: &'static str) -> impl Fn(&str) -> String { move |xml| xml.replace(&format!("{FAMILY}2"), &format!("{FAMILY}{number}")) }
+fn version(number: &'static str) -> impl Fn(&str) -> String { move |xml| xml.replace(&format!("{FAMILY}3"), &format!("{FAMILY}{number}")) }
 
 #[test]
 fn a_presentation_of_another_version_opens_like_any_other() {
     let (document, package) = made();
-    assert_eq!(records(&package).iter().map(|(_, namespace)| namespace.as_str()).collect::<Vec<_>>(), [format!("{FAMILY}2")]);
+    assert_eq!(records(&package).iter().map(|(_, namespace)| namespace.as_str()).collect::<Vec<_>>(), [format!("{FAMILY}3")]);
     let own = opened(&package.save().unwrap());
     assert!(!own["warnings"].to_string().contains(CODE));
     for field in ["parts", "sources"] { assert_eq!(own["document"][field].as_array().unwrap().len(), 1, "{field}"); }
     assert!(own["document"]["references"].is_object());
     let rewrites: [(&str, Box<dyn Fn(&str) -> String>); 5] = [
-        ("the version before", Box::new(version("1"))),
-        ("a later one", Box::new(version("3"))),
+        ("the version before", Box::new(version("2"))),
+        ("a later one", Box::new(version("4"))),
         ("its namespace in another spelling", Box::new(version("&#49;"))),
         // Whatever such a record has, and whether it can be read at all.
         ("unknown fields", Box::new(|xml| version("1")(xml).replacen("<m:object>", "<m:object><m:field name=\"unknown\"><m:list/></m:field>", 1))),
@@ -93,7 +93,7 @@ fn the_first_edit_removes_the_record_of_another_version() {
     let slide = document["deck"]["slides"][0]["id"].clone();
     let example = run(json!({"op":"part_catalog"}))["presets"].as_array().unwrap().iter().find(|preset| preset["id"] == "flow/cards").unwrap()["example"].clone();
     let source = run(json!({"op":"ingest","input":{"name":"new.csv","format":"csv","base64":STANDARD.encode("Label,Value\nOne,1\n")}}));
-    let own = format!("{FAMILY}2");
+    let own = format!("{FAMILY}3");
     for (what, edited, left) in [
         ("another title", changed(&document, json!([{"op":"replace","path":"/deck/slides/0/title","value":"Edited"}])), vec![]),
         ("another theme", changed(&document, json!([{"op":"replace","path":"/deck/design/theme/colors/accent1","value":"123456"}])), vec![]),
@@ -158,7 +158,7 @@ fn a_clean_copy_never_has_the_record_of_another_version() {
 #[test]
 fn a_template_of_another_version_comes_without_its_record() {
     let (_, package) = made();
-    let own = format!("{FAMILY}2");
+    let own = format!("{FAMILY}3");
     let deck: Document = serde_json::from_value(opened(&package.save().unwrap())["document"].clone()).unwrap();
     let template = Package::open(aislide_core::templates::export_potx(&deck).unwrap()).unwrap();
     assert_eq!(records(&template).len(), 1, "a template of this version keeps the record");

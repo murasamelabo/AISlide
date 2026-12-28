@@ -475,7 +475,7 @@ fn recovery_session_validates_both_receipt_chains_and_immutable_origin() {
     let first = edit(&document, "First");
     let second = edit(&first["document"], "Second");
     let undone = execute_request(json!({"op":"undo_transaction","document":second["document"],"expected_revision":2,"receipt":second["receipt"]})).unwrap();
-    let envelope = json!({"format":"aislide.session","version":2,"capacity_profile":"large","document":undone["document"],
+    let envelope = json!({"format":"aislide.session","version":3,"capacity_profile":"large","document":undone["document"],
         "past":[first["receipt"]],"future":[undone["receipt"]],"history_boundary":null});
     assert_eq!(execute_request(json!({"op":"verify_session_recovery","envelope":envelope})).unwrap(), envelope);
     for stack in ["past", "future"] {
@@ -531,7 +531,7 @@ fn what_undoes_a_change_of_all_slides_fits_in_a_history() {
         assert_eq!((&undone["document"]["hash"], &undone["document"]["deck"]), (&document["hash"], &document["deck"]), "{index}");
         assert_eq!(undo(&undone)["document"]["hash"], changed["document"]["hash"], "{index}");
         for (output, stack) in [(changed, "past"), (&undone, "future")] {
-            let mut envelope = json!({"format":"aislide.session","version":2,"capacity_profile":"large","document":output["document"],"past":[],"future":[],"history_boundary":null});
+            let mut envelope = json!({"format":"aislide.session","version":3,"capacity_profile":"large","document":output["document"],"past":[],"future":[],"history_boundary":null});
             envelope[stack] = json!([output["receipt"]]);
             assert_eq!(run(json!({"op":"verify_session_recovery","envelope":envelope})), envelope, "{index} {stack}");
         }
@@ -567,7 +567,7 @@ fn recovery_policy_requires_v2_consent_and_rejects_stale_generations() {
         "op":"prepare_recovery","state":state,"expected_generation":generation,"action":action,"now_ms":now
     }));
     let document = execute_request(json!({"op":"create_presentation","id":"stored","title":"Stored"})).unwrap();
-    let envelope = json!({"format":"aislide.session","version":2,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null});
+    let envelope = json!({"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null});
     let save = json!({"op":"save","envelope":envelope,"filename":"Stored.pptx"});
     assert!(prepare(&initial, 0, save.clone(), 1000).is_err());
     let enabled = prepare(&initial, 0, json!({"op":"configure","enabled":true}), 1000).unwrap();
@@ -614,7 +614,7 @@ fn recovery_entry(document: &Value, payload: &str) -> Value {
 #[test]
 fn a_session_copy_of_another_version_is_refused_with_the_way_out() {
     let document = execute_request(json!({"op":"create_presentation","id":"stored","title":"Stored"})).unwrap();
-    let envelope = json!({"format":"aislide.session","version":2,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null});
+    let envelope = json!({"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null});
     let answers = |envelope: &Value| {
         let payload = envelope.to_string();
         [json!({"op":"verify_session_recovery","envelope":envelope}), json!({"op":"verify_recovery_record","entry":recovery_entry(&document, &payload),"payload":payload})]
@@ -623,17 +623,19 @@ fn a_session_copy_of_another_version_is_refused_with_the_way_out() {
     for answer in answers(&envelope) { assert_eq!(answer.unwrap(), envelope); }
     let mut earlier = envelope.clone();
     earlier["version"] = json!(1);
+    let mut before = envelope.clone();
+    before["version"] = json!(2);
     let mut unknown = earlier.clone();
     unknown["document"] = json!({"version":1,"id":"stored","field_of_that_time":{"any":"thing"}});
     unknown["another_field"] = json!(true);
-    for copy in [&earlier, &unknown] {
+    for copy in [&earlier, &before, &unknown] {
         for answer in answers(copy) {
             let error = answer.unwrap_err();
             assert!(error.contains("SESSION_FROM_EARLIER_VERSION") && error.contains("open the copy with the version that saved it"), "{error}");
         }
     }
     let mut later = unknown.clone();
-    later["version"] = json!(3);
+    later["version"] = json!(4);
     for answer in answers(&later) {
         let error = answer.unwrap_err();
         assert!(error.contains("SESSION_FROM_LATER_VERSION"), "{error}");
@@ -652,7 +654,7 @@ fn a_session_copy_of_another_version_is_refused_with_the_way_out() {
 #[test]
 fn a_changed_recovery_payload_is_refused_although_its_integrity_was_made_anew() {
     fn verify(document: &Value, entry: impl Fn(&str) -> Value) -> Result<Value, String> {
-        let payload = json!({"format":"aislide.session","version":2,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null}).to_string();
+        let payload = json!({"format":"aislide.session","version":3,"capacity_profile":"large","document":document,"past":[],"future":[],"history_boundary":null}).to_string();
         execute_request(json!({"op":"verify_recovery_record","entry":entry(&payload),"payload":payload})).map_err(|error| error.to_string())
     }
     let document = execute_request(json!({"op":"create_presentation","id":"forged","title":"Stored"})).unwrap();

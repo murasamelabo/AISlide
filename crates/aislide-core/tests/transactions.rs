@@ -83,18 +83,20 @@ fn checkpoints_require_the_exact_pptx_and_matching_scene() {
 #[test]
 fn a_project_of_an_earlier_version_is_refused_with_the_way_out() {
     let exported = execute_request(json!({"op":"export_project","document":document()})).unwrap();
-    assert_eq!(exported["checkpoint"]["version"], 2);
+    assert_eq!(exported["checkpoint"]["version"], 3);
     let open = |checkpoint: &Value| execute_request(json!({"op":"open_project","base64":exported["base64"],"checkpoint":checkpoint})).map_err(|error| error.to_string());
     let mut earlier = exported["checkpoint"].clone();
     earlier["version"] = json!(1);
+    let mut before = earlier.clone();
+    before["version"] = json!(2);
     let mut unknown = earlier.clone();
     unknown["document"] = json!({"version":1,"id":"old","field_of_that_time":{"any":"thing"}});
-    for checkpoint in [&earlier, &unknown] {
+    for checkpoint in [&earlier, &before, &unknown] {
         let error = open(checkpoint).unwrap_err();
         assert!(error.contains("PROJECT_FROM_EARLIER_VERSION") && error.contains("open the .pptx"), "{error}");
     }
     let mut later = unknown.clone();
-    later["version"] = json!(3);
+    later["version"] = json!(4);
     let error = open(&later).unwrap_err();
     assert!(error.contains("PROJECT_FROM_LATER_VERSION"), "{error}");
     for (field, value) in [("version", json!("2")), ("version", json!(null)), ("version", json!(0)), ("format", json!("aislide.session"))] {

@@ -543,7 +543,7 @@ pub(crate) fn read_rich_paragraphs_with_limit(body: Node<'_, '_>, inherited_styl
     Ok(result)
 }
 
-fn names(tree: Node<'_, '_>, aliases: Option<&crate::provenance::Identity>) -> Result<BTreeMap<String, String>> {
+pub(crate) fn names(tree: Node<'_, '_>, aliases: Option<&crate::provenance::Identity>) -> Result<BTreeMap<String, String>> {
     let mut result = BTreeMap::new(); let mut used = BTreeSet::new();
     for node in tree.descendants().filter(|node| is_shape(*node) && !crate::interactive::office::in_playback_choice(*node)) {
         let props = properties(node).ok_or_else(|| Error::Unsupported("native shape has no identity".into()))?;
@@ -1385,7 +1385,7 @@ fn normalize_native_frame(element: &mut Element, node: Node<'_, '_>, canvas: (u3
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn read_part(package: &Package, path: &str, id: String, scale: (f64, f64), templates: &[Element], warnings: &mut Vec<String>, metadata: Option<&crate::provenance::Metadata>, canvas: (u32, u32), theme: &Theme, styles: Option<&TextStyles>) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
+pub(crate) fn read_part(package: &Package, path: &str, id: String, scale: (f64, f64), templates: &[Element], warnings: &mut Vec<String>, record: Option<&crate::provenance::Record<'_>>, canvas: (u32, u32), theme: &Theme, styles: Option<&TextStyles>) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
     let color_map = part_color_map(package, path);
     let tag = root_name(package, path);
     if part_color_map_unsupported(package, path) { warnings.push(color_mapping_warning(path)); }
@@ -1393,13 +1393,13 @@ pub(crate) fn read_part(package: &Package, path: &str, id: String, scale: (f64, 
         (true, Some((p1, e1))) if part_color_map(package, &p1) != color_map => {
             let m_el = if e1 == "sldLayout" {
                 let (mp, _) = parent_part(package, &p1, e1).ok_or_else(|| Error::Invalid("slide master missing".into()))?;
-                read_part_with_map(package, &mp, String::new(), scale, &[], color_map, &mut Vec::new(), metadata, canvas, theme, styles)?.2
+                read_part_with_map(package, &mp, String::new(), scale, &[], color_map, &mut Vec::new(), record, canvas, theme, styles)?.2
             } else { Vec::new() };
-            Some(read_part_with_map(package, &p1, String::new(), scale, &m_el, color_map, &mut Vec::new(), metadata, canvas, theme, styles)?.2)
+            Some(read_part_with_map(package, &p1, String::new(), scale, &m_el, color_map, &mut Vec::new(), record, canvas, theme, styles)?.2)
         }
         _ => None,
     };
-    let (name, bg, mut elements, binding) = read_part_with_map(package, path, id, scale, mapped.as_deref().unwrap_or(templates), color_map, warnings, metadata, canvas, theme, styles)?;
+    let (name, bg, mut elements, binding) = read_part_with_map(package, path, id, scale, mapped.as_deref().unwrap_or(templates), color_map, warnings, record, canvas, theme, styles)?;
     if mapped.is_some() {
         for e in &mut elements { if let Element::Text { color, format, .. } = e { if format.inherit_layout && !templates.iter().any(|o| matches!(o, Element::Text { color: c, format: f, .. } if f.placeholder == format.placeholder && c == color)) { format.inherit_layout = false; } } }
     }
@@ -1408,8 +1408,8 @@ pub(crate) fn read_part(package: &Package, path: &str, id: String, scale: (f64, 
 
 /// `read_part` for a slide on this layout. `follows` is whether its texts can follow it: with the templates of version 1 they have a look of their own.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn read_slide(package: &Package, path: &str, id: String, scale: (f64, f64), layout: &SlideLayout, follows: bool, warnings: &mut Vec<String>, metadata: Option<&crate::provenance::Metadata>, canvas: (u32, u32), theme: &Theme, styles: Option<&TextStyles>) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
-    let (name, background, mut elements, binding) = read_part(package, path, id, scale, &layout.elements, warnings, metadata, canvas, theme, styles)?;
+pub(crate) fn read_slide(package: &Package, path: &str, id: String, scale: (f64, f64), layout: &SlideLayout, follows: bool, warnings: &mut Vec<String>, record: Option<&crate::provenance::Record<'_>>, canvas: (u32, u32), theme: &Theme, styles: Option<&TextStyles>) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
+    let (name, background, mut elements, binding) = read_part(package, path, id, scale, &layout.elements, warnings, record, canvas, theme, styles)?;
     // The versions before read such a text as one with a look of its own.
     if let Some(styles) = styles.filter(|_| follows) {
         let xml = parse(package.text(path)?)?;
@@ -1494,18 +1494,19 @@ fn release_connections(elements: &mut [Element]) -> Vec<bool> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn read_part_with_map(package: &Package, path: &str, id: String, scale: (f64, f64), templates: &[Element], color_map: crate::design::ColorMap, warnings: &mut Vec<String>, metadata: Option<&crate::provenance::Metadata>, canvas: (u32, u32), theme: &Theme, styles: Option<&TextStyles>) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
+fn read_part_with_map(package: &Package, path: &str, id: String, scale: (f64, f64), templates: &[Element], color_map: crate::design::ColorMap, warnings: &mut Vec<String>, record: Option<&crate::provenance::Record<'_>>, canvas: (u32, u32), theme: &Theme, styles: Option<&TextStyles>) -> Result<(String, Option<String>, Vec<Element>, NativePart)> {
     let document = parse(package.text(path)?)?;
     let _scope = color_map.enter();
     let common = child(document.root_element(), P, "cSld").ok_or_else(|| Error::Invalid("native common slide data missing".into()))?;
     let tree = child(common, P, "spTree").ok_or_else(|| Error::Invalid("native shape tree missing".into()))?;
-    let ids = names(tree, metadata.and_then(|metadata| metadata.identities.iter().find(|identity| identity.part == path)))?;
+    let entry = record.and_then(|record| record.entry(path));
+    let ids = names(tree, entry)?;
     let mut elements = Vec::new();
     let root = document.root_element();
     // The managed parts of the slide. One is compared with what its definition draws, so it keeps the size that the file gives it within itself.
-    let recorded = || metadata.map(|metadata| {
-        let slide = metadata.identities.iter().find(|identity| identity.part == path).map_or(id.as_str(), |identity| identity.id.as_str());
-        metadata.parts.iter().filter(|part| part.slide_id == slide).map(|part| part.element_id.as_str()).collect()
+    let recorded = || record.map(|record| {
+        let slide = entry.map_or(id.as_str(), |entry| entry.id.as_str());
+        record.metadata.parts.iter().filter(|part| part.slide_id == slide).map(|part| part.element_id.as_str()).collect()
     }).unwrap_or_default();
     let managed: BTreeSet<&str> = match styles.and_then(|styles| styles.managed.as_ref()) { Some(parts) => parts.iter().filter(|(part, _)| part == path).map(|(_, id)| id.as_str()).collect(), None => recorded() };
     let _palette = Palette::enter_opt(styles.map(|styles| styles.looks.palette(package, path, theme)));
@@ -1653,12 +1654,15 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
     let metadata = crate::provenance::read_stored(package)?.map(|(_, value)| value);
     let main = relationship_targets(package, "", "officeDocument")?.into_values().next().ok_or_else(|| Error::Invalid("presentation missing".into()))?;
     let design_identities = crate::native_design::read_identities(package, &main)?;
+    let record = metadata.as_ref().map(|metadata| crate::provenance::Record::of(package, metadata)).transpose()?;
     let identity = |path: &str, fallback: String| {
-        if let Some(id) = design_identities.as_ref().and_then(|metadata| metadata.identity(path)) { return id.to_owned(); }
-        if let Some(entry) = metadata.as_ref().and_then(|metadata| metadata.identities.iter().find(|entry| entry.part == path)) { return entry.id.clone(); }
+        if let Some(entry) = record.as_ref().and_then(|record| record.entry(path)) { return entry.id.clone(); }
+        // The design metadata has only numbers. A part that is another one than the record has under its number does not have the ID there either.
+        let named = design_identities.as_ref().filter(|_| record.as_ref().is_none_or(|record| !record.another(path)));
+        if let Some(id) = named.and_then(|identities| identities.identity(path)) { return id.to_owned(); }
         let mut id = fallback.clone(); let mut suffix = 1;
         // A slide that another program has added does not get the ID of one that was removed before.
-        while metadata.as_ref().is_some_and(|metadata| metadata.ids.gone(&id) || metadata.identities.iter().any(|entry| entry.id == id)) { id = format!("{fallback}-native-{suffix}"); suffix += 1; }
+        while metadata.as_ref().is_some_and(|metadata| metadata.ids.gone(&id) || metadata.identities.iter().any(|entry| entry.id == id)) || design_identities.as_ref().is_some_and(|identities| identities.has(&id)) { id = format!("{fallback}-native-{suffix}"); suffix += 1; }
         id
     };
     let roots = relationship_targets(package, "", "officeDocument")?;
@@ -1686,7 +1690,7 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
         let (current_theme, other) = reading::touching(|| read_theme_telling(package, theme_path, styles.is_some(), &mut warnings));
         let current_theme = current_theme?;
         if let Some(styles) = styles.filter(|_| other) { styles.looks.differ(); }
-        let (name, background, elements, binding) = read_part(package, path, master_id.clone(), scale, &[], &mut warnings, metadata.as_ref(), canvas, &current_theme, styles)?;
+        let (name, background, elements, binding) = read_part(package, path, master_id.clone(), scale, &[], &mut warnings, record.as_ref(), canvas, &current_theme, styles)?;
         if theme.is_none() { theme = Some(current_theme.clone()); }
         let override_theme = if crate::canonical::bytes(&theme)? != crate::canonical::bytes(&Some(&current_theme))? { Some(current_theme.clone()) } else { None };
         let master_xml = parse(package.text(path)?)?;
@@ -1695,13 +1699,13 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
         for layout in layout_list.children().filter(|node| node.has_tag_name((P, "sldLayoutId"))) {
             let path = layout.attribute((R, "id")).and_then(|id| targets.get(id)).ok_or_else(|| Error::Invalid("layout relationship missing".into()))?;
             let id = identity(path, format!("layout-{}", layouts.len() + 1));
-            let (name, background, elements, binding) = read_part(package, path, id.clone(), scale, &elements, &mut warnings, metadata.as_ref(), canvas, &current_theme, styles)?;
+            let (name, background, elements, binding) = read_part(package, path, id.clone(), scale, &elements, &mut warnings, record.as_ref(), canvas, &current_theme, styles)?;
             let hide_master_graphics = matches!(parse(package.text(path)?)?.root_element().attribute("showMasterSp"), Some("0" | "false")).then_some(true);
             layouts.push(SlideLayout { id, name, master_id: master_id.clone(), source_id: Some(path.clone()), background, hide_master_graphics, elements }); layout_parts.push(binding);
         }
         masters.push(Master { id: master_id, name, background: background.unwrap_or_else(|| "@lt1".into()), elements, theme: override_theme }); master_parts.push(binding);
     }
-    if let Some(identities) = &design_identities { identities.order(&master_parts, &mut layouts, &mut layout_parts)?; }
+    if let Some(identities) = &design_identities { identities.order(&mut layouts, &mut layout_parts); }
     let design = Design { theme: theme.unwrap_or_default(), masters, layouts };
     let paths = slide_paths(package)?;
     let mut slides = Vec::new(); let mut slide_parts = Vec::new();
@@ -1710,7 +1714,7 @@ fn read_as(package: &Package, styles: Option<&TextStyles>) -> Result<NativeDeck>
         let layout = targets.values().next().and_then(|path| layout_parts.iter().position(|entry| &entry.path == path)).map(|position| &design.layouts[position]).ok_or_else(|| Error::Unsupported("slide layout unavailable".into()))?;
         let id = identity(path, format!("slide-{}", index + 1));
         let slide_theme = crate::design::master_theme(&design, &layout.master_id);
-        let (name, background, elements, binding) = read_slide(package, path, id.clone(), scale, layout, crate::design_presets::is_second(layout), &mut warnings, metadata.as_ref(), canvas, slide_theme, styles)?;
+        let (name, background, elements, binding) = read_slide(package, path, id.clone(), scale, layout, crate::design_presets::is_second(layout), &mut warnings, record.as_ref(), canvas, slide_theme, styles)?;
         let xml = parse(package.text(path)?)?;
         let note_targets = relationship_targets(package, path, "notesSlide")?;
         let mut notes_paragraphs = Vec::new();

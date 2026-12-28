@@ -1219,7 +1219,7 @@ except duplicated `speaker_notes`. Its `input.slides` holds the original
 per-slide ledger, including support and numeric declarations; `input.evidence`
 holds all declared evidence. It participates in document hashing, transactions,
 Undo, recovery, and checkpoint save/open. Native PPTX save/open retains it in
-`customXml/aislide-provenanceN.xml` (`urn:aislide:provenance:2`). Retrieve it via
+`customXml/aislide-provenanceN.xml` (`urn:aislide:provenance:3`). Retrieve it via
 MCP `get_document({deck_id})` or SDK `session.document.guided_record` after creation
 or reopening. It is a creation snapshot, not continuously synchronized or proof
 that edited content remains supported. Existing `full` documents do not gain a
@@ -1238,7 +1238,7 @@ Removing `/guided_record` by transaction also removes it from both
 opened from a PPTX that carried a record; this reflects current state and does
 not erase earlier files or history. Only Custom XML whose root element uses the
 AISlide provenance namespace (compared after XML character-reference decoding,
-so `urn:aislide:provenance:&#50;` matches; or an unreadable part named
+so `urn:aislide:provenance:&#51;` matches; or an unreadable part named
 `customXml/aislide-provenanceN.xml`) is treated as AISlide metadata and validated;
 a [record of another version](../api.md#records-of-other-versions) is not read, and the first edit removes it;
 unrelated Custom XML stays opaque, is preserved and does not count toward the
