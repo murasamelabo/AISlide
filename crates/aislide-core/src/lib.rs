@@ -76,6 +76,7 @@ pub mod publication;
 pub mod design;
 pub mod theme_fonts;
 pub mod canvas;
+mod scaling;
 pub mod templates;
 pub mod master_import;
 pub mod design_presets;

@@ -344,8 +344,8 @@ pub(crate) fn resize_canvas(element: &mut Element, target_width: f64, target_hei
                 }
                 for field in ["line_spacing", "space_before", "space_after"] {
                     let Some(spacing) = paragraph.get_mut(field).filter(|spacing| spacing["kind"] == "points") else { continue; };
-                    // Hundredths of a point, at most 1584pt; a line spacing stays positive.
-                    if let Some(number) = spacing.get("value").and_then(serde_json::Value::as_f64) { spacing["value"] = json!((number * factor).round().clamp(if field == "line_spacing" { 1.0 } else { 0.0 }, 158400.0) as u32); }
+                    let own: crate::rich_text::Spacing = serde_json::from_value(spacing.take())?;
+                    *spacing = serde_json::to_value(own.scaled(factor, u32::from(field == "line_spacing")))?;
                 }
             }
         }

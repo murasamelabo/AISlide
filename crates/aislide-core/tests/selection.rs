@@ -482,3 +482,43 @@ fn a_table_with_small_words_gets_smaller_and_its_words_stop_where_they_can_still
         assert_eq!((sizes, &value["font_size"]), (expected, &json!(20.0 * scale)));
     }
 }
+
+/// A line gets thinner and thicker with its group as far as a line can. It is no reason to refuse the size of the group, nor to leave the texts in it as they are.
+#[test]
+fn a_thin_line_does_not_stop_its_group() {
+    let group = json!({"type":"group","id":"group","x":40,"y":60,"width":400,"height":200,"view_width":400,"view_height":200,"children":[
+        {"type":"text","id":"words","x":10,"y":10,"width":200,"height":60,"text":"Synthetic","font_size":24,"color":"@dk1","bold":false},
+        {"type":"connector","id":"line","x":10,"y":100,"width":300,"height":20,"color":"@dk1","stroke_width":1,"arrow":false},
+        {"type":"shape","id":"box","x":240,"y":10,"width":100,"height":60,"preset":"rect","fill":"@lt2","stroke":"@dk1","stroke_width":10,"text":"","font_size":24,"color":"@dk1","bold":false}]});
+    let created = aislide_core::execute_request(json!({"op":"create_presentation","id":"lines","title":"Lines"})).unwrap();
+    let transact = |document: &Value, operations: Value| aislide_core::execute_request(json!({"op":"transaction","document":document,
+        "transaction":{"expected_revision":document["revision"],"expected_hash":document["hash"],"operations":operations}})).unwrap()["document"].clone();
+    let document = transact(&created, json!([{"op":"add","path":"/deck/slides/0/elements/-","value":group}]));
+    let last = document["deck"]["slides"][0]["elements"].as_array().unwrap().len() - 1;
+    for (scale, expected) in [(0.4_f64, [9.6_f64, 0.5, 4.0]), (3.0, [72.0, 3.0, 20.0])] {
+        let (width, height) = (400.0 * scale, 200.0 * scale);
+        let resized = run(&deck(vec![serde_json::from_value(group.clone()).unwrap()]), json!({"op":"resize","ids":["group"],"x":40,"y":60,"width":width,"height":height}));
+        let dragged = transact(&document, json!([{"op":"replace","path":format!("/deck/slides/0/elements/{last}/width"),"value":width},{"op":"replace","path":format!("/deck/slides/0/elements/{last}/height"),"value":height}]));
+        for (way, group) in [("resize", serde_json::to_value(&resized.deck.slides[0].elements[0]).unwrap()), ("frame", dragged["deck"]["slides"][0]["elements"][last].clone())] {
+            let sizes = [(0, "font_size"), (1, "stroke_width"), (2, "stroke_width")].map(|(child, name)| group["children"][child][name].as_f64().unwrap());
+            assert!(sizes.iter().zip(expected).all(|(size, expected)| (size - expected).abs() < 1e-9), "{way} {scale}: {sizes:?}");
+            assert_eq!(group["view_width"].as_f64(), group["width"].as_f64(), "{way} {scale}");
+        }
+    }
+}
+
+/// The room of a bullet and the tabs of a text go with the size of its letters, as on a page of another size, and its padding with the sides of its frame.
+#[test]
+fn an_indent_goes_with_its_text() {
+    let source = deck(vec![serde_json::from_value(json!({"type":"text","id":"list","x":100,"y":100,"width":200,"height":100,"text":"Synthetic","font_size":20,"color":"@dk1","bold":false,
+        "format":{"padding":{"left":10,"right":10,"top":5,"bottom":5},"paragraphs":[{"bullet":"bullet","margin_left":190500,"indent":-190500,"tabs":[{"position":381000}],"runs":[{"text":"Synthetic","style":{}}]}]}})).unwrap()]);
+    for (width, height, even) in [(400.0_f64, 100.0_f64, 1.0_f64), (200.0, 300.0, 1.0), (100.0, 100.0, 0.5), (600.0, 200.0, 2.0)] {
+        let resized = run(&source, json!({"op":"resize","ids":["list"],"x":100,"y":100,"width":width,"height":height}));
+        let Element::Text { font_size, format, .. } = &resized.deck.slides[0].elements[0] else { panic!("a text") };
+        let paragraph = &format.paragraphs[0];
+        let expected = |value: f64| (value * even) as i32;
+        assert_eq!((*font_size, paragraph.margin_left, paragraph.indent, paragraph.tabs[0].position), (20.0 * even, Some(expected(190500.0)), Some(expected(-190500.0)), expected(381000.0)), "{width}x{height}");
+        let padding = format.padding.as_ref().unwrap();
+        assert!((padding.left - width / 20.0).abs() < 1e-9 && (padding.top - height / 20.0).abs() < 1e-9, "{width}x{height}: {padding:?}");
+    }
+}

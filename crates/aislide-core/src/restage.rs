@@ -506,7 +506,7 @@ pub(crate) fn say_size(element: &mut Element, worn: f64, size: f64) {
 fn resize(element: &mut Element, to: f64) {
     let from = size(element);
     if let Element::Text { format, .. } = element {
-        for paragraph in &mut format.paragraphs { if let Some(Spacing::Points(value)) = &mut paragraph.line_spacing { *value = ((f64::from(*value) * to / from).round() as u32).clamp(1, 158_400); } }
+        for paragraph in &mut format.paragraphs { if let Some(spacing) = &mut paragraph.line_spacing { *spacing = spacing.scaled(to / from, 1); } }
     }
     say_size(element, from, to);
 }

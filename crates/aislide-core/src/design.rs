@@ -205,7 +205,7 @@ pub(crate) fn rescale(paragraphs: &mut [crate::rich_text::RichParagraph], height
         let numeral = own > 120.0;
         let (from, to) = if numeral { heights } else if own > 0.0 && paragraph.runs.iter().all(|run| run.style.font_size.is_some()) { continue } else { sizes };
         if from == to { continue; }
-        if let Some(crate::rich_text::Spacing::Points(value)) = &mut paragraph.line_spacing { *value = ((f64::from(*value) * to / from).round() as u32).clamp(1, 158_400); }
+        if let Some(spacing) = &mut paragraph.line_spacing { *spacing = spacing.scaled(to / from, 1); }
         if numeral { for size in paragraph.runs.iter_mut().filter_map(|run| run.style.font_size.as_mut()) { *size = (*size * to / from).clamp(1.0, 400.0); } }
     }
 }
