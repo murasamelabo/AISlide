@@ -33,6 +33,12 @@ test('every Windows job takes its Rust cache from the shared setup, whose key fo
   assert.match(root, /^\[profile\./m, 'The hash of the root Cargo.toml is in the key because the build profiles are there');
 });
 
+test('the core draws once without a time limit before anything sends it a request', async () => {
+  const builds = [...jobs(await read('../.github/workflows/verify.yml')).values()].filter((job) => job.includes('npm run core:build'));
+  assert.equal(builds.length, 2);
+  for (const job of builds) assert.match(job, /run: npm run core:build -- --locked\n {6}- name: .+\n {8}run: node tools\/warm-core\.mjs\n/);
+});
+
 test('the parts of the editor tests cover all of them', async () => {
   const job = jobs(await read('../.github/workflows/verify.yml')).get('windows-browser');
   const parts = /^ {8}part: \[(.+)\]$/m.exec(job)[1].split(', ').map(Number);
