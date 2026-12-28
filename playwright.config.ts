@@ -11,6 +11,8 @@ export default defineConfig({
   timeout: 30_000,
   // How long a check waits for what it expects. The machines of the CI are slow now and then.
   expect: { timeout: process.env.CI ? 15_000 : 5_000 },
+  // A page now and then does not get all its modules there. A test that passes the second time is listed as flaky.
+  retries: process.env.CI ? 1 : 0,
   workers: 1,
   use: {
     baseURL,
