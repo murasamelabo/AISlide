@@ -104,9 +104,11 @@ fn a_changed_section_changes_its_own_slide_in_a_file_of_powerpoint() {
         assert_eq!((&same["document"]["hash"], &same["slides"]["kept"]), (&document["hash"], &json!(["s10"])));
         let changed = update(document, "Ten of them");
         assert_eq!((&changed["slides"]["remade"], changed["slides"]["own"].as_array().unwrap().len()), (&json!(["s10"]), slides(&opened).len() - 1));
-        // The report has never had the diagram that stood there, so its words are named.
-        let lost = changed["overwritten"].as_array().unwrap();
-        assert!(!lost.is_empty() && lost.iter().all(|entry| entry["slide_id"] == "s10") && lost.iter().any(|entry| entry["what"] == "added" && entry["element_id"] == "flow-b0"), "{lost:?}");
+        // The report has never had the diagram that stands there, so it stays, and the sentence that the report has was never on the slide.
+        let slide = changed["document"]["deck"]["slides"].as_array().unwrap().iter().find(|slide| slide["id"] == "s10").unwrap();
+        assert!(changed.get("overwritten").is_none() && slide["elements"].as_array().unwrap().iter().any(|element| element["id"] == "flow-b0"), "{}", changed["overwritten"]);
+        let kept = changed["kept_edits"].as_array().unwrap();
+        assert!(kept.iter().all(|entry| entry["slide_id"] == "s10" && entry["what"] == "removed") && kept.iter().any(|entry| entry["was"] == "One sentence."), "{kept:?}");
         let bytes = export(&changed["document"]);
         let [was, now] = [export(document), bytes.clone()].map(|file| Package::open(file).unwrap());
         let parts = |package: &Package| package.parts().keys().filter(|path| path.starts_with("ppt/slides/slide")).cloned().collect::<Vec<_>>();

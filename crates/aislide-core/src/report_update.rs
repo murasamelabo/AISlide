@@ -1,12 +1,13 @@
 ﻿//! Which slides a changed report makes anew, and what the presentation is then. A section says the same if this program draws the same from the report as it was and as it is now: its slide
 //! stays as somebody has left it, with everything that the file has of it. What the slide itself shows decides nothing, so neither another version of AISlide nor an edit by hand
-//! makes a slide anew.
+//! makes a slide anew. What stays of such an edit on a slide that is made anew is the matter of `report_merge`.
 use crate::{
     document::Document,
     fields::has_fields,
     model::{element_list, Deck, Element, Issue, Slide},
     parts::state::PartInstance,
     report::{designed, designed_name, is_fixed, Arrangement, CompiledReport, ReportInput},
+    report_merge::Merged,
     report_names::words,
     report_reviews::{drawn, entitled, made, shown, slide_of, start},
     report_sources::without_files,
@@ -34,11 +35,12 @@ pub(crate) struct Former<'a> {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SlideChanges { pub kept: Vec<String>, pub remade: Vec<String>, pub added: Vec<String>, pub removed: Vec<String>, pub own: Vec<String> }
 
-/// Something that somebody had changed on a slide and that the changed report has replaced. `what` is `text` or `content` (a table, a chart or a picture) for something of the report that said
-/// something else, `added` for something that was not of the report, `removed` for something of the report that was taken off the slide and is there again, and `notes`. `was` is how it
-/// began, or what it was.
+/// Something that somebody has changed on a slide that is made anew: what the changed report has replaced, or what stays there although the report says something else. `what` is `text` or `content`
+/// (a table, a chart, a picture or a diagram) for something of the report that says something else, `added` for something that is not of the report, `removed` for something of the report that was
+/// taken off the slide, and is there again if it is replaced, `look` for another place, size or color or for a diagram that says the same, and `notes`. `was` is how the words by hand begin, or what
+/// it was.
 #[derive(Clone, Debug, Serialize)]
-pub struct Overwritten {
+pub struct Edit {
     pub slide_id: String,
     #[serde(skip_serializing_if = "Option::is_none")] pub element_id: Option<String>,
     pub what: &'static str,
@@ -54,7 +56,11 @@ fn number(slide: &mut Slide, number: usize) {
     if let Some(page) = page(slide) { count(page, number); }
 }
 
-fn page(slide: &mut Slide) -> Option<&mut Element> { slide.elements.iter_mut().find(|element| matches!(element, Element::Text { id, .. } if id == "page")) }
+/// The number in the fixed layouts, which is an ordinary text. Somebody may have written something else there.
+fn page(slide: &mut Slide) -> Option<&mut Element> {
+    let counted = |text: &str| (2..=3).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
+    slide.elements.iter_mut().find(|element| matches!(element, Element::Text { id, text, .. } if id == "page" && counted(text.trim())))
+}
 
 fn count(page: &mut Element, number: usize) {
     let Element::Text { text, format, .. } = page else { return; };
@@ -82,7 +88,7 @@ fn drawing(compiled: &CompiledReport, id: &str) -> Option<Value> {
 
 fn said(text: &str) -> String { text.split_whitespace().collect() }
 
-fn has_design(document: &Document, preset: Option<&str>) -> bool {
+pub(crate) fn has_design(document: &Document, preset: Option<&str>) -> bool {
     preset.is_none_or(|preset| document.deck.design.as_ref().is_some_and(|design| crate::design_presets::is_of(design, preset)))
 }
 
@@ -128,12 +134,12 @@ pub(crate) fn keep_notes(document: &Document, before: &ReportInput, former: &[Fo
     compiled.issues.push(Issue { severity: "info".into(), code: "SLIDE_NOTES_KEPT".into(), message });
 }
 
-fn find<'a>(list: &[&'a Element], id: &str) -> Option<&'a Element> { list.iter().copied().find(|element| element.bounds().0 == id) }
+pub(crate) fn find<'a>(list: &[&'a Element], id: &str) -> Option<&'a Element> { list.iter().copied().find(|element| element.bounds().0 == id) }
 
 /// Whether an element says something that nothing else can say for it.
-fn speaks(element: &Element) -> bool { matches!(element, Element::Picture { .. }) || !words(element).is_empty() }
+pub(crate) fn speaks(element: &Element) -> bool { matches!(element, Element::Picture { .. }) || !words(element).is_empty() }
 
-fn same(left: &Element, right: &Element) -> bool {
+pub(crate) fn same(left: &Element, right: &Element) -> bool {
     match (left, right) {
         (Element::Picture { base64, .. }, Element::Picture { base64: other, .. }) => base64 == other || crate::media::redrawn(base64, other),
         _ => words(left) == words(right),
@@ -142,7 +148,7 @@ fn same(left: &Element, right: &Element) -> bool {
 
 /// Whether one of these elements says what this one does. For a text that is each of its lines or all of them together, wherever they stand, also in other lines, but never as a part of
 /// one: 1280 does not say 128.
-fn says(elements: &[&Element], element: &Element) -> bool {
+pub(crate) fn says(elements: &[&Element], element: &Element) -> bool {
     let lines = |element: &Element| match element {
         Element::Text { text, .. } | Element::Shape { text, .. } => Some(text.lines().map(said).filter(|line| !line.is_empty()).collect::<Vec<_>>()),
         _ => None,
@@ -162,7 +168,7 @@ fn says(elements: &[&Element], element: &Element) -> bool {
 }
 
 /// How something begins that is replaced by `other`, or what it is where it has no words. Of a table it is the first cell that the other one does not have.
-fn begins(element: &Element, other: Option<&Element>) -> String {
+pub(crate) fn begins(element: &Element, other: Option<&Element>) -> String {
     let cell = match (element, other) {
         (Element::Table { rows, .. }, Some(Element::Table { rows: others, .. })) => rows.iter().flatten().find(|cell| !cell.trim().is_empty() && !others.iter().flatten().any(|other| other == *cell)).map(String::as_str),
         _ => None,
@@ -172,15 +178,17 @@ fn begins(element: &Element, other: Option<&Element>) -> String {
     }.to_owned(), start)
 }
 
+/// Whether an element only counts the slides, the chapters or the steps. That is no edit, whatever it says.
+pub(crate) fn counts(slide: &str, element: &Element) -> bool {
+    let own = designed_name(slide, element.bounds().0).unwrap_or(element.bounds().0);
+    has_fields(element) || ["page", "number"].contains(&own) || own.ends_with(".number")
+}
+
 /// What somebody had changed on the slide `own`, which its section had made as `was`, and what is not on the slide `now` that takes its place. Only what something says counts: a file has
 /// other places and looks than the report gives.
 fn replaced(own: &Slide, was: &Slide, now: &Slide) -> Vec<(String, &'static str, String)> {
     let [listed, was, now] = [own, was, now].map(|slide| element_list(&slide.elements));
-    // What only counts the slides, the chapters or the steps is no edit, whatever it says.
-    let counts = |element: &Element| {
-        let own = designed_name(&own.id, element.bounds().0).unwrap_or(element.bounds().0);
-        has_fields(element) || ["page", "number"].contains(&own) || own.ends_with(".number")
-    };
+    let counts = |element: &Element| counts(&own.id, element);
     let (mut found, mut below) = (Vec::new(), 0_usize);
     for &element in &listed {
         if below > 0 { below -= 1; continue; }
@@ -191,7 +199,7 @@ fn replaced(own: &Slide, was: &Slide, now: &Slide) -> Vec<(String, &'static str,
         let what = match find(&was, id) {
             Some(was) if same(element, was) => None,
             // Without its words it is as good as taken away.
-            Some(was) if !speaks(element) => { if says(&now, was) { found.push((id.to_owned(), "removed", begins(was, None))); } None }
+            Some(was) if !speaks(element) => { if find(&now, id).map_or_else(|| says(&now, was), |now| same(now, was)) { found.push((id.to_owned(), "removed", begins(was, None))); } None }
             Some(was) => (!there()).then(|| (if matches!(element, Element::Text { .. } | Element::Shape { .. }) { "text" } else { "content" }, begins(element, Some(was)))),
             None if speaks(element) => (!says(&was, element) && !there()).then(|| ("added", begins(element, None))),
             None => {
@@ -208,37 +216,48 @@ fn replaced(own: &Slide, was: &Slide, now: &Slide) -> Vec<(String, &'static str,
     found
 }
 
-/// The edits by hand that the changed report replaces, slide by slide. What the slide says as well that takes the place of the former one is none of them.
-pub(crate) fn overwritten(former: &[Former<'_>], made: Option<&CompiledReport>, compiled: &CompiledReport, sources: &[SourceDocument]) -> Vec<Overwritten> {
-    let mut found = Vec::new();
+/// The edits by hand that the changed report replaces, slide by slide. What the slide says as well that takes the place of the former one is none of them. The slides in `compiled` have by now what
+/// is `merged` into them.
+pub(crate) fn overwritten(former: &[Former<'_>], made: Option<&CompiledReport>, compiled: &CompiledReport, merged: &Merged, sources: &[SourceDocument]) -> Vec<Edit> {
+    let mut found: Vec<Edit> = Vec::new();
     for former in former {
         let (own, Some((was, now))) = (former.slide, slide_of(made, &former.slide.id).zip(former.next.map(|next| &compiled.deck.slides[next]))) else { continue; };
-        let mut add = |element_id: Option<String>, what: &'static str, was: String| found.push(Overwritten { slide_id: own.id.clone(), element_id, what, was });
-        if !former.stays { for (id, what, was) in replaced(own, was, now) { add(Some(id), what, was); } }
+        if !former.stays { found.extend(merged.lost.iter().filter(|edit| edit.slide_id == own.id).cloned()); }
+        let mut add = |element_id: Option<String>, what: &'static str, was: String| found.push(Edit { slide_id: own.id.clone(), element_id, what, was });
+        if !former.stays { for (id, what, was) in replaced(own, was, now) { if !merged.told.contains(&(own.id.clone(), id.clone())) { add(Some(id), what, was); } } }
         let [notes, was, now] = [own, was, now].map(|slide| without_files(&slide.notes, sources));
         if !former.noted && !notes.trim().is_empty() && said(&notes) != said(&was) && said(&notes) != said(&now) { add(None, "notes", start(&notes)); }
     }
     found
 }
 
-/// Says which edits are gone, and on which slides nobody can tell because the report does not say any more what they had.
-pub(crate) fn warn(before: &ReportInput, former: &[Former<'_>], made: Option<&CompiledReport>, overwritten: &[Overwritten], issues: &mut Vec<Issue>) {
-    let mut warn = |code: &str, message: String| issues.push(Issue { severity: "warning".into(), code: code.into(), message });
+/// Says which edits are gone, which stay although the report says something else, what lies over something new by now, and on which slides nobody can tell because the report does not say any more
+/// what they had.
+pub(crate) fn warn(before: &ReportInput, former: &[Former<'_>], made: Option<&CompiledReport>, overwritten: &[Edit], merged: &Merged, issues: &mut Vec<Issue>) {
+    let mut say = |severity: &str, code: &str, message: String| issues.push(Issue { severity: severity.into(), code: code.into(), message });
     let slides = || before.sections.iter().zip(former).filter(|(_, former)| former.next.is_some());
-    let told: Vec<String> = slides().filter_map(|(section, former)| {
-        let own: Vec<&Overwritten> = overwritten.iter().filter(|entry| entry.slide_id == section.id).collect();
-        let named = own.iter().take(3).map(|entry| format!("{} \"{}\"", entry.what, entry.was)).collect::<Vec<_>>().join(", ");
-        let more = if own.len() > 3 { format!(" and {} more", own.len() - 3) } else { String::new() };
-        (!own.is_empty()).then(|| format!("{} ({named}{more})", entitled(former.at, &section.title, 0)))
-    }).collect();
-    if !told.is_empty() {
+    // The slides with the first ones of what is said about each.
+    let listed = |entries: &dyn Fn(&str) -> Vec<String>| -> Option<String> {
+        let told: Vec<String> = slides().filter_map(|(section, former)| {
+            let own = entries(&section.id);
+            let more = if own.len() > 3 { format!(" and {} more", own.len() - 3) } else { String::new() };
+            (!own.is_empty()).then(|| format!("{} ({}{more})", entitled(former.at, &section.title, 0), own[..own.len().min(3)].join(", ")))
+        }).collect();
         let more = if told.len() > 5 { format!(" and {} more slides", told.len() - 5) } else { String::new() };
-        warn("SLIDE_EDITS_REPLACED", format!("what somebody had changed on these slides is replaced by the changed report: {}{more}. Undo brings it back", told[..told.len().min(5)].join(", ")));
+        (!told.is_empty()).then(|| format!("{}{more}", told[..told.len().min(5)].join(", ")))
+    };
+    let of = |edits: &[Edit]| listed(&|slide| edits.iter().filter(|edit| edit.slide_id == slide).map(|edit| format!("{} \"{}\"", edit.what, edit.was)).collect());
+    if let Some(told) = of(overwritten) { say("warning", "SLIDE_EDITS_REPLACED", format!("what somebody had changed on these slides is replaced by the changed report: {told}. Undo brings it back")); }
+    if let Some(told) = of(&merged.kept) {
+        say("info", "SLIDE_EDITS_KEPT", format!("what somebody has changed on these slides stays, for the report says the same there as before, so these slides differ from the report: {told}. Put it into the report as well, or take it back on the slide"));
+    }
+    if let Some(told) = listed(&|slide| merged.over.iter().filter(|(own, _)| own == slide).map(|(_, element)| element.clone()).collect()) {
+        say("warning", "SLIDE_EDITS_OVERLAP", format!("something that somebody has drawn or changed lies over what the changed report has there: {told}. Look at a preview of the slide and move it"));
     }
     let unknown: Vec<(usize, &str)> = slides().filter(|(section, _)| slide_of(made, &section.id).is_none()).map(|(section, former)| (former.at, section.title.as_str())).collect();
     if !unknown.is_empty() {
         let named = unknown.iter().enumerate().map(|(count, (at, title))| entitled(*at, title, count)).collect::<Vec<_>>().join(", ");
-        warn("SLIDE_EDITS_UNKNOWN", format!("the report as it was cannot be drawn any more for these slides, so they were made anew, and nobody can tell what somebody had changed on them: {named}. Undo brings them back"));
+        say("warning", "SLIDE_EDITS_UNKNOWN", format!("the report as it was cannot be drawn any more for these slides, so they were made anew, and nobody can tell what somebody had changed on them: {named}. Undo brings them back"));
     }
 }
 
@@ -300,9 +319,8 @@ pub(crate) fn assemble(document: &Document, compiled: &mut CompiledReport, forme
         if let Some(former) = former.filter(|former| former.stays) {
             let mut slide = former.slide.clone();
             if !former.noted && slide.notes != made.notes { slide.notes.clone_from(&made.notes); slide.notes_paragraphs.clear(); }
-            // The fields follow the place of their slide by themselves. This number is an ordinary text, and somebody may have written something else there.
-            let counted = |text: &str| (2..=3).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit());
-            if former.at != place { if let Some(page) = page(&mut slide).filter(|page| matches!(page, Element::Text { text, .. } if counted(text.trim()))) { count(page, place + 1); } }
+            // The fields follow the place of their slide by themselves.
+            if former.at != place { if let Some(page) = page(&mut slide) { count(page, place + 1); } }
             slides.push(slide);
             continue;
         }

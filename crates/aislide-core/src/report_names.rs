@@ -9,7 +9,7 @@ use crate::{
     media::redrawn,
     model::{element_list, Element, Slide},
     parts::{entries, state::PartInstance, PartData, PartSpec},
-    report::{designed_name, Layout, Section},
+    report::{designed, designed_name, is_fixed, Layout, Section},
     report_design::line_ids,
     review::ElementAccessibility,
 };
@@ -24,6 +24,12 @@ const BODY: [&str; 9] = ["support", "message", "lead-message", "decision", "body
 
 /// The texts of a slide that are no content. Whether one of them is read out does not depend on what it says.
 const FRAME: [&str; 5] = ["title", "footer", "page", "period", "number"];
+
+/// The words of which a design makes the names of its places, such as `primary-caption`. The number of a piece can stand behind them.
+const PLACES: [&str; 35] = [
+    "title", "subtitle", "meta", "number", "statement", "quote", "message", "attribution", "lead", "footer", "page", "period", "support", "decision", "body", "context", "evidence", "primary", "label",
+    "surface", "separator", "caption", "mark", "head", "icon", "disc", "art", "band", "accent", "line", "divider", "connector", "date", "area", "rule",
+];
 
 /// Gives the elements of a slide other names. `name` tells that of an element by the one that it has, or nothing if it stays. The arrows between them and what is set on them go along.
 pub(crate) fn rename(slide: &mut Slide, name: &dyn Fn(&str) -> Option<String>) {
@@ -101,7 +107,7 @@ fn says_the_same(left: &Element, right: &Element) -> bool {
 }
 
 /// Whether an element can become another one. A design draws the same card as a text or as a shape with words.
-fn kindred(left: &Element, right: &Element) -> bool {
+pub(crate) fn kindred(left: &Element, right: &Element) -> bool {
     let text = |element: &Element| matches!(element, Element::Text { .. } | Element::Shape { .. });
     discriminant(left) == discriminant(right) || text(left) && text(right)
 }
@@ -109,7 +115,7 @@ fn kindred(left: &Element, right: &Element) -> bool {
 fn children(element: &Element) -> Vec<&Element> { match element { Element::Group { children, .. } => element_list(children), _ => Vec::new() } }
 
 /// Whether two diagrams have the same definition. The place of a box in a graph and the look of an arrow follow from the design and the room, and so does the color of an icon.
-fn alike(own: &PartSpec, other: &PartSpec) -> bool {
+pub(crate) fn alike(own: &PartSpec, other: &PartSpec) -> bool {
     fn same(own: &Value, other: &Value) -> bool {
         match (own, other) {
             (Value::Object(own), Value::Object(other)) => own.len() == other.len() && own.iter().all(|(name, own)| other.get(name).is_some_and(|other| {
@@ -190,6 +196,34 @@ impl<'a> Side<'a> {
     /// All elements that show the same as this one.
     fn of_item(&self, of: Shown<'_>) -> Vec<&'a Element> {
         self.elements.iter().copied().filter(|other| shown(self.own(other.bounds().0)).is_some_and(|other| other.is_of(&of))).collect()
+    }
+
+    /// The elements that show the same item as this one, or this one alone.
+    pub(crate) fn unit(&self, id: &str) -> Vec<&'a Element> { shown(self.own(id)).map_or_else(|| self.element(id).into_iter().collect(), |of| self.of_item(of)) }
+
+    /// All that shows the items from which and to which an element leads, for each of the two that is on the slide.
+    pub(crate) fn ends(&self, id: &str) -> Vec<Vec<&'a Element>> {
+        let Some((from, to)) = shown(self.own(id)).filter(|shown| shown.role == "to").and_then(|shown| shown.item.split_once(".to.")) else { return Vec::new(); };
+        [from, to].into_iter().map(|item| self.of_item(Shown { graph: false, item, role: "to" })).filter(|unit| !unit.is_empty()).collect()
+    }
+
+    /// The words of the item that an element shows, in the order in which they are read.
+    pub(crate) fn told(&self, own: &str) -> String { shown(own).map(|of| self.texts_of(of, false).into_iter().map(words).collect()).unwrap_or_default() }
+
+    /// Whether this is a name for something that the report shows: for an item, or for a place of the body.
+    pub(crate) fn is_content(&self, id: &str) -> bool {
+        let own = self.own(id);
+        (shown(own).is_some() || BODY.contains(&own)) && (designed_name(&self.slide.id, id).is_some() || !designed(self.slide))
+    }
+
+    /// Whether an element that somebody has on this slide, which is as its report makes it, was drawn or copied there. Unless the slide is `settled`, that is, most of it stands where the report puts
+    /// it, it can have an ornament of another design, which has a name that a report gives.
+    pub(crate) fn is_drawn(&self, element: &Element, settled: bool) -> bool {
+        let counts = |word: &str| word.len() < 3 && word.bytes().all(|byte| byte.is_ascii_digit());
+        let given = |own: &str| own.split('-').enumerate().all(|(at, word)| PLACES.contains(&word) || at > 0 && counts(word));
+        let known = element_list(std::slice::from_ref(element)).into_iter().any(|element| self.ids.contains_key(element.bounds().0));
+        let id = element.bounds().0;
+        !known && !is_fixed(id) && !designed_name(&self.slide.id, id).is_some_and(|own| !settled && given(own) || shown(own).is_some())
     }
 
     /// The texts of an item in the order in which they are read, or only those that are the same of it.
@@ -275,9 +309,11 @@ impl<'a> Names<'a> {
         self.was.inside.contains(id) || find(&self.was, made, id).is_some() || shown(self.was.own(id)).is_some_and(|shown| !made.of_item(shown).is_empty())
     }
 
-    /// The element that a former one is now, and whether it has the same name.
+    /// The element that a former one is now, and whether it has the same name. What somebody has drawn is only itself, as long as it is still there.
     pub(crate) fn next(&self, id: &str) -> Option<(&'a Element, bool)> {
+        let stays = |(own, next): &(&Element, &Element)| !self.is_made(id) && says_the_same(own, next) && own.bounds() == next.bounds();
         find(&self.was, &self.now, id).filter(|_| self.is_made(id)).or_else(|| self.piece(&self.now, id).map(|next| (next, false)))
+            .or_else(|| self.was.element(id).zip(self.now.element(id)).filter(stays).map(|(_, next)| (next, true)))
     }
 
     /// The texts of the item that a former element shows, or that element alone, as the report has made them. Somebody can have written other words there since.
@@ -302,7 +338,7 @@ impl<'a> Names<'a> {
     }
 
     /// Whether a group is the same one: a diagram by its definition, and any other one by what it says.
-    fn is_same(&self, group: &Element, to: &Side<'_>, next: &Element) -> bool {
+    pub(crate) fn is_same(&self, group: &Element, to: &Side<'_>, next: &Element) -> bool {
         match (self.was.specs.get(group.bounds().0), to.specs.get(next.bounds().0)) {
             (Some(own), Some(other)) => alike(own, other),
             (None, None) => says_the_same(group, next),

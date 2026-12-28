@@ -116,7 +116,7 @@ fn words(element: &Element, scale: [f64; 4], theme: &Theme) -> Result<Option<Wor
 /// Half a pixel of contact is no contact.
 const TOUCH: f64 = 0.5;
 
-fn overlap(one: [f64; 4], other: [f64; 4]) -> bool { one[0] < other[2] - TOUCH && other[0] < one[2] - TOUCH && one[1] < other[3] - TOUCH && other[1] < one[3] - TOUCH }
+pub(crate) fn overlap(one: [f64; 4], other: [f64; 4]) -> bool { one[0] < other[2] - TOUCH && other[0] < one[2] - TOUCH && one[1] < other[3] - TOUCH && other[1] < one[3] - TOUCH }
 
 /// Whether an area lies inside a shape as a whole.
 fn holds(shape: &Edge, area: [f64; 4]) -> bool {

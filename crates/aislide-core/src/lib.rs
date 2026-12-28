@@ -20,6 +20,7 @@ mod contrast;
 pub mod table_format;
 pub mod report;
 mod report_design;
+mod report_merge;
 mod report_names;
 mod report_pictures;
 mod report_record;

@@ -89,6 +89,13 @@ fn whole(lines: &[RichParagraph]) -> Vec<RichParagraph> {
 /// The words of a text as its author gave them to composing, which ended the lines inside its paragraphs.
 pub(crate) fn authored(element: &Element) -> String { plain_text(&whole(&written(element))) }
 
+/// A text with its paragraphs whole, as if composing had not ended any lines in them.
+pub(crate) fn rejoined(element: &Element) -> Element {
+    let mut next = element.clone();
+    if divided(element) { fill(&mut next, whole(&written(element))); }
+    next
+}
+
 /// A line break inside a paragraph: how many letters of the text stand before it, and the characters on both sides.
 struct Break { at: usize, sides: [Option<char>; 2] }
 

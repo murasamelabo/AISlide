@@ -1,6 +1,6 @@
 ﻿//! What people have set on the slides of a report beside the elements, when some of these slides are made anew: comments, descriptions, the headers of a table and
 //! the reading order. A comment stays on its slide and a setting goes with the name of its element (`report_names`), and the caller is told what has no place any more.
-use crate::{document::Document, model::{element_list, Deck, Element, Issue, Slide}, parts::state::{declared_headers, PartInstance}, report::{beyond_fixed, compile_like, compile_report, designed, is_fixed, Arrangement, CompiledReport, ReportInput, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, report_update::{placeless, Former}, review::{ElementAccessibility, SlideReview}};
+use crate::{document::Document, model::{element_list, Deck, Element, Issue, Slide}, parts::state::{declared_headers, PartInstance}, report::{beyond_fixed, compile_like, designed, is_fixed, Arrangement, CompiledReport, ReportInput, Section}, report_names::{Names, Side}, report_pictures::stated, report_titles::other_words, report_update::{placeless, Former}, review::{ElementAccessibility, SlideReview}};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The slides of a document as its report makes them, which tells what somebody has changed or drawn there. All designs name the same things alike, but a deck that was made without a design has
@@ -14,6 +14,15 @@ pub(crate) fn made(document: &Document, arrangement: Arrangement) -> Option<Comp
     drawn(document, &report, arrangement)
 }
 
+/// `made` in the preset of the design as it comes. The slides looked so if somebody has changed its layouts, its theme or its fonts only since then.
+pub(crate) fn made_at_first(document: &Document) -> Option<CompiledReport> {
+    let mut design = crate::design_presets::unchanged(document.deck.design.as_ref()?)?;
+    crate::canvas::fit_templates(&mut design, (document.deck.width, document.deck.height));
+    let mut document = document.clone();
+    document.deck.design = Some(design);
+    made(&document, Arrangement::Designed)
+}
+
 /// What a report, which has its pictures itself, makes of the slides that a document has for its sections: each in the arrangement that the slide there has, whatever the other slides
 /// have. A section that has no room at the fixed places has no slide where it would stand at them.
 pub(crate) fn drawn(document: &Document, report: &ReportInput, arrangement: Arrangement) -> Option<CompiledReport> {
@@ -25,12 +34,10 @@ pub(crate) fn drawn(document: &Document, report: &ReportInput, arrangement: Arra
     let at_fixed_places = || {
         let mut report = report.clone();
         report.sections.retain(|section| fixed.contains(section.id.as_str()) && beyond_fixed(0, section).is_none());
-        let mut compiled = compile_report(&report).ok()?;
+        let mut compiled = crate::report::at_fixed_places(&report, crate::report::shell(&document.deck)).ok()?;
         // Its slides can have a date, a footer or a number that was switched on for the deck since.
-        let own = std::mem::replace(&mut compiled.deck.design, document.deck.design.clone());
         let slides = 0..compiled.deck.slides.len();
         crate::fields::complete(&mut compiled.deck, slides, |_, template| crate::fields::shows(&document.deck, template), true).ok()?;
-        compiled.deck.design = own;
         Some(compiled)
     };
     let others = if fixed.is_empty() { None } else { at_fixed_places() };
@@ -189,8 +196,15 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
         let declared = |id: &str| parts.iter().filter(|part| part.slide_id == slide.id).find(|part| {
             slide.elements.iter().find(|element| element.bounds().0 == part.element_id).is_some_and(|part| element_list(std::slice::from_ref(part)).iter().any(|element| element.bounds().0 == id))
         }).and_then(|part| declared_headers(&part.spec));
-        for (id, headers) in review.table_headers.iter().filter(|(id, headers)| declared(id) != Some(**headers)) {
-            match now(id) { Some(id) => { own.table_headers.insert(id, *headers); } None => lost.push(format!("the headers of the table {id} {place}")) }
+        for (id, headers) in &review.table_headers {
+            let ours = declared(id) == Some(*headers);
+            match now(id) {
+                // A diagram that somebody has put on the slide is not among those of the report.
+                Some(id) if ours => { own.table_headers.entry(id).or_insert(*headers); }
+                Some(id) => { own.table_headers.insert(id, *headers); }
+                None if ours => {}
+                None => lost.push(format!("the headers of the table {id} {place}")),
+            }
         }
         // Whether somebody has marked an element, or taken its mark away. The report has marked some of its pictures itself, and does so again.
         let as_made = slide_of(made, &slide.id);
@@ -216,6 +230,10 @@ pub(crate) fn carry(document: &Document, made: Option<&CompiledReport>, before: 
                 None if picture.is_some_and(|[words, base64]| own_words(words, &said(base64))) || metadata.title.is_some() || metadata.description.is_some() => { undescribed.insert(id); }
                 None => if marked_by_hand(id, decorative) { lost.push(format!("the mark of {id} as {} decoration {place}{}", if decorative { "a" } else { "no" }, card(id))); }
             }
+        }
+        // What the core has written for a diagram that somebody has put on the slide goes along with that.
+        for (id, metadata) in review.accessibility.iter().filter(|(id, metadata)| metadata.generated && as_made.is_some_and(|slide| element_list(&slide.elements).iter().all(|element| element.bounds().0 != id.as_str()))) {
+            if let Some(id) = kept(id, metadata) { own.accessibility.entry(id).or_insert_with(|| metadata.clone()); }
         }
         let given = |id: &str| review.accessibility.get(id).and_then(|metadata| metadata.description.as_deref().or(metadata.title.as_deref())).or_else(|| known.get(id).map(|[words, _]| *words));
         lost.extend(undescribed.into_iter().map(|id| format!("the description of {id} {place}{}", known_by("", given(id)))));

@@ -288,12 +288,13 @@ pub(crate) fn refresh(parts:&mut [PartInstance],deck:&Deck,origin:Option<&Import
     Ok(())
 }
 
-/// The parts of slides that a changed report has made take the place of what the file has under the same names, whatever somebody has made of that there.
+/// The parts of slides that a changed report has made take the place of what the file has under the same names, whatever somebody has made of that there. One that stays as the document has it
+/// knows its place in the file already.
 pub(crate) fn replace_native(document:&Document,compiled:&mut crate::report::CompiledReport)->Result<()> {
     let crate::report::CompiledReport {deck,parts,..}=compiled;
     let Some(origin)=document.origin.as_ref().filter(|_|!parts.is_empty()) else {return Ok(());};
     let (package,native)=crate::origin_cache::Origin::new(STANDARD.decode(&origin.base64).map_err(|_|Error::Invalid("part origin".into()))?).native()?;
-    for part in parts {
+    for part in parts.iter_mut().filter(|part|part.native_sha256.is_none()) {
         if !native.slides.iter().any(|slide|slide.id==part.slide_id && slide.nodes.contains_key(&part.element_id)) {continue;}
         let Some(element)=deck.slides.iter_mut().find(|slide|slide.id==part.slide_id).and_then(|slide|slide.elements.iter_mut().find(|element|element.bounds().0==part.element_id)) else {continue;};
         explicit_native_padding(element);

@@ -440,13 +440,32 @@ pub fn compile_report_with(report: &ReportInput, options: &CompileOptions) -> Re
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arrangement { Own, Designed, Plain }
 
+/// A deck without its slides.
+pub(crate) fn shell(deck: &Deck) -> Deck {
+    Deck { version: deck.version, title: String::new(), width: deck.width, height: deck.height, slides: Vec::new(), design: deck.design.clone(), embedded_fonts: deck.embedded_fonts.clone(), auxiliary_design: deck.auxiliary_design.clone() }
+}
+
+/// The slides that a report has without a design, on the pages, in the theme and with the fonts of the deck `shell`, which has none yet.
+pub(crate) fn at_fixed_places(report: &ReportInput, shell: Deck) -> Result<CompiledReport> {
+    let mut compiled = compile_report(report)?;
+    crate::canvas::fit_slides(&mut compiled.deck, (shell.width, shell.height));
+    if let Some(design) = shell.design {
+        if design.theme != Default::default() { compiled.deck = crate::design::apply_theme(compiled.deck, design.theme.clone())?; }
+        let previous = compiled.deck.design.replace(design).unwrap_or_default();
+        // The words on the accent color, as in the header of a table, are those of the usual theme so far. Another accent can need dark ones.
+        crate::composition_table::settle_inks(&mut compiled.deck, &previous);
+    }
+    (compiled.deck.embedded_fonts, compiled.deck.auxiliary_design) = (shell.embedded_fonts, shell.auxiliary_design);
+    Ok(compiled)
+}
+
 /// Compiles a report for the pages of a deck that was made from an earlier state of it: in the design that the deck has by now, or in that of
 /// another `preset`, which leaves what was added to the master. Our designs are composed on the usual page, and the slides come from there to the page
 /// of the deck as with `resize_canvas`.
 pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&str>, arrangement: Arrangement) -> Result<CompiledReport> {
     crate::report_pictures::require(report)?;
     let page = (deck.width, deck.height);
-    let mut shell = Deck { version: deck.version, title: String::new(), width: deck.width, height: deck.height, slides: Vec::new(), design: deck.design.clone(), embedded_fonts: deck.embedded_fonts.clone(), auxiliary_design: deck.auxiliary_design.clone() };
+    let mut shell = shell(deck);
     if let Some(preset) = preset.filter(|preset| !deck.design.as_ref().is_some_and(|design| crate::design_presets::is_of(design, preset))) {
         let mut chosen = crate::design_presets::preset(preset)?;
         if deck.design.is_none() { crate::canvas::fit_templates(&mut chosen.design, page); shell.design = Some(chosen.design); }
@@ -467,16 +486,8 @@ pub(crate) fn compile_like(report: &ReportInput, deck: &Deck, preset: Option<&st
     let starter = arrangement == Arrangement::Own && shell.design.as_ref().is_some_and(crate::design_presets::is_plain) && (ours.iter().any(|slide| slide.layout_id.is_none()) || !some_designed);
     let beyond = report.sections.iter().enumerate().filter(|_| starter).find_map(|(index, section)| beyond_fixed(index, section));
     if shell.design.is_none() || starter && beyond.is_none() {
-        let mut compiled = compile_report(report)?;
-        crate::canvas::fit_slides(&mut compiled.deck, page);
-        if let Some(design) = shell.design {
-            if design.theme != Default::default() { compiled.deck = crate::design::apply_theme(compiled.deck, design.theme.clone())?; }
-            let previous = compiled.deck.design.replace(design).unwrap_or_default();
-            // The words on the accent color, as in the header of a table, are those of the usual theme so far. Another accent can need dark ones.
-            crate::composition_table::settle_inks(&mut compiled.deck, &previous);
-            complete(&mut compiled.deck, deck)?;
-        }
-        (compiled.deck.embedded_fonts, compiled.deck.auxiliary_design) = (shell.embedded_fonts, shell.auxiliary_design);
+        let mut compiled = at_fixed_places(report, shell)?;
+        complete(&mut compiled.deck, deck)?;
         return Ok(compiled);
     }
     let plain = arrangement == Arrangement::Plain;

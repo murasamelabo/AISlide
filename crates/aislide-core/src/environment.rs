@@ -325,6 +325,18 @@ fn put(element: &mut Element, value: Value) -> Result<()> {
     Ok(())
 }
 
+/// Takes out of the runs of a text what they do not have in `was`. A run that the file sets as the former layout does would state that look on another layout, but what of it stays there is
+/// settled by then (`text_styles::complete_edits`).
+fn unstated(format: &mut Value, was: &Value) {
+    let paragraphs = format["paragraphs"].as_array_mut().into_iter().flatten().enumerate();
+    for (at, paragraph) in paragraphs {
+        for (run, own) in paragraph["runs"].as_array_mut().into_iter().flatten().enumerate() {
+            let was = &was["paragraphs"][at]["runs"][run]["style"];
+            if let Some(style) = own["style"].as_object_mut() { style.retain(|name, _| was.get(name).is_some_and(|was| !was.is_null())); }
+        }
+    }
+}
+
 /// Gives the elements of `target` that are as in `was` what they are in `now`. `edited` has them before the edit: what an edit gave them stays.
 fn carry(target: &mut [Element], edited: Option<&[Element]>, was: &[Element], now: &[Element], kind: Kind) -> Result<()> {
     fn all(elements: &[Element]) -> BTreeMap<&str, &Element> { element_list(elements).into_iter().map(|element| (element.bounds().0, element)).collect() }
@@ -334,7 +346,8 @@ fn carry(target: &mut [Element], edited: Option<&[Element]>, was: &[Element], no
         let (Some(was), Some(now)) = (was.get(id.as_str()), now.get(id.as_str())) else { return Ok(()) };
         let inherits = matches!(element, Element::Text { format, .. } if format.inherit_layout);
         if kind == Kind::Moved && inherits || kind == Kind::Inheriting && !inherits { return Ok(()); }
-        let (was, now) = (value(was)?, value(now)?);
+        let (was, mut now) = (value(was)?, value(now)?);
+        if kind == Kind::Inheriting { if let Some(format) = now.get_mut("format") { unstated(format, &was["format"]); } }
         if was == now { return Ok(()); }
         let before = edited.get(id.as_str()).map(|element| value(element)).transpose()?;
         let mut next = value(element)?;

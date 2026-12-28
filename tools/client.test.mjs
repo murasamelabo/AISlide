@@ -719,7 +719,7 @@ test('what cannot be read beside the document of an answer does not undo an edit
   const changed = { ...first, revision: 1, hash: 'b'.repeat(64) };
   let reads = 0;
   const locked = (value, ...names) => Object.defineProperties({ ...value }, Object.fromEntries(names.map(name => [name, { enumerable: true, get() { reads += 1; throw new Error('Metadata accessor'); } }])));
-  const everything = ['diagnostics', 'render_warnings', 'removed', 'dropped_review', 'text_replace', 'publication', 'warnings', 'issues', 'slides', 'overwritten', 'successors'];
+  const everything = ['diagnostics', 'render_warnings', 'removed', 'dropped_review', 'text_replace', 'publication', 'warnings', 'issues', 'slides', 'overwritten', 'kept_edits', 'successors'];
   const redesigns = ['update_design', 'apply_theme', 'set_master_theme', 'apply_design_preset'];
   const edits = {
     transact: [[]], applyOperations: [[]], updateNotes: ['slide-1', 'Synthetic notes'], updateDesign: [{}], applyTheme: [{}], setMasterTheme: ['master', {}], applyDesignPreset: ['trust'], setDesignField: [{}],
@@ -2345,8 +2345,15 @@ test('a deck from an outline keeps its report, and a changed report makes the sl
   const later = structuredClone(opened.document.report);
   later.sections[0].title = 'Synthetic plan, second edition';
   const others = opened.document.deck.slides.slice(1);
+  // Where the report says the same as before, the edit stays, and the answer names it.
+  const noted = structuredClone(opened.document.report);
+  noted.period = 'February 2027';
+  const stays = await opened.updateReport(noted);
+  assert.deepEqual([stays.slides.remade, stays.overwritten, stays.keptEdits], [['s1'], [], [{ slide_id: 's1', element_id: cover.id, what: 'text', was: 'A plan by hand' }]]);
+  assert.ok(stays.issues.some(({ code, severity }) => code === 'SLIDE_EDITS_KEPT' && severity === 'info'));
+  await opened.undo();
   const edited = await opened.updateReport(later);
-  assert.deepEqual([edited.slides.remade, edited.overwritten], [['s1'], [{ slide_id: 's1', element_id: cover.id, what: 'text', was: 'A plan by hand' }]]);
+  assert.deepEqual([edited.slides.remade, edited.overwritten, edited.keptEdits], [['s1'], [{ slide_id: 's1', element_id: cover.id, what: 'text', was: 'A plan by hand' }], []]);
   assert.ok(edited.issues.some(({ code, message }) => code === 'SLIDE_EDITS_REPLACED' && message.includes('slide 1 "Synthetic plan" (text "A plan by hand")')));
   assert.deepEqual(edited.document.deck.slides.slice(1), others);
   await opened.undo();
@@ -2381,7 +2388,7 @@ test('a changed report tells a caller who asks for it which slide and which elem
   // Neither the request nor the answer has them unasked.
   for (const options of [{}, { designPreset: 'trust' }, { successors: false }]) {
     const updated = await session.updateReport(changed, { ...options, remove });
-    assert.deepEqual([Object.keys(updated).sort(), 'successors' in sent.at(-1)], [['document', 'issues', 'overwritten', 'slides'], false]);
+    assert.deepEqual([Object.keys(updated).sort(), 'successors' in sent.at(-1)], [['document', 'issues', 'keptEdits', 'overwritten', 'slides'], false]);
     await session.undo();
   }
   const updated = await session.updateReport(changed, { successors: true, remove });

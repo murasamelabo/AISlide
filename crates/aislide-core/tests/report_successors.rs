@@ -1,6 +1,6 @@
 ﻿//! Where a comment on each element of a slide belongs, after a change of the report has made the slide anew. Whoever keeps something about the elements outside of the
 //! presentation, as a review does with its comments, finds them again that way. At a wrong place a comment is worse than one that is named as gone, so an element
-//! has no successor where its item is gone, and neither has one that somebody has drawn.
+//! has no successor where its item is gone. What somebody has drawn stays on the slide and is what it was.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use report_ids::execute_request;
 use serde_json::{json, Value};
@@ -174,7 +174,7 @@ fn an_element_is_known_after_an_edit_by_hand() {
     let flow = json!({"title": "Flow", "layout": "diagram", "graph": {"nodes": [{"id": "a", "label": "Documents"}, {"id": "b", "label": "Index"}, {"id": "c", "label": "Answers"}], "edges": [{"id": "ab", "source": "a", "target": "b"}, {"id": "bc", "source": "b", "target": "c"}]}});
     let document = made(&flow, Some("trust"));
     let more = edited(&document, json!({"op": "apply_graph", "id": document["parts"][0]["element_id"], "operations": [{"op": "put_node", "node": {"id": "d", "label": "Archive", "x": 400, "y": 260}}]}));
-    expect("a box more", &more, &changed(&more, &sourced(&flow), None), &[["(group primary)", "(group primary)"], ["Documents", "Documents"], ["Index", "Index"], ["Answers", "Answers"], ["Archive", ""], ["(connector ab)", "(connector ab)"], ["(connector bc)", "(connector bc)"]]);
+    expect("a box more", &more, &changed(&more, &sourced(&flow), None), &[["(group primary)", "(group primary)"], ["Documents", "Documents"], ["Index", "Index"], ["Answers", "Answers"], ["Archive", "Archive"], ["(connector ab)", "(connector ab)"], ["(connector bc)", "(connector bc)"]]);
 
     // Another word for a box in the editor, and in the report a box more in front. The one with another word is the same one by its ID.
     let spec: Value = serde_json::from_str(&document["parts"][0]["spec"].to_string().replace("\"Index\"", "\"Guide\"")).unwrap();
@@ -197,10 +197,10 @@ fn an_element_is_known_after_an_edit_by_hand() {
     let output = changed(&fewer, &named(&[storage, ["Titles", "They are the same"], access], "columns"), None);
     expect("a card less", &fewer, &output, &[["Names Versions look alike", "Titles They are the same"], ["Access Two days", "Access Two days"]]);
 
-    // Two cards whose words have changed their places on the slide alone. Each of them is still the one of its item.
+    // Two cards whose words have changed their places on the slide alone. They stay so, and each of them is still the one of its item.
     let turned = write(&write(&document, &of(&document, "Storage"), "Names\nVersions look alike"), &of(&document, "Names"), "Storage\nMany places");
     let output = changed(&turned, &sourced(&named(&[storage, names, access], "columns")), None);
-    expect("words that have changed their places", &turned, &output, &[["Names Versions look alike", "Storage Many places"], ["Storage Many places", "Names Versions look alike"]]);
+    expect("words that have changed their places", &turned, &output, &[["Names Versions look alike", "Names Versions look alike"], ["Storage Many places", "Storage Many places"]]);
     // The slide of an unchanged section stays, and so does everything on it, also what somebody has drawn there.
     let own = drawn(&turned, "note", json!({"type": "text", "text": "Ask the teams", "font_size": 18, "color": "202525", "bold": false}));
     let output = changed(&own, &named(&[storage, names, access], "columns"), None);
@@ -208,24 +208,25 @@ fn an_element_is_known_after_an_edit_by_hand() {
     expect("the same section", &own, &output, &[["Names Versions look alike", "Names Versions look alike"], ["Ask the teams", "Ask the teams"]]);
 }
 
-/// What somebody has drawn was never in the report. So nothing on the new slide is the same, and nothing that the report had loses its place to it.
+/// What somebody has drawn was never in the report. It stays on the slide and is only itself, and nothing that the report had loses its place to it. A text that has the name of the message is gone
+/// where the report brings one.
 #[test]
-fn what_somebody_has_drawn_has_no_successor() {
+fn what_somebody_has_drawn_is_its_own_successor() {
     let chart = |values: [u32; 2]| json!({"kind": "column", "categories": ["Q1", "Q2"], "series": [{"name": "Sales", "values": values}]});
     let sales = json!({"title": "Sales", "layout": "statement", "body": ["They grow"]});
     let document = drawn(&made(&sales, Some("trust")), "mine", with(chart([5, 6]), json!({"type": "chart"})));
     let output = changed(&document, &with(sales, json!({"layout": "chart", "chart": chart([1, 2])})), None);
-    expect("a chart where the report has one later", &document, &output, &[["(chart mine)", ""], ["They grow", "They grow"]]);
+    expect("a chart where the report has one later", &document, &output, &[["(chart mine)", "(chart mine)"], ["They grow", "They grow"]]);
 
     let cities = |sales: &str| json!({"title": "Cities", "layout": "table", "rows": [["City", "Sales"], ["Tokyo", sales]]});
     let document = drawn(&made(&cities("120"), Some("trust")), "mine", json!({"type": "table", "rows": [["a", "b"], ["c", "d"]], "font_size": 14}));
     let output = changed(&document, &with(cities("130"), json!({"body": ["Tokyo first"]})), None);
-    expect("a table beside the one of the report", &document, &output, &[["(table mine)", ""], ["(table primary)", "(table primary)"]]);
+    expect("a table beside the one of the report", &document, &output, &[["(table mine)", "(table mine)"], ["(table primary)", "(table primary)"]]);
 
     let note = |text: &str| json!({"type": "text", "text": text, "font_size": 18, "color": "202525", "bold": false});
     let document = drawn(&drawn(&made(&columns(&NAMES[..3]), Some("trust")), "s1-message", note("Ask the teams")), "copy", note("Order says why."));
     let output = changed(&document, &with(columns(&NAMES[..4]), json!({"body": ["Storage first"]})), None);
-    expect("a note with the name of a message", &document, &output, &[["Ask the teams", ""], ["Order says why.", ""]]);
+    expect("a note with the name of a message", &document, &output, &[["Ask the teams", ""], ["Order says why.", "Order says why."]]);
 }
 
 /// The author of a graph gives its boxes and arrows names. These tell what each of them is, whatever it says, where an arrow leads and whether they only count the boxes.
@@ -312,7 +313,7 @@ fn an_icon_stays_with_its_card() {
     }
 }
 
-/// A copy of a diagram, also one behind it, has the same entries. Each element of the report stays its own one, in other words as well, and none of the copy takes its place.
+/// A copy of a diagram, also one behind it, has the same entries. Each element of the report stays its own one, in other words as well, and so does each one of the copy.
 #[test]
 fn a_copy_takes_nothing_from_the_entries_of_the_report() {
     let document = made(&agenda(&NAMES[..3]), Some("trust"));
@@ -328,17 +329,19 @@ fn a_copy_takes_nothing_from_the_entries_of_the_report() {
     let own: Vec<&str> = elements(&document).into_iter().map(id).filter(|name| name.starts_with(&within)).collect();
     assert!(own.len() > 6, "{own:?}");
     for name in own { assert_eq!(successors[name], *name); }
-    assert!(!successors.keys().any(|name| name.starts_with("copy")), "{successors:?}");
+    let copy: Vec<_> = successors.iter().filter(|(name, _)| name.starts_with("copy")).collect();
+    assert!(copy.len() > 6 && copy.iter().all(|(name, next)| *next == name.as_str()), "{copy:?}");
 }
 
-/// A text that somebody has written on the slide is none that the report has made, whatever it is called and even if it says the same as one that is gone.
+/// A text that somebody has written on the slide is none that the report has made, whatever it is called and even if it says the same as one that was taken off. It stays, and that one stays away.
 #[test]
-fn a_text_that_is_named_like_the_title_of_a_list_is_nobodys_successor() {
+fn a_text_that_is_named_like_the_title_of_a_list_is_only_itself() {
     let sales = |title: &str| json!({"title": title, "layout": "statement", "body": ["They grow"]});
     let document = made(&sales("Sales"), Some("trust"));
     let statement = elements(&document).into_iter().find(|element| told(element) == "They grow").map(|element| id(element).to_owned()).unwrap();
     let fewer = edited(&document, json!({"op": "edit_elements", "operations": [{"op": "remove", "id": statement}]}));
     let own = drawn(&fewer, "note.title", json!({"type": "text", "text": "They grow", "font_size": 20, "color": "1F2937", "bold": false}));
     let output = changed(&own, &sales("Our sales"), None);
-    assert!(goes("a text by hand", &own, &output).contains(&["They grow".to_owned(), String::new()]), "{}", output["successors"]);
+    assert!(goes("a text by hand", &own, &output).contains(&["They grow".to_owned(), "They grow".to_owned()]), "{}", output["successors"]);
+    assert_eq!(elements(&output["document"]).into_iter().filter(|element| told(element) == "They grow").count(), 1);
 }
