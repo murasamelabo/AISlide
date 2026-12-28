@@ -1,4 +1,5 @@
-﻿//! What an edit takes out of a presentation leaves the file with it: the numbers of a chart, its workbook, a picture, a comment (issue 214).
+﻿//! What an edit takes out of a presentation leaves the file with it: the numbers of a chart, its workbook, a picture, a comment (issue 214). So does what the file
+//! says about the former slides beside them: the picture of the first one, the list of titles and the authors of comments (issue 225).
 
 use aislide_core::{document::{self, Document}, editing::{self, SlideOperation}, execute_request, package::Package, review::{self, InspectionCategory}};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -6,6 +7,11 @@ use serde_json::{json, Value};
 
 const SECRET: &str = "731987";
 const RELS: &str = "ppt/slides/_rels/slide1.xml.rels";
+const PICTURE: &str = "docProps/thumbnail.jpeg";
+const PROPERTIES: &str = "docProps/app.xml";
+/// What PowerPoint has saved (`powerpoint_files.rs`): seven slides, of which the last one has no title.
+const SAVED: &[u8] = include_bytes!("fixtures/powerpoint/saved.pptx");
+const REARRANGED: &[u8] = include_bytes!("fixtures/powerpoint/rearranged.pptx");
 
 fn png(shade: u8) -> String {
     let mut buffer = std::io::Cursor::new(Vec::new());
@@ -220,4 +226,214 @@ fn a_chart_with_more_values_than_can_be_read_stops_nothing() {
     let package = Package::open(saved).unwrap();
     let kept = package.parts().iter().filter(|(_, data)| data.windows(18).any(|window| window == b"<c:pt idx=\"39999\">")).count();
     assert_eq!(kept, 1, "the copy has its chart, the removed slide has none");
+}
+
+/// The file with a picture of its first slide, as PowerPoint saves one.
+fn with_picture(bytes: &[u8]) -> Vec<u8> {
+    let bytes = edited(bytes, |path, xml| match path {
+        "_rels/.rels" => xml.replace("</Relationships>", "<Relationship Id=\"picture\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail\" Target=\"docProps/thumbnail.jpeg\"/></Relationships>"),
+        "[Content_Types].xml" => xml.replace("</Types>", "<Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/></Types>"),
+        _ => xml,
+    });
+    let mut parts = Package::open(bytes).unwrap().parts().clone();
+    parts.insert(PICTURE.into(), b"SYNTHETIC PICTURE".to_vec());
+    Package::from_parts(parts).unwrap().save().unwrap()
+}
+
+fn has_picture(bytes: &[u8]) -> bool {
+    let package = Package::open(bytes.to_vec()).unwrap();
+    let there = package.part(PICTURE).is_ok();
+    assert_eq!(package.text("_rels/.rels").unwrap().contains("thumbnail"), there);
+    there
+}
+
+/// The headings with their counts, and the entries of the list of titles.
+fn listed(bytes: &[u8]) -> (Vec<String>, Vec<String>) {
+    let package = Package::open(bytes.to_vec()).unwrap();
+    let parsed = roxmltree::Document::parse(package.text(PROPERTIES).unwrap()).unwrap();
+    let values = |list: &str| {
+        let Some(list) = parsed.descendants().find(|node| node.tag_name().name() == list) else { return Vec::new() };
+        let values: Vec<_> = list.descendants().filter(|node| ["lpstr", "i4"].contains(&node.tag_name().name())).map(|node| node.text().unwrap().to_owned()).collect();
+        assert_eq!(list.first_element_child().unwrap().attribute("size"), Some(values.len().to_string().as_str()));
+        values
+    };
+    (values("HeadingPairs"), values("TitlesOfParts"))
+}
+
+fn details(document: &Document) -> Vec<String> { review::inspect_document(document).unwrap().file_details }
+
+fn change(document: &Document, mut request: Value) -> Document {
+    request["document"] = serde_json::to_value(document).unwrap();
+    if request["op"] != "transaction" { request["expected_revision"] = json!(document.revision); }
+    serde_json::from_value(execute_request(request).unwrap()["document"].clone()).unwrap()
+}
+
+#[test]
+fn the_picture_of_the_first_slide_goes_when_it_shows_something_else() {
+    let shape = |id: &str| json!({"type":"rect","id":id,"x":40,"y":180,"width":300,"height":150,"fill":"008800"});
+    let mut first = slide("one", json!([shape("box"), picture("logo", 10)]));
+    first["notes"] = json!("Synthetic notes");
+    let bytes = with_picture(&exported(json!([first, slide("two", json!([shape("other"), shape("third")]))])));
+    let opened = open(&bytes);
+    let ids: Vec<String> = opened.deck.slides.iter().map(|slide| slide.id.clone()).collect();
+    assert_eq!(save(&opened), bytes, "without an edit the file stays as it is");
+    assert_eq!(details(&opened), ["thumbnail"]);
+    let comment = json!({"id":"note","author":"Synthetic reviewer","initials":"SR","timestamp":"2026-09-17T10:15:00Z","text":"Synthetic remark"});
+    let replaced = |path: &str, value: &str| change(&opened, json!({"op":"transaction","transaction":{"expected_revision":opened.revision,"expected_hash":opened.hash,"operations":[{"op":"replace","path":path,"value":value}]}}));
+    for (name, document, stays) in [
+        ("another slide", apply(&opened, json!([{"op":"remove_elements","slide_id":ids[1],"ids":["other"]}])), true),
+        ("the notes", apply(&opened, json!([{"op":"update_notes","slide_id":ids[0],"notes":"Other notes"}])), true),
+        ("a comment", change(&opened, json!({"op":"add_comment","slide_id":ids[0],"comment":comment})), true),
+        ("the last slide removed", slides(&opened, &[removed(&ids[1])]), true),
+        ("an object", apply(&opened, json!([{"op":"remove_elements","slide_id":ids[0],"ids":["box"]}])), false),
+        ("another first slide", slides(&opened, &[SlideOperation::Move { slide_id: ids[1].clone(), index: 0 }]), false),
+        ("the first slide removed", slides(&opened, &[removed(&ids[0])]), false),
+        ("the theme", replaced("/deck/design/theme/colors/accent1", "112233"), false),
+        ("the layout", replaced("/deck/design/layouts/0/background", "112233"), false),
+        ("the size of the page", change(&opened, json!({"op":"resize_canvas","width":1600,"height":900,"mode":"keep"})), false),
+    ] {
+        let saved = save(&document);
+        assert_eq!(has_picture(&saved), stays, "{name}");
+        assert_eq!(details(&document).contains(&"thumbnail".to_owned()), stays, "{name}");
+        sound(&saved);
+        assert_eq!(save(&open(&saved)), saved, "{name}");
+    }
+    let cleaned = clean(&opened, &[InspectionCategory::Definition]);
+    assert!(!has_picture(&cleaned), "a clean copy never has it");
+    sound(&cleaned);
+}
+
+#[test]
+fn the_list_of_titles_has_those_of_the_slides() {
+    let saved = open(SAVED);
+    assert_eq!(details(&saved), ["slide_titles"]);
+    let own = |numbers: &[usize]| {
+        let all = ["1 手順（このスライドは触らない）", "2 動かすスライド", "3 消すスライド", "4 複製するスライド", "5 題名を直すスライド", "6 触らないスライド（グラフ）"];
+        numbers.iter().map(|number| all[number - 1].to_owned()).collect::<Vec<_>>()
+    };
+    let with = |mut titles: Vec<String>, at: usize, title: &str| { titles.insert(at, title.into()); titles };
+    let retitled = json!([{"op":"set_rich_text","slide_id":"slide-5","id":"s5-title","paragraphs":[{"runs":[{"text":"5 新しい <題名>"}]},{"runs":[{"text":"その続き"}]}]}]);
+    for (name, bytes, titles) in [
+        ("slide removed", save(&slides(&saved, &[removed("slide-3")])), with(own(&[1, 2, 4, 5, 6]), 5, "Slide 6")),
+        ("slide moved", save(&slides(&saved, &[SlideOperation::Move { slide_id: "slide-2".into(), index: 6 }])), with(own(&[1, 3, 4, 5, 6, 2]), 5, "Slide 6")),
+        ("title changed", save(&apply(&saved, retitled)), with(with(own(&[1, 2, 3, 4, 6]), 4, "5 新しい <題名> その続き"), 6, "Slide 7")),
+        ("clean copy", clean(&saved, &[InspectionCategory::Definition]), with(own(&[1, 2, 3, 4, 5, 6]), 6, "Slide 7")),
+    ] {
+        assert_eq!(listed(&bytes), (vec!["スライド タイトル".to_owned(), titles.len().to_string()], titles), "{name}: no fonts and themes either");
+        sound(&bytes);
+        let again = open(&bytes);
+        assert_eq!(save(&again), bytes, "{name}");
+        // The list that AISlide writes has a form that it knows.
+        let last = again.deck.slides.last().unwrap().id.clone();
+        assert_eq!(listed(&save(&slides(&again, &[removed(&last)]))).1.len(), again.deck.slides.len() - 1, "{name}");
+    }
+    let rearranged = open(REARRANGED);
+    assert_eq!(listed(&clean(&rearranged, &[InspectionCategory::Definition])).1[..5], listed(REARRANGED).1[3..8], "the titles are those that PowerPoint lists");
+}
+
+#[test]
+fn a_list_of_titles_in_another_form_goes() {
+    for (name, from, to) in [
+        ("another number of slides", "<vt:i4>7</vt:i4>", "<vt:i4>6</vt:i4>"),
+        ("no number", "<vt:i4>7</vt:i4>", "<vt:lpstr>many</vt:lpstr>"),
+        ("one list alone", "HeadingPairs>", "Synthetic>"),
+    ] {
+        let file = edited(SAVED, |path, xml| if path == PROPERTIES { xml.replace(from, to) } else { xml });
+        let opened = open(&file);
+        assert_eq!(save(&opened), file, "{name}");
+        for bytes in [save(&slides(&opened, &[removed("slide-3")])), clean(&opened, &[InspectionCategory::Definition])] {
+            assert_eq!(listed(&bytes), (Vec::new(), Vec::new()), "{name}");
+            assert!(Package::open(bytes.clone()).unwrap().text(PROPERTIES).unwrap().contains("<Application>Microsoft Office PowerPoint</Application>"), "{name}");
+            sound(&bytes);
+            assert_eq!(details(&open(&bytes)), Vec::<String>::new(), "{name}");
+        }
+    }
+    let unread = edited(SAVED, |path, xml| if path == PROPERTIES { "3 消すスライド".into() } else { xml });
+    let bytes = save(&slides(&open(&unread), &[removed("slide-3")]));
+    assert!(Package::open(bytes.clone()).unwrap().part(PROPERTIES).is_err());
+    sound(&bytes);
+}
+
+#[test]
+fn the_list_of_link_addresses_goes() {
+    const ADDRESS: &str = "https://example.com/former-address";
+    let links = format!("<HLinks><vt:vector size=\"6\" baseType=\"variant\">{}<vt:variant><vt:lpwstr>{ADDRESS}</vt:lpwstr></vt:variant><vt:variant><vt:lpwstr/></vt:variant></vt:vector></HLinks>", "<vt:variant><vt:i4>0</vt:i4></vt:variant>".repeat(4));
+    let beside = edited(SAVED, |path, xml| if path == PROPERTIES { xml.replace("</TitlesOfParts>", &format!("</TitlesOfParts>{links}")) } else { xml });
+    let alone = edited(&beside, |path, xml| match (path == PROPERTIES, xml.find("<HeadingPairs>"), xml.find("<HLinks>")) {
+        (true, Some(start), Some(end)) => format!("{}{}", &xml[..start], &xml[end..]),
+        _ => xml,
+    });
+    for (name, file, titles) in [("beside the titles", beside, [6, 7]), ("alone", alone, [0, 0])] {
+        let opened = open(&file);
+        assert_eq!((save(&opened), holding(&file, ADDRESS)), (file.clone(), vec![PROPERTIES.to_owned()]), "{name}");
+        for (bytes, titles) in [save(&slides(&opened, &[removed("slide-3")])), clean(&opened, &[InspectionCategory::Definition])].into_iter().zip(titles) {
+            assert_eq!(holding(&bytes, ADDRESS), Vec::<String>::new(), "{name}");
+            assert_eq!(listed(&bytes).1.len(), titles, "{name}");
+            sound(&bytes);
+            assert_eq!(save(&open(&bytes)), bytes, "{name}");
+        }
+    }
+}
+
+#[test]
+fn an_author_goes_with_the_last_comment() {
+    const NAMES: [&str; 2] = ["Synthetic Reviewer A", "Synthetic Reviewer B"];
+    let deck = open(&exported(json!([slide("one", json!([])), slide("two", json!([]))]))).deck;
+    let id = deck.slides[0].id.clone();
+    let (mut legacy, mut modern) = (deck.clone(), deck);
+    for (index, name) in NAMES.iter().enumerate() {
+        let comment = json!({"id":format!("note-{index}"),"author":name,"initials":"SR","timestamp":"2026-09-17T10:15:00Z","text":"Synthetic remark"});
+        legacy = aislide_core::comments::add(&legacy, &id, serde_json::from_value(comment).unwrap()).unwrap();
+        let thread = json!({"type":"create","anchor":{"kind":"unknown"},"draft":{"author_name":name,"created":"2026-09-17T10:15:00Z","body":[{"runs":[{"text":"Synthetic remark"}]}]}});
+        modern = aislide_core::comments::modern::apply(&modern, &id, serde_json::from_value(thread).unwrap()).unwrap();
+    }
+    for (kind, deck) in [("legacy", legacy), ("modern", modern)] {
+        let bytes = aislide_core::pptx::export_pptx(&deck).unwrap();
+        let mut document = open(&bytes);
+        assert_eq!(details(&document), ["comment_authors"], "{kind}");
+        for (index, name) in NAMES.iter().enumerate() {
+            assert_eq!(holding(&save(&document), name).len(), 1, "{kind}");
+            let review = document.deck.slides[0].review.clone().unwrap();
+            document = match review.modern_threads {
+                Some(threads) => change(&document, json!({"op":"modern_comment","slide_id":id,"operation":{"type":"remove","comment_id":threads[0].id}})),
+                None => change(&document, json!({"op":"remove_comment","slide_id":id,"comment_id":review.comments[0].id})),
+            };
+            let saved = save(&document);
+            assert_eq!(holding(&saved, name), Vec::<String>::new(), "{kind}");
+            sound(&saved);
+            let again = open(&saved);
+            assert_eq!(save(&again), saved, "{kind}");
+            let left = again.deck.slides[0].review.as_ref().map_or(0, |review| review.comments.len() + review.modern_threads.as_ref().map_or(0, Vec::len));
+            assert_eq!(left, NAMES.len() - 1 - index, "{kind}");
+        }
+        let saved = save(&document);
+        let package = Package::open(saved.clone()).unwrap();
+        assert!(!package.parts().keys().any(|path| path.to_ascii_lowercase().contains("author") || path.starts_with("ppt/comments/")), "{kind}");
+        assert!(!package.text("ppt/slides/slide1.xml").unwrap().contains("commentRel"), "{kind}");
+        assert_eq!(details(&document), Vec::<String>::new(), "{kind}");
+        // Somebody can comment again.
+        let comment = json!({"id":"again","author":NAMES[0],"initials":"SR","timestamp":"2026-09-17T10:15:00Z","text":"Synthetic remark"});
+        assert_eq!(holding(&save(&change(&open(&saved), json!({"op":"add_comment","slide_id":id,"comment":comment}))), NAMES[0]).len(), 1, "{kind}");
+    }
+}
+
+#[test]
+fn authors_that_the_file_already_had_without_a_comment_go_with_an_edit_and_a_clean_copy() {
+    let deck = open(&exported(json!([slide("one", json!([picture("logo", 10)])), slide("two", json!([]))]))).deck;
+    let id = deck.slides[0].id.clone();
+    let comment = serde_json::from_value(json!({"id":"note","author":"Synthetic Reviewer","initials":"SR","timestamp":"2026-09-17T10:15:00Z","text":"Synthetic remark"})).unwrap();
+    let bytes = aislide_core::pptx::export_pptx(&aislide_core::comments::add(&deck, &id, comment).unwrap()).unwrap();
+    let left = edited(&bytes, |path, xml| match (path.starts_with("ppt/comments/"), xml.find("<p:cm "), xml.rfind("</p:cm>")) {
+        (true, Some(start), Some(end)) => format!("{}{}", &xml[..start], &xml[end + "</p:cm>".len()..]),
+        _ => xml,
+    });
+    let opened = open(&left);
+    assert_eq!((save(&opened), details(&opened)), (left.clone(), vec!["comment_authors".to_owned()]));
+    for bytes in [clean(&opened, &[InspectionCategory::Definition]), save(&apply(&opened, json!([{"op":"remove_elements","slide_id":id,"ids":["logo"]}])))] {
+        assert_eq!(holding(&bytes, "Synthetic Reviewer"), Vec::<String>::new());
+        sound(&bytes);
+        open(&bytes);
+    }
+    let kept = clean(&open(&bytes), &[InspectionCategory::Definition]);
+    assert_eq!(holding(&kept, "Synthetic Reviewer").len(), 1, "the author of a comment that stays is named");
 }

@@ -1,6 +1,6 @@
 ﻿use crate::{Error, Result, model::{Slide, element_list, valid_text}};
 use serde::{Deserialize, Serialize};
-use crate::package_use::{relationships, remove_parts, remove_unused_hyperlinks, Relationship};
+use crate::package_use::{relationships, remove_parts, Relationship};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -503,7 +503,13 @@ pub struct InspectionFinding {
 pub struct PersonalDataCandidate { pub rule: String, pub scope: String, pub surface: String, pub count: usize, pub locations: Vec<Vec<usize>>, pub masked_value: String }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct InspectionReport { pub findings: Vec<InspectionFinding>, pub candidates: Vec<PersonalDataCandidate>, pub candidate_scan_truncated: bool, pub limitations: Vec<String>, pub complete_personal_data_detection: bool }
+pub struct InspectionReport {
+    pub findings: Vec<InspectionFinding>,
+    /// What the file as it would be exported now says about the slides beside them: `thumbnail`, `slide_titles`, `comment_authors` (`former_content`). None is a
+    /// category: every clean copy is without the first and has the others only as the slides are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub file_details: Vec<String>,
+    pub candidates: Vec<PersonalDataCandidate>, pub candidate_scan_truncated: bool, pub limitations: Vec<String>, pub complete_personal_data_detection: bool,
+}
 
 #[derive(Default)]
 struct CandidateScan {
@@ -862,7 +868,7 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
         if !slide.notes.is_empty() { found.entry(Notes).or_default().insert(format!("document/deck/slides/{index}/notes")); }
         for position in 0..slide.review.as_ref().map_or(0, |review| review.comments.len()) { found.entry(Comments).or_default().insert(format!("document/deck/slides/{index}/review/comments/{position}")); }
     }
-    let mut aislide_provenance = false;
+    let (mut aislide_provenance, mut file_details) = (false, Vec::new());
     let managed_parts = document.parts.len();
     let stale_parts = document.parts.iter().filter(|part| part.stale).count();
     let mut packages = vec![("current", current_package(document)?)];
@@ -870,6 +876,7 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
     for (scope, package) in packages {
         candidates.package(&package, if scope == "current" { "current_deck" } else { "embedded_origin" }, scope == "current")?;
         let relations = relationships(&package, true)?; let reached = crate::package_use::shown(&package, &relations, &BTreeSet::new())?;
+        if scope == "current" { file_details = crate::former_content::details(&package, &relations); }
         let records = crate::provenance::parts_of_records(&package)?;
         aislide_provenance |= !records.is_empty();
         for (path, kind) in content_types(&package)? {
@@ -890,7 +897,7 @@ fn inspect_document_inner(document: &crate::document::Document) -> Result<Inspec
             report_sections: document.report.as_ref().filter(|_| definition).map_or(0, |report| report.sections.len()),
         }
     }).collect();
-    Ok(InspectionReport { findings, candidates: candidates.entries.into_values().collect(), candidate_scan_truncated: candidates.truncated, limitations: ["Candidates require manual review; email, formatted phone and personal-property rules are not proof of personal data or completeness", "Numeric locations and Unicode-scalar offsets are scope-local; matched values and paths are never returned", "Current deck and embedded origin are scanned separately; history and recovery snapshots retain previous content", "The scan is bounded to 8 MiB of text and 4096 candidate locations; no OCR or embedded binary inspection", "Off-slide covers wholly outside, unrotated top-level objects; invisible covers native hidden top-level objects", "External relationships are inspected as metadata only; no targets are fetched or executed", "What another version of AISlide recorded in the presentation is counted as definition but not scanned; an unchanged export keeps it, and the first edit or a clean copy removes it", "The report can have words, numbers and pictures that were changed on the slides since or that no slide shows", "The names of the slides and the title in the properties of the file can have words that no slide shows; a clean copy without the definition only replaces those that are titles of the report"].map(str::to_owned).to_vec(), complete_personal_data_detection: false })
+    Ok(InspectionReport { findings, file_details, candidates: candidates.entries.into_values().collect(), candidate_scan_truncated: candidates.truncated, limitations: ["Candidates require manual review; email, formatted phone and personal-property rules are not proof of personal data or completeness", "Numeric locations and Unicode-scalar offsets are scope-local; matched values and paths are never returned", "Current deck and embedded origin are scanned separately; history and recovery snapshots retain previous content", "The scan is bounded to 8 MiB of text and 4096 candidate locations; no OCR or embedded binary inspection", "Off-slide covers wholly outside, unrotated top-level objects; invisible covers native hidden top-level objects", "External relationships are inspected as metadata only; no targets are fetched or executed", "What another version of AISlide recorded in the presentation is counted as definition but not scanned; an unchanged export keeps it, and the first edit or a clean copy removes it", "The report can have words, numbers and pictures that were changed on the slides since or that no slide shows", "The names of the slides and the title in the properties of the file can have words that no slide shows; a clean copy without the definition only replaces those that are titles of the report"].map(str::to_owned).to_vec(), complete_personal_data_detection: false })
 }
 
 fn remove_shapes(package: &mut crate::package::Package, selected: &BTreeSet<InspectionCategory>, document: &crate::document::Document) -> Result<BTreeSet<(String, String)>> {
@@ -917,10 +924,11 @@ fn remove_shapes(package: &mut crate::package::Package, selected: &BTreeSet<Insp
     Ok(removed)
 }
 
-fn remove_modern_links(package: &mut crate::package::Package) -> Result<()> {
+/// Takes the names of modern comments off the slides: those that `gone` picks by the slide and the number of the relationship.
+pub(crate) fn remove_modern_links(package: &mut crate::package::Package, gone: impl Fn(&str, &str) -> bool) -> Result<()> {
     for path in crate::pptx::slide_paths(package)? {
         let xml = package.text(&path)?.to_owned(); let parsed = crate::pptx::parse(&xml)?;
-        let edits: Vec<_> = crate::native::child(parsed.root_element(), crate::native::P, "extLst").into_iter().flat_map(|list| list.children()).filter(|node| node.has_tag_name((crate::native::P, "ext")) && node.attribute("uri") == Some(crate::comments::modern::EXT)).map(|node| (node.range(), String::new())).collect();
+        let edits: Vec<_> = crate::native::child(parsed.root_element(), crate::native::P, "extLst").into_iter().flat_map(|list| list.children()).filter(|node| node.has_tag_name((crate::native::P, "ext")) && node.attribute("uri") == Some(crate::comments::modern::EXT) && node.descendants().filter_map(|node| node.attribute((crate::native::R, "id"))).all(|id| gone(&path, id))).map(|node| (node.range(), String::new())).collect();
         if !edits.is_empty() { package.replace_part(&path, crate::native_save::apply(xml, edits)?)?; }
     }
     Ok(())
@@ -1038,11 +1046,10 @@ pub fn export_clean_copy(document: &crate::document::Document, options: &CleanCo
         let reached = crate::package_use::shown(&package, &relations, &removed)?;
         for (path, kind) in &types { if category_of(path, kind, &relations, &reached) == Some(UnusedMedia) { removed.insert(path.clone()); } }
     }
-    if categories.contains(&Comments) { remove_modern_links(&mut package)?; }
+    if categories.contains(&Comments) { remove_modern_links(&mut package, |_, _| true)?; }
     remove_parts(&mut package, &removed)?;
-    remove_unused_hyperlinks(&mut package)?;
-    // The data of the objects, comments and notes that this copy leaves out.
-    crate::package_use::remove_left_behind(&mut package)?;
+    // The data of the objects, comments and notes that this copy leaves out, and what the file says about the slides beside them.
+    crate::former_content::settle(&mut package, true)?;
     let native = crate::native::read(&package)?;
     sanitized.deck = native.deck;
     // The record holds exactly what the clean copy keeps: an unchanged package would otherwise keep definitions that opening left out.

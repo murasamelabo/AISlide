@@ -243,7 +243,9 @@ export type AccessibilityReport = { issues: AccessibilityIssue[]; checked_featur
 export type InspectionCategory = 'definition' | 'custom_xml' | 'comments' | 'notes' | 'unused_media' | 'off_slide' | 'invisible'
 export type InspectionFinding = { category: InspectionCategory; count: number; paths: string[]; /** Whether a clean copy is without this category when none is named. */ preselected?: boolean; aislide_provenance?: boolean; managed_parts?: number; stale_parts?: number; report_sections?: number }
 export type PersonalDataCandidate = { rule: 'email_candidate' | 'phone_candidate' | 'personal_property_candidate'; scope: 'current_deck' | 'embedded_origin'; surface: string; count: number; locations: number[][]; masked_value: '[REDACTED]' }
-export type DocumentInspection = { findings: InspectionFinding[]; candidates: PersonalDataCandidate[]; candidate_scan_truncated: boolean; limitations: string[]; complete_personal_data_detection: false }
+/** What the file, exported now, says about the slides beside them. A clean copy has no `thumbnail` (the picture of the first slide) and the other two as the slides and comments are in it, whatever its categories. */
+export type FileDetail = 'thumbnail' | 'slide_titles' | 'comment_authors'
+export type DocumentInspection = { findings: InspectionFinding[]; file_details?: FileDetail[]; candidates: PersonalDataCandidate[]; candidate_scan_truncated: boolean; limitations: string[]; complete_personal_data_detection: false }
 export type CleanCopyOptions = { new_document_id: string; /** `['definition']` when left out. */ categories?: InspectionCategory[]; confirmed: boolean }
 export type CleanCopyExport = Exported & { document: AislideDocument; inspection: DocumentInspection }
 export type ReadingOrderResult = { document: AislideDocument; warnings: string[] }

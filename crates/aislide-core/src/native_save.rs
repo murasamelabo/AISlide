@@ -2380,7 +2380,7 @@ pub(crate) fn save_layouts(package: &mut Package, original: &NativeDeck, deck: &
     Ok(())
 }
 
-/// The last step of `save`: the slides, and what a removed layout or link leaves behind.
+/// The last step of `save`: the slides, and what the edits leave behind.
 fn save_slides(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<String, Slide>, deck: &Deck, parts: &DesignParts, managed: &BTreeMap<(String, String), bool>, reading: crate::reading::Reading) -> Result<()> {
     let DesignParts { main, scale, topology, .. } = parts; let scale = *scale;
     let (old, design) = designs(original, deck)?;
@@ -2429,8 +2429,7 @@ fn save_slides(package: &mut Package, original: &NativeDeck, slides: &BTreeMap<S
     crate::native_design::remove_deleted(package, original, topology)?;
     crate::review::save_end(package, original, deck, &bindings)?;
     crate::fonts::write_native(package, main, &original.deck.embedded_fonts, deck)?;
-    crate::package_use::remove_unused_hyperlinks(package)?;
-    crate::package_use::remove_left_behind(package)
+    crate::former_content::settle(package, false)
 }
 
 /// Whether the part at `path` has no `p:bg` of its own, so its background is inherited from an ancestor.

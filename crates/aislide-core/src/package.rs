@@ -151,6 +151,11 @@ impl Package {
         &self.parts
     }
 
+    /// The package as it was opened, without the edits.
+    pub(crate) fn opened(&self) -> Self {
+        Self { original: Arc::clone(&self.original), parts: Arc::clone(&self.parts), changes: BTreeMap::new(), removals: BTreeSet::new(), parents: Answers::default(), color_maps: Answers::default() }
+    }
+
     pub(crate) fn part_names(&self) -> BTreeSet<&str> { self.parts.keys().chain(self.changes.keys()).filter(|name| !self.removals.contains(*name)).map(String::as_str).collect() }
 
     pub(crate) fn remove_part(&mut self, name: &str) -> Result<()> {

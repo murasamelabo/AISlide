@@ -30,7 +30,7 @@ async function mount(page: Page, mode: 'object' | 'review' | 'setup' | 'inline',
       return route.fulfill({ json: element });
     }
     if (request.op === 'edit_image') return route.fulfill({ json: { base64: request.base64, mime_type: request.mime_type, width: 2, height: 2 } });
-    if (request.op === 'inspect_document') return route.fulfill({ json: { findings: [{ category: 'definition', count: 2, paths: [], preselected: true }, { category: 'notes', count: 1, paths: ['slides/0/notes'] }, { category: 'comments', count: 0, paths: [] }], limitations: ['No complete personal-data detection.'], complete_personal_data_detection: false } });
+    if (request.op === 'inspect_document') return route.fulfill({ json: { findings: [{ category: 'definition', count: 2, paths: [], preselected: true }, { category: 'notes', count: 1, paths: ['slides/0/notes'] }, { category: 'comments', count: 0, paths: [] }], file_details: ['thumbnail', 'slide_titles'], limitations: ['No complete personal-data detection.'], complete_personal_data_detection: false } });
     if (request.op === 'check_accessibility') return route.fulfill({ json: { issues: [{ code: 'description_missing', slide_id: 'slide', element_id: 'object', status: 'warning', contrast_ratio: null, required_ratio: null }], checked_features: ['image_descriptions'], limitations: ['Not a WCAG certification.'], wcag_certified: false } });
     if (request.op === 'preflight_presentation') return route.fulfill({ json: { findings: [{ code: 'TEXT_OVERLAP', severity: 'warning', affected_slide_ids: ['slide'], element_ids: ['object', 'other'], scopes: ['slide', 'slide'], message: 'Two texts overlap', suggestions: ['Move one of them'] }, { code: 'SMALL_TEXT', severity: 'info', affected_slide_ids: ['slide'], element_ids: ['other'], scopes: ['slide'], message: 'Small text', suggestions: [] }, { code: 'TAB_APPROXIMATION', severity: 'warning', affected_slide_ids: ['slide'], element_ids: ['object'], scopes: ['slide'], message: 'A tab is drawn as a space', suggestions: [] }], design_advice: [{ code: 'MANY_FONTS', page_indices: [], slide_ids: [], element_ids: [], message: 'The texts name 3 fonts of their own', suggestions: ['Set two in the theme'] }, { code: 'NEARLY_ALIGNED', page_indices: [0], slide_ids: ['slide'], element_ids: ['object'], message: 'Boxes miss a common line by up to 6 px', suggestions: ['Align them'] }] } });
     if (request.op === 'export_template') return route.fulfill({ json: { base64: 'UEs=', filename: `template.${request.kind}` } });
@@ -503,6 +503,7 @@ test('inspection exports only a confirmed new copy, never replaces the active se
   await expect(page.getByRole('button', { name: 'Download clean PPTX copy' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Inspect document' }).click();
   await expect(page.getByLabel('How the slides were made: report, sources, part definitions, removed names (2)', { exact: true })).toBeChecked();
+  await expect(page.getByRole('note')).toContainText('The file also has a small picture of the first slide, a list of slide titles.');
   await page.getByLabel('notes (1)', { exact: true }).check();
   await expect(page.getByRole('button', { name: 'Download clean PPTX copy' })).toBeDisabled();
   await page.getByLabel('Remove selected categories from a new copy').check();
